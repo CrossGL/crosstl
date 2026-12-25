@@ -28,10 +28,16 @@ _NAMES = frozenset({*(f"{name}f" for name in _FUNCTIONS), *_INTRINSICS})
 
 def narrow_single_precision_arguments(program, types):
     """Convert the ``double`` arguments of single-precision functions in ``program``; ``types`` is a ``TypeReader``."""
-    for field in ("functions", "kernels", "statements"):
-        for function in getattr(program, field, None) or []:
-            if not isinstance(function, FunctionNode):
-                continue
+    functions = [
+        function
+        for field in ("functions", "kernels", "statements")
+        for function in getattr(program, field, None) or []
+    ]
+    for struct in getattr(program, "structs", None) or []:
+        for field in ("methods", "static_methods", "members"):
+            functions += getattr(struct, field, None) or []
+    for function in functions:
+        if isinstance(function, FunctionNode):
             for node in walk(function.body):
                 if (
                     not isinstance(node, FunctionCallNode)

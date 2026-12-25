@@ -20,6 +20,10 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import is_generic_pointer_type
+from ..codegen.hlsl_entry_arguments import (
+    ENTRY_ARGUMENT_ANNOTATION,
+    entry_argument_owners,
+)
 from .array_element_buffers import _SCALARS
 from .declaration_scopes import declared_names, read_names
 from .hub_types import call_name, element_type_node, iter_functions, iter_structs
@@ -97,6 +101,9 @@ class _Binder:
         self.taken |= {str(function.name) for function in self.functions}
         self.written = None
         self.placed = {}
+        self.layouts = (
+            {}
+        )  # id(the type behind a pointer) -> the ``@buffer_layout`` of the pointer
 
     def fresh(self, name):
         while name in self.taken:
@@ -126,6 +133,11 @@ class _Binder:
                 if is_generic_pointer_type(pointee):
                     raise _Unbound
                 found[place] = pointee
+                self.layouts[id(pointee)] = [
+                    attribute
+                    for attribute in member.attributes or []
+                    if attribute.name == "buffer_layout"
+                ]
             elif isinstance(kind, A.ArrayType):
                 if any(
                     is_generic_pointer_type(m.member_type)
@@ -180,18 +192,21 @@ class _Binder:
 
     # -- Bindings -------------------------------------------------------------------------------------------------------
 
-    def next_binding(self, entry):
+    def next_binding(self, entry, owners):
         """The first number after the ones that the program and ``entry``, or every kernel, use or will be given."""
         module = [
             *(self.program.global_variables or []),
             *(self.program.cbuffers or []),
         ]
         entries = [entry] if entry is not None else list(_entries(self.program))
+        if owners:
+            entries = [function for function in entries if function.name in owners]
         numbers = [0]
         for function in entries or [None]:
             used, unbound = set(), 0
+            name = getattr(function, "name", None)
             for declaration in [
-                *module,
+                *(d for d in module if name in (entry_argument_owners(d) or (name,))),
                 *(getattr(function, "parameters", None) or []),
             ]:
                 number = _binding(declaration)
@@ -220,6 +235,7 @@ class _Binder:
                 [
                     A.AttributeNode("group", [A.LiteralNode(0, integer)]),
                     A.AttributeNode("binding", [A.LiteralNode(number, integer)]),
+                    *(clone(a) for a in self.layouts[id(pointee)]),
                 ],
                 "read_write" if self.writable(path[-1]) else "read",
             )
@@ -338,21 +354,23 @@ class _Binder:
                 and "uniform" in (variable.qualifiers or [])
                 and variable.initial_value is None
             ):
-                hosts.append((variable, "var_type", None))
+                hosts.append((variable, "var_type", None, ()))
         for block in self.program.cbuffers or []:
-            hosts += [(m, "member_type", None) for m in block.members or []]
+            # The names of a kernel's own arguments are other variables in another kernel.
+            owners = entry_argument_owners(block)
+            hosts += [(m, "member_type", None, owners) for m in block.members or []]
         for entry in _entries(self.program):
             for parameter in entry.parameters or []:
                 if not {"inout", "out"} & set(parameter.qualifiers or []):
-                    hosts.append((parameter, "param_type", entry))
+                    hosts.append((parameter, "param_type", entry, ()))
         filled = []
-        for declaration, field, entry in hosts:
+        for declaration, field, entry, owners in hosts:
             kind = getattr(declaration, field)
             try:
                 pointers = self.pointers(kind)
                 if not pointers:
                     continue
-                self._bind(declaration, kind, entry, pointers)
+                self._bind(declaration, kind, entry, owners, pointers)
             except _Unbound:
                 continue
             filled.append((declaration, field))
@@ -361,10 +379,12 @@ class _Binder:
         if filled:
             self._drop_unused()
 
-    def _bind(self, declaration, kind, entry, pointers):
+    def _bind(self, declaration, kind, entry, owners, pointers):
         name = declaration.name
         self.kinds[name] = kind
         functions = self.functions if entry is None else [entry]
+        if owners:
+            functions = [function for function in functions if function.name in owners]
         users = [
             function
             for function in functions
@@ -382,7 +402,7 @@ class _Binder:
                 for node, *_place in _parents(function)
             ):
                 raise _Unbound
-        buffers = self.buffers(name, pointers, self.next_binding(entry))
+        buffers = self.buffers(name, pointers, self.next_binding(entry, owners))
         for function in users:
             self.rewrite(function, name, kind, buffers)
         read = set().union(*(read_names(function) for function in users))
@@ -396,6 +416,8 @@ class _Binder:
                     A.NamedType(spelling, [type_node.element_type]),
                     attributes=attributes,
                 )
+                if len(owners) == 1:
+                    variable.add_annotation(ENTRY_ARGUMENT_ANNOTATION, owners[0])
                 self.program.global_variables.append(variable)
                 continue
             words = ["storage", access]

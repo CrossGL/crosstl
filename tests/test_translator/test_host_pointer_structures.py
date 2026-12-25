@@ -122,3 +122,19 @@ def test_cuda_and_hip_keep_the_structure(tmp_path, target):
 def test_memory_that_holds_pointers_is_refused(tmp_path, target):
     with pytest.raises(ValueError):
         _translate(tmp_path, REFUSED, target)
+
+
+@pytest.mark.parametrize("target", ("metal", "vulkan", "directx", "wgsl", "rust"))
+def test_kernels_with_arguments_of_one_name_get_buffers_of_their_own(tmp_path, target):
+    path = tmp_path / "two.cu"
+    path.write_text(
+        "template <class T> struct Vec { T* p; int n; };"
+        "template <int K> __global__ void scale(Vec<const float> x, Vec<float> y) {"
+        "  int i = threadIdx.x; if (i < x.n) y.p[i] = K * x.p[i]; }"
+        "template __global__ void scale<2>(Vec<const float>, Vec<float>);"
+        "template __global__ void scale<3>(Vec<const float>, Vec<float>);"
+        "__global__ void index(float* out) { int x = threadIdx.x; out[x] = x; }"
+    )
+    output = crosstl.translate(str(path), backend=target)
+    assert "ptr<" not in output
+    assert "scale_2" in output and "scale_3" in output and "x_p" in output

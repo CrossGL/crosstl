@@ -9,7 +9,8 @@ place of each enumerator, ``uint8(1)``. A ``case`` label and an array extent tak
 narrow storage and arithmetic then treat the values as those of any other ``uint8``.
 
 SPIR-V, WGSL, Slang and Rust output place the members of a constant block themselves, and have no place for an enum. One
-that the host fills there, as a kernel's argument ``Mode mode``, becomes an ``int`` in the same way.
+that the host fills there, as a kernel's argument ``Mode mode``, becomes an ``int`` in the same way. So does one in a
+buffer whose elements have a layout of the source language, on every target.
 """
 
 from __future__ import annotations
@@ -17,12 +18,15 @@ from __future__ import annotations
 import copy
 
 from .. import ast as A
+from ..argument_block_layouts import has_argument_marks
 from .hub_types import iter_structs, type_from_node
 from .warp import _entries
 
 __all__ = ["lower_sized_enums"]
 
 _PLACING_TARGETS = frozenset({"rust", "slang", "spirv", "vulkan", "wgsl"})
+# Their output keeps the source's own layout, with its enums.
+_NATIVE_TARGETS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "mojo"})
 _INT = A.PrimitiveType("int")
 
 
@@ -109,12 +113,38 @@ def _constant_types(program):
         yield from (parameter.param_type for parameter in entry.parameters or [])
 
 
+def _laid_out_types(program, structs):
+    """The types of the values that lie in a buffer or among a kernel's arguments by an explicit layout."""
+    declarations = [*(getattr(program, "global_variables", None) or [])]
+    for struct in structs.values():
+        # The pointers of a structure that the host fills.
+        declarations += getattr(struct, "members", None) or []
+    for entry in _entries(program):
+        declarations += entry.parameters or []
+    for declaration in declarations:
+        if any(
+            getattr(attribute, "name", "") == "buffer_layout"
+            for attribute in getattr(declaration, "attributes", None) or []
+        ) or (
+            isinstance(declaration, A.ParameterNode) and has_argument_marks(declaration)
+        ):
+            for field in ("var_type", "param_type", "member_type"):
+                kind = getattr(declaration, field, None)
+                if isinstance(kind, A.ArrayType) and kind.size is None:
+                    kind = kind.element_type
+                yield kind
+                yield from getattr(kind, "generic_args", None) or []
+
+
 def _names_in_blocks(program, target):
-    """The names of the enums, and structures, that a constant block of ``program`` holds for ``target``."""
-    if target not in _PLACING_TARGETS:
+    """The names of the enums, and structures, that a block or laid-out buffer of ``program`` holds for ``target``."""
+    if target in _NATIVE_TARGETS:
         return set()
     structs = {struct.name: struct for struct in iter_structs(program)}
-    found, pending = set(), list(_constant_types(program))
+    pending = list(_laid_out_types(program, structs))
+    if target in _PLACING_TARGETS:
+        pending += _constant_types(program)
+    found = set()
     while pending:
         kind = pending.pop()
         while isinstance(kind, A.ArrayType) and kind.size is not None:
