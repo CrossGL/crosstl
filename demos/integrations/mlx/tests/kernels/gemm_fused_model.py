@@ -34,6 +34,10 @@ FRAGMENT = 8
 SIMD_WIDTH = 32
 
 
+def _token(value):
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
 @dataclass(frozen=True)
 class Loader:
     """One ``BlockLoader`` instantiation and the slots it writes."""
@@ -112,24 +116,48 @@ class GemmEntry:
     def ldb(self):
         return (self.bk if self.transpose_b else self.bn) + self.padding
 
-    def _loader(self, rows, columns, reduction_dimension):
-        """``BlockLoader<T, rows, columns, leading, reduction_dimension, threads>``, named after those values."""
-        leading = columns + self.padding
-        name = (
-            f"BlockLoader_{self.metal_type}_{rows}_{columns}_{leading}"
-            f"_{str(reduction_dimension).lower()}_{self.threads}__load_unsafe"
+    def _loader(self, flag, rows, columns, leading_base, reduction_flag):
+        # Materialized names spell the template arguments as the source writes
+        # them: ``flag ? x : y`` gives ``flag_x_y`` and ``x + pad`` gives
+        # ``x_pad``; ``!flag`` keeps only the flag's value.
+        a, b = rows
+        c, d = columns
+        e, f = leading_base
+        pad = self.padding
+        parts = (
+            self.metal_type,
+            flag,
+            a,
+            b,
+            flag,
+            c,
+            d,
+            flag,
+            e,
+            pad,
+            f,
+            pad,
+            reduction_flag,
+            self.threads,
         )
-        return Loader(name, rows, columns, leading, self.threads)
+        name = (
+            "BlockLoader_" + "_".join(_token(part) for part in parts) + "__load_unsafe"
+        )
+        actual_rows = a if flag else b
+        actual_columns = c if flag else d
+        actual_leading = (e if flag else f) + pad
+        return Loader(name, actual_rows, actual_columns, actual_leading, self.threads)
 
     @property
     def loaders(self):
         ta, tb = self.transpose_a, self.transpose_b
-        rows_a, columns_a = (self.bk, self.bm) if ta else (self.bm, self.bk)
-        rows_b, columns_b = (self.bn, self.bk) if tb else (self.bk, self.bn)
-        return (
-            self._loader(rows_a, columns_a, not ta),
-            self._loader(rows_b, columns_b, tb),
+        loader_a = self._loader(
+            ta, (self.bk, self.bm), (self.bm, self.bk), (self.bm, self.bk), ta
         )
+        loader_b = self._loader(
+            tb, (self.bn, self.bk), (self.bk, self.bn), (self.bk, self.bn), tb
+        )
+        return loader_a, loader_b
 
     def tile_reads(self):
         """Threadgroup elements ``BlockMMA::mma`` reads from the A and B tiles."""
