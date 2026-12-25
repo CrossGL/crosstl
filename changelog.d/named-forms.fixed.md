@@ -1,0 +1,1 @@
+CUDA lambdas named like a member of a structure, kernel arguments of a type that a `typedef` names in HLSL, Rust output of templates that mix their type with numbers, and an enumerator called `None` in WGSL translate now.

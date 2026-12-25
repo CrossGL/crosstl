@@ -1138,6 +1138,16 @@ class DirectXCompileTimeGlobalMixin:
         except HlslLayoutError as exc:
             raise DirectXBufferLayoutError(node.name, "explicit-offset", exc) from exc
 
+    def hlsl_aliased_type(self, vtype):
+        """``vtype``, or the type that it names where it, or the element of an array, is an alias of the program."""
+        if isinstance(vtype, ArrayType):
+            element = self.hlsl_aliased_type(vtype.element_type)
+            same = element is vtype.element_type
+            return vtype if same else ArrayType(element, vtype.size)
+        name = vtype if isinstance(vtype, str) else getattr(vtype, "name", None)
+        aliased = self.hlsl_type_aliases.get(name)
+        return vtype if aliased is None else aliased
+
     def hlsl_block_member(self, member):
         """``(name, type, row_major, offset, alignment, packed)`` of a uniform-block or struct member."""
         if isinstance(member, ArrayNode):
@@ -1151,7 +1161,7 @@ class DirectXCompileTimeGlobalMixin:
             member_type = getattr(member, "vtype", "float")
         return (
             member.name,
-            member_type,
+            self.hlsl_aliased_type(member_type),
             member_is_row_major(member),
             member_explicit_offset(member),
             member_explicit_alignment(member),
