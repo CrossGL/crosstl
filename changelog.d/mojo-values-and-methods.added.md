@@ -1,0 +1,1 @@
+Mojo input now reads arrays built by `Array[T, N](...)`, compile-time sizes, constants and names of types, the methods and operators of structures, tuple declarations and swaps, local pointers, and the functions that combine a whole block's values. An array of arrays keeps its outer size first.

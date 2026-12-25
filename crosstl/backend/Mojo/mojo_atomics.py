@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from .mojo_value_types import scalar_and_width
 
-__all__ = ["ATOMIC_RULES", "atomic_statement"]
+__all__ = ["ATOMIC_RULES", "POINTER_RULES", "atomic_statement", "pointed_memory"]
 
 _RETURNING = {"fetch_add": "atomicAdd", "fetch_sub": "atomicSub", "load": "atomicLoad"}
 _VOID = {"max": "atomicMax", "min": "atomicMin", "store": "atomicStore"}
@@ -41,6 +41,23 @@ def pointed_memory(converter, node):
         return None
     index = " + ".join(converter.generate_expression(offset) for offset in offsets)
     return f"{converter.generate_expression(node)}[{index or '0'}]", kind[4:-1]
+
+
+def _address(converter, call):
+    """``UnsafePointer(to=x)``, the address of the variable, member or element ``x``."""
+    target = call.named_arguments.get("to")
+    if target is None or call.arguments or len(call.named_arguments) != 1:
+        return None
+    kind = converter.expression_type(target)
+    if type(target).__name__ not in {
+        "VariableNode",
+        "MemberAccessNode",
+        "ArrayAccessNode",
+    } or not isinstance(kind, str):
+        return converter.refuse_library_call(
+            call, "it does not take the address of a value whose type is known"
+        )
+    return f"(&{converter.generate_expression(target)})", f"ptr<{kind}>"
 
 
 def _atomic_view(converter, node):
@@ -115,6 +132,8 @@ def _compare_exchange(converter, call):
         "it assigns its 'expected' argument, so it is imported only as a statement or as the value of a declaration",
     )
 
+
+POINTER_RULES = {"UnsafePointer": _address}
 
 ATOMIC_RULES = {
     **{

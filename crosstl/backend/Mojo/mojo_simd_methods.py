@@ -8,6 +8,7 @@ scalar comparison as an operator and a vector one as GLSL's componentwise functi
 - ``reduce_and()`` and ``reduce_or()`` of ``Bool`` lanes are ``all`` and ``any``; ``reduce_add``, ``reduce_mul``,
   ``reduce_min``, ``reduce_max`` and the bitwise forms combine the lanes from the first to the last;
 - ``mask.select(a, b)`` takes each lane of ``a`` or ``b``;
+- ``a.join(b)`` holds the lanes of ``a`` and then those of ``b``, and ``v.slice[2, offset=1]()`` two lanes of ``v``;
 - ``a.fma(b, c)`` is ``fma(a, b, c)``, and ``v.clamp(lo, hi)`` is ``clamp(v, lo, hi)``.
 
 A method of a structure of the program, or of a value whose type is not known, is not one of these.
@@ -158,6 +159,35 @@ def _clamp(converter, call):
     return f"clamp({', '.join([text, *operands])})", vector_type(scalar, width)
 
 
+def _join(converter, call):
+    value = _receiver(converter, call)
+    if value is None or len(call.arguments) != 1:
+        return None
+    text, scalar, width = value
+    other = scalar_and_width(converter.expression_type(call.arguments[0]))
+    kind = vector_type(scalar, width + other[1]) if other else None
+    if kind is None or other[0] != scalar:
+        return converter.refuse_library_call(
+            call, "CrossGL has no vector that holds the lanes of both"
+        )
+    return f"{kind}({text}, {converter.generate_expression(call.arguments[0])})", kind
+
+
+def _slice(converter, call):
+    value = _receiver(converter, call)
+    if value is None or call.arguments:
+        return None
+    text, scalar, width = value
+    count = converter.compile_time_integer(call.parameter(0, "output_width"))
+    offset = call.named_parameters.get("offset")
+    first = 0 if offset is None else converter.compile_time_integer(offset)
+    if count is None or first is None or not 0 < count <= count + first <= width:
+        return converter.refuse_library_call(
+            call, "it does not name lanes of the vector by literal numbers"
+        )
+    return f"{text}.{'xyzw'[first : first + count]}", vector_type(scalar, count)
+
+
 def bool_vector_not(converter, node):
     """``~mask`` of ``Bool`` lanes, which inverts each; ``None`` for a ``~`` of anything else."""
     shape = scalar_and_width(converter.expression_type(node.operand))
@@ -190,7 +220,9 @@ SIMD_RULES = {
     ".cast": _cast,
     ".clamp": _clamp,
     ".fma": _fused,
+    ".join": _join,
     ".select": _select,
+    ".slice": _slice,
     **{f".{name}": _compare(name) for name in _COMPARISONS},
     **{f".{name}": _reduce(name) for name in _REDUCTIONS},
 }

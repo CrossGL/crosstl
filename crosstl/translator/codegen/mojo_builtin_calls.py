@@ -280,7 +280,10 @@ class MojoBuiltinCallMixin:
         value_expr = self.generate_expression(
             args[1], target_type, f"{func_name} value"
         )
-        if operation == "add":
+        if operation in {"add", "sub"}:
+            if operation == "sub":
+                # Mojo's static fetch_sub takes no pointer; integers wrap, so adding the negation subtracts.
+                value_expr = f"{mojo_type}(0) - {value_expr}"
             lines.append(
                 f"{indent_str}var {temp_name}: {mojo_type} = {atomic}.fetch_add({pointer}, {value_expr})\n"
             )
