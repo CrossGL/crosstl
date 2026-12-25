@@ -1,1 +1,0 @@
-GLSL output is written once where it was written again for every rise of its `#version` line, unless the higher version changes a form in it. llama.cpp's `norm.metal` translates in 41 seconds instead of 59.

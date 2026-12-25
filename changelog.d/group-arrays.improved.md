@@ -1,1 +1,0 @@
-Pointers that swap or choose between threadgroup arrays, as Stockham FFT kernels do, become indices into one array in HLSL, GLSL, SPIR-V, WGSL and Slang output. Every access used to ask which array it is in, and arrays of three-component vectors were refused.

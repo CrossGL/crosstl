@@ -1,1 +1,0 @@
-CUDA, HIP, OpenCL C and Mojo output write atomic minimum, maximum and subtraction of `float` values. OpenCL C and Mojo output also write their atomic addition, and loads and compare-exchanges, which OpenCL C 1.2 has for integers only.

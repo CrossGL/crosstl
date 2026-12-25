@@ -1,2 +1,0 @@
-- Metal function templates with a parameter of a type of several words, `unsigned int` or `unsigned short`, translate to every target; only Metal output accepted them. `long int` and `short int` are read as `long` and `short`.
-- Metal output accepts structures of buffer pointers that a kernel reads through a cast of an untyped buffer, `*(device Triangles*)((device char*)resources + stride * i)`, as in Apple's intersection query sample.

@@ -118,7 +118,12 @@ def _resource_qualifiers(parameter) -> list[str]:
 def _hoisted_declaration(parameter):
     """The module or stage declaration of a bound compute-entry ``parameter``, or ``None`` to keep it."""
     parameter_type = getattr(parameter, "param_type", None)
-    attributes = list(getattr(parameter, "attributes", None) or [])
+    # Metal's ``[[function_constant(flag)]]`` on an argument says when it is bound. On a variable it is an id.
+    attributes = [
+        attribute
+        for attribute in getattr(parameter, "attributes", None) or []
+        if attribute.name != "function_constant"
+    ]
     parts = structured_buffer_parts(parameter_type)
     if parts is not None:
         element, writable = parts

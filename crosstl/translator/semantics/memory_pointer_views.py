@@ -325,6 +325,10 @@ class ViewWriter:
     def _array(self, place):
         """The variable ``place`` as a whole, which a function takes a copy of."""
         declared = self._memory(place) if place.space != "entry" else None
+        if place.viewed and place.space != "local" and not place.members:
+            leaf = self._leaf(place)
+            if leaf.shape.form == "array" and leaf.shape.count:
+                return self._loaded(place, leaf, self._kind(place))
         if place.members or not self.lowering.types.same(declared, place.type):
             raise _PointerFormError(f"a copy of the array '{place.root}'")
         name = place.root

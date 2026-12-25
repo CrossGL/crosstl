@@ -24,8 +24,8 @@ def test_a_local_named_texture_size_does_not_hide_the_helper(tmp_path):
     )
     # The query lowers to a textureSize helper; the local of that name used to hide it ("type 'float2' does not
     # provide a call operator").
-    assert "float2 textureSize_;" in hlsl
-    assert "textureSize_.x = textureSize(tex, 0).x;" in hlsl
+    assert "float2 textureSize_1;" in hlsl
+    assert "textureSize_1.x = textureSize(tex, 0).x;" in hlsl
     if shutil.which("dxc"):
         (tmp_path / "out.hlsl").write_text(hlsl)
         result = subprocess.run(

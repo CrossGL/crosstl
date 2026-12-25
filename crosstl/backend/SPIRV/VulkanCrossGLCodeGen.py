@@ -54,6 +54,7 @@ class VulkanToCrossGLConverter:
         "callabledataext": "callableDataEXT",
         "callabledatainext": "callableDataInEXT",
         "hitattributeext": "hitAttributeEXT",
+        "hitobjectattributeext": "hitObjectAttributeEXT",
         "raypayloadext": "rayPayloadEXT",
         "raypayloadinext": "rayPayloadInEXT",
     }

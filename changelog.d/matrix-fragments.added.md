@@ -1,2 +1,0 @@
-- Metal kernels that keep the two elements a lane holds of a SIMD-group matrix in a vector (`reinterpret_cast<thread vec<T, 2>&>(m.thread_elements())`) translate to HLSL and GLSL without project options. MLX's matrix product, convolution and attention kernels do, and they need subgroups of 32 lanes.
-- An index that is not constant now reaches the elements of a local array of vectors, or of an array in a local structure, through a scalar pointer in HLSL, GLSL, SPIR-V, WGSL and Slang.

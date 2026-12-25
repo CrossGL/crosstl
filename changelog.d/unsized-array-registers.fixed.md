@@ -1,1 +1,0 @@
-- An unsized texture array with a Vulkan binding below that of other textures no longer overlaps them in Slang and HLSL output: Slang output leaves its register to slangc, and HLSL output gives it a register space of its own.

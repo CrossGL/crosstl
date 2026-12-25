@@ -1,1 +1,0 @@
-CUDA and HIP programs may use the member functions of `std::array` (`size`, `front`, `back`, `at`, `data`, `fill`, `begin`, `end`), pass such arrays to templates, and hold them and named array types (`typedef float Row[3]`) in structures.

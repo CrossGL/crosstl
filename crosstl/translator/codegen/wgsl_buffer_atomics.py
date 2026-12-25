@@ -325,6 +325,9 @@ class _Program:
         self.functions = []
         self.write_positions = {}
         self.slots = {}
+        self.atomic_roots = (
+            set()
+        )  # the module names whose memory atomic built-ins address
         self.compare_count = 0
         self._holds = {}
         stages = list(getattr(ast, "stages", {}).values())
@@ -522,6 +525,15 @@ class _Program:
                     slot = self.scalar_slot(node.arguments[0], lookup)
                     if slot is not None:
                         self.add_slot(slot)
+                        self.atomic_roots.add(_root_name(node.arguments[0]))
+
+
+def _root_name(expr):
+    while isinstance(expr, (ArrayAccessNode, MemberAccessNode)):
+        expr = (
+            expr.array_expr if isinstance(expr, ArrayAccessNode) else expr.object_expr
+        )
+    return expr.name
 
 
 class _Rewriter:
@@ -1093,7 +1105,18 @@ def plan_wgsl_buffer_atomics(ast, scalar_name, is_stage_resource):
     ast = copy.deepcopy(ast)
     program = _Program(ast, scalar_name, is_stage_resource)
     program.strip_explicit_atomics()
+    explicit = set(program.slots)
     program.collect_slots()
+
+    from .wgsl_atomic_structures import separate_atomic_structures
+
+    if separate_atomic_structures(
+        program, {owner for owner, _name in explicit if owner}
+    ):
+        explicit = {key: slot for key, slot in program.slots.items() if key in explicit}
+        program = _Program(ast, scalar_name, is_stage_resource)
+        program.slots.update(explicit)
+        program.collect_slots()
     rewriter = _Rewriter(program)
     for function, resources, _ in program.functions:
         rewriter.function(function, resources)
