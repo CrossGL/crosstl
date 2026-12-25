@@ -71,7 +71,10 @@ def _is_place(node):
         return False
     return not any(
         isinstance(item, (AssignmentNode, FunctionCallNode, PostfixOpNode))
-        or (isinstance(item, UnaryOpNode) and str(item.op)[:2] in ("++", "--"))
+        or (
+            isinstance(item, UnaryOpNode)
+            and any(sign in str(item.op) for sign in ("++", "--"))
+        )
         for item in walk(node)
     )
 

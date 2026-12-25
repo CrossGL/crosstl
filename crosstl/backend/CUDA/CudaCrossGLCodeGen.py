@@ -45,6 +45,7 @@ from .CudaAst import (
     UnaryOpNode,
     VariableNode,
 )
+from .deduced_types import DeducedTypes
 from .directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
@@ -58,6 +59,7 @@ from .generated_matrix_functions import drop_generated_matrix_functions
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
+from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
 from .minifloats import lower_minifloats
 from .numeric_limits import resolve_numeric_limits
@@ -345,7 +347,9 @@ class CudaToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.functions)
-        instantiate_templates(ast_node)
+        lower_lambdas(ast_node, TypeReader(ast_node))
+        instantiate_templates(ast_node, self.parsed_functions)
+        DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         fold_record_sizes(ast_node, TypeReader(ast_node))
         lower_structured_bindings(ast_node, TypeReader(ast_node), self.refuse_import)
         drop_unreferenced_functions(ast_node)

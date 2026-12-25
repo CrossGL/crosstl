@@ -37,6 +37,7 @@ from ..common_ast import (
     FunctionNode,
     MemberAccessNode,
     PostfixOpNode,
+    ReturnNode,
     StructNode,
     TernaryOpNode,
     TypeAliasNode,
@@ -54,6 +55,7 @@ from .array_extents import (
     fold_integer_constant,
     integral_constant_declaration_value,
 )
+from .deduced_types import DeducedTypes, names_deduced_types
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
 from .member_templates import MemberTemplates, member_templates
@@ -124,9 +126,12 @@ def explicit_instantiation_name(declaration):
     return f"{match['base']}<{match['arguments'].strip()}>"
 
 
-def instantiate_templates(program) -> int:
-    """Add the instances that ``program`` uses of the templates described above; returns how many."""
-    return _Instances(program).run()
+def instantiate_templates(program, parsed=None) -> int:
+    """Add the instances that ``program`` uses of the templates described above; returns how many.
+
+    ``parsed(source)`` gives the functions of a source text, for the expressions in ``decltype``.
+    """
+    return _Instances(program, parsed).run()
 
 
 def _parameter(parameter):
@@ -205,7 +210,8 @@ def _is_kernel(function):
 
 
 class _Instances:
-    def __init__(self, program):
+    def __init__(self, program, parsed=None):
+        self.parsed = parsed
         self.program = program
         self.types = TypeReader(program)
         self.lists = [
@@ -272,6 +278,7 @@ class _Instances:
                 or self.sizes_by_constants(function)
                 or self.asks_for_sizes(function)
                 or self.records.mentions(function)
+                or names_deduced_types(function)
                 for function in functions
             ):
                 needed.add(name)
@@ -483,6 +490,8 @@ class _Instances:
         self.constants.push()
         try:
             self.declare_locals(function)
+            if self.parsed is not None:
+                DeducedTypes(self.types, self.parsed).rewrite(function)
             self.records.rewrite(function)
             if self.records.active or self.members.records:
                 for node in _operands_first(function.body):
@@ -609,8 +618,12 @@ class _Instances:
             clone.qualifiers = [*(clone.qualifiers or []), "inline"]
         names = [item.name for item in template_parameters(template)]
         _substitute(clone, dict(zip(names, bound)))
-        clone.return_type = self.records.resolve(str(clone.return_type))
         self.records.rewrite(clone.params)
+        if self.parsed is not None:
+            DeducedTypes(self.types, self.parsed).rewrite(clone)
+        clone.return_type = self.records.resolve(
+            self.types.returned_type(clone) or str(clone.return_type)
+        )
         self.types.functions.setdefault(spelled, []).append(clone)
         self.instances.setdefault(id(template), []).append(clone)
         self.pending.append(clone)
@@ -700,7 +713,10 @@ class _Instances:
         names = [word for word in words if word not in ("*", "&", "&&")]
         if len(names) != 1:
             return None, None
-        given = _type_words(self.types.type_of(argument, caller) or "")
+        text = self.types.type_of(argument, caller) or ""
+        if levels and "*" not in text and _pointee(text) is not None:
+            text = f"{_pointee(text)} *"  # an array decays ([temp.deduct.call]p2)
+        given = _type_words(text)
         if given.count("*") < levels:
             return None, None
         given = [word for word in given if word not in ("&", "&&")]
@@ -878,6 +894,24 @@ class TypeReader:
             return words[0]
         return promoted_type(text) and " ".join(words)
 
+    def returned_type(self, function):
+        """The type that ``function`` returns, from its first ``return`` when it declares ``auto``, or ``None``."""
+        declared = str(function.return_type)
+        if declared not in ("auto", "decltype(auto)", "auto &", "const auto &"):
+            return declared
+        if id(function) in self._deducing:
+            return None
+        self._deducing.add(id(function))
+        try:
+            values = [
+                item.value
+                for item in _walk(function.body)
+                if isinstance(item, ReturnNode) and item.value is not None
+            ]
+            return self.type_of(values[0], function) if values else "void"
+        finally:
+            self._deducing.discard(id(function))
+
     def result_type(self, node, caller):
         """The type of a call of a function of the program, or of a conversion such as ``float(x)``."""
         if isinstance(node.name, MemberAccessNode):
@@ -905,11 +939,11 @@ class TypeReader:
             return function_type(
                 name, [self.type_of(item, caller) for item in node.args or []]
             )
-        results = {str(item.return_type) for item in functions}
+        results = {self.returned_type(item) for item in functions}
         if len(results) > 1:
             given = [self.type_of(item, caller) for item in node.args]
             results = {
-                str(item.return_type)
+                self.returned_type(item)
                 for item in functions
                 if all(
                     _type_words(_parameter(parameter)[1]) == _type_words(text)

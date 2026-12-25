@@ -14,6 +14,7 @@ from ..CUDA.block_votes import BlockVoteLibrary, insert_block_vote_functions
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
 from ..CUDA.buffer_memory_qualifiers import buffer_memory_attributes
 from ..CUDA.callee_resource_hints import CalleeResourceHintMixin
+from ..CUDA.deduced_types import DeducedTypes
 from ..CUDA.directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
@@ -27,6 +28,7 @@ from ..CUDA.generated_matrix_functions import drop_generated_matrix_functions
 from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
+from ..CUDA.lambda_functions import lower_lambdas
 from ..CUDA.library_functions import define_library_functions
 from ..CUDA.minifloats import lower_minifloats
 from ..CUDA.numeric_limits import resolve_numeric_limits
@@ -696,7 +698,9 @@ class HipToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.statements)
-        instantiate_templates(ast_node)
+        lower_lambdas(ast_node, TypeReader(ast_node))
+        instantiate_templates(ast_node, self.parsed_functions)
+        DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         fold_record_sizes(ast_node, TypeReader(ast_node))
         lower_structured_bindings(
             ast_node, TypeReader(ast_node), self.refuse_import, "HIP"

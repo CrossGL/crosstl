@@ -83,7 +83,7 @@ class CudaLambdaMixin:
         return index
 
     def parse_lambda_expression(self):
-        self.consume_balanced_lambda_tokens("LBRACKET", "RBRACKET")
+        captures = self.parse_lambda_captures()
         self.skip_lambda_specifiers()
         self.skip_lambda_template_parameters()
         self.skip_lambda_specifiers()
@@ -102,12 +102,72 @@ class CudaLambdaMixin:
             self.eat("RPAREN")
 
         self.skip_lambda_specifiers()
+        return_type = None
         if self.current_token[0] == "ARROW":
-            self.skip_lambda_trailing_return_type()
+            return_type = self.parse_lambda_trailing_return_type()
             self.skip_lambda_specifiers()
 
+        statements = self.parse_lambda_statements()
         args.append(self.parse_lambda_block_body())
-        return FunctionCallNode("lambda", args)
+        node = FunctionCallNode("lambda", args)
+        # What ``lambda_functions`` writes as a function of the program.
+        node.captures, node.return_type = captures, return_type
+        node.statements = statements
+        return node
+
+    def parse_lambda_captures(self):
+        """The captures between the brackets: the ``text`` of each, and the ``value`` of one with an initializer."""
+        start = self.current_index
+        self.consume_balanced_lambda_tokens("LBRACKET", "RBRACKET")
+        end, captures = self.current_index, []
+        self.current_index = start
+        self.current_token = self.tokens[start]
+        try:
+            self.eat("LBRACKET")
+            while self.current_index < end - 1:
+                capture = {"text": "", "value": None}
+                while self.current_index < end - 1 and self.current_token[0] != "COMMA":
+                    if self.current_token[0] == "ASSIGN" and capture["text"]:
+                        self.eat("ASSIGN")
+                        capture["value"] = self.parse_expression()
+                        continue
+                    capture["text"] += str(self.current_token[1])
+                    self.eat(self.current_token[0])
+                captures.append(capture)
+                if self.current_token[0] == "COMMA":
+                    self.eat("COMMA")
+        except SyntaxError:
+            captures = [{"text": "...", "value": None}]
+        self.current_index = end
+        self.current_token = self.tokens[end]
+        return captures
+
+    def parse_lambda_trailing_return_type(self):
+        """The type after ``->``, or ``None`` when the parser cannot read it."""
+        start = self.current_index
+        self.skip_lambda_trailing_return_type()
+        end = self.current_index
+        self.current_index = start
+        self.current_token = self.tokens[start]
+        try:
+            self.eat("ARROW")
+            return_type = self.parse_type()
+        except SyntaxError:
+            return_type = None
+        self.current_index = end
+        self.current_token = self.tokens[end]
+        return return_type
+
+    def parse_lambda_statements(self):
+        """The statements of the body, which the parser goes back in front of, or ``None``."""
+        start = self.current_index
+        try:
+            return self.parse_block()
+        except SyntaxError:
+            return None
+        finally:
+            self.current_index = start
+            self.current_token = self.tokens[start]
 
     def skip_lambda_specifiers(self):
         while self.current_token[0] != "EOF":

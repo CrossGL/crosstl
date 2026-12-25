@@ -360,7 +360,10 @@ class _BitFields:
             return node
         if any(
             isinstance(item, (AssignmentNode, FunctionCallNode, PostfixOpNode))
-            or (isinstance(item, UnaryOpNode) and str(item.op)[:2] in _STEPS)
+            or (
+                isinstance(item, UnaryOpNode)
+                and any(sign in str(item.op) for sign in _STEPS)
+            )
             for item in walk(target.object)
         ):
             self.refuse(
