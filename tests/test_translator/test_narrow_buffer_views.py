@@ -1,6 +1,7 @@
 """Vectors read from buffers of 8- and 16-bit scalars, and arguments that are only there for some pipelines."""
 
 import re
+import struct
 
 import pytest
 
@@ -30,18 +31,24 @@ kernel void products(const device ELEMENT* rows [[buffer(0)]], const device ELEM
 """
 
 
-@pytest.mark.parametrize("element", ["half", "ushort", "uchar"])
+def bfloat_bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0] >> 16
+
+
+@pytest.mark.parametrize("element", ["half", "bfloat", "ushort", "uchar"])
 @pytest.mark.parametrize("target", VALUE_TARGETS)
 def test_vectors_in_buffers_of_their_own_scalars(tmp_path, target, element):
     """The buffers keep the layout that they have in a program without the vectors."""
-    narrow = {"half": "e", "ushort": "H", "uchar": "B"}[element]
-    if target in WIDE or target == "directx" and element == "uchar":
-        narrow = "f" if element == "half" else "I"
+    narrow = {"half": "e", "bfloat": "H", "ushort": "H", "uchar": "B"}[element]
+    natively = element == "bfloat" and target == "vulkan"
+    if target in WIDE and not natively or target == "directx" and element == "uchar":
+        narrow = "f" if element in ("half", "bfloat") else "I"
     rows = [i % 13 for i in range(26)]
     column = [9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8]
+    held = bfloat_bits if element == "bfloat" and narrow == "H" else lambda value: value
     buffers = [
-        (narrow, rows),
-        (narrow, column),
+        (narrow, [held(value) for value in rows]),
+        (narrow, [held(value) for value in column]),
         (narrow, [0] * 12),
         ("f", [0.0] * 3),
         ("i", [2, 4]),
@@ -52,7 +59,7 @@ def test_vectors_in_buffers_of_their_own_scalars(tmp_path, target, element):
     )
     taken = [rows[2 + 8 * row : 10 + 8 * row] for row in range(3)]
     assert sums == [sum(a * b for a, b in zip(row, column[4:])) for row in taken]
-    assert copies == [value for row in taken for value in row[4:]]
+    assert copies == [held(value) for row in taken for value in row[4:]]
 
 
 OPTIONAL = """
@@ -128,3 +135,34 @@ def test_a_selected_kernel_keeps_the_buffers_it_does_not_read(tmp_path, target):
     )
     for name in ("shape", "strides"):
         assert re.search(rf"\b{name}\b", code), name
+
+
+UNNUMBERED = """
+#include <metal_stdlib>
+using namespace metal;
+constant bool given [[function_constant(0)]];
+constant bool has_mask = is_function_constant_defined(given) ? given : true;
+kernel void masked(const device float* values, device float* out, const constant int& step,
+                   const device uint* mask [[function_constant(has_mask)]],
+                   const constant int& mask_step [[function_constant(has_mask)]],
+                   const constant float& scale, uint i [[thread_position_in_grid]]) {
+    float value = values[i * step] * scale;
+    if (has_mask) { mask += i * mask_step; if (mask[0] == 0) { value = 0; } }
+    out[i] = value;
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_optional_arguments_without_a_number_take_the_next_one(tmp_path, target):
+    source = tmp_path / "source.metal"
+    source.write_text(UNNUMBERED)
+    metal = crosstl.translate(str(source), backend="metal", format_output=False)
+    for number, name in enumerate(
+        ("values", "out", "step", "mask", "mask_step", "scale")
+    ):
+        assert re.search(rf"\b{name}_? \[\[buffer\({number}\)", metal), name
+    buffers = [("f", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), ("f", [0.0] * 3), ("i", [2])]
+    buffers += [("I", [1, 0, 1]), ("i", [1]), ("f", [0.5])]
+    values = kernel_values(tmp_path, UNNUMBERED, target, buffers, 3)
+    assert values[1] == [0.5, 0.0, 2.5]
