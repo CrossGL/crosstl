@@ -30,8 +30,8 @@ from ..unscoped_enums import (
 )
 from ..unused_generic_definitions import (
     STAGE_QUALIFIERS,
-    raise_referenced_deferred_definitions,
     render_generic_definition,
+    without_deferred_definitions,
 )
 from ..vote_masks import generate_vote_mask_support_code
 
@@ -588,6 +588,7 @@ class MetalProgramRenderingMixin:
         ordinary_function_code = []
         deferred_template_functions = []
         self.deferred_generic_definition_errors = []
+        self.rendered_generic_definitions = []
         for f in functions:
             if id(f) in self.suppressed_out_of_line_call_operator_ids:
                 continue
@@ -712,7 +713,6 @@ class MetalProgramRenderingMixin:
             1,
         )
         code = self.propagate_cooperative_matrix_fragment_type_contracts(code)
-        raise_referenced_deferred_definitions(
+        return without_deferred_definitions(
             self, code, self.metal_program_has_entry_point
         )
-        return code

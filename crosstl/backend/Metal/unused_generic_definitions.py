@@ -24,6 +24,9 @@ specializations (:class:`.crossgl_codegen.support.MetalStructAliasResolutionErro
 type is not known. So is any other construct whose translation depends on the arguments, which is why every typed
 refusal in the generic definition of a function template is treated alike.
 
+A signature that names the global scope, ``::metal::enable_if_t<::metal::is_integral_v<T>, T> min(T a, T b)``, has no
+CrossGL spelling either (:class:`MetalGenericSignatureRefusal`).
+
 The refusal is deferred instead. If the rendered program names the generic definition anywhere, the deferred error is
 raised, so a generic call never loses its callee; the definition of another overload is no use. Only a definition no emitted code names is left out; an unused
 definition has no effect on the program ([basic.def.odr]: a function that is not odr-used needs no definition).
@@ -37,14 +40,29 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from crosstl.translator.diagnostics import CODE_PREFIX
+from crosstl.translator.refusals import MetalSourceRefusal
+
 from .generic_local_aliases import MetalLocalTypeAliasResolutionError
 
 __all__ = [
+    "MetalGenericSignatureRefusal",
     "STAGE_QUALIFIERS",
-    "raise_referenced_deferred_definitions",
     "render_generic_definition",
+    "without_deferred_definitions",
 ]
 
+
+class MetalGenericSignatureRefusal(MetalSourceRefusal):
+    """A generic function whose signature is decided by an expression that CrossGL cannot spell."""
+
+    code = f"{CODE_PREFIX}metal-generic-signature-unsupported"
+    project_diagnostic_code = "project.translate.metal-generic-signature"
+    missing_capabilities = ("metal.dependent-signature",)
+
+
+# CrossGL has no name that starts at the global scope.
+_GLOBAL_SCOPE_RE = re.compile(r"(?<![\w>])::\s*[A-Za-z_]")
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _OPENING_RE = re.compile(r"\s*\(")
 _BODY_RE = re.compile(r"\s*(?:@\w+(?:\([^()]*\))?\s*)*\{")
@@ -83,6 +101,19 @@ def _deferrable_name(converter: Any, function: Any, error: Exception) -> str | N
     return output
 
 
+def _with_spellable_signature(converter: Any, function: Any, code: str) -> str:
+    signature = code.partition("{")[0]
+    if _GLOBAL_SCOPE_RE.search(
+        signature
+    ) and converter.unbound_template_parameter_names(function):
+        raise MetalGenericSignatureRefusal(
+            f"Metal input cannot carry the generic function '{getattr(function, 'name', '')}': its signature "
+            f"'{' '.join(signature.split())}' depends on an expression that CrossGL cannot spell; call it with "
+            "arguments whose types are known, or instantiate it with explicit template arguments"
+        )
+    return code
+
+
 def render_generic_definition(
     converter: Any, function: Any, render: Callable[[], str]
 ) -> str:
@@ -93,7 +124,13 @@ def render_generic_definition(
     """
 
     try:
-        return render()
+        code = _with_spellable_signature(converter, function, render())
+        if code.strip() and converter.unbound_template_parameter_names(function):
+            name = converter.function_output_name(function)
+            converter.__dict__.setdefault("rendered_generic_definitions", []).append(
+                (converter.sanitize_identifier(name), code)
+            )
+        return code
     except ValueError as error:
         # Only a typed refusal says that a construct cannot be carried; any other error is a fault.
         if getattr(error, "project_diagnostic_code", None) is None:
@@ -149,16 +186,43 @@ def _uses(name: str, code: str) -> bool:
     return False
 
 
-def raise_referenced_deferred_definitions(
+def without_deferred_definitions(
     converter: Any, code: str, has_entry_point: bool
-) -> None:
-    """Raise the first deferred error whose generic definition ``code`` names.
+) -> str:
+    """``code`` without the unused generic definitions that name a deferred one.
+
+    Raises the first deferred error whose generic definition the rest of ``code`` names. A generic function that calls
+    a deferred one is no use of it when nothing names that function either.
 
     Without an entry point the source is a library, whose templates its includers instantiate. Leaving out a template
     that only an instantiation decides would lose content, so that refusal is raised too.
     """
 
-    for name, error in getattr(converter, "deferred_generic_definition_errors", ()):
-        undecided = not isinstance(error, MetalLocalTypeAliasResolutionError)
-        if (undecided and not has_entry_point) or _uses(name, code):
+    deferred = getattr(converter, "deferred_generic_definition_errors", ())
+    for name, error in deferred:
+        if has_entry_point or isinstance(error, MetalLocalTypeAliasResolutionError):
+            if _uses(name, code):
+                break
+        else:
             raise error
+    else:
+        return code
+
+    dropped = {name for name, _error in deferred}
+    generics = list(getattr(converter, "rendered_generic_definitions", ()))
+    changed = has_entry_point
+    while changed:
+        changed = False
+        for name, text in generics:
+            if (
+                text in code
+                and any(_uses(other, text) for other in dropped)
+                and not _uses(name, code.replace(text, ""))
+            ):
+                code = code.replace(text, "")
+                dropped.add(name)
+                changed = True
+    for name, error in deferred:
+        if _uses(name, code):
+            raise error
+    return code
