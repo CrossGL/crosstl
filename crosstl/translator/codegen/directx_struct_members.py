@@ -1,5 +1,7 @@
 """Struct and union members in the HLSL generator: specialization constants, implicit samplers and texture access, lowered sampler declarations and Metal preprocessor constructs."""
 
+import re
+
 from ..ast import (
     ArrayAccessNode,
     ArrayNode,
@@ -32,6 +34,7 @@ from .image_access_contracts import (
     is_texture_sample_offset_operation,
     is_texture_sample_operation,
 )
+from .matrix_inverse import matrix_inverse_helper
 from .union_lanes import hlsl_lane_call
 from .union_layout import is_lane_kind
 
@@ -1015,7 +1018,7 @@ class DirectXStructMemberMixin:
             return None
 
         mapped_type = self.map_type(self.expression_result_type(args[0]) or "")
-        if mapped_type not in {"float2x2", "float3x3", "float4x4"}:
+        if not re.fullmatch(r"(?:float|double)(?:2x2|3x3|4x4)", mapped_type):
             return None
 
         self.required_hlsl_inverse_helpers.add(mapped_type)
@@ -1023,96 +1026,10 @@ class DirectXStructMemberMixin:
         return f"{helper_name}({self.generate_expression(args[0])})"
 
     def generate_hlsl_inverse_helpers(self):
-        helpers = []
-        required_helpers = getattr(self, "required_hlsl_inverse_helpers", set())
-        if "float2x2" in required_helpers:
-            helpers.append("""
-float2x2 __crossgl_inverse_float2_2(float2x2 m) {
-    float det = (m[0][0] * m[1][1]) - (m[0][1] * m[1][0]);
-    if (abs(det) <= 1.0e-8) {
-        return float2x2(1.0, 0.0, 0.0, 1.0);
-    }
-    return float2x2(m[1][1], -m[0][1], -m[1][0], m[0][0]) / det;
-}
-""")
-        if "float3x3" in required_helpers:
-            helpers.append("""
-float3x3 __crossgl_inverse_float3_3(float3x3 m) {
-    float det = determinant(m);
-    if (abs(det) <= 1.0e-8) {
-        return float3x3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
-    }
-    float3x3 r;
-    r[0][0] =  (m[1][1] * m[2][2] - m[1][2] * m[2][1]) / det;
-    r[0][1] = -(m[0][1] * m[2][2] - m[0][2] * m[2][1]) / det;
-    r[0][2] =  (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / det;
-    r[1][0] = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]) / det;
-    r[1][1] =  (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / det;
-    r[1][2] = -(m[0][0] * m[1][2] - m[0][2] * m[1][0]) / det;
-    r[2][0] =  (m[1][0] * m[2][1] - m[1][1] * m[2][0]) / det;
-    r[2][1] = -(m[0][0] * m[2][1] - m[0][1] * m[2][0]) / det;
-    r[2][2] =  (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det;
-    return r;
-}
-""")
-        if "float4x4" in required_helpers:
-            helpers.append("""
-float __crossgl_det3_float4_4(
-    float a00, float a01, float a02,
-    float a10, float a11, float a12,
-    float a20, float a21, float a22
-) {
-    return (a00 * ((a11 * a22) - (a12 * a21)))
-         - (a01 * ((a10 * a22) - (a12 * a20)))
-         + (a02 * ((a10 * a21) - (a11 * a20)));
-}
-
-float __crossgl_cofactor_float4_4(float4x4 m, int row, int column) {
-    float values[9];
-    int index = 0;
-    for (int r = 0; r < 4; ++r) {
-        if (r == row) {
-            continue;
-        }
-        for (int c = 0; c < 4; ++c) {
-            if (c == column) {
-                continue;
-            }
-            values[index] = m[r][c];
-            ++index;
-        }
-    }
-    float minorDet = __crossgl_det3_float4_4(
-        values[0], values[1], values[2],
-        values[3], values[4], values[5],
-        values[6], values[7], values[8]
-    );
-    return (((row + column) & 1) == 0) ? minorDet : -minorDet;
-}
-
-float4x4 __crossgl_inverse_float4_4(float4x4 m) {
-    float det = determinant(m);
-    if (abs(det) <= 1.0e-8) {
-        return float4x4(
-            1.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            0.0, 0.0, 0.0, 1.0
-        );
-    }
-
-    float4x4 result;
-    for (int row = 0; row < 4; ++row) {
-        for (int column = 0; column < 4; ++column) {
-            result[row][column] = __crossgl_cofactor_float4_4(m, column, row) / det;
-        }
-    }
-    return result;
-}
-""")
-        if not helpers:
-            return ""
-        return "".join(helpers) + "\n"
+        return "".join(
+            f"\n{matrix_inverse_helper(self.hlsl_inverse_helper_name(matrix), matrix[:-3], int(matrix[-1]))}"
+            for matrix in sorted(getattr(self, "required_hlsl_inverse_helpers", ()))
+        )
 
     def generate_preprocessor_directive(self, directive):
         if isinstance(directive, PreprocessorNode):

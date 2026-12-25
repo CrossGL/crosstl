@@ -69,9 +69,10 @@ _POINTER_REFUSALS = (
     OpenGLWorkgroupPointerError,
     ResourceAggregateError,
 )
-# The reasons that name a fault of the program itself, which another form of its pointers doesn't mend.
+# The reasons that name a fault of the program itself or a conversion to ``half``, which another form of its pointers
+# doesn't mend. A second translation of a large file takes as long as the first one.
 _PROGRAM_FAULT = re.compile(
-    r"out-of-bounds|read-?only|access-contract|conflicting-access"
+    r"out-of-bounds|read-?only|access-contract|conflicting-access|^half-"
 )
 _SPIRV_POINTER_FEATURES = frozenset({"pointer dereference", "variable-pointer-ternary"})
 _SPIRV_POINTER_REFUSAL = re.compile(

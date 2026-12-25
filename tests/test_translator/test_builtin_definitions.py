@@ -182,7 +182,7 @@ def test_a_shared_helper_precedes_the_functions_that_call_it(tmp_path):
     assert order == sorted(order)
 
 
-def test_a_binary64_operand_has_no_definition(tmp_path):
-    source = program("double d = double(a.x); f[2].x = float(erfc(d));")
+def test_a_binary64_operand_of_lgamma_has_no_definition(tmp_path):
+    source = program("double d = double(a.x); f[2].x = float(lgamma(d));")
     with pytest.raises(ValueError):
         translate(tmp_path, source, "opengl")
