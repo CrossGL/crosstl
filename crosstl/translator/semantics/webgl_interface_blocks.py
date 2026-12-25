@@ -55,7 +55,12 @@ def split_webgl_interface_blocks(program, target) -> None:
     holders += [
         getattr(stage, "local_structs", None) or [] for stage in stages(program)
     ]
-    structs = {struct.name: struct for holder in holders for struct in holder}
+    structs = {
+        struct.name: struct
+        for holder in holders
+        for struct in holder
+        if isinstance(struct, A.StructNode)
+    }
     blocks = {
         name: struct
         for name, struct in structs.items()
@@ -65,7 +70,9 @@ def split_webgl_interface_blocks(program, target) -> None:
     split = _Split(program, structs, blocks)
     for holder in holders:
         for struct in holder:
-            split.members_of(struct)
+            # The list holds the program's enumerations as well.
+            if isinstance(struct, A.StructNode):
+                split.members_of(struct)
     if split.places:
         split.rewrite()
     for holder in holders:
@@ -166,7 +173,8 @@ class _Split:
         return found
 
     def is_split(self, member):
-        kind = member.member_type
+        # A structure can declare an enumeration among its members.
+        kind = getattr(member, "member_type", None)
         while isinstance(kind, A.ArrayType):
             kind = kind.element_type
         name = getattr(kind, "name", None)

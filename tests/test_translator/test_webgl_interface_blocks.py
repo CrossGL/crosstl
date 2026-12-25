@@ -94,6 +94,17 @@ def test_gles_output_keeps_the_blocks(tmp_path):
     assert "} o;" in translate(tmp_path, VERTEX, "vert", "gles")
 
 
+def test_an_enumeration_beside_a_structure_is_left_alone(tmp_path):
+    generated = translate(
+        tmp_path,
+        "shader P { enum Mode { Off, On } struct In { vec2 uv @TEXCOORD0; }\n"
+        "fragment { vec4 main(In input) @gl_FragColor { Mode m = Mode::On;\n"
+        "return m == Mode::On ? input.uv.xyxy : vec4(0.0); } } }\n",
+        "cgl",
+    )
+    accepted(generated, "fragment")
+
+
 def test_interpolation_of_a_block_goes_to_its_members(tmp_path):
     generated = translate(
         tmp_path,
