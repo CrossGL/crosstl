@@ -98,6 +98,10 @@ def _metal(given, result):
     return True
 
 
+def _cuda(given, result):
+    return given.lanes == result.lanes == 1 or given.bits == result.bits == 32
+
+
 def _words_only(given, result):
     return given.bits == result.bits == 32
 
@@ -111,8 +115,8 @@ _WRITTEN = {
     "slang": _slang,
     "metal": _metal,
     "rust": _words_only,
-    "cuda": _words_only,
-    "hip": _words_only,
+    "cuda": _cuda,
+    "hip": _cuda,
     "mojo": _words_only,
 }
 # The targets whose generators do not compare the sizes themselves, SPIR-V's only for narrow types.
