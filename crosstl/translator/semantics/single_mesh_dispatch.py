@@ -19,6 +19,9 @@ counts in each of them. :func:`join_mesh_dispatches` keeps the counts in ``group
     GroupMemoryBarrierWithGroupSync();
     DispatchMesh(mesh_groups.x, mesh_groups.y, mesh_groups.z, payload);
 
+Metal takes a grid size on any path, but its output waits for the whole threadgroup before it copies the payload, so
+there a shader with a payload that launches nothing on some path gets the same form.
+
 A workgroup of one invocation needs neither the barriers nor the shared memory. The call ends the
 invocation in GLSL (GL_EXT_mesh_shader) as in HLSL. An entry point that returns from inside a loop keeps its form, and
 the generator refuses it. Metal's grid size arrives in shared memory already (:mod:`....backend.Metal.mesh_import`).
@@ -41,7 +44,7 @@ from .stage_varyings import (
 
 __all__ = ["join_mesh_dispatches"]
 
-_TARGETS = frozenset({"directx", "slang"})
+_TARGETS = frozenset({"directx", "slang", "metal"})
 _TASK_STAGES = frozenset({"task", "amplification", "object"})
 _INDEX = "gl_LocalInvocationIndex"
 _UINT = A.PrimitiveType("uint")
@@ -68,9 +71,11 @@ def _join(program, stage, target):
     if not calls or _is_reached_by_all(statements):
         return False
     payloads = {_name(argument) for call in calls for argument in call.arguments[3:]}
-    if len(payloads) != 1 or None in payloads:
+    if len(payloads) > 1 or None in payloads:
         return False
     always_launches = _outcomes(statements) == {"launches"}
+    if target == "metal" and (always_launches or not payloads):
+        return False
     fresh = FreshNames(program)
     groups = fresh("mesh_groups")
     for statement in [node for node in body.walk() if _lone_call(node)]:
@@ -91,14 +96,14 @@ def _join(program, stage, target):
     else:
         shared = A.VariableNode(groups, _UVEC3, None, qualifiers=["groupshared"])
         program.global_variables = [*(program.global_variables or []), shared]
-        joined.append(_barrier())
+        if target != "metal":
+            joined.append(_barrier())
         if not always_launches:
             first = A.BinaryOpNode(_index(entry, fresh), "==", A.LiteralNode(0, _UINT))
             clear = A.IfNode(first, A.BlockNode([_store(groups, zero)]))
             joined = [clear, _barrier(), *joined]
     counts = [A.MemberAccessNode(A.IdentifierNode(groups), axis) for axis in "xyz"]
-    payload = A.IdentifierNode(payloads.pop())
-    call = A.MeshOpNode("DispatchMesh", [*counts, payload])
+    call = A.MeshOpNode("DispatchMesh", [*counts, *map(A.IdentifierNode, payloads)])
     entry.body.statements = [*joined, A.ExpressionStatementNode(call)]
     return True
 

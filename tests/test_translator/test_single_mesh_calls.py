@@ -183,6 +183,26 @@ def test_a_workgroup_of_one_invocation_needs_no_shared_memory(tmp_path):
     assert "GroupMemoryBarrier" not in code
 
 
+def test_a_launch_without_a_payload(tmp_path):
+    source = _task("if (count == 0u) return;\n    EmitMeshTasksEXT(count, 1, 1);")
+    source = source.replace("taskPayloadSharedEXT Payload payload;", "")
+    code = _translate(tmp_path, source, "directx", "task")
+    assert "DispatchMesh(mesh_groups.x, mesh_groups.y, mesh_groups.z, " in code
+
+
+def test_every_thread_reaches_the_barrier_of_metal(tmp_path):
+    body = "if (gl_LocalInvocationIndex == 0u) { EmitMeshTasksEXT(count, 1, 1); }"
+    code = _translate(tmp_path, _task(body), "metal", "task")
+    assert (
+        "threadgroup_barrier(mem_flags::mem_threadgroup); _crossglMeshPayload = payload; "
+        "_crossglMeshGrid.set_threadgroups_per_grid(uint3(mesh_groups.x, mesh_groups.y, mesh_groups.z)); }"
+        in code
+    )
+    # Every path that launches reaches a barrier of its own here.
+    body = "if (mode == 0u) { EmitMeshTasksEXT(0, 0, 0); return; }\n    EmitMeshTasksEXT(count, 1, 1);"
+    assert "mesh_groups" not in _translate(tmp_path, _task(body), "metal", "task")
+
+
 def test_a_launch_that_every_invocation_reaches_stays(tmp_path):
     body = "payload.at[0] = vec4(1.0);\n    EmitMeshTasksEXT(count, 1, 1);"
     code = _translate(tmp_path, _task(body), "directx", "task")
