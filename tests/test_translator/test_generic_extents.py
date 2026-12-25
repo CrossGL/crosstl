@@ -70,6 +70,18 @@ __global__ void copy(float* out, const float* in) {
 }
 """
 
+DECLARED = """
+#include <metal_stdlib>
+using namespace metal;
+template<typename T> T twice(T x);
+template<> inline float twice<float>(float x) { return 2.0f * x; }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v = 3.0f; thread float* p = nullptr;
+  if (i > 1) p = &v;
+  out[i] = twice<float>(p == nullptr ? 1.0f : *p);
+}
+"""
+
 
 def _check(tmp_path, source, target, suffix):
     path = tmp_path / f"program.{suffix}"
@@ -85,6 +97,12 @@ def _check(tmp_path, source, target, suffix):
 @pytest.mark.parametrize("source", [EXTENTS, DEDUCED])
 def test_every_target_takes_the_program(tmp_path, source, target):
     _check(tmp_path, source, target, "cgl")
+
+
+# Rust output refuses the explicit specialization.
+@pytest.mark.parametrize("target", [name for name in TARGETS if name != "rust"])
+def test_a_local_pointer_is_compared_beside_a_declared_template(tmp_path, target):
+    _check(tmp_path, DECLARED, target, "metal")
 
 
 def test_the_sizes_are_numbers(tmp_path):
