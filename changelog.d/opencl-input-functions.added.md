@@ -1,0 +1,1 @@
+OpenCL C `upsample`, `shuffle`, `shuffle2`, `vec_step`, integer `dot`, packed and saturating dot products, casts between vectors of different lane counts, `read_imagei`, `read_imageui`, `read_imageh`, image buffers, depth images, image size queries, `atomic_load`, `atomic_store`, `atomic_init` and `atomic_flag` are now translated.

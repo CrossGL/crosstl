@@ -65,6 +65,8 @@ COMMON_FUNCTION_NAMES = frozenset(
         "asint",
         "asuint",
         "asfloat",
+        "doubleBitsToLong",
+        "longBitsToDouble",
         "bitCount",
         "bitfieldReverse",
     }
@@ -76,6 +78,8 @@ _BITCASTS = {
     "floatBitsToUint": ({"f32"}, "u32"),
     "intBitsToFloat": ({"i32"}, "f32"),
     "uintBitsToFloat": ({"u32"}, "f32"),
+    "doubleBitsToLong": ({"f64"}, "i64"),
+    "longBitsToDouble": ({"i64"}, "f64"),
     "asint": ({"f32", "i32", "u32"}, "i32"),
     "asuint": ({"f32", "i32", "u32"}, "u32"),
     "asfloat": ({"f32", "i32", "u32"}, "f32"),
@@ -89,6 +93,10 @@ def _glam(scalar, size):
 def _bitcast_scalar(value, source, result):
     if source == result:
         return value
+    if source == "f64":
+        return f"(f64::to_bits({value}) as i64)"
+    if result == "f64":
+        return f"f64::from_bits({value} as u64)"
     if source == "f32":
         # A float literal, or arithmetic on literals, has no type yet that could name the method.
         untyped = _LITERAL_ARITHMETIC.fullmatch(value) is not None

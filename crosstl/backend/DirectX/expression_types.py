@@ -22,7 +22,7 @@ from ..common_ast import (
     VectorConstructorNode,
 )
 from .buffer_pointers import is_buffer_pointer, pointed_type
-from .DirectxAst import IntegerLiteral
+from .DirectxAst import FloatLiteral, IntegerLiteral
 from .function_templates import split_templated_name
 
 __all__ = [
@@ -169,7 +169,7 @@ class ExpressionTypes:
         """The ``(type, dimensions)`` of ``node`` in ``env``, a mapping of names to such pairs, else ``None``."""
         if isinstance(node, bool):
             return "bool", ()
-        if isinstance(node, IntegerLiteral):
+        if isinstance(node, (FloatLiteral, IntegerLiteral)):
             return node.source_type, ()
         if isinstance(node, int):
             return "int", ()

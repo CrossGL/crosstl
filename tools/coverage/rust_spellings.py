@@ -304,6 +304,9 @@ OTHER_NAMES = {
     # glam's x.smoothstep(edge0, edge1) interpolates its receiver (glam 0.34, src/f32/vec3.rs); CrossGL's
     # smoothstep, like GLSL's, takes the edges first.
     "Vec3::smoothstep": "smoothstep({1}, {2}, {0})",
+    # glam takes the mask first and then the vector its set elements take; CrossGL's select, like MSL's, takes the
+    # vector of the elements that are not set first and the mask last.
+    "Vec3::select": "select({2}, {1}, {0})",
     # OpIsHelperInvocationEXT, and OpReadClockKHR at the subgroup scope the probe passes, as a 64-bit integer or
     # as two 32-bit halves (GL_ARB_shader_clock).
     "is_helper_invocation": "IsHelperLane",

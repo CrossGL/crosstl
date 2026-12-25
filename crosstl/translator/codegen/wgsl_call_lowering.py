@@ -128,30 +128,28 @@ class WGSLCallLoweringMixin:
     # packed 4x8-bit dot product of a and b to acc. WGSL has the dot product
     # alone, as dot4I8Packed and dot4U8Packed.
     PACKED_DOT4ADD_FUNCTIONS = {
-        "dot4add_i8packed": "dot4I8Packed",
-        "dot4add_u8packed": "dot4U8Packed",
+        "dot4add_i8packed": ("dot4I8Packed", "i32"),
+        "dot4add_u8packed": ("dot4U8Packed", "u32"),
     }
 
-    def generate_packed_dot4add_call(self, node, function_name, mapped_name):
+    def generate_packed_dot4add_call(self, node, function_name, mapped):
         """HLSL ``dot4add_*8packed(a, b, acc)`` as WGSL ``(acc + dot4*8Packed(a, b))``."""
         if len(node.arguments) != 3:
             raise WGSLRefusal(
                 f"WGSL target supports {function_name}() with exactly 3 arguments; "
                 f"got {len(node.arguments)}"
             )
-        left, right = (
-            self.packed_dot_operand(argument) for argument in node.arguments[:2]
-        )
-        accumulator = self.packed_dot_operand(
-            node.arguments[2], "i32" if mapped_name == "dot4I8Packed" else "u32"
-        )
+        mapped_name, result_type = mapped
+        rendered = []
+        for argument, scalar in zip(node.arguments, ("u32", "u32", result_type)):
+            given = self.integer_scalar_type(self.expression_type(argument))
+            value = self.generate_expression(argument)
+            constant = constant_integer_value(self, argument) is not None
+            rendered.append(
+                value if given in (scalar, None) or constant else f"{scalar}({value})"
+            )
+        left, right, accumulator = rendered
         return f"({accumulator} + {mapped_name}({left}, {right}))"
-
-    def packed_dot_operand(self, argument, scalar="u32"):
-        """``argument`` as the ``scalar`` a packed dot product takes: HLSL converts between ``int`` and ``uint``."""
-        text = self.generate_expression(argument)
-        known = self.integer_scalar_type(self.expression_type(argument))
-        return text if known in (None, scalar) else f"{scalar}({text})"
 
     def generate_declared_function_call(self, node, function):
         """A call of ``function``, one of the functions the shader declares."""

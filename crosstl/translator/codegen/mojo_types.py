@@ -564,7 +564,7 @@ class MojoTypeMixin:
             if member == "imageSamples":
                 return "int"
             if member in MOJO_ATOMIC_OP_ALIASES:
-                return self.image_result_type_name(resource_type)
+                return self.image_atomic_result_type_name(resource_type)
             return None
 
         if member in {
@@ -604,12 +604,9 @@ class MojoTypeMixin:
                 return MOJO_DTYPE_INFO[dtype][0]
             return self.vector_type_name_for_dtype_width(dtype, source_width)
 
-        value_type = self.image_value_type(resource_type)
-        if value_type == "Int32":
-            return "int"
-        if value_type == "UInt32":
-            return "uint"
-        return "vec4"
+        return self.vector_type_name_for_dtype_width(
+            self.mojo_texture_dtype(resource_type), 4
+        )
 
     def vector_type_info(self, type_name):
         if type_name is None:

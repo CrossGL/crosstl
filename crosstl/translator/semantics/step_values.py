@@ -11,8 +11,7 @@ applies unchanged.
 Only the targets in ``STEP_HELPER_TARGETS`` emit CrossGL ``inout`` parameters with write-back. The SPIR-V emitter
 inlines a function with an ``inout`` parameter at each call, with the parameter aliasing the argument's pointer, so
 its writes reach the argument in any storage class. The CUDA and HIP emitters write an ``inout`` parameter as a C++
-reference (``int& x0``), which binds to the argument itself. The Mojo emitter passes ``inout`` parameters by value,
-so an increment used as a value is still refused for it.
+reference (``int& x0``), and the Mojo emitter as a ``mut`` parameter, which bind to the argument itself.
 """
 
 from __future__ import annotations
@@ -37,6 +36,8 @@ STEP_HELPER_TARGETS = {
     ),
     "cuda": "C++ reference parameters (T&), which alias the argument",
     "hip": "C++ reference parameters (T&), which alias the argument",
+    "opencl": "pointer parameters (T*), which point to the argument",
+    "mojo": "Mojo mut parameters, which refer to the argument",
 }
 _STEP_NAMES = {
     ("__cgl_wrap_add", True): "postinc",
@@ -103,8 +104,7 @@ class StepValueHelpers:
         if self.target not in STEP_HELPER_TARGETS:
             raise self.error(
                 f"the signed {node.op} used as a value cannot be rewritten with wrapping arithmetic for "
-                f"{self.target}, whose code generator passes inout parameters by value; write it as a "
-                "separate statement",
+                f"{self.target}, whose code generator has no step helper; write it as a separate statement",
                 target=self.target,
             )
         if intrinsic not in POLYFILLS or (intrinsic, True) not in _STEP_NAMES:

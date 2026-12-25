@@ -238,6 +238,9 @@ class _Conversions(ScopedWalker):
         ):
             # :mod:`.compound_conversions` keeps the value in a local first: ``x *= f(x)`` where ``f`` changes ``x``.
             return
+        if self.converts_scalars and not is_pure(node.value):
+            # ``x *= f(x)`` reads ``x`` after the call. ``compound_conversions.py`` writes it out in that order.
+            return
         operation = A.BinaryOpNode(clone(node.target), operator, node.value)
         if target.lanes > 1:
             self._visit_operator(operation)

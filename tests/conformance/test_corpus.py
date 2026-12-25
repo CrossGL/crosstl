@@ -294,6 +294,14 @@ def test_hlsl_printf_artifacts_are_checked_as_spirv(tmp_path):
     assert "-spirv" not in dxil["commands"][0].split()
 
 
+def test_hlsl_with_hit_objects_is_checked_as_shader_model_6_9():
+    assert checks.hlsl_shader_model("dx::HitObject h = dx::HitObject::MakeNop();") == (
+        "6_9"
+    )
+    assert checks.hlsl_shader_model("dx::MaybeReorderThread(1u, 1u);") == "6_9"
+    assert checks.hlsl_shader_model("// dx::HitObject\nvoid f() {}") == "6_6"
+
+
 def test_glsl_environment_checks_ray_and_mesh_stages_with_vulkan_rules():
     # GL_EXT_ray_tracing and GL_EXT_mesh_shader exist only for SPIR-V generation; every other stage keeps the
     # OpenGL rules.
@@ -477,6 +485,61 @@ def test_latency_counts_timeouts_at_the_limit_and_checks_budgets():
     assert run.check_budgets(summary, {"p95CpuSeconds": {"metal": 1}})[0].startswith(
         "Latency budget exceeded for metal: CPU p95"
     )
+
+
+def test_a_translation_over_its_budget_is_timed_again_alone(tmp_path):
+    """Other work on the machine only adds time, so a cell counts with the lower of two times."""
+    times = {"slow.cu": (2.0, 1.5), "noisy.cu": (0.4, 0.3)}
+    started = []
+
+    class Again:
+        def __init__(self, timeout):
+            assert timeout == 300
+
+        def translate(self, job):
+            started.append(Path(job["source"]).name)
+            assert "again" in Path(job["artifact"]).parts
+            seconds, cpu_seconds = times[started[-1]]
+            return {
+                "status": "translated",
+                "seconds": seconds,
+                "cpuSeconds": cpu_seconds,
+            }
+
+        def stop(self):
+            started.append("stopped")
+
+    units = [
+        Unit("slice", "cuda", "tuning", name, "", ("compute",), tmp_path / name)
+        for name in ("quick.cu", "slow.cu", "noisy.cu")
+    ]
+    records = [
+        {
+            "cell": run.cell_id(unit, "metal"),
+            "language": "cuda",
+            "target": "metal",
+            "feasibility": "feasible",
+            "outcome": "usable",
+            "seconds": seconds,
+            "cpuSeconds": seconds,
+        }
+        for unit, seconds in zip(units, (0.1, 1.8, 3.0))
+    ]
+    within = {"p95CpuSeconds": {"cuda": 4}, "maxSeconds": {"cuda": 4}}
+    assert run.time_again(records, units, tmp_path, within, 300, Again) == 0
+    assert started == []
+
+    budgets = {"p95CpuSeconds": {"cuda": 1}, "maxSeconds": {"cuda": 1}}
+    assert run.time_again(records, units, tmp_path, budgets, 300, Again) == 2
+    # The first translation of a new process also imports the package, so it is not timed.
+    assert started == ["noisy.cu", "noisy.cu", "slow.cu", "stopped"]
+    assert [record["seconds"] for record in records] == [0.1, 1.8, 0.4]
+    assert [record["cpuSeconds"] for record in records] == [0.1, 1.5, 0.3]
+    failures = run.check_budgets(run.summarize(records, 300), budgets)
+    assert failures == [
+        "Latency budget exceeded for cuda: wall max 1.8 s > 1 s",
+        "Latency budget exceeded for cuda: CPU p95 1.5 s > 1 s",
+    ]
 
 
 def test_committed_budgets_and_scoreboards_match_the_manifest():

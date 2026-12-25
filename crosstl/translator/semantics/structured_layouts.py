@@ -20,6 +20,9 @@ element type unchanged, so a translated program read and wrote other bytes than 
   Vector Types"). ``bool`` takes one byte, and the matrix types the generators declare hold a plain scalar array;
 * Mojo's ``SIMD[dtype, N]`` is aligned to its size and N is a power of two, so the output holds a three-component
   vector in four lanes. That is MSL's natural layout, without its packed vectors and ``alignas`` members;
+* OpenCL C aligns every vector to its size and stores a 3-lane one in four lanes, as MSL does (OpenCL C 3.0 section
+  6.3.5). The OpenCL C output holds a 3-lane structure member as three scalars (:mod:`..codegen.opencl_layouts`), so
+  only elements of arrays and buffers and matrix columns take the space of four;
 * rust-gpu gives a structure its ``repr(C)`` offsets, and glam aligns ``Vec4``, ``Mat2`` and ``Mat4`` to 16 bytes and
   its other types to their component, so ``struct { vec3 a; vec3 b; }`` has ``b`` at byte 12.
 
@@ -93,6 +96,7 @@ HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # Slang declares HLSL's structured buffers and keeps their element layout.
 _HLSL_RULE_TARGETS = HLSL_TARGETS | {"slang"}
 CUDA_TARGETS = frozenset({"cuda", "hip"})
+OPENCL_TARGETS = frozenset({"opencl"})
 MOJO_TARGETS = frozenset({"mojo"})
 RUST_TARGETS = frozenset({"rust"})
 # WGSL storage buffers follow std430 for every value this pass splits into words.
@@ -102,6 +106,7 @@ TARGETS = (
     | _HLSL_RULE_TARGETS
     | WGSL_TARGETS
     | CUDA_TARGETS
+    | OPENCL_TARGETS
     | MOJO_TARGETS
     | RUST_TARGETS
 )
@@ -112,6 +117,7 @@ _RULE_NAMES = {
     "std430": "std430",
     "metal": "MSL",
     "cuda": "CUDA and HIP",
+    "opencl": "OpenCL C",
     "mojo": "Mojo",
     "rust": "rust-gpu",
 }
@@ -269,9 +275,9 @@ def _vector_layout(scalar, lanes, rules, packed=False):
     declares the vectors MSL's plain ones have. A target declares a packed vector as a plain one, so only the MSL rules read ``packed``.
     """
     leaves = tuple((scalar * lane, scalar) for lane in range(lanes))
-    if rules == "hlsl" or lanes == 1 or (packed and rules == "metal"):
+    if rules == "hlsl" or lanes == 1 or (packed and rules in ("metal", "opencl")):
         return scalar * lanes, scalar, leaves
-    if rules in ("metal", "mojo"):
+    if rules in ("metal", "mojo", "opencl"):
         size = scalar * (4 if lanes == 3 else lanes)
         return size, size, leaves
     if rules == "cuda":
@@ -349,6 +355,8 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
         )
     offset, alignment, leaves = 0, 1, []
     for _name, member, _word in shape.members:
+        if rules == "opencl" and member.form == "vector" and member.lanes == 3:
+            member = replace(member, packed=True)
         size, member_alignment, member_leaves = _layout(member, rules)
         offset = _round(offset, member_alignment)
         leaves.extend((offset + start, width) for start, width in member_leaves)
@@ -1704,6 +1712,8 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     slot, var_type, element_type, source = found
     if target in CUDA_TARGETS:
         target_rules = "cuda"
+    elif target in OPENCL_TARGETS:
+        target_rules = "opencl"
     elif target in MOJO_TARGETS:
         target_rules = "mojo"
     elif target in RUST_TARGETS:

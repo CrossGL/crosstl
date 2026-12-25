@@ -25,6 +25,7 @@ from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..numeric_traits import lower_numeric_traits
+from ..output_argument_copies import copy_output_arguments
 from ..packed_functions import lower_packed_functions
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
@@ -88,3 +89,4 @@ def run(program, report, entry_point=None) -> None:
     canonicalize_atomic_calls(program, report.target)
     lower_weak_compare_exchange(program, report.target)
     hlsl_out_argument_atomics(program, report.target)
+    copy_output_arguments(program, report.target)

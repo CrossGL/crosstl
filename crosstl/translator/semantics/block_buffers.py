@@ -1,10 +1,10 @@
-"""Storage blocks in Rust and Mojo output: structured buffers, the storage buffer form their generators carry.
+"""Storage blocks in OpenCL C, Rust and Mojo output: structured buffers, the storage buffer form their generators carry.
 
 rust-gpu binds a storage buffer as a slice or a reference to its element type, and a Mojo kernel receives one as an
 ``UnsafePointer``. CrossGL also has GLSL's storage block (GLSL 4.60 section 4.3.9), a variable of a structure type
 marked ``@glsl_buffer_block``, which GLSL and SPIR-V sources give. The generators bind such a block when it is one runtime
 array of a GLSL source. Rust output refused any other, and Mojo output wrote it as a local of the kernel, whose stores
-no buffer received.
+no buffer received. An OpenCL C kernel receives a buffer as a ``__global`` pointer to its elements.
 
 :func:`declare_blocks_as_buffers` declares such a std430 block as the structured buffer with the same bytes:
 
@@ -14,8 +14,9 @@ no buffer received.
   becomes ``v[0].n``.
 
 The buffer is marked ``@buffer_layout(std430)``, so that a target whose own layout of the element differs refuses it. A
-block that holds other members before its runtime array, an array of blocks, a block with another layout and one whose
-name a function declares again keep their form, which both generators refuse.
+block whose name a function declares again gets another name first. A block that holds other members before its runtime
+array (see :mod:`.block_tails`), an array of blocks and a block with another layout keep their form, which both
+generators refuse.
 
 GLSL and HLSL output write blocks themselves, but the atomics of a block's floating-point elements
 (GL_EXT_shader_atomic_float) only on structured buffers. There a block of the first kind that such an atomic uses
@@ -25,6 +26,7 @@ becomes a buffer, and the others keep their form.
 from __future__ import annotations
 
 from .. import ast as A
+from .device_private_globals import _make_names_unique
 from .hub_types import call_name, iter_functions, iter_structs
 from .rewrite import call, clone
 from .storage_blocks import (
@@ -38,7 +40,7 @@ from .storage_blocks import (
 
 __all__ = ["TARGETS", "declare_blocks_as_buffers"]
 
-TARGETS = frozenset({"mojo", "rust"})
+TARGETS = frozenset({"mojo", "opencl", "rust"})
 _FLOAT_ATOMIC_TARGETS = frozenset({"opengl", "glsl", "directx", "hlsl"})
 _ATOMICS = frozenset(
     {"atomicAdd", "atomicMin", "atomicMax", "atomicExchange", "atomicCompSwap"}
@@ -63,14 +65,20 @@ def declare_blocks_as_buffers(program, target) -> None:
         for variable in getattr(program, "global_variables", None) or []
         if _is_std430_block(variable, structs)
     }
-    for name in _declared_names(program) if blocks else ():
-        blocks.pop(name, None)
     if not blocks:
         return
     if float_atomics_only:
+        for name in _declared_names(program):
+            blocks.pop(name, None)
         blocks = _float_atomic_blocks(program, blocks)
         if not blocks:
             return
+    _make_names_unique(
+        program,
+        list(iter_functions(program)),
+        [variable for variable, _struct in blocks.values()],
+    )
+    blocks = {entry[0].name: entry for entry in blocks.values()}
     parents = _parents(program)
     uses = {name: [] for name in blocks}
     for function in iter_functions(program):

@@ -10,6 +10,9 @@ SPIR-V generator refused them. :func:`lower_metal_math_spellings` handles them f
   bounds ``pow`` by ``exp2(y * log2(x))``), within MSL's fast-math bound for ``exp10``. CUDA and HIP keep ``exp10``:
   both math libraries declare ``exp10`` for ``double`` and ``exp10f`` for ``float`` (2 ulp in CUDA), closer than the
   rewrite for large operands.
+* ``length_squared(x)`` is ``dot(x, x)`` and ``distance_squared(x, y)`` that of ``x - y`` (MSL 3.2 section 6.9). An
+  operand that cannot be evaluated twice goes to a function (:mod:`.builtin_definitions`). Rust keeps both calls: ``glam``
+  has the methods.
 * ``sinpi``, ``cospi`` and ``tanpi`` reach this pass only where :mod:`.portable_math` does not lower them. They,
   ``asinpi``, ``acospi``, ``atanpi`` and ``atan2pi`` are exact at integers and
   half-integers in MSL (``sinpi(1.0)`` is ``0``), which ``sin(x * pi)`` is not. They are refused with
@@ -29,7 +32,14 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions
-from .rewrite import child_slots, get_child, set_child
+from .rewrite import (
+    child_slots,
+    clone,
+    get_child,
+    is_pure,
+    pure_user_function_names,
+    set_child,
+)
 
 __all__ = [
     "MetalMathFunctionUnsupportedError",
@@ -42,13 +52,21 @@ LOG2_10 = 3.321928094887362
 PI_FUNCTIONS = frozenset(
     {"sinpi", "cospi", "tanpi", "asinpi", "acospi", "atanpi", "atan2pi"}
 )
-_ARITY = {"powr": 2, "exp10": 1, **{name: 1 for name in PI_FUNCTIONS}, "atan2pi": 2}
+_OPENCL_ARITY = {
+    "powr": 2,
+    "exp10": 1,
+    **{name: 1 for name in PI_FUNCTIONS},
+    "atan2pi": 2,
+}
+_SQUARED = {"length_squared": 1, "distance_squared": 2}
+_ARITY = {**_OPENCL_ARITY, **_SQUARED}
 _CARRYING = frozenset({"metal", "cgl", "crossgl", ""})
 # Functions a target's own math library provides, so the call is kept for its generator.
 _NATIVE_FUNCTIONS = {
     "cuda": frozenset({"sinpi", "cospi", "exp10"}),
     "hip": frozenset({"sinpi", "cospi", "exp10"}),
-    "opencl": frozenset(_ARITY),
+    "opencl": frozenset(_OPENCL_ARITY),
+    "rust": frozenset(_SQUARED),
 }
 
 
@@ -69,7 +87,7 @@ def _identifier(name):
     return A.IdentifierNode(name)
 
 
-def _replacement(node, name, target):
+def _replacement(node, name, target, pure_functions):
     arguments = list(getattr(node, "arguments", None) or [])
     if len(arguments) != _ARITY[name]:
         return node
@@ -79,6 +97,13 @@ def _replacement(node, name, target):
         raise MetalMathFunctionUnsupportedError(target, name)
     if name == "powr":
         return A.FunctionCallNode(_identifier("pow"), arguments)
+    if name in _SQUARED:
+        if not all(is_pure(argument, pure_functions) for argument in arguments):
+            return node
+        vector = arguments[0]
+        if len(arguments) == 2:
+            vector = A.BinaryOpNode(vector, "-", arguments[1])
+        return A.FunctionCallNode(_identifier("dot"), [vector, clone(vector)])
     scaled = A.BinaryOpNode(
         arguments[0], "*", A.LiteralNode(LOG2_10, A.PrimitiveType("float"))
     )
@@ -94,13 +119,23 @@ def _rewrite(node, replace):
             set_child(node, field, key, replacement)
 
 
-def lower_metal_math_spellings(program, target) -> int:
-    """Rewrite or refuse ``program``'s MSL-only math calls for ``target``; returns how many were rewritten."""
+def write_squared_lengths(program, target) -> int:
+    """Write the squared lengths of operands that can be evaluated twice as dot products; returns how many.
+
+    It runs before :mod:`.builtin_definitions`, which gives the calls that stay a function of their own.
+    """
+    return lower_metal_math_spellings(program, target, _SQUARED)
+
+
+def lower_metal_math_spellings(program, target, calls=_ARITY) -> int:
+    """Rewrite or refuse ``program``'s MSL-only math ``calls`` for ``target``; returns how many were rewritten."""
     target = str(target or "").lower()
     if target in _CARRYING or not isinstance(program, A.ShaderNode):
         return 0
     functions = list(iter_functions(program))
-    names = set(_ARITY) - {getattr(function, "name", None) for function in functions}
+    names = set(calls) - {getattr(function, "name", None) for function in functions}
+    # Two reads of one element in an expression that does not write memory give the same value.
+    pure_functions = pure_user_function_names(functions) | {"buffer_load"}
     changed = 0
 
     def replace(node):
@@ -110,7 +145,7 @@ def lower_metal_math_spellings(program, target) -> int:
         name = call_name(node)
         if name not in names:
             return node
-        replacement = _replacement(node, name, target)
+        replacement = _replacement(node, name, target, pure_functions)
         changed += replacement is not node
         return replacement
 

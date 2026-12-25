@@ -336,6 +336,32 @@ def saturated(expr, narrow: HubType):
 
 
 # The pass -------------------------------------------------------------------------------------------------------
+def mentions_narrow(program) -> bool:
+    """Whether ``program`` declares or converts to an 8- or 16-bit integer."""
+    for node in program.walk():
+        for field in (
+            "var_type",
+            "param_type",
+            "return_type",
+            "member_type",
+            "const_type",
+        ):
+            declared = getattr(node, field, None)
+            if (
+                widened(declared) is not None
+                or narrow_of(element_type_node(declared)) is not None
+            ):
+                return True
+        if isinstance(node, A.FunctionCallNode) and (
+            narrow_from_name(call_name(node))
+            or call_names_narrow_type_arguments(node, narrow_of)
+        ):
+            return True
+        if isinstance(node, A.CastNode) and narrow_of(node.target_type) is not None:
+            return True
+    return False
+
+
 class NarrowLegalizer:
     def __init__(self, program, source, target):
         self.program = program
@@ -393,7 +419,7 @@ class NarrowLegalizer:
         return entries
 
     def run(self):
-        if not self._mentions_narrow():
+        if not mentions_narrow(self.program):
             return
         program, scope = self.program, self.scope
         stages = self._stages()
@@ -430,30 +456,6 @@ class NarrowLegalizer:
         self.generic_calls.verify_drained()
         self.retype()
         self.verify()
-
-    def _mentions_narrow(self) -> bool:
-        for node in self.program.walk():
-            for field in (
-                "var_type",
-                "param_type",
-                "return_type",
-                "member_type",
-                "const_type",
-            ):
-                declared = getattr(node, field, None)
-                if (
-                    widened(declared) is not None
-                    or narrow_of(element_type_node(declared)) is not None
-                ):
-                    return True
-            if isinstance(node, A.FunctionCallNode) and (
-                narrow_from_name(call_name(node))
-                or call_names_narrow_type_arguments(node, narrow_of)
-            ):
-                return True
-            if isinstance(node, A.CastNode) and narrow_of(node.target_type) is not None:
-                return True
-        return False
 
     def _declare_variables(self, variables):
         for variable in variables:
