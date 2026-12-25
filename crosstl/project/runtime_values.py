@@ -24,6 +24,11 @@ _NUMERIC_TYPES = frozenset({int, float})
 _INT_TYPES = frozenset({int})
 _BOOL_TYPES = frozenset({bool})
 _FLOAT_FORMATS = {"float16": "e", "float32": "f"}
+NONFINITE_FLOAT_TOKENS: dict[str, float] = {
+    "nan": math.nan,
+    "+infinity": math.inf,
+    "-infinity": -math.inf,
+}
 _INTEGER_RANGES = {
     **{
         f"int{width}": (-(1 << (width - 1)), (1 << (width - 1)) - 1)

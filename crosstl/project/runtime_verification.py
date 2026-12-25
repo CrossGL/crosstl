@@ -25,7 +25,7 @@ from crosstl.project.directx_toolchain import (
 )
 from crosstl.project.native_module_cache import ValidatedModuleCache
 from crosstl.project.runtime_value_encoding import validate_value_encoding
-from crosstl.project.runtime_values import flatten_values
+from crosstl.project.runtime_values import NONFINITE_FLOAT_TOKENS, flatten_values
 from crosstl.project.storage_record_layout import validate_storage_record_layout
 from crosstl.translator.codegen import normalize_backend_name
 
@@ -2554,7 +2554,15 @@ def compare_runtime_outputs(
     *,
     default_tolerance: RuntimeTolerance | Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Compare executor outputs with fixture expectations."""
+    """Compare executor outputs with fixture expectations.
+
+    For non-bitwise float32 comparisons, canonical JSON-safe tokens ``"nan"``,
+    ``"+infinity"``, and ``"-infinity"`` compare against numeric non-finite
+    values without entering finite tolerance arithmetic: infinities must match
+    sign, and NaN matches by classification only (no payload or signaling
+    distinction). Non-finite mismatch values are serialized as those tokens so
+    JSON reports remain standards-compliant.
+    """
 
     tolerance = _parse_tolerance(default_tolerance, field_name="defaultTolerance")
     expected = [
@@ -7753,6 +7761,12 @@ def _compare_runtime_value(
         )
         return comparison
 
+    allow_nonfinite_tokens = (
+        not bitwise
+        and expected.dtype in {None, "float32"}
+        and actual.dtype in {None, "float32"}
+    )
+    non_finite_seen = False
     mismatch_count = 0
     first_mismatch = None
     max_absolute = 0.0
@@ -7760,6 +7774,17 @@ def _compare_runtime_value(
     for index, (expected_item, actual_item) in enumerate(
         zip(expected_flat, actual_flat)
     ):
+        if not bitwise:
+            expected_num = _numeric_float(
+                expected_item, allow_nonfinite_tokens=allow_nonfinite_tokens
+            )
+            actual_num = _numeric_float(
+                actual_item, allow_nonfinite_tokens=allow_nonfinite_tokens
+            )
+            if (expected_num is not None and not math.isfinite(expected_num)) or (
+                actual_num is not None and not math.isfinite(actual_num)
+            ):
+                non_finite_seen = True
         matches, absolute_error, relative_error = (
             (
                 expected_item == actual_item,
@@ -7767,7 +7792,12 @@ def _compare_runtime_value(
                 0.0,
             )
             if bitwise
-            else _values_match(expected_item, actual_item, tolerance)
+            else _values_match(
+                expected_item,
+                actual_item,
+                tolerance,
+                allow_nonfinite_tokens=allow_nonfinite_tokens,
+            )
         )
         max_absolute = max(max_absolute, absolute_error)
         if not math.isinf(relative_error):
@@ -7779,11 +7809,13 @@ def _compare_runtime_value(
             if first_mismatch is None:
                 first_mismatch = {
                     "index": index,
-                    "expected": expected_item,
-                    "actual": actual_item,
+                    "expected": _json_scalar(expected_item),
+                    "actual": _json_scalar(actual_item),
                     "absoluteError": _json_metric(absolute_error),
                     "relativeError": _json_metric(relative_error),
                 }
+    if non_finite_seen:
+        comparison["nonFinitePolicy"] = "signed-infinity-and-nan-class"
     comparison["mismatchCount"] = mismatch_count
     comparison["maxAbsoluteError"] = _json_metric(max_absolute)
     comparison["maxRelativeError"] = _json_metric(max_relative)
@@ -7830,14 +7862,22 @@ def _flatten_values(value: Any) -> list[Any]:
 
 
 def _values_match(
-    expected: Any, actual: Any, tolerance: RuntimeTolerance
+    expected: Any,
+    actual: Any,
+    tolerance: RuntimeTolerance,
+    *,
+    allow_nonfinite_tokens: bool = False,
 ) -> tuple[bool, float, float]:
     if isinstance(expected, bool) or isinstance(actual, bool):
         matches = type(expected) is bool and type(actual) is bool and expected == actual
         return matches, 0.0 if matches else 1.0, 0.0
-    if _is_number(expected) and _is_number(actual):
-        expected_number = float(expected)
-        actual_number = float(actual)
+    expected_number = _numeric_float(
+        expected, allow_nonfinite_tokens=allow_nonfinite_tokens
+    )
+    actual_number = _numeric_float(
+        actual, allow_nonfinite_tokens=allow_nonfinite_tokens
+    )
+    if expected_number is not None and actual_number is not None:
         if math.isnan(expected_number) or math.isnan(actual_number):
             matches = math.isnan(expected_number) and math.isnan(actual_number)
             return matches, 0.0 if matches else math.inf, 0.0 if matches else math.inf
@@ -7855,8 +7895,24 @@ def _values_match(
     return expected == actual, 0.0 if expected == actual else 1.0, 0.0
 
 
+def _numeric_float(value: Any, *, allow_nonfinite_tokens: bool = False) -> float | None:
+    if _is_number(value):
+        return float(value)
+    if allow_nonfinite_tokens and isinstance(value, str):
+        return NONFINITE_FLOAT_TOKENS.get(value)
+    return None
+
+
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _json_scalar(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "nan"
+        return "+infinity" if value > 0 else "-infinity"
+    return value
 
 
 def _json_metric(value: float) -> float | None:
