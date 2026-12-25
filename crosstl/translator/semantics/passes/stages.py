@@ -154,7 +154,7 @@ def run(program, report, entry_point=None) -> None:
     lower_pointers_and_blocks(program, report.target, report.source)
     declare_untyped_buffers(program, report.target)
     # Values read from words are unpacked with functions that some targets lack.
-    define_builtin_functions(program, report.target)
+    define_builtin_functions(program, report.target, report.source)
     split_unions_after_pointers(program, report.target)
     read_union_lanes(program, report.target)
     resolve_object_pointers(program, report.target)

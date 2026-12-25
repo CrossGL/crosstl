@@ -39,6 +39,10 @@ from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
+from ..shared_atomic_types import (
+    ATOMIC_TYPE_WORDS,
+    write_atomic_types_as_scalars,
+)
 from ..sized_type_names import respell_sized_types
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
@@ -119,6 +123,8 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(SUBGROUP_MATRIX_NODES):
         lower_subgroup_matrices(program, report.target)
     specialize_block_parameters(program, report.target)
+    if report.may_use(ATOMIC_TYPE_WORDS):
+        write_atomic_types_as_scalars(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_wrapping_counters(program, report.target)
     lower_rectangle_textures(program, report.target)
