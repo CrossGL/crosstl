@@ -35,7 +35,7 @@ invocation's element of per-vertex output arrays and ``gl_out[]``, and writes ``
   (``float4 main(...) : SV_Position``) writes it to the built-in or the one located output its semantic names.
   GLSL declares the spacing and winding on the evaluation shader, HLSL on the hull, so the domain stage takes
   ``@partitioning`` and ``@outputtopology`` from the program's hull stage. A GLSL domain stage translated without
-  its hull is refused unless it states both itself (HLSL source options ``domain_partitioning`` and
+  its hull is refused unless it states both itself (HLSL and Metal source options ``domain_partitioning`` and
   ``domain_output_topology``); SPIR-V leaves those execution modes to the control stage, as DXC does;
 * ``patch[i].member`` reads of an ``InputPatch`` or ``OutputPatch`` read the arrayed variables directly; any other use
   of the patch reads a local array copy of it, and helpers that take a patch take that array.
@@ -104,7 +104,7 @@ _PATCH_FUNCTION_PARAMETERS = {"gl_PrimitiveID": "gl_PrimitiveID"}
 _DOMAIN_PARAMETERS = {"gl_PrimitiveID": "gl_PrimitiveID"}
 _HULL_ONLY_ATTRIBUTES = frozenset({"patchconstantfunc", "maxtessfactor"})
 _DOMAIN_FROM_HULL = ("partitioning", "outputtopology")
-# The HLSL importer options that state them for a domain stage without its hull.
+# The HLSL and Metal source options that state them for a domain stage without its hull.
 _DOMAIN_OPTIONS = {
     "partitioning": "domain_partitioning",
     "outputtopology": "domain_output_topology",
@@ -608,6 +608,11 @@ class _TessellationLowering:
         else:
             output_writes = self.domain_value_output(entry, result, declarations)
 
+        # A Metal function takes its buffers, textures and samplers as parameters: the new entry point does, and
+        # passes them on.
+        resources = [
+            copy.deepcopy(p) for p in entry.parameters if _is_resource_parameter(p)
+        ]
         coordinate = A.IdentifierNode("gl_TessCoord")
         parameters = dict(_DOMAIN_PARAMETERS)
         parameters["gl_TessCoord"] = "gl_TessCoord"
@@ -620,6 +625,7 @@ class _TessellationLowering:
                 {id(constants[0]): A.IdentifierNode(constant_name)} if constants else {}
             ),
             coordinate=coordinate,
+            resources=True,
         )
         stage.local_variables = declarations + list(stage.local_variables or [])
 
@@ -646,11 +652,11 @@ class _TessellationLowering:
                 self.refuse(
                     f"domain entry point '{identity.name}' has no hull stage in the program to take "
                     f"[{name}] from; GLSL declares spacing and winding on the evaluation shader; translate both stages "
-                    f"together, or state [{name}] on the domain entry point as its hull does (HLSL source option "
-                    f"'{_DOMAIN_OPTIONS[name]}')",
+                    f"together, or state [{name}] on the domain entry point as its hull does (HLSL or Metal source "
+                    f"option '{_DOMAIN_OPTIONS[name]}')",
                     "domain-without-hull",
                 )
-        self.replace_entry(stage, entry, identity, body, attributes)
+        self.replace_entry(stage, entry, identity, body, attributes, resources)
 
     def domain_interface(self, hull, point_struct, patch_struct):
         if hull is not None:
@@ -881,13 +887,21 @@ class _TessellationLowering:
         return element, count
 
     def detach(
-        self, function, rename, system_values, patches, constants=None, coordinate=None
+        self,
+        function,
+        rename,
+        system_values,
+        patches,
+        constants=None,
+        coordinate=None,
+        resources=False,
     ):
         """Turn ``function`` into an ordinary stage function and return the call the new entry point makes.
 
         Patch parameters are removed and their reads rewritten (``patches`` maps the patch kind to a function
         returning ``(element struct, count, sources)``); system-value parameters stay, without their semantic,
-        and the call passes the GLSL built-in.
+        and the call passes the GLSL built-in. With ``resources``, the call passes on the new entry point's
+        parameters for the buffers, textures and samplers ``function`` takes.
         """
         constants = constants or {}
         kept, arguments, prologue = [], [], []
@@ -911,6 +925,10 @@ class _TessellationLowering:
                 continue
             if id(parameter) in constants:
                 arguments.append(constants[id(parameter)])
+            elif resources and _is_resource_parameter(parameter):
+                arguments.append(A.IdentifierNode(parameter.name))
+                kept.append(_resource_argument_parameter(parameter))
+                continue
             else:
                 arguments.append(
                     self.system_value_argument(
@@ -966,12 +984,13 @@ class _TessellationLowering:
             value = A.FunctionCallNode(A.IdentifierNode("uint"), [value])
         return value
 
-    def replace_entry(self, stage, entry, identity, body, attributes):
-        """Make ``entry`` (already detached) a stage function and give the stage a parameterless entry point."""
+    def replace_entry(self, stage, entry, identity, body, attributes, resources=()):
+        """Make ``entry`` (already detached) a stage function and give the stage an entry point that takes nothing
+        but the ``resources``."""
         wrapper = A.FunctionNode(
             name=identity.name,
             return_type=A.PrimitiveType("void"),
-            parameters=[],
+            parameters=list(resources),
             body=A.BlockNode(body),
             attributes=attributes,
             qualifiers=identity.qualifiers,
@@ -1077,6 +1096,23 @@ def _result_semantic(entry):
             continue
         return attr
     return None
+
+
+def _is_resource_parameter(parameter):
+    return any(
+        _attr_name(attribute) in ("buffer", "texture", "sampler")
+        for attribute in parameter.attributes or []
+    )
+
+
+def _resource_argument_parameter(parameter):
+    """The parameter that receives a resource of an entry point: a constant is read as a value, as in any helper."""
+    kind = parameter.param_type
+    qualifiers = [q for q in parameter.qualifiers or [] if str(q) != "const"]
+    if isinstance(kind, A.ReferenceType) and kind.address_space == "constant":
+        kind = kind.referenced_type
+        qualifiers = ["in", "constant"]
+    return A.ParameterNode(name=parameter.name, param_type=kind, qualifiers=qualifiers)
 
 
 def _attr_name(attr):
