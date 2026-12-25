@@ -5,7 +5,11 @@ from ..ast import (
     MemberAccessNode,
 )
 from .array_utils import split_array_type_suffix
-from .slang_structured_atomics import FLOAT_ATOMICS, structured_buffer_atomic_location
+from .slang_structured_atomics import (
+    FLOAT_ATOMICS,
+    INTEGER_ATOMICS,
+    structured_buffer_atomic_location,
+)
 
 
 class SlangStructuredBuffersMixin:
@@ -172,7 +176,7 @@ class SlangStructuredBuffersMixin:
             self, target, buffer_type
         )
         element_type = element_type or "uint"
-        result_type = element_type if element_type in {"int", "uint"} else "uint"
+        result_type = element_type if element_type in INTEGER_ATOMICS else "uint"
         if self.buffer_resource_accesses.get(buffer_name) == "readonly":
             return diagnostic(
                 func_name,
@@ -188,7 +192,7 @@ class SlangStructuredBuffersMixin:
         # slangc declares the float forms itself (OpAtomicFAddEXT, OpAtomicFMinEXT, OpAtomicFMaxEXT).
         if element_type == "float" and func_name in FLOAT_ATOMICS:
             result_type = element_type
-        elif element_type not in {"int", "uint"}:
+        elif element_type not in INTEGER_ATOMICS:
             return diagnostic(
                 func_name,
                 "requires scalar int or uint RWStructuredBuffer element",
