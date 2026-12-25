@@ -3263,7 +3263,7 @@ class MetalCodeGen(
                 self.local_variable_types.get(root_name)
             )
             == "StructuredBuffer"
-        )
+        ) and not self.stores_through_member_pointer(target)
         if readonly and operation != "load":
             return self.unsupported_metal_buffer_resource_atomic_call(
                 func_name, target, "requires writable storage"

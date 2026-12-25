@@ -10603,7 +10603,10 @@ def test_associated_type_projection_alias_codegen_reparse_from_rust_cuda_gpu_ran
     result = parse_and_generate(code)
 
     assert "<Xoroshiro128StarStar as SeedableRng>::Seed" not in result
-    assert "DefaultRand DefaultRand_from_seed(Self_Seed seed)" in result
+    assert (
+        "DefaultRand DefaultRand_from_seed(Xoroshiro128StarStar_as_SeedableRng__Seed_ seed)"
+        in result
+    )
     crosstl.translator.parse(result)
 
 
@@ -11834,7 +11837,7 @@ def test_match_subject_closure_struct_literal_codegen_reparse_from_naga_cli():
 
     result = parse_and_generate(code)
 
-    assert "lambda(subcommand, Self { subcommand: subcommand })" in result
+    assert "lambda(subcommand, Args { subcommand: subcommand })" in result
     crosstl.translator.parse(result)
 
 
