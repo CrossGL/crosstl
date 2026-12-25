@@ -104,11 +104,8 @@ class _ConversionWalker(ScopedWalker):
         name = getattr(node.constructor_type, "name", None)
         types = dict(self.structs.get(name) or ())
         for member_name, value in node.named_arguments.items():
-            if (
-                _is_floating_literal(value)
-                and _spelling(types.get(member_name)) == "double"
-            ):
-                continue  # The generators write the literal with the member's precision.
+            if _takes_member_type(value, types.get(member_name)):
+                continue
             converted = self._converted_argument(value, types.get(member_name))
             if converted is not None:
                 node.named_arguments[member_name] = converted
@@ -133,10 +130,16 @@ class _ConversionWalker(ScopedWalker):
         return conversion
 
 
-def _is_floating_literal(node):
-    if isinstance(node, A.UnaryOpNode) and node.operator in ("-", "+"):
-        node = node.operand
-    return isinstance(node, A.LiteralNode) and isinstance(node.value, float)
+def _takes_member_type(value, member_type):
+    """Whether ``value`` is a number the generators write with the precision of the ``double`` member it sets."""
+    if isinstance(value, A.UnaryOpNode) and value.operator in ("-", "+"):
+        value = value.operand
+    hub = None if member_type is None else type_from_node(member_type)
+    return (
+        isinstance(value, A.LiteralNode)
+        and hub is not None
+        and (hub.kind, hub.bits, hub.lanes) == ("f", 64, 1)
+    )
 
 
 def _spelling(type_node):

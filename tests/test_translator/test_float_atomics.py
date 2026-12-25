@@ -1,11 +1,14 @@
 """Atomic operations on floats in targets that have them on integers only."""
 
 import shutil
+import struct
 
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import kernel_values
 from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
+from tests.test_translator.test_slang_storage_instances import MEMBER_ATOMICS
 from tools.coverage import execution
 
 _IN = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
@@ -154,3 +157,17 @@ def test_float_atomics_lose_no_update(tmp_path, name, target):
     buffers = [("f", _IN), ("f", [0.0] * 9)]
     _read, written = _run(tmp_path, env, assembly, buffers, groups=3)
     assert written == KERNELS[name][2]
+
+
+def _bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def test_slang_adds_to_a_float_member_of_a_structure(tmp_path):
+    source = MEMBER_ATOMICS.replace(
+        "atomicOr(bins[before].mask, 4u);", "atomicAdd(bins[before].weight, 1.5);"
+    )
+    # Three bins of an int, a uint and a float; the third counts from 1.
+    bins = [0, 0, 0, 0, 0, _bits(2.25), 1, 7, _bits(0.5)]
+    [after] = kernel_values(tmp_path, source, "slang", [("I", bins)], 1, ".cgl")
+    assert after == [0, 0, 0, 0, 0, _bits(3.75), 2, 7, _bits(0.5)]
