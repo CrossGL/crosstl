@@ -26,7 +26,8 @@ body needs a choice that only the constraint decides, such as the partial specia
   importer cannot express. Explicit specializations of a removed name go with it ([temp.expl.spec]/1).
 
 A concrete function with the name of a constrained template, and a call of it, do not keep the template live. The call
-pass gives each instantiation that it binds a name of its own, so a call that kept the name selects that function.
+pass gives each instantiation that it binds a name of its own, so a call that kept the name selects that function. Nor
+does a call from outside the namespace of the template, which selects the library function of that name.
 
 A template whose body calls through a qualifier that names one of its template parameters, as
 ``CTile::Frag_t::mma(...)``, is removed in the same way when nothing live names it: the call's owner is known only once
@@ -79,10 +80,11 @@ def _free_templates(preprocessor: Any, code: str) -> list[Any]:
 
 
 # The qualifier of a name that lookup finds in the Metal library only. ``metal::sqrt`` in a namespace of the source that
-# has its own ``metal`` can name that one.
+# has its own ``metal`` can name that one. ``numeric_limits<T>::min`` is a member of the library's class.
 _LIBRARY_QUALIFIER = re.compile(
     r"(?:(?<![\w>])::\s*metal\s*::\s*(?:(?:precise|fast)\s*::\s*)?"
-    r"|(?<![\w:])(?:metal\s*::\s*)?(?:precise|fast)\s*::\s*)\Z"
+    r"|(?<![\w:])(?:metal\s*::\s*)?(?:precise|fast)\s*::\s*"
+    r"|\bnumeric_limits\s*<[^<>;]*>\s*::\s*)\Z"
 )
 
 
@@ -155,6 +157,42 @@ def _concrete_overload_mentions(
             if count in overloads[match.group("name")]:
                 found.add(match.start())
     return found
+
+
+def _library_mentions(
+    preprocessor: Any, code: str, masked: str, templates: list[Any]
+) -> set[int]:
+    """Where code outside templates calls a constrained template's name from a place that sees none of its templates.
+
+    ``simd_max(x)`` under ``using namespace metal;`` is the library's, not ``c10::metal::simd_max``.
+    """
+    by_name: dict[str, list[Any]] = {}
+    for template in templates:
+        by_name.setdefault(template.name, []).append(template)
+    names = [
+        name
+        for name, declared in sorted(by_name.items())
+        if any(template.template_constraints for template in declared)
+        and all(template.namespace for template in declared)
+    ]
+    if not names:
+        return set()
+    spans = sorted(tuple(template.span) for template in templates)
+    visibility = preprocessor._metal_namespace_visibility(code)
+    call = re.compile(
+        rf"(?<![\w$.:])(?<!->)(?P<name>{'|'.join(map(re.escape, names))})\s*\("
+    )
+    return {
+        match.start()
+        for match in call.finditer(masked)
+        if preprocessor._containing_span(match.start(), spans) is None
+        and not any(
+            preprocessor._metal_template_function_call_visible(
+                template, match.group("name"), match.start(), visibility, None
+            )
+            for template in by_name[match.group("name")]
+        )
+    }
 
 
 def _argument_count(preprocessor: Any, text: str) -> int:
@@ -346,7 +384,9 @@ def prune_unreferenced_constrained_templates(preprocessor: Any, code: str) -> st
     all_spans = sorted({span for spans in spans_by_name.values() for span in spans})
     pattern = re.compile(r"(?<![\w$])[A-Za-z_]\w*")
 
-    concrete = _concrete_overload_mentions(preprocessor, code, templates)
+    concrete = _concrete_overload_mentions(
+        preprocessor, code, templates
+    ) | _library_mentions(preprocessor, code, masked, templates)
     outside: set[str] = set()
     position = 0
     for start, end in [*all_spans, (len(masked), len(masked))]:

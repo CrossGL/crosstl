@@ -952,8 +952,9 @@ class MetalDeclaredTypeMixin:
             r"(?:(?<=[;{}(,])|^)\s*"
             r"(?P<type>(?:const\s+|constexpr\s+|volatile\s+|thread\s+|"
             r"threadgroup\s+|device\s+|constant\s+)*"
-            r"[A-Za-z_][A-Za-z0-9_]*)\s+"
-            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\[(?!\[)",
+            # A reference to an array, `thread T (&row)[N] = m[i];`, subscripts the same.
+            r"[A-Za-z_][A-Za-z0-9_]*)(?:\s+|\s*(?P<reference>\(\s*&\s*))"
+            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?(reference)\)\s*)\[(?!\[)",
             re.MULTILINE,
         )
         for match in array_pattern.finditer(code):
@@ -1113,7 +1114,9 @@ class MetalDeclaredTypeMixin:
         # `bool4_or_uint update;` typed local is recognized.
         names: Set[str] = set()
         for match in re.finditer(
-            r"\b(?:struct|class|union)\s+([A-Za-z_][A-Za-z0-9_]*)", code
+            # `struct alignas(4) Name`, with one level of parentheses in the operand.
+            r"\b(?:struct|class|union)\s+(?:alignas\s*\((?:[^()]|\([^()]*\))*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)",
+            code,
         ):
             names.add(match.group(1))
         return names
