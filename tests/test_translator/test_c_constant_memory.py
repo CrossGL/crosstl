@@ -1,5 +1,7 @@
 """Constant memory, templates over templates and single-precision functions of CUDA and HIP; wide vectors of OpenCL C."""
 
+import struct
+
 import pytest
 
 import crosstl
@@ -15,6 +17,14 @@ __constant__ float3 directions[2];
 __global__ void k(float* o) {
   o[0] = settings.m[1][2]; o[1] = weights[4]; o[2] = one; o[3] = settings.flags;
   o[4] = directions[1].y; o[5] = settings.filter == Filter::Tent; o[6] = settings.size.y;
+}
+"""
+VECTOR_MEMBERS = """
+struct SimParams { float3 gravity; float dt; float3 lowest; float cell; uint3 grid; unsigned count; float radius; };
+__constant__ SimParams params;
+__global__ void k(float* o) {
+  o[0] = params.gravity.x; o[1] = params.dt; o[2] = params.lowest.z; o[3] = params.cell;
+  o[4] = params.grid.y; o[5] = params.count; o[6] = params.radius;
 }
 """
 TEMPLATES = """
@@ -68,6 +78,21 @@ def test_constant_memory_has_the_offsets_that_the_host_writes(tmp_path, target, 
     ]
     result = kernel_values(tmp_path, CONSTANT_MEMORY, target, buffers, 1, suffix)
     assert result[-1] == [6.0, 5.0, 11.0, 9.0, 5.0, 1.0, 13.0]
+
+
+@pytest.mark.parametrize("suffix", (".cu", ".hip"))
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_vectors_of_three_beside_a_scalar_keep_their_offsets(tmp_path, target, suffix):
+    members = [1.0, 2.0, 3.0, 0.5, 4.0, 5.0, 6.0, 7.0, 8, 9, 10, 11, 12.0]
+    words = [
+        struct.unpack(
+            "<I", struct.pack("<f" if isinstance(value, float) else "<I", value)
+        )[0]
+        for value in members
+    ]
+    buffers = [("I", words + [0] * 3), ("f", [0.0] * 7)]
+    result = kernel_values(tmp_path, VECTOR_MEMBERS, target, buffers, 1, suffix)
+    assert result[-1] == [1.0, 0.5, 6.0, 7.0, 9.0, 11.0, 12.0]
 
 
 @pytest.mark.parametrize("suffix", (".cu", ".hip"))
