@@ -38,7 +38,7 @@ typedef struct { int kind; word data; } item;
 """
 OPENCL = f"""
 typedef union {{ float f; uint u; }} word;
-typedef union {{ float4 v; float s[4]; int3 i; }} wide;
+typedef union {{ float4 v; float s[4]; }} wide;
 {TYPES}
 constant word table[] = {{{{1.0f}}, {{.u = 5}}}};
 __kernel void run(__global const float* p, __global uint* o) {{ {BODY}
@@ -48,7 +48,7 @@ __kernel void run(__global const float* p, __global uint* o) {{ {BODY}
 """
 CUDA = f"""
 union word {{ float f; unsigned u; }};
-union wide {{ float4 v; float s[4]; int3 i; }};
+union wide {{ float4 v; float s[4]; }};
 typedef unsigned uint;
 {TYPES}
 static const word table[] = {{{{1.0f}}, {{.u = 5}}}};
@@ -93,3 +93,37 @@ def test_a_three_component_vector_fills_four_components(tmp_path):
     text = crosstl.translate(str(path), "cgl", format_output=False)
     assert "@union_layout(16, 16, little_endian, opencl) struct triple" in text
     assert "@union_layout(32, 32, little_endian, opencl) struct wide" in text
+
+
+BUFFERS = """
+  words[1].f = 2.0f;
+  o[0] = words[0].u;
+  items[1].data.f = 1.0f;
+  o[1] = items[1].data.u + items[1].kind;
+  wides[0].s[1] = 4.0f;
+  o[2] = (uint)wides[0].v.y;
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("suffix", (".cl", ".cu", ".hip"))
+def test_buffers_hold_unions(tmp_path, suffix, target):
+    if suffix == ".cl":
+        types, space = OPENCL.partition("constant word")[0], "__global "
+    else:
+        types, space = CUDA.partition("static const")[0], ""
+    parameters = ("word* words", "item* items", "wide* wides", "uint* o")
+    listed = ", ".join(space + parameter for parameter in parameters)
+    start = "__kernel" if space else "__global__"
+    source = f"{types}\n{start} void run({listed}) {{ {BUFFERS} }}"
+    buffers = [
+        struct.pack("<2f", 1.5, 0),
+        struct.pack("<4i", 1, 2, 3, 4),
+        bytes(16),
+        bytes(12),
+    ]
+    words, items, wides, out = _outputs(tmp_path, source, suffix, target, buffers)
+    assert struct.unpack("<2f", words) == (1.5, 2.0)
+    assert struct.unpack("<3if", items) == (1, 2, 3, 1.0)
+    assert struct.unpack("<4f", wides) == (0, 4.0, 0, 0)
+    assert struct.unpack("<3I", out) == (0x3FC00000, 0x3F800003, 4)

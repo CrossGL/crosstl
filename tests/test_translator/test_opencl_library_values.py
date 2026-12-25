@@ -55,6 +55,7 @@ void run(__global const float2* in, __global float* out, __global int* bits) {
   out[19] = lgamma_r(-0.5f, &n);
   bits[19] = n;
   bits[20] = get_fence(out) == CLK_GLOBAL_MEM_FENCE;
+  bits[21] = (to_private(&n) != 0) + 2 * (to_global(&n) != NULL) + 4 * (0 == to_local(&n));
 }
 """
 
@@ -108,7 +109,7 @@ def test_results_through_pointers(tmp_path, target):
     logarithms = [math.lgamma(x) for x in (-2.5, 3.2, -3.5, -0.5)]
     assert out[16:20] == pytest.approx(logarithms, rel=1e-5)
     assert bits[16:20] == (-1, 1, 1, -1)
-    assert bits[20] == 1
+    assert bits[20:22] == (1, 5)
 
 
 CUDA = """
