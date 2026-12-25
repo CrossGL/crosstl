@@ -15,8 +15,6 @@ of CUDA, HIP, OpenCL C, Rust and Mojo convert to one another only by an explicit
   as well.
 - slangc converts the right operand to the type of the left one, so ``k *= 0.5`` of a Slang source becomes
   ``k *= int(0.5)`` for every other target.
-- ``k *= half_of(k)``, whose value may change ``k`` first, stays for :mod:`.compound_conversions`, which keeps the value
-  in a local, where the target gets that pass.
 - An operand whose type cannot be inferred, values of different sizes, and calls of overloaded functions stay as they
   are.
 """
@@ -24,8 +22,6 @@ of CUDA, HIP, OpenCL C, Rust and Mojo convert to one another only by an explicit
 from __future__ import annotations
 
 from .. import ast as A
-from .compound_conversions import COMPOUND_TARGETS
-from .compound_values import CompoundValueHoister
 from .hub_types import (
     HubType,
     arithmetic_result,
@@ -76,9 +72,6 @@ class _Conversions(ScopedWalker):
         self.converts_right = converts_right
         self.converts_scalars = target in _STRICT_SCALARS
         self.converts_values = target in TARGETS
-        self.keeps_operands = target in COMPOUND_TARGETS
-        self.values = CompoundValueHoister(program)
-        self.function = None
         self.converted = 0
         self.result = None
         self.functions = {}
@@ -86,7 +79,7 @@ class _Conversions(ScopedWalker):
             self.functions.setdefault(function.name, []).append(function)
 
     def run(self, function, stage):
-        self.result, self.function = function.return_type, function
+        self.result = function.return_type
         super().run(function, stage)
 
     def _to(self, value, declared):
@@ -201,10 +194,10 @@ class _Conversions(ScopedWalker):
             return
         if target.lanes == 1 and not self.converts_scalars:
             return
-        if not is_pure(node.target) or (
-            self.keeps_operands
-            and self.values.may_write(node.value, node.target, self.function)
-        ):
+        if not is_pure(node.target):
+            return
+        if self.converts_scalars and not is_pure(node.value):
+            # ``x *= f(x)`` reads ``x`` after the call. ``compound_conversions.py`` writes it out in that order.
             return
         operation = A.BinaryOpNode(clone(node.target), operator, node.value)
         if target.lanes > 1:

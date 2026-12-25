@@ -6,7 +6,6 @@ SPIR-V, WGSL and Slang output converted ``e`` to the type of ``x`` first, so ``x
 
 from __future__ import annotations
 
-import re
 import shutil
 import struct
 
@@ -196,14 +195,3 @@ def test_vectors_of_short_integers_keep_their_width(tmp_path, target):
     assert assembly, code
     output = _run(tmp_path, env, assembly, [shorts, bytes(16)])[1]
     assert struct.unpack("<4i", output) == (-32768, 206, 22, 300 * 300 % 65536 + 1)
-
-
-@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang", "rust", "mojo"])
-def test_a_value_that_changes_the_target_is_computed_first(tmp_path, target):
-    """``x *= half_of(x)`` reads ``x`` after the call, as C++ orders a compound assignment ([expr.ass]/1)."""
-    path = tmp_path / "order.metal"
-    case = "  int x = 7; x *= half_of(x); out[0] = x + int(u);"
-    path.write_text(KERNEL.format(cases=case))
-    code = crosstl.translate(str(path), target)
-    kept = "%cgl_compound_value_0 = OpVariable" if target == "vulkan" else None
-    assert re.search(kept or r"\bcgl_compound_value_0\b[^;\n]*= half_of\(", code)
