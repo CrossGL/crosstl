@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.test_translator.test_memory_views import _results
+from tests.test_translator.test_memory_views import TARGETS, _results
 
 KERNEL = """#include <metal_stdlib>
 using namespace metal;
@@ -42,7 +42,7 @@ kernel void run(device uint* o [[buffer(0)]], uint l [[thread_position_in_grid]]
 """
 
 
-@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang"])
+@pytest.mark.parametrize("target", TARGETS)
 def test_an_unused_argument_is_null(tmp_path, target):
     (values,) = _results(
         tmp_path, target, KERNEL, ".metal", [[5, 6, 7, 8, 9, 10, 11, 12]]
@@ -50,7 +50,7 @@ def test_an_unused_argument_is_null(tmp_path, target):
     assert values[:4] == [8, 30, 9, 30]
 
 
-@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang"])
+@pytest.mark.parametrize("target", TARGETS)
 def test_a_write_through_a_null_pointer_is_refused(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
