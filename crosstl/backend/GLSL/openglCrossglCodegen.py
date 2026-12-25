@@ -22,6 +22,7 @@ from .block_member_names import (
     instance_block_member_names,
 )
 from .buffer_reference_blocks import buffer_reference_attributes
+from .cooperative_matrix_import import import_cooperative_matrices
 from .hit_objects import import_hit_object_call
 from .import_exact_lookups import crossgl_operator, declared_name, folded_operator
 from .import_tables import (
@@ -2315,6 +2316,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
     def generate_shader(self, node):
         refuse_unsupported_glsl_types(node)
+        import_cooperative_matrices(self, node)
         retype_shadow_textures(node)
         self.reset_glsl_shader_state(node)
         # Narrow integer results stored straight into a register of their own type (:mod:`.narrow_arithmetic`).
@@ -2952,7 +2954,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                 return equality
             return import_narrow_binary(self, node, left, operator, right)
         elif isinstance(node, UnaryOpNode):
-            if node.op in {"++", "--"}:
+            if node.op in {"++", "--", "&"}:
                 self.mark_structured_element_reference(node.operand)
             operand = self.generate_operand(node.operand)
             operator = crossgl_operator(node.op)

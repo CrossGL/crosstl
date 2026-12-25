@@ -44,12 +44,17 @@ _POINTER_READERS = _POINTER_DERIVATIONS | {
     "OpVariable",
     "OpAtomicLoad",
     "OpCooperativeMatrixLoadKHR",
+    "OpCooperativeMatrixLoadNV",
 }
-_READ_OPCODES = frozenset(
-    {"OpLoad", "OpImageRead", "OpImageSparseRead", "OpCooperativeMatrixLoadKHR"}
-)
+_READ_OPCODES = frozenset({"OpLoad", "OpImageRead", "OpImageSparseRead"})
 _EFFECT_OPCODES = frozenset(
-    {"OpFunctionCall", "OpReportIntersectionKHR", "OpRayQueryProceedKHR"}
+    {
+        "OpFunctionCall",
+        "OpReportIntersectionKHR",
+        "OpRayQueryProceedKHR",
+        "OpCooperativeMatrixLoadKHR",
+        "OpCooperativeMatrixLoadNV",
+    }
 )
 # A fragment interlock bounds a critical section: device and image reads must not move into or out of it.
 _BARRIERS = frozenset(
