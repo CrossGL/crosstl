@@ -93,7 +93,7 @@ __all__ = ["CONSTANT_BLOCK_FLAG", "lower_rust_gpu_constant_blocks"]
 # Python attribute of the ``uniform`` variable a block became: its struct is laid out here, not by std140.
 CONSTANT_BLOCK_FLAG = "rust_gpu_constant_block"
 
-_RUST_SCALARS = frozenset({"float", "int", "uint", "double"})
+_RUST_SCALARS = frozenset({"float", "int", "uint", "double", "long", "ulong"})
 _REGISTER_VECTORS = {"float": "vec4", "int": "ivec4", "uint": "uvec4", "bool": "uvec4"}
 _REGISTER = 16
 _WORD = 4
