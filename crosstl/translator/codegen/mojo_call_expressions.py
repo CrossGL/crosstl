@@ -3,6 +3,7 @@
 import re
 
 from ..ast import (
+    IdentifierNode,
     MemberAccessNode,
 )
 from ..refusals import (
@@ -311,6 +312,16 @@ class MojoCallExpressionMixin:
             return self.generate_struct_function_constructor_call(
                 expr, func_name, target_context, target_type
             )
+
+        if (
+            func_name == "sign"
+            and len(expr.args) == 1
+            and isinstance(expr.args[0], IdentifierNode)
+            and not self.is_user_defined_function(func_name)
+        ):
+            # The helper that rounds halfway cases away from zero, added after the other built-ins were defined.
+            value = self.generate_expression(expr.args[0])
+            return f"(1.0 if {value} > 0.0 else (-1.0 if {value} < 0.0 else 0.0))"
 
         args = ", ".join(self.generate_expression(arg) for arg in expr.args)
         if func_name is None or func_name in self.called_math_helpers:
