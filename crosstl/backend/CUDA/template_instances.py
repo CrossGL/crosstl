@@ -263,6 +263,7 @@ class _Instances:
             elif any(
                 self.reads_limits(function)
                 or self.sizes_by_constants(function)
+                or self.asks_for_sizes(function)
                 or self.records.mentions(function)
                 for function in functions
             ):
@@ -294,6 +295,23 @@ class _Instances:
             for text in (value if isinstance(value, list) else [value])
             if isinstance(text, str) and "numeric_limits" in text
             for match in NUMERIC_LIMITS.finditer(text)
+        )
+
+    @staticmethod
+    def asks_for_sizes(function):
+        """Whether ``function`` asks for the size of one of its own parameters, ``sizeof(T)``, or of a value of it."""
+        names = {item.name for item in template_parameters(function) if item.is_type}
+        names |= {
+            name
+            for name, vtype in map(_parameter, function.params or [])
+            if names & set(re.findall(r"\w+", vtype))
+        }
+        return any(
+            names & set(re.findall(r"\w+", argument))
+            for node in _walk(function.body)
+            if isinstance(node, FunctionCallNode) and node.name in ("sizeof", "alignof")
+            for argument in node.args or []
+            if isinstance(argument, str)
         )
 
     def sizes_by_constants(self, function):

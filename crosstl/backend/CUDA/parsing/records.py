@@ -187,9 +187,18 @@ class CudaRecordMixin:
         finally:
             node = self.end_struct_methods(StructNode(name, [], attributes=attributes))
         node.members = members
+        node.has_virtual_functions = any(
+            token[0] == "VIRTUAL"
+            for token in self.tokens[struct_index : self.current_index]
+        )
         node.base_classes = bases
         node.template_parameters = template_parameters
         self.eat("RBRACE")
+        node.attributes = [
+            *attributes,
+            *self.skip_gnu_attributes(),
+            *self.pragma_pack.attributes(),
+        ]
         self.eat("SEMICOLON")
 
         return self.mark_union(node, aggregate_type)

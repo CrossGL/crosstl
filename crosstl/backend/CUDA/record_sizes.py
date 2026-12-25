@@ -1,0 +1,306 @@
+"""``sizeof``, ``alignof`` and ``offsetof`` of the structures of a CUDA or HIP program.
+
+The targets place the members of a structure differently, so a size asked of them would not be the one the program
+means. :func:`fold_record_sizes` writes the number that CUDA's and HIP's compilers compute: the layout of the Itanium
+C++ ABI for a 64-bit host, with the alignments of the vector types in ``vector_types.h`` (``float3`` keeps the alignment
+of ``float``, ``float4`` has 16 bytes). What it does not know stays a call, which the importers and the target refuse: a
+structure with bit-fields or virtual functions, with a base whose padding a member could use, or with an attribute that
+is not a literal alignment or a packing.
+"""
+
+from __future__ import annotations
+
+import re
+
+from ..common_ast import (
+    EnumNode,
+    FunctionCallNode,
+    FunctionNode,
+    StructNode,
+    TypeAliasNode,
+    VariableNode,
+)
+from .array_extents import (
+    IntegerConstants,
+    declare_enumerators,
+    fold_integer_constant,
+    integral_constant_declaration_value,
+)
+from .buffer_layout_import import RecordAttributes, declared_placement
+from .function_templates import template_parameters
+from .record_types import base_names, walk
+
+__all__ = ["fold_record_sizes"]
+
+_LISTS = ("structs", "typedefs", "global_variables", "statements")
+_SIZE_CALLS = {"sizeof": 0, "alignof": 1, "__alignof": 1, "__alignof__": 1}
+_OFFSET_CALLS = ("offsetof", "__builtin_offsetof")
+_POINTER = (8, 8)
+_SCALARS = {
+    **dict.fromkeys(("bool", "char", "int8_t", "uint8_t", "std::byte"), 1),
+    **dict.fromkeys(("short", "int16_t", "uint16_t", "half", "__half", "_Float16"), 2),
+    **dict.fromkeys(("int", "float", "int32_t", "uint32_t"), 4),
+    **dict.fromkeys(("long", "double", "int64_t", "uint64_t", "size_t"), 8),
+    **dict.fromkeys(("ptrdiff_t", "intptr_t", "uintptr_t"), 8),
+}
+_VECTOR = re.compile(
+    r"(u?char|u?short|u?int|u?long|u?longlong|float|double|half|__half)([1-4])"
+)
+_LANES = {"half": 2, "__half": 2, "char": 1, "short": 2, "int": 4, "float": 4}
+_INTEGER_WORDS = {"signed", "unsigned", "char", "short", "int", "long"}
+_DROPPED = {"const", "volatile", "struct", "class", "union", "enum", "typename"}
+_EXTENTS = re.compile(r"((?:\s*\[[^\[\]]*\])+)\s*$")
+_ELEMENT = re.compile(r"\s*([A-Za-z_]\w*)((?:\s*\[[^\[\]]*\])+)\s*")
+
+
+def _round(value, alignment):
+    return -(-value // alignment) * alignment
+
+
+class _Layouts:
+    """The sizes and alignments of the types of ``program``."""
+
+    def __init__(self, program):
+        self.records, self.aliases, self.enums = {}, {}, {}
+        self.constants = IntegerConstants(getattr(program, "functions", None))
+        for name in _LISTS:
+            for item in getattr(program, name, None) or []:
+                self.declare(item)
+
+    def declare(self, item):
+        name = str(getattr(item, "name", "") or "")
+        if isinstance(item, EnumNode):
+            self.enums[name] = str(getattr(item, "underlying_type", None) or "int")
+            declare_enumerators(self.constants, item)
+        elif isinstance(item, StructNode):
+            if getattr(item, "has_body", True) and not template_parameters(item):
+                self.records[name] = item
+                for member in item.members or []:
+                    # The HIP importer keeps an inner structure in the outer one.
+                    if isinstance(member, StructNode) and getattr(member, "name", None):
+                        self.records.setdefault(str(member.name), member)
+                        self.records[f"{name}::{member.name}"] = member
+        elif isinstance(item, TypeAliasNode):
+            self.aliases[name] = item
+        elif isinstance(item, VariableNode):
+            value = integral_constant_declaration_value(item, self.constants)
+            if value is not None:
+                self.constants.declare(name, value)
+
+    def layout(self, text, resolving=()):
+        """``(size, alignment)`` in bytes of the type with the spelling ``text``, or ``None``."""
+        text = " ".join(str(text or "").replace("&", " ").split())
+        extents = _EXTENTS.search(text)
+        if extents is not None:
+            element = self.layout(text[: extents.start()], resolving)
+            for extent in re.findall(r"\[([^\[\]]*)\]", extents[1]):
+                count = fold_integer_constant(extent.strip(), self.constants)
+                count = count[0] if isinstance(count, tuple) else count
+                if element is None or count is None:
+                    return None
+                element = element[0] * int(count), element[1]
+            return element
+        if "(" in text:
+            return None
+        if "*" in text:
+            return _POINTER
+        words = [word for word in text.split() if word not in _DROPPED]
+        name = " ".join(words)
+        if name in _SCALARS:
+            return (_SCALARS[name],) * 2
+        if words and set(words) <= _INTEGER_WORDS:
+            kinds = [word for word in words if word in ("char", "short", "long")]
+            return (_SCALARS[kinds[0] if kinds else "int"],) * 2
+        vector = _VECTOR.fullmatch(name)
+        if vector is not None and name not in self.records:
+            size = _LANES.get(vector[1].removeprefix("u"), 8)
+            lanes = int(vector[2])
+            return size * lanes, size if lanes == 3 else min(size * lanes, 16)
+        if name in resolving:
+            return None
+        if name in self.enums:
+            return self.layout(self.enums[name], (*resolving, name))
+        if name in self.records:
+            placed = self.place(self.records[name], (*resolving, name))
+            return None if placed is None else placed[:2]
+        if name in self.aliases:
+            alias = self.aliases[name]
+            if getattr(alias, "declarator_type_suffix", ""):
+                return None
+            sizes = "".join(
+                f"[{size}]" for size in getattr(alias, "array_sizes", ()) or ()
+            )
+            return self.layout(f"{alias.alias_type}{sizes}", (*resolving, name))
+        return None
+
+    def place(self, record, resolving):
+        """``(size, alignment, {member: offset})`` of ``record``, or ``None``."""
+        attributes = RecordAttributes.read(getattr(record, "attributes", None))
+        if attributes.unmodelled or getattr(record, "has_virtual_functions", False):
+            return None
+        end, alignment, offsets = 0, 1, {}
+        is_union = getattr(record, "is_union", False)
+        for base in base_names(record):
+            placed = self.layout(base, resolving)
+            if placed is None or not self.fills(base, resolving):
+                return None
+            if self.is_empty(base):
+                continue
+            end = _round(end, placed[1]) + placed[0]
+            alignment = max(alignment, placed[1])
+        for member in getattr(record, "members", None) or []:
+            if isinstance(member, FunctionNode):
+                if "virtual" in (getattr(member, "qualifiers", None) or []):
+                    return None
+                continue
+            if isinstance(member, (TypeAliasNode, EnumNode)) or (
+                isinstance(member, StructNode) and getattr(member, "name", None)
+            ):
+                continue
+            if "static" in (getattr(member, "qualifiers", None) or []):
+                continue
+            placed = self.member(member, attributes, resolving)
+            if placed is None:
+                return None
+            size, aligned = placed
+            start = 0 if is_union else _round(end, aligned)
+            offsets[str(member.name)] = start
+            end = max(end, start + size)
+            alignment = max(alignment, aligned)
+        alignment = max(alignment, attributes.alignment)
+        return max(_round(end, alignment), 1), alignment, offsets
+
+    def member(self, member, attributes, resolving):
+        """The size of ``member`` and its alignment in a structure with ``attributes``, or ``None``."""
+        if (
+            not isinstance(member, VariableNode)
+            or getattr(member, "bitfield_width", None) is not None
+            or getattr(member, "anonymous_aggregate", None) is not None
+        ):
+            return None
+        own = declared_placement(member).attributes
+        if getattr(member, "attributes", None):
+            own = RecordAttributes.read(member.attributes)
+        sizes = "".join(
+            f"[{size}]" for size in getattr(member, "array_sizes", ()) or ()
+        )
+        placed = self.layout(f"{member.vtype}{sizes}", resolving)
+        if placed is None or own.unmodelled:
+            return None
+        aligned = min(placed[1], attributes.pack or placed[1])
+        return placed[0], own.place(aligned)
+
+    def is_empty(self, name):
+        record = self.records.get(name)
+        placed = None if record is None else self.place(record, (name,))
+        return placed is not None and not placed[2] and not base_names(record)
+
+    def fills(self, name, resolving):
+        """Whether the base ``name`` ends with a member, so that no member of a derived structure is put in its end."""
+        record = self.records.get(name)
+        placed = None if record is None else self.place(record, (*resolving, name))
+        if placed is None:
+            return False
+        if not placed[2]:
+            return self.is_empty(name)
+        last = max(placed[2], key=lambda item: placed[2][item])
+        node = next(item for item in record.members if str(item.name) == last)
+        size = self.member(node, RecordAttributes(), resolving)
+        return size is not None and placed[2][last] + size[0] == placed[0]
+
+    def offset(self, text, member):
+        """The offset of ``member``, ``a`` or ``a.b``, in the structure ``text``, or ``None``."""
+        total = 0
+        for name in str(member).split("."):
+            name = name.strip()
+            for _level in range(8):
+                if text not in self.aliases:
+                    break
+                text = str(self.aliases[text].alias_type).strip()
+            record = self.records.get(text)
+            placed = None if record is None else self.place(record, (text,))
+            if placed is None or name not in placed[2]:
+                return None
+            total += placed[2][name]
+            node = next(
+                item
+                for item in record.members
+                if str(getattr(item, "name", "")) == name
+            )
+            text = str(node.vtype).strip()
+        return total
+
+    def is_common(self, text):
+        """Whether every target gives the type ``text`` the size it has here, so that a call of it can stay."""
+        text = _EXTENTS.sub("", str(text)).strip()
+        words = [word for word in text.split() if word not in _DROPPED]
+        name = " ".join(words)
+        vector = _VECTOR.fullmatch(name)
+        return (
+            "*" not in text
+            and name not in self.records
+            and name not in self.aliases
+            and (vector is None or vector[2] != "3")
+        )
+
+
+def _operand_type(operand, layouts, types, function):
+    """The type that ``sizeof(operand)`` measures: the operand itself, or the type of the expression."""
+    if not isinstance(operand, str):
+        return types.type_of(operand, function)
+    declared = types.declared_type(operand.strip(), function)
+    if declared is not None:
+        return declared
+    element = _ELEMENT.fullmatch(operand)
+    if element is not None:
+        # The CUDA parser reads ``sizeof(a[0])`` as the size of an array type.
+        array = types.declared_type(element[1], function)
+        if array is not None:
+            for _extent in re.findall(r"\[", element[2]):
+                extents = _EXTENTS.search(array)
+                if extents is None:
+                    head, star, tail = array.rpartition("*")
+                    array = head + tail if star else ""
+                else:
+                    rest = re.sub(r"^\s*\[[^\[\]]*\]", "", extents[1])
+                    array = array[: extents.start()] + rest
+            return array or None
+    return operand
+
+
+def fold_record_sizes(program, types):
+    """Write the sizes, alignments and offsets that ``program`` asks of its structures; ``types`` is a ``TypeReader``."""
+    layouts = _Layouts(program)
+    functions = [
+        item
+        for name in ("functions", "kernels", "statements")
+        for item in getattr(program, name, None) or []
+        if isinstance(item, FunctionNode)
+    ]
+    for function in functions:
+        for node in walk(function.body):
+            for field, value in list(vars(node).items()):
+                if isinstance(value, list):
+                    for index, item in enumerate(value):
+                        value[index] = _folded(item, layouts, types, function)
+                elif isinstance(value, FunctionCallNode):
+                    setattr(node, field, _folded(value, layouts, types, function))
+
+
+def _folded(call, layouts, types, function):
+    if not isinstance(call, FunctionCallNode) or not isinstance(call.name, str):
+        return call
+    arguments = call.args or []
+    if call.name in _OFFSET_CALLS and len(arguments) == 2:
+        if not isinstance(arguments[0], str) or not isinstance(arguments[1], str):
+            return call
+        offset = layouts.offset(arguments[0].strip(), arguments[1])
+        return call if offset is None else str(offset)
+    index = _SIZE_CALLS.get(call.name)
+    if index is None or len(arguments) != 1:
+        return call
+    text = _operand_type(arguments[0], layouts, types, function)
+    if text is None or (index == 0 and layouts.is_common(text)):
+        return call
+    placed = layouts.layout(text)
+    return call if placed is None else str(placed[index])

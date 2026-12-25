@@ -63,6 +63,7 @@ from .parameter_defaults import parameter_default_suffix
 from .pointer_casts import crossgl_cast, referenced_type
 from .record_bases import flatten_base_structures
 from .record_operators import lower_record_operators
+from .record_sizes import fold_record_sizes
 from .static_functions import hoist_static_functions
 from .static_local_memory import hoist_static_locals
 from .static_members import hoist_static_members
@@ -338,6 +339,7 @@ class CudaToCrossGLConverter(
         self.output = []
         self.indent_level = 0
         instantiate_templates(ast_node)
+        fold_record_sizes(ast_node, TypeReader(ast_node))
         drop_unreferenced_functions(ast_node)
         resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)

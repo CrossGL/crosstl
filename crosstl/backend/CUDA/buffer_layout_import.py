@@ -50,7 +50,9 @@ __all__ = [
     "KernelBufferLayouts",
     "MemberPlacement",
     "RecordAttributes",
+    "declared_placement",
     "record_alignment",
+    "record_attributes",
 ]
 
 HLSL_STRUCTURED = "hlsl_structured"
@@ -112,6 +114,11 @@ class _Type:
     placements: tuple = ()  # the MemberPlacement of each member
 
 
+# What a structure can have besides layout attributes that moves its members.
+BIT_FIELD = "a bit-field width"
+VIRTUAL_TABLE = "a pointer to its virtual functions"
+
+
 @dataclass(frozen=True)
 class RecordAttributes:
     """The layout attributes of a record or of one of its members.
@@ -129,6 +136,9 @@ class RecordAttributes:
     def read(cls, attributes):
         alignment, pack, unmodelled = 0, 0, ""
         for attribute in attributes or ():
+            if attribute in (BIT_FIELD, VIRTUAL_TABLE):
+                unmodelled = unmodelled or attribute
+                continue
             for item in _attribute_items(re.sub(r"\s+", "", str(attribute))):
                 if "align" not in item.lower() and "pack" not in item.lower():
                     continue
@@ -175,6 +185,28 @@ class MemberPlacement:
 
 
 _PLAIN_MEMBER = MemberPlacement()
+
+
+def declared_placement(member):
+    """The :class:`MemberPlacement` of a structure member of the CUDA parser, from its ``layout_specifiers``."""
+    specifiers = getattr(member, "layout_specifiers", None)
+    if not specifiers:
+        return _PLAIN_MEMBER
+    return MemberPlacement(attributes=RecordAttributes.read(specifiers))
+
+
+def record_attributes(record):
+    """What changes the layout of ``record``: its attributes, and the table that its virtual functions need."""
+    attributes = list(getattr(record, "attributes", None) or [])
+    bases = getattr(record, "flattened_bases", None) or []
+    if getattr(record, "has_virtual_functions", False):
+        attributes.append(VIRTUAL_TABLE)
+    for base in bases:
+        attributes += [
+            f"packed base '{base.name}'" if "pack" in item else item
+            for item in record_attributes(base)
+        ]
+    return attributes
 
 
 @dataclass
@@ -341,7 +373,9 @@ class KernelBufferLayouts:
             unmodelled = unmodelled or _placement(member).attributes.unmodelled
         if unmodelled:
             unmodelled = (
-                f"its layout attribute {unmodelled} has no CrossGL buffer layout"
+                f"it has {unmodelled}, which no CrossGL buffer layout has"
+                if unmodelled in (BIT_FIELD, VIRTUAL_TABLE)
+                else f"its layout attribute {unmodelled} has no CrossGL buffer layout"
             )
         return _Struct(
             tuple(members), read.alignment, read.pack, unmodelled, bool(union)

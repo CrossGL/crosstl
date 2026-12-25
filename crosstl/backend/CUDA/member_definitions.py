@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["place_member_definitions"]
+__all__ = ["Tokens", "place_member_definitions", "split_list"]
 
 _WORD = re.compile(r"[A-Za-z_]\w*")
 _CLOSING = {"(": ")", "[": "]", "{": "}"}
 
 
-class _Tokens:
+class Tokens:
     """The tokens with a text of a program, and the places where they match."""
 
     def __init__(self, tokens, value):
@@ -57,7 +57,7 @@ class _Tokens:
         end = self.closing_angle(start + 1)
         if end is None:
             return [], start
-        parts = _split(self.text, start + 2, end - 1)
+        parts = split_list(self.text, start + 2, end - 1)
         names = []
         for begin, stop in parts:
             words = self.text[begin:stop]
@@ -66,7 +66,7 @@ class _Tokens:
         return names, end
 
 
-def _split(text, start, end):
+def split_list(text, start, end):
     """The ranges between the top-level commas of ``text[start:end]``."""
     parts, depth, begin = [], 0, start
     for index in range(start, end):
@@ -196,7 +196,7 @@ def _definitions(source, classes):
             if end is None:
                 index += 1
                 continue
-            names = ["".join(text[a:b]) for a, b in _split(text, at + 1, end - 1)]
+            names = ["".join(text[a:b]) for a, b in split_list(text, at + 1, end - 1)]
             at = end
         if text[at : at + 1] != ["::"]:
             index += 1
@@ -254,7 +254,7 @@ def _member_name(text, at):
 
 def _signature(text, start, end, renamed):
     signature = []
-    for begin, stop in _split(text, start, end):
+    for begin, stop in split_list(text, start, end):
         words, _stop = _parameter(text, begin, stop)
         signature.append(tuple(renamed.get(word, word) for word in words))
     return [] if signature == [("void",)] else signature
@@ -307,7 +307,7 @@ def place_member_definitions(tokens, value, renamed_token):
     """
     if not any(value(token) == "::" for token in tokens):
         return tokens
-    source = _Tokens(tokens, value)
+    source = Tokens(tokens, value)
     classes = _classes(source)
     if not classes:
         return tokens
@@ -352,9 +352,9 @@ def place_member_definitions(tokens, value, renamed_token):
             ]
 
         parameters = []
-        own = _split(text, opened + 1, closed - 1)
+        own = split_list(text, opened + 1, closed - 1)
         for (begin, stop), (first, last) in zip(
-            own, _split(text, declared[0] + 1, declared[1] - 1)
+            own, split_list(text, declared[0] + 1, declared[1] - 1)
         ):
             if parameters:
                 parameters.append(tokens[at[begin - 1]])

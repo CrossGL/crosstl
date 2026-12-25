@@ -313,6 +313,11 @@ class HipLookaheadMixin:
             if self.tokens[index].type in {"SIGNED", "UNSIGNED"}:
                 saw_integral_sign = True
             index += 1
+        while (
+            index < len(self.tokens)
+            and self.tokens[index].type in self.TYPE_PREFIX_TOKENS
+        ):
+            index += 1
 
         index = self.skip_newlines_at_pos(index)
         index = self.skip_cpp_attributes_at_pos(index)

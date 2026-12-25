@@ -131,6 +131,7 @@ class CudaAliasMixin:
         self.eat("LBRACE")
         members = self.parse_struct_members()
         self.eat("RBRACE")
+        attributes += [*self.skip_gnu_attributes(), *self.pragma_pack.attributes()]
 
         alias_name = tag_name
         if self.current_token[0] == "IDENTIFIER":
@@ -231,6 +232,7 @@ class CudaAliasMixin:
             before_index = self.current_index
             self.parse_cuda_declaration_attributes()
             attributes.extend(self.parse_alignment_attributes())
+            attributes.extend(self.skip_gnu_attributes())
             if self.current_index == before_index:
                 return attributes
 
@@ -258,6 +260,7 @@ class CudaAliasMixin:
             before_index = index
             index = self.skip_cuda_declaration_attributes_at_index(index)
             index = self.skip_alignment_attributes_at_index(index)
+            index = self.skip_gnu_attributes_at_index(index)
             if index == before_index:
                 return index
 

@@ -585,6 +585,7 @@ class _StructMethodLowering:
         context = _MemberContext(self, method)
         if "&" in str(function.return_type or ""):
             function.return_type = str(function.return_type).replace("&", " ").strip()
+        self.function_returns.setdefault(method.free_name, [function.return_type])
         receiver_type = (
             f"const {owner} &"
             if getattr(function, "struct_method_is_const", False)
