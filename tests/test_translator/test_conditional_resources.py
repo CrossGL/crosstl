@@ -264,3 +264,13 @@ def test_conditional_resource_execution_is_required():
     assert "pytest -q -n auto" in step
     assert "--basetemp=" in step and "--junitxml=" in step
     assert "--timeout-seconds 600" in step
+
+
+def test_a_constant_that_only_a_condition_names_is_declared(tmp_path):
+    # The host specializes every function constant of the kernel by its number.
+    path = tmp_path / "conditional.metal"
+    path.write_text(SOURCE.replace("if (use_left) { value += left[i]; }", ""))
+    code = translate(
+        str(path), "opengl", format_output=False, entry_point="conditional_resources"
+    )
+    assert "layout(constant_id = 2) const bool use_left" in code
