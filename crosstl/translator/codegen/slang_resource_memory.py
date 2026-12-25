@@ -118,8 +118,12 @@ def _argument_resource_name(argument):
     return None
 
 
+# The queries that the generator writes as calls of functions of its own.
+_HELPER_QUERIES = frozenset({"imageSize", "imageSamples"})
+
+
 def helper_resource_argument_names(ast, user_function_names):
-    """The names passed, whole or indexed, as an argument of a call to one of ``user_function_names``."""
+    """The names passed, whole or indexed, as an argument of a call to one of ``user_function_names`` or a size query."""
     names = set()
     for node in ast.walk():
         if not isinstance(node, FunctionCallNode):
@@ -127,7 +131,9 @@ def helper_resource_argument_names(ast, user_function_names):
         callee = node.function
         if isinstance(callee, IdentifierNode):
             callee = callee.name
-        if not isinstance(callee, str) or callee not in user_function_names:
+        if not isinstance(callee, str) or not (
+            callee in user_function_names or callee in _HELPER_QUERIES
+        ):
             continue
         for argument in node.arguments or []:
             name = _argument_resource_name(argument)

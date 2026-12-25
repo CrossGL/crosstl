@@ -53,6 +53,8 @@ class MetalBuiltinTableMixin:
         "while",
     }
     storage_texture_accesses = {"access::read", "access::write", "access::read_write"}
+    # A program that reads a level of an ``access::read`` texture (texture_levels.py).
+    read_textures_are_sampled = False
     unscoped_metal_type_constructors = {
         "long2",
         "long3",

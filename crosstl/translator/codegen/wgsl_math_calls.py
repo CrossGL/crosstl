@@ -74,6 +74,7 @@ class WGSLMathCallMixin:
             "min",
             "max",
             "clamp",
+            "saturate",
             "mix",
             "step",
             "smoothstep",
@@ -135,6 +136,7 @@ class WGSLMathCallMixin:
             "step",
             "smoothstep",
             "fma",
+            "saturate",
             "length",
             "distance",
             "dot",
@@ -699,6 +701,11 @@ class WGSLMathCallMixin:
             self._function_resource_member_parameters.get(function_name, {}),
         )
         parameters = list(getattr(function, "parameters", []) or [])
+        for parameter, argument in zip(parameters, arguments):
+            if id(parameter) in self._bare_texture_parameters:
+                self._replaced_companion_samplers.add(
+                    self.companion_sampler_name(argument)
+                )
         reference_parameters = {
             index: parameter
             for index, parameter in enumerate(parameters)

@@ -131,8 +131,9 @@ def _child_list(node):
     append = children.append
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
-    for field, value in vars(node).items():
-        if field in _CHILD_FIELD_EXCLUSIONS:
+    for field, value in node.__dict__.items():
+        # Most attributes are unset, or are empty lists, and a node is always true.
+        if not value or field in _CHILD_FIELD_EXCLUSIONS:
             continue
         kind = kinds.get(type(value))
         if kind is None:

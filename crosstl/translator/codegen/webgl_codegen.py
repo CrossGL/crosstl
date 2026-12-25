@@ -10,6 +10,7 @@ from ..ast import (
     StageMap,
     TernaryOpNode,
 )
+from ..semantics.glsl_es_level_clamps import lower_es_level_clamps
 from ..semantics.glsl_es_level_queries import lower_es_level_queries
 from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
 from ..semantics.webgl_buffer_textures import (
@@ -746,6 +747,7 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
             record["uniform"] for record in buffer_textures
         }
         widen_one_dimensional_textures(ast)
+        lower_es_level_clamps(ast, "webgl")
         lower_es_level_queries(ast)
         if target_stage is not None:
             ast = without_unused_resources(ast, self.is_unsupported_webgl_resource)

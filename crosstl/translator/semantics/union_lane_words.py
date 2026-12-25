@@ -1,0 +1,290 @@
+"""8- and 16-bit lane views of a union, read and written through the 32-bit words of its storage.
+
+:mod:`.union_word_views` leaves every narrow member of a union as an array of lanes, ``float16 h[2]`` beside
+``uint w``. HLSL and GLSL output read such an array themselves. SPIR-V, WGSL, Slang, Rust and Mojo output store a
+union as 32-bit words (:mod:`..codegen.spirv_union_storage`) and refused each lane:
+
+.. code-block:: c
+
+    x = u.h[1];       ->   x = float16(unpackHalf2x16(u.w >> 16u).x);
+    u.h[i] = y;       ->   u.w = (u.w & ~(65535u << s)) | (packHalf2x16(vec2(float(y), 0.0)) & 65535u) << s;
+
+:func:`read_union_lanes` writes them so where every use of a view is one lane that is read, or assigned in a statement
+of its own with an index that can be evaluated twice. Byte order is little-endian, which ``@union_layout`` requires.
+A union with any other use keeps its views, and the generator names the one it cannot carry.
+"""
+
+from __future__ import annotations
+
+from .. import ast as A
+from ..codegen.union_layout import LANE_ELEMENTS
+from .hub_types import call_name, element_type_node
+from .rewrite import call, child_slots, clone, get_child, set_child
+from .union_word_views import (
+    _attribute,
+    _int,
+    _layout,
+    _Rewriter,
+    _side_effect_free,
+    _type_name,
+    _Unions,
+)
+
+__all__ = ["TARGETS", "read_union_lanes"]
+
+TARGETS = frozenset({"mojo", "rust", "slang", "spirv", "vulkan", "wgsl"})
+_LANES = frozenset({"float16", "int16", "uint16", "int8", "uint8"})
+_WORDS = "crossgl_words"
+
+
+def _uint(value):
+    return A.LiteralNode(value, A.PrimitiveType("uint"))
+
+
+def _binary(left, operator, right):
+    """``left operator right``, computed here for literals."""
+    first, second = _int(left), _int(right)
+    if isinstance(left, A.LiteralNode) and isinstance(right, A.LiteralNode):
+        value = {
+            "&": first & second,
+            ">>": first >> second,
+            "*": first * second,
+            "-": first - second,
+        }.get(operator)
+        if value is not None:
+            return _uint(value)
+    if isinstance(right, A.LiteralNode) and second == 0 and operator in ("<<", ">>"):
+        return left
+    return A.BinaryOpNode(left, operator, right)
+
+
+def _lane_views(struct):
+    """``{member name: (element, bits)}`` of the lane arrays of a union that covers whole words."""
+    layout = _layout(struct, "union_layout", 4)
+    if layout is None or layout[0] not in (4, 8, 16):
+        return {}
+    views = {}
+    for member in struct.members or []:
+        if not isinstance(member.member_type, A.ArrayType):
+            continue
+        element = LANE_ELEMENTS.get(_type_name(member.member_type.element_type))
+        if element is None or element[0] not in _LANES:
+            continue
+        if _int(member.member_type.size) == layout[0] * 8 // element[1]:
+            views[member.name] = element
+    return views
+
+
+class _Uses(_Rewriter):
+    """The lanes a program reads and writes, and the unions with a use that words cannot carry."""
+
+    def __init__(self, program, unions, target, views):
+        super().__init__(program, unions, target)
+        self.views = views
+        self.names = {name for members in views.values() for name in members}
+        self.reads, self.writes, self.kept = [], [], set()
+        self.lanes = set()
+        self.statements = set()
+
+    def _view(self, node):
+        """``(union, element, bits)`` of the lane view ``node`` names."""
+        if not isinstance(node, A.MemberAccessNode) or node.member not in self.names:
+            return None
+        union = self._struct_of(node.object_expr)
+        element = self.views.get(union, {}).get(node.member)
+        return (union, *element) if element is not None else None
+
+    def _walk(self, node):
+        if node is None or isinstance(node, (A.FunctionNode, A.StructNode)):
+            return
+        scoped = isinstance(node, (A.BlockNode, A.ForNode))
+        if scoped:
+            self.scope.push()
+        self._visit(node)
+        for field, key in list(child_slots(node)):
+            self._walk(get_child(node, field, key))
+        if isinstance(node, A.VariableNode):
+            self.scope.declare(node.name, node.var_type)
+        if scoped:
+            self.scope.pop()
+
+    def _visit(self, node):
+        if isinstance(node, A.FunctionCallNode) and node.arguments:
+            self._visit_constructor(call_name(node), node.arguments)
+        elif isinstance(node, A.ConstructorNode) and node.arguments:
+            self._visit_constructor(_type_name(node.constructor_type), node.arguments)
+        elif isinstance(node, A.VariableNode) and isinstance(
+            node.initial_value, A.ArrayLiteralNode
+        ):
+            self._visit_braces(node.var_type)
+        if isinstance(node, A.BlockNode):
+            self.statements.update(
+                id(getattr(statement, "expression", statement))
+                for statement in node.statements or []
+            )
+        if isinstance(node, A.AssignmentNode) and id(node) in self.statements:
+            self._visit_write(node)
+        for field, key in list(child_slots(node)):
+            child = get_child(node, field, key)
+            if isinstance(child, A.ArrayAccessNode) and id(child) not in self.lanes:
+                view = self._view(child.array_expr)
+                if view is None:
+                    continue
+                self.lanes.add(id(child.array_expr))
+                role = self._role(node, field)
+                if role != "value" or not _side_effect_free(child):
+                    self.kept.add(view[0])
+                else:
+                    self.reads.append((node, field, key, child, view))
+            elif id(child) not in self.lanes:
+                view = self._view(child)
+                if view is not None:
+                    self.kept.add(view[0])
+
+    def _visit_constructor(self, name, arguments):
+        """A union initializer sets the first member, which must stay the first."""
+        views = self.views.get(name)
+        if views and self.unions.structs[name].members[0].name in views:
+            self.kept.add(name)
+
+    def _visit_braces(self, declared):
+        while element_type_node(declared) is not None:
+            declared = element_type_node(declared)
+        self._visit_constructor(_type_name(declared), None)
+
+    def _visit_write(self, assignment):
+        target = assignment.target
+        if not isinstance(target, A.ArrayAccessNode):
+            return
+        view = self._view(target.array_expr)
+        if view is None:
+            return
+        self.lanes.update((id(target), id(target.array_expr)))
+        if not _side_effect_free(target):
+            self.kept.add(view[0])
+            return
+        self.writes.append((assignment, view))
+
+
+def _place(access, bits, words):
+    """``(word, shift)`` of the lane ``access`` selects; ``words`` is ``(member, count)``."""
+    member, count = words
+    index = access.index_expr
+    index = (
+        _uint(_int(index))
+        if isinstance(index, A.LiteralNode)
+        else call("uint", [clone(index)])
+    )
+    word = A.MemberAccessNode(clone(access.array_expr.object_expr), member)
+    per_word = 32 // bits
+    if count > 1:
+        step = _uint({2: 1, 4: 2}[per_word])
+        word = A.ArrayAccessNode(word, _binary(clone(index), ">>", step))
+    lane = _binary(index, "&", _uint(per_word - 1))
+    return word, _binary(lane, "*", _uint(bits))
+
+
+def _read(access, element, bits, words):
+    word, shift = _place(access, bits, words)
+    if element == "float16":
+        halves = call("unpackHalf2x16", [_binary(word, ">>", shift)])
+        return call("float16", [A.MemberAccessNode(halves, "x")])
+    if element.startswith("int"):
+        top = _binary(_uint(32 - bits), "-", shift)
+        moved = call("int", [_binary(word, "<<", top)])
+        return call(element, [A.BinaryOpNode(moved, ">>", _uint(32 - bits))])
+    mask = _uint((1 << bits) - 1)
+    return call(element, [A.BinaryOpNode(_binary(word, ">>", shift), "&", mask)])
+
+
+def _bits_of(value, element):
+    if element == "float16":
+        zero = A.LiteralNode(0.0, A.PrimitiveType("float"))
+        return call("packHalf2x16", [call("vec2", [call("float", [value]), zero])])
+    return call("uint", [value])
+
+
+def _write(assignment, element, bits, words):
+    access, value = assignment.target, assignment.value
+    if assignment.operator != "=":
+        value = A.BinaryOpNode(
+            _read(access, element, bits, words), assignment.operator[:-1], value
+        )
+        value = call(element, [value])
+    word, shift = _place(access, bits, words)
+    mask = _uint((1 << bits) - 1)
+    lane = A.BinaryOpNode(_bits_of(value, element), "&", mask)
+    kept = A.UnaryOpNode("~", _binary(clone(mask), "<<", clone(shift)))
+    assignment.target = word
+    assignment.operator = "="
+    assignment.value = A.BinaryOpNode(
+        A.BinaryOpNode(clone(word), "&", kept), "|", _binary(lane, "<<", shift)
+    )
+
+
+def _word_member(struct):
+    """``(name, count)`` of the union's view as unsigned words, declared where it has none."""
+    size = _layout(struct, "union_layout", 4)[0]
+    count = size // 4
+    names = {member.name for member in struct.members}
+    for member in struct.members:
+        held = member.member_type
+        if count == 1 and _type_name(held) == "uint":
+            return member.name, count
+        if (
+            count > 1
+            and isinstance(held, A.ArrayType)
+            and _type_name(held.element_type) == "uint"
+            and _int(held.size) == count
+        ):
+            return member.name, count
+    name = _WORDS
+    while name in names:
+        name += "_"
+    held = A.PrimitiveType("uint")
+    if count > 1:
+        held = A.ArrayType(held, A.LiteralNode(count, A.PrimitiveType("int")))
+    arguments = [A.LiteralNode(v, A.PrimitiveType("int")) for v in (0, size, 4)]
+    struct.members.append(
+        A.StructMemberNode(
+            name, held, attributes=[A.AttributeNode("union_member_layout", arguments)]
+        )
+    )
+    return name, count
+
+
+def read_union_lanes(program, target) -> int:
+    """Read and write the lane views of ``program``'s unions through words; returns the rewritten uses."""
+    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+        return 0
+    unions = [
+        node
+        for node in getattr(program, "structs", None) or []
+        if _attribute(node, "union_layout") is not None
+    ]
+    views = {struct.name: _lane_views(struct) for struct in unions}
+    views = {name: members for name, members in views.items() if members}
+    if not views:
+        return 0
+    known = _Unions(program)
+    uses = _Uses(program, known, target, views)
+    uses.run_program()
+    words = {
+        name: _word_member(known.structs[name])
+        for name in views
+        if name not in uses.kept
+    }
+    changed = 0
+    # A lane read inside the index or value of another use comes later in the walk, so inner uses change first.
+    for parent, field, key, access, (union, element, bits) in reversed(uses.reads):
+        if union in words:
+            set_child(parent, field, key, _read(access, element, bits, words[union]))
+            changed += 1
+    for assignment, (union, element, bits) in uses.writes:
+        if union in words:
+            _write(assignment, element, bits, words[union])
+            changed += 1
+    for name in words:
+        struct = known.structs[name]
+        struct.members = [m for m in struct.members if m.name not in views[name]]
+    return changed

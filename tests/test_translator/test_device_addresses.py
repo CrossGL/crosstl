@@ -684,4 +684,4 @@ def test_an_address_needs_a_target_with_device_memory(tmp_path):
     path = tmp_path / "source.hlsl"
     path.write_text(HLSL_POINTERS + HLSL_PROGRAMS["structures"] + "}\n")
     with pytest.raises(TranslationDiagnostic, match="64-bit address"):
-        crosstl.translate(str(path), backend="metal", format_output=False)
+        crosstl.translate(str(path), backend="wgsl", format_output=False)

@@ -11,7 +11,7 @@ The struct-template pass replaces ``typename key_of<float>::type`` with ``uint``
 template. An explicit specialization is a struct of the source already ([temp.expl.spec]/1), which that pass leaves
 alone, so ``typename key_of<half>::type`` stayed as text: a constraint over it could not be decided, and an expression
 such as ``typename key_of<half>::type(0)`` is no expression the parser reads. This pass replaces the name of a member
-type whose target is a built-in scalar or vector type. Any other target needs the lookup of its scope and is left to
+type whose target is a built-in scalar, vector or matrix type. Any other target needs the lookup of its scope and is left to
 the passes that have it.
 """
 
@@ -29,7 +29,9 @@ _SPECIALIZATION_RE = re.compile(
 )
 _BUILTIN_TYPE = (
     r"(?:(?:bool|char|uchar|short|ushort|int|uint|long|ulong|half|float|bfloat)[2-4]?"
-    r"|u?int(?:8|16|32|64)_t|size_t|ptrdiff_t)"
+    r"|u?int(?:8|16|32|64)_t|size_t|ptrdiff_t"
+    r"|(?:float|half)[2-4]x[2-4]|simdgroup_b?(?:float|half)8x8"
+    r"|simdgroup_matrix\s*<\s*(?:float|half|bfloat)\s*,\s*8\s*,\s*8\s*>)"
 )
 _MEMBER_ALIAS_RE = re.compile(
     rf"\busing\s+(?P<name>[A-Za-z_]\w*)\s*=\s*(?:metal\s*::\s*)?(?P<target>{_BUILTIN_TYPE})\s*;"

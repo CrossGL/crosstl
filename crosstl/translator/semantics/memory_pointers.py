@@ -98,6 +98,7 @@ from .memory_views import (
     word_kind,
 )
 from .pointer_addresses import address_conversion, byte_terms, refuse_addresses
+from .reference_targets import aim_references
 from .rewrite import child_slots, get_child, is_pure, set_child
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
@@ -1893,6 +1894,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
         return None
     drop_constant_branches(work)
     separate_pointer_names(work)
+    aim_references(work)
     _point_references(work)
     _index_pointer_parameters(work)
     _index_addressed_loads(work)
