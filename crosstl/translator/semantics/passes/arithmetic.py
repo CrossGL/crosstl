@@ -28,6 +28,7 @@ from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
 from ..rule_table import source_families
+from ..small_float_conversions import write_small_float_conversions
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
 from ..unsigned_promotion import promote_unsigned_operands
@@ -52,6 +53,8 @@ def run(program, report, entry_point=None) -> None:
     write_compound_conversions(program, report.source, report.target)
     promote_unsigned_operands(program, report.source, report.target)
     narrow_double_arithmetic(program, report.target)
+    if report.may_use_part("half", "f16", "float16"):
+        write_small_float_conversions(program, report.target)
     legalize_bfloat16(program, report.source, report.target)
     if report.target in HALF_TARGETS:
         rename_half_overloads(program, report.target)
