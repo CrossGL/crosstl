@@ -1,4 +1,4 @@
-"""Constant-buffer references of kernels as buffers of one element, for targets that receive them as a pointer.
+"""Constant-buffer references as buffers of one element, for targets that receive a pointer or limit constant buffers.
 
 An MSL kernel's ``constant Light& light [[buffer(1)]]`` is the address of one ``Light`` that the host wrote in MSL's
 layout, where a ``float3`` takes 16 bytes (MSL 3.2 section 2.2). CrossGL marks the parameter
@@ -13,6 +13,9 @@ reference whose members the target's own structure puts at the same bytes stays 
 
 The importer marks a reference that every other target lays out as MSL does ``@ host_layout(metal)``: for CUDA and HIP
 it reads like ``@ buffer_layout(metal)``, and for the others the mark is dropped.
+
+A Direct3D constant buffer holds 65,536 bytes (:mod:`.constant_buffer_size`). HLSL output reads a larger reference of an
+entry point from such a buffer too, so the host binds it as a shader resource view.
 """
 
 from __future__ import annotations
@@ -20,15 +23,19 @@ from __future__ import annotations
 from .. import ast as A
 from ..codegen.glsl_block_layout import declared_buffer_layout
 from ..codegen.hlsl_entry_arguments import rename_references
+from .constant_buffer_size import CONSTANT_BUFFER_LIMIT
 from .constant_reference_layouts import (
     ConstantReferenceLayoutError,
     is_constant_reference,
 )
 from .hub_types import iter_functions
 from .rewrite import call, child_slot_list, get_child, set_child
+from .scoped_walk import program_stages
 from .structured_layouts import (
     CUDA_TARGETS,
+    HLSL_TARGETS,
     StructuredLayoutUnsupportedError,
+    element_stride,
     layouts_agree,
 )
 
@@ -84,12 +91,59 @@ def _settle_host_layout(parameter, reads):
     parameter.attributes = kept
 
 
+def _declare_as_buffer(function, parameter, element):
+    """Make the reference ``parameter`` a buffer of ``element``, and each use of it the buffer's only element."""
+    rename_references(function, {parameter.name: _PLACEHOLDER})
+    parameter.name = _unshadowed(parameter.name, function)
+    _load_elements(function.body, parameter.name)
+    parameter.param_type = A.NamedType("StructuredBuffer", [element])
+
+
+def _exceeds_constant_buffer(program, parameter, function, cache):
+    """Whether the host writes more bytes for a constant reference than a Direct3D constant buffer holds."""
+    if not is_constant_reference(parameter):
+        return False
+    attributes = getattr(parameter, "attributes", None) or []
+    layout = declared_buffer_layout(attributes)
+    if any(str(item.name).lower() == _HOST_LAYOUT for item in attributes):
+        layout = "metal"
+    element = parameter.param_type.referenced_type
+    context = f"constant reference '{parameter.name}' of '{function.name}'"
+    try:
+        rules = _SOURCE_RULES.get(layout, "std430")
+        stride = element_stride(program, element, rules, context, cache)
+    except StructuredLayoutUnsupportedError:
+        return False
+    return stride > CONSTANT_BUFFER_LIMIT
+
+
+def _declare_large_references(program) -> int:
+    """Turn the constant references of entry points that no constant buffer holds into buffers."""
+    cache, changed = {}, 0
+    for stage in program_stages(program):
+        function = stage.entry_point
+        for parameter in getattr(function, "parameters", None) or []:
+            if not _exceeds_constant_buffer(program, parameter, function, cache):
+                continue
+            _settle_host_layout(parameter, True)
+            if declared_buffer_layout(parameter.attributes) is None:
+                mark = A.AttributeNode("buffer_layout", [A.IdentifierNode("std430")])
+                parameter.attributes = [*(parameter.attributes or []), mark]
+            _declare_as_buffer(
+                function, parameter, parameter.param_type.referenced_type
+            )
+            changed += 1
+    return changed
+
+
 def declare_constant_references_as_buffers(program, target) -> int:
     """Turn the marked constant references that ``target`` lays out differently into buffers; returns how many."""
     if not isinstance(program, A.ShaderNode):
         return 0
     reads = str(target or "") in CUDA_TARGETS
     cache, changed = {}, 0
+    if str(target or "") in HLSL_TARGETS:
+        changed = _declare_large_references(program)
     for function in iter_functions(program):
         for parameter in getattr(function, "parameters", None) or []:
             _settle_host_layout(parameter, reads)
@@ -110,9 +164,6 @@ def declare_constant_references_as_buffers(program, target) -> int:
                     f"{context}: its {layout} layout has no form in {target} output ({error})",
                     target=target,
                 ) from error
-            rename_references(function, {parameter.name: _PLACEHOLDER})
-            parameter.name = _unshadowed(parameter.name, function)
-            _load_elements(function.body, parameter.name)
-            parameter.param_type = A.NamedType("StructuredBuffer", [element])
+            _declare_as_buffer(function, parameter, element)
             changed += 1
     return changed

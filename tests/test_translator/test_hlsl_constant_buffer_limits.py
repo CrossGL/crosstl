@@ -1,4 +1,4 @@
-"""Constant data larger than a Direct3D constant buffer is refused for HLSL instead of emitting an invalid cbuffer."""
+"""Constant data larger than a Direct3D constant buffer: a structured buffer for a reference, a refusal for a block."""
 
 import shutil
 import subprocess
@@ -30,20 +30,7 @@ def translate(tmp_path, source, backend, suffix=".metal"):
     return crosstl.translate(str(path), backend=backend, format_output=False)
 
 
-def test_metal_constant_data_over_64_kib_is_refused_for_hlsl(tmp_path):
-    # 1000 items of 80 bytes: DXC rejected the cbuffer ("CBuffer size is 80068 bytes, exceeding maximum of 65536").
-    source = METAL.format(count=1000)
-    with pytest.raises(ConstantBufferTooLargeError) as raised:
-        translate(tmp_path, source, "directx")
-    assert raised.value.buffer_name == "frame" and raised.value.size >= 80068
-    assert raised.value.code == "project.translate.directx-constant-buffer-too-large"
-    for backend in ("opengl", "vulkan", "metal"):
-        translate(tmp_path, source, backend)
-
-
-def test_constant_data_under_the_limit_stays_a_constant_buffer(tmp_path):
-    hlsl = translate(tmp_path, METAL.format(count=600), "directx")
-    assert "ConstantBuffer<Frame> frame : register(b1);" in hlsl
+def assert_dxc_accepts(tmp_path, hlsl):
     if shutil.which("dxc"):
         (tmp_path / "out.hlsl").write_text(hlsl)
         result = subprocess.run(
@@ -55,6 +42,19 @@ def test_constant_data_under_the_limit_stays_a_constant_buffer(tmp_path):
         assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_metal_constant_data_over_64_kib_is_read_from_a_structured_buffer(tmp_path):
+    # 1000 items of 80 bytes: DXC rejected the cbuffer ("CBuffer size is 80068 bytes, exceeding maximum of 65536").
+    hlsl = translate(tmp_path, METAL.format(count=1000), "directx")
+    assert "StructuredBuffer<uint> frame : register(t1);" in hlsl
+    assert_dxc_accepts(tmp_path, hlsl)
+
+
+def test_constant_data_under_the_limit_stays_a_constant_buffer(tmp_path):
+    hlsl = translate(tmp_path, METAL.format(count=600), "directx")
+    assert "ConstantBuffer<Frame> frame : register(b1);" in hlsl
+    assert_dxc_accepts(tmp_path, hlsl)
+
+
 def test_large_glsl_uniform_blocks_are_refused_for_hlsl(tmp_path):
     source = (
         "#version 450\n"
@@ -62,8 +62,11 @@ def test_large_glsl_uniform_blocks_are_refused_for_hlsl(tmp_path):
         "layout(location = 0) out vec4 color;\n"
         "void main() { color = table.rows[int(gl_FragCoord.x)]; }\n"
     )
-    with pytest.raises(ConstantBufferTooLargeError):
+    with pytest.raises(ConstantBufferTooLargeError) as raised:
         translate(tmp_path, source, "directx", ".frag")
+    assert raised.value.size == 80000
+    assert raised.value.code == "project.translate.directx-constant-buffer-too-large"
+    translate(tmp_path, source, "opengl", ".frag")
 
 
 @pytest.mark.parametrize(

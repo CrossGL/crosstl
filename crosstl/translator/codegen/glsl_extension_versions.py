@@ -40,6 +40,7 @@ EXTENSION_VERSION_FLOORS = {
     "GL_ARB_sparse_texture_clamp": 450,
     "GL_EXT_fragment_invocation_density": 450,
     "GL_EXT_fragment_shader_barycentric": 450,
+    "GL_EXT_mesh_shader": 450,
     "GL_EXT_nonuniform_qualifier": 400,
     "GL_EXT_shader_atomic_float": 440,
     "GL_EXT_shader_realtime_clock": 450,
@@ -50,7 +51,10 @@ EXTENSION_VERSION_FLOORS = {
 # Satisfied by every GLSL ES version this generator writes.
 _ANY_ES = 300
 # Extension -> the lowest GLSL ES version, where glslang wants a later one than the extension says.
-ES_EXTENSION_VERSION_FLOORS = {"GL_EXT_texture_shadow_lod": 320}
+ES_EXTENSION_VERSION_FLOORS = {
+    "GL_EXT_mesh_shader": 320,
+    "GL_EXT_texture_shadow_lod": 320,
+}
 
 
 def extension_floor_requirements(extensions):

@@ -187,7 +187,8 @@ void main() { color = texture(nonuniformEXT(sampler2D(tex[i], s)), uv); }
     code = _translate(tmp_path, source, "frag", target)
 
     if target == "opengl":
-        assert "texture(tex[nonuniformEXT(i)], uv)" in code
+        assert "cgl_nonuniform_tex(int(i), uv)" in code
+        assert "texture(tex[nonuniformEXT(element)], a2)" in code
         _check(tmp_path, code)
     elif target == "hlsl":
         assert "tex[NonUniformResourceIndex(input.i)].Sample(s, input.uv)" in code
