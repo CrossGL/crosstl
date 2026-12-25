@@ -30,6 +30,7 @@ from ..fragment_rate_barycentrics import (
 )
 from ..geometry_streams import lower_geometry_streams
 from ..glsl_mesh_stages import raise_glsl_mesh_stages
+from ..group_arrays import join_group_arrays
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
 from ..hlsl_tess_factors import fit_tess_factors_to_domain
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
@@ -116,6 +117,7 @@ def run(program, report, entry_point=None) -> None:
     lower_atomic_counters(program, report.target)
     lower_buffer_objects(program, report.target)
     ask_host_for_buffer_identity(program, report.target)
+    join_group_arrays(program, report.target)
     gather_chosen_locals(program, report.target)
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
