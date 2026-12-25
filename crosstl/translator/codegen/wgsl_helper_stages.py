@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from .call_graph import CallGraph
 from .stage_utils import normalize_stage_name
-from .wgsl_workgroup_stages import WORKGROUP_STAGES
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 
 __all__ = ["helper_stage_names"]
 

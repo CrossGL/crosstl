@@ -37,7 +37,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import TranslationRefusal
-from .wgsl_workgroup_stages import WORKGROUP_STAGES
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 
 __all__ = [
     "EntryOutputLoweringError",

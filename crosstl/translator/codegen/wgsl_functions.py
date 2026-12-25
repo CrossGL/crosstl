@@ -16,8 +16,8 @@ from .wgsl_stage_io import (
     interpolation_qualifiers,
     with_interpolation,
 )
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 from .wgsl_subgroup_operations import wgsl_wave_builtin_inputs
-from .wgsl_workgroup_stages import WORKGROUP_STAGES
 
 
 class WGSLFunctionMixin:

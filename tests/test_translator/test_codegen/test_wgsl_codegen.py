@@ -3226,7 +3226,8 @@ def test_wgsl_packed_dot4add_requires_three_arguments():
         "geometry",
         "tessellation_control",
         "tessellation_evaluation",
-        "ray_generation",
+        "ray_intersection",
+        "ray_callable",
     ),
 )
 def test_wgsl_codegen_rejects_non_webgpu_stage_targets(stage):

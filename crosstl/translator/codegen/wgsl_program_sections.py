@@ -32,7 +32,10 @@ from .wgsl_enums import (
     generate_enum_constants,
     split_enums,
 )
-from .wgsl_extension_inputs import extension_input_directives
+from .wgsl_extension_inputs import (
+    RAY_PIPELINE_ENABLE_DIRECTIVE,
+    extension_input_directives,
+)
 from .wgsl_frexp_modf import (
     wgsl_frexp_modf_helpers,
 )
@@ -562,5 +565,14 @@ class WGSLProgramSectionMixin:
             if used
         ]
         enable_directives += extension_input_directives(lines)
+        if RAY_PIPELINE_ENABLE_DIRECTIVE in enable_directives and not any(
+            ": ray_query" in line for line in lines
+        ):
+            # An acceleration structure needs one of the two ray extensions.
+            enable_directives = [
+                directive
+                for directive in enable_directives
+                if directive != RAY_QUERY_ENABLE_DIRECTIVE
+            ]
         if enable_directives:
             lines[1:1] = ["", *enable_directives]

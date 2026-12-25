@@ -27,7 +27,7 @@ from .wgsl_stage_io import (
     entry_parameter_locations,
     refuse_unmapped_system_semantic,
 )
-from .wgsl_workgroup_stages import WORKGROUP_STAGES, workgroup_stage_attributes
+from .wgsl_stage_kinds import WORKGROUP_STAGES, stage_attributes
 
 
 class WGSLStageInterfaceMixin:
@@ -102,7 +102,7 @@ class WGSLStageInterfaceMixin:
         )
         self._current_function_return_type = getattr(entry_point, "return_type", None)
         try:
-            attributes = workgroup_stage_attributes(self, stage_node, stage_name)
+            attributes = stage_attributes(self, stage_node, stage_name)
             if stage_name in WORKGROUP_STAGES:
                 attributes.append(self.generate_workgroup_size_attribute(stage_node))
             stage_resource_parameter_ids = {

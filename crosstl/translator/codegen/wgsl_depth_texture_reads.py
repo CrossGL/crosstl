@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..refusals import WGSLRefusal
-from .wgsl_workgroup_stages import WORKGROUP_STAGES
+from .wgsl_stage_kinds import EXPLICIT_LEVEL_STAGES
 
 __all__ = [
     "wgsl_depth_texture_component",
@@ -30,7 +30,7 @@ _LOOKUPS = {
     "textureoffset": ("offset",),
     "texturelodoffset": ("level", "offset"),
 }
-_NO_DERIVATIVES = WORKGROUP_STAGES | {"vertex"}
+_NO_DERIVATIVES = EXPLICIT_LEVEL_STAGES | {"vertex"}
 _WITHOUT_FORM = frozenset({"texturegrad", "texturegradoffset"})
 
 

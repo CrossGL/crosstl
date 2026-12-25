@@ -101,10 +101,11 @@ Extensions of wgpu
 ------------------
 
 The WGSL specification has no ray queries, barycentric weights, per-vertex fragment
-inputs, draw index, or mesh and task stages. For a program that uses them the output
-names the extension of wgpu (naga) that has them, such as ``enable wgpu_ray_query;``,
+inputs, draw index, or mesh, task and ray tracing stages. For a program that uses them
+the output names the extension of wgpu (naga) that has them, such as ``enable wgpu_ray_query;``,
 ``enable wgpu_per_vertex;``, ``enable draw_index;`` or ``enable wgpu_mesh_shader;``.
-Such a module needs the matching wgpu feature and does not run in a browser.
+naga traces rays with hit group offset, stride and miss shader 0 only, and has no
+intersection or callable shaders; other uses are refused. Such a module needs the matching wgpu feature and does not run in a browser.
 
 8- and 16-Bit Storage Buffers
 -----------------------------

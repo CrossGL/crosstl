@@ -26,6 +26,7 @@ from ..ast import (
     PointerType,
     RangeNode,
     RayQueryOpNode,
+    RayTracingOpNode,
     ReturnNode,
     StructMemberNode,
     StructNode,
@@ -153,11 +154,17 @@ from .wgsl_program_sections import WGSLProgramSectionMixin
 from .wgsl_projective_textures import divide_projective_coordinates
 from .wgsl_rasterizer_ordered import refuse_rasterizer_ordered_resources
 from .wgsl_ray_queries import generate_ray_query_operation, ray_query_operation_type
+from .wgsl_ray_stages import (
+    RAY_SIGNED_IDENTIFIERS,
+    RAY_STAGE_BUILTINS,
+    generate_ray_tracing_operation,
+)
 from .wgsl_reference_argument_copies import WGSLReferenceArgumentCopiesMixin
 from .wgsl_resource_arrays import WGSLResourceArrayMixin
 from .wgsl_specialization_constants import WGSLSpecializationPlan
 from .wgsl_specialized_workgroup_size import WorkgroupSizeOverrides
 from .wgsl_stage_interfaces import WGSLStageInterfaceMixin
+from .wgsl_stage_kinds import RAY_STAGES, WORKGROUP_INPUT_BUILTINS, WORKGROUP_STAGES
 from .wgsl_stage_member_writes import constant_stage_matrix_column
 from .wgsl_statements import WGSLStatementMixin
 from .wgsl_storage_textures import WGSLStorageTextureMixin
@@ -183,7 +190,6 @@ from .wgsl_vector_initializers import (
 )
 from .wgsl_workgroup_locals import hoist_workgroup_locals
 from .wgsl_workgroup_size_inputs import lower_workgroup_size_inputs
-from .wgsl_workgroup_stages import WORKGROUP_INPUT_BUILTINS, WORKGROUP_STAGES
 
 
 class WGSLAggregateInitializerError(ValueError):
@@ -241,21 +247,13 @@ class WGSLCodeGen(
 ):
     """Generate WebGPU WGSL output from CrossGL ASTs."""
 
-    SUPPORTED_STAGE_NAMES = {"vertex", "fragment", *WORKGROUP_STAGES}
+    SUPPORTED_STAGE_NAMES = {"vertex", "fragment", *WORKGROUP_STAGES, *RAY_STAGES}
     UNSUPPORTED_STAGE_NAMES = {
         "geometry",
         "tessellation_control",
         "tessellation_evaluation",
-        "ray_generation",
-        "raygen",
         "ray_intersection",
         "intersection",
-        "ray_any_hit",
-        "any_hit",
-        "ray_closest_hit",
-        "closest_hit",
-        "ray_miss",
-        "miss",
         "ray_callable",
         "callable",
     }
@@ -382,6 +380,7 @@ class WGSLCodeGen(
             "gl_PrimitiveID",
             "gl_DrawID",
             "gl_DrawIDARB",
+            *RAY_SIGNED_IDENTIFIERS,
         }
     )
     WORKGROUP_SIZE_IDENTIFIER_ALIASES = {"gl_WorkGroupSize"}
@@ -481,6 +480,7 @@ class WGSLCodeGen(
         "compute": WORKGROUP_INPUT_BUILTINS,
         "mesh": WORKGROUP_INPUT_BUILTINS | {"draw_index"},
         "task": WORKGROUP_INPUT_BUILTINS | {"draw_index"},
+        **RAY_STAGE_BUILTINS,
     }
     RESOURCE_TYPE_NAMES = {
         "image1d",
@@ -1621,6 +1621,8 @@ class WGSLCodeGen(
             return wgsl_wave_operation(self, expr)
         if isinstance(expr, RayQueryOpNode):
             return generate_ray_query_operation(self, expr)
+        if isinstance(expr, RayTracingOpNode):
+            return generate_ray_tracing_operation(self, expr)
         if isinstance(expr, AssignmentNode):
             self.reject_unordered_side_effect(expr)
         raise WGSLRefusal(

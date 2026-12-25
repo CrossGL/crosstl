@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 from .wgsl_stage_io import WGSLStageIOUnsupportedError, refuse_unmapped_system_semantic
-from .wgsl_workgroup_stages import WORKGROUP_STAGES
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 
 __all__ = ["refuse_misplaced_builtins"]
 

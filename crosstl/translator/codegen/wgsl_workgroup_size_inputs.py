@@ -16,7 +16,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..semantics.hub_types import type_from_node
 from .stage_utils import function_stage_name
-from .wgsl_workgroup_stages import WORKGROUP_STAGES
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 
 __all__ = ["lower_workgroup_size_inputs"]
 

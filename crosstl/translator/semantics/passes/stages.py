@@ -69,6 +69,7 @@ from ..wave_operation_helpers import lower_missing_wave_operations
 from ..webgl_interface_blocks import split_webgl_interface_blocks
 from ..wgsl_mesh_stages import lower_wgsl_mesh_stages
 from ..wgsl_ray_queries import lower_ray_queries
+from ..wgsl_ray_stages import lower_wgsl_ray_stages
 
 __all__ = ["run"]
 
@@ -133,6 +134,7 @@ def run(program, report, entry_point=None) -> None:
     read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
+    lower_wgsl_ray_stages(program, report.target)
     keep_barriers_in_step(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)

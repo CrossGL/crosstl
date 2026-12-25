@@ -6,16 +6,19 @@ WGSL's specification has none of them (section 13.3.1.1). naga, the compiler of 
   ``@location(0) @interpolate(per_vertex) c: array<vec3<f32>, 3>``, the values the three vertices wrote, after
   ``enable wgpu_per_vertex;`` (wgpu feature ``SHADER_BARYCENTRICS``);
 - ``@builtin(draw_index)``, a ``u32`` vertex input, after ``enable draw_index;`` (wgpu feature ``SHADER_DRAW_INDEX``);
-- mesh and task stages (:mod:`..semantics.wgsl_mesh_stages`) after ``enable wgpu_mesh_shader;``.
+- mesh and task stages (:mod:`..semantics.wgsl_mesh_stages`) after ``enable wgpu_mesh_shader;``;
+- ray tracing stages (:mod:`..semantics.wgsl_ray_stages`) after ``enable wgpu_ray_tracing_pipeline;``.
 
 A program that uses one names the extension at its top, so another WGSL compiler refuses it by that name.
 """
 
 from __future__ import annotations
 
+from .wgsl_ray_stages import RAY_INPUT_IDENTIFIERS, RAY_INPUT_TYPES
 from .wgsl_stage_io import WGSLStageIOUnsupportedError
 
 __all__ = [
+    "RAY_PIPELINE_ENABLE_DIRECTIVE",
     "WGPU_INPUT_IDENTIFIERS",
     "WGPU_INPUT_SEMANTICS",
     "WGPU_INPUT_TYPES",
@@ -29,6 +32,7 @@ WGPU_INPUT_IDENTIFIERS = {
     "gl_BaryCoordNoPerspNV": "barycentric_no_perspective",
     "gl_DrawID": "draw_index",
     "gl_DrawIDARB": "draw_index",
+    **RAY_INPUT_IDENTIFIERS,
 }
 WGPU_INPUT_SEMANTICS = {
     "barycentric": "barycentric",
@@ -42,7 +46,9 @@ WGPU_INPUT_TYPES = {
     "barycentric": "vec3<f32>",
     "barycentric_no_perspective": "vec3<f32>",
     "draw_index": "u32",
+    **RAY_INPUT_TYPES,
 }
+RAY_PIPELINE_ENABLE_DIRECTIVE = "enable wgpu_ray_tracing_pipeline;"
 # Text of a declaration that needs an extension; ``@`` starts nothing else in WGSL.
 _DIRECTIVES = (
     ("@builtin(barycentric", "enable wgpu_per_vertex;"),
@@ -51,6 +57,10 @@ _DIRECTIVES = (
     ("@builtin(mesh_task_size)", "enable wgpu_mesh_shader;"),
     ("@builtin(primitive_count)", "enable wgpu_mesh_shader;"),
     ("@per_primitive", "enable wgpu_mesh_shader;"),
+    *(
+        (f"\n@{stage}\n", RAY_PIPELINE_ENABLE_DIRECTIVE)
+        for stage in ("ray_generation", "closest_hit", "any_hit", "miss")
+    ),
 )
 
 
