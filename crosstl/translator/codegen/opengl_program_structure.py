@@ -71,11 +71,7 @@ from .generic_struct_utils import (
     generic_struct_specialized_type_name,
 )
 from .glsl_buffer_references import buffer_reference_forward_declarations
-from .glsl_builtin_functions import (
-    called_builtin_spellings,
-    drop_uncalled_predictions,
-    reset_builtin_spellings,
-)
+from .glsl_builtin_functions import reserve_called_builtins, reset_builtin_spellings
 from .glsl_call_helpers import reset_glsl_call_helpers
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
 from .glsl_float_atomic_storage import FloatAtomicStorage
@@ -1374,12 +1370,7 @@ class OpenGLProgramStructureMixin:
             # The attempt sets this once its passes have changed the program for the last time.
             self.glsl_lowered_program = None
             code = self._generate_program_attempt(ast, target_stage, early_exits)
-            unneeded = drop_uncalled_predictions(self, code)
-            shadowed = called_builtin_spellings(self, code)
-            if shadowed or unneeded:
-                self.glsl_shadowed_builtin_names = (
-                    self.glsl_shadowed_builtin_names | shadowed
-                )
+            if reserve_called_builtins(self, code):
                 continue
             unwrapped = self.glsl_vulkan_resources.unwrapped(code)
             if not unwrapped:

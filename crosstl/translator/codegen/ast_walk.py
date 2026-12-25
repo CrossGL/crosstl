@@ -6,7 +6,7 @@ the node count times the nesting depth, and a deep expression could exceed the
 recursion limit. This walk keeps an explicit stack of iterators instead and
 yields exactly the same objects in exactly the same order:
 
-- ``None``, ``str``, ``int``, ``float`` and ``bool`` values are skipped;
+- ``None``, ``str``, ``int``, ``float``, ``bool`` and ``NodeFacts`` values are skipped;
 - ``dict`` values, and the items of a ``list``, ``tuple`` or ``set``, are
   visited in iteration order, and the containers themselves are not yielded;
 - any other object is yielded once (by identity), then its ``vars()`` values are
@@ -19,6 +19,8 @@ just received.
 
 from typing import Any, Iterator
 
+from ..ast import NodeFacts
+
 _SCALARS = (str, int, float, bool)
 _SEQUENCES = (list, tuple, set)
 
@@ -30,7 +32,7 @@ _MAPPING = 1
 _SEQUENCE = 2
 _OBJECT = 3
 _OPAQUE = 4
-_KINDS = {type(None): _SKIP}
+_KINDS = {type(None): _SKIP, NodeFacts: _SKIP}
 
 
 def _value_kind(value: Any) -> int:

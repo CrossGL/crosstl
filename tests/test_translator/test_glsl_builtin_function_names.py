@@ -242,8 +242,8 @@ def test_user_overload_that_differs_by_qualifiers_is_renamed(tmp_path):
 
 def test_rendering_again_reserves_only_called_names():
     from crosstl.translator.codegen.glsl_builtin_functions import (
-        called_builtin_spellings,
         glsl_builtin_name_reserved,
+        reserve_called_builtins,
         reset_builtin_spellings,
     )
 
@@ -253,11 +253,11 @@ def test_rendering_again_reserves_only_called_names():
     assert not glsl_builtin_name_reserved(codegen, "length")
     assert not glsl_builtin_name_reserved(codegen, "values")
     code = "vec4 c = texture (texture, uv); int n = values.length();"
-    assert called_builtin_spellings(codegen, code) == {"texture"}
-    codegen.glsl_shadowed_builtin_names = frozenset({"texture"})
+    assert reserve_called_builtins(codegen, code)
+    assert codegen.glsl_shadowed_builtin_names == {"texture"}
     assert glsl_builtin_name_reserved(codegen, "texture")
     assert not glsl_builtin_name_reserved(codegen, "length")
-    assert called_builtin_spellings(codegen, code) == frozenset()
+    assert not reserve_called_builtins(codegen, code)
 
 
 def test_core_names_cover_the_pinned_specification():
@@ -285,32 +285,9 @@ def test_core_names_cover_the_pinned_specification():
     assert subgroup <= GLSL_BUILTIN_FUNCTION_NAMES
 
 
-INTEGER_DOT = """shader main {
-    RWStructuredBuffer<int> values @binding(0);
-    compute {
-        void main(uint3 id @gl_GlobalInvocationID) {
-            int dot = values[id.x];
-            ivec3 three = ivec3(dot, 2, 3);
-            values[id.x] = dot(three, three) + dot;
-        }
-    }
-}
-"""
-CHOSEN_INTEGER = """shader main {
-    struct In { float2 uv @TEXCOORD0; };
-    fragment {
-        float4 main(In input) @gl_FragColor {
-            uint count = COUNT;
-            int chosen = mix(1, 2, input.uv.x > 0.5);
-            return float4(float(count), float(chosen), 0.0, 1.0);
-        }
-    }
-}
-"""
-
-
-def _renderings(monkeypatch, tmp_path, source):
-    """The GLSL output for ``source`` and how many times the generator wrote the whole program for it."""
+@pytest.mark.parametrize("name", ["low", "min"])
+def test_a_compute_shader_is_rendered_once(tmp_path, monkeypatch, name):
+    """Neither the version of GLSL that compute shaders need nor a called built-in's name starts another rendering."""
     count = []
     attempt = GLSLCodeGen._generate_program_attempt
 
@@ -319,38 +296,63 @@ def _renderings(monkeypatch, tmp_path, source):
         return attempt(self, *args, **kwargs)
 
     monkeypatch.setattr(GLSLCodeGen, "_generate_program_attempt", counted)
-    path = tmp_path / "program.cgl"
-    path.write_text(source)
+    path = tmp_path / "kernel.cgl"
+    path.write_text(NAMED_VARIABLE.replace("NAME", name))
     code = crosstl.translate(str(path), backend="opengl", format_output=False)
-    return code, len(count)
-
-
-@pytest.mark.parametrize("name, spelled", [("low", "low"), ("min", "min_")])
-def test_a_compute_shader_is_rendered_once(tmp_path, monkeypatch, name, spelled):
-    """Neither the GLSL version compute shaders need nor a name declared and called starts another rendering."""
-    source = NAMED_VARIABLE.replace("NAME", name)
-    code, renderings = _renderings(monkeypatch, tmp_path, source)
     assert code.startswith("#version 430 core")
-    assert f"float {spelled} = " in code
-    assert renderings == 1
+    assert len(count) == 1
+    assert f"float {'min_' if name == 'min' else name} = " in code
 
 
-def test_a_name_whose_call_is_written_otherwise_keeps_its_spelling(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    ("value", "renamed", "renderings"),
+    [("max(max, values[1])", True, 1), ("max * values[1]", False, 2)],
+)
+def test_a_builtin_the_program_calls_is_reserved_at_once(
+    monkeypatch, value, renamed, renderings
 ):
-    """GLSL has no ``dot`` of integers, so the output calls a helper and the variable can stay ``dot``."""
-    code, renderings = _renderings(monkeypatch, tmp_path, INTEGER_DOT)
-    assert "int dot = " in code and "dot_" not in code
-    assert renderings == 2
+    """A compute shader is written once, and again only when the output leaves such a call out."""
+    render, written = GLSLCodeGen._generate_program_attempt, []
+    monkeypatch.setattr(
+        GLSLCodeGen,
+        "_generate_program_attempt",
+        lambda self, *args: written.append(render(self, *args)) or written[-1],
+    )
+    glsl = GLSLCodeGen().generate(crosstl.translator.parse(f"""shader S {{
+        generic<T> T unused(T a) {{ return max(a, a); }}
+        compute {{
+            layout(local_size_x = 1) in;
+            void main(RWStructuredBuffer<float> values @buffer(0)) {{
+                float max = values[0];
+                values[2] = {value};
+            }}
+        }}
+    }}"""))
+    assert ("float max_ =" in glsl) == renamed, glsl
+    assert len(written) == renderings
 
 
 @pytest.mark.parametrize("count, renderings", [("3", 2), ("3u", 1)])
 def test_a_raised_version_is_rendered_again_only_for_another_form(
-    tmp_path, monkeypatch, count, renderings
+    monkeypatch, count, renderings
 ):
     """``mix`` of integers raises the version to 450, where an ``int`` literal converts to ``uint``."""
-    source = CHOSEN_INTEGER.replace("COUNT", count)
-    code, rendered = _renderings(monkeypatch, tmp_path, source)
-    assert code.startswith("#version 450 core")
-    assert f"uint count = {count};" in code
-    assert rendered == renderings
+    render, written = GLSLCodeGen._generate_program_attempt, []
+    monkeypatch.setattr(
+        GLSLCodeGen,
+        "_generate_program_attempt",
+        lambda self, *args: written.append(render(self, *args)) or written[-1],
+    )
+    glsl = GLSLCodeGen().generate(crosstl.translator.parse(f"""shader S {{
+        struct In {{ float2 uv @TEXCOORD0; }};
+        fragment {{
+            float4 main(In input) @gl_FragColor {{
+                uint count = {count};
+                int chosen = mix(1, 2, input.uv.x > 0.5);
+                return float4(float(count), float(chosen), 0.0, 1.0);
+            }}
+        }}
+    }}"""))
+    assert glsl.startswith("#version 450 core")
+    assert f"uint count = {count};" in glsl
+    assert len(written) == renderings
