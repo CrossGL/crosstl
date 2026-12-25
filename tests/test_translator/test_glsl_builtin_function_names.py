@@ -285,11 +285,32 @@ def test_core_names_cover_the_pinned_specification():
     assert subgroup <= GLSL_BUILTIN_FUNCTION_NAMES
 
 
-@pytest.mark.parametrize("name, renderings", [("low", 1), ("min", 2)])
-def test_a_compute_shader_is_rendered_once_and_again_for_a_reserved_name(
-    tmp_path, monkeypatch, name, renderings
-):
-    """Neither the version of GLSL that compute shaders need nor a name found before starts another rendering."""
+INTEGER_DOT = """shader main {
+    RWStructuredBuffer<int> values @binding(0);
+    compute {
+        void main(uint3 id @gl_GlobalInvocationID) {
+            int dot = values[id.x];
+            ivec3 three = ivec3(dot, 2, 3);
+            values[id.x] = dot(three, three) + dot;
+        }
+    }
+}
+"""
+CHOSEN_INTEGER = """shader main {
+    struct In { float2 uv @TEXCOORD0; };
+    fragment {
+        float4 main(In input) @gl_FragColor {
+            uint count = COUNT;
+            int chosen = mix(1, 2, input.uv.x > 0.5);
+            return float4(float(count), float(chosen), 0.0, 1.0);
+        }
+    }
+}
+"""
+
+
+def _renderings(monkeypatch, tmp_path, source):
+    """The GLSL output for ``source`` and how many times the generator wrote the whole program for it."""
     count = []
     attempt = GLSLCodeGen._generate_program_attempt
 
@@ -298,9 +319,38 @@ def test_a_compute_shader_is_rendered_once_and_again_for_a_reserved_name(
         return attempt(self, *args, **kwargs)
 
     monkeypatch.setattr(GLSLCodeGen, "_generate_program_attempt", counted)
-    path = tmp_path / "kernel.cgl"
-    path.write_text(NAMED_VARIABLE.replace("NAME", name))
+    path = tmp_path / "program.cgl"
+    path.write_text(source)
     code = crosstl.translate(str(path), backend="opengl", format_output=False)
+    return code, len(count)
+
+
+@pytest.mark.parametrize("name, spelled", [("low", "low"), ("min", "min_")])
+def test_a_compute_shader_is_rendered_once(tmp_path, monkeypatch, name, spelled):
+    """Neither the GLSL version compute shaders need nor a name declared and called starts another rendering."""
+    source = NAMED_VARIABLE.replace("NAME", name)
+    code, renderings = _renderings(monkeypatch, tmp_path, source)
     assert code.startswith("#version 430 core")
-    assert len(count) == renderings
-    assert f"float {'min_' if name == 'min' else name} = " in code
+    assert f"float {spelled} = " in code
+    assert renderings == 1
+
+
+def test_a_name_whose_call_is_written_otherwise_keeps_its_spelling(
+    tmp_path, monkeypatch
+):
+    """GLSL has no ``dot`` of integers, so the output calls a helper and the variable can stay ``dot``."""
+    code, renderings = _renderings(monkeypatch, tmp_path, INTEGER_DOT)
+    assert "int dot = " in code and "dot_" not in code
+    assert renderings == 2
+
+
+@pytest.mark.parametrize("count, renderings", [("3", 2), ("3u", 1)])
+def test_a_raised_version_is_rendered_again_only_for_another_form(
+    tmp_path, monkeypatch, count, renderings
+):
+    """``mix`` of integers raises the version to 450, where an ``int`` literal converts to ``uint``."""
+    source = CHOSEN_INTEGER.replace("COUNT", count)
+    code, rendered = _renderings(monkeypatch, tmp_path, source)
+    assert code.startswith("#version 450 core")
+    assert f"uint count = {count};" in code
+    assert rendered == renderings

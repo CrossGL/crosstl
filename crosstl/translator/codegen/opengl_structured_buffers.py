@@ -103,7 +103,7 @@ class OpenGLStructuredBufferMixin:
         return names
 
     def walk_ast(self, root):
-        lowered = self.glsl_lowered_program
+        lowered = getattr(self, "glsl_lowered_program", None)
         if lowered is not None and lowered.root is root:
             return lowered.nodes()
         return walk_ast_values(root)

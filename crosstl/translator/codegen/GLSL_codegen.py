@@ -173,6 +173,7 @@ from .glsl_stage_output_values import (
 )
 from .glsl_target_builtins import OPENGL_UNAVAILABLE_BUILTINS
 from .glsl_union_storage import UnionStorage
+from .glsl_version_choices import begin_version_choices
 from .glsl_version_floor import (
     glsl_implicit_literal_conversion,
     glsl_version_reaches,
@@ -637,7 +638,6 @@ class GLSLCodeGen(
         self.current_glsl_extensions = set()
         self.glsl_vulkan_memory_model = False
         self.current_glsl_version_line = None
-        self.glsl_lowered_program = None
         self.glsl_version_line_is_default = False
         self.current_glsl_resource_binding_layouts_supported = True
         self.glsl_emission_requirements = []
@@ -2832,7 +2832,6 @@ class GLSLCodeGen(
         return name == "wavesize"
 
     def _generate_program_attempt(self, ast, target_stage, early_exits):
-        self.glsl_lowered_program = None
         ast = lower_resource_aggregates(
             ast,
             storage_pointer_parameters=True,
@@ -2882,7 +2881,6 @@ class GLSLCodeGen(
                 self.walk_ast,
                 self.map_operator,
             )
-        # No pass changes the program from here on.
         self.glsl_lowered_program = WalkedProgram(ast)
         target_stage = requested_stage_name(target_stage)
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
@@ -3424,8 +3422,7 @@ class GLSLCodeGen(
         self.enforce_concrete_glsl_types = True
         code = ""
         version_line, extra_lines = glsl_source_directives(self, ast, target_stage)
-        self.glsl_raised_version_line = None
-        self.glsl_emission_requirements = []
+        begin_version_choices(self, version_line)
         self.glsl_descriptor_binding_macro_used = False
         self.glsl_spirv_location_macro_used = False
         self.current_glsl_version_line = version_line

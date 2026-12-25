@@ -177,10 +177,6 @@ def called_builtin_spellings(codegen, code):
     )
 
 
-# Functions of other languages that GLSL output writes as a built-in call, beside the generator's ``function_map``.
-_NUMBER_FUNCTIONS = {"fabs": "abs", "fmax": "max", "fmin": "min"}
-
-
 def predicted_builtin_spellings(codegen, ast):
     """The built-in names that ``ast`` declares for a variable, parameter or member and also calls."""
     if getattr(codegen, "GLSL_RESERVES_BUILTIN_FUNCTION_NAMES", True):
@@ -189,9 +185,7 @@ def predicted_builtin_spellings(codegen, ast):
     for node in codegen.walk_ast(ast):
         if isinstance(node, FunctionCallNode):
             name = codegen.function_call_name(node)
-            called.add(
-                _NUMBER_FUNCTIONS.get(name) or codegen.function_map.get(name, name)
-            )
+            called.add(codegen.function_map.get(name, name))
         elif isinstance(node, FunctionNode):
             functions.add(node.name)
         elif isinstance(node, (VariableNode, ParameterNode, StructMemberNode)):

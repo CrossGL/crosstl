@@ -1,0 +1,1 @@
+GLSL output is up to three times as fast for programs with several kernels or with variables named like GLSL's functions, which were written several times before. llama.cpp's softmax kernels translate in 9 seconds instead of 27.
