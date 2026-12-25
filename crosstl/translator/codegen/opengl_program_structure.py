@@ -83,6 +83,7 @@ from .glsl_nonuniform_extension import (
     guard_nonuniform_extension,
     write_nonuniform_branches,
 )
+from .glsl_pointer_structures import drop_pointer_structures
 from .glsl_refusals import stageless_entry_refusal_reason
 from .glsl_string_literals import string_literal_reasons
 from .glsl_target_builtins import unavailable_builtin_reasons
@@ -1313,6 +1314,7 @@ class OpenGLProgramStructureMixin:
                 self.float_atomic_storage.verify()
         finally:
             self.glsl_immutable_storage_names = frozenset()
+        code = drop_pointer_structures(code, self.LOWERING_REFUSAL_TYPE)
         if records:
             code = with_metadata_precondition_header(code, records)
         code = with_combined_sampler_header(
