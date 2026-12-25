@@ -16,7 +16,7 @@ program's functions) is refused; a resource nothing refers to has no value to lo
 from __future__ import annotations
 
 from ..ast import FunctionCallNode, FunctionNode, IdentifierNode, ParameterNode
-from ..semantics.helpers import is_helper
+from ..semantics.helpers import helper_resource_names, is_helper
 from .ast_walk import walk_ast_values
 
 __all__ = [
@@ -80,13 +80,13 @@ def _parameter_names(function):
 def _used_names(function):
     """The names ``function`` refers to that are not its parameters, counting a name a local shadows as used.
 
-    A helper function a semantic pass added reads no resource, whatever its locals are called.
+    A helper function a semantic pass added reads only the workgroup memory a pass added for it, whatever its locals
+    are called.
     """
+    names = referenced_identifier_names(getattr(function, "body", None))
     if is_helper(function):
-        return frozenset()
-    return referenced_identifier_names(
-        getattr(function, "body", None)
-    ) - _parameter_names(function)
+        return frozenset(helper_resource_names(names))
+    return names - _parameter_names(function)
 
 
 def free_identifier_names(ast):

@@ -168,8 +168,13 @@ def _index_uses(node, names, hidden=frozenset()):
 def _values_to_arrays(program, stage, entry, counts):
     """Declare the single workgroup values of ``stage`` as arrays of one element."""
     _name_apart(program, entry, counts)
+    return _declare_as_arrays([*(stage.local_variables or []), *_walk(entry.body)])
+
+
+def _declare_as_arrays(nodes):
+    """Declare the single workgroup values among ``nodes`` as arrays of one element; returns their names."""
     names = set()
-    for node in [*(stage.local_variables or []), *_walk(entry.body)]:
+    for node in nodes:
         if _is_workgroup_variable(node) and not isinstance(node.var_type, A.ArrayType):
             size = A.LiteralNode(1, A.PrimitiveType("int"))
             node.var_type = node.vtype = A.ArrayType(node.var_type, size)
@@ -219,6 +224,8 @@ def place_threadgroup_memory(program, target) -> int:
     values = set()
     if target == "mojo":
         _declare_in_stages(program)
+        # Those that only function-form compute entries reach stay in the module.
+        values |= _declare_as_arrays(program.global_variables or [])
     for stage in stages.values() if hasattr(stages, "values") else stages:
         entry = getattr(stage, "entry_point", None)
         if not isinstance(entry, A.FunctionNode) or not isinstance(
