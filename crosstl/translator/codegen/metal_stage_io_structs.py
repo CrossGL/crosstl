@@ -358,11 +358,14 @@ class MetalStageIOStructMixin:
             return array_initializer
         raw_type = self.resolve_metal_type_alias(self.type_name_string(field_type))
         base_type, array_suffix = split_array_type_suffix(raw_type)
+        if expr is None and (array_suffix or base_type in self.structs_by_name):
+            # A type name with a size is no constructor in Metal.
+            return "{}"
         native = self.metal_native_narrow_bitcast_storage_type(base_type)
         if native is None or not re.fullmatch(r"(?:u?char|u?short)[234]?", native):
             return None
         if expr is None:
-            return "{}" if array_suffix else f"{native}(0)"
+            return f"{native}(0)"
         if array_suffix:
             if not isinstance(expr, ArrayLiteralNode):
                 return None

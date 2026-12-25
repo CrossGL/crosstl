@@ -5,7 +5,9 @@ import re
 from ....translator.codegen.type_query_memo import scoped_type_query
 from ....translator.float_limit_constants import float_limit_constant
 from ....translator.integer_literals import integer_literal_parts
+from ....translator.semantics.metal_lane_functions import RETURNS_FIRST_ARGUMENT_TYPE
 from ....translator.standard_constants import standard_math_constant
+from ..array_members import array_data_pointer
 from ..generic_call_return_types import (
     expression_call_return_type,
     same_arity_overloads,
@@ -1052,6 +1054,9 @@ class MetalExpressionTypeMixin:
         if isinstance(expr, TextureSampleNode):
             return self.metal_texture_method_result_type(expr.texture, "sample")
         if isinstance(expr, MethodCallNode):
+            data = array_data_pointer(self, expr)
+            if data is not None:
+                return self.expression_metal_type(data)
             imageblock_type = imageblock_call_metal_type(self, expr)
             if imageblock_type is not None:
                 return imageblock_type
@@ -1141,6 +1146,7 @@ class MetalExpressionTypeMixin:
             if (
                 unscoped_name in self.metal_wave_intrinsics
                 or unscoped_name == "simd_shuffle_and_fill_up"
+                or unscoped_name in RETURNS_FIRST_ARGUMENT_TYPE
             ) and expr.args:
                 return self.expression_metal_type(expr.args[0])
         return None

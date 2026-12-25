@@ -10047,7 +10047,7 @@ def test_translate_project_reports_unsupported_opengl_index_type(tmp_path):
     )
 
 
-def test_translate_project_reports_unsupported_opengl_workgroup_pointer(tmp_path):
+def test_translate_project_supports_host_sized_opengl_workgroup_pointer(tmp_path):
     repo = tmp_path / "repo"
     shader_dir = repo / "shaders"
     shader_dir.mkdir(parents=True)
@@ -10076,27 +10076,12 @@ def test_translate_project_reports_unsupported_opengl_workgroup_pointer(tmp_path
     report = translate_project(load_project_config(repo))
     payload = report.to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 1
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.opengl-workgroup-pointer-unsupported": 1
-    }
-    diagnostic = payload["diagnostics"][0]
-    assert diagnostic["code"] == (
-        "project.translate.opengl-workgroup-pointer-unsupported"
-    )
-    assert diagnostic["target"] == "opengl"
-    assert diagnostic["location"]["file"] == "shaders/workgroup.cgl"
-    assert diagnostic["missingCapabilities"] == ["opengl.workgroup-pointer-lowering"]
-    assert diagnostic["details"] == {
-        "sourcePath": "shaders/workgroup.cgl",
-        "targetArtifact": "translated/opengl/shaders/workgroup.glsl",
-        "workgroupPointer": {
-            "function": "main",
-            "parameter": "scratch",
-            "reason": "missing-concrete-size",
-        },
-    }
+    assert payload["summary"]["translatedCount"] == 1
+    assert payload["summary"]["failedCount"] == 0
+    assert payload["summary"]["diagnosticsByCode"] == {}
+    output_path = repo / "translated" / "opengl" / "shaders" / "workgroup.glsl"
+    output = output_path.read_text(encoding="utf-8")
+    assert "CROSSGL_THREADGROUP_MAIN_SCRATCH_EXTENT" in output
 
     report_path = repo / "translated" / "report.json"
     report.write_json(report_path)
