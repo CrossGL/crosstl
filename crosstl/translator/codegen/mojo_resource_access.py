@@ -16,7 +16,6 @@ from ..refusals import MojoRefusal
 from .enum_utils import generic_enum_specialized_fields
 from .mojo_tables import (
     MOJO_BYTE_ADDRESS_BUFFER_TYPES,
-    MOJO_CONCRETE_RESOURCE_TYPES,
     MOJO_DTYPE_INFO,
 )
 
@@ -104,22 +103,6 @@ class MojoResourceAccessMixin:
         access = self.normalized_resource_access_metadata(node)
         if access:
             self.resource_access_qualifiers[name] = access
-
-    def resource_binding_initial_value(self, name, mapped_type, fallback_type):
-        if mapped_type not in MOJO_CONCRETE_RESOURCE_TYPES:
-            return self.zero_value_for_type(fallback_type)
-
-        initializer = self.mojo_resource_binding_initializers.get(name)
-        if not isinstance(initializer, dict):
-            return self.zero_value_for_type(fallback_type)
-
-        set_index = initializer.get("set", 0)
-        binding = initializer.get("binding", 0)
-        if mapped_type == "Texture2D":
-            return f"Texture2D({set_index}, {binding})"
-        if mapped_type == "Sampler":
-            return f"Sampler({set_index}, {binding})"
-        return self.zero_value_for_type(fallback_type)
 
     def register_resource_access_alias_metadata(self, name, type_name, initializer):
         if not name or initializer is None:

@@ -8,6 +8,7 @@ from ..dependent_builtins import (
     unbound_template_type_names,
 )
 from ..generic_call_return_types import deduced_call_return_type
+from ..initialized_array_extents import array_type_with_initialized_extent
 from ..MetalAst import (
     ArrayAccessNode,
     FunctionCallNode,
@@ -246,7 +247,7 @@ class MetalDeclarationTypeMixin:
         # An expression that names a reference has the type of the object ([expr.type]).
         reference = self.is_metal_auto_reference_type(declared_type)
         if not reference and not self.is_metal_auto_declaration_type(declared_type):
-            return declared_type
+            return array_type_with_initialized_extent(self, declared_type, initializer)
         if initializer is None:
             self.validate_auto_pointer_initializer(declaration, None)
             return declared_type
