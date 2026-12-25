@@ -116,6 +116,7 @@ from .rust_tables import (
 from .rust_type_definitions import RustTypeDefinitionMixin
 from .rust_values import RustValueMixin
 from .rust_vector_elements import RustVectorElementMixin
+from .rust_vector_types import EXTRA_VECTOR_TYPES, vector_definitions
 from .rust_workgroup_references import RustWorkgroupReferenceMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .spirv_union_storage import lower_union_storage
@@ -185,6 +186,8 @@ class RustCodeGen(
             "float": "f32",
             "double": "f64",
             "half": "f16",
+            "float16": "f16",
+            "float16_t": "f16",
             "f16": "f16",
             "bool": "bool",
             **RUST_EXACT_WIDTH_INTEGER_TYPES,
@@ -193,27 +196,13 @@ class RustCodeGen(
             # CrossGL char is a signed 8-bit integer; Rust's char is a Unicode scalar value.
             "char": "i8",
             # Vector Types (using GPU-style vector types)
-            "vec2<f16>": "Vec2<f16>",
-            "vec3<f16>": "Vec3<f16>",
-            "vec4<f16>": "Vec4<f16>",
+            **EXTRA_VECTOR_TYPES,
             "vec2<f32>": "Vec2<f32>",
             "vec3<f32>": "Vec3<f32>",
             "vec4<f32>": "Vec4<f32>",
             "vec2<f64>": "Vec2<f64>",
             "vec3<f64>": "Vec3<f64>",
             "vec4<f64>": "Vec4<f64>",
-            "vec2<i8>": "Vec2<i8>",
-            "vec3<i8>": "Vec3<i8>",
-            "vec4<i8>": "Vec4<i8>",
-            "vec2<u8>": "Vec2<u8>",
-            "vec3<u8>": "Vec3<u8>",
-            "vec4<u8>": "Vec4<u8>",
-            "vec2<i16>": "Vec2<i16>",
-            "vec3<i16>": "Vec3<i16>",
-            "vec4<i16>": "Vec4<i16>",
-            "vec2<u16>": "Vec2<u16>",
-            "vec3<u16>": "Vec3<u16>",
-            "vec4<u16>": "Vec4<u16>",
             "vec2<i32>": "Vec2<i32>",
             "vec3<i32>": "Vec3<i32>",
             "vec4<i32>": "Vec4<i32>",
@@ -469,7 +458,7 @@ class RustCodeGen(
         self.rust_current_program = ast
         code = self.refusals.run(self.generate_program, ast)
         code = glam_spelling(type_negative_literal_casts(code))
-        return code + rectangular_matrix_definitions(code)
+        return code + rectangular_matrix_definitions(code) + vector_definitions(code)
 
     def generate_program(self, ast):
         """Render the Rust program; refusals recorded on the way are raised by :meth:`generate`."""

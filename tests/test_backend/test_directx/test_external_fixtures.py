@@ -1059,7 +1059,7 @@ EXTERNAL_FIXTURES = [
             "uvec2 a;",
             "uint4x4 b;",
             "uint3x4 c;",
-            "u16vec3 d;",
+            "uvec3 d;",
             "u64vec2 e;",
         ),
     ),
