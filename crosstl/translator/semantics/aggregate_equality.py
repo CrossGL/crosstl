@@ -30,7 +30,7 @@ from .declared_types import _nodes
 from .enum_values import scalar_enum_names
 from .hub_types import call_name, iter_functions, type_from_node
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
-from .scoped_walk import ScopedWalker, parameter_type
+from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = [
     "AggregateEqualityOperandError",
@@ -205,14 +205,27 @@ class _AggregateEquality(ScopedWalker):
             ):
                 self._refuse_null(node)
 
+    def _own(self):
+        """The names of the local variables and of the helpers' parameters."""
+        entries = {id(stage.entry_point) for stage in program_stages(self.program)}
+        names = set()
+        for function in iter_functions(self.program):
+            if id(function) not in entries:
+                names.update(item.name for item in function.parameters or ())
+            for item in _nodes(getattr(function, "body", None)):
+                if isinstance(item, A.VariableNode):
+                    names.add(item.name)
+        return names
+
     def _refuse_null(self, node):
-        """Refuse ``node`` unless it compares a local pointer, whose null value :mod:`.memory_pointers` lowers."""
+        """Refuse ``node`` unless it compares a local pointer, an element of a local array or a helper's parameter.
+
+        :mod:`.chosen_locals` and :mod:`.memory_pointers` lower the null values of these.
+        """
         compared = node.right if _is_null(node.left) else node.left
-        if isinstance(compared, A.IdentifierNode) and any(
-            isinstance(item, A.VariableNode) and item.name == compared.name
-            for function in iter_functions(self.program)
-            for item in _nodes(getattr(function, "body", None))
-        ):
+        while isinstance(compared, A.ArrayAccessNode):
+            compared = compared.array_expr
+        if isinstance(compared, A.IdentifierNode) and compared.name in self._own():
             return
         self._refuse(
             f"'{node.op}' compares with nullptr, but the target's buffers are always bound and have no null state",
