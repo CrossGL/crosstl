@@ -456,6 +456,20 @@ class _Evaluator:
         self.values[key] = value
         return value
 
+    def define(self, declaration, value):
+        """Give a constant of a type that is not evaluated its value as a ``float``.
+
+        :mod:`.half` does this for a ``half`` constant, whose values are all binary32 values.
+        """
+        self.values[id(declaration)] = _Value(FLOAT32, value)
+
+    def value(self, expression):
+        """The value of ``expression`` as a Python number, or ``None`` when it is not evaluated."""
+        try:
+            return self.fold(expression).value
+        except _Unresolved:
+            return None
+
     def _slot(self, name):
         slot = self.frame.find(name) if self.frame is not None else None
         if slot is None:

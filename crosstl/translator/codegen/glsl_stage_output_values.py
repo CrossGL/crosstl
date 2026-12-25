@@ -54,7 +54,9 @@ def builtin_output_value(codegen, output_name, rendered, value_type):
     note_builtin_store(codegen, output_name)
     if output_name not in _SIGNED_BUILTIN_OUTPUTS:
         return rendered
-    if value_type and codegen.map_type(value_type) == "int":
+    unsigned = str(rendered).lstrip().startswith("uint(")
+    if value_type and codegen.map_type(value_type) == "int" and not unsigned:
+        # An int value written for a ``uint`` member is rendered as its ``uint`` conversion.
         return rendered
     if _is_int_conversion(rendered):
         return rendered

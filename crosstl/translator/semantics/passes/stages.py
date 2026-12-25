@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..aliased_references import point_aliased_references
 from ..atomic_counters import lower_atomic_counters
 from ..blend_sources import place_blend_sources
+from ..buffer_identity import ask_host_for_buffer_identity
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
     convert_signed_builtin_outputs,
@@ -110,6 +111,7 @@ def run(program, report, entry_point=None) -> None:
     declare_host_threadgroup_memory(program, report.target, report.source)
     lower_atomic_counters(program, report.target)
     lower_buffer_objects(program, report.target)
+    ask_host_for_buffer_identity(program, report.target)
     join_group_arrays(program, report.target)
     gather_chosen_locals(program, report.target)
     lower_private_views(program, report.target, report.source)
