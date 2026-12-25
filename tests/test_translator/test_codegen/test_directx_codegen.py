@@ -12,6 +12,7 @@ import pytest
 import crosstl.translator
 from crosstl.backend.DirectX.DirectxLexer import HLSLLexer
 from crosstl.backend.DirectX.DirectxParser import HLSLParser
+from crosstl.backend.import_refusals import OpenCLImportRefused
 from crosstl.project.directx_toolchain import (
     directx_target_profiles_for_source,
     dxc_compiler_arguments_for_source,
@@ -12302,6 +12303,17 @@ def test_hlsl_opencl_aggregate_pointer_arrays_fail_closed(
     shader_path.write_text(shader)
     assert_opencl_warnings_clean_if_available(shader_path)
 
+    if "union" in case_name:
+        # A union with a pointer member has no storage to describe, so the importer refuses it first.
+        with pytest.raises(OpenCLImportRefused, match="no modelled OpenCL layout"):
+            crosstl.translate(
+                str(shader_path),
+                backend="directx",
+                format_output=False,
+                source_backend="opencl",
+            )
+        return
+
     with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
         crosstl.translate(
             str(shader_path),
@@ -12427,6 +12439,17 @@ def test_hlsl_opencl_aggregate_direct_pointer_members_fail_closed(
     shader_path = tmp_path / f"{case_name}.cl"
     shader_path.write_text(shader)
     assert_opencl_warnings_clean_if_available(shader_path)
+
+    if "union" in case_name:
+        # A union with a pointer member has no storage to describe, so the importer refuses it first.
+        with pytest.raises(OpenCLImportRefused, match="no modelled OpenCL layout"):
+            crosstl.translate(
+                str(shader_path),
+                backend="directx",
+                format_output=False,
+                source_backend="opencl",
+            )
+        return
 
     with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
         crosstl.translate(
