@@ -150,7 +150,7 @@ def resolve_numeric_limits(program, parse) -> None:
     """
     nodes = [
         node
-        for field in (*_PROGRAM_LISTS, "global_variables", "typedefs")
+        for field in (*_PROGRAM_LISTS, "global_variables", "typedefs", "structs")
         for item in getattr(program, field, None) or []
         for node in _walk(item)
         if hasattr(node, "__dict__")

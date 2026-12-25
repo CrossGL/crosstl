@@ -8,9 +8,9 @@ target without a size, so that the members behind it moved and the elements of `
 place of each enumerator, ``uint8(1)``. A ``case`` label and an array extent take the plain number. The passes for
 narrow storage and arithmetic then treat the values as those of any other ``uint8``.
 
-SPIR-V, HLSL, WGSL, Slang and Rust output place the members of a constant block themselves, and have no place for an enum. One
-that the host fills there, as a kernel's argument ``Mode mode``, becomes an ``int`` in the same way. So does one in a
-buffer whose elements have a layout of the source language, on every target.
+An enum in a constant block becomes an ``int`` in the same way, because the block's members are placed by size. So does
+one in a buffer whose elements have a layout of the source language. A kernel's argument ``Mode mode`` does for SPIR-V,
+HLSL, WGSL, Slang and Rust, whose output puts it in such a block.
 """
 
 from __future__ import annotations
@@ -111,6 +111,9 @@ def _constant_types(program):
                     yield kind
                 elif getattr(kind, "name", None) in ("ConstantBuffer", "cbuffer"):
                     yield from kind.generic_args or []
+
+
+def _argument_types(program):
     for entry in _entries(program):
         yield from (parameter.param_type for parameter in entry.parameters or [])
 
@@ -144,8 +147,9 @@ def _names_in_blocks(program, target):
         return set()
     structs = {struct.name: struct for struct in iter_structs(program)}
     pending = list(_laid_out_types(program, structs))
+    pending += _constant_types(program)
     if target in _PLACING_TARGETS:
-        pending += _constant_types(program)
+        pending += _argument_types(program)
     found = set()
     while pending:
         kind = pending.pop()

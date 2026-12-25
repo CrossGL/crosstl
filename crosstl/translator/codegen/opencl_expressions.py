@@ -757,7 +757,7 @@ class OpenCLExpressionMixin:
         values = []
         for source_name, value in named.items():
             member, t = self.struct_member(name, source_name)
-            values.append(f".{member} = {self.typed(value, t)}")
+            values.append(f".{member} = {self.initializer(value, t)}")
         return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
             "struct", name=name
         )

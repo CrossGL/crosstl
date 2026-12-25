@@ -55939,7 +55939,7 @@ def test_translate_project_khronos_opencl_reduce_lowers_all_target_artifacts(
     assert "return min(lhs, rhs);" in opengl_source
     assert "shared int shared_[1024];" in opengl_source
     assert (
-        "int read_local(int shared_[1024], uint count, int zero, uint i)"
+        "int read_local(int shared_1[1024], uint count, int zero, uint i)"
         in opengl_source
     )
     assert "async_work_group_copy" not in opengl_source
@@ -56065,7 +56065,7 @@ def test_translate_project_khronos_opencl_reduce_lowers_supported_target_artifac
     opengl_source = (repo / artifacts["opengl"]["path"]).read_text(encoding="utf-8")
     assert "shared int shared_[1024];" in opengl_source
     assert (
-        "int read_local(int shared_[1024], uint count, int zero, uint i)"
+        "int read_local(int shared_1[1024], uint count, int zero, uint i)"
         in opengl_source
     )
     assert "shared_[cgl_k] = front[((wid * wg_stride) + cgl_k)];" in opengl_source
@@ -59068,7 +59068,7 @@ def test_translate_project_reports_unrepresentable_inverse_hyperbolic_type(tmp_p
         textwrap.dedent("""
             shader UnsupportedInverseHyperbolic {
                 compute {
-                    int apply(int value) {
+                    int64_t apply(int64_t value) {
                         return acosh(value);
                     }
                 }
@@ -59099,10 +59099,10 @@ def test_translate_project_reports_unrepresentable_inverse_hyperbolic_type(tmp_p
     assert diagnostic["missingCapabilities"] == ["directx.inverse-hyperbolic-lowering"]
     assert diagnostic["details"] == {
         "mathIntrinsic": {
-            "operandType": "int",
+            "operandType": "int64_t",
             "operation": "acosh",
             "reason": "unsupported-operand-type",
-            "resultType": "int",
+            "resultType": "int64_t",
             "targetProfile": "default",
         },
         "sourcePath": "shaders/inverse_hyperbolic.cgl",

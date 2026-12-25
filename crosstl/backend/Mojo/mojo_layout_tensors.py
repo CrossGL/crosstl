@@ -106,6 +106,7 @@ class _Lowering:
         self.refuse = refuse
         self.texts = dict(outer.texts) if outer else {}
         self.integers = dict(outer.integers) if outer else {}
+        self.elements = dict(outer.elements) if outer else {}
         self.tensors = {}
 
     # Types and layouts ----------------------------------------------------------------------------------------------
@@ -121,6 +122,9 @@ class _Lowering:
         if self.layout(text) is not None or text.startswith("LayoutTensor["):
             self.texts[node.name] = text
             return True
+        if text in _ELEMENTS:
+            self.elements[node.name] = text
+            return False
         value = compile_time_integer(text, self.integers)
         if value is not None:
             self.integers[node.name] = value
@@ -177,7 +181,8 @@ class _Lowering:
             else:
                 positional.append(argument)
         positional = [*positional, "", "MutAnyOrigin"][: max(len(positional), 3)]
-        element = _ELEMENTS.get(named.pop("dtype", positional[0]))
+        element = named.pop("dtype", positional[0])
+        element = _ELEMENTS.get(self.elements.get(element, element))
         layout = self.layout(named.pop("layout", positional[1]))
         origin = named.pop("origin", positional[2] or "MutAnyOrigin")
         space = named.pop(_SPACE, None)
@@ -200,7 +205,7 @@ class _Lowering:
         node.body = self.statements(node.body)
 
     def hide(self, name):
-        for names in (self.texts, self.integers, self.tensors):
+        for names in (self.texts, self.integers, self.elements, self.tensors):
             names.pop(name, None)
 
     def typed(self, node):

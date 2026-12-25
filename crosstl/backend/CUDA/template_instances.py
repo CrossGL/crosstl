@@ -252,18 +252,14 @@ class _Instances:
         needed = set(self.special)
         for name, functions in self.templates.items():
             if any(
-                _is_kernel(function)
-                or _has_pack(function)
-                or any(
+                _is_kernel(function) or _has_pack(function) or any(
+                    i.kind == "template" for i in template_parameters(function)
+                ) or any(
+                    # A generic parameter of CrossGL has no type of its own: ``int`` or ``bool`` would be lost.
                     not item.is_type
-                    and (
-                        item.default is not None
-                        or not set(item.kind.split()) <= _VALUE_WORDS
-                    )
                     for item in template_parameters(function)
                     if item.kind != "template" and not item.pack
-                )
-                for function in functions
+                ) for function in functions
             ):
                 needed.add(name)
             elif any(
@@ -663,7 +659,7 @@ class _Instances:
         """The text of each argument of ``template``, or ``None`` when one is not known."""
         parameters = template_parameters(template)
         if len(given) > len(parameters) or any(
-            item.pack or item.kind == "template" or not item.name for item in parameters
+            item.pack or not item.name for item in parameters
         ):
             return None
         bound = {item.name: text for item, text in zip(parameters, given)}
@@ -710,7 +706,8 @@ class _Instances:
                 text = _replace_words(item.default, bound)
             if text is None:
                 return None
-            text = text if item.is_type else self.value(item, text)
+            if not item.is_type and item.kind != "template":
+                text = self.value(item, text)
             bound[item.name] = text
             result.append(text)
         return result

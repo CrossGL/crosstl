@@ -209,16 +209,20 @@ class VectorArithmeticMixin:
 
         return None
 
+    def operand_result_type(self, node):
+        """The type of the value of ``node`` in an operation, where a reference stands for the object it names."""
+        declared = self.expression_result_type(node)
+        referenced = (
+            _REFERENCE.fullmatch(declared) if isinstance(declared, str) else None
+        )
+        return referenced[1] if referenced else declared
+
     def expression_result_type(self, node):
         """Infer the best-effort result type for an expression node."""
         if node is None:
             return None
         if isinstance(node, (IdentifierNode, VariableNode)):
-            declared = self.get_expression_type(node)
-            referenced = (
-                _REFERENCE.fullmatch(declared) if isinstance(declared, str) else None
-            )
-            return referenced[1] if referenced else declared
+            return self.get_expression_type(node)
         if isinstance(node, ArrayAccessNode):
             array_expr = getattr(node, "array_expr", getattr(node, "array", None))
             array_type = self.expression_result_type(array_expr)
@@ -327,8 +331,8 @@ class VectorArithmeticMixin:
                 ) or self.scalar_cast_result_type(node)
             return None
         if isinstance(node, BinaryOpNode):
-            left_type = self.expression_result_type(node.left)
-            right_type = self.expression_result_type(node.right)
+            left_type = self.operand_result_type(node.left)
+            right_type = self.operand_result_type(node.right)
             left_info = self.vector_type_info(left_type)
             right_info = self.vector_type_info(right_type)
             operator = getattr(node, "operator", getattr(node, "op", "+"))
@@ -1096,8 +1100,8 @@ class VectorArithmeticMixin:
         """
         if operator not in {"+", "-", "*", "/", "%", "mod"}:
             return None
-        left_type = self.expression_result_type(left_node)
-        right_type = self.expression_result_type(right_node)
+        left_type = self.operand_result_type(left_node)
+        right_type = self.operand_result_type(right_node)
         left_info = self.vector_type_info(left_type)
         right_info = self.vector_type_info(right_type)
         # Native half2 is deliberately absent from vector_type_info. Only half2 combined with a scalar needs a vector
@@ -1169,8 +1173,8 @@ class VectorArithmeticMixin:
         if half_type is not None:
             helper_name = self.require_half_remainder_helper(half_type, glsl_mod=False)
             return f"{helper_name}({left_expr}, {right_expr})"
-        left_type = self.expression_result_type(left_node)
-        right_type = self.expression_result_type(right_node)
+        left_type = self.operand_result_type(left_node)
+        right_type = self.operand_result_type(right_node)
         left_component = self.scalar_component_type(left_type)
         right_component = self.scalar_component_type(right_type)
         if left_component == "double" or right_component == "double":
@@ -1292,8 +1296,8 @@ class VectorArithmeticMixin:
             return None
 
         lowered_operator = logical_operators[operator]
-        left_type = self.expression_result_type(left_node)
-        right_type = self.expression_result_type(right_node)
+        left_type = self.operand_result_type(left_node)
+        right_type = self.operand_result_type(right_node)
         left_info = self.vector_type_info(left_type)
         right_info = self.vector_type_info(right_type)
         if not left_info and not right_info:
@@ -1356,8 +1360,8 @@ class VectorArithmeticMixin:
         if operator not in {"&", "|", "^", "<<", ">>"}:
             return None
 
-        left_type = self.expression_result_type(left_node)
-        right_type = self.expression_result_type(right_node)
+        left_type = self.operand_result_type(left_node)
+        right_type = self.operand_result_type(right_node)
         left_info = self.vector_type_info(left_type)
         right_info = self.vector_type_info(right_type)
         if not left_info and not right_info:
@@ -1628,8 +1632,8 @@ class VectorArithmeticMixin:
         if operator not in {"<", "<=", ">", ">=", "==", "!="}:
             return None
 
-        left_type = self.expression_result_type(left_node)
-        right_type = self.expression_result_type(right_node)
+        left_type = self.operand_result_type(left_node)
+        right_type = self.operand_result_type(right_node)
         left_info = self.vector_type_info(left_type)
         right_info = self.vector_type_info(right_type)
         if not left_info and not right_info:

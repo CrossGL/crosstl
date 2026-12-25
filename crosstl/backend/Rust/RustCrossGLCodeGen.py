@@ -54,6 +54,7 @@ from .RustParser import *
 from .slice_byte_buffers import RustSliceByteBufferMixin
 from .spirv_arch_calls import RustSpirvArchCallMixin
 from .stage_interfaces import RustStageInterfaceMixin
+from .struct_updates import lower_struct_updates
 from .try_operator import RustTryOperatorMixin
 from .tuple_values import RustTupleMixin
 from .type_mapping import RustTypeMappingMixin
@@ -426,9 +427,12 @@ class RustToCrossGLConverter(
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):
-        add_affine_types(
-            ast, lambda source: RustParser(RustLexer(source).tokenize()).parse()
-        )
+
+        def parse(source):
+            return RustParser(RustLexer(source).tokenize()).parse()
+
+        add_affine_types(ast, parse)
+        lower_struct_updates(ast, parse, self.refuse_import)
         place_workgroup_helpers(
             ast, lambda f: self.get_shader_type_from_attributes(f.attributes)
         )

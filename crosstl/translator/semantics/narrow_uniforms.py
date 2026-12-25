@@ -193,13 +193,20 @@ def _stored(layout_type, layout, target):
 
 
 def _breaks_uniform_rules(layout_type, start=0):
-    """Whether a structure or an array inside ``layout_type``, in MSL's layout, is not at a multiple of 16 bytes."""
+    """Whether ``layout_type``, in MSL's layout, breaks the rules of a uniform block.
+
+    A structure or an array starts at a multiple of 16 bytes, and a vector does not cross one.
+    """
     placements, _size = layout_struct_placements(layout_type, METAL_LAYOUT)
     free = 0  # The first byte that the member before leaves to the next one.
     for placement in placements:
         offset, inner = start + placement.offset, placement.layout_type
         if offset < free:
             return True
+        if inner.kind == "vector":
+            last = max(layout_scalar_offsets(inner, METAL_LAYOUT, offset))
+            if offset // 16 != last // 16:
+                return True
         while inner.kind == "array":
             if offset % 16 or layout_array_stride(inner, METAL_LAYOUT) % 16:
                 return True

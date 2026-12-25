@@ -84,6 +84,11 @@ class RustDeclarationMixin:
         previous_impl_type = self.current_impl_type
         self.current_impl_type = type_name
         try:
+            self.expect_type(
+                const.value, self.normalize_receiver_type(const.vtype, type_name)
+            )
+            for node, _inside_loop in walk_nodes(const.value):
+                self.expect_node_types(node, None)
             value = self.generate_expression(const.value)
         finally:
             self.current_impl_type = previous_impl_type

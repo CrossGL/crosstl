@@ -28,7 +28,9 @@ from ..ast import (
     VariableNode,
 )
 from ..ray_query_vocabulary import ray_query_constant
+from ..semantics.hub_types import call_name
 from .ast_walk import walk_ast_values
+from .entry_selection import entry_function_names
 from .rust_gpu_images import rust_gpu_image_declaration_refusal
 from .rust_gpu_interface import COMPUTE_BUILTIN_INPUTS
 from .stage_utils import normalize_stage_name
@@ -107,6 +109,22 @@ def _stage_names(ast):
         if stage:
             names.add(stage)
     return names
+
+
+def functions_outside_fragment_stages(ast):
+    """The names of the functions that a stage other than the fragment stage runs."""
+    entries = [
+        stage.entry_point
+        for stage_type, stage in (getattr(ast, "stages", None) or {}).items()
+        if normalize_stage_name(str(stage_type).split(".")[-1].lower()) != "fragment"
+        and getattr(stage, "entry_point", None) is not None
+    ]
+    entries += [
+        function
+        for function in getattr(ast, "functions", None) or []
+        if generator_stage_name(function) not in (None, "fragment")
+    ]
+    return entry_function_names(ast, entries, call_name, lambda root: root.walk())
 
 
 def generator_stage_name(func):

@@ -95,7 +95,12 @@ def literal_counts(type_node):
 
 def lower_uniform_variables(program, target) -> None:
     """Declare ``program``'s module-scope ``var<uniform>`` variables as constant blocks for ``target``."""
-    if str(target or "") in KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
+    target = str(target or "")
+    # WGSL's ``var<uniform>`` has the layout of a uniform buffer only; another one is written as a block of words.
+    laid_out_only = target == "wgsl"
+    if not isinstance(program, A.ShaderNode) or (
+        target in KEEPING_TARGETS and not laid_out_only
+    ):
         return
     structs = {struct.name: struct for struct in program.structs or []}
     in_glsl = str(target).lower() in _GLSL_TARGETS
@@ -104,6 +109,7 @@ def lower_uniform_variables(program, target) -> None:
         v
         for v in getattr(program, "global_variables", None) or []
         if _is_uniform_variable(v)
+        and (not laid_out_only or "buffer_layout" in _attribute_names(v))
         or bound
         and _is_bound_uniform(v, structs)
         and not (in_glsl and getattr(v.var_type, "name", None) in structs)
@@ -132,10 +138,12 @@ def lower_uniform_variables(program, target) -> None:
             attributes.append(
                 A.AttributeNode("buffer_layout", [A.IdentifierNode("std140")])
             )
+        # ``@packed`` says how the block stores its member.
+        packed = [a for a in attributes if str(a.name).lower() == "packed"]
         block = A.StructNode(
             _unique(f"{variable.name}_block", used),
-            [A.StructMemberNode(variable.name, variable.var_type)],
-            attributes=attributes,
+            [A.StructMemberNode(variable.name, variable.var_type, attributes=packed)],
+            attributes=[a for a in attributes if a not in packed],
         )
         block.is_cbuffer = True
         block.annotations.update(variable.annotations)

@@ -16,7 +16,7 @@ the underlying type (``int`` unless the enum names one). An extent whose value c
 
 The generators give every enum the size of ``int``. ``enum class Kind : unsigned char`` takes one byte, so a buffer of
 a structure that holds it has other offsets. Such an enum becomes its underlying type everywhere, and its enumerators
-numbers of that type (:mod:`.sized_enums`). OpenCL C output declares the underlying type itself.
+numbers of that type (:mod:`.sized_enums`).
 """
 
 from __future__ import annotations
@@ -152,9 +152,8 @@ def lower_enum_values(program, target) -> int:
                 variant.value = A.LiteralNode(int(value), A.PrimitiveType("int"))
     values = enum_values(program)
     always = str(target or "").lower() in _UNNAMED
-    if str(target or "").lower() != "opencl":
-        for enum in lower_sized_enums(program, enums.values(), values, target):
-            del enums[enum.name]
+    for enum in lower_sized_enums(program, enums.values(), values, target):
+        del enums[enum.name]
     changed = sum(_fold_enumerators(enum, values, always) for enum in enums.values())
 
     def visit(node):
