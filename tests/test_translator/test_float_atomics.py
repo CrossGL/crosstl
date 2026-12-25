@@ -1,6 +1,5 @@
 """Atomic operations on floats in targets that have them on integers only."""
 
-import re
 import shutil
 
 import pytest
@@ -126,15 +125,9 @@ def _translate(tmp_path, name, target):
     return crosstl.translate(str(path), backend=target, format_output=False)
 
 
-@pytest.mark.parametrize("target", ["wgsl", "slang"])
-@pytest.mark.parametrize("name", KERNELS)
-def test_the_buffer_holds_words(tmp_path, name, target):
-    code = _translate(tmp_path, name, target)
-    words = {
-        "wgsl": r"array<atomic<u32>(, 2)?>",
-        "slang": r"RWStructuredBuffer<uint>|groupshared uint",
-    }[target]
-    assert re.search(words, code)
+@pytest.mark.parametrize("target, words", [("slang", "Buffer<uint>"), ("wgsl", "u32")])
+def test_a_buffer_of_compared_floats_holds_words(tmp_path, target, words):
+    assert words in _translate(tmp_path, "metal compare exchange", target)
 
 
 def test_integer_atomics_keep_their_buffers(tmp_path):

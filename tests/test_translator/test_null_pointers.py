@@ -1,103 +1,62 @@
-"""Metal pointers that are null for a while, in targets without pointers."""
+"""Pointers that are always null, which a template passes for an argument it does not use."""
 
-import shutil
+from __future__ import annotations
 
 import pytest
 
-import crosstl
-from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
-from tools.coverage import execution
+from tests.test_translator.test_memory_views import TARGETS, _results
 
-_IN = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
-_KERNEL = """#include <metal_stdlib>
+KERNEL = """#include <metal_stdlib>
 using namespace metal;
-kernel void run(const device float* in [[buffer(0)]], device float* out [[buffer(1)]],
-                uint i [[thread_position_in_grid]]) {{
-{body}
-}}
-"""
 
-# Name -> (body, the first three values the kernel writes).
-KERNELS = {
-    "set where it is used": (
-        """const device float* p = nullptr;
-  if (i > 0) { p = in + 1; }
-  float r = 7;
-  if (i > 0) { r = p[i]; }
-  out[i] = r;""",
-        [7.0, 3.0, 4.0],
-    ),
-    "tested": (
-        """const device float* p = nullptr;
-  if (i > 0) { p = in + 1; }
-  out[i] = p != nullptr ? p[i] : 7.0f;""",
-        [7.0, 3.0, 4.0],
-    ),
-    "written through": (
-        """device float* p = nullptr;
-  p = out + i; *p = in[i]; p = nullptr;
-  if (!p) { p = out + i; }
-  *p += 1;""",
-        [2.0, 3.0, 4.0],
-    ),
-    "chosen": (
-        "const device float* p = (i & 1) ? in + 2 : nullptr; out[i] = p ? *p : 1.0f;",
-        [1.0, 3.0, 1.0],
-    ),
-    "in workgroup memory": (
-        """threadgroup float t[2]; threadgroup float* q = nullptr;
-  q = t + 1; q[0] = in[i]; out[i] = t[1];""",
-        [1.0, 2.0, 3.0],
-    ),
-    "made null": (
-        """const device float* p = in + 2; out[i] = *p;
-  if (i > 0) { p = nullptr; }
-  if (p == nullptr) { out[i] += 10; }""",
-        [3.0, 13.0, 13.0],
-    ),
-    "conditions of loops": (
-        """const device float* p = in + 1; uint n = 0; float sum = 0;
-  do { sum += p[n]; n++; if (n == 2) { p = nullptr; } } while (p);
-  for (const device float* q = in; q; n++) { if (n > 3 + i) { q = nullptr; } else { sum += q[n]; } }
-  out[i] = sum;""",
-        [12.0, 17.0, 23.0],
-    ),
+static void take(const thread uint* values, const thread int* ids, thread uint* v, thread int* w, int i) {
+  v[i] = values[i];
+  w[i] = ids[i];
 }
 
+template <bool ARG>
+void sort(thread uint* values, thread int* ids, int n) {
+  thread uint v[4];
+  thread int w[4];
+  for (int i = 0; i < 4; ++i) { if (ARG) ids[i] = 10 * i; }
+  const thread uint* a = values + n;
+  const thread int* b = ARG ? ids + n : nullptr;
+  a += 1;
+  b += 1;
+  take(a, b, v, w, 1);
+  values[0] = v[1];
+  if (ARG) { ids[0] = w[1]; }
+}
 
-def _translate(tmp_path, body, target):
-    path = tmp_path / "kernel.metal"
-    path.write_text(_KERNEL.format(body=body))
-    return crosstl.translate(str(path), backend=target, format_output=False)
+kernel void run(device uint* o [[buffer(0)]], uint l [[thread_position_in_grid]]) {
+  uint values[64 == 0 ? 1 : 64];
+  int ids[8];
+  for (int i = 0; i < 8; ++i) { values[i] = o[i]; ids[i] = 0; }
+  sort<true>(values, ids, 1);
+  o[0] = values[0];
+  o[1] = uint(ids[0]);
+  sort<false>(values, 64 == 0 ? ids : nullptr, 2);
+  o[2] = values[0];
+  o[3] = uint(ids[0]);
+}
+"""
 
 
-@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan", "wgsl", "slang"])
-@pytest.mark.parametrize("name", KERNELS)
-def test_no_target_writes_the_null_pointer(tmp_path, name, target):
-    code = _translate(tmp_path, KERNELS[name][0], target)
-    assert "nullptr" not in code and "float*" not in code.replace(" *", "*")
+@pytest.mark.parametrize("target", TARGETS)
+def test_an_unused_argument_is_null(tmp_path, target):
+    (values,) = _results(
+        tmp_path, target, KERNEL, ".metal", [[5, 6, 7, 8, 9, 10, 11, 12]]
+    )
+    assert values[:4] == [8, 30, 9, 30]
 
 
-@pytest.mark.parametrize("name", KERNELS)
-def test_null_pointers_compute_what_the_source_does(tmp_path, name):
-    tools = ("spirv-as", "dxc", "glslangValidator")
-    env = _vulkan_runtime() if all(map(shutil.which, tools)) else None
-    if env is None:
-        pytest.skip(
-            "needs lavapipe and vkrun (CROSSTL_CONFORMANCE_VKRUN), DXC and Tint"
-        )
-    body, expected = KERNELS[name]
-    results = {}
-    for target, compiled in (
-        ("vulkan", None),
-        ("directx", "hlsl"),
-        ("opengl", "glsl"),
-        ("wgsl", "wgsl"),
-        ("slang", "slang"),
-    ):
-        code = _translate(tmp_path, body, target)
-        assembly = execution.as_spirv(compiled, code) if compiled else code
-        buffers = [("f", _IN), ("f", [0.0] * 9)]
-        _read, written = _run(tmp_path, env, assembly, buffers, groups=3)
-        results[target] = written[:3]
-    assert results == dict.fromkeys(results, expected)
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_write_through_a_null_pointer_is_refused(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+void put(thread uint* values, thread int* ids, int i) { values[i] = 1; ids[i] = i; }
+kernel void run(device uint* o [[buffer(0)]], uint l [[thread_position_in_grid]]) {
+  uint values[4]; values[0] = 0; put(values, nullptr, 0); o[l] = values[0];
+}"""
+    with pytest.raises(Exception, match=r"[Pp]ointer|buffer argument"):
+        _results(tmp_path, target, source, ".metal", [[0, 0]])

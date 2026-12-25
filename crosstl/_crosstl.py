@@ -410,6 +410,8 @@ def _target_program(
             raise ValueError(
                 f"Unsupported translation scenario: {file_path} to {backend}"
             )
+        if source_spec.name == "slang":
+            reverse_codegen.target = normalized_backend
         # Translate to CrossGL first, then to target backend
         lower_default_arguments(ast)
         intermediate_code = reverse_codegen.generate(ast)

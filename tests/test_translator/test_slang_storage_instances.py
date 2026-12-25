@@ -9,6 +9,7 @@ refused as an atomic on the element structure.
 
 from __future__ import annotations
 
+import re
 import shutil
 import struct
 import subprocess
@@ -189,10 +190,13 @@ def test_member_atomics_of_structured_buffer_elements(tmp_path):
     assert "InterlockedOr(bins[before].mask,4u," in compact
 
 
-def test_a_float_member_atomic_changes_the_float(tmp_path):
+def test_a_float_member_atomic_calls_interlocked_add(tmp_path):
     source = MEMBER_ATOMICS.replace(
         "atomicOr(bins[before].mask, 4u);", "atomicAdd(bins[before].weight, 1.5);"
     )
+    code = _translate(tmp_path, "float_atomic", source)
+    assert re.search(r"InterlockedAdd\(bins\[before\]\.weight, 1\.5", code), code
+    _slangc(tmp_path, "float_atomic", code)
     # Three bins of an int, a uint and a float; the third counts from 1.
     bins = [0, 0, 0, 0, 0, _bits(2.25), 1, 7, _bits(0.5)]
     [after] = kernel_values(tmp_path, source, "slang", [("I", bins)], 1, ".cgl")

@@ -1,0 +1,3 @@
+GLSL's buffer references (`GL_EXT_buffer_reference`) translate to SPIR-V and Slang, with the byte layout and alignment the block declares. `gl_ObjectToWorldEXT`, `gl_WorldToObjectEXT` and their 3x4 forms translate to HLSL and Slang, and a Slang hit or miss shader may trace a ray with another payload than its own.
+SPIR-V pointers into device memory (`PhysicalStorageBuffer`), which glslang, DXC and Slang write for buffer references, `vk::RawBufferLoad` and pointers, are read as buffer references. Vulkan GLSL output keeps a referenced block's explicit member offsets.
+A SPIR-V structure stored by rows keeps that order when the program also has the structure as a plain value, as DXC writes it.

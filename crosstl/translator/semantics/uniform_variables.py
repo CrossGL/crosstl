@@ -39,7 +39,7 @@ from .storage_blocks import _literal_int
 from .structured_layouts import HLSL_TARGETS
 from .written_globals import is_plain_value
 
-__all__ = ["KEEPING_TARGETS", "lower_uniform_variables"]
+__all__ = ["KEEPING_TARGETS", "literal_counts", "lower_uniform_variables"]
 
 # WebGL has no ``binding`` qualifier, so its output keeps the plain uniform the host sets by name.
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl"})
@@ -81,7 +81,7 @@ def _attribute_names(node):
     }
 
 
-def _literal_counts(type_node):
+def literal_counts(type_node):
     """``array<T, N>`` keeps its count as written; a block member's count is an expression."""
     while isinstance(type_node, A.ArrayType):
         size = type_node.size
@@ -116,7 +116,7 @@ def lower_uniform_variables(program, target) -> None:
         program.constants = []
     used = _global_names(program)
     for variable in variables:
-        _literal_counts(variable.var_type)
+        literal_counts(variable.var_type)
         program.global_variables.remove(variable)
         if getattr(variable, "initial_value", None) is not None:
             constant = A.ConstantNode(
