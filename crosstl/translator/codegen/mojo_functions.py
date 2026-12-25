@@ -77,8 +77,8 @@ class MojoFunctionMixin:
                 getattr(func, "name", None), []
             )
             if name not in {getattr(param, "name", None) for param, _ in param_infos}
-            # An entry point declares the private variables as its own locals.
-            and not (shader_type is not None and self.is_mojo_private_global_name(name))
+            # An entry point declares the private variables and the workgroup memory as its own locals.
+            and not (shader_type is not None and self.is_mojo_kernel_local(name))
         ]
         for name, type_name in extra_param_infos:
             self.register_variable_type(name, type_name)
@@ -269,10 +269,8 @@ class MojoFunctionMixin:
             f"def {self.mojo_identifier(function_name)}({params_str}) -> "
             f"{self.map_type(return_type)}:\n"
         )
-        if stage_node is not None:
-            code += self.generate_function_local_shared_declarations(
-                stage_node, indent + 1
-            )
+        if shader_type is not None:
+            code += self.mojo_kernel_shared_declarations(func, stage_node, indent + 1)
         if shader_type is not None:
             code += self.mojo_image_format_statements(images, indent + 1)
             code += self.mojo_private_global_declarations(indent + 1)

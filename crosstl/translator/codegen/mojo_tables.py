@@ -669,6 +669,7 @@ MOJO_SCALAR_ATOMIC_OPS = {
     "atomicLoad": "load",
     "atomicStore": "store",
     "atomicAdd": "add",
+    "atomicSub": "sub",
     "atomicMin": "min",
     "atomicMax": "max",
     "atomicAnd": "and",

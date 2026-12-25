@@ -34,6 +34,7 @@ __all__ = [
     "pointer_kernel_header",
     "pointer_kernel_method_call",
     "refuse_parametric_call",
+    "split_type_arguments",
     "top_level_program",
     "unsafe_pointer_arguments",
 ]
@@ -49,7 +50,7 @@ _IMMUTABLE_ORIGINS = ("Immut", "StaticConstantOrigin")
 _GLOBAL_ADDRESS_SPACES = {"AddressSpace.GLOBAL", "AddressSpace.GENERIC"}
 
 
-def _split_arguments(text: str) -> list[str]:
+def split_type_arguments(text: str) -> list[str]:
     """``text``'s top-level comma-separated arguments; brackets and parentheses keep their commas."""
     arguments, depth, start = [], 0, 0
     for index, char in enumerate(text):
@@ -72,7 +73,7 @@ def unsafe_pointer_arguments(vtype) -> tuple[str, str, str] | None:
         return None
     element, origin, space = "", "", ""
     positional = []
-    for argument in _split_arguments(text[len(_POINTER) : -1]):
+    for argument in split_type_arguments(text[len(_POINTER) : -1]):
         name, equals, value = argument.partition("=")
         if equals and name.strip().isidentifier():
             name, value = name.strip(), value.strip()

@@ -744,7 +744,8 @@ class MojoCodeGen(
 
         global_vars = getattr(ast, "global_variables", [])
         for node in global_vars:
-            code += self.generate_module_variable_declaration(node)
+            if not self.declare_mojo_module_shared_variable(node):
+                code += self.generate_module_variable_declaration(node)
 
         cbuffers = self.get_cbuffer_nodes(ast)
         if cbuffers:

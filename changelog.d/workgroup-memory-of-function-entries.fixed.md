@@ -1,0 +1,1 @@
+OpenCL C, Rust and Mojo output of `workgroupAdd` and the other workgroup collectives now declares the workgroup memory they use, and Mojo output accepts workgroup variables of programs whose compute entry is a function outside every stage. A structured buffer that is a parameter of such an entry translates to OpenCL C.

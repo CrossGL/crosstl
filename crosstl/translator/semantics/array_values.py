@@ -1,7 +1,7 @@
 """Array constructors used as values, for targets that build arrays only where they are declared.
 
 GLSL writes an array value as a constructor, ``vec3[2](a, b)``, wherever an expression may stand (GLSL 4.60
-section 5.4.4, "Array Constructors"). HLSL, MSL and the SPIR-V generator build an array from its elements only in
+section 5.4.4, "Array Constructors"). HLSL, MSL, OpenCL C and the SPIR-V generator build an array from its elements only in
 an aggregate initializer: the initializer list of a declaration, or a member of a structure or array being
 initialized. A declaration's own array constructor is already its initializer list (:mod:`.unsized_arrays`);
 anywhere else generators emitted the GLSL spelling or refused it.
@@ -51,7 +51,18 @@ __all__ = [
 _ARRAY_CONSTRUCTOR = re.compile(r"\s*(\w+)\s*\[\s*(\w*)\s*\]((?:\s*\[\s*\w*\s*\])*)\s*")
 # Targets whose generators build arrays only in aggregate initializers.
 _DECLARATION_ONLY_TARGETS = frozenset(
-    {"metal", "directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "vulkan", "spirv"}
+    {
+        "metal",
+        "directx",
+        "hlsl",
+        "dx11",
+        "dx12",
+        "d3d11",
+        "d3d12",
+        "vulkan",
+        "spirv",
+        "opencl",
+    }
 )
 # C++ targets: no array constructor expression, and a C array cannot be assigned.
 _CPP_TARGETS = frozenset({"cuda", "hip"})
