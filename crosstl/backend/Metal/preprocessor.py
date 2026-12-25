@@ -230,6 +230,7 @@ from .unreferenced_constrained_templates import (
     prune_unreferenced_constrained_templates,
 )
 from .unused_specialization_members import prune_unreferenced_specialization_members
+from .value_argument_callers import value_argument_caller_names
 from .variable_templates import (
     fold_boolean_variable_templates,
     materialize_value_variable_templates,
@@ -716,6 +717,7 @@ class MetalPreprocessor(
             | local_aggregate_template_names(self, code, templates)
             | dependent_vector_template_names(self, code, templates)
             | per_type_template_names(self, code, templates)
+            | value_argument_caller_names(self, code, templates)
             # A pack takes whatever a call passes, also the pointers no generic function carries.
             | self._expanded_pack_names.intersection(
                 template.name for template in templates

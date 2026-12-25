@@ -22,6 +22,7 @@ from .support import (
     METAL_ENTRY_FUNCTION_RE,
     METAL_STATEMENT_DELIMITER_RE,
     METAL_TEMPLATE_DELIMITER_RE,
+    METAL_TEMPLATE_ID_RE,
     MetalMacroExpansionError,
 )
 
@@ -549,6 +550,7 @@ class MetalSourceTextMixin:
     def _statement_end(self, code: str, start: int) -> Optional[int]:
         paren_depth = 0
         bracket_depth = 0
+        angle_depth = 0
         brace_depth = 0
         i = start
         while i < len(code):
@@ -578,6 +580,7 @@ class MetalSourceTextMixin:
                 ch == ";"
                 and paren_depth == 0
                 and bracket_depth == 0
+                and angle_depth == 0
                 and brace_depth == 0
             ):
                 return i + 1
@@ -589,6 +592,10 @@ class MetalSourceTextMixin:
                 bracket_depth += 1
             elif ch == "]":
                 bracket_depth = max(0, bracket_depth - 1)
+            elif ch == "<" and paren_depth == 0 and METAL_TEMPLATE_ID_RE.match(code, i):
+                angle_depth += 1
+            elif ch == ">" and paren_depth == 0:
+                angle_depth = max(0, angle_depth - 1)
             elif ch == "{":
                 brace_depth += 1
             elif ch == "}":

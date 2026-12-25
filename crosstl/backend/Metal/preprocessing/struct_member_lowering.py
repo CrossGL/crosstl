@@ -12,6 +12,7 @@ from typing import (
 )
 
 from ..alias_template_owners import expose_alias_template_owners
+from ..conditional_types import fold_concrete_conditional_types
 from ..constraint_variables import ConstraintVariables, constraint_variables
 from ..declarator_lists import split_struct_declarator_lists
 from ..integral_constant_locals import (
@@ -98,6 +99,7 @@ class MetalStructMemberLoweringMixin:
         # Lowered calls type their arguments. A value computed from a compile-time loop index exists only once the
         # loop is expanded, and `auto m = mm * Int<4>{};` must already read `Int<4>{}`.
         code = self._lower_concrete_const_for_loop_callbacks(code)
+        code = fold_concrete_conditional_types(self, code)
         code = fold_concrete_function_integral_constant_arithmetic(self, code)
         evaluated = (
             self._evaluate_static_assertions(code)

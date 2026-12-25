@@ -23,6 +23,7 @@ from ..scope_qualifier_keywords import NON_SCOPE_KEYWORDS
 from ..template_argument_text import normalize_template_argument_text
 from ..template_struct_receivers import add_template_struct_receivers
 from ..text_scanners import next_template_head
+from ..typedef_structs import typedef_struct_definitions
 from .support import (
     CONTAINING_SPAN_CACHE_LIMIT,
     SCAN_STOP_RE,
@@ -114,6 +115,7 @@ class MetalFunctionDefinitionMixin:
         structs: Sequence[_MetalStructDefinition],
         template_structs: Optional[Sequence[_MetalTemplateStruct]] = None,
     ) -> _MetalReachabilityTypeContext:
+        structs = [*typedef_struct_definitions(self, code), *structs]
         structs_by_name = {struct.name: struct for struct in structs}
         struct_names = set(structs_by_name)
         scan_skip_spans = sorted(

@@ -10,3 +10,7 @@
 - A `static_assert` or constant with `<` or `<=` no longer hides the functions after it from Metal input's call resolution.
 - An unused constrained Metal template with the name of a concrete function is left out. It reached CrossGL as text that does not parse.
 - Metal output passes an array member of a `constant` parameter on to another function (`put(params.strides)`).
+- A Metal function template that takes a function as its template argument is chosen by the type of that function, as llama.cpp's `mmv_fn<kernel_mul_mv_t_t_disp<...>>` needs.
+- A Metal function template can call another one that has a value parameter, `scale<T, 2>(x)`, also when it is itself called without template arguments. It was refused with "remains dependent on T".
+- Metal template arguments are deduced from structures that only a typedef names, `typedef struct { ... } Args;`.
+- `conditional_t<MODE == LOAD_NONZERO, uint, T>` with an enumerator in its condition names its type wherever Metal overloads depend on it.

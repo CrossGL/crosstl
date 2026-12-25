@@ -19,6 +19,7 @@ from ..function_specialization import (
     deducible_template_parameters,
     unique_specialization_identifier,
 )
+from ..function_type_parameters import FunctionTypeOverloads
 from ..local_lambdas import instantiate_lambda_templates
 from ..namespaced_specializations import (
     place_in_namespace,
@@ -268,6 +269,12 @@ class MetalTemplateCallMaterializationMixin:
                 if template.name not in excluded_template_names
                 and template_name_counts[template.name] == 1
             }
+            overloads = FunctionTypeOverloads(self, working, templates)
+            templates_by_name.update(
+                (name, candidates[0])
+                for name, candidates in overloads.by_name.items()
+                if name not in excluded_template_names
+            )
             template_spans = self._find_template_declaration_spans(working)
             reachable_function_spans = with_class_scope_spans(
                 self,
@@ -289,7 +296,12 @@ class MetalTemplateCallMaterializationMixin:
             allow_written_specializations(self, working, [span for *_, span in calls])
 
             placements = self._template_specialization_placements(
-                working, templates_by_name.values()
+                working,
+                [
+                    template
+                    for template in templates
+                    if template.name in templates_by_name
+                ],
             )
             replacements: List[Tuple[int, int, str]] = []
             new_materializations: List[str] = []
@@ -303,6 +315,10 @@ class MetalTemplateCallMaterializationMixin:
                     function_name, template_arguments
                 )
                 template = templates_by_name[function_name]
+                if function_name in overloads.by_name:
+                    template = overloads.select(function_name, template_arguments)
+                    if template is None:
+                        continue
                 if not self._template_arguments_satisfy_parameters(
                     template,
                     template_arguments,
