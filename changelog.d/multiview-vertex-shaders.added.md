@@ -1,0 +1,1 @@
+Vertex shaders that read the multiview view index (`SV_ViewID`, `gl_ViewIndex`) now translate to OpenGL and WebGL. The number of views comes from the macro `CROSSGL_NUM_VIEWS`, 2 unless the host defines it.
