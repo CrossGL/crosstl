@@ -13,10 +13,12 @@ from __future__ import annotations
 import re
 
 from .mojo_stack_allocations import shared_stack_allocation
+from .mojo_structure_methods import method_call, operator_type
 from .pointer_kernels import unsafe_pointer_arguments
 
 __all__ = [
     "FLOAT_SCALARS",
+    "INDEX_VALUES",
     "SIGNED_SCALARS",
     "UNSIGNED_SCALARS",
     "MojoValueTypes",
@@ -47,7 +49,7 @@ _LOGICAL = {"and", "or", "&&", "||"}
 _SHIFTS = {"<<", ">>"}
 _LITERAL_TYPES = {"int literal": "int", "float literal": "float"}
 # max.gpu's index values, whose x, y and z the importer writes as an unsigned CrossGL built-in's.
-_INDEX_VALUES = {
+INDEX_VALUES = {
     "block_dim",
     "block_idx",
     "global_idx",
@@ -111,11 +113,14 @@ def is_pure_value(node) -> bool:
         return is_pure_value(node.array) and is_pure_value(node.index)
     if kind == "TupleNode":
         return all(is_pure_value(element) for element in node.elements)
+    if kind == "CastNode":
+        return is_pure_value(node.expression)
     if kind == "FunctionCallNode":
         # Float32(x) and the other scalar conversions.
         return node.name in _CONVERSIONS and all(map(is_pure_value, node.args or []))
     if kind == "VectorConstructorNode":
-        return str(node.type_name).startswith("SIMD[") and all(
+        name = str(node.type_name)
+        return (name in _CONVERSIONS or name.startswith("SIMD[")) and all(
             map(is_pure_value, node.args or [])
         )
     return False
@@ -249,7 +254,7 @@ class MojoValueTypes:
         receiver = node.object
         if (
             type(receiver).__name__ == "VariableNode"
-            and receiver.name in _INDEX_VALUES
+            and receiver.name in INDEX_VALUES
             and not self.is_scoped_value_name(receiver.name)
         ):
             return "uint"
@@ -266,12 +271,20 @@ class MojoValueTypes:
         if value is not None and isinstance(value[1], tuple):
             # A function that returns a Tuple, divmod(a, b)[0].
             return value[1][int(node.index)] if str(node.index).isdigit() else None
+        own = operator_type(self, node)
+        if own is not None:
+            return own
         return element_type(self.expression_type(node.array))
 
     def _type_of_UnaryOpNode(self, node):
-        return "bool" if node.op in {"not", "!"} else self.expression_type(node.operand)
+        if node.op in {"not", "!"}:
+            return "bool"
+        return operator_type(self, node) or self.expression_type(node.operand)
 
     def _type_of_BinaryOpNode(self, node):
+        own = operator_type(self, node)
+        if own is not None:
+            return own
         if node.op in _COMPARISONS or node.op in _LOGICAL:
             return "bool"
         left = self.expression_type(node.left)
@@ -291,6 +304,9 @@ class MojoValueTypes:
             # A scalar operand splats to the other operand's width.
             return left if left_shape[1] > right_shape[1] else right
         return None
+
+    def _type_of_CastNode(self, node):
+        return self.value_type_of(node.target_type)
 
     def _type_of_TernaryOpNode(self, node):
         chosen = self.expression_type(node.true_expr)
@@ -328,6 +344,9 @@ class MojoValueTypes:
         return None
 
     def _type_of_MethodCallNode(self, node):
+        own = method_call(self, node) if self.structure_methods else None
+        if own is not None:
+            return own[1]
         value = self.library_call_value(node)
         if value is not None:
             return value[1]

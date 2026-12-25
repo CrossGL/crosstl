@@ -44,6 +44,7 @@ from ..ast import (
     WaveOpNode,
     WhileNode,
 )
+from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
 from ..resource_identity import resource_identity_marker
@@ -79,6 +80,7 @@ from .metal_array_arguments import MetalArrayArguments
 from .metal_array_copies import generate_metal_array_initializer
 from .metal_atomic_addresses import metal_vector_component_address
 from .metal_buffer_scalars import metal_buffer_scalar_type
+from .metal_buffer_sizes import with_metal_buffer_sizes
 from .metal_call_expressions import MetalCallExpressionMixin
 from .metal_call_lowering import MetalCallLoweringMixin
 from .metal_constant_initializers import (
@@ -107,7 +109,10 @@ from .metal_keyword_identifiers import METAL_KEYWORD_IDENTIFIERS
 from .metal_local_declarations import MetalLocalDeclarationMixin
 from .metal_matrix_builtins import MetalMatrixBuiltins
 from .metal_mesh_outputs import MetalMeshOutputMixin
-from .metal_narrow_storage_views import pointer_used_global_names
+from .metal_narrow_storage_views import (
+    narrow_vector_storage_type,
+    pointer_used_global_names,
+)
 from .metal_narrow_vectors import MetalNarrowVectorMixin
 from .metal_parameter_address_spaces import MetalParameterAddressSpaceMixin
 from .metal_post_tessellation import MetalPostTessellationMixin
@@ -673,6 +678,7 @@ class MetalCodeGen(
         self.metal_hlsl_cbuffer_plans = {}
         self.metal_hlsl_struct_plans = {}
         self.metal_hlsl_structured_buffers = {}
+        self.metal_packed_pointer_locals = {}
         self.metal_hlsl_cbuffer_array_members = {}
         self.metal_runtime_initialized_constants = set()
         self.metal_emulated_matrix_shapes = set()
@@ -1403,7 +1409,8 @@ class MetalCodeGen(
         with self.metal_render_walks.suspended():
             ast, target_stage = self.rewrite_rendered_program(ast, target_stage)
         with self.metal_render_walks.replaying():
-            return self.render_rewritten_program(ast, target_stage)
+            code = self.render_rewritten_program(ast, target_stage)
+        return with_metal_buffer_sizes(code, self, ast)
 
     def render_rewritten_program(self, ast, target_stage):
         """Render ``ast`` once its rewrites are done; generation only reads the AST from here on."""
@@ -2453,10 +2460,18 @@ class MetalCodeGen(
         ):
             rhs = f"{promoted}({rhs})"
         binary = operator[0] if operator in {"++", "--"} else operator[:-1]
-        converted = self.metal_narrow_integer_conversion_expression(
-            f"({promoted}({lhs}) {binary} ({rhs}))", value_type
+        converted = f"({promoted}({lhs}) {binary} ({rhs}))"
+        stored, conversion = self.metal_hlsl_layout_store_target(target) or (
+            lhs,
+            narrow_vector_storage_type(self, target),
         )
-        updated = f"({lhs} = {converted})"
+        if conversion:
+            converted = f"{conversion}{converted}"
+        else:
+            converted = self.metal_narrow_integer_conversion_expression(
+                converted, value_type
+            )
+        updated = f"({stored} = {converted})"
         if value is None and getattr(node, "is_postfix", False):
             inverse = "-" if operator == "++" else "+"
             # Fixed-width increment is bijective; invert the stored result.
@@ -2793,6 +2808,7 @@ class MetalCodeGen(
         wide_atomic = discarded_wide_atomic_call(self, expr)
         if wide_atomic is not None:
             return wide_atomic
+        expr = self.metal_matrix_builtins.step(expr) or expr
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
             return self.generate_assignment(expr)
         if is_comma_expression(expr):
@@ -2862,6 +2878,7 @@ class MetalCodeGen(
             )
         return assignment
 
+    @writes_loop_control("metal")
     def generate_for_in(self, node, indent):
         indent_str = "    " * indent
         pattern = getattr(node, "pattern", "item")
@@ -3260,7 +3277,7 @@ class MetalCodeGen(
                 self.local_variable_types.get(root_name)
             )
             == "StructuredBuffer"
-        )
+        ) and not self.stores_through_member_pointer(target)
         if readonly and operation != "load":
             return self.unsupported_metal_buffer_resource_atomic_call(
                 func_name, target, "requires writable storage"

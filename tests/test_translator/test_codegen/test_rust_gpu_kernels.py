@@ -185,7 +185,7 @@ def test_fragment_derivatives_are_spirv_std_derivative_calls(tmp_path):
     [
         ("vec2 uv @ noperspective;", "noperspective interpolation"),
         ("bool on;", "has type bool"),
-        ("mat2x3 m;", "glam has no 2x3 matrix of f32"),
+        ("mat2x3 m;", "holds as a structure of columns"),
         ("vec4 uv @ gl_ClipDistance;", "rust-gpu fragment input"),
     ],
 )
@@ -198,7 +198,6 @@ def test_fragment_inputs_rust_gpu_cannot_declare_are_refused(member, reason):
         }}
     }}
     """
-    # glam has no non-square matrices, so mat2x3 is refused where its type is spelled.
     with pytest.raises((RustLoweringRefused, RustRefusal), match=reason):
         rust(source)
 

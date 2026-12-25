@@ -144,6 +144,7 @@ def hlsl_entries(text, stages):
 # only for Vulkan SPIR-V, as NonSemantic.DebugPrintf, validating the module as it writes it. An HLSL artifact that calls
 # the intrinsic is therefore checked as SPIR-V; one that declares its own printf function is still checked as DXIL.
 HLSL_SPIRV_ARGUMENTS = ("-spirv", "-fspv-target-env=vulkan1.1")
+HIT_OBJECT = re.compile(r"\bdx\s*::\s*(?:HitObject|MaybeReorderThread)\b")
 PRINTF_CALL = re.compile(r"\bprintf\s*\(")
 PRINTF_DECLARATION = re.compile(r"\b(?!return\b|else\b|case\b)\w+[\s*&]+printf\s*\(")
 
@@ -154,23 +155,29 @@ def calls_printf_intrinsic(text):
     return bool(PRINTF_CALL.search(text)) and not PRINTF_DECLARATION.search(text)
 
 
+def hlsl_shader_model(text):
+    """The Shader Model that checks HLSL source: 6.6, or 6.9 where the source uses hit objects."""
+    return "6_9" if HIT_OBJECT.search(COMMENTS.sub(" ", text)) else "6_6"
+
+
 def check_hlsl(path, scratch, stages):
     missing = _missing("dxc")
     if missing:
         return missing
     text = Path(path).read_text(errors="replace")
     spirv = calls_printf_intrinsic(text)
+    model = hlsl_shader_model(text)
     # Native 16-bit scalars, vectors (float16_t3) and matrices need -enable-16bit-types.
     extra = hlsl_arguments(path)
     entries = hlsl_entries(text, stages)
     jobs = [
         (
-            (name, f"{DXC_PREFIX[stage]}_6_6", ["-E", name])
+            (name, f"{DXC_PREFIX[stage]}_{model}", ["-E", name])
             if stage in DXC_PREFIX
-            else (name, "lib_6_6", ["-default-linkage", "external"])
+            else (name, f"lib_{model}", ["-default-linkage", "external"])
         )
         for name, stage in entries
-    ] or [("library", "lib_6_6", ["-default-linkage", "external"])]
+    ] or [("library", f"lib_{model}", ["-default-linkage", "external"])]
     results = []
     for index, (name, profile, arguments) in enumerate(jobs):
         output = Path(scratch) / f"entry{index}.{'spv' if spirv else 'dxil'}"

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import re
 
+from .dual_source_outputs import blend_source
+
 __all__ = [
     "entry_parameter_location_prefix",
     "fragment_output_location_node_ids",
@@ -70,8 +72,11 @@ def semantic_location_index(semantic):
     return int(match.group(1) or 0)
 
 
-def vk_location_prefix(index):
-    return f"[[vk::location({index})]] "
+def vk_location_prefix(index, node=None):
+    source = blend_source(getattr(node, "attributes", None))
+    return f"[[vk::location({index})]] " + (
+        f"[[vk::index({source})]] " if source else ""
+    )
 
 
 def _is_output_parameter(parameter):
@@ -139,6 +144,8 @@ def _struct_member_locations(codegen, struct_node, default_semantics):
             if location is None:
                 unnumbered.append(name)
                 continue
+            # The second source of dual-source blending is SV_Target1 at location 0.
+            location -= blend_source(member.attributes)
         locations[name] = location
     used = set(locations.values())
     location = 0
@@ -157,7 +164,7 @@ def struct_member_location_prefix(codegen, struct_node, member, default_semantic
     """
     locations = _struct_member_locations(codegen, struct_node, default_semantics)
     location = locations.get(getattr(member, "name", None))
-    return "" if location is None else vk_location_prefix(location)
+    return "" if location is None else vk_location_prefix(location, member)
 
 
 def entry_parameter_location_prefix(codegen, parameter, semantic, shader_type):
@@ -166,7 +173,7 @@ def entry_parameter_location_prefix(codegen, parameter, semantic, shader_type):
         return ""
     location = varying_location(parameter)
     if location is not None:
-        return vk_location_prefix(location)
+        return vk_location_prefix(location, parameter)
     if (
         semantic is None
         or id(parameter) not in codegen.slang_fragment_output_location_ids
@@ -176,4 +183,6 @@ def entry_parameter_location_prefix(codegen, parameter, semantic, shader_type):
     if not mapped.upper().startswith("SV_TARGET"):
         return ""
     location = semantic_location_index(mapped)
-    return "" if location is None else vk_location_prefix(location)
+    if location is None:
+        return ""
+    return vk_location_prefix(location - blend_source(parameter.attributes), parameter)

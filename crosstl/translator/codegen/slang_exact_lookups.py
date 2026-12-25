@@ -24,6 +24,7 @@ from ..semantics.builtin_function_names import (
     BUILTIN_FUNCTION_NAMES,
     HLSL_FUNCTION_NAMES,
     HLSL_PREVIEW_FUNCTION_NAMES,
+    SLANG_FUNCTION_NAMES,
 )
 from ..stage_utils import requested_stage_name
 from .hlsl_semantic_attributes import HLSL_SEMANTIC_NAME
@@ -71,10 +72,18 @@ SLANG_BITCAST_INTRINSICS = {
     "uintBitsToFloat": "asfloat",
 }
 
-# The HLSL intrinsics Slang declares too: all but the Shader Model 6.10 preview ones.
+# The HLSL intrinsics Slang v2026.20 does not declare, besides the Shader Model 6.10 preview ones.
+_HLSL_ONLY_FUNCTION_NAMES = frozenset("""
+AddUint64 AllocateRayQuery Barrier ClusterID CreateResourceFromHeap EvaluateAttributeCentroid GetGroupWaveCount
+GetGroupWaveIndex GetRemainingRecursionLevels TriangleObjectPosition errorf isnormal noise source_mark tex1D tex1Dbias
+tex1Dgrad tex1Dlod tex1Dproj tex2D tex2Dbias tex2Dgrad tex2Dlod tex2Dproj tex3D tex3Dbias tex3Dgrad tex3Dlod tex3Dproj
+texCUBE texCUBEbias texCUBEgrad texCUBElod texCUBEproj
+""".split())
 _SLANG_CALLABLE_FUNCTION_NAMES = (
-    HLSL_FUNCTION_NAMES - HLSL_PREVIEW_FUNCTION_NAMES
-) | SLANG_CORE_FUNCTION_NAMES
+    (HLSL_FUNCTION_NAMES - HLSL_PREVIEW_FUNCTION_NAMES - _HLSL_ONLY_FUNCTION_NAMES)
+    | SLANG_CORE_FUNCTION_NAMES
+    | SLANG_FUNCTION_NAMES
+)
 
 
 def slang_shader_stage(stage_name):

@@ -6,7 +6,6 @@ import struct
 from ..ast import (
     CooperativeMatrixType,
     ExpressionNode,
-    FunctionCallNode,
     PointerType,
     ReferenceType,
 )
@@ -161,9 +160,7 @@ class DirectXStageFeatureMixin:
 
         for func_name, func in named_functions.items():
             callees = set()
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 callee = self.function_call_name(node)
                 if self.is_hlsl_interpolation_builtin_call_name(
                     callee, named_functions
@@ -191,9 +188,7 @@ class DirectXStageFeatureMixin:
 
     def hlsl_interpolation_calls(self, func):
         calls = []
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if not isinstance(node, FunctionCallNode):
-                continue
+        for node in self.hlsl_function_calls(func):
             callee = self.function_call_name(node)
             if self.is_hlsl_interpolation_builtin_call_name(callee):
                 calls.append((callee, callee))
@@ -243,9 +238,7 @@ class DirectXStageFeatureMixin:
 
         for func_name, func in named_functions.items():
             callees = set()
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 callee = self.function_call_name(node)
                 if self.is_hlsl_derivative_builtin_call_name(callee, named_functions):
                     requirements[func_name] = callee
@@ -271,9 +264,7 @@ class DirectXStageFeatureMixin:
 
     def hlsl_derivative_calls(self, func):
         calls = []
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if not isinstance(node, FunctionCallNode):
-                continue
+        for node in self.hlsl_function_calls(func):
             callee = self.function_call_name(node)
             if self.is_hlsl_derivative_builtin_call_name(callee):
                 calls.append((callee, callee))
@@ -323,9 +314,7 @@ class DirectXStageFeatureMixin:
 
         for func_name, func in named_functions.items():
             callees = set()
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 callee = self.function_call_name(node)
                 if self.is_hlsl_synchronization_builtin_call_name(
                     callee, named_functions
@@ -353,9 +342,7 @@ class DirectXStageFeatureMixin:
 
     def hlsl_synchronization_calls(self, func):
         calls = []
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if not isinstance(node, FunctionCallNode):
-                continue
+        for node in self.hlsl_function_calls(func):
             callee = self.function_call_name(node)
             if self.is_hlsl_synchronization_builtin_call_name(callee):
                 calls.append((callee, callee))
@@ -425,9 +412,7 @@ class DirectXStageFeatureMixin:
 
         for func_name, func in named_functions.items():
             callees = set()
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 callee = self.function_call_name(node)
                 if callee in self.HLSL_PIXEL_ONLY_FEEDBACK_WRITE_HELPERS:
                     requirements[func_name] = callee
@@ -453,9 +438,7 @@ class DirectXStageFeatureMixin:
 
     def hlsl_pixel_only_feedback_calls(self, func):
         calls = []
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if not isinstance(node, FunctionCallNode):
-                continue
+        for node in self.hlsl_function_calls(func):
             callee = self.function_call_name(node)
             if callee in self.HLSL_PIXEL_ONLY_FEEDBACK_WRITE_HELPERS:
                 calls.append((callee, callee))
@@ -765,13 +748,15 @@ class DirectXStageFeatureMixin:
                 member_base, _member_array = split_array_type_suffix(
                     str(member_name or "")
                 )
-                if self.is_hlsl_bfloat16_type(member_base):
+                if self.hlsl_bfloat16_lanes(member_base) is not None:
                     continue
                 if not supports_register_aggregate(member_base, seen):
                     return False
             return True
 
-        if not array_suffix or not supports_register_aggregate(base_type):
+        if self.hlsl_bfloat16_vector_lanes(
+            base_type
+        ) is None and not supports_register_aggregate(base_type):
             return self.hlsl_bfloat16_storage_type(
                 vtype,
                 operation=operation,
@@ -783,20 +768,17 @@ class DirectXStageFeatureMixin:
             source_type=vtype,
             source_location=source_location,
         )
-        # The user-defined aggregate itself is internal register state: its
-        # logical bfloat members are represented by uint low-bit payloads.  Do
+        # A vector or user-defined aggregate is internal register state: its
+        # logical bfloat values are represented by uint low-bit payloads.  Do
         # not relax ABI-visible resource storage, which still goes through the
         # scalar-only hlsl_bfloat16_storage_type contract.
         self.requires_hlsl_bfloat16_storage = True
         return self.map_type(vtype)
 
     def hlsl_structured_storage_type(self, vtype, **options):
-        mapped = self.hlsl_bfloat16_storage_type(vtype, **options)
-        return (
-            self.hlsl_half_storage.physical_type(vtype)
-            if self.hlsl_half_storage.lowered(vtype)
-            else mapped
-        )
+        if self.hlsl_half_storage.lowered(vtype):
+            return self.hlsl_half_storage.physical_type(vtype)
+        return self.hlsl_bfloat16_storage_type(vtype, **options)
 
     def hlsl_bfloat16_storage_type(
         self, vtype, *, operation="storage declaration", source_location=None
@@ -1025,7 +1007,11 @@ class DirectXStageFeatureMixin:
                 and "," not in generic_args
                 and self.hlsl_type_contains_bfloat16(generic_args)
             ):
-                storage_type = self.hlsl_bfloat16_storage_type(
+                storage_type = (
+                    self.hlsl_structured_storage_type
+                    if resource_base in self.hlsl_half_storage.resource_types
+                    else self.hlsl_bfloat16_storage_type
+                )(
                     generic_args,
                     operation=f"{resource_base} element",
                     source_location=getattr(vtype, "source_location", None),

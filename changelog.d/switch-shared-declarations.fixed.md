@@ -1,0 +1,1 @@
+A variable declared under one `case` of a Metal, HLSL, GLSL, CUDA, HIP or OpenCL C switch stays in scope under the labels that follow. A later case used to read or write an outer variable of the same name, such as an input buffer, or a name nothing declares.

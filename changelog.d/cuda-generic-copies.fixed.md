@@ -1,0 +1,1 @@
+CUDA, HIP and OpenCL C output finds the type of a generic function's pointer parameter from the buffer passed to it, and `(uintptr_t)pointer` becomes the pointer's address. CUDA input reads `uintptr_t`, `intptr_t`, `nv_bfloat16` and HIP's bfloat16 names.

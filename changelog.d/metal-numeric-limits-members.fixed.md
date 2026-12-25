@@ -1,0 +1,1 @@
+Metal input: the constants of `numeric_limits`, such as `digits` and `is_signed`, are folded, the limits of a vector type apply to every component, and `infinity`, `quiet_NaN` and `epsilon` of an integer type are zero.

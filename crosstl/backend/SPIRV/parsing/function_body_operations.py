@@ -401,6 +401,7 @@ class VulkanFunctionBodyOperationMixin:
                     names,
                     decorations,
                     constants,
+                    types,
                 ),
             )
             return True

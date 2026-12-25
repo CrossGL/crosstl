@@ -1,0 +1,221 @@
+"""Overloaded functions given names of their own, for Rust and OpenCL C, which have no overloading.
+
+CrossGL, like GLSL, HLSL, MSL and C++, lets several functions share a name and chooses among them by the types of a
+call's arguments. Rust allows one function of a name in a scope, and C one in a program (C17 6.9 paragraph 5).
+:func:`rename_overloaded_functions` keeps the name of the first overload, numbers the others (``f_2``), and gives each
+call the name of the overload it resolves to: the one whose parameters match the most arguments exactly, where the
+others match through a conversion. A call that fits several overloads equally well is refused.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .. import ast as A
+from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .function_name_collisions import _declared_names
+from .hub_types import FLOAT32, HubType, call_name, type_from_node
+from .scoped_walk import ScopedWalker, parameter_type, program_stages
+
+__all__ = [
+    "OverloadedCallAmbiguousError",
+    "fitting_overloads",
+    "rename_overloaded_functions",
+]
+
+TARGETS = frozenset({"rust", "opencl"})
+_FLOAT64 = HubType("f", 64)
+_MATRIX = re.compile(r"(\w*)mat([234])(?:x([234]))?")
+_MATRIX_PREFIXES = {FLOAT32: "", _FLOAT64: "d"}
+_EXACT, _CONVERTED, _UNKNOWN = 2, 1, 0
+
+
+class OverloadedCallAmbiguousError(TranslationDiagnostic):
+    """A call that several overloads accept, for a target that needs to know which one it is."""
+
+    def __init__(self, target, name, source_location=None):
+        self.source_location = source_location
+        super().__init__(
+            f"call to overloaded function '{name}' fits several overloads, and {target} has no overloading to "
+            "choose among them; convert the arguments to the parameter types",
+            target=target,
+            code=f"{CODE_PREFIX}overloaded-call-ambiguous",
+        )
+
+
+def rename_overloaded_functions(program, target) -> int:
+    """Give every overload its own name; returns how many functions were renamed."""
+    target = str(target or "").lower()
+    if not isinstance(program, A.ShaderNode) or target not in TARGETS:
+        return 0
+    renames = 0
+    names = None
+    for stage in [None, *program_stages(program)]:
+        functions = [
+            function
+            for function in (
+                getattr(
+                    program if stage is None else stage,
+                    "functions" if stage is None else "local_functions",
+                    None,
+                )
+                or []
+            )
+            if isinstance(function, A.FunctionNode)
+        ]
+        groups = {}
+        for function in functions:
+            groups.setdefault(function.name, []).append(function)
+        # Definitions with one signature are one function (a prototype and its body), not overloads.
+        groups = {
+            name: group
+            for name, group in groups.items()
+            if len({_signature(function) for function in group}) > 1
+            and not any(getattr(f, "generic_params", None) for f in group)
+        }
+        if not groups:
+            continue
+        names = _declared_names(program) if names is None else names
+        resolver = _OverloadResolver(program, target, groups, names)
+        resolver.run_program()
+        renames += resolver.rename()
+    return renames
+
+
+def _matrix_name(name):
+    """One spelling for each matrix type name: ``mat2`` is ``mat2x2``."""
+    found = _MATRIX.fullmatch(name)
+    return found and f"{found[1]}mat{found[2]}x{found[3] or found[2]}"
+
+
+def _spelled(type_node):
+    if isinstance(type_node, A.MatrixType):
+        element = type_from_node(type_node.element_type)
+        prefix = _MATRIX_PREFIXES.get(element, f"{element} ")
+        return f"{prefix}mat{type_node.cols}x{type_node.rows}"
+    known = type_from_node(type_node)
+    if known is not None:
+        return known
+    name = getattr(type_node, "name", None)
+    name = name if isinstance(name, str) else str(type_node)
+    return _matrix_name(name) or name
+
+
+def _signature(function):
+    return tuple(
+        _spelled(parameter_type(parameter)) for parameter in function.parameters or []
+    )
+
+
+class _OverloadResolver(ScopedWalker):
+    """Gives each call the name of its overload, innermost calls first, so that outer calls see its result type."""
+
+    infers_locals = True
+
+    def __init__(self, program, target, groups, taken):
+        super().__init__(program)
+        self.target = target
+        self.groups = groups
+        self.new_names = {}
+        for name, group in groups.items():
+            by_signature = {}
+            for function in group:
+                signature = _signature(function)
+                if signature not in by_signature:
+                    by_signature[signature] = (
+                        self._fresh(name, taken) if by_signature else name
+                    )
+                self.new_names[id(function)] = by_signature[signature]
+        for group in groups.values():
+            for function in group:
+                self.scope.functions[self.new_names[id(function)]] = (
+                    function.return_type
+                )
+
+    @staticmethod
+    def _fresh(name, taken):
+        number = 2
+        while f"{name}_{number}" in taken:
+            number += 1
+        taken.add(f"{name}_{number}")
+        return f"{name}_{number}"
+
+    def visit(self, node):
+        if isinstance(node, A.FunctionCallNode) and call_name(node) in self.groups:
+            overload = self._overload(node, call_name(node))
+            if overload is None:
+                return
+            new_name = self.new_names[id(overload)]
+            node.function = (
+                A.IdentifierNode(new_name)
+                if isinstance(node.function, A.IdentifierNode)
+                else new_name
+            )
+            node.name = node.function
+
+    def _overload(self, call, name):
+        """The overload ``call`` resolves to, or ``None`` when it takes none of them, as a built-in's name can."""
+        fits = fitting_overloads(self.groups[name], call, self.scope)
+        if not fits:
+            return None
+        if len({self.new_names[id(function)] for function in fits}) != 1:
+            raise OverloadedCallAmbiguousError(
+                self.target, name, getattr(call, "source_location", None)
+            )
+        return fits[0]
+
+    def rename(self):
+        renamed = 0
+        for group in self.groups.values():
+            for function in group:
+                renamed += function.name != self.new_names[id(function)]
+                function.name = self.new_names[id(function)]
+        return renamed
+
+
+def _argument_type(node, scope):
+    """A :class:`HubType`, the spelling of another type, or ``None`` when it is not known."""
+    known = scope.infer(node)
+    if known is not None:
+        return known
+    if isinstance(node, A.ConstructorNode):
+        return _spelled(node.constructor_type)
+    declared = scope.node_type(node)
+    if declared is None and isinstance(node, A.FunctionCallNode):
+        name = call_name(node)
+        if name in scope.structs:
+            return name
+        if name not in scope.functions and _matrix_name(name):
+            return _matrix_name(name)
+        declared = scope.functions.get(name)
+    return None if declared is None else _spelled(declared)
+
+
+def fitting_overloads(functions, call, scope):
+    """Those of ``functions`` whose parameters fit the arguments of ``call`` best."""
+    arguments = [_argument_type(argument, scope) for argument in call.arguments or []]
+    best, fits = None, []
+    for function in functions:
+        parameters = _signature(function)
+        if len(parameters) != len(arguments):
+            continue
+        ranks = [_rank(a, p) for a, p in zip(arguments, parameters)]
+        if None in ranks:
+            continue
+        score = sum(ranks)
+        if best is None or score > best:
+            best, fits = score, [function]
+        elif score == best:
+            fits.append(function)
+    return fits
+
+
+def _rank(argument, parameter):
+    """How well ``argument`` fits a parameter type, or ``None`` when it does not."""
+    if argument is None:
+        return _UNKNOWN
+    if argument == parameter:
+        return _EXACT
+    if isinstance(argument, HubType) and isinstance(parameter, HubType):
+        return _CONVERTED if argument.lanes == parameter.lanes else None
+    return None

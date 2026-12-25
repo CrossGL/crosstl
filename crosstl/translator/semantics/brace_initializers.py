@@ -12,6 +12,7 @@ constructor. :func:`type_brace_initializers` gives a brace list the shape of the
 - a vector's components become a constructor call, ``vec2(2.0, 3.0)``;
 - the values of an inner structure or array become a list of their own;
 - in Rust and Mojo output a structure's list becomes a constructor call, ``P(1.0, vec2(2.0, 3.0))``;
+- a list that is an argument of one of the program's functions becomes a constructor call;
 - members the list does not reach are zero, except in an array, whose tail the generators fill.
 
 HLSL ignores the inner braces altogether. When a list does not fit its type brace by brace but gives exactly one
@@ -27,7 +28,7 @@ from __future__ import annotations
 import operator
 
 from .. import ast as A
-from .hub_types import HubType, call_name, type_from_node
+from .hub_types import HubType, call_name, iter_functions, type_from_node
 from .narrow import _is_union_layout
 from .rewrite import call, child_slot_list, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker, program_stages
@@ -91,6 +92,21 @@ def _plain_structs(program):
     return structs
 
 
+def _parameter_types(program):
+    """``(name, count)`` of each function without an overload of as many parameters, and the parameters' types."""
+    found = {}
+    for function in iter_functions(program):
+        types = [
+            getattr(p, "param_type", None) or getattr(p, "vtype", None)
+            for p in function.parameters or []
+        ]
+        key = (function.name, len(types))
+        if key in found and [str(t) for t in found[key] or ()] != list(map(str, types)):
+            types = None
+        found[key] = types
+    return found
+
+
 def _is_static(member):
     marks = [*(member.attributes or []), *(getattr(member, "qualifiers", None) or [])]
     return "static" in {str(getattr(mark, "name", mark)).lower() for mark in marks}
@@ -120,6 +136,7 @@ class _BraceWalker(ScopedWalker):
         super().__init__(program)
         self.braced_calls = source in _BRACED_CALL_SOURCES
         self.structs = _plain_structs(program)
+        self.parameters = _parameter_types(program)
         self.constructs = target in _CONSTRUCTOR_TARGETS
         self.elides = target in _ELIDING_TARGETS
         # Slang repeats the one value of ``float2 v = {1.0}``, and so do some generators for CrossGL's own lists.
@@ -205,6 +222,27 @@ class _BraceWalker(ScopedWalker):
             self._initialize(node, "value", self.return_type)
         elif self._braced_type(node) is not None:
             self._constructor(node, self._braced_type(node))
+        elif isinstance(node, A.FunctionCallNode) and not self.elides:
+            self._arguments(node)
+
+    def _arguments(self, node):
+        """``f({x, y})``: the list becomes the constructor call of the parameter's type."""
+        parameters = self.parameters.get((call_name(node), len(node.arguments or [])))
+        for index, declared in enumerate(parameters or ()):
+            value = node.arguments[index]
+            if not isinstance(value, A.ArrayLiteralNode) or not value.elements:
+                continue
+            try:
+                shaped = self._from_list(declared, value)
+            except _Unfit:
+                continue
+            if isinstance(shaped, A.ArrayLiteralNode):
+                if self._members(declared) is None:
+                    continue
+                shaped = call(declared.name, shaped.elements)
+            # ``arguments`` and its ``args`` alias share one list.
+            node.arguments[index] = shaped
+            self.changed += 1
 
     def _constructor(self, node, declared):
         """``P{1.0, 2.0, 3.0}``."""

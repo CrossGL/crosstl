@@ -9,7 +9,7 @@ A ``const sampler`` declared without an initializer is the default state (normal
 nearest filtering, no mipmapping, no comparison). :func:`decode_sampler_state` turns a constructor into a
 :class:`SamplerState`, refusing any argument outside the vocabulary with :class:`SamplerStateArgumentError`.
 
-Only Metal declares such state in shader source. The other targets fix sampler state outside the shader. For
+Only Metal and Mojo output, which defines its own samplers, declare such state in source. The other targets fix sampler state outside the shader. For
 Direct3D, Vulkan and OpenGL, whose hosts fix it in the sampler a binding names, :mod:`.fixed_samplers` first turns every
 fixed sampler into such a binding and records its state for the host. For the remaining targets,
 :func:`legalize_sampler_states` refuses the state with :class:`FixedSamplerStateUnsupportedError` rather than
@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..float_limit_constants import float_limit_constant
 from .storage_blocks import _walk
 
 ADDRESS_MODES = frozenset(
@@ -63,8 +64,8 @@ SAMPLER_STATE_ENUMERATIONS = {
 }
 # Arguments written as calls: ``max_anisotropy(n)`` and ``lod_clamp(min, max)``.
 SAMPLER_STATE_CALL_ARGUMENTS = {"max_anisotropy": 1, "lod_clamp": 2}
-# Targets that declare fixed sampler state in source, or keep CrossGL itself.
-_CARRYING_TARGETS = frozenset({"metal", "cgl", "crossgl"})
+# Targets that declare fixed sampler state in source (Mojo output defines its own sampler type), or keep CrossGL itself.
+_CARRYING_TARGETS = frozenset({"metal", "mojo", "opencl", "cgl", "crossgl"})
 _TARGET_REASONS = {
     "opengl": (
         "GLSL has no shader-declared sampler state: filtering, addressing, LOD clamp and comparison are "
@@ -153,6 +154,10 @@ def _identifier(node):
 
 
 def _number(node, argument):
+    limit = float_limit_constant(_identifier(node))
+    if limit is not None and limit.is_finite:
+        # ``lod_clamp(0.0, FLT_MAX)``: the predefined name of the largest value (MSL specification, section 6.5).
+        return limit.value
     value = getattr(node, "value", None) if isinstance(node, A.LiteralNode) else None
     if isinstance(value, bool) or value is None:
         raise SamplerStateArgumentError(argument, "takes numeric literal operands")
@@ -222,7 +227,7 @@ def decode_sampler_state(call) -> SamplerState:
     return SamplerState(**fields)
 
 
-def _is_fixed_sampler_declaration(node) -> bool:
+def is_fixed_sampler_declaration(node) -> bool:
     """A ``const sampler`` without an initializer: the default fixed state, not a bound resource."""
     if (
         not isinstance(node, A.VariableNode)
@@ -244,7 +249,7 @@ def legalize_sampler_states(program, target) -> int:
         if is_sampler_constructor(node):
             decode_sampler_state(node)
             name = "sampler(...)"
-        elif _is_fixed_sampler_declaration(node):
+        elif is_fixed_sampler_declaration(node):
             name = f"'{node.name}'"
         else:
             continue

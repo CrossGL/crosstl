@@ -4,7 +4,8 @@
 it concrete on the way: a call of ``wrap<T>`` with a ``float`` calls a copy of the function in which ``T`` is
 ``float``, which is lowered in its turn, and ``Result<float, int>`` becomes the structure ``Result_float_int``. The
 SPIR-V and Slang generators specialize generic functions and structures themselves, but not from the types this pass
-finds: that of ``Result::Ok(x)`` in a function that returns ``Result<T, int>``.
+finds: that of ``Result::Ok(x)`` in a function that returns ``Result<T, int>``. OpenCL C output has neither generics
+nor a specializer, so there every generic program is lowered this way.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ import re
 
 from .. import ast as A
 from ..explicit_specializations import explicit_specializations
+from .binding_constants import _ConstantTable, _Unresolved
+from .declared_types import _nodes
 from .hub_types import iter_functions
 from .match_statements import Lowering, bind_type, spelling
 
@@ -90,6 +93,7 @@ class ConcreteLowering(Lowering):
         self.copies = {}
         self.pending = []
         self.kept = set()
+        self.constants = _ConstantTable(self.program)
         self.specialized = explicit_specializations(iter_functions(self.program))
 
     def run_program(self):
@@ -129,6 +133,18 @@ class ConcreteLowering(Lowering):
                     result.function = result.name = A.IdentifierNode(concrete)
         return result
 
+    def type_of(self, expr):
+        """The type of ``expr``, also of an element of a ``ptr<T>``."""
+        place = None
+        if isinstance(expr, A.ArrayAccessNode):
+            place = expr.array_expr
+        elif isinstance(expr, A.UnaryOpNode) and expr.operator == "*":
+            place = expr.operand
+        declared = None if place is None else self.type_of(place)
+        if getattr(declared, "name", None) == "ptr" and declared.generic_args:
+            return declared.generic_args[0]
+        return super().type_of(expr)
+
     def has_own_overload(self, name, arguments):
         """Whether a function that is not generic takes exactly the types of ``arguments``."""
         types = [self.type_of(argument) for argument in arguments]
@@ -155,8 +171,10 @@ class ConcreteLowering(Lowering):
         for parameter, argument in zip(function.parameters, arguments):
             bind_type(parameter.param_type, self.type_of(argument), names, bound)
         types = [bound.get(name) for name in names]
+        types = [self.value_argument(item) for item in types]
         if any(item is None or self.is_open(item) for item in types):
             return None
+        bound = dict(zip(names, types))
         for special, primary, arguments in self.specialized:
             if primary == function.name and _same_types(arguments, types):
                 return special.name
@@ -166,10 +184,48 @@ class ConcreteLowering(Lowering):
                 self.refuse(f"'{function.name}', which needs over {_MAX_COPIES} copies")
             name = self.unused_name("_".join([function.name, *key[1]]))
             self.copies[key] = name
-            clone = _instance(function, name, bound)
+            clone = self.concrete_copy(function, name, bound)
             self.functions[name] = [clone]
             self.pending.append(clone)
         return self.copies[key]
+
+    def value_argument(self, argument):
+        """The number a value argument such as ``N + 1`` is, ``None`` when it is not known, or the type given."""
+        if isinstance(argument, A.LiteralNode):
+            return argument
+        name = str(getattr(argument, "name", ""))
+        if isinstance(argument, A.NamedType) and not argument.generic_args:
+            if name not in self.constants.entries:
+                return argument
+            argument = A.IdentifierNode(name)
+        if not isinstance(argument, A.ExpressionNode):
+            return argument
+        return self.constant(argument)
+
+    def constant(self, expression):
+        try:
+            value = self.constants.evaluate(expression)
+        except _Unresolved:
+            return None
+        return A.LiteralNode(value, A.PrimitiveType("int"))
+
+    def concrete_copy(self, node, name, bound):
+        """:func:`_instance`, with the array sizes that its parameters decide as numbers."""
+        sized = [
+            index
+            for index, item in enumerate(_array_types(node))
+            if any(
+                isinstance(part, A.IdentifierNode) and part.name in bound
+                for part in _nodes(item.size)
+            )
+        ]
+        clone = _instance(node, name, bound)
+        arrays = _array_types(clone) if sized else []
+        for index in sized:
+            size = self.constant(arrays[index].size)
+            if size is not None:
+                arrays[index].size = size
+        return clone
 
     def is_open(self, declared):
         """Whether ``declared`` names a type parameter of the function being lowered."""
@@ -230,7 +286,7 @@ class ConcreteLowering(Lowering):
             if key not in made:
                 made[key] = self.unused_name(key)
                 names = [item.name for item in struct.generic_params]
-                instance = _instance(
+                instance = self.concrete_copy(
                     struct, made[key], dict(zip(names, node.generic_args))
                 )
                 self.structs[made[key]] = instance
@@ -254,6 +310,15 @@ class ConcreteLowering(Lowering):
         self.program.structs = [*(self.program.structs or []), *declared]
 
 
+def _array_types(node):
+    """The array types with a computed size in ``node``, in a stable order."""
+    return [
+        item
+        for item in _nodes(node)
+        if isinstance(item, A.ArrayType) and isinstance(item.size, A.ASTNode)
+    ]
+
+
 def _instance(node, name, bound):
     """A copy of the generic ``node`` called ``name`` with the types ``bound`` in place of its parameters."""
     clone = copy.deepcopy(
@@ -265,13 +330,23 @@ def _instance(node, name, bound):
         ),
     )
     clone.name, clone.generic_params = name, []
+    parameter = re.compile(rf"\b(?:{'|'.join(map(re.escape, bound))})\b")
 
     def rewrite(item):
         if isinstance(item, (A.NamedType, A.PrimitiveType, A.GenericType)):
             if item.name in bound and not getattr(item, "generic_args", None):
                 return copy.deepcopy(bound[item.name])
-        elif isinstance(item, A.IdentifierNode) and item.name in bound:
-            return A.IdentifierNode(_callee_name(bound[item.name]))
+        elif isinstance(item, A.IdentifierNode):
+            argument = bound.get(item.name)
+            if isinstance(argument, A.ExpressionNode):
+                return copy.deepcopy(argument)
+            if argument is not None:
+                return A.IdentifierNode(_callee_name(argument))
+            base, separator, rest = str(item.name).partition("<")
+            if separator and rest.endswith(">"):
+                # The explicit arguments of a call, as in ``scale<T, N + 1>(x)``.
+                given = parameter.sub(lambda name: spelling(bound[name[0]]), rest)
+                return A.IdentifierNode(f"{base}<{given}")
         return item
 
     return _replace_types(clone, rewrite, set())

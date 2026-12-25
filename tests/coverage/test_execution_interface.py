@@ -54,6 +54,42 @@ def test_a_counter_buffer_nothing_uses_is_left_out_of_hlsl_spirv():
     assert "%type_ACSBuffer_counter = OpTypeStruct" in kept
 
 
+IMAGES = """\
+               OpDecorate %outp Binding 0
+               OpDecorate %tex Binding 0
+               OpDecorate %maps Binding 4
+               OpDecorate %words Binding 5
+               OpDecorate %smp Binding 0
+         %16 = OpTypeImage %float 2D 2 0 0 1 Unknown
+         %17 = OpTypeImage %float Buffer 2 0 0 1 Rgba32f
+%_arr_16_uint_2 = OpTypeArray %16 %uint_2
+         %18 = OpTypeSampler
+%_ptr_UniformConstant_16 = OpTypePointer UniformConstant %16
+%_ptr_UniformConstant__arr = OpTypePointer UniformConstant %_arr_16_uint_2
+%_ptr_UniformConstant_17 = OpTypePointer UniformConstant %17
+%_ptr_UniformConstant_18 = OpTypePointer UniformConstant %18
+       %outp = OpVariable %_ptr_Uniform_float Uniform
+        %tex = OpVariable %_ptr_UniformConstant_16 UniformConstant
+       %maps = OpVariable %_ptr_UniformConstant__arr UniformConstant
+      %words = OpVariable %_ptr_UniformConstant_17 UniformConstant
+        %smp = OpVariable %_ptr_UniformConstant_18 UniformConstant
+"""
+
+
+def test_textures_get_bindings_apart_from_the_buffers():
+    # Direct3D numbers t0 and u0 apart, DXC's SPIR-V gives both binding 0.
+    moved = lowering.with_image_bindings(IMAGES)
+    bindings = dict(re.findall(r"OpDecorate %(\w+) Binding (\d+)", moved))
+    shift = lowering.IMAGE_SHIFT
+    assert bindings == {
+        "outp": "0",
+        "smp": "0",
+        "tex": str(shift),
+        "maps": str(shift + 4),
+        "words": str(shift + 5),
+    }
+
+
 # A compute module that uses 64-bit floats and declares capabilities it does not use, as rust-gpu writes them.
 OVERDECLARED = """\
 ; SPIR-V

@@ -1,0 +1,1 @@
+Uniform blocks with 8- and 16-bit members read the host's bytes in SPIR-V, WGSL and Slang output. Such a member was declared with 32 bits, so every member after it came from the wrong offset; the block is now words, and each member is taken from them at the offset its layout gives. Slang's `half` matrices have their rows and columns the right way round.

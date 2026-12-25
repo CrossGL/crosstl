@@ -28,6 +28,7 @@ from ..MetalAst import (
 from ..MetalLexer import MetalLexer
 from ..MetalParser import MetalParser
 from ..preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+from ..scoped_enumerators import scoped_enumerator_values
 from ..scoped_member_types import refuse_undeclared_scoped_member_type
 from .support import (
     MetalScalarAliasResolutionError,
@@ -93,6 +94,9 @@ class MetalDeclarationMixin:
         self.global_sampler_names = set()
         self.user_function_names = set()
         self.user_function_overloads_by_name = {}
+        self.runtime_names_by_function = {}
+        self.converts_classes = False
+        self.deduced_conversion_text = {}
         self.out_of_line_call_operator_replacements = {}
         self.suppressed_out_of_line_call_operator_ids = set()
         self.identifier_maps = [{}]
@@ -122,6 +126,7 @@ class MetalDeclarationMixin:
         self.local_struct_type_aliases = {}
         self.local_integral_constant_bindings = {}
         self.global_integral_constant_bindings = {}
+        self.scoped_enumerator_constants = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
         self.local_aggregate_reserved_names = set()
@@ -157,14 +162,15 @@ class MetalDeclarationMixin:
         self.current_constructor_scope_index = None
 
     def prepare_global_integral_constants(self, ast):
-        """Collect uniquely visible program-scope integral constexpr values.
+        """Collect uniquely visible program-scope integral constants with a constant initializer.
 
         Constructor-bearing local arrays must be expanded into explicit element
         assignments, which requires a finite loop bound.  Metal accepts a proven
         program-scope ``constexpr`` identifier as that bound (MLX reduction uses
         ``static constant constexpr const uint8_t simd_size = 32``), so retain
-        those exact values without treating mutable or merely constant-address-
-        space data as compile-time expressions.
+        those exact values.  A program-scope ``constant uint n = 4;`` cannot
+        change either, and an integral constant initialized with a constant
+        expression is one itself (C++14 [expr.const]/2.7.1).
         """
         self.global_integral_constant_bindings = {}
         candidates = []
@@ -185,7 +191,7 @@ class MetalDeclarationMixin:
             }
             if (
                 not name
-                or "constexpr" not in qualifiers
+                or not qualifiers & {"constexpr", "constant"}
                 or not self.is_integral_constexpr_type(
                     getattr(declaration, "vtype", None)
                 )
@@ -219,6 +225,9 @@ class MetalDeclarationMixin:
             for identity in dict.fromkeys(identities):
                 values[identity] = value
         self.global_integral_constant_bindings = values
+        self.scoped_enumerator_constants = scoped_enumerator_values(
+            getattr(ast, "enums", None), values
+        )
 
     def visible_global_integral_constant_bindings(self):
         """Return global constexpr values not hidden by a lexical declaration."""
@@ -295,7 +304,11 @@ class MetalDeclarationMixin:
         extent = self.substitute_template_value_text(size).strip()
         if self.is_scoped_identifier(extent.lstrip(":")):
             extent = extent.lstrip(":")
-            return self.sanitize_identifier(extent)
+            # CrossGL has no namespaces, so the value of a constant stands for its qualified name.
+            value = (
+                self.evaluate_concrete_array_extent(extent) if "::" in extent else None
+            )
+            return self.sanitize_identifier(extent) if value is None else str(value)
         return extent
 
     def use_name_array_suffix(self, mapped_type, var):

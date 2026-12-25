@@ -196,6 +196,7 @@ void main() {
 }
 """
     output = translate(tmp_path, source, ".frag", entry="main", stage="fragment")
+    output = " ".join(output.split())
     assert "float3 gl_BaryCoordEXT : SV_Barycentrics" in output
     assert "noperspective float3 gl_BaryCoordNoPerspEXT : SV_Barycentrics" in output
     assert "int gl_ShadingRateEXT : SV_ShadingRate" in output

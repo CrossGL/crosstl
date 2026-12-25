@@ -4,7 +4,7 @@ WGSL output used to refuse every wave operation (``WGSL target does not support 
 reductions, scans, votes, ballots, lane reads and quad reads now map to WGSL's ``subgroup*`` and ``quad*`` functions;
 ``bool`` operands of the functions that take numbers travel as ``u32`` 0 or 1; ``WaveGetLaneIndex()`` and the
 operations written with it read the ``subgroup_invocation_id`` built-in input of the entry point. Operations WGSL has
-no built-in for are refused by name.
+no built-in for are computed with these (test_wave_operation_helpers).
 """
 
 import re
@@ -203,9 +203,6 @@ shader Helper {
 @pytest.mark.parametrize(
     "result_type, expression, reason",
     [
-        ("vec3", "WavePrefixInclusiveMin(f)", "no subgroup built-in function"),
-        ("vec3", "WaveClusteredSum(f, 4u)", "no subgroup built-in function"),
-        ("uint", "WaveBallotBitCount(WaveActiveBallot(b))", "no subgroup built-in"),
         ("vec3", "WaveActiveSum(bb)", "numbers only"),
         ("vec3", "WaveActiveBitAnd(f)", "integers only"),
         ("bool", "WaveActiveAllTrue(bb)", "one bool operand"),

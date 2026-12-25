@@ -36,7 +36,7 @@ compound assignment whose target repeats a call; and a compare-exchange in a con
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..ast import (
     ArrayAccessNode,
@@ -101,13 +101,31 @@ ATOMIC_ARITY = {
 }
 SLOT_ANNOTATION = "wgsl_atomic_slot"
 COMPARE_PREFIX = "_crosstl_cas_"
+FLOAT_UPDATE_PREFIX = "_crosstl_float_"
+# Updates of a float, which WGSL has no atomic instruction for, and the names that only move its bits.
+FLOAT_UPDATES = {
+    "atomicAdd": "{} + {}",
+    "atomicSub": "{} - {}",
+    "atomicMin": "min({}, {})",
+    "atomicMax": "max({}, {})",
+}
+FLOAT_BIT_NAMES = ATOMIC_COMPARE_NAMES | {
+    WEAK_COMPARE_NAME,
+    "atomicLoad",
+    "atomicStore",
+    "atomicExchange",
+}
 WRITE_QUALIFIERS = frozenset({"out", "inout"})
 INCREMENT_OPERATORS = {"++": "+", "--": "-"}
 SHORT_CIRCUIT_OPERATORS = frozenset({"&&", "||"})
 STRUCTURED_BUFFER_NAMES = frozenset(
     {"rwstructuredbuffer", "structuredbuffer", "globallycoherentrwstructuredbuffer"}
 )
-EXPLICIT_ATOMIC_SCALARS = {"atomic_int": "int", "atomic_uint": "uint"}
+EXPLICIT_ATOMIC_SCALARS = {
+    "atomic_int": "int",
+    "atomic_uint": "uint",
+    "atomic_float": "float",
+}
 # Fields that hold one child under two names (see ``ASTNode.child_nodes``).
 FIELD_ALIASES = {
     "target": "left",
@@ -139,6 +157,9 @@ class AtomicSlot:
     name: str
     depth: int
     scalar: object = field(compare=False)
+    bits: bool = field(
+        default=False, compare=False
+    )  # a float kept as the bits of an atomic<u32>
 
     @property
     def key(self):
@@ -147,6 +168,18 @@ class AtomicSlot:
     @property
     def label(self):
         return f"{self.owner}.{self.name}" if self.owner else self.name
+
+
+class WGSLFloatUpdateLoop(StatementNode):
+    """A read-modify-write of a float kept as the bits of an ``atomic<u32>``: a compare-exchange loop."""
+
+    def __init__(self, function, target, value, slot, name, **kwargs):
+        super().__init__(**kwargs)
+        self.function = function
+        self.target = target
+        self.value = value
+        self.slot = slot
+        self.name = name
 
 
 class WGSLCompareExchangeLoop(StatementNode):
@@ -355,11 +388,12 @@ class _Program:
 
     def add_slot(self, slot):
         mapped = self.scalar_name(slot.scalar)
-        if mapped not in ("i32", "u32"):
+        if mapped not in ("i32", "u32", "f32"):
             raise WGSLAtomicLoweringError(
                 f"{slot.label} is atomic {mapped or slot.scalar} memory; WGSL has atomic<i32> and "
                 "atomic<u32> only (WGSL section 6.2.8)"
             )
+        slot = replace(slot, bits=mapped == "f32")
         known = self.slots.get(slot.key)
         if known is not None and known.depth != slot.depth:
             raise WGSLAtomicLoweringError(
@@ -557,7 +591,9 @@ class _Rewriter:
             stmt.expression = stored or self.expr(stmt.expression, prelude)
             if isinstance(
                 stmt.expression, IdentifierNode
-            ) and stmt.expression.name.startswith(COMPARE_PREFIX):
+            ) and stmt.expression.name.startswith(
+                (COMPARE_PREFIX, FLOAT_UPDATE_PREFIX)
+            ):
                 return (
                     []
                 )  # a compare-exchange whose result is unused: the loop is the statement
@@ -846,7 +882,12 @@ class _Rewriter:
             return call
         # workgroupUniformLoad takes a pointer to atomic memory itself (WGSL section 17.11.4).
         if name == "workgroupUniformLoad" and len(arguments) == 1:
-            if self.slot_at(arguments[0]) is not None:
+            uniform = self.slot_at(arguments[0])
+            if uniform is not None and uniform.bits:
+                raise WGSLAtomicLoweringError(
+                    f"workgroupUniformLoad of the atomic float {uniform.label} has no WGSL lowering"
+                )
+            if uniform is not None:
                 arguments[0] = self.location(arguments[0], prelude, conditional)
                 return call
         writes = self.program.write_positions.get(name, set())
@@ -918,6 +959,12 @@ class _Rewriter:
         arguments[0] = self.location(arguments[0], prelude, conditional)
         for index in range(1, len(arguments)):
             arguments[index] = self.expr(arguments[index], prelude, conditional)
+        if slot.bits and name in FLOAT_UPDATES:
+            return self.float_update(name, arguments, slot, prelude, conditional)
+        if slot.bits and name not in FLOAT_BIT_NAMES:
+            raise WGSLAtomicLoweringError(
+                f"{name} has no meaning on the float {slot.label}"
+            )
         if name not in ATOMIC_COMPARE_NAMES:
             call.add_annotation(SLOT_ANNOTATION, slot)
             return call
@@ -934,7 +981,34 @@ class _Rewriter:
         old_value = VariableNode(
             f"{result}_old",
             copy.copy(slot.scalar),
-            MemberAccessNode(IdentifierNode(result), "old_value"),
+            self.found(MemberAccessNode(IdentifierNode(result), "old_value"), slot),
+            is_mutable=False,
+        )
+        prelude.append(old_value)
+        self.declare(old_value.name, slot.scalar)
+        return IdentifierNode(old_value.name)
+
+    @staticmethod
+    def found(value, slot):
+        """The value an atomic instruction found, as the type of the slot."""
+        if not slot.bits:
+            return value
+        return FunctionCallNode(IdentifierNode("uintBitsToFloat"), [value])
+
+    def float_update(self, name, arguments, slot, prelude, conditional):
+        """``atomicAdd`` and the like on a float: a compare-exchange loop before the statement."""
+        if prelude is None or conditional:
+            raise WGSLAtomicLoweringError(
+                f"{name} on the float {slot.label} is a loop before its statement in WGSL; a conditionally "
+                "evaluated operand, a for-loop update or a do-while condition has no such place"
+            )
+        result = f"{FLOAT_UPDATE_PREFIX}{self.program.compare_count}"
+        self.program.compare_count += 1
+        prelude.append(WGSLFloatUpdateLoop(name, *arguments, slot, result))
+        old_value = VariableNode(
+            f"{result}_old",
+            copy.copy(slot.scalar),
+            self.found(IdentifierNode(f"{result}_bits"), slot),
             is_mutable=False,
         )
         prelude.append(old_value)
@@ -1046,7 +1120,8 @@ class WGSLBufferAtomicsMixin:
         slot = getattr(self, "_atomic_slots", {}).get((owner, name))
         if slot is None:
             return vtype
-        return with_innermost(vtype, NamedType("atomic", [copy.copy(slot.scalar)]))
+        scalar = PrimitiveType("uint") if slot.bits else copy.copy(slot.scalar)
+        return with_innermost(vtype, NamedType("atomic", [scalar]))
 
     def declares_atomic_memory(self, owner, name, vtype):
         if (owner, name) in getattr(self, "_atomic_slots", {}):
@@ -1104,7 +1179,35 @@ class WGSLBufferAtomicsMixin:
             self.generate_expression_for_target(argument, slot.scalar)
             for argument in node.arguments[1:]
         ]
-        return f"{function_name}({', '.join([f'&{target}', *values])})"
+        if slot.bits:
+            values = [f"bitcast<u32>({value})" for value in values]
+        written = f"{function_name}({', '.join([f'&{target}', *values])})"
+        if slot.bits and function_name != "atomicStore":
+            return f"bitcast<f32>({written})"
+        return written
+
+    def generate_float_update_loop(self, stmt, indent):
+        pad, inner = "    " * indent, "    " * (indent + 1)
+        name = stmt.name
+        target = self.generate_expression(stmt.target)
+        value = self.generate_expression_for_target(stmt.value, stmt.slot.scalar)
+        updated = FLOAT_UPDATES[stmt.function].format(
+            f"bitcast<f32>({name}_bits)", f"{name}_value"
+        )
+        return "\n".join(
+            [
+                f"{pad}let {name}_ptr = &{target};",
+                f"{pad}let {name}_value: f32 = {value};",
+                f"{pad}var {name}_bits = atomicLoad({name}_ptr);",
+                f"{pad}loop {{",
+                f"{inner}let {name}_try = atomicCompareExchangeWeak({name}_ptr, {name}_bits, bitcast<u32>({updated}));",
+                f"{inner}if ({name}_try.exchanged) {{",
+                f"{inner}    break;",
+                f"{inner}}}",
+                f"{inner}{name}_bits = {name}_try.old_value;",
+                f"{pad}}}",
+            ]
+        )
 
     def generate_compare_exchange_loop(self, stmt, indent):
         pad, inner = "    " * indent, "    " * (indent + 1)
@@ -1113,6 +1216,10 @@ class WGSLBufferAtomicsMixin:
         target = self.generate_expression(stmt.target)
         compare = self.generate_expression_for_target(stmt.compare, stmt.slot.scalar)
         value = self.generate_expression_for_target(stmt.value, stmt.slot.scalar)
+        found = f"{name}.old_value"
+        if stmt.slot.bits:
+            scalar, found = "u32", f"bitcast<f32>({found})"
+            compare, value = f"bitcast<u32>({compare})", f"bitcast<u32>({value})"
         exchange = (
             f"atomicCompareExchangeWeak({name}_ptr, {name}_compare, {name}_value)"
         )
@@ -1125,7 +1232,7 @@ class WGSLBufferAtomicsMixin:
                     f"{pad}let {name}_value: {scalar} = {value};",
                     f"{pad}let {name} = {exchange};",
                     f"{pad}if (!{name}.exchanged) {{",
-                    f"{inner}{expected} = {name}.old_value;",
+                    f"{inner}{expected} = {found};",
                     f"{pad}}}",
                 ]
             )

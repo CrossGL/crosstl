@@ -19,6 +19,9 @@ is left alone: the store reduces it already. Vector operations do not promote in
 OpenCL C 6.3). Metal and HLSL compute them natively at their width, except the DirectX 8-bit vectors, which HLSL
 has no type for and the DirectX emitter keeps in ``int`` carriers; there, a range-changing 8-bit vector operation
 of any source becomes ``T(e)`` too.
+
+The DirectX emitter reduces what is stored in an 8-bit variable or buffer element, ``p[i] = e``. An increment of an
+element and a store into a component, ``q[i].x = e``, get their conversion here.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from .narrow import (
 )
 from .rewrite import call, set_child
 
-__all__ = ["PROMOTING_TARGETS", "wrap_narrow_arithmetic"]
+__all__ = ["PROMOTING_TARGETS", "is_element", "wrap_narrow_arithmetic"]
 
 # Targets whose emitters compute narrow scalar arithmetic on promoted 32-bit operands.
 PROMOTING_TARGETS = frozenset({"metal", "directx", "cuda", "hip"})
@@ -65,6 +68,13 @@ def _leaves_range(operator, narrow: HubType, unary: bool) -> bool:
     return operator == "/" and signed
 
 
+def is_element(expr) -> bool:
+    """Whether the lvalue ``expr`` is, or lies in, an element of an array, a buffer or a vector."""
+    while isinstance(expr, A.MemberAccessNode):
+        expr = expr.object_expr
+    return isinstance(expr, A.ArrayAccessNode)
+
+
 class NarrowArithmeticWrapper(NarrowLegalizer):
     """Make the narrow result type of non-promoting arithmetic explicit; registers keep their narrow types."""
 
@@ -80,7 +90,20 @@ class NarrowArithmeticWrapper(NarrowLegalizer):
         return None
 
     def statement(self, node):
+        inner = node.expression if isinstance(node, A.ExpressionStatementNode) else node
+        if isinstance(inner, A.UnaryOpNode) and self.carried_element(inner.operand):
+            return super().statement(node)
         return self.visit(node)
+
+    def converted(self, expr, narrow):
+        conversion = call(type_name(narrow), [expr])
+        conversion.annotations["cgl_narrow"] = narrow
+        return conversion
+
+    def carried_element(self, expr) -> bool:
+        """Whether ``expr`` is an 8-bit integer in an element of an array or a buffer, held in an ``int`` carrier."""
+        narrow = self.narrow_lvalue(expr) if self.carried_byte_vectors else None
+        return narrow is not None and narrow.bits == 8 and is_element(expr)
 
     def _normalize_declaration(self, node, type_field, value_field):
         value = getattr(node, value_field, None)
@@ -93,11 +116,13 @@ class NarrowArithmeticWrapper(NarrowLegalizer):
     def rewrite(self, node):
         if isinstance(node, A.BinaryOpNode):
             self._widen_literal_vector_operand(node)
+        if isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
+            return self.step_value(node) if self.carried_element(node.operand) else node
         if isinstance(node, (A.BinaryOpNode, A.UnaryOpNode)):
             unary = isinstance(node, A.UnaryOpNode)
             return self.operation(node, self.arithmetic_narrow(node), unary=unary)
         if isinstance(node, A.AssignmentNode) and node.operator == "=":
-            self._replace_stored(node, "value", self.narrow_lvalue(node.target))
+            self.store(node)
         elif isinstance(node, A.ReturnNode) and node.value is not None:
             self._replace_stored(node, "value", self.return_type)
         elif isinstance(node, A.FunctionCallNode):
@@ -108,6 +133,14 @@ class NarrowArithmeticWrapper(NarrowLegalizer):
                 if unwrapped is not arguments[0]:
                     set_child(node, "arguments", 0, unwrapped)
         return node
+
+    def store(self, node):
+        narrow = self.narrow_lvalue(node.target)
+        component = narrow is not None and self._component(node.target) is not None
+        if component and self.carried_byte_vectors and narrow.bits == 8:
+            set_child(node, "value", None, self.coerce(node.value, narrow))
+        else:
+            self._replace_stored(node, "value", narrow)
 
     def _replace_stored(self, node, field, narrow):
         value = getattr(node, field, None)

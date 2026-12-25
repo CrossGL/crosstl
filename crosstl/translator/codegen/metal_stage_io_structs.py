@@ -398,6 +398,11 @@ class MetalStageIOStructMixin:
         constructor_name = self.metal_aggregate_constructor_name(function_name)
         if constructor_name is None:
             return None
+        arguments = getattr(expr, "arguments", None)
+        if isinstance(arguments, list) and len(arguments) == 1:
+            # `U(value)` of a generic function copies a value that already is a U (semantics/struct_copies.py).
+            if self.expression_result_type(arguments[0]) == constructor_name:
+                return self.generate_expression(arguments[0])
 
         fields = list(self.struct_member_types[constructor_name].items())
         rendered_args = render_metal_split_member_constructor_arguments(

@@ -110,8 +110,9 @@ def test_compare_store_of_a_structure_member_discards_the_previous_value(tmp_pat
 
 
 # Metal output compares the bits through atomic_uint: tests/test_translator/test_metal_float_bitwise_atomics.py.
+# SPIR-V and WGSL store the floats as words: tests/test_translator/test_float_bit_atomics.py.
 # CUDA and HIP run it on the int atomicCAS: tests/test_translator/test_cuda_hip_metal_builtins.py.
-@pytest.mark.parametrize("backend", ["vulkan", "rust"])
+@pytest.mark.parametrize("backend", ["rust"])
 def test_targets_without_float_compare_exchange_refuse_it(tmp_path, backend):
     with pytest.raises(TranslationDiagnostic, match="atomicCompSwap"):
         _translate(tmp_path, COMPARE_EXCHANGE, backend)

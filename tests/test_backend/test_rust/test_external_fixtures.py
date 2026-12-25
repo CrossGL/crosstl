@@ -52,9 +52,9 @@ EXTERNAL_FIXTURES = [
         """).strip(),
         contains=(
             "bool subgroup_all_equal(T value)",
-            "let mut transform = Transform(true);",
+            "Transform transform = Transform(true);",
             "value.transform(transform);",
-            "return transform.0;",
+            "return transform.field0;",
         ),
     )
 ]

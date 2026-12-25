@@ -1,0 +1,1 @@
+Interpolation modifiers of Slang inputs reach SPIR-V, WGSL and Rust, `min` and `max` of HLSL, Metal and Slang skip a NaN operand in SPIR-V, and a gather with four offsets reads the right texel for each.

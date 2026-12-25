@@ -1,0 +1,1 @@
+Slang's `ConstantBuffer<float4>` keeps its own binding in SPIR-V output, which put it in a block of loose uniforms at another one, and is a structure in HLSL output, where DXC accepts nothing else. Constant buffers and other resources of a Slang module take the bindings `slangc` gives them.

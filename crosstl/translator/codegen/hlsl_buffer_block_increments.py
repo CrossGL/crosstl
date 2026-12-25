@@ -18,16 +18,28 @@ from ..ast import AssignmentNode, LiteralNode, PrimitiveType
 from .buffer_block_diagnostics import BufferBlockUnsupportedError
 from .hlsl_buffer_block_reference_arguments import hlsl_buffer_block_reference_access
 
-__all__ = ["hlsl_buffer_block_increment"]
+__all__ = ["hlsl_buffer_block_increment", "metal_buffer_block_increment"]
 
 
-def _refusal(detail):
+def _refusal(
+    detail, target="directx", storage="HLSL holds the block as a RWByteAddressBuffer"
+):
     return BufferBlockUnsupportedError(
-        "directx",
+        target,
         "increment",
-        f"an increment or decrement of a buffer block element {detail}; HLSL holds the block as a "
-        "RWByteAddressBuffer, whose elements are no l-values, so the element is loaded and stored",
+        f"an increment or decrement of a buffer block element {detail}; {storage}, "
+        "whose elements are no l-values, so the element is loaded and stored",
     )
+
+
+def metal_buffer_block_increment(codegen, operand):
+    """Refuse a step of a block element that :mod:`..semantics.block_increments` left inside an expression."""
+    if hlsl_buffer_block_reference_access(codegen, operand) is not None:
+        raise _refusal(
+            "whose value the rest of its statement could change cannot be lowered",
+            "metal",
+            "Metal output holds the block as bytes",
+        )
 
 
 def hlsl_buffer_block_increment(codegen, expr, operand, operator):

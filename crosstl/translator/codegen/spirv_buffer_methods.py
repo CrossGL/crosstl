@@ -767,11 +767,9 @@ class SpirvBufferMethodMixin:
         components = []
         for component_index in range(component_count):
             index = self.byte_address_component_index(element_index, component_index)
-            component = self.call_resource_function(
-                "buffer_load", [buffer_pointer, index]
+            component = self.spirv_buffer_element_call(
+                "buffer_load", [buffer_pointer, index], counts_words=True
             )
-            if component is None:
-                component = self.default_value_for_type(uint_type)
             components.append(self.convert_value_to_type(component, uint_type))
 
         if component_count == 1:
@@ -792,8 +790,10 @@ class SpirvBufferMethodMixin:
         uint_type = self.register_primitive_type("uint")
         if component_count == 1:
             value = self.convert_value_to_type(value, uint_type)
-            self.call_resource_function(
-                "buffer_store", [buffer_pointer, element_index, value]
+            self.spirv_buffer_element_call(
+                "buffer_store",
+                [buffer_pointer, element_index, value],
+                counts_words=True,
             )
             return
 
@@ -827,8 +827,8 @@ class SpirvBufferMethodMixin:
         for component_index in range(component_count):
             component = self.composite_extract(value, uint_type, component_index)
             index = self.byte_address_component_index(element_index, component_index)
-            self.call_resource_function(
-                "buffer_store", [buffer_pointer, index, component]
+            self.spirv_buffer_element_call(
+                "buffer_store", [buffer_pointer, index, component], counts_words=True
             )
 
     def call_byte_address_buffer_load_helper(
@@ -1080,9 +1080,10 @@ class SpirvBufferMethodMixin:
             not in self.storage_buffer_pointer_offset_aliases
         ):
             array_root = self.variable_pointer_from_expression(array_expr)
-            if self.pointer_points_to_indexable_array(
-                array_root
-            ) or self.is_storage_buffer_pointer_arithmetic_base(array_root):
+            if array_root is not None and (
+                self.pointer_points_to_indexable_array(array_root)
+                or self.is_storage_buffer_pointer_arithmetic_base(array_root)
+            ):
                 self.record_storage_buffer_pointer_offset_alias(
                     array_root, access, index
                 )
@@ -1259,6 +1260,12 @@ class SpirvBufferMethodMixin:
             return self.array_element_pointer_alias(
                 expr.operand.array, expr.operand.index
             )
+        elif (
+            isinstance(expr, UnaryOpNode)
+            and expr.op == "*"
+            and not getattr(expr, "is_postfix", False)
+        ):
+            return self.dereference_pointer_from_expression(expr.operand)
         elif isinstance(expr, MemberAccessNode):
             base_pointer = self.variable_pointer_from_expression(expr.object)
             if base_pointer is None:

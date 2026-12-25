@@ -286,6 +286,12 @@ class CudaExpressionMixin:
 
         return member_access
 
+    def visit_PointerReinterpretNode(self, node):
+        """``(T*)p``: a pointer to the same memory as elements of another type."""
+        pointee = self.map_type(node.target_type.pointee_type)
+        const = "" if getattr(node.target_type, "is_mutable", True) else "const "
+        return f"(({const}{pointee}*)({self.visit(node.expression)}))"
+
     def visit_PointerAccessNode(self, node):
         """Visit C-style pointer member access."""
         pointer_expr = self.visit(getattr(node, "pointer_expr", None))

@@ -26,6 +26,7 @@ from ..storage_image_texels import (
     storage_image_element_type,
     texel_attribute_arguments,
 )
+from .subpass_inputs import SUBPASS_INPUT_TYPES
 
 
 class HLSLTexelAccessMixin:
@@ -46,6 +47,7 @@ class HLSLTexelAccessMixin:
     TEXEL_VALUE_FUNCTIONS = frozenset(
         {
             "imageLoad",
+            "subpassLoad",
             "texelFetch",
             "texelFetchOffset",
             "texture",
@@ -69,7 +71,10 @@ class HLSLTexelAccessMixin:
 
     def texel_component_count(self, resource_type):
         """Component count of a texture's declared element type, if known."""
-        if not self.is_texture_resource_type(resource_type):
+        if (
+            not self.is_texture_resource_type(resource_type)
+            and self.raw_type_base(resource_type) not in SUBPASS_INPUT_TYPES
+        ):
             return None
         element = self.first_template_argument(resource_type)
         if element is None:
@@ -198,6 +203,9 @@ class HLSLTexelAccessMixin:
         """Render an indexed texture read, or ``None`` for other accesses."""
         if not isinstance(expr, ArrayAccessNode):
             return None
+        selected_fetch = self.generate_selected_texel_fetch(expr, is_main, narrow)
+        if selected_fetch is not None:
+            return selected_fetch
         multisample_fetch = self.generate_multisample_texture_operator_fetch(
             expr, is_main, narrow
         )
@@ -244,13 +252,8 @@ class HLSLTexelAccessMixin:
             )
         if not isinstance(texel_expr, ArrayAccessNode):
             return False
-        resource = texel_expr.array
-        if (
-            isinstance(resource, ArrayAccessNode)
-            and isinstance(resource.array, MemberAccessNode)
-            and str(resource.array.member).lower() == "sample"
-        ):
-            resource = resource.array.object
+        selected = self.texel_selector_access(texel_expr)
+        resource = selected[0] if selected is not None else texel_expr.array
         return self.texel_swizzle_selects_components(
             self.texel_component_count(self.expression_raw_type(resource)), member
         )

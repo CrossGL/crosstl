@@ -15,6 +15,9 @@ The ``#version`` line starts at ``#version 300 es`` and rises per construct (:mo
 
 import re
 
+from ..semantics.glsl_es_block_arrays import select_block_array_elements
+from ..semantics.glsl_es_level_queries import lower_es_level_queries
+from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
 from .GLSL_codegen import GLSLCodeGen
 from .glsl_es_expression_forms import GLSLESExpressionFormsMixin
 from .glsl_es_varying_links import program_identifier_names
@@ -39,9 +42,10 @@ _IMAGE_FORMATS = frozenset(
     }
 )
 
-# Texture and image types of desktop GLSL that ESSL 3.20 section 4.1.7 lacks.
+# Texture and image types of desktop GLSL that ESSL 3.20 section 4.1.7 lacks, without the one-dimensional ones, which
+# :func:`widen_one_dimensional_textures` has replaced.
 _MISSING_RESOURCE_TYPE = re.compile(
-    r"[iu]?(?:sampler|image)(?:1D|1DArray|2DRect)(?:Shadow)?|[iu]?image2DMS(?:Array)?"
+    r"[iu]?(?:sampler|image)2DRect(?:Shadow)?|[iu]?image2DMS(?:Array)?"
 )
 
 
@@ -80,6 +84,9 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     def generate_program(self, ast, target_stage=None):
         self.webgl_program_identifier_names = program_identifier_names(ast)
         self.validate_glsl_es_stages(ast, target_stage)
+        widen_one_dimensional_textures(ast)
+        lower_es_level_queries(ast)
+        select_block_array_elements(ast, "gles")
         ast = without_unused_resources(ast, self.lacks_glsl_es_type)
         return super().generate_program(ast, target_stage=target_stage)
 

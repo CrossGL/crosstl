@@ -49,6 +49,7 @@ class SpirvRayTracingMixin:
     def call_projected_shadow_function(
         self, function_name: str, args: List[SpirvId]
     ) -> Optional[SpirvId]:
+        args, bias_id = self.split_shadow_compare_bias(function_name, args)
         compare_args = self.shadow_compare_operands(
             function_name,
             args,
@@ -96,7 +97,14 @@ class SpirvRayTracingMixin:
             return self.default_value_for_type(result_type)
         depth_id = self.projected_shadow_reference(coord_id, depth_id, result_type)
 
-        image_operands = self.projected_shadow_image_operands(function_name, extra_args)
+        bias_operand = None
+        if bias_id is not None:
+            bias_operand = self.texture_bias_operand(function_name, bias_id)
+            if bias_operand is None:
+                return self.default_value_for_type(result_type)
+        image_operands = self.projected_shadow_image_operands(
+            function_name, extra_args, bias_operand
+        )
         id_value = self.get_id()
         opcode = (
             "OpImageSampleDrefExplicitLod"

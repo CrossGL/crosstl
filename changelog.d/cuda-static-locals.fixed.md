@@ -1,0 +1,1 @@
+CUDA and HIP input: a `static __device__` variable inside a function is one buffer that every invocation shares, and a `static __constant__` variable with an initializer is a constant of its function and takes no binding.

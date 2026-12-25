@@ -1,1 +1,0 @@
-Metal's `simdgroup_matrix` types and functions translate to every target, so the matrix products of ggml, candle and PyTorch do too. Targets without such a type get loops over the elements, shared between the lanes of the subgroup. `simdgroup_multiply` and `simdgroup_multiply_accumulate` accept factors and results of different element types.

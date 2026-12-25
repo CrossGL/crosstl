@@ -25,7 +25,6 @@ from ..dispatch_region_contract import (
     codegen_dispatch_region,
     with_dispatch_region_header,
 )
-from ..explicit_specializations import functions_by_called_name
 from ..immutable_storage import (
     checked_immutable_storage,
     codegen_immutable_storage_names,
@@ -36,24 +35,20 @@ from ..metadata_preconditions import (
     validate_codegen_metadata_preconditions,
     with_metadata_precondition_header,
 )
-from ..refusals import (
-    DirectXRefusal,
-    TranslatorArgumentError,
-)
+from ..refusals import DirectXRefusal, TranslatorArgumentError
 from ..semantics.declared_types import declared_type_names
 from ..semantics.narrowing_constructors import select_narrowing_constructor_components
 from .array_utils import evaluate_literal_int_expression
 from .barrier_peephole import merge_adjacent_hlsl_barriers
+from .call_graph import end_guarded_recursion
 from .directx_values import (
     DirectXEntryPointSelectionError,
     DirectXResourcePointerParameterError,
     DirectXSoftwareSubgroupError,
 )
+from .entry_selection import entry_function_names
 from .enum_utils import generic_type_parts
-from .fixed_sampler_contracts import (
-    fixed_sampler_records,
-    with_hlsl_fixed_samplers,
-)
+from .fixed_sampler_contracts import fixed_sampler_records, with_hlsl_fixed_samplers
 from .generic_pointer_spaces import (
     assign_generic_pointer_spaces,
     refuse_written_generic_pointers,
@@ -68,15 +63,8 @@ from .hlsl_intrinsic_functions import rename_hlsl_intrinsic_functions
 from .hlsl_keyword_names import legalize_hlsl_keyword_names
 from .hlsl_specialized_workgroup_size import name_specialized_workgroup_sizes
 from .hlsl_work_graph_nodes import pin_hlsl_node_names
-from .lane_symmetry import (
-    UNIFORM,
-    LaneSymmetryAnalysis,
-    SymmetryRules,
-)
-from .loop_induction import (
-    fixed_stride_loop_terminates,
-    geometric_loop_terminates,
-)
+from .lane_symmetry import UNIFORM, LaneSymmetryAnalysis, SymmetryRules
+from .loop_induction import fixed_stride_loop_terminates, geometric_loop_terminates
 from .pointer_reinterpret import scalar_storage_layout
 from .relational_builtins import lower_relational_builtins
 from .stage_utils import (
@@ -461,34 +449,12 @@ class DirectXProgramOptionMixin:
         return names
 
     def entry_reachable_function_names(self, ast, entry_function):
-        functions = list(getattr(ast, "functions", []) or [])
-        for _stage_type, stage in getattr(ast, "stages", {}).items():
-            functions.extend(getattr(stage, "local_functions", []) or [])
-        functions_by_name = functions_by_called_name(functions)
+        return entry_function_names(
+            ast, [entry_function], self.function_call_name, self.entry_code_nodes
+        )
 
-        reachable_names = set()
-        pending = [entry_function]
-        visited = set()
-        while pending:
-            function = pending.pop()
-            if id(function) in visited:
-                continue
-            visited.add(id(function))
-            for node in self.walk_ast(getattr(function, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
-                name = self.function_call_name(node)
-                if not name or name in reachable_names:
-                    continue
-                candidates = functions_by_name.get(name, ())
-                if not candidates:
-                    continue
-                reachable_names.add(name)
-                reachable_names.update(
-                    candidate.name for candidate in candidates if candidate.name
-                )
-                pending.extend(candidates)
-        return reachable_names
+    def entry_code_nodes(self, root):
+        return self.walk_ast(getattr(root, "body", root))
 
     def generate_stage(self, ast, shader_type):
         """Generate HLSL source for a single requested shader stage."""
@@ -626,6 +592,7 @@ class DirectXProgramOptionMixin:
 
         Raises :class:`DirectXLoweringRefused` listing every construct that has no faithful HLSL lowering.
         """
+        end_guarded_recursion(ast)
         ast = separate_entry_argument_names(ast)
         pin_hlsl_node_names(ast)
         ast = legalize_hlsl_keyword_names(ast)
@@ -728,6 +695,7 @@ class DirectXProgramOptionMixin:
         widened = frozenset()
         hypotheses = set()
         attempts = 0
+        self.hlsl_narrow_layout_hypotheses = hypotheses
         try:
             while attempts < self.HLSL_NARROW_POINTER_LAYOUT_PASS_LIMIT + len(
                 hypotheses
@@ -735,6 +703,7 @@ class DirectXProgramOptionMixin:
                 attempts += 1
                 self.hlsl_widened_narrow_pointer_parameters = widened
                 self.hlsl_narrow_pointer_argument_layouts = {}
+                self.hlsl_narrow_write_origins = set()
                 try:
                     code = self._generate_program(
                         deepcopy(ast), target_stage, owned=True
@@ -746,6 +715,10 @@ class DirectXProgramOptionMixin:
                     solved = self.solve_hlsl_narrow_pointer_parameter_layouts(
                         self.hlsl_narrow_pointer_argument_layouts
                     )
+                    if self.hlsl_narrow_write_origins:
+                        widened = widened | solved | self.hlsl_narrow_write_origins
+                        hypotheses |= self.hlsl_narrow_write_origins
+                        continue
                     origin = getattr(error, "hlsl_narrow_storage_origin", None)
                     if (
                         origin is not None
@@ -767,16 +740,36 @@ class DirectXProgramOptionMixin:
                 solved = self.solve_hlsl_narrow_pointer_parameter_layouts(
                     self.hlsl_narrow_pointer_argument_layouts
                 )
+                if self.hlsl_narrow_write_origins:
+                    widened = widened | solved | self.hlsl_narrow_write_origins
+                    hypotheses |= self.hlsl_narrow_write_origins
+                    continue
                 if solved == widened:
                     return code
                 widened = solved
         finally:
             self.hlsl_narrow_pointer_argument_layouts = None
+            self.hlsl_narrow_layout_hypotheses = None
         raise DirectXResourcePointerParameterError(
             "DirectX narrow storage pointer layouts did not converge across "
             "helper call sites",
             reason="narrow-storage-layout-unresolved",
         )
+
+    def defer_hlsl_narrow_write(self, origin):
+        """Whether the pass may leave out a refused write through ``origin``, a parameter's default packed view.
+
+        The pass goes on to find the other such parameters, and its output is dropped: the next one assumes that
+        the callers of all of them pass widened storage. One pass for each of them would render a module with a
+        hundred kernels as often as it has such helpers.
+        """
+        hypotheses = getattr(self, "hlsl_narrow_layout_hypotheses", None)
+        if origin is None or hypotheses is None or origin in hypotheses:
+            return False
+        if origin in self.hlsl_widened_narrow_pointer_parameters:
+            return False
+        self.hlsl_narrow_write_origins.add(origin)
+        return True
 
     def hlsl_ast_has_narrow_storage_pointer_parameters(self, ast):
         functions = list(getattr(ast, "functions", []) or [])

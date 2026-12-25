@@ -50,6 +50,8 @@ METAL_ANGLE_OPERATOR_RE = re.compile(
     r"(?:<<=|>>=|<=>|<<|>>|<=|>=|<|>)"
 )
 METAL_STATEMENT_DELIMITER_RE = re.compile(r"[()\[\]<>{};\"'/]")
+# The `<` of `Box<float>`. A comparison such as `N < 4` or `N <= 4` ends with its statement.
+METAL_TEMPLATE_ID_RE = re.compile(r"(?<=\w)<(?![=<])")
 METAL_TEMPLATE_DELIMITER_RE = re.compile(r"[()\[\]<>{};\"'/]")
 METAL_COMMENT_LITERAL_RE = re.compile(r"[\"'/]")
 METAL_SCOPE_DELIMITER_RE = re.compile(r"[{}\"'/]")
@@ -741,6 +743,7 @@ class _MetalStructMethod:
     body: str
     span: Tuple[int, int]
     is_conversion_operator: bool = False
+    is_explicit: bool = False
     is_const: bool = False
     is_volatile: bool = False
     ref_qualifier: str = ""

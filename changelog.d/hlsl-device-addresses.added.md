@@ -1,0 +1,1 @@
+- HLSL's `vk::RawBufferLoad`, `vk::RawBufferStore` and `vk::BufferPointer` are read and become buffer references in SPIR-V, Slang and Vulkan GLSL output.

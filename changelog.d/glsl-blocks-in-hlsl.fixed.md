@@ -1,0 +1,1 @@
+HLSL and Slang output read and write double scalars, vectors and matrices in GLSL buffer blocks. Storing a matrix that is computed from its own old value, as in m = transpose(m), no longer reads columns it has already written.

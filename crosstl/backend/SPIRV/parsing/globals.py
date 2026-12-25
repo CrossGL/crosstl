@@ -4,11 +4,12 @@ import re
 
 from ...common_ast import InitializerListNode
 from ..block_arrays import block_array_element
+from ..device_pointer_import import device_reference_attributes
 from ..import_exact_lookups import (
     constant_or_literal,
     keyword_safe_identifier,
 )
-from ..matrix_order_import import ROW_MAJOR_ATTRIBUTE, member_is_row_major
+from ..matrix_order_import import ROW_MAJOR_ATTRIBUTE, stored_rows
 from ..ray_tracing_import import (
     SpirvInstructionUnsupportedError,
     ray_variable_locations,
@@ -377,12 +378,17 @@ class VulkanGlobalMixin:
 
         return layouts
 
-    def spirv_register_struct_type_names(self, types, names, member_names=None):
+    def spirv_register_struct_type_names(
+        self, types, names, member_names=None, member_decorations=None
+    ):
         # OpName may give several struct types one name (glslang calls every modf and frexp result ``ResType``).
         # Struct types whose names and members agree are declared once; any other one takes the first free
-        # ``name_N``, so no two CrossGL struct declarations conflict.
+        # ``name_N``, so no two CrossGL struct declarations conflict. DXC and Slang give a structure in memory a type
+        # with a layout and its value another without one: one declaration serves both, and states the rows that
+        # the type with the layout stores.
         member_names = member_names or {}
         taken = {}
+        rows_by_name = {}
         used_names = set(names.values())
         for type_id, type_info in types.items():
             if type_info.get("kind") != "struct":
@@ -395,13 +401,20 @@ class VulkanGlobalMixin:
                 tuple(type_info.get("member_types", [])),
                 tuple(sorted(member_names.get(type_id, {}).items())),
             )
-            if taken.get(name, signature) != signature:
+            rows = stored_rows(member_decorations or {}, type_id)
+            held = rows_by_name.get(name)
+            if taken.get(name, signature) != signature or (
+                None not in (rows, held) and rows != held
+            ):
                 suffix = 1
                 while f"{name}_{suffix}" in taken or f"{name}_{suffix}" in used_names:
                     suffix += 1
                 name = f"{name}_{suffix}"
             taken.setdefault(name, signature)
+            if rows is not None:
+                rows_by_name[name] = rows
             type_info["name"] = name
+        self.spirv_struct_rows = rows_by_name
 
     def spirv_assembly_structs(
         self,
@@ -419,6 +432,14 @@ class VulkanGlobalMixin:
         )
         structs = []
         seen_struct_signatures = set()
+        references = device_reference_attributes(
+            types,
+            self.spirv_device_alignments,
+            self.spirv_module_decorations,
+            member_decorations,
+            lambda length: self.spirv_integer_constant_operand(length, constants),
+        )
+        skip_type_ids -= references.keys()
         for type_id, type_info in types.items():
             if type_info.get("kind") != "struct":
                 continue
@@ -456,10 +477,16 @@ class VulkanGlobalMixin:
                     member_node.declaration_qualifiers = (
                         self.spirv_declaration_qualifiers(member_layout_decorations)
                     )
-                if member_is_row_major(member_decorations, type_id, member_key):
+                if member_index in self.spirv_struct_rows.get(type_info["name"], ()):
                     member_node.declaration_qualifiers = list(
                         getattr(member_node, "declaration_qualifiers", None) or []
                     ) + [ROW_MAJOR_ATTRIBUTE]
+                offsets = references.get(type_id, (None, ()))[1]
+                if offsets and offsets[member_index] is not None:
+                    member_node.declaration_qualifiers = [
+                        *(getattr(member_node, "declaration_qualifiers", None) or []),
+                        f"offset({offsets[member_index]})",
+                    ]
                 members.append(member_node)
 
             if members:
@@ -471,6 +498,7 @@ class VulkanGlobalMixin:
                     continue
                 seen_struct_signatures.add(signature)
                 struct = StructNode(type_info["name"], members)
+                struct.declaration_qualifiers = references.get(type_id, ([],))[0]
                 storage_class = builtin_interface_struct_storage_classes.get(type_id)
                 if storage_class is not None:
                     struct.spirv_builtin_interface_storage_class = storage_class

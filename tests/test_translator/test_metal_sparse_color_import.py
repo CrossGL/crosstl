@@ -16,9 +16,6 @@ import pytest
 
 import crosstl
 from crosstl.backend.import_refusals import MetalImportRefused
-from crosstl.translator.codegen.texture_residency import (
-    TextureResidencyUnsupportedError,
-)
 
 HEADER = """
 #include <metal_stdlib>
@@ -229,12 +226,14 @@ def test_sparse_reads_translate_to_spirv_sparse_instructions(tmp_path):
         _run(["spirv-val", "--target-env", "vulkan1.1", str(binary)])
 
 
-def test_slang_refuses_residency_queries(tmp_path):
-    with pytest.raises(TextureResidencyUnsupportedError) as raised:
-        _translate(tmp_path, HALF_FRAGMENT, "slang")
-    assert raised.value.project_diagnostic_code == (
-        "project.translate.slang-texture-residency-unsupported"
-    )
+def test_slang_reads_the_residency_status(tmp_path):
+    code = _translate(tmp_path, HALF_FRAGMENT, "slang")
+    assert "image.Sample(linear, in_.uv, int2(0), 0.0, " in code
+    assert "CheckAccessFullyMapped(uint(crosstl_sparse_color_code))" in code
+    if shutil.which("slangc"):
+        path = tmp_path / "out.slang"
+        path.write_text(code)
+        _run(["slangc", str(path), "-target", "spirv", "-o", str(tmp_path / "out.spv")])
 
 
 def _fragment(body, parameters=""):
