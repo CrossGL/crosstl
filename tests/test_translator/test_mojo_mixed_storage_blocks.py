@@ -1,7 +1,6 @@
 """Mojo output: a storage block with members before a runtime array is two kernel arguments, both at its address."""
 
 import re
-import shutil
 import subprocess
 
 import pytest
@@ -44,7 +43,7 @@ def test_the_runtime_array_shares_the_binding_of_its_block(tmp_path):
 
 
 def test_both_arguments_see_the_bytes_of_the_block(tmp_path):
-    if shutil.which("mojo") is None:
+    if not validators.available("mojo"):
         pytest.skip("mojo is not installed")
     code = _translate(tmp_path, SOURCE)
     # count at byte 0, center at 16, and items of 16 bytes from 32 on: words 4 to 6, and 8 to 15.
@@ -64,7 +63,10 @@ def test_both_arguments_see_the_bytes_of_the_block(tmp_path):
         encoding="utf-8",
     )
     ran = subprocess.run(
-        ["mojo", "run", str(program)], capture_output=True, text=True, check=False
+        [*validators.command("mojo"), "run", str(program)],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert ran.returncode == 0, ran.stderr
     printed = [float(line) for line in ran.stdout.split()]
