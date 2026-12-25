@@ -1,5 +1,6 @@
 """Lambda expressions in the HIP parser."""
 
+from ...CUDA.function_templates import parse_template_parameters
 from ..HipAst import (
     FunctionCallNode,
     VariableNode,
@@ -82,10 +83,10 @@ class HipLambdaMixin:
         return index
 
     def parse_lambda_expression(self):
-        self.consume_balanced_lambda_tokens("LBRACKET", "RBRACKET")
+        captures = self.parse_lambda_captures()
         self.skip_newlines()
         self.skip_lambda_specifiers()
-        self.skip_lambda_template_parameters()
+        template = self.skip_lambda_template_parameters()
         self.skip_lambda_specifiers()
 
         args = []
@@ -106,13 +107,76 @@ class HipLambdaMixin:
 
         self.skip_newlines()
         self.skip_lambda_specifiers()
+        return_type = None
         if self.match("ARROW"):
-            self.skip_lambda_trailing_return_type()
+            return_type = self.parse_lambda_trailing_return_type()
             self.skip_newlines()
             self.skip_lambda_specifiers()
 
+        statements = self.parse_lambda_statements()
         args.append(self.parse_lambda_block_body())
-        return FunctionCallNode("lambda", args)
+        node = FunctionCallNode("lambda", args)
+        # What ``lambda_functions`` writes as a function of the program.
+        node.captures, node.return_type = captures, return_type
+        node.statements = statements
+        node.template_parameters = template and parse_template_parameters(template)
+        return node
+
+    def return_to(self, position):
+        """Continue with the token at ``position``."""
+        self.pos = position
+        self.current_token = (
+            self.tokens[position] if position < len(self.tokens) else None
+        )
+
+    def parse_lambda_captures(self):
+        """The captures between the brackets: the ``text`` of each, and the ``value`` of one with an initializer."""
+        start = self.pos
+        self.consume_balanced_lambda_tokens("LBRACKET", "RBRACKET")
+        end, captures = self.pos, []
+        self.return_to(start)
+        try:
+            self.consume("LBRACKET")
+            while self.pos < end - 1:
+                capture = {"text": "", "value": None}
+                while self.pos < end - 1 and not self.match("COMMA"):
+                    if self.match("ASSIGN") and capture["text"]:
+                        self.advance()
+                        capture["value"] = self.parse_expression()
+                        continue
+                    capture["text"] += str(self.current_token.value).strip()
+                    self.advance()
+                captures.append(capture)
+                if self.match("COMMA"):
+                    self.advance()
+        except SyntaxError:
+            captures = [{"text": "...", "value": None}]
+        self.return_to(end)
+        return captures
+
+    def parse_lambda_trailing_return_type(self):
+        """The type after ``->``, or ``None`` when the parser cannot read it."""
+        start = self.pos
+        self.skip_lambda_trailing_return_type()
+        end = self.pos
+        self.return_to(start)
+        try:
+            self.consume("ARROW")
+            return_type = self.parse_type()
+        except SyntaxError:
+            return_type = None
+        self.return_to(end)
+        return return_type
+
+    def parse_lambda_statements(self):
+        """The statements of the body, which the parser goes back in front of, or ``None``."""
+        start = self.pos
+        try:
+            return self.parse_block()
+        except SyntaxError:
+            return None
+        finally:
+            self.return_to(start)
 
     def skip_lambda_specifiers(self):
         while self.current_token:
@@ -132,8 +196,10 @@ class HipLambdaMixin:
 
     def skip_lambda_template_parameters(self):
         if self.match("LT"):
-            self.parse_template_suffix()
+            text = self.parse_template_suffix()
             self.skip_newlines()
+            return text
+        return None
 
     def skip_lambda_trailing_return_type(self):
         self.consume("ARROW")

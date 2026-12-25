@@ -19,6 +19,7 @@ from ..thread_hierarchy import (
 from ..union_initializers import construct_unions
 from .array_extents import IntegerConstants
 from .array_pointers import pointed_array
+from .bit_fields import lower_bit_fields
 from .block_votes import BlockVoteLibrary, insert_block_vote_functions
 from .buffer_layout_import import EmittedBufferLayouts
 from .buffer_memory_qualifiers import buffer_access, buffer_memory_attributes
@@ -44,28 +45,38 @@ from .CudaAst import (
     UnaryOpNode,
     VariableNode,
 )
+from .deduced_types import DeducedTypes
 from .directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
 )
+from .distinct_locals import separate_local_types
 from .function_templates import (
     collect_function_templates,
     generic_prefix,
     template_parameters,
 )
+from .generated_matrix_functions import drop_generated_matrix_functions
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
+from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
+from .memory_calls import lower_memory_calls
 from .minifloats import lower_minifloats
 from .numeric_limits import resolve_numeric_limits
 from .parameter_defaults import parameter_default_suffix
 from .pointer_casts import crossgl_cast, referenced_type
 from .record_bases import flatten_base_structures
 from .record_operators import lower_record_operators
+from .record_sizes import fold_record_sizes
+from .single_precision_calls import narrow_single_precision_arguments
+from .static_functions import hoist_static_functions
 from .static_local_memory import hoist_static_locals
 from .static_members import hoist_static_members
+from .std_arrays import lower_std_arrays
 from .struct_methods import lower_struct_methods
+from .structured_bindings import lower_structured_bindings
 from .surface_formats import (
     SurfaceAccessMixin,
     SurfaceElementKey,
@@ -336,7 +347,20 @@ class CudaToCrossGLConverter(
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
-        instantiate_templates(ast_node)
+        self.generated_matrix_helper_types = self.collect_generated_matrix_helper_types(
+            ast_node
+        )
+        drop_generated_matrix_functions(self, ast_node.functions)
+        separate_local_types(ast_node)
+        lower_lambdas(ast_node, TypeReader(ast_node))
+        lower_std_arrays(ast_node, TypeReader(ast_node))
+        instantiate_templates(ast_node, self.parsed_functions)
+        lower_std_arrays(ast_node, TypeReader(ast_node))
+        DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
+        narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
+        lower_memory_calls(ast_node, TypeReader(ast_node))
+        fold_record_sizes(ast_node, TypeReader(ast_node))
+        lower_structured_bindings(ast_node, TypeReader(ast_node), self.refuse_import)
         drop_unreferenced_functions(ast_node)
         resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
@@ -347,6 +371,7 @@ class CudaToCrossGLConverter(
         share_switch_declarations(ast_node)
         matrices = self.collect_generated_matrix_helper_types(ast_node)
         hoist_static_members(ast_node, matrices)
+        hoist_static_functions(ast_node, matrices)
         lower_record_operators(
             ast_node,
             self.refuse_import,
@@ -354,6 +379,7 @@ class CudaToCrossGLConverter(
             derived=flatten_base_structures(ast_node, self.refuse_import),
         )
         lower_struct_methods(ast_node, self.refuse_import)
+        lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import)
         hoist_static_locals(
             ast_node,
             [*ast_node.functions, *ast_node.kernels],
@@ -919,6 +945,7 @@ class CudaToCrossGLConverter(
         )
 
         params = []
+        value_params = []  # (type, index) of the values the host passes by value
         buffer_params = (
             {}
         )  # index in params -> (context, element type) of a buffer parameter
@@ -954,11 +981,17 @@ class CudaToCrossGLConverter(
                     param_type = self.surface_declaration_type(
                         self.format_crossgl_type_syntax(param_type), param.name
                     )
+                    value_params.append((param_type, len(params)))
                     params.append(f"{param_type} {param_name}")
 
             self.emit(f"fn {kernel.name}(")
             self.indent_level += 1
             layouts = getattr(self, "emitted_buffer_layouts", None)
+            if layouts is not None:
+                layouts.kernel_arguments(
+                    f"CUDA kernel {kernel.name}'s arguments",
+                    [(kind, len(self.output) + index) for kind, index in value_params],
+                )
             for i, param in enumerate(params):
                 if layouts is not None and i in buffer_params:
                     layouts.buffer(*buffer_params[i], len(self.output))
@@ -1462,6 +1495,8 @@ class CudaToCrossGLConverter(
     def convert_cuda_type_to_crossgl(self, cuda_type):
         cuda_type = self.strip_dependent_template_disambiguators(cuda_type)
         cuda_type = self.strip_type_qualifiers(cuda_type)
+        if cuda_type in self.built_in_aliases:
+            return self.built_in_aliases[cuda_type]
 
         matrix_type = self.convert_native_matrix_helper_name_to_crossgl(cuda_type)
         if matrix_type is not None:

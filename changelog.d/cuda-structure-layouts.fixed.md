@@ -1,0 +1,1 @@
+CUDA input keeps structures declared with `__attribute__((packed))`, and refuses a buffer of structures whose packing, member alignment, bit-fields or virtual functions no CrossGL layout reproduces, instead of reading their members at the wrong offsets.

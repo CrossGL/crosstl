@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .declaration_scopes import ScopedRenamer, _repeats, declared_names, read_names
+from .declaration_scopes import BindingRenamer, _repeats, declared_names, read_names
 from .hub_types import (
     INT32,
     UINT32,
@@ -358,7 +358,9 @@ def _replace(program, target, chosen, is_replaced):
         if not any(is_replaced(node) for node in references):
             continue
         if renamer is None:
-            renamer = ScopedRenamer(read_names(program) | declared_names(program), None)
+            renamer = BindingRenamer(
+                read_names(program) | declared_names(program), None
+            )
             writable = _writable_positions(functions)
             scope = TypeScope(program)
             module = _module_variables(program)

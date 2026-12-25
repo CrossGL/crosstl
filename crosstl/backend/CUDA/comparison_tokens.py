@@ -4,7 +4,8 @@ A ``<`` after a name opens template arguments only where the name is a template 
 decide from the tokens that follow, and those of ``tid < s && shr[tid] > shr[tid + s]`` may also be the declaration
 of an array ``shr`` of a type ``tid<...>``. :func:`mark_comparisons` runs before parsing. After a name that the
 program declares as a variable and never as a template, it gives the ``<`` the kind of ``<=``, which has the same
-precedence and never opens template arguments. The text of the token stays ``<``.
+precedence and never opens template arguments. The text of the token stays ``<``. A ``<`` behind a parenthesis, a
+subscript or a number compares as well: ``((v) < (lo)) ? (lo) : (((v) > (hi)) ? (hi) : (v))``, as macros write it.
 
 The scan does not follow scopes. A name that is a variable in one place and a template in another keeps its ``<``.
 """
@@ -28,6 +29,24 @@ _OPEN, _CLOSE = {"<": 1}, {">": 1, ">>": 2, ">>>": 3}
 _TYPE_WORDS = frozenset(
     "const volatile typename void bool char short int long unsigned signed float double".split()
 )
+
+
+def _follows_a_value(values, at):
+    """Whether the ``<`` at ``at`` stands behind the end of an expression that names no template."""
+    before = values[at - 1]
+    if before == ")":
+        # ``call.operator()<int>(a)`` calls a template.
+        return values[max(at - 3, 0) : at] != ["operator", "(", ")"]
+    if before != "]":
+        return before[:1].isdigit()
+    depth = 0
+    for index in range(at - 1, 0, -1):
+        depth += (values[index] == "]") - (values[index] == "[")
+        if not depth:
+            # ``[&]<typename T>(T a) { ... }`` is a lambda and not a subscript.
+            named = _WORD.fullmatch(values[index - 1])
+            return (named and named[0] != "return") or values[index - 1] in (")", "]")
+    return False
 
 
 def _template_names(values):
@@ -75,7 +94,12 @@ def mark_comparisons(tokens, value, compared):
     variables = _variable_names(values) - _template_names(values)
     marked = list(tokens)
     for at, text in enumerate(values):
-        if text != "<" or at == 0 or values[at - 1] not in variables:
+        if text != "<" or at == 0:
+            continue
+        if _follows_a_value(values, at):
+            marked[significant[at]] = compared(tokens[significant[at]])
+            continue
+        if values[at - 1] not in variables:
             continue
         if at > 1 and values[at - 2] == "::":
             continue

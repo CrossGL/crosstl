@@ -62,6 +62,7 @@ _FLOAT_NARY = {
     "pow": ("pow", 2),
     "atan2": ("atan2", 2),
     "atan2pi": ("atan2pi", 2),
+    "powr": ("powr", 2),
     "fmod": ("fmod", 2),
     "mix": ("mix", 3),
     "lerp": ("mix", 3),
