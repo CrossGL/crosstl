@@ -1,0 +1,1 @@
+- A Metal `device` reference to a structure that holds another structure twice (`Camera main; Camera shadows[3];`) is a buffer again. HLSL, GLSL, SPIR-V and WGSL output took it for a shader input.

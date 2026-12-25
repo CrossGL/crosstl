@@ -22,6 +22,7 @@ import crosstl
 from crosstl.backend.SPIRV.ray_tracing_import import SpirvInstructionUnsupportedError
 from crosstl.backend.SPIRV.type_declaration_names import declarable_struct_name
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
+from tests.kernel_value_helpers import kernel_values
 from tests.spirv_friendly_names import translate_spirv
 
 POINTER_ARITHMETIC = """; SPIR-V
@@ -222,6 +223,14 @@ def test_rebinding_moves_only_the_offset_cell(tmp_path):
     assert re.search(r"OpAccessChain %_ptr_\w+_float %outp %int_0 %\w+", loop)
 
 
-def test_rebinding_a_pointer_into_another_buffer_is_refused(tmp_path):
+def test_rebinding_a_buffer_pointer_to_a_local_array_is_refused(tmp_path):
     with pytest.raises(SpirvLoweringRefused, match="into another resource"):
-        _emit(tmp_path, "float* q = outp; q = fin; *q = 1.0;")
+        _emit(tmp_path, "float v[4]; float* q = outp; q = v; *q = 1.0;")
+
+
+def test_a_pointer_moves_into_another_buffer(tmp_path):
+    body = "float* q = outp; *q = 3.0; if (i == 0u) { q = fin + 1u; } *q = 1.0;"
+    source = POINTER_LOCALS.replace("BODY", body)
+    buffers = [("f", [0.0, 0.0]), ("f", [0.0, 0.0])]
+    values = kernel_values(tmp_path, source, "vulkan", buffers, 1, suffix=".cgl")
+    assert values == [[0.0, 1.0], [3.0, 0.0]]

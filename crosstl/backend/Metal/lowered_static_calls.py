@@ -10,7 +10,7 @@
 Member lowering writes ``Atomic_float::add`` as the free function ``Atomic_float__add`` and leaves a structure without
 members. ``accumulate<Mode::sum>(v, i, d)``, whose other template arguments are deduced, is instantiated after that, and its
 ``Atomic_float::add(d, i[0], v[0])`` names the member. ``name_lowered_static_calls`` writes the name of the function the
-member became. A member with overloads became several functions; such a call stays as written and is refused.
+member became. The structure may be named through an alias of another one, ``Tile_float::Frag_t::add(a, b)``. A member with overloads became several functions; such a call stays as written and is refused.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Any
 __all__ = ["name_lowered_static_calls"]
 
 _CALL_RE = re.compile(
-    r"(?<![\w.:>])(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*?(?P<owner>[A-Za-z_]\w*)\s*::\s*(?P<member>[A-Za-z_]\w*)\s*(?=\()"
+    r"(?<![\w.:>])(?:::\s*)?(?P<outer>(?:[A-Za-z_]\w*\s*::\s*)*?)(?P<owner>[A-Za-z_]\w*)\s*::\s*(?P<member>[A-Za-z_]\w*)\s*(?=\()"
 )
 
 
@@ -34,13 +34,14 @@ def name_lowered_static_calls(preprocessor: Any, code: str) -> str:
     calls = [
         match
         for match in _CALL_RE.finditer(masked)
-        if f"{match.group('owner')}__{match.group('member')}" in masked
+        if f"__{match.group('member')}" in masked
     ]
     if not calls:
         return code
+    structs = preprocessor._find_concrete_struct_definitions(code)
     data_structs = {
         struct.name
-        for struct in preprocessor._find_concrete_struct_definitions(code)
+        for struct in structs
         if not struct.methods and not struct.template_methods
     }
     lowered: dict[str, list[Any]] = {}
@@ -50,9 +51,16 @@ def name_lowered_static_calls(preprocessor: Any, code: str) -> str:
         lowered.setdefault(definition.name, []).append(definition)
     replacements = []
     for match in calls:
-        name = f"{match.group('owner')}__{match.group('member')}"
+        owner = match.group("owner")
+        outer = re.findall(r"\w+", match.group("outer"))
+        if outer and owner not in data_structs:
+            alias = f"typename {outer[-1]}::{owner}"
+            owner = preprocessor._normalize_template_argument_text(
+                preprocessor._canonicalize_qualified_struct_type_aliases(alias, structs)
+            )
+        name = f"{owner}__{match.group('member')}"
         definitions = lowered.get(name, [])
-        if match.group("owner") not in data_structs or len(definitions) != 1:
+        if owner not in data_structs or len(definitions) != 1:
             continue
         header = masked[definitions[0].span[0] : definitions[0].body_span[0]]
         if re.search(r"\bself\b", header) or any(

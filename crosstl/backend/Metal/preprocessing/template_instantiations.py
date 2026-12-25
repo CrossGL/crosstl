@@ -147,8 +147,8 @@ class MetalTemplateInstantiationMixin:
                 function_name, arguments = template_id_candidate
                 instantiations.append(
                     _MLXKernelInstantiation(
-                        host_name=host_name or function_name.split("::")[-1],
-                        function_name=function_name.split("::")[-1],
+                        host_name=host_name or function_name.split("::")[-1].strip(),
+                        function_name=function_name.split("::")[-1].strip(),
                         template_arguments=arguments,
                         span=(start, declaration_end),
                     )
@@ -189,7 +189,7 @@ class MetalTemplateInstantiationMixin:
             if declaration_end == -1:
                 continue
             host_name = self._evaluate_metal_string_expression(match.group("host"))
-            function_name = match.group("function").split("::")[-1]
+            function_name = match.group("function").split("::")[-1].strip()
             template_arguments = self._split_top_level_commas(code[args_start:args_end])
             if not host_name or not template_arguments:
                 continue
