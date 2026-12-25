@@ -632,6 +632,7 @@ class DirectXProgramOptionMixin:
                 HLSL_CALLABLE_FUNCTION_NAMES,
                 self.LOWERING_REFUSAL_TYPE.label,
                 (HLSL_PAYLOAD_ACCESS_QUALIFIER,),
+                refuse_reserved=True,
             )
             refuse_written_generic_pointers(
                 code, self.refuse_lowering, self.LOWERING_REFUSAL_TYPE.label

@@ -589,6 +589,7 @@ class MojoCodeGen(
             MOJO_CALLABLE_FUNCTION_NAMES | MOJO_NUMERIC_CALLABLE_NAMES,
             "Mojo",
             non_calls=MOJO_NON_CALLS,
+            refuse_reserved=True,
         )
         return output
 
