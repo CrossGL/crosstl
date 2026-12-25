@@ -881,8 +881,13 @@ def split_pointer_members(program, target, source="") -> None:
         target in _KNOWN_SPACES
         and all(isinstance(pointer, A.PointerType) for pointer in held)
         and not program.annotations.get(WORD_VIEWS)
+        and not (
+            target in _SPIRV_TARGETS
+            and any(isinstance(n, A.PointerReinterpretNode) for n in program.walk())
+        )
     ):
-        # The generator tries its own form first (:mod:`.word_view_fallback`).
+        # The generator tries its own form first (:mod:`.word_view_fallback`). SPIR-V's has none for a pointer to
+        # another type.
         program.annotations.setdefault(WORD_VIEWS, False)
         return
     work = copy.deepcopy(program)
