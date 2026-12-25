@@ -304,12 +304,24 @@ class ViewWriter:
 
     def load(self, place):
         """The value at ``place``."""
+        if self.lowering.types.is_array(place.type):
+            return self._array(place)
         if place.members:
             leaf = self._leaf(place)
             name = self._choosing_helper("load", place, leaf.shape)
             value = call(name, [self._which(place), self._address(leaf)])
             return A.MemberAccessNode(value, leaf.swizzle) if leaf.swizzle else value
         return self._loaded(place, self._leaf(place), self._kind(place))
+
+    def _array(self, place):
+        """The variable ``place`` as a whole, which a function takes a copy of."""
+        declared = self._memory(place) if place.space != "entry" else None
+        if place.members or not self.lowering.types.same(declared, place.type):
+            raise _PointerFormError(f"a copy of the array '{place.root}'")
+        name = place.root
+        return A.IdentifierNode(
+            name if place.space == "global" else renamed(self.renames, name)
+        )
 
     def _loaded(self, place, leaf, kind):
         if ViewWords.is_word(leaf):

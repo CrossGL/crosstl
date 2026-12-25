@@ -304,6 +304,7 @@ class MetalDeclarationLookaheadParsingMixin:
             if idx >= len(self.tokens) or not self.is_name_token_at(idx):
                 return False
             idx += 1
+        idx = self.skip_leading_attribute_tokens_at(idx)
 
         if idx >= len(self.tokens) or self.tokens[idx][0] != "LPAREN":
             if (

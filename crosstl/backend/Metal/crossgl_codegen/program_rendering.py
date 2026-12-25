@@ -22,6 +22,7 @@ from ..MetalParser import (
     TypeAliasNode,
     VariableNode,
 )
+from ..null_array_parameters import declare_null_array_parameters
 from ..portable_builtins import generate_portable_builtin_support_code
 from ..static_array_members import hoist_static_array_members
 from ..struct_packing import lower_struct_packing
@@ -140,6 +141,7 @@ class MetalProgramRenderingMixin:
         self.global_integral_constant_bindings = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
+        self.local_aggregate_layouts = {}
         self.local_aggregate_reserved_names = set()
         self.struct_member_name_maps = {}
         functions = getattr(ast, "functions", []) or []
@@ -252,6 +254,7 @@ class MetalProgramRenderingMixin:
         }
         self.struct_member_types = self.collect_struct_member_types(structs)
         hoist_static_array_members(self, ast, structs)
+        declare_null_array_parameters(functions)
         # Static constants resolve eagerly; constructor calls in their
         # initializers need the constructor contracts.
         self.prepare_metal_constructor_contracts(structs)

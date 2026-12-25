@@ -51,12 +51,12 @@ def test_an_unused_argument_is_null(tmp_path, target):
 
 
 @pytest.mark.parametrize("target", TARGETS)
-def test_a_write_through_a_null_pointer_is_refused(tmp_path, target):
+def test_a_write_through_a_null_pointer_changes_nothing(tmp_path, target):
+    """C leaves it undefined. Reads through such a pointer give zero, and other variables keep their values."""
     source = """#include <metal_stdlib>
 using namespace metal;
-void put(thread uint* values, thread int* ids, int i) { values[i] = 1; ids[i] = i; }
+void put(thread uint* values, thread int* ids, int i) { values[i] = 1; ids[i] = i + 7; }
 kernel void run(device uint* o [[buffer(0)]], uint l [[thread_position_in_grid]]) {
-  uint values[4]; values[0] = 0; put(values, nullptr, 0); o[l] = values[0];
+  uint values[4] = {2, 3, 4, 5}; put(values, nullptr, 0); o[l] = values[0]; o[l + 1] = values[1];
 }"""
-    with pytest.raises(Exception, match=r"[Pp]ointer|buffer argument"):
-        _results(tmp_path, target, source, ".metal", [[0, 0]])
+    assert _results(tmp_path, target, source, ".metal", [[0, 0]]) == [[1, 3]]

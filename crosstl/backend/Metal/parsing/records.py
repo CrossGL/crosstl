@@ -220,6 +220,7 @@ class MetalRecordParsingMixin:
         self.skip_gnu_extension_prefix_tokens()
         self.eat("IDENTIFIER")
         union_attributes = self.parse_attributes()
+        alignas_specs = self.parse_alignas_specifiers()
         name = self.current_token[1] if self.is_current_name_token() else None
         if name:
             self.eat(self.current_token[0])
@@ -260,7 +261,10 @@ class MetalRecordParsingMixin:
             alias.owner_qualified_name = union_node.qualified_name
         self.eat("RBRACE")
         union_attributes.extend(self.parse_attributes())
-        union_node.alignas = take_gnu_alignments(union_attributes)
+        union_node.alignas = [
+            *alignas_specs,
+            *take_gnu_alignments(union_attributes),
+        ]
         union_node.attributes = union_attributes
         union_node.trailing_declarations = self.parse_trailing_aggregate_declarations(
             name

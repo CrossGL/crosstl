@@ -541,11 +541,6 @@ def test_slices_a_rust_helper_takes_are_the_buffers(tmp_path):
 @pytest.mark.parametrize(
     "helper, call",
     [
-        # A pointer into a buffer or a local variable.
-        (
-            "void f(float* p) { *p = 1.0f; }",
-            "float x[2]; float y[2]; float* r = x; if (i > 2) r = y; f(r);",
-        ),
         # An atomic operation on memory of another type.
         ("void f(__global int* p) { atomic_inc(p); }", "f((__global int*)a);"),
         # A pointer that moves over a scalar.

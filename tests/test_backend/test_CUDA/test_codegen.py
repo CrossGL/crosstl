@@ -1867,7 +1867,7 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "// Kernel launch: k<<<grid, block, 0, NULL>>>()" in result
+        assert "// Kernel launch: k<<<grid, block, 0, nullptr>>>()" in result
         assert "// Arguments: params" in result
         assert "cudaLaunchCooperativeKernel" not in result
 

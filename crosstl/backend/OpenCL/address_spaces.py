@@ -23,7 +23,7 @@ _LOCAL = re.compile(r"\b(?:__shared__|__local|local)\b")
 _GLOBAL = re.compile(r"\b(?:__global__|__global|global|__constant__|constant)\b")
 
 _CONVERSIONS = {"to_global": "global", "to_local": "local", "to_private": "private"}
-_NULL = frozenset({"0", "NULL"})
+_NULL = frozenset({"0", "NULL", "nullptr"})
 _FENCES = {"global": "CLK_GLOBAL_MEM_FENCE", "local": "CLK_LOCAL_MEM_FENCE"}
 # The flags as numbers, which they are everywhere but as an argument of a barrier or fence.
 _FLAGS = {

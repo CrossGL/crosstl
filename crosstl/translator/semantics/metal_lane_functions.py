@@ -32,7 +32,7 @@ from .lane_reads import (
 from .rewrite import call, child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker
 
-__all__ = ["lower_metal_lane_functions"]
+__all__ = ["RETURNS_FIRST_ARGUMENT_TYPE", "lower_metal_lane_functions"]
 
 _KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "metal"})
 _FILLS_UP_ITSELF = "WaveShuffleAndFillUp"
@@ -54,6 +54,8 @@ _FILLS_UP = {
 }
 _FIRST = frozenset({"quad_broadcast_first", "quad_is_first"})
 _NAMES = frozenset(_PREFIXES) | frozenset(_FILLS_UP) | _FIRST
+# The functions whose result has the type of their first argument; ``quad_is_first`` alone returns a bool.
+RETURNS_FIRST_ARGUMENT_TYPE = _NAMES - {"quad_is_first"}
 _PLACE = """    uint place = WaveGetLaneIndex() & 3u;
 """
 _QUAD = """    uint quad = WaveGetLaneIndex() - place;
