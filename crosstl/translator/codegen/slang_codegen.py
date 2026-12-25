@@ -58,6 +58,7 @@ from .comma_expressions import (
 )
 from .constant_ordering import partition_constants_by_struct_dependency
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .dual_source_outputs import blend_source
 from .enum_utils import (
     add_specialized_function_enums,
     collect_enum_struct_variant_fields,
@@ -121,6 +122,7 @@ from .slang_declaration_modifiers import (
     slang_member_modifier_prefix,
 )
 from .slang_declarations import SlangDeclarationsMixin
+from .slang_device_memory import slang_device_memory_type
 from .slang_entry_bindings import SlangEntryBindings
 from .slang_expression_nodes import (
     HIT_TRIANGLE_VERTEX_POSITIONS,
@@ -176,6 +178,7 @@ from .slang_statements import SlangStatementsMixin
 from .slang_storage_instances import lower_slang_storage_instances
 from .slang_structured_atomics import structured_buffer_atomic_location
 from .slang_structured_buffers import SlangStructuredBuffersMixin
+from .slang_texture_arguments import functions_returning_separate_textures
 from .slang_texture_queries import SlangTextureQueriesMixin
 from .slang_texture_sampling import SlangTextureSamplingMixin
 from .slang_unbound_builtins import (
@@ -192,6 +195,7 @@ from .slang_varying_locations import (
 from .slang_wave_extensions import (
     SLANG_EXTENDED_WAVE_OPERATIONS,
     generate_slang_extended_wave_operation,
+    mark_whole_value_votes,
 )
 from .slang_wave_mesh_ops import SlangWaveMeshOpsMixin
 from .slang_wave_shuffles import (
@@ -393,6 +397,7 @@ class SlangCodeGen(
         self.slang_hit_attribute_parameter_types = set()
         self.stage_entry_name_overrides = {}
         self.explicit_sampler_texture_names = set()
+        self.separate_texture_functions = frozenset()
         self.explicit_comparison_sampler_names = set()
         self.identifier_aliases = {}
         self.slang_entry_bindings = SlangEntryBindings(self)
@@ -517,6 +522,7 @@ class SlangCodeGen(
         ast = lower_metal_fragment_interlocks(ast)
         ast = lower_slang_builtin_input_members(ast)
         # Slang textures are separate objects, as in HLSL: a separate CrossGL texture declares the same Texture2D.
+        self.separate_texture_functions = functions_returning_separate_textures(ast)
         ast = canonicalize_separate_textures(ast, plain_for_reads=True)
         ast = lower_slang_storage_instances(ast)
         lower_slang_glsl_ray_interfaces(ast, self)
@@ -533,6 +539,7 @@ class SlangCodeGen(
         # [require(hlsl)]), so the counter is an explicit buffer, as DXC binds it for SPIR-V.
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
         mark_signed_specialization_reads(ast)
+        mark_whole_value_votes(ast)
         self.slang_foreign_type_names = set()
         try:
             code = self.generate_program(ast)
@@ -1001,12 +1008,14 @@ class SlangCodeGen(
                 if attr.name == "gl_FragData":
                     index = frag_data_attachment_index(node)
                     if index is not None:
-                        return f"gl_FragData[{index}]"
+                        # The second source of dual-source blending is SV_Target1.
+                        return f"gl_FragData[{index + blend_source(node.attributes)}]"
                 location = location_attribute_index(attr)
                 if location is not None:
                     # slang_varying_locations.py: SV_Target<N> for a fragment colour output, else TEXCOORD<N>.
                     return varying_location_semantic(
-                        location, id(node) in self.slang_fragment_output_location_ids
+                        location + blend_source(node.attributes),
+                        id(node) in self.slang_fragment_output_location_ids,
                     )
                 return attr.name
         return None
@@ -1565,6 +1574,9 @@ class SlangCodeGen(
             numeric_result_type = numeric_trait_method_result_type(self, expr)
             if numeric_result_type is not None:
                 return numeric_result_type
+            device_type = slang_device_memory_type(func_name)
+            if device_type is not None:
+                return device_type
             raw_args = getattr(expr, "arguments", getattr(expr, "args", [])) or []
             specialized_func_name = generic_function_call_name(
                 self,
@@ -2053,6 +2065,12 @@ class SlangCodeGen(
             "sampler2DArray": "Sampler2DArray<float4>",
             "samplerCubeArray": "SamplerCubeArray<float4>",
             "sampler2DMS": "Sampler2DMS<float4>",
+            "subpassInput": "SubpassInput<float4>",
+            "isubpassInput": "SubpassInput<int4>",
+            "usubpassInput": "SubpassInput<uint4>",
+            "subpassInputMS": "SubpassInputMS<float4>",
+            "isubpassInputMS": "SubpassInputMS<int4>",
+            "usubpassInputMS": "SubpassInputMS<uint4>",
             "sampler2DMSArray": "Sampler2DMSArray<float4>",
             "isampler1D": "Sampler1D<int4>",
             "isampler1DArray": "Sampler1DArray<int4>",
@@ -2072,6 +2090,8 @@ class SlangCodeGen(
             "usamplerCubeArray": "SamplerCubeArray<uint4>",
             "usampler2DMS": "Sampler2DMS<uint4>",
             "usampler2DMSArray": "Sampler2DMSArray<uint4>",
+            "sampler1DShadow": "Sampler1DShadow",
+            "sampler1DArrayShadow": "Sampler1DArrayShadow",
             "sampler2DShadow": "Sampler2DShadow",
             "sampler2DArrayShadow": "Sampler2DArrayShadow",
             "samplerCubeShadow": "SamplerCubeShadow",

@@ -4,9 +4,11 @@ import re
 
 from ..aggregate_scalar_conversions import render_aggregate_scalar_conversion
 from ..default_samplers import is_default_sampler_local
+from ..enumerator_values import with_enumerator_values
 from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
+    AttributeNode,
     BinaryOpNode,
     BlockNode,
     BreakNode,
@@ -39,6 +41,14 @@ from ..ordered_atomics import fenced_atomic_statement
 from ..pointer_return_handles import returns_whole_buffer_parameters
 from ..sparse_color import import_sparse_color_assignment
 from ..vote_masks import vote_mask_default_initializer
+
+# Attributes of a kernel, mesh or object function whose argument is an integral constant expression.
+THREAD_LIMIT_ATTRIBUTES = frozenset(
+    {"max_total_threads_per_threadgroup", "max_total_threadgroups_per_mesh_grid"}
+)
+
+QUALIFIED_NAME = re.compile(r"(?<![\w.:])(?:\w+\s*::\s*)*([A-Za-z_]\w*)")
+INTEGER_CAST = re.compile(r"\b(?:u?int|u?short|u?long|size_t)\s*\(")
 
 
 class MetalFunctionMixin:
@@ -255,7 +265,7 @@ class MetalFunctionMixin:
 
     def function_semantic_attributes(self, func):
         return [
-            attr
+            self.folded_thread_limit_attribute(attr)
             for attr in getattr(func, "attributes", []) or []
             if getattr(attr, "name", None)
             not in (
@@ -264,6 +274,29 @@ class MetalFunctionMixin:
             )
             and "::" not in str(getattr(attr, "name", ""))
         ]
+
+    def folded_thread_limit_attribute(self, attr):
+        """``attr`` with the value of a thread limit such as ``max_total_threads_per_threadgroup(ns::kThreads * 2)``.
+
+        CrossGL has no namespaces and may rename a constant, so the attribute holds the number its integral constant
+        expression folds to.
+        """
+        if (
+            str(getattr(attr, "name", "")) not in THREAD_LIMIT_ATTRIBUTES
+            or len(attr.args or ()) != 1
+        ):
+            return attr
+        text = with_enumerator_values(
+            str(attr.args[0]), self.scoped_enumerator_constants
+        )
+        unscoped = getattr(self, "metal_enum_index_values", {})
+        text = QUALIFIED_NAME.sub(
+            lambda name: str(unscoped.get(name.group(1), name.group(0))), text
+        )
+        value = self.evaluate_concrete_array_extent(INTEGER_CAST.sub("(", text))
+        if isinstance(value, bool) or not isinstance(value, int):
+            return attr
+        return AttributeNode(attr.name, [str(value)])
 
     def generate_fragment_execution_layouts(self, func):
         layouts = []
@@ -538,6 +571,7 @@ class MetalFunctionMixin:
                     declaration, "vtype", None
                 ):
                     self.local_integral_constant_bindings.pop(declaration.name, None)
+                    self.deduce_auto_reference(declaration, stmt.right)
                     inferred_type = self.inferred_metal_declaration_type(
                         declaration, stmt.right
                     )

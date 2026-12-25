@@ -233,6 +233,8 @@ class MetalParser(
         self.local_type_scopes = []
         self.pending_block_scope_names = []
         self.known_variable_templates = set()
+        # Spellings of the free operators whose declarations are skipped, being templates nothing instantiated.
+        self.unread_operators = set()
         self.known_function_templates = set()
         # Names of the function prototypes the parser drops (see external_functions).
         self.function_prototypes = {}
@@ -568,6 +570,7 @@ class MetalParser(
         shader.using_namespace_directives = list(self.using_namespace_directives)
         shader.using_declarations = list(self.using_declarations)
         shader.namespace_aliases = dict(self.namespace_aliases)
+        shader.unread_operators = frozenset(self.unread_operators)
         shader.declared_namespaces = sorted(self.declared_namespaces)
         shader.function_prototypes = dict(self.function_prototypes)
         shader.function_declarations = list(self.function_declarations)
@@ -613,6 +616,9 @@ class MetalParser(
             template_args = self.parse_template_argument_suffix()
             name += f"<{self.format_generic_type_tokens(template_args)}>"
 
+        # ``kernel void f [[max_total_threads_per_threadgroup(64)]] (...)``: attributes of the declared name.
+        attributes.extend(self.parse_attributes())
+
         self.push_declaration_context(f"function {name}")
         self.eat("LPAREN")
         params = self.parse_parameters()
@@ -629,6 +635,8 @@ class MetalParser(
         attribute_qualifier, attributes = self.extract_stage_attributes(attributes)
         if qualifier is None:
             qualifier = attribute_qualifier
+        if qualifier is None:
+            self.decay_unsized_array_parameters(params)
 
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")

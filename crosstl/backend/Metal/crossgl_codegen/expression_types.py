@@ -5,7 +5,9 @@ import re
 from ....translator.codegen.type_query_memo import scoped_type_query
 from ....translator.float_limit_constants import float_limit_constant
 from ....translator.integer_literals import integer_literal_parts
+from ....translator.semantics.metal_lane_functions import RETURNS_FIRST_ARGUMENT_TYPE
 from ....translator.standard_constants import standard_math_constant
+from ..array_members import array_data_pointer
 from ..generic_call_return_types import (
     expression_call_return_type,
     same_arity_overloads,
@@ -33,6 +35,7 @@ from ..MetalAst import (
     VectorConstructorNode,
 )
 from ..narrow_float_constants import narrow_float_constant
+from ..portable_builtins import packing_result_type
 from ..texture_method_results import (
     is_depth_texture_name,
     texture_method_result_shape,
@@ -1051,6 +1054,9 @@ class MetalExpressionTypeMixin:
         if isinstance(expr, TextureSampleNode):
             return self.metal_texture_method_result_type(expr.texture, "sample")
         if isinstance(expr, MethodCallNode):
+            data = array_data_pointer(self, expr)
+            if data is not None:
+                return self.expression_metal_type(data)
             imageblock_type = imageblock_call_metal_type(self, expr)
             if imageblock_type is not None:
                 return imageblock_type
@@ -1094,6 +1100,9 @@ class MetalExpressionTypeMixin:
             builtin_result_type = self.metal_math_builtin_result_type(expr)
             if builtin_result_type is not None:
                 return builtin_result_type
+            packing_type = packing_result_type(self, expr.name)
+            if packing_type is not None:
+                return packing_type
             atomic_name = str(expr.name).lstrip(":")
             if atomic_name.startswith("metal::"):
                 atomic_name = atomic_name[len("metal::") :]
@@ -1137,6 +1146,7 @@ class MetalExpressionTypeMixin:
             if (
                 unscoped_name in self.metal_wave_intrinsics
                 or unscoped_name == "simd_shuffle_and_fill_up"
+                or unscoped_name in RETURNS_FIRST_ARGUMENT_TYPE
             ) and expr.args:
                 return self.expression_metal_type(expr.args[0])
         return None

@@ -16,7 +16,7 @@ Slang spells GLSL's unpacking functions with the result type in the name (``unpa
 ``interpolateAtCentroid`` and ``interpolateAtSample`` as HLSL's ``EvaluateAttributeAtCentroid`` and
 ``EvaluateAttributeAtSample``, whose sample index is a ``uint``. :data:`SLANG_CORE_FUNCTION_RENAMES` maps those.
 GLSL's ``interpolateAtOffset`` takes a ``vec2`` offset in pixels, which ``EvaluateAttributeSnapped``'s ``int2``
-offset in sixteenths of a pixel does not equal, so it stays refused.
+offset in sixteenths of a pixel does not equal, so it stays refused. The ``int2`` offset of HLSL's own call is kept.
 """
 
 from __future__ import annotations
@@ -143,6 +143,11 @@ def generate_slang_core_function_call(codegen, callee, arguments):
     if callee == "ClusterID" and not arguments:
         # HLSL's function returns uint.
         return "uint(GetClusterID())"
+    if callee == "interpolateAtOffset" and len(arguments) == 2:
+        if _slang_type(codegen, arguments[1]) != "int2":
+            return None
+        rendered = map(codegen.generate_expression_without_expected, arguments)
+        return f"EvaluateAttributeSnapped({', '.join(rendered)})"
     if callee not in _ARITIES:
         return None
     if len(arguments) != _ARITIES[callee]:

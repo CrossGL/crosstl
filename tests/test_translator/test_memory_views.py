@@ -18,9 +18,11 @@ import crosstl
 from crosstl.project import ProjectConfig, translate_project
 from crosstl.translator.codegen.directx_values import (
     DirectXPrivatePointerParameterError,
+    DirectXResourcePointerParameterError,
 )
 from crosstl.translator.codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
+    OpenGLStoragePointerError,
 )
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
@@ -307,12 +309,34 @@ def test_a_view_of_vectors_that_may_be_packed_is_refused(tmp_path, target):
     # CrossGL's ``vec3*`` does not say whether the elements are 12 or 16 bytes apart.
     source = """#include <metal_stdlib>
 using namespace metal;
+void put(device packed_float3* p) { p[1] = packed_float3(1.0f); }
 kernel void run(device float* data [[buffer(0)]]) {
-  ((device packed_float3*)data)[1] = packed_float3(1.0f);
+  put((device packed_float3*)data);
 }
 """
-    with pytest.raises((PointerReinterpretationError, SpirvLoweringRefused)):
+    refusals = {
+        "directx": DirectXResourcePointerParameterError,
+        "opengl": OpenGLStoragePointerError,
+    }
+    with pytest.raises(
+        (PointerReinterpretationError, refusals.get(target, SpirvLoweringRefused))
+    ):
         _translate(tmp_path, source, target)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_view_of_packed_vectors_steps_twelve_bytes(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device float* data [[buffer(0)]]) {
+  ((device packed_float3*)data)[1] = packed_float3(1.0f, 2.0f, 4.0f);
+}
+"""
+    text = _translate(tmp_path, source, target)
+    if target != "vulkan":
+        # Element 1 begins at the fourth float, after the three of element 0.
+        stores = re.findall(r"data\[(?:uint)?\(*(3[^\]]*?)\)*\] = \w+\.(\w)", text)
+        assert stores == [("3", "x"), ("3 + 1", "y"), ("3 + 2", "z")]
 
 
 @pytest.mark.parametrize("target", TARGETS)

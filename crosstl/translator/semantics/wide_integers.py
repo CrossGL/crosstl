@@ -53,7 +53,10 @@ from .wide_integer_vectors import LANES, STRUCTURE
 
 __all__ = ["WideIntegerUnsupportedError", "legalize_wide_integers"]
 
-WIDE_TARGETS = {"wgsl": "WGSL has no 64-bit integer type (WGSL section 6.2.3)"}
+WIDE_TARGETS = {
+    "webgl": "GLSL ES 3.00 has no 64-bit integer type (section 4.1)",
+    "wgsl": "WGSL has no 64-bit integer type (WGSL section 6.2.3)",
+}
 
 _MASK = (1 << 64) - 1
 _SIGNED, _UNSIGNED = HubType("i", 64), HubType("u", 64)
@@ -208,7 +211,21 @@ def _pair(value):
 
 
 def _literal_value(expr):
-    """The value of an integer literal, with or without a minus sign, or ``None``."""
+    """The value of an integer literal, with or without a minus sign, or of an operation on two that ``int`` holds,
+    such as the ``48 / 16`` of ``sizeof(table) / sizeof(table[0])``, or ``None``."""
+    if isinstance(expr, A.BinaryOpNode) and expr.op in ("+", "-", "*", "/", "%"):
+        left, right = _literal_value(expr.left), _literal_value(expr.right)
+        if left is None or right is None or (expr.op in "/%" and not right):
+            return None
+        quotient, rest = _divide(left, right) if right else (0, 0)
+        value = {
+            "+": left + right,
+            "-": left - right,
+            "*": left * right,
+            "/": quotient,
+            "%": rest,
+        }[expr.op]
+        return value if max(abs(left), abs(right), abs(value)) < 1 << 31 else None
     if isinstance(expr, A.UnaryOpNode) and expr.op == "-":
         value = _literal_value(expr.operand)
         return None if value is None else -value
@@ -278,6 +295,9 @@ class WideLegalizer:
                 self.functions.setdefault(function.name, []).append(function)
         self.return_type = None
         self.required = set()
+        # The known 64-bit values of program variables, which the initializers of later ones may read.
+        self.initial_values = {}
+        self.at_program_scope = False
 
     def refuse(self, what, node=None):
         raise WideIntegerUnsupportedError(
@@ -416,11 +436,15 @@ class WideLegalizer:
         if value is None:
             return
         declared = getattr(node, type_field, None)
+        self.at_program_scope = constant
         if isinstance(value, A.ArrayLiteralNode):
             self.elements(value, declared)
             replacement = value
         else:
             replacement = self.take(value, type_from_node(declared))
+        self.at_program_scope = False
+        if constant and _constant(replacement) is not None:
+            self.initial_values[node.name] = _constant(replacement)
         if replacement is not value:
             set_child(node, value_field, None, replacement)
         if constant and any(
@@ -464,6 +488,10 @@ class WideLegalizer:
     def visit(self, node):
         """Rewrite ``node`` and return its replacement; a 64-bit value becomes a pair."""
         if isinstance(node, (A.FunctionNode, A.StructNode, A.LambdaNode)):
+            return node
+        if isinstance(node, A.IdentifierNode):
+            if self.at_program_scope and node.name in self.initial_values:
+                return _pair(self.initial_values[node.name])
             return node
         if isinstance(node, A.BlockNode):
             self.scope.push()

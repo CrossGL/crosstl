@@ -47,6 +47,7 @@ _TARGET_RULES = {
     "metal": "metal",
     **{target: "hlsl" for target in sorted(HLSL_TARGETS)},
     **{target: "mojo" for target in sorted(MOJO_TARGETS)},
+    "opencl": "opencl",
     **{target: "rust" for target in sorted(RUST_TARGETS)},
 }
 TARGETS = frozenset(_TARGET_RULES)

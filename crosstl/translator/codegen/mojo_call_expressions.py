@@ -1,11 +1,14 @@
 """Mojo rendering of CrossGL function-call expressions."""
 
+import re
+
 from ..ast import (
     MemberAccessNode,
 )
 from ..refusals import (
     MojoRefusal,
 )
+from ..semantics.sampler_states import is_sampler_constructor
 from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generate_static_generic_numeric_call,
@@ -65,6 +68,13 @@ class MojoCallExpressionMixin:
             callee = func_expr
         else:
             callee = self.generate_expression(func_expr)
+            nested = re.fullmatch(r"([A-Za-z_]\w*)((?:\[\d+\])+)", str(callee))
+            if nested is not None:
+                # ``float[2][3](...)`` has two elements of type ``float[3]``; a type name puts the outer extent last.
+                extents = "".join(reversed(re.findall(r"\[\d+\]", nested[2])))
+                return self.generate_mojo_array_constructor_call(
+                    nested[1] + extents, expr.args
+                )
 
         if func_name in SHADER_CLOCK_BUILTINS and not self.is_user_defined_function(
             func_name
@@ -185,13 +195,21 @@ class MojoCallExpressionMixin:
         if func_name == "imageSamples":
             return self.generate_resource_sample_count_call(expr.args, "image_samples")
         if func_name == "texelFetch":
-            return self.generate_texel_fetch_call(expr.args)
+            args = list(expr.args)
+            if len(args) == 2 and self.map_type(
+                self.expression_result_type(args[0])
+            ).endswith("Buffer"):
+                # A texel buffer has no mip levels.
+                args.append(0)
+            return self.generate_texel_fetch_call(args)
         if func_name == "texelFetchOffset":
             return self.generate_texel_fetch_call(expr.args, with_offset=True)
         if func_name == "imageSize":
             return self.generate_resource_size_call(expr.args, "image_size")
+        if is_sampler_constructor(expr):
+            return self.mojo_sampler_state(expr)
         if func_name == "imageLoad":
-            return self.generate_image_load_call(expr.args)
+            return self.generate_image_load_shorthand(expr, target_type)
         if func_name == "imageStore":
             return self.generate_image_store_call(expr.args)
         if func_name == "buffer_load":
@@ -261,7 +279,7 @@ class MojoCallExpressionMixin:
         # Otherwise a program function or a Mojo library function, spelled as it is; a built-in function of
         # another language left in the output is refused by generate.
         if func_name in MOJO_MATH_HELPERS:
-            self.required_math_helpers.add(func_name)
+            self.require_math_helper(func_name, expr.args)
         if func_name in self.scalar_constructor_map:
             scalar_constructor_name = func_name
             mapped_constructor_name = self.scalar_constructor_map[func_name]
@@ -295,7 +313,10 @@ class MojoCallExpressionMixin:
             )
 
         args = ", ".join(self.generate_expression(arg) for arg in expr.args)
-        call_name = self.mojo_identifier(func_name) if func_name is not None else callee
+        if func_name is None or func_name in self.called_math_helpers:
+            call_name = callee if func_name is None else func_name
+        else:
+            call_name = self.mojo_identifier(func_name)
         return f"{call_name}({args})"
 
     def generate_mojo_array_constructor_call(self, type_name, args):

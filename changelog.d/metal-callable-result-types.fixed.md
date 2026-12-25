@@ -1,0 +1,1 @@
+Metal input resolves alias templates that name the result of calling a function object, such as `result_of<F, T, T>` in PyTorch's unary and binary kernels, to the type the selected call operator returns.

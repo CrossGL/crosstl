@@ -1,0 +1,1 @@
+- Slang structures that inherit from a structure, generic constructors and subscripts, enumerations as generic values, optional constraints with `T is I`, `$for`, `extern static const` with a value and `export struct A = B` translate to every target.

@@ -191,10 +191,7 @@ def _lambda_expressions(text: str, masked: str, start: int = 0):
     """The lambda expressions of ``text`` in source order, an outer one before those in its body."""
     for match in _LITERAL.finditer(masked, start):
         opening = match.end() - 1
-        previous = masked[: match.start() + 1].rstrip()
-        if re.search(r"(?:\w|\]|\))\Z", previous) and not re.search(
-            r"\breturn\Z", previous
-        ):
+        if _is_subscript(masked, match.start()):
             continue
         closing = matching_close(masked, opening)
         if closing is None:
@@ -225,6 +222,15 @@ def _lambda_expressions(text: str, masked: str, start: int = 0):
             "mutable" in head["specifiers"],
             text[head.end() + 1 : body_end],
         )
+
+
+def _is_subscript(masked: str, position: int) -> bool:
+    """Whether the ``[`` after ``masked[: position + 1]`` follows an operand, which it then subscripts."""
+    while position >= 0 and masked[position].isspace():
+        position -= 1
+    if position < 0 or not (masked[position].isalnum() or masked[position] in "_])"):
+        return False
+    return re.search(r"\breturn\Z", masked[max(position - 6, 0) : position + 1]) is None
 
 
 def _free_identifiers(masked: str):

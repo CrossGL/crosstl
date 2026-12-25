@@ -23,6 +23,7 @@ from .array_utils import (
     format_c_style_array_declaration,
     split_array_type_suffix,
 )
+from .directx_pointer_alias_errors import DirectXResourcePointerAliasError
 from .directx_values import (
     DirectXCooperativeMatrixUnsupportedError,
     DirectXForInIterableError,
@@ -128,6 +129,13 @@ class DirectXStatementMixin:
                         reason="local-pointer-declaration-unsupported",
                         source_location=getattr(stmt, "source_location", None),
                     )
+                raise DirectXResourcePointerAliasError(
+                    f"DirectX cannot tell which buffer the pointer '{stmt.name}' reaches",
+                    function_name=self.current_function_name,
+                    pointer_name=stmt.name,
+                    reason="local-pointer-backing-unresolved",
+                    source_location=getattr(stmt, "source_location", None),
+                )
             if isinstance(source_vtype, ReferenceType):
                 raise DirectXPrivatePointerParameterError(
                     "DirectX cannot preserve aliasing for local reference "

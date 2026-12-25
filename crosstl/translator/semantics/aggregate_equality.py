@@ -25,11 +25,13 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
+from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
+from .declared_types import _nodes
 from .enum_values import scalar_enum_names
-from .hub_types import call_name, type_from_node
+from .hub_types import call_name, iter_functions, type_from_node
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
-from .scoped_walk import ScopedWalker, parameter_type
+from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = [
     "AggregateEqualityOperandError",
@@ -42,6 +44,11 @@ __all__ = [
 # GLSL ES 3.20 section 5.9), and CrossGL itself.
 NATIVE_AGGREGATE_EQUALITY = frozenset(
     {"opengl", "glsl", "webgl", "gles", "essl", "cgl", "crossgl"}
+)
+# Targets where a storage buffer is a pointer that the host may pass as null, or whose generators decide themselves
+# what a comparison with ``nullptr`` means.
+_POINTER_BUFFER_TARGETS = frozenset(
+    {"cuda", "hip", "opencl", "metal", "directx", "hlsl"}
 )
 
 # The leaves one comparison may expand to. A larger aggregate would need a loop, which an expression cannot hold.
@@ -67,11 +74,13 @@ class AggregateEqualityUnsupportedError(TranslationDiagnostic):
 
 def lower_aggregate_equality(program, target) -> int:
     """Rewrite structure and array ``==``/``!=`` in ``program`` for ``target``, in place; return how many."""
-    if str(target or "").lower() in NATIVE_AGGREGATE_EQUALITY:
-        return 0
     if not isinstance(program, A.ShaderNode):
         return 0
     walker = _AggregateEquality(program, str(target or ""))
+    if walker.target.lower() in NATIVE_AGGREGATE_EQUALITY:
+        if walker.target.lower() not in ("cgl", "crossgl"):
+            walker.refuse_null_comparisons()
+        return 0
     walker.run_program()
     return walker.rewritten
 
@@ -82,6 +91,7 @@ class _AggregateEquality(ScopedWalker):
         self.target = target
         self.rewritten = 0
         self.pointer_parameter_types = []
+        self.function = None
         # A payload-free enum is an integer: ``k == Kind::Y`` compares scalars, not members.
         self.scalar_enums = scalar_enum_names(program)
         self.constants = {
@@ -109,6 +119,7 @@ class _AggregateEquality(ScopedWalker):
                 self.rewritten += 1
 
     def run(self, function, stage):
+        self.function = function
         # MSL follows C++, which adjusts an array parameter to a pointer; one in an address space (``thread float
         # v[4]``) arrives as such, so ``==`` on it compares addresses, not elements.
         self.pointer_parameter_types = [
@@ -137,6 +148,11 @@ class _AggregateEquality(ScopedWalker):
             return None
         if self._is_pointer_operand(node.left) or self._is_pointer_operand(node.right):
             # A pointer comparison is left to the generator, which emits or refuses pointer values itself.
+            return None
+        if _is_null(node.left) or _is_null(node.right):
+            if self.target.lower() in _POINTER_BUFFER_TARGETS:
+                return None
+            self._refuse_null(node)
             return None
         left_type, right_type = self._operand_type(node.left), self._operand_type(
             node.right
@@ -176,6 +192,44 @@ class _AggregateEquality(ScopedWalker):
             result = A.BinaryOpNode(result, combine, term)
             _locate(result, location)
         return result
+
+    def refuse_null_comparisons(self):
+        """Refuse each ``==`` and ``!=`` with ``nullptr``, for a target that keeps every other comparison."""
+        for function in iter_functions(self.program):
+            self.function = function
+            for node in _nodes(function.body) if function.body else ():
+                if (
+                    isinstance(node, A.BinaryOpNode)
+                    and node.op in _EQUALITY
+                    and (_is_null(node.left) or _is_null(node.right))
+                ):
+                    self._refuse_null(node)
+
+    def _own(self):
+        """The names of the local variables of the function at hand and, in a helper, of its parameters."""
+        function, nodes = self.function, _nodes(self.function.body)
+        names = {item.name for item in nodes if isinstance(item, A.VariableNode)}
+        entry = function_stage_name(function) in STAGE_QUALIFIER_NAMES or any(
+            stage.entry_point is function for stage in program_stages(self.program)
+        )
+        if not entry:
+            names.update(item.name for item in function.parameters or ())
+        return names
+
+    def _refuse_null(self, node):
+        """Refuse ``node`` unless it compares a local pointer, an element of a local array or a helper's parameter.
+
+        :mod:`.chosen_locals` and :mod:`.memory_pointers` lower the null values of these.
+        """
+        compared = node.right if _is_null(node.left) else node.left
+        while isinstance(compared, A.ArrayAccessNode):
+            compared = compared.array_expr
+        if isinstance(compared, A.IdentifierNode) and compared.name in self._own():
+            return
+        self._refuse(
+            f"'{node.op}' compares with nullptr, but the target's buffers are always bound and have no null state",
+            getattr(node, "source_location", None),
+        )
 
     def _operand_type(self, expr):
         declared = self.scope.node_type(expr)
@@ -294,6 +348,10 @@ class _AggregateEquality(ScopedWalker):
         raise AggregateEqualityUnsupportedError(
             reason, span=_span(location), target=self.target
         )
+
+
+def _is_null(expr):
+    return isinstance(expr, A.IdentifierNode) and expr.name == "nullptr"
 
 
 def _strip_reference(type_node):

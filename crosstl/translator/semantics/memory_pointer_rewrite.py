@@ -111,6 +111,7 @@ class InstanceWriter(ViewWriter):
             for node in info.nodes
         )
         changes = changes or self.lowering.viewed or info.reinterprets
+        changes = changes or self.lowering.float_words
         if not changes and instance.name == info.function.name:
             return info.function
         written = copy.copy(info.function)
@@ -440,9 +441,11 @@ class InstanceWriter(ViewWriter):
         return None
 
     def _is_condition(self, node):
-        """Whether ``node`` is an expression whose truth is tested: ``if (p)``, ``p ? a : b``, ``!p``, ``p && q``."""
+        """Whether the truth of ``node`` is tested: ``if (p)``, ``while (p)``, ``p ? a : b``, ``!p``, ``p && q``."""
         parent = self.info.parents.get(id(node))
-        if isinstance(parent, (A.IfNode, A.TernaryOpNode)):
+        if isinstance(
+            parent, (A.IfNode, A.TernaryOpNode, A.WhileNode, A.DoWhileNode, A.ForNode)
+        ):
             tested = getattr(parent, "condition", None)
             if tested is None:
                 tested = getattr(parent, "if_condition", None)

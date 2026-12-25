@@ -143,11 +143,9 @@ class HipTypeMixin:
         indirect_info = self.hip_pointer_or_reference_type_info(type_str)
         if indirect_info is not None:
             # The pointee is a CrossGL type too: ``buffer mat4* m`` points to the generated
-            # ``float4x4``, and ``buffer bvec2* b`` to ``uchar2``. ``Box<float>*`` points to the generated ``Box_float``.
+            # ``float4x4``, and ``buffer bvec2* b`` to ``uchar2``.
             pointee = indirect_info["pointee_type"]
-            pointee_type = wide_integer_vector_type(
-                pointee
-            ) or generic_struct_specialized_type_name(self, pointee)
+            pointee_type = wide_integer_vector_type(pointee)
             if pointee_type is None and (
                 (pointee in self.type_map and pointee not in HIP_TYPE_NAMES)
                 or matrix_shape(pointee) is not None

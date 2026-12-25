@@ -122,8 +122,6 @@ class MojoResourceTypeMixin:
             return image_alias
 
         _, source_width, _ = element_info
-        if source_width == 1 and dtype in {"DType.int32", "DType.uint32"}:
-            return image_alias
         return self.typed_image_resource_type(image_alias, dtype, source_width)
 
     def resource_element_dtype(self, element_type):
@@ -241,8 +239,10 @@ class MojoResourceTypeMixin:
         if channel_count is None:
             return type_name
 
-        source_width = 4 if channel_count == 1 else channel_count
-        return self.typed_image_resource_type(mapped_type, dtype, source_width)
+        if dtype == self.mojo_texture_dtype(mapped_type):
+            # imageLoad returns four components whatever the format is, so the plain image type holds them.
+            return type_name
+        return self.typed_image_resource_type(mapped_type, dtype, 4)
 
     def resource_texel_coord_type(self, resource_type):
         return MOJO_RESOURCE_TEXEL_COORDS.get(

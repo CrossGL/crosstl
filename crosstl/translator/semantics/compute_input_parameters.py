@@ -33,9 +33,9 @@ from .builtin_input_reads import (
     _COMPUTE_INPUTS,
     _METAL_COMPUTE_INPUTS,
     _builtin_of,
-    _entries,
     _type_node,
     _walk,
+    stage_entries,
 )
 from .builtin_values import glsl_builtin_name
 from .hub_types import iter_structs, type_from_node
@@ -263,7 +263,7 @@ def lower_compute_input_parameters(program, target) -> int:
         return 0
     structures = _Structures(program, target)
     lowered = []
-    for kind, function, _helpers, _stage in _entries(program):
+    for kind, function, _helpers, _stage in stage_entries(program):
         if kind != "compute" or function is None:
             continue
         statements = getattr(getattr(function, "body", None), "statements", None)

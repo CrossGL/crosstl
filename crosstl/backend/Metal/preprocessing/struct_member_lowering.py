@@ -12,14 +12,18 @@ from typing import (
 )
 
 from ..alias_template_owners import expose_alias_template_owners
+from ..conditional_types import fold_concrete_conditional_types
 from ..constraint_variables import ConstraintVariables, constraint_variables
 from ..declarator_lists import split_struct_declarator_lists
 from ..integral_constant_locals import (
     fold_concrete_function_integral_constant_arithmetic,
 )
+from ..leading_functor_temporaries import name_leading_functor_temporaries
 from ..pending_receiver_structs import pending_receiver_struct_names
 from ..qualified_member_types import resolve_qualified_struct_member_types
 from ..static_member_constants import resolve_retained_static_member_owners
+from ..subscript_operators import name_subscript_operators
+from .conversion_operator_templates import expand_conversion_operator_templates
 from .support import (
     MetalStatelessGlobalElisionError,
     MetalStructMethodError,
@@ -96,6 +100,7 @@ class MetalStructMemberLoweringMixin:
         # Lowered calls type their arguments. A value computed from a compile-time loop index exists only once the
         # loop is expanded, and `auto m = mm * Int<4>{};` must already read `Int<4>{}`.
         code = self._lower_concrete_const_for_loop_callbacks(code)
+        code = fold_concrete_conditional_types(self, code)
         code = fold_concrete_function_integral_constant_arithmetic(self, code)
         evaluated = (
             self._evaluate_static_assertions(code)
@@ -146,6 +151,12 @@ class MetalStructMemberLoweringMixin:
         if split_code != code:
             # Every receiver of a declarator list now has its own declaration.
             return self._lower_struct_member_functions_impl(split_code)
+        named_code = name_subscript_operators(self, code, structs, alias_bindings)
+        if named_code != code:
+            return self._lower_struct_member_functions_impl(named_code)
+        converted = expand_conversion_operator_templates(self, code, structs)
+        if converted != code:
+            return self._lower_struct_member_functions_impl(converted)
         resolved_code = resolve_qualified_struct_member_types(
             self,
             code,
@@ -170,6 +181,12 @@ class MetalStructMemberLoweringMixin:
             template_declaration_spans
             + self._unreachable_function_spans(code, function_excluded_spans)
         )
+        named_code = name_leading_functor_temporaries(
+            self, code, structs, template_declaration_spans
+        )
+        if named_code != code:
+            # The declarations of the temporaries move every later span.
+            return self._lower_struct_member_functions_impl(named_code)
         self._reject_unresolved_temporary_functor_calls(
             code,
             {struct.name: struct for struct in structs},

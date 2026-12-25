@@ -1,7 +1,7 @@
 """Minimum-LOD clamped texture sampling, refused for targets whose emitters cannot attach the clamp to a sample.
 
 CrossGL's ``textureClamp`` family (:mod:`crosstl.translator.codegen.texture_lod_clamp`) is lowered by the HLSL,
-MSL, desktop GLSL and SPIR-V emitters. The other targets used to print the CrossGL call verbatim, which no target
+MSL, desktop GLSL, SPIR-V and Slang emitters. The other targets used to print the CrossGL call verbatim, which no target
 compiler accepts. :func:`refuse_texture_lod_clamp` refuses them before generation with
 :class:`~crosstl.translator.codegen.texture_lod_clamp.TextureLodClampUnsupportedError`:
 
@@ -10,7 +10,7 @@ compiler accepts. :func:`refuse_texture_lod_clamp` refuses them before generatio
   (``GPUSamplerDescriptor.lodMinClamp``), shared by every sample through that sampler.
 * CUDA and HIP texture fetches take no minimum-LOD operand either; the clamp is texture object state
   (``minMipmapLevelClamp`` of the texture descriptor).
-* The Slang, Rust and Mojo emitters have no lowering for it.
+* The Rust and Mojo emitters have no lowering for it.
 """
 
 from __future__ import annotations
@@ -27,7 +27,18 @@ __all__ = ["LOD_CLAMP_TARGETS", "refuse_texture_lod_clamp"]
 
 # Targets whose emitters lower the clamp (GLSL ES profiles of "opengl" are refused by its version requirements).
 LOD_CLAMP_TARGETS = frozenset(
-    {"directx", "hlsl", "metal", "opengl", "glsl", "vulkan", "spirv", "cgl", "crossgl"}
+    {
+        "directx",
+        "hlsl",
+        "metal",
+        "opengl",
+        "glsl",
+        "vulkan",
+        "spirv",
+        "slang",
+        "cgl",
+        "crossgl",
+    }
 )
 _REASONS = {
     "webgl": (
