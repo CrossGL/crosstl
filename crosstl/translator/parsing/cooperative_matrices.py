@@ -146,12 +146,15 @@ class ParserCooperativeMatrixMixin:
         if isinstance(expression, CooperativeMatrixOpNode):
             return expression.expression_type
         if isinstance(expression, ArrayAccessNode):
-            # One element of an array of matrices, such as ``tiles[i]``.
+            # An element of an array of matrices, ``tiles[i]``, or a row of ``tiles[i][j]``.
             array_type = self.cooperative_matrix_expression_type(expression.array)
             while isinstance(array_type, ReferenceType):
                 array_type = array_type.referenced_type
-            if isinstance(array_type, ArrayType) and isinstance(
-                array_type.element_type, CooperativeMatrixType
+            innermost = array_type
+            while isinstance(innermost, ArrayType):
+                innermost = innermost.element_type
+            if innermost is not array_type and isinstance(
+                innermost, CooperativeMatrixType
             ):
                 return array_type.element_type
         return getattr(expression, "expression_type", None)

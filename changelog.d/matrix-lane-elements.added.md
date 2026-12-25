@@ -1,0 +1,1 @@
+Metal kernels that read the elements of a `simdgroup_matrix` lane by lane through `thread_elements()` translate to every target. llama.cpp's `mul_mv_mma` kernels, which use it, translate to HLSL, SPIR-V, WGSL and Slang.
