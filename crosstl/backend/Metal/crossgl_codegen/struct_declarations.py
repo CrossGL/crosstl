@@ -9,7 +9,7 @@ from ..MetalAst import (
     ConstantBufferNode,
     StructNode,
 )
-from ..nested_template_structs import is_unusable_nested_template_struct
+from ..nested_template_structs import is_unusable_nested_template_struct, usable_structs
 from .support import (
     MetalStaticConstantResolutionError,
     MetalTemplateArgumentResolutionError,
@@ -651,7 +651,7 @@ class MetalStructDeclarationMixin:
         for struct_node in structs or ():
             if isinstance(struct_node, StructNode):
                 append_struct(struct_node)
-        return flattened
+        return usable_structs(flattened)
 
     def current_nested_struct_owner(self):
         context = self.current_type_resolution_context
