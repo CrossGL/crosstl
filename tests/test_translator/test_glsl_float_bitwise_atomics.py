@@ -16,7 +16,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.diagnostics import TranslationDiagnostic
 
 GLSLANG = shutil.which("glslangValidator")
 
@@ -112,10 +111,14 @@ def test_compare_store_of_a_structure_member_discards_the_previous_value(tmp_pat
 # Metal output compares the bits through atomic_uint: tests/test_translator/test_metal_float_bitwise_atomics.py.
 # SPIR-V and WGSL store the floats as words: tests/test_translator/test_float_bit_atomics.py.
 # CUDA and HIP run it on the int atomicCAS: tests/test_translator/test_cuda_hip_metal_builtins.py.
-@pytest.mark.parametrize("backend", ["rust"])
-def test_targets_without_float_compare_exchange_refuse_it(tmp_path, backend):
-    with pytest.raises(TranslationDiagnostic, match="atomicCompSwap"):
-        _translate(tmp_path, COMPARE_EXCHANGE, backend)
+def test_rust_compares_the_bits_of_a_float(tmp_path):
+    flat = _collapsed(_translate(tmp_path, COMPARE_EXCHANGE, "rust"))
+    # rust-gpu takes the new value before the one it compares with.
+    assert "outp: &mut [u32]" in flat
+    assert re.search(
+        r"f32::from_bits\(.*atomic_compare_exchange.*\(a2\)\.to_bits\(\)\), \(\(a1\)\.to_bits\(\)\)",
+        flat,
+    )
 
 
 def test_a_group_shared_destination_is_stored_as_words(tmp_path):
