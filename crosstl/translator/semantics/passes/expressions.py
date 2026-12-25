@@ -35,7 +35,7 @@ from ..output_argument_copies import copy_output_arguments
 from ..packed_functions import lower_packed_functions
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
-from ..program_words import ATOMIC_WORDS, MATRIX_TYPE_WORDS, TEXTURE_WORDS
+from ..program_words import ATOMIC_WORDS, MATRIX_TYPE_WORDS
 from ..runtime_global_initializers import lower_runtime_global_initializers
 from ..scalar_brace_values import zero_empty_scalar_initializers
 from ..scalar_swizzles import expand_scalar_swizzles
@@ -88,8 +88,7 @@ def run(program, report, entry_point=None) -> None:
     place_threadgroup_memory(program, report.target)
     split_comma_statements(program, report.target)
     separate_local_names(program, report.source, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
-        canonicalize_texture_swizzles(program)
+    canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
     repeat_scalar_stores(program, report.target)
     lower_aggregate_equality(program, report.target)
