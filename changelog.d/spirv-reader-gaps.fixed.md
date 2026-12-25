@@ -2,3 +2,4 @@
 - SPIR-V input reads null and undefined constants, values changed in place by `OpCompositeInsert`, arrays of storage blocks reached through two access chains, blocks with 8- and 16-bit members, float atomics, ray query triangle positions and empty structures.
 - An instruction that the SPIR-V reader does not know is refused. One with a result was left out, so the output used an undeclared name.
 - Shader debug information in SPIR-V input is left out instead of kept as calls.
+- SPIR-V input reads a branch from a switch out of the loop around it.

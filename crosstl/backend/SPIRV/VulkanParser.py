@@ -1490,7 +1490,9 @@ class VulkanParser(
                 member_index = self.spirv_integer_constant_operand(index_operand, {})
                 member_types = type_info.get("member_types", [])
                 if member_index is not None and 0 <= member_index < len(member_types):
-                    member = spirv_struct_result_member(expression, member_index)
+                    member = spirv_struct_result_member(
+                        expression, member_index
+                    ) or constructed_element(expression, type_info, member_index)
                     if member is not None:
                         expression = member
                         current_type_id = member_types[member_index]

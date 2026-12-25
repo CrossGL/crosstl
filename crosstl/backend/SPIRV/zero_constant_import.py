@@ -51,7 +51,7 @@ def zero_value(type_id, types, constants, name_of):
             zero_value(member, types, constants, name_of)
             for member in info.get("member_types", [])
         ]
-        if not members or None in members:
+        if None in members:
             return None
         # Structure types get their names after every constant is read.
         value = FunctionCallNode(name_of(type_id) or type_id, members)

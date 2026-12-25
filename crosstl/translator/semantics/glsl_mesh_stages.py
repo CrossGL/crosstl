@@ -59,6 +59,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .mesh_output_helpers import inline_mesh_output_helpers
 from .rewrite import set_child
 from .stage_varyings import (
     INTERPOLATION,
@@ -79,6 +80,8 @@ _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 _TARGETS = _HLSL_TARGETS | {"metal", "slang", "wgsl", "webgpu"}
 # rust-gpu output writes a mesh stage from the same form; it declares a task payload as SPIR-V does.
 _MESH_TARGETS = _TARGETS | {"rust"}
+# SPIR-V output has the GLSL form, but writes the built-in arrays in the entry point only.
+_SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 _TASK_STAGES = frozenset({"task", "amplification", "object"})
 _MESH_ROLES = frozenset({"vertices", "indices", "primitives"})
 _TASK_PAYLOAD = frozenset({"taskpayloadsharedext", "taskpayloadsharednv"})
@@ -136,10 +139,17 @@ class GlslMeshStageUnsupportedError(TranslationDiagnostic):
 def raise_glsl_mesh_stages(program, target) -> int:
     """Rewrite the GLSL-style mesh and task stages of ``program`` for HLSL or Metal; returns how many changed."""
     target = str(target or "").lower()
-    if not isinstance(program, A.ShaderNode) or target not in _MESH_TARGETS:
+    if not isinstance(program, A.ShaderNode) or target not in (
+        _MESH_TARGETS | _SPIRV_TARGETS
+    ):
         return 0
-    payload_users = _payload_users(program)
     changed = 0
+    for stage in _stages(program):
+        if _stage_name(stage) in {"mesh", *_TASK_STAGES}:
+            changed += _inline_output_helpers(program, stage, target)
+    if target in _SPIRV_TARGETS:
+        return changed
+    payload_users = _payload_users(program)
     for stage in _stages(program):
         entry = getattr(stage, "entry_point", None)
         if entry is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
@@ -159,6 +169,32 @@ def raise_glsl_mesh_stages(program, target) -> int:
         if name == "mesh" or name in _TASK_STAGES:
             changed += _pass_compute_builtins(program, stage, target)
     return changed
+
+
+def _inline_output_helpers(program, stage, target):
+    """Write out the helpers of a mesh or task stage that use its outputs or its payload."""
+    entry = getattr(stage, "entry_point", None)
+    if entry is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
+        return False
+    outputs = set()
+    if target not in _SPIRV_TARGETS:
+        outputs.update(v.name for v in _payload_variables(program, stage))
+        if _stage_name(stage) == "mesh":
+            outputs.update(
+                variable.name
+                for variable in [
+                    *(getattr(program, "global_variables", None) or []),
+                    *(getattr(stage, "local_variables", None) or []),
+                ]
+                if _names(variable) & _OUTPUT
+            )
+    return inline_mesh_output_helpers(
+        program,
+        stage,
+        outputs,
+        lambda detail: _refuse(target, detail, "helper"),
+        entry_calls=target not in _SPIRV_TARGETS,
+    )
 
 
 def _pass_compute_builtins(program, stage, target):
