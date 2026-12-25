@@ -25,7 +25,14 @@ from .hub_types import call_name, iter_functions
 from .rewrite import clone
 from .scoped_walk import ScopedWalker
 
-__all__ = ["ConstantIndexWalker", "select_sampler_array_elements"]
+__all__ = [
+    "ConstantIndexWalker",
+    "ElementCalls",
+    "array_size",
+    "is_resource_type",
+    "parsed_function",
+    "select_sampler_array_elements",
+]
 
 _PREFIX = "cgl_select_"
 _MARK = "webgl_sampler_arrays"
@@ -39,7 +46,7 @@ def _type_name(node):
     return str(getattr(node, "name", "") or "")
 
 
-def _is_resource_type(node):
+def is_resource_type(node):
     return _type_name(node).lower().startswith(_SAMPLERS)
 
 
@@ -56,14 +63,14 @@ def _constant(expr):
     )
 
 
-def _size(node):
+def array_size(node):
     size = getattr(node, "size", None)
     size = getattr(size, "value", size)
     return size if isinstance(size, int) and not isinstance(size, bool) else None
 
 
 @functools.lru_cache(maxsize=None)
-def _parsed(source):
+def parsed_function(source):
     from ..source_registry import SOURCE_REGISTRY, register_default_sources
 
     register_default_sources()
@@ -98,7 +105,9 @@ class ConstantIndexWalker(ScopedWalker):
         )
 
 
-class _Calls(ConstantIndexWalker):
+class ElementCalls(ConstantIndexWalker):
+    """Moves each call that reads a run-time element of a texture array to a function."""
+
     def __init__(self, program):
         super().__init__(program)
         self.added = {}
@@ -150,14 +159,36 @@ class _Calls(ConstantIndexWalker):
             ):
                 continue
             declared = self.scope.node_type(argument.array_expr)
-            if not isinstance(declared, A.ArrayType) or not _is_resource_type(
+            if not isinstance(declared, A.ArrayType) or not self.is_resource(
                 declared.element_type
             ):
                 continue
-            size = _size(declared)
+            size = array_size(declared)
             if size and not self.is_constant_index(argument.index_expr):
                 return position, size
         return None
+
+    def spelled_result(self, node):
+        """The CrossGL spelling of the type the call ``node`` returns, or ``None``."""
+        return self.spelled(node)
+
+    def is_resource(self, node):
+        """Whether the type ``node`` is a texture or a sampler."""
+        return is_resource_type(node)
+
+    def refuse(self, node):
+        """Called for a call that stays as it is; WebGL's generator refuses it."""
+
+    def is_other_element(self, argument):
+        """Whether ``argument`` is an element of another program-scope array of samplers or textures."""
+        return (
+            isinstance(argument, A.ArrayAccessNode)
+            and isinstance(argument.array_expr, A.IdentifierNode)
+            and argument.array_expr.name in self.globals
+            and argument.array_expr.name not in self.locals
+            and isinstance(self.scope.node_type(argument.array_expr), A.ArrayType)
+            and self.is_resource(self.scope.node_type(argument.array_expr).element_type)
+        )
 
     def spelled(self, expr):
         """The CrossGL spelling of the type of ``expr``, or ``None``."""
@@ -173,8 +204,9 @@ class _Calls(ConstantIndexWalker):
         if found is None or id(node) in self.kept:
             return
         position, size = found
-        result = self.spelled(node)
+        result = self.spelled_result(node)
         if result is None:
+            self.refuse(node)
             return
         parameters, passed, inner = ["int element"], [], []
         for index, argument in enumerate(node.arguments):
@@ -183,18 +215,34 @@ class _Calls(ConstantIndexWalker):
                 array = argument.array_expr.name
                 if array in self.locals:
                     # A texture array parameter has no name outside this function.
+                    self.refuse(node)
                     return
                 continue
             if _constant(argument) or (
                 isinstance(argument, A.IdentifierNode)
-                and _is_resource_type(self.scope.node_type(argument))
+                and self.is_resource(self.scope.node_type(argument))
                 and argument.name in self.globals
                 and argument.name not in self.locals
             ):
                 inner.append(argument)
                 continue
+            if self.is_other_element(argument):
+                if self.is_constant_index(argument.index_expr):
+                    inner.append(argument)
+                    continue
+                parameters.append(f"int e{index}")
+                passed.append(
+                    A.FunctionCallNode(A.IdentifierNode("int"), [argument.index_expr])
+                )
+                inner.append(
+                    A.ArrayAccessNode(
+                        argument.array_expr, A.IdentifierNode(f"e{index}")
+                    )
+                )
+                continue
             spelled = self.spelled(argument)
             if spelled is None:
+                self.refuse(node)
                 return
             parameters.append(f"{spelled} a{index}")
             passed.append(argument)
@@ -219,12 +267,19 @@ class _Calls(ConstantIndexWalker):
             count += 1
             name = f"{base}_{count}"
         self.taken.add(name)
+        function = self.selection(name, node, position, size, result, parameters, inner)
+        self.added[key] = function
+        self.scope.functions[name] = function.return_type
+        return name
+
+    def selection(self, name, node, position, size, result, parameters, inner):
+        """The function ``name``, which makes the call ``node`` with the element it is told."""
         cases = "\n".join(
             f"if (element == {element}) {{ return {result}(0); }}"
             for element in range(1, size)
         )
         source = f"{result} {name}({', '.join(parameters)}) {{\n{cases}\nreturn {result}(0);\n}}"
-        function = clone(_parsed(source))
+        function = clone(parsed_function(source))
         function.annotations[HELPER_MARK] = _MARK
         returns = [
             item for item in function.body.walk() if isinstance(item, A.ReturnNode)
@@ -243,8 +298,7 @@ class _Calls(ConstantIndexWalker):
                 for index, argument in enumerate(inner)
             ]
             returned.value = called
-        self.added[key] = function
-        return name
+        return function
 
 
 def select_sampler_array_elements(program, target) -> None:
@@ -253,6 +307,6 @@ def select_sampler_array_elements(program, target) -> None:
         return
     if not isinstance(getattr(program, "functions", None), list):
         return
-    calls = _Calls(program)
+    calls = ElementCalls(program)
     calls.run_program()
     program.functions[0:0] = calls.added.values()

@@ -366,6 +366,8 @@ class VulkanParser(
         "OpRayQueryInitializeNV": "rayQueryInitializeEXT",
         "OpRayQueryTerminateKHR": "rayQueryTerminateEXT",
         "OpRayQueryTerminateNV": "rayQueryTerminateEXT",
+        "OpRayQueryConfirmIntersectionKHR": "rayQueryConfirmIntersectionEXT",
+        "OpRayQueryGenerateIntersectionKHR": "rayQueryGenerateIntersectionEXT",
     }
     SPIRV_RAY_QUERY_EXPRESSION_FUNCTIONS = {
         "OpRayQueryProceedKHR": "rayQueryProceedEXT",

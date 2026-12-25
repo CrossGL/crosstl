@@ -2,6 +2,7 @@
 
 import pytest
 
+import crosstl
 from tests.test_translator.test_memory_views import _results
 
 SOURCE = """#version 460
@@ -27,3 +28,19 @@ def test_bit_casts_of_64_bit_values(tmp_path, target):
     found = _results(tmp_path, target, SOURCE, ".comp", [[0xFFFFFFFE, 7] + [0] * 14])
     values = [value & 0xFFFFFFFF for value in found[0][3:10]]
     assert values == [1, 8, 0xFFFFFFFF, 0xFFFFFFFA, 10, 1023, 4]
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_cuda_takes_the_words_of_a_double_from_its_bits(tmp_path, target):
+    path = tmp_path / "words.comp"
+    path.write_text("""#version 450
+layout(std430, binding = 0) buffer O { double o[]; };
+layout(std430, binding = 1) buffer U { uint u[]; };
+void main() {
+    o[2] = packDouble2x32(uvec2(u[0], u[1]));
+    u[3] = unpackDouble2x32(o[3]).y;
+}
+""")
+    text = crosstl.translate(str(path), backend=target, format_output=False)
+    assert "__longlong_as_double(" in text and "__double_as_longlong(" in text
+    assert "= cgl_rule_builtin_packDouble2x32(" in text

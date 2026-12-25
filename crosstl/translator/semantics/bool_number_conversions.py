@@ -103,13 +103,24 @@ class _OperandConversions(ScopedWalker):
         if isinstance(node, A.ArrayAccessNode):
             self._number(node, "index_expr", INT32)
         elif isinstance(node, A.SwitchNode):
-            self._number(node, "expression", INT32)
+            self._selector(node)
         elif isinstance(node, A.BinaryOpNode) and node.op in _ARITHMETIC:
             if all(map(_is_bool, map(self.scope.infer, (node.left, node.right)))):
                 self._number(node, "left", INT32)
                 self._number(node, "right", INT32)
         elif isinstance(node, A.FunctionCallNode):
             self._builtin_arguments(node)
+
+    def _selector(self, node):
+        """``switch (flag) { case true: }`` switches on ``int(flag)`` with ``case 1``."""
+        self._number(node, "expression", INT32)
+        for case in node.cases:
+            if isinstance(case.value, A.LiteralNode) and isinstance(
+                case.value.value, bool
+            ):
+                case.value = A.LiteralNode(
+                    int(case.value.value), A.PrimitiveType("int")
+                )
 
     def _builtin_arguments(self, node):
         name = call_name(node)

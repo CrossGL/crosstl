@@ -76,7 +76,12 @@ def test_selections_are_accepted(tmp_path, body, backend):
         ("metal", "same-type", "select(-n, n, n > 0)"),
         ("metal", "booleans", "n > 0 ? k > 1 : n < 3"),
         ("metal", "select", "+ float4(select(uint3(k), uint3(1u), k > 1).xyzz)"),
-        ("directx", "scalar-literals", "(n > 0) ? 1 : 0"),
+        # HLSL 2021 takes a scalar condition only in front of ``?``.
+        (
+            "directx",
+            "scalar-literals",
+            "select((n > 0), int3(1, 1, 1), int3(0, 0, 0))",
+        ),
     ],
 )
 def test_values_have_the_width_of_the_condition(tmp_path, backend, body, expected):

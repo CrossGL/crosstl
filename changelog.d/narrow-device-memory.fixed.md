@@ -1,0 +1,1 @@
+- 8- and 16-bit numbers behind a buffer reference keep their size and offsets in SPIR-V and Vulkan GLSL output, which read and wrote 32 bits.
