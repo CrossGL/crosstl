@@ -610,7 +610,8 @@ class HLSLValueShapeMixin:
 
         A matrix element is mapped as a declaration's matrix type is, so
         ``StructuredBuffer<float2x3>`` holds ``mat3x2``: CrossGL reads
-        ``float2x3`` as both shapes. Other element types keep their spelling.
+        ``float2x3`` as both shapes. Vectors of 16-bit values have CrossGL's
+        names too, and other element types keep their spelling.
         """
         canonical = self.canonical_composite_type(argument)
         orientation = re.match(r"(row_major|column_major)\s+(\S.*)", canonical)
@@ -627,6 +628,8 @@ class HLSLValueShapeMixin:
         if isinstance(mapped, str) and re.fullmatch(
             r"(?:(?:f16|d)?mat[2-4](?:x[2-4])?|(?:u?int|bool)[2-4]x[2-4])", mapped
         ):
+            return mapped
+        if re.fullmatch(r"(?:float|u?int)16_t[2-4]", canonical):
             return mapped
         return self.sanitize_type_name(canonical)
 

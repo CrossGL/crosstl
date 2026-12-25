@@ -84,7 +84,12 @@ METAL_SCALAR_STORAGE = {
     "double": ("double", 8),
     "long": ("long", 8),
     "ulong": ("ulong", 8),
+    "float16": ("half", 2),
+    "int16": ("short", 2),
+    "uint16": ("ushort", 2),
 }
+
+_VECTOR_SCALAR_SIZES = {name: size for name, size in METAL_SCALAR_STORAGE.values()}
 
 METAL_ELEMENT_SUFFIXES = {1: ".x", 2: ".xy", 3: ".xyz", 4: ""}
 
@@ -92,6 +97,8 @@ METAL_ELEMENT_SUFFIXES = {1: ".x", 2: ".xy", 3: ".xyz", 4: ""}
 # names; the layout tables use the Metal ``long``/``ulong`` keywords, which
 # name the same types.
 METAL_SCALAR_ALIASES = {"int64_t": "long", "uint64_t": "ulong"}
+# The layout tables' names of Metal's 16-bit scalars.
+METAL_NARROW_SCALARS = {"half": "float16", "short": "int16", "ushort": "uint16"}
 # The type a scalar member is declared with. 64-bit integers take their
 # fixed-width names, as the rest of the Metal output spells them.
 METAL_SCALAR_MEMBER_TYPES = {
@@ -102,7 +109,12 @@ METAL_SCALAR_MEMBER_TYPES = {
     "double": "double",
     "long": "int64_t",
     "ulong": "uint64_t",
+    "float16": "half",
+    "int16": "short",
+    "uint16": "ushort",
 }
+# The types that values of the stored types above have in expressions: Metal output computes with 32-bit integers.
+_COMPUTED = {"short": "int", "ushort": "uint"}
 
 
 @dataclass
@@ -281,10 +293,12 @@ class MetalHlslBufferLayouts:
         if metal_type in METAL_SCALAR_ALIASES:
             return scalar_type(METAL_SCALAR_ALIASES[metal_type])
         scalar_match = re.fullmatch(
-            r"(bool|int|uint|float|double|long|ulong)([234])?", metal_type
+            r"(bool|int|uint|float|double|long|ulong|half|short|ushort)([234])?",
+            metal_type,
         )
         if scalar_match is not None:
             scalar, width = scalar_match.groups()
+            scalar = METAL_NARROW_SCALARS.get(scalar, scalar)
             if width is None:
                 return scalar_type(scalar)
             return vector_type(scalar, int(width))
@@ -407,7 +421,7 @@ class MetalHlslBufferLayouts:
             if match is None:
                 continue
             scalar, width = match.group(1), int(match.group(2))
-            scalar_size = {"double": 8, "long": 8, "ulong": 8}.get(scalar, 4)
+            scalar_size = _VECTOR_SCALAR_SIZES.get(scalar, 4)
             alignment = scalar_size * width
             if member.offset % alignment:
                 continue
@@ -447,15 +461,16 @@ class MetalHlslBufferLayouts:
         if kind == "scalar":
             _, size = METAL_SCALAR_STORAGE[layout_type.scalar]
             storage = METAL_SCALAR_MEMBER_TYPES[layout_type.scalar]
-            read = "bool" if layout_type.scalar == "bool" else None
-            return storage, size, size, read, None, None
+            read = "bool" if layout_type.scalar == "bool" else _COMPUTED.get(storage)
+            write = storage if storage in _COMPUTED else None
+            return storage, size, size, read, write, None
         if kind == "vector":
             storage, size = METAL_SCALAR_STORAGE[layout_type.scalar]
             width = layout_type.components
             # A packed vector converts to its natural type when read: matrix
             # products and the vector built-ins take no packed operands.
-            read = f"{storage}{width}"
-            write = None
+            read = f"{_COMPUTED.get(storage, storage)}{width}"
+            write = f"{storage}{width}" if storage in _COMPUTED else None
             if layout_type.scalar == "bool":
                 read = f"bool{width}"
                 write = f"uint{width}"
@@ -490,9 +505,9 @@ class MetalHlslBufferLayouts:
             storage, size = METAL_SCALAR_STORAGE[element.scalar]
             width = element.components if element.kind == "vector" else 1
             if size != 4:
-                if layout != STD140_LAYOUT or element.scalar == "double":
+                if layout != STD140_LAYOUT or element.scalar == "double" or size < 4:
                     raise HlslLayoutError(
-                        f"64-bit scalar arrays in {label} buffers are not supported"
+                        f"{8 * size}-bit scalar arrays in {label} buffers are not supported"
                     )
                 return self.std140_wide_array_storage(placement, storage, width)
             if (

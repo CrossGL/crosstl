@@ -23,6 +23,7 @@ from ..local_references import lower_local_references
 from ..match_statements import lower_match_statements
 from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
+from ..narrow_operands import convert_narrow_operands
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..numeric_traits import lower_numeric_traits
 from ..output_argument_copies import copy_output_arguments
@@ -59,6 +60,7 @@ def run(program, report, entry_point=None) -> None:
     # The helpers these calls become have declared result types, which the conversions read.
     lower_hlsl_intrinsics(program, report.target)
     write_vector_conversions(program, report.source, report.target)
+    convert_narrow_operands(program, report.source, report.target)
     lower_runtime_global_initializers(program, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)

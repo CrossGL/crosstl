@@ -6096,6 +6096,8 @@ class HLSLCodeGen(
                 )
                 if element_type is not None:
                     return element_type
+            if func_name in ("buffer_load2", "buffer_load3", "buffer_load4"):
+                return f"uint{func_name[-1]}"
             if func_name in self.HLSL_NONUNIFORM_RESOURCE_INDEX_NAMES:
                 return self.hlsl_nonuniform_resource_index_return_type(args)
             numeric_result_type = numeric_trait_method_result_type(self, expr)

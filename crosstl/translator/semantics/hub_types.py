@@ -154,7 +154,7 @@ _BOOL_RESULT_CALLS = frozenset({"any", "all", "isnan", "isinf", "isfinite"})
 # The boolean calls whose result has the lanes of their operands.
 _OPERAND_LANE_CALLS = frozenset({"isnan", "isinf", "isfinite", "and", "or"})
 _FLOAT_RESULT_CALLS = frozenset({"length", "distance"})
-_SAME_AS_ARGUMENTS = frozenset(
+SAME_AS_ARGUMENTS = frozenset(
     {
         "min",
         "max",
@@ -671,7 +671,7 @@ class TypeScope:
             return INT32.with_lanes(lanes)
         if name == "select" and len(arguments) == 3 and name not in self.functions:
             return self._infer_selection(arguments[2], *arguments[:2])
-        if name in _SAME_AS_ARGUMENTS and arguments:
+        if name in SAME_AS_ARGUMENTS and arguments:
             result = first
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
@@ -735,7 +735,7 @@ def is_pure_callee(name: str) -> bool:
         or name.startswith(("__cgl_", "cgl_rule_"))
         or name in ("asint", "asuint", "asfloat", "floatBitsToInt", "floatBitsToUint")
         or name in ("intBitsToFloat", "uintBitsToFloat", "dot", "length", "distance")
-        or name in _SAME_AS_ARGUMENTS
+        or name in SAME_AS_ARGUMENTS
         or name in ("ldexp", "ilogb", "doubleBitsToLong", "longBitsToDouble")
         or name in ("asuint16", "asint16", "asfloat16")
         or name in ("packDouble2x32", "unpackDouble2x32")

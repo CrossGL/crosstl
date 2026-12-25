@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 
 from ..common_ast import BinaryOpNode, FunctionCallNode, TernaryOpNode, UnaryOpNode
+from .min_precision_storage import child_values, stored_type_name
 
 __all__ = [
     "byte_address_method_expression",
@@ -143,11 +144,30 @@ def _binary_shape(importer, expression):
     return None
 
 
+def _raw_type(importer, expression):
+    return importer.resolve_integer_alias(
+        importer.expression_value_raw_type(expression)
+    )
+
+
+def _computes_in_minimum_precision(importer, expression):
+    """Whether a value may have fewer bits than the ones it is stored with."""
+    if isinstance(expression, (list, tuple)):
+        parts = expression
+    elif expression is None or isinstance(expression, (bool, int, float)):
+        return False
+    else:
+        # A variable may be a plain name here.
+        name = _raw_type(importer, expression)
+        if name != stored_type_name(name):
+            return True
+        parts = () if isinstance(expression, str) else child_values(expression)
+    return any(_computes_in_minimum_precision(importer, part) for part in parts)
+
+
 def _value_shape(importer, expression):
     """``(family, lanes)`` of a stored value, for ``Store(a, v)``, which moves the bytes of ``v``'s type."""
-    shape = word_shape(
-        importer.resolve_integer_alias(importer.expression_value_raw_type(expression))
-    )
+    shape = word_shape(stored_type_name(_raw_type(importer, expression)))
     if shape is not None:
         return shape
     if isinstance(expression, FunctionCallNode) and isinstance(expression.name, str):
@@ -245,6 +265,8 @@ def byte_address_method_expression(
         return None
     value_shape = _value_shape(importer, raw_args[1])
     shape = word_shape(template) if template is not None else value_shape
+    if _computes_in_minimum_precision(importer, raw_args[1]):
+        value_shape = None
     if shape == ("uint", 1) and value_shape == shape:
         return None
     if shape is None:

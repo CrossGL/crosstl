@@ -64,6 +64,7 @@ from .import_tables import (
     HLSL_TEXTURE_METHODS,
 )
 from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
+from .min_precision_storage import store_min_precision
 from .namespaces import resolve_namespaces
 from .overlapping_semantics import HLSLOverlappingSemanticMixin
 from .precise_arithmetic import HLSLPreciseArithmeticMixin
@@ -702,6 +703,7 @@ class HLSLToCrossGLConverter(
         # Calls of namespaced functions name their function only now.
         lower_default_arguments(ast)
         instantiate_templates(ast, self.refuse_import)
+        store_min_precision(ast)
         self.stage_structure_program = ast
         self.program_has_doubles = getattr(ast, "names_doubles", False)
         self.overlapping_semantic_locations = None
