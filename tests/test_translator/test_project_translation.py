@@ -53194,11 +53194,11 @@ def test_translate_project_parses_generic_metal_pointer_reinterpretation(tmp_pat
     assert "floatBitsToUint(base" not in opengl
     assert_compute_glsl_validates_if_available(opengl, tmp_path)
 
-    # DirectX has no bfloat16 vectors, so the view reads the four elements from the
-    # words of the buffer.
+    # DirectX has no bfloat16 vectors, so the view gathers the four 16-bit elements
+    # that the buffer keeps.
     assert artifacts["directx"]["status"] == "translated"
     hlsl = (repo / artifacts["directx"]["path"]).read_text(encoding="utf-8")
-    assert "StructuredBuffer<uint> base" in hlsl
+    assert "StructuredBuffer<uint16_t> base" in hlsl
     assert hlsl.count("base[") == 4
 
 
