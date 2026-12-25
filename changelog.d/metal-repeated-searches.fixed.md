@@ -1,0 +1,1 @@
+Large Metal programs translate faster: the importer no longer walks every function again for each method call on a computed object, or copies the source for each bracket it may read as a lambda, and Metal output no longer searches the rest of a block for the name of every local variable.

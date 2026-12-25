@@ -185,6 +185,8 @@ class SlangControlFlowMixin:
             if node.update
             else ""
         )
+        # A store to a buffer block ends in a semicolon of its own.
+        update = update.rstrip().removesuffix(";")
 
         result = f"for ({init}; {condition}; {update})\n{{\n"
 
