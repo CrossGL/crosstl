@@ -15,6 +15,7 @@ from .enum_utils import (
 from .generic_struct_utils import (
     named_struct_constructor_arguments,
 )
+from .hlsl_buffer_block_reference_arguments import hlsl_buffer_block_reference_access
 from .hlsl_matrix_column_writes import slang_column_increment
 from .slang_cull_distance import (
     slang_cull_distance_argument,
@@ -175,6 +176,14 @@ class SlangExpressionNodeMixin:
         if slang_column_increment(self, node) is not None:
             return self.refuse_lowering(
                 "Slang writes a dynamic matrix column through a copy of the matrix, and the increment's value is used"
+            )
+        if node.op in (
+            "++",
+            "--",
+        ) and hlsl_buffer_block_reference_access(self, node.operand):
+            return self.refuse_lowering(
+                "Slang holds a buffer block as a RWByteAddressBuffer, and the rest of the statement could change "
+                "the value of this increment or decrement of one of its elements"
             )
         operand = self.generate_expression(node.operand)
         if self.slang_promotes_unary(node):
