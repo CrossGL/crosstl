@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..aliased_buffers import share_aliased_buffers
 from ..aliased_references import point_aliased_references
 from ..atomic_counters import lower_atomic_counters
+from ..barriers_in_branches import share_barriers_in_branches
 from ..blend_sources import place_blend_sources
 from ..buffer_identity import ask_host_for_buffer_identity
 from ..builtin_definitions import define_builtin_functions
@@ -173,6 +174,7 @@ def run(program, report, entry_point=None) -> None:
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
     lower_wgsl_ray_stages(program, report.target)
+    share_barriers_in_branches(program, report.target)
     keep_barriers_in_step(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)
