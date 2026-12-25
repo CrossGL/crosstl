@@ -209,8 +209,10 @@ def _pass_compute_builtins(program, stage, target):
     used = (_identifier_names(body) - declared) & (
         set(_COMPUTE_BUILTINS) | {_WORKGROUP_SIZE}
     )
-    if target == "slang":
-        used.discard("gl_NumWorkGroups")  # WorkgroupCount(), which is no parameter.
+    if target == "slang" or (target == "directx" and _stage_name(stage) != "mesh"):
+        # WorkgroupCount() in Slang and a constant that the host sets in HLSL. A mesh stage's count may come from a
+        # task shader instead of the host.
+        used.discard("gl_NumWorkGroups")
     if not used:
         return 0
     names = {_WORKGROUP_SIZE} | set(_COMPUTE_BUILTINS)
@@ -252,7 +254,7 @@ def _pass_compute_builtins(program, stage, target):
                 )
             ]
         replacements[builtin] = existing
-    sizes = _attribute_arguments(entry, "numthreads") or _layout_sizes(stage, target)
+    sizes = workgroup_sizes(stage, target)
     for parent, field, key, node in list(slots(body)):
         if not isinstance(node, A.IdentifierNode) or node.name not in used:
             continue
@@ -268,6 +270,12 @@ def _pass_compute_builtins(program, stage, target):
         else:
             set_child(parent, field, key, A.IdentifierNode(replacements[node.name]))
     return 1
+
+
+def workgroup_sizes(stage, target):
+    """The workgroup size of a mesh or task stage as three expressions."""
+    declared = _attribute_arguments(stage.entry_point, "numthreads")
+    return declared or _layout_sizes(stage, target)
 
 
 def _layout_sizes(stage, target):
