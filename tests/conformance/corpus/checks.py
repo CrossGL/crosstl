@@ -19,7 +19,7 @@ from tools.coverage.validators import webgl_checked_source
 
 from ..process import run
 from ..toolchains import tool
-from ..validators import dxil_is_signed, hlsl_arguments
+from ..validators import dxil_is_signed, hlsl_arguments, spirv_layout_flags
 from .manifest import GLSLANG_STAGE, RAY_TRACING
 
 TIMEOUT = 120
@@ -332,9 +332,10 @@ def spirv_environment(text):
 LOCAL_SIZE_ID = re.compile(r"^\s*OpExecutionModeId\s+%\S+\s+LocalSizeId\b", re.M)
 
 
-def spirv_features(text):
+def spirv_features(path, text):
     """spirv-val options for the device features the module requires."""
-    return ["--allow-localsizeid"] if LOCAL_SIZE_ID.search(text) else []
+    sizes = ["--allow-localsizeid"] if LOCAL_SIZE_ID.search(text) else []
+    return [*sizes, *spirv_layout_flags(path)]
 
 
 def check_spirv(path, scratch):
@@ -364,7 +365,7 @@ def check_spirv(path, scratch):
                     *tool("spirv-val").command,
                     "--target-env",
                     environment,
-                    *spirv_features(text),
+                    *spirv_features(path, text),
                     binary,
                 ],
                 timeout=TIMEOUT,
