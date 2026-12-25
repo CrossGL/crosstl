@@ -296,7 +296,11 @@ class MetalDeclarationMixin:
         extent = self.substitute_template_value_text(size).strip()
         if self.is_scoped_identifier(extent.lstrip(":")):
             extent = extent.lstrip(":")
-            return self.sanitize_identifier(extent)
+            # CrossGL has no namespaces, so the value of a constant stands for its qualified name.
+            value = (
+                self.evaluate_concrete_array_extent(extent) if "::" in extent else None
+            )
+            return self.sanitize_identifier(extent) if value is None else str(value)
         return extent
 
     def use_name_array_suffix(self, mapped_type, var):
