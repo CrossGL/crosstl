@@ -16,6 +16,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.semantics import RelativeVertexIdUnsupportedError
 from tests.conformance.corpus import checks
 
@@ -175,15 +176,80 @@ def test_crossgl_read_by_name(tmp_path):
     assert "SV_VertexID" in hlsl and "gl_RelativeVertexID" not in hlsl
 
 
-@pytest.mark.parametrize("backend", ["webgl", "wgsl"])
-def test_targets_without_a_base_vertex_refuse_it(tmp_path, backend):
-    with pytest.raises(RelativeVertexIdUnsupportedError) as caught:
+def test_webgl_reads_the_vertex_id_alone(tmp_path):
+    """No WebGL 2 draw command takes a base vertex."""
+    for source in (
+        PARAMETER,
+        MEMBER.replace(", int start : SV_StartVertexLocation", "").replace(
+            " + float(start)", ""
+        ),
+    ):
+        code = translate(tmp_path, source, "webgl")
+        assert code.count("gl_VertexID") == 1
+        assert "BaseVertex" not in code
+        artifact = tmp_path / "out.vert"
+        artifact.write_text(code)
+        verdict = checks.check(artifact, "essl", ["vertex"])
+        assert verdict["verdict"] in {"accepted", "unavailable"}, verdict.get("log", "")
+    by_name = translate(tmp_path, CROSSGL_READ, "webgl", "shader.cgl")
+    assert "return float(gl_VertexID);" in by_name
+    # The base vertex itself still has no WebGL form.
+    with pytest.raises(TranslationDiagnostic, match="gl_BaseVertex"):
+        translate(tmp_path, MEMBER, "webgl")
+
+
+FULLSCREEN = """struct VSOutput { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+VSOutput main(uint id : SV_VertexID) {
+    VSOutput output;
+    output.uv = float2((id << 1) & 2, id & 2);
+    output.pos = float4(output.uv * 2.0f - 1.0f, float(id), 1.0f);
+    return output;
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["webgl", "opengl"])
+def test_indexed_and_plain_draws_number_their_vertices_like_direct3d(tmp_path, backend):
+    moderngl = pytest.importorskip("moderngl")
+    try:
+        context = moderngl.create_standalone_context(backend="egl")
+    except Exception as error:
+        pytest.skip(f"no OpenGL context: {error}")
+    try:
+        code = translate(tmp_path, FULLSCREEN, backend)
+        if context.version_code < 450:
+            pytest.skip("the driver's OpenGL is older than the output's")
+        program = context.program(vertex_shader=code, varyings=["gl_Position"])
+        context.simple_framebuffer((4, 4)).use()
+        output = context.buffer(reserve=3 * 16)
+        for indices in (None, (2, 0, 1)):
+            buffer = indices and context.buffer(struct.pack("3I", *indices))
+            context.vertex_array(program, [], buffer).transform(
+                output, moderngl.POINTS, vertices=3
+            )
+            positions = struct.unpack("12f", output.read())
+            expected = []
+            for vertex in indices or range(3):
+                u, v = (vertex << 1) & 2, vertex & 2
+                expected += [u * 2 - 1, v * 2 - 1, vertex, 1]
+            assert list(positions) == expected
+    finally:
+        context.release()
+
+
+@pytest.mark.parametrize("backend", ["gles", "wgsl"])
+def test_targets_that_cannot_read_the_base_vertex_refuse_it(tmp_path, backend):
+    with pytest.raises(TranslationDiagnostic, match="[Bb]ase ?[Vv]ertex"):
         translate(tmp_path, PARAMETER, backend)
-    assert caught.value.code == "project.translate.relative-vertex-id-unsupported"
-    assert "zero_base_vertex" in caught.value.reason
-    # A declared zero base vertex makes SV_VertexID the target's own vertex index.
     code = translate(tmp_path, PARAMETER, backend, source_options=ZERO_BASE)
     assert "gl_VertexID" in code or "vertex_index" in code
+
+
+def test_the_refusal_names_the_zero_base_vertex_option(tmp_path):
+    with pytest.raises(RelativeVertexIdUnsupportedError) as caught:
+        translate(tmp_path, PARAMETER, "wgsl")
+    assert caught.value.code == "project.translate.relative-vertex-id-unsupported"
+    assert "zero_base_vertex" in caught.value.reason
 
 
 def test_nested_member_is_refused(tmp_path):
