@@ -1,0 +1,1 @@
+Metal, DirectX, Slang, WGSL, and Mojo output now refuse calls to undeclared __-prefixed functions instead of emitting undefined references, while still allowing declared __-prefixed functions and known built-ins.
