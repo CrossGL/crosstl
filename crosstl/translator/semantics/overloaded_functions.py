@@ -2,7 +2,8 @@
 
 SPIR-V and WGSL output hold ``half`` values in ``float`` registers (:mod:`.half`), so ``f(half)`` and ``f(float)`` would
 become one function, and so would ``f(uint8)`` and ``f(int)``, whose values are ``int`` registers (:mod:`.narrow`).
-HLSL output holds 8-bit integers in 32 bits too, where ``x + x`` is a ``uint`` and not the ``int`` it is in C.
+HLSL output holds 8-bit integers in 32 bits too, where ``x + x`` is a ``uint`` and not the ``int`` it is in C, and HLSL,
+GLSL and WGSL output hold ``bfloat16`` in ``float``.
 :func:`rename_small_overloads` names the overloads with such parameters apart for them.
 
 CrossGL, like GLSL, HLSL, MSL and C++, lets several functions share a name and chooses among them by the types of a
@@ -18,6 +19,7 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .bfloat16 import bfloat16_type
 from .function_name_collisions import _declared_names
 from .hub_types import FLOAT32, HubType, call_name, type_from_node
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
@@ -93,10 +95,19 @@ def _takes_bytes(group):
     )
 
 
+def _takes_bfloat16(group):
+    return any(
+        isinstance(type_, str) and bfloat16_type(type_) is not None
+        for function in group
+        for type_ in _signature(function)
+    )
+
+
 _WIDENED = {
     "vulkan": _takes_small_values,
-    "wgsl": _takes_small_values,
-    "directx": _takes_bytes,
+    "wgsl": lambda group: _takes_small_values(group) or _takes_bfloat16(group),
+    "directx": lambda group: _takes_bytes(group) or _takes_bfloat16(group),
+    "opengl": _takes_bfloat16,
 }
 
 
@@ -232,17 +243,33 @@ def _argument_type(node, scope):
     known = scope.infer(node)
     if known is not None:
         return known
+    if isinstance(node, A.UnaryOpNode) and node.op in ("+", "-"):
+        return _argument_type(node.operand, scope)
+    if isinstance(node, A.BinaryOpNode) and node.op in ("+", "-", "*", "/"):
+        return _bfloat16_result(node, scope)
     if isinstance(node, A.ConstructorNode):
         return _spelled(node.constructor_type)
     declared = scope.node_type(node)
     if declared is None and isinstance(node, A.FunctionCallNode):
         name = call_name(node)
-        if name in scope.structs:
+        if name in scope.structs or bfloat16_type(name) is not None:
             return name
         if name not in scope.functions and _matrix_name(name):
             return _matrix_name(name)
         declared = scope.functions.get(name)
     return None if declared is None else _spelled(declared)
+
+
+def _bfloat16_result(node, scope):
+    """The type of arithmetic with a ``bfloat16`` operand, which :class:`.TypeScope` has no type for."""
+    types = [_argument_type(operand, scope) for operand in (node.left, node.right)]
+    narrow = [t for t in types if isinstance(t, str) and bfloat16_type(t) is not None]
+    if not narrow or None in types:
+        return None
+    wide = [
+        t for t in types if isinstance(t, HubType) and t.kind == "f" and t.bits > 16
+    ]
+    return wide[0] if wide else narrow[0]
 
 
 def fitting_overloads(functions, call, scope):

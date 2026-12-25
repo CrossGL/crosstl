@@ -213,3 +213,38 @@ def test_overloads_for_narrow_integers_are_told_apart(tmp_path, target):
         expected += [max(x, 2), max(2 * x, 2) + 1, max(x, 3), max(y, 3)]
         expected += [max(value, 3) + 1, max(doubled, 3)]
     assert list(out) == expected
+
+
+SMALL_FLOATS = """
+#include <cuda_bf16.h>
+#include <cuda_fp16.h>
+__device__ __half same(__half x) { return x; }
+__device__ __nv_bfloat16 same(__nv_bfloat16 x) { return __float2bfloat16(__bfloat162float(x) * 2.0f); }
+__device__ float same(float x) { return x * 4.0f; }
+extern "C" __global__ void k(const float* in, float* out) {
+  int i = threadIdx.x + blockIdx.x * blockDim.x;
+  __nv_bfloat16 b = __float2bfloat16(in[i]);
+  __half h = __float2half(in[i]);
+  out[4 * i] = __bfloat162float(same(b * b));
+  out[4 * i + 1] = __bfloat162float(same(-(__nv_bfloat16(0.5f) + b)));
+  out[4 * i + 2] = same(b * in[i]);
+  out[4 * i + 3] = __half2float(same(h * h));
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "directx", "opengl", "wgsl", "slang"])
+def test_overloads_for_arithmetic_of_bfloat16_are_told_apart(tmp_path, target):
+    values = [1.0, -2.5, 0.25, 3.0]
+    out = kernel_values(
+        tmp_path,
+        SMALL_FLOATS,
+        target,
+        [("f", values), ("f", [0] * (4 * len(values)))],
+        len(values),
+        suffix=".cu",
+    )[1]
+    expected = []
+    for x in values:
+        expected += [2 * x * x, -2 * (0.5 + x), 4 * x * x, x * x]
+    assert list(out) == expected

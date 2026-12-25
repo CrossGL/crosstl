@@ -292,6 +292,29 @@ fn copy(@group(0) @binding(0) var<storage, read_write> data: array<u32>) {
     assert _function_entry(source).execution_config == {}
 
 
+@pytest.mark.parametrize("term, depends", [("4u", False), ("gl_WorkGroupSize.y", True)])
+def test_other_terms_of_a_sum_are_read_apart(term, depends):
+    source = """
+@compute
+@host_workgroup_size
+fn copy(@group(0) @binding(0) var<storage, read_write> data: array<u32>) {
+    data[0] = TERM + gl_WorkGroupID.x * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+}
+"""
+    config = _function_entry(source.replace("TERM", term)).execution_config
+    assert (HOST_WORKGROUP_SIZE_KEY in config) == depends
+
+
+def test_a_template_that_the_kernel_calls_is_read(tmp_path):
+    path = tmp_path / "k.cu"
+    path.write_text("""
+template <typename T> __device__ T step(const T* in) { return in[0] * blockDim.x; }
+extern "C" __global__ void k(const float* in, float* out) { out[0] = step<float>(in); }
+""")
+    code = crosstl.translate(str(path), backend="directx")
+    assert "[numthreads(CROSSGL_WORKGROUP_SIZE_X, " in code
+
+
 @pytest.mark.parametrize("backend", sorted(SIZES) + ["wgsl"])
 def test_function_entry_workgroup_size_reaches_every_target(tmp_path, backend):
     """A top-level ``@ workgroup_size`` used to be dropped by the HLSL, GLSL and SPIR-V generators."""
