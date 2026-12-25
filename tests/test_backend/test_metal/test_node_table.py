@@ -1,5 +1,6 @@
 """Types that the Metal importer keeps for single nodes stay with these nodes."""
 
+from crosstl.backend.Metal.array_pointers import _FunctionRows
 from crosstl.backend.Metal.MetalAst import VariableNode
 from crosstl.backend.Metal.node_table import NodeTable
 
@@ -19,3 +20,11 @@ def test_an_entry_belongs_to_one_node():
     table[first] = "half"
     assert table.get(first) == "half"
     assert table.get(second) is None
+
+
+def test_array_pointer_results_belong_to_the_containers_they_were_made_from():
+    rows = _FunctionRows(None, {}, {}, {})
+    for number in range(1000):
+        # Each container is a new one, often at the address of the last.
+        assert rows.value((number, str(number))) == (number, str(number))
+        assert rows.statements(tuple([number, number + 1])) == [number, number + 1]
