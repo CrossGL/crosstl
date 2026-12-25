@@ -313,7 +313,7 @@ class MojoCallExpressionMixin:
             )
 
         args = ", ".join(self.generate_expression(arg) for arg in expr.args)
-        if func_name is None or func_name in MOJO_MATH_HELPERS:
+        if func_name is None or func_name in self.called_math_helpers:
             call_name = callee if func_name is None else func_name
         else:
             call_name = self.mojo_identifier(func_name)
