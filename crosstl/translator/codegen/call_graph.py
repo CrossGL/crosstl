@@ -33,6 +33,7 @@ __all__ = [
     "RECURSION_FREE_TARGETS",
     "CallGraph",
     "RecursionUnsupportedError",
+    "end_guarded_recursion",
     "validate_recursion_free",
 ]
 
@@ -426,6 +427,23 @@ class CallGraph:
         return None
 
 
+def _end_guarded_cycles(program, graph, found):
+    for _ in range(_MAX_GUARDED_ROUNDS):
+        if found is None or not unroll_guarded_calls(graph, found[0]):
+            break
+        graph = CallGraph(program)
+        found = graph.find_cycle()
+    return graph, found
+
+
+def end_guarded_recursion(program):
+    """Unroll the call cycles of ``program`` that the guards of their calls end (:mod:`.guarded_recursion`), for a
+    target that refuses the others itself."""
+    if isinstance(program, A.ShaderNode):
+        graph = CallGraph(program)
+        _end_guarded_cycles(program, graph, graph.find_cycle())
+
+
 def validate_recursion_free(program, target):
     """Make ``program`` recursion-free for ``target``, or raise :class:`RecursionUnsupportedError`.
 
@@ -438,11 +456,7 @@ def validate_recursion_free(program, target):
     if found is not None and lower_self_tail_calls(graph):
         graph = CallGraph(program)
         found = graph.find_cycle()
-    for _ in range(_MAX_GUARDED_ROUNDS):
-        if found is None or not unroll_guarded_calls(graph, found[0]):
-            break
-        graph = CallGraph(program)
-        found = graph.find_cycle()
+    graph, found = _end_guarded_cycles(program, graph, found)
     if found is None:
         return
     indices, call = found

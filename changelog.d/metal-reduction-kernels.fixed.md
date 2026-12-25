@@ -20,3 +20,6 @@
 - A static member function that only a deduced call of a Metal function template needs, `using Op = OpFn<T>; Op::reduce(x)`, is translated with it.
 - Static constant arrays of Metal structures, `static constant constexpr const float table[8][8] = {...}`, become constants of the program in every target. Reading one was refused.
 - A member template that calls a functor given as its template argument keeps finding the functor's functions when it is only instantiated late.
+- A Metal parameter whose type is a constant, `Int<4> stride` with `Int` an alias of an integral constant class, is read as its value by operators, subscripts and casts. Pointer offsets by one were refused, and other uses printed arithmetic on a structure.
+- A Metal functor whose operands have an alias template's type, `using acc_t = opmath_t<T>;`, calls the function templates of that type from its members. The calls were refused, or could take the instance of another type.
+- A constant of a member type of a local alias, `using tile_t = decltype(tile); ... tile_t::Frag::cols`, is read. It was refused as an undeclared name.

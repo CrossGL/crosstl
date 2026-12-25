@@ -40,6 +40,7 @@ from ..semantics.declared_types import declared_type_names
 from ..semantics.narrowing_constructors import select_narrowing_constructor_components
 from .array_utils import evaluate_literal_int_expression
 from .barrier_peephole import merge_adjacent_hlsl_barriers
+from .call_graph import end_guarded_recursion
 from .directx_values import (
     DirectXEntryPointSelectionError,
     DirectXResourcePointerParameterError,
@@ -591,6 +592,7 @@ class DirectXProgramOptionMixin:
 
         Raises :class:`DirectXLoweringRefused` listing every construct that has no faithful HLSL lowering.
         """
+        end_guarded_recursion(ast)
         ast = separate_entry_argument_names(ast)
         pin_hlsl_node_names(ast)
         ast = legalize_hlsl_keyword_names(ast)

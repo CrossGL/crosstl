@@ -78,7 +78,7 @@ def _qualified(value: Any, siblings: dict[str, str]) -> Any:
     if isinstance(value, (list, tuple)):
         return type(value)(_qualified(item, siblings) for item in value)
     if isinstance(value, str):
-        return siblings.get(value, value)
+        return siblings[value] if value in siblings else value
     if not hasattr(value, "__dict__"):
         return value
     node = copy.copy(value)

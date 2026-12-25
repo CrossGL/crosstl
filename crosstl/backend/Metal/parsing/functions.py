@@ -1,5 +1,7 @@
 """Function declarations in the Metal parser: defaulted and deleted functions, method qualifiers, operator suffixes, trailing return types, stage attributes, parameters and attributes."""
 
+import re
+
 from crosstl.translator.refusals import MetalSyntaxError
 
 from ..MetalAst import (
@@ -7,6 +9,11 @@ from ..MetalAst import (
     VariableNode,
 )
 from .parser_tables import STAGE_ATTRIBUTE_NAMES
+
+# An attribute's argument is an integer constant, `static_cast<uint32_t>(1024)` as a macro spells it.
+_CAST_LITERAL = re.compile(
+    r"\bstatic_cast\s*<\s*(?:u?int(?:32_t|64_t)?|u?long|size_t)\s*>\s*\(\s*(\d+)[uUlL]*\s*\)"
+)
 
 
 class MetalFunctionParsingMixin:
@@ -248,7 +255,10 @@ class MetalFunctionParsingMixin:
                 if "(" in part and part.endswith(")"):
                     name, arg_str = part.split("(", 1)
                     arg_str = arg_str[:-1]  # remove trailing )
-                    args = [arg.strip() for arg in split_top_level(arg_str)]
+                    args = [
+                        _CAST_LITERAL.sub(r"\1", arg.strip())
+                        for arg in split_top_level(arg_str)
+                    ]
                     name = name.strip()
                 attributes.append(AttributeNode(name.strip(), args))
 

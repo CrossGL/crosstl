@@ -40,6 +40,7 @@ from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
 from .class_scope_calls import definitions_with_calls, with_class_scope_spans
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
+from .constant_class_parameters import read_constant_class_parameters
 from .constrained_call_arguments import constrained_call_argument_types
 from .constrained_call_carriers import constrained_call_carriers
 from .constrained_call_references import (
@@ -586,6 +587,8 @@ class MetalPreprocessor(
             self._materialize_explicit_template_struct_instantiations,
             MetalStructMethodError,
         )
+        # `using acc_t = opmath_t<T>;` types the parameters of a lowered member; the calls in it need the type itself.
+        processed = AliasTemplateTypes(self, processed).expand(processed)
         lowered_source = processed
         processed = self._materialize_explicit_template_function_calls(processed)
         if processed != lowered_source:
@@ -684,6 +687,7 @@ class MetalPreprocessor(
         processed = resolve_concrete_qualified_type_aliases(self, processed)
         processed = concretize_integral_constant_tags(self, processed)
         processed = without_self_aliases(self, processed)
+        processed = read_constant_class_parameters(self, processed)
         return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
     def preprocess_for_entry_discovery(
@@ -939,7 +943,6 @@ class MetalPreprocessor(
         # is exhausted. Original declaration offsets and specialization ownership
         # then stay stable, including when a new body calls an earlier helper.
         # Lookup uses the declaring template, not the appended body's position.
-        dependencies = {}
         pending_calls = [
             (call, call.span[0], call.span[0], None, False) for call in calls
         ]
@@ -1259,21 +1262,6 @@ class MetalPreprocessor(
                 )
             )
             key = (template.span, ordered_arguments)
-            if owner_key is not None:
-                pending_dependencies = [key]
-                visited = set()
-                while pending_dependencies:
-                    dependency = pending_dependencies.pop()
-                    if dependency == owner_key:
-                        self._raise_constrained_free_function_error(
-                            code,
-                            call,
-                            "recursive constrained helper specialization is unsupported",
-                        )
-                    if dependency not in visited:
-                        visited.add(dependency)
-                        pending_dependencies.extend(dependencies.get(dependency, ()))
-                dependencies.setdefault(owner_key, set()).add(key)
             specialized_name = materialized_names.get(key)
             if specialized_name is None:
                 specialized_name = unreachable_caller_scope(
@@ -1511,8 +1499,7 @@ class MetalPreprocessor(
                 initializer = resolved.get(member.name)
                 qualifiers = set(IDENTIFIER_RE.findall(member.type_text))
                 if (
-                    initializer is None
-                    or initializer == f"{qualified_name}::{member.name}"
+                    initializer in (None, f"{qualified_name}::{member.name}")
                     or member.span is None
                     or "static" not in qualifiers
                     or not qualifiers.intersection({"const", "constexpr"})

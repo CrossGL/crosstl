@@ -953,7 +953,9 @@ def generic_enum_specialization_name(type_name):
 
 
 def sanitize_type_name(type_name):
-    return re.sub(r"_+", "_", re.sub(r"[^0-9A-Za-z_]", "_", str(type_name))).strip("_")
+    # `Step<-3>` and `Step<3>` are two types.
+    text = re.sub(r"-\s*(?=\d)", "negative_", str(type_name))
+    return re.sub(r"_+", "_", re.sub(r"[^0-9A-Za-z_]", "_", text)).strip("_")
 
 
 def _strip_reference_wrappers(type_name):

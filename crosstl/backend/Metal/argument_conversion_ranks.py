@@ -20,7 +20,6 @@ from .scalar_type_identity import canonical_scalar_type_spelling
 __all__ = ["without_worse_conversions"]
 
 _QUALIFIERS = re.compile(r"\b(?:device|constant|threadgroup|thread|const|volatile)\b")
-_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
 def _value_type(spelling: str) -> str:
@@ -48,10 +47,9 @@ def without_worse_conversions(
             declared = _metal_declared_type_and_name(parameter)
             if declared is None:
                 continue
-            spelled = _IDENTIFIER.sub(
-                lambda name: str(bindings.get(name.group(0), name.group(0))),
-                declared[0],
-            )
+            spelled = declared[0]
+            for name, bound in bindings.items():
+                spelled = re.sub(rf"\b{re.escape(name)}\b", str(bound), spelled)
             if _value_type(spelled) == argument:
                 matches.add(position)
         exact.append(matches)

@@ -256,6 +256,9 @@ class MetalIdentifierMixin:
         # member alias `Tile::Frag_t` denotes ([class.qual]); follow the alias
         # chain from a visible concrete struct, or give up with None.
         owner, aliases = qualified_name.split("::", 1)
+        # `using tile_t = decltype(tile);` in the function names the struct too.
+        if owner in self.local_struct_type_aliases:
+            owner = self.local_struct_type_aliases[owner]
         if owner not in self.struct_name_map:
             return None
         target = self.resolve_concrete_struct_member_aliases(owner, f"::{aliases}")
