@@ -35,6 +35,18 @@ The backend focuses on Vulkan shader module structure:
 * deterministic module ordering for capabilities, extensions, imports,
   decorations, types, constants, globals, functions, and entry points
 
+Reading Colour Attachments
+--------------------------
+
+An input ``[[color(n)]]`` of a Metal fragment function holds what colour
+attachment ``n`` has at the pixel (programmable blending). SPIR-V output reads it
+as a subpass input, ``cgl_color_input_<n>``, whose ``InputAttachmentIndex`` is
+``n``. Dynamic rendering numbers the attachments so with
+``VK_KHR_dynamic_rendering_local_read``; a render pass lists attachment ``n`` as
+input attachment ``n`` of the subpass. Triangles that overlap in one draw read
+each other's colours only with ``VK_EXT_rasterization_order_attachment_access``.
+Slang output declares ``SubpassInput`` in the same way.
+
 Implementation Notes
 --------------------
 
