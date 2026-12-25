@@ -219,6 +219,7 @@ EXPECTED = {
         "vulkan": [r"BuiltIn ViewIndex"],
         "metal": [r"\[\[amplification_id\]\]"],
         "directx": [r": SV_ViewID"],
+        "opengl": [r"int\(gl_ViewID_OVR\)", r"layout\(num_views = "],
     },
 }
 
@@ -235,7 +236,6 @@ PROGRAMS = {
 REFUSED = {
     ("distances", "metal"): "clip distance semantic index 1",
     ("fragment_inputs", "metal"): "gl_FullyCoveredEXT",
-    ("view_index", "opengl"): "multiview view index",
 }
 
 # Native outputs that must not declare these values as user interface variables.

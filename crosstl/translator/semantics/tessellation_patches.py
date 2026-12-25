@@ -35,7 +35,8 @@ invocation's element of per-vertex output arrays and ``gl_out[]``, and writes ``
   (``float4 main(...) : SV_Position``) writes it to the built-in or the one located output its semantic names.
   GLSL declares the spacing and winding on the evaluation shader, HLSL on the hull, so the domain stage takes
   ``@partitioning`` and ``@outputtopology`` from the program's hull stage. A GLSL domain stage translated without
-  its hull is refused; SPIR-V leaves those execution modes to the control stage, as DXC does;
+  its hull is refused unless it states both itself (HLSL source options ``domain_partitioning`` and
+  ``domain_output_topology``); SPIR-V leaves those execution modes to the control stage, as DXC does;
 * ``patch[i].member`` reads of an ``InputPatch`` or ``OutputPatch`` read the arrayed variables directly; any other use
   of the patch reads a local array copy of it, and helpers that take a patch take that array.
 
@@ -102,6 +103,11 @@ _PATCH_FUNCTION_PARAMETERS = {"gl_PrimitiveID": "gl_PrimitiveID"}
 _DOMAIN_PARAMETERS = {"gl_PrimitiveID": "gl_PrimitiveID"}
 _HULL_ONLY_ATTRIBUTES = frozenset({"patchconstantfunc", "maxtessfactor"})
 _DOMAIN_FROM_HULL = ("partitioning", "outputtopology")
+# The HLSL importer options that state them for a domain stage without its hull.
+_DOMAIN_OPTIONS = {
+    "partitioning": "domain_partitioning",
+    "outputtopology": "domain_output_topology",
+}
 # Entry-point attributes that configure a tessellation stage rather than name the semantic of its result.
 _STAGE_ATTRIBUTES = frozenset(
     {"domain", "outputcontrolpoints", "shader", "stage_entry"}
@@ -634,7 +640,9 @@ class _TessellationLowering:
             elif self.target in GLSL_TARGETS:
                 self.refuse(
                     f"domain entry point '{identity.name}' has no hull stage in the program to take "
-                    f"[{name}] from; GLSL declares spacing and winding on the evaluation shader",
+                    f"[{name}] from; GLSL declares spacing and winding on the evaluation shader; translate both stages "
+                    f"together, or state [{name}] on the domain entry point as its hull does (HLSL source option "
+                    f"'{_DOMAIN_OPTIONS[name]}')",
                     "domain-without-hull",
                 )
         self.replace_entry(stage, entry, identity, body, attributes)

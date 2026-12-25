@@ -38,6 +38,7 @@ from .crossgl_codegen.value_types import ValueTypeMixin
 from .DirectxAst import *
 from .DirectxLexer import *
 from .DirectxParser import *
+from .domain_modes import check_domain_mode, state_domain_modes
 from .function_templates import (
     add_default_argument_overloads,
     specialization_identifier_renames,
@@ -163,6 +164,8 @@ class HLSLToCrossGLConverter(
         floating_point_contraction=None,
         unorm_store_rounding=None,
         zero_base_vertex=False,
+        domain_partitioning=None,
+        domain_output_topology=None,
     ):
         """Create a converter.
 
@@ -211,7 +214,19 @@ class HLSLToCrossGLConverter(
         from their index. Under the declaration both agree, and it imports as
         ``gl_VertexID``, which targets without a base vertex (GLSL ES, WGSL)
         can also express.
+
+        ``domain_partitioning`` and ``domain_output_topology`` state the
+        ``[partitioning]`` and ``[outputtopology]`` of the hull shader a
+        domain shader is used with, for a domain shader in a file without its
+        hull. GLSL needs both on the evaluation shader (see
+        :mod:`.domain_modes`).
         """
+        self.domain_modes = {
+            "partitioning": check_domain_mode("partitioning", domain_partitioning),
+            "outputtopology": check_domain_mode(
+                "outputtopology", domain_output_topology
+            ),
+        }
         if matrix_packing is not None and matrix_packing not in self.MATRIX_PACKINGS:
             raise DirectXSourceRefusal(
                 "matrix_packing must be one of "
@@ -692,6 +707,7 @@ class HLSLToCrossGLConverter(
         Raises :class:`DirectXImportRefused` listing every HLSL construct CrossGL cannot represent faithfully.
         """
         share_switch_declarations(ast)
+        state_domain_modes(ast, self.domain_modes)
         return self.refusals.run(self.render_program, ast)
 
     def resolve_names(self, ast):
