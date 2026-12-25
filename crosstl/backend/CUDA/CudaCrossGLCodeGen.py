@@ -63,6 +63,7 @@ from .parameter_defaults import parameter_default_suffix
 from .pointer_casts import crossgl_cast, referenced_type
 from .record_bases import flatten_base_structures
 from .record_operators import lower_record_operators
+from .static_functions import hoist_static_functions
 from .static_local_memory import hoist_static_locals
 from .static_members import hoist_static_members
 from .struct_methods import lower_struct_methods
@@ -347,6 +348,7 @@ class CudaToCrossGLConverter(
         share_switch_declarations(ast_node)
         matrices = self.collect_generated_matrix_helper_types(ast_node)
         hoist_static_members(ast_node, matrices)
+        hoist_static_functions(ast_node, matrices)
         lower_record_operators(
             ast_node,
             self.refuse_import,

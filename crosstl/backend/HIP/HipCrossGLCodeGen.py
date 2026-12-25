@@ -32,6 +32,7 @@ from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default
 from ..CUDA.pointer_casts import crossgl_cast, referenced_type
 from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.reference_parameters import ReferenceParameters
+from ..CUDA.static_functions import hoist_static_functions_of_statements
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
 from ..CUDA.static_members import hoist_static_members_of_statements
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
@@ -697,6 +698,7 @@ class HipToCrossGLConverter(
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
         hoist_static_members_of_statements(ast_node)
+        hoist_static_functions_of_statements(ast_node)
         lower_hip_struct_methods(
             ast_node,
             self.refuse_import,

@@ -1,0 +1,356 @@
+"""Concrete structures for the class templates of CUDA and HIP programs.
+
+CrossGL has no structure whose member functions, operators and array extents depend on parameters, so
+``template <typename T, int N> struct Vec { T v[N]; ... }`` had no form in any target. :class:`RecordTemplates`
+instantiates a class template as C++ does ([temp.inst]): each list of arguments that the program names, in a
+declaration, a cast, a constructor call or another template, gives one structure, named ``Vec_float_3``, with the
+parameters replaced in its members and member functions. An explicit specialization ([temp.expl.spec]) or the one
+partial specialization that matches ([temp.class.spec.match]) takes the place of the primary template.
+
+:mod:`.template_instances` drives this together with the function templates, because each kind can name the other. A
+name whose arguments are not known keeps its text, and the importer then refuses the undeclared type.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+
+from ..common_ast import FunctionNode, StructNode
+from .array_extents import fold_integer_constant
+from .function_templates import _split_top_level, template_parameters
+from .keyword_renames import unused_identifier_name
+
+__all__ = ["RecordTemplates", "is_record_template", "strip_declarator"]
+
+_LISTS = ("structs", "typedefs", "global_variables", "statements")
+_FIXED_FIELDS = frozenset(
+    {"member", "component", "builtin_name", "op", "operator", "template_parameters"}
+)
+_NAME = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*")
+_LITERAL = re.compile(r"-?\d+[uU]?|true|false")
+_MAX_INSTANCES = 512
+
+
+def is_record_template(item):
+    """Whether ``item`` is a class template or one of its specializations."""
+    return isinstance(item, StructNode) and (
+        bool(template_parameters(item)) or "<" in str(item.name)
+    )
+
+
+def strip_declarator(text):
+    """``("Vec<T, N>", 1)`` for ``const Vec<T, N>*``: the type without qualifiers, and its levels of pointers."""
+    text = re.sub(r"\b(?:const|volatile|typename|struct|class|restrict)\b", " ", text)
+    text = re.sub(r"\b__restrict(?:__)?\b", " ", text).strip()
+    levels = 0
+    while text and text[-1] in "*&":
+        levels += text[-1] == "*"
+        text = text[:-1].rstrip()
+    return " ".join(text.split()), levels
+
+
+def _closing(text, start):
+    """The index after the ``>`` that closes the ``<`` at ``start``, or ``None``."""
+    depth = nested = 0
+    for index in range(start, len(text)):
+        character = text[index]
+        if character in "([{":
+            nested += 1
+        elif character in ")]}":
+            nested -= 1
+        elif nested:
+            continue
+        elif character == "<":
+            depth += 1
+        elif character == ">":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return None
+
+
+def _split_name(name):
+    """``("Vec", ["float", "3"])`` for ``Vec<float, 3>``."""
+    base, _, rest = str(name).partition("<")
+    end = rest.rfind(">")
+    return base.strip(), [
+        item.strip() for item in _split_top_level(rest[:end]) if item.strip()
+    ]
+
+
+def rewrite_text(node, change):
+    """Apply ``change`` to every type, name and expression that ``node`` keeps as text, except in member templates."""
+    seen = set()
+
+    def changed(value):
+        if isinstance(value, str):
+            return change(value)
+        if isinstance(value, list):
+            value[:] = [changed(item) for item in value]
+        elif isinstance(value, tuple):
+            return tuple(changed(item) for item in value)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                value[key] = changed(item)
+        elif hasattr(value, "__dict__") and id(value) not in seen:
+            seen.add(id(value))
+            if value is not node and template_parameters(value):
+                return value
+            for field, item in vars(value).items():
+                if field in _FIXED_FIELDS:
+                    continue
+                made = changed(item)
+                if made is not item and made != item:
+                    setattr(value, field, made)
+        return value
+
+    changed(node)
+
+
+def _words(node):
+    found = set()
+
+    def collect(text):
+        found.update(re.findall(r"[A-Za-z_]\w*", text))
+        return text
+
+    rewrite_text(node, collect)
+    return found
+
+
+class RecordTemplates:
+    """The class templates of ``program`` and the structures made from them.
+
+    ``owner`` is the pass that instantiates the function templates: it knows the type aliases (``canonical``) and
+    the integral constants in scope (``constants``) and is told of each new member function (``added``).
+    """
+
+    def __init__(self, program, owner):
+        self.owner = owner
+        self.lists = [
+            value
+            for value in (getattr(program, name, None) for name in _LISTS)
+            if isinstance(value, list)
+        ]
+        self.templates, self.special = {}, {}
+        for items in self.lists:
+            for item in items:
+                if not is_record_template(item):
+                    continue
+                if "<" in str(item.name):
+                    self.special.setdefault(_split_name(item.name)[0], []).append(item)
+                elif item.members or str(item.name) not in self.templates:
+                    # A declaration without a body does not replace the definition.
+                    self.templates[str(item.name)] = item
+        self.made, self.origins, self.instances = {}, {}, []
+        names = "|".join(map(re.escape, sorted(self.templates)))
+        self.pattern = re.compile(rf"(?<![\w.])(?:{names})\s*<") if names else None
+
+    def mentions(self, node):
+        """Whether ``node`` names a class template."""
+        return bool(self.templates) and not self.templates.keys().isdisjoint(
+            _words(node)
+        )
+
+    # Names -------------------------------------------------------------------------------------------------------
+    def rewrite(self, node):
+        """Name the structure in every use of a class template in ``node``."""
+        if self.pattern is not None:
+            rewrite_text(node, self.resolve)
+
+    def resolve(self, text):
+        if self.pattern is None or "<" not in text or text.startswith('"'):
+            return text
+        position = 0
+        while True:
+            match = self.pattern.search(text, position)
+            if match is None:
+                return text
+            opened = match.end() - 1
+            end = _closing(text, opened)
+            if end is None:
+                return text
+            inner = self.resolve(text[opened + 1 : end - 1])
+            name = text[match.start() : opened].strip()
+            given = [
+                item.strip()
+                for item in _split_top_level(inner)
+                if item and item.strip()
+            ]
+            made = self.instance(name, given) or f"{name}<{inner}>"
+            text = text[: match.start()] + made + text[end:]
+            position = match.start() + len(made)
+
+    # Instances ---------------------------------------------------------------------------------------------------
+    def argument(self, parameter, text):
+        """The text of the argument ``text`` for ``parameter``, or ``None`` when its value is not known."""
+        text = re.sub(r"^typename\s+", "", text.strip())
+        if parameter.is_type:
+            return text
+        value = self.owner.value(parameter, text)
+        if _LITERAL.fullmatch(value) or _NAME.fullmatch(value):
+            return value
+        return None
+
+    def arguments(self, template, given):
+        parameters = template_parameters(template)
+        if len(given) > len(parameters) or any(
+            item.pack or item.kind == "template" or not item.name for item in parameters
+        ):
+            return None
+        bound = {}
+        for index, parameter in enumerate(parameters):
+            text = given[index] if index < len(given) else parameter.default
+            if text is None:
+                return None
+            if index >= len(given):
+                text = self.resolve(self.owner.replace_words(text, bound))
+            text = self.argument(parameter, text)
+            if text is None:
+                return None
+            bound[parameter.name] = text
+        return bound
+
+    def instance(self, name, given):
+        """The name of the structure for ``name<given...>``, or ``None``."""
+        template = self.templates[name]
+        bound = self.arguments(template, given)
+        if bound is None:
+            return None
+        values = list(bound.values())
+        key = (name, tuple(map(self.owner.canonical, values)))
+        if key in self.made:
+            return self.made[key]
+        if len(self.made) >= _MAX_INSTANCES:
+            return None
+        chosen = self.definition(template, name, values, bound)
+        if chosen is None:
+            return None
+        source, bound = chosen
+        spelled = re.sub(r"\W+", "_", "_".join([name, *values])).strip("_")
+        if spelled in self.owner.taken:
+            spelled = unused_identifier_name(spelled, self.owner.taken)
+        self.owner.taken.add(spelled)
+        self.made[key], self.origins[spelled] = spelled, (name, values)
+        clone = copy.deepcopy(source)
+        clone.name, clone.template_parameters = name, None
+        clone.is_record_template = False
+        injected = re.compile(rf"(?<![\w.]){re.escape(name)}\b(?!\s*<)")
+        # The class template's own name stands for the structure inside it ([temp.local]).
+        rewrite_text(
+            clone,
+            lambda text: injected.sub(
+                spelled, self.resolve(self.owner.replace_words(text, bound))
+            ),
+        )
+        self.instances.append(clone)
+        self.owner.added(clone)
+        return spelled
+
+    def definition(self, template, name, values, bound):
+        """The definition that ``name<values...>`` takes and the values of its own parameters."""
+        partial = []
+        for item in self.special.get(name, ()):
+            patterns = _split_name(item.name)[1]
+            matched = self.match(item, patterns, values)
+            if matched is None:
+                continue
+            if not template_parameters(item):
+                return item, {}
+            partial.append((item, matched))
+        if len(partial) > 1:
+            return None
+        if partial:
+            return partial[0]
+        return (
+            (template, bound) if template.members or self.has_body(template) else None
+        )
+
+    @staticmethod
+    def has_body(template):
+        return getattr(template, "has_body", True) and hasattr(template, "base_classes")
+
+    def match(self, item, patterns, values):
+        """The parameters of the specialization ``item`` for ``values``, or ``None`` when it does not match."""
+        if len(patterns) != len(values):
+            return None
+        names = {parameter.name for parameter in template_parameters(item) or []}
+        bound = {}
+        for pattern, value in zip(patterns, values):
+            base, levels = strip_declarator(pattern)
+            if base in names:
+                for _level in range(levels):
+                    if not value.endswith("*"):
+                        return None
+                    value = value[:-1].rstrip()
+                known = bound.setdefault(base, value)
+                if self.owner.canonical(known) != self.owner.canonical(value):
+                    return None
+            elif names & set(re.findall(r"\w+", pattern)):
+                inner, own = _split_name(pattern)
+                origin = self.origins.get(value)
+                if origin is None or origin[0] != inner:
+                    return None
+                nested = self.match(item, own, origin[1])
+                if nested is None or any(
+                    bound.setdefault(key, text) != text for key, text in nested.items()
+                ):
+                    return None
+            else:
+                folded = fold_integer_constant(pattern, self.owner.constants)
+                text = self.resolve(pattern) if folded is None else str(folded[0])
+                if self.owner.canonical(text) != self.owner.canonical(
+                    value.rstrip("uU") if folded is not None else value
+                ) and {text, value} not in ({"0", "false"}, {"1", "true"}):
+                    return None
+        return bound
+
+    def deduce(self, declared, given):
+        """The parameters in ``const Vec<T, N>&`` for an argument of type ``Vec_float_3``.
+
+        ``None`` when ``declared`` names no class template, ``False`` when the argument is not made from it.
+        """
+        pattern, levels = strip_declarator(str(declared))
+        name, patterns = _split_name(pattern)
+        if name not in self.templates or "<" not in pattern:
+            return None
+        text, own = strip_declarator(str(given or ""))
+        text = self.owner.canonical(text)
+        origin = self.origins.get(text)
+        if origin is None or origin[0] != name or own != levels:
+            return False
+        return [
+            (item, value)
+            for item, value in zip(patterns, origin[1])
+            if re.fullmatch(r"[A-Za-z_]\w*", item)
+        ]
+
+    # The program -------------------------------------------------------------------------------------------------
+    def place(self):
+        """Put each structure before its first use and take the class templates out of the program."""
+        if not self.templates:
+            return
+        waiting = {str(item.name): item for item in self.instances}
+        words = {name: _words(item) for name, item in waiting.items()}
+        for items in self.lists:
+            if not any(isinstance(item, (StructNode, FunctionNode)) for item in items):
+                continue
+            result = []
+
+            def emit(item, used, result=result):
+                for name in sorted(used & waiting.keys()):
+                    if name in waiting:
+                        emit(waiting.pop(name), words[name])
+                result.append(item)
+
+            for item in items:
+                if not is_record_template(item):
+                    emit(item, _words(item) if waiting else set())
+            for name in list(waiting):
+                if name in waiting:
+                    emit(waiting.pop(name), words[name])
+            items[:] = result
+        if waiting and self.lists:
+            # A program whose only structures are templates.
+            self.lists[0].extend(waiting.values())

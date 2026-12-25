@@ -28,6 +28,7 @@ class _StructMethodSink:
         self.constructors = []
         self.conversions = []
         self.friends = []
+        self.static_methods = []
 
 
 class CudaStructMethodMixin:
@@ -50,14 +51,16 @@ class CudaStructMethodMixin:
             names = self.__dict__["_struct_method_names"] = set()
         return names
 
-    def begin_struct_methods(self, owner, start_index):
+    def begin_struct_methods(self, owner, start_index, is_template=False):
         """Start keeping the member functions of the struct named ``owner`` declared at ``start_index``.
 
-        A struct that a ``template`` parameter list precedes keeps none: its member functions depend on the
-        template's parameters.
+        A structure with template arguments in its name, or after a ``template`` parameter list, keeps them only
+        when ``is_template`` says that its parameters are known, so that it can be instantiated.
         """
         previous = self.tokens[start_index - 1][0] if start_index > 0 else None
-        keep = "<" not in str(owner) and previous not in {"GREATER_THAN", "SHIFT_RIGHT"}
+        keep = is_template or (
+            "<" not in str(owner) and previous not in {"GREATER_THAN", "SHIFT_RIGHT"}
+        )
         self.struct_method_sinks.append(_StructMethodSink(owner, keep))
 
     def end_struct_methods(self, node):
@@ -68,6 +71,7 @@ class CudaStructMethodMixin:
         node.constructors_kept = sink.keep
         node.conversions = list(sink.conversions)
         node.friends = list(sink.friends)
+        node.static_methods = list(sink.static_methods)
         return node
 
     def parse_friend_function(self):
@@ -105,7 +109,7 @@ class CudaStructMethodMixin:
             else:
                 qualifiers.append(self.current_token[1])
                 self.eat(self.current_token[0])
-        owner = str(sink.owner)
+        owner = str(sink.owner).partition("<")[0]
         if (
             self.current_token != ("IDENTIFIER", owner)
             or self.current_index + 1 >= len(self.tokens)
@@ -206,9 +210,14 @@ class CudaStructMethodMixin:
         name, plain, is_const = self.struct_method_signature_at(
             self.current_index, owner
         )
+        is_static = False
         if name is not None:
             self.struct_method_names.add(name)
-        if sink is not None and sink.keep and plain:
+            if not plain:
+                _name, is_static, _const = self.struct_method_signature_at(
+                    self.current_index, owner, allow_static=True
+                )
+        if sink is not None and sink.keep and (plain or is_static):
             known_functions = set(self.user_function_names)
             function = self.parse_function()
             # A member function's name is not a free function name of the program.
@@ -220,11 +229,17 @@ class CudaStructMethodMixin:
             ):
                 function.struct_method_owner = owner
                 function.struct_method_is_const = is_const
-                sink.methods.append(function)
+                if is_static:
+                    function.qualifiers = list(
+                        dict.fromkeys([*(function.qualifiers or []), "static"])
+                    )
+                    sink.static_methods.append(function)
+                else:
+                    sink.methods.append(function)
             return
         self.skip_struct_method()
 
-    def struct_method_signature_at(self, index, owner):
+    def struct_method_signature_at(self, index, owner, allow_static=False):
         """``(name, plain, is_const)`` of the member function that starts at ``index``.
 
         ``name`` is ``None`` for a constructor, destructor or conversion function, which no member call names, and
@@ -244,6 +259,8 @@ class CudaStructMethodMixin:
             if index == start:
                 break
         for token_type, token_value in tokens[prefix_start:index]:
+            if allow_static and token_type == "STATIC":
+                continue
             if token_type in {"STATIC", "VIRTUAL"} or (
                 token_type == "IDENTIFIER"
                 and token_value in self.STRUCT_METHOD_REJECTED_IDENTIFIERS

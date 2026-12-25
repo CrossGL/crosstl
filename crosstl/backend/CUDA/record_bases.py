@@ -23,7 +23,7 @@ from .record_types import (
 __all__ = ["flatten_base_structures"]
 
 
-def flatten_base_structures(program, refuse) -> dict:
+def flatten_base_structures(program, refuse, language="CUDA") -> dict:
     """Write the bases of the structures of ``program`` into them; return the bases of each derived structure."""
     records, derived = {}, {}
     for struct in getattr(program, "structs", None) or []:
@@ -38,7 +38,7 @@ def flatten_base_structures(program, refuse) -> dict:
             continue
         reason = _flatten(struct, name, bases)
         if reason:
-            refuse(f"CUDA structure '{name}' {reason}")
+            refuse(f"{language} structure '{name}' {reason}")
             continue
         derived[name] = {str(base.name) for base in bases}.union(
             *(derived.get(str(base.name), ()) for base in bases)

@@ -1263,7 +1263,8 @@ class OpenCLCodeGen(
                 for _, member, t in self.struct_fields[name]
             ]
             if not members:
-                refuse(f"structure: '{name}' has no members")
+                # OpenCL C has no structure without members (section 6.3); nothing reads this one.
+                members = [f"{_INDENT}uchar cgl_empty;"]
             lines.append(
                 (cl, "\n".join([f"typedef struct {cl} {{", *members, f"}} {cl};"]))
             )

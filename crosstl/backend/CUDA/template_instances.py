@@ -1,6 +1,6 @@
 """Concrete functions for the CUDA and HIP templates that CrossGL's generic functions cannot stand for.
 
-An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Eight kinds
+An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Nine kinds
 of template have no such form, and a program that used one was refused:
 
 * a kernel template, ``template <typename T> __global__ void scale(T* d)``: CrossGL has no generic entry point. The
@@ -12,6 +12,8 @@ of template have no such form, and a program that used one was refused:
 * a template that sizes an array by a constant it computes from a value parameter, ``constexpr int n = rows(N);``;
 * a template that calls one of those with its own parameters, and one whose argument is an 8-bit floating-point type,
   which :mod:`.minifloats` rewrites by its uses;
+* a template that names a class template, which :mod:`.record_templates` instantiates, and an operator between
+  structures that a template defines;
 * a template that is called with a pointer: SPIR-V, WGSL and HLSL output have to know the type of its elements.
 
 :func:`instantiate_templates` instantiates these as C++ does ([temp.inst]): from every function that is not a
@@ -28,6 +30,7 @@ import re
 
 from ..common_ast import (
     ArrayAccessNode,
+    AssignmentNode,
     BinaryOpNode,
     CastNode,
     FunctionCallNode,
@@ -48,6 +51,7 @@ from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
 from .minifloats import MINIFLOAT
 from .numeric_limits import NUMERIC_LIMITS
+from .record_templates import RecordTemplates, is_record_template, strip_declarator
 
 __all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
 
@@ -136,6 +140,38 @@ def _walk(node):
             pending.extend(reversed(list(vars(current).values())))
 
 
+def _operands_first(node):
+    """Every object below ``node`` in the order of evaluation, operands before the expression that uses them."""
+    seen = set()
+
+    def visit(current):
+        if isinstance(current, (list, tuple)):
+            for item in current:
+                yield from visit(item)
+        elif hasattr(current, "__dict__") and id(current) not in seen:
+            seen.add(id(current))
+            for item in list(vars(current).values()):
+                yield from visit(item)
+            yield current
+
+    yield from visit(node)
+
+
+def _operands(node):
+    """The operands of an operator, or ``None`` for another expression."""
+    if isinstance(node, BinaryOpNode):
+        return [node.left, node.right]
+    if isinstance(node, UnaryOpNode):
+        return [node.operand]
+    if isinstance(node, AssignmentNode):
+        return [node.left, node.right]
+    return None
+
+
+def node_operator(node):
+    return str(getattr(node, "op", None) or getattr(node, "operator", None) or "=")
+
+
 def _is_launch(node):
     return type(node).__name__ == "KernelLaunchNode"
 
@@ -199,8 +235,9 @@ class _Instances:
                     self.requested.append(item.name)
             elif "template" in (getattr(item, "qualifiers", None) or []):
                 self.requested.append(item.name)
-        self.needed = self.needed_templates()
         self.made, self.instances, self.pending = {}, {}, []
+        self.records = RecordTemplates(program, self)
+        self.needed = self.needed_templates()
 
     def needed_templates(self):
         """The names of the templates that CrossGL's generic functions cannot stand for."""
@@ -221,7 +258,9 @@ class _Instances:
             ):
                 needed.add(name)
             elif any(
-                self.reads_limits(function) or self.sizes_by_constants(function)
+                self.reads_limits(function)
+                or self.sizes_by_constants(function)
+                or self.records.mentions(function)
                 for function in functions
             ):
                 needed.add(name)
@@ -281,15 +320,19 @@ class _Instances:
         )
 
     def run(self):
-        if not self.templates:
+        if not self.templates and not self.records.templates:
             return 0
         self.taken = set(source_identifier_names(self.program))
+        if self.records.templates:
+            self.name_records()
         for name in self.requested:
             match = _TEMPLATED.fullmatch(name)
             if match is not None and match["base"] in self.needed:
                 self.instance(match["base"], self.explicit(match), [], None)
         for function in self.functions:
-            if not template_parameters(function) and function.body is not None:
+            if not template_parameters(function) and (
+                function.body is not None or self.records.templates
+            ):
                 self.rewrite(function)
         while self.pending:
             self.rewrite(self.pending.pop(0))
@@ -300,7 +343,67 @@ class _Instances:
                 for kept in self.kept(item)
                 if not self.is_explicit_instantiation(kept)
             ]
-        return len(self.made)
+        self.records.place()
+        return len(self.made) + len(self.records.instances)
+
+    def name_records(self):
+        """Name the instances of class templates in everything but the functions, which :meth:`rewrite` handles."""
+        for items in self.records.lists:
+            for item in items:
+                value = integral_constant_declaration_value(item, self.constants)
+                if value is not None and isinstance(item.name, str):
+                    self.constants.declare(item.name, value)
+        for items in self.records.lists:
+            for item in items:
+                if isinstance(item, FunctionNode) or is_record_template(item):
+                    continue
+                self.records.rewrite(item)
+                self.pending.extend(self.member_functions(item))
+        self.aliases = {
+            name: self.records.resolve(text) for name, text in self.aliases.items()
+        }
+        self.types = TypeReader(self.program)
+        self.types.aliases = self.aliases
+        for items in self.records.lists:
+            for item in items:
+                self.own(item)
+        for item in self.records.instances:
+            self.types.add_record(item)
+            self.own(item)
+
+    def own(self, record):
+        """Tell the type reader which structure the names in the member functions of ``record`` belong to."""
+        for function in self.member_functions(record):
+            self.types.owners[id(function)] = (function, str(record.name))
+
+    @staticmethod
+    def member_functions(record):
+        """The member functions with a body of the structure ``record``, however its parser keeps them."""
+        if not isinstance(record, StructNode):
+            return []
+        return [
+            item
+            for field in (
+                "members",
+                "methods",
+                "static_methods",
+                "constructors",
+                "conversions",
+                "friends",
+            )
+            for item in getattr(record, field, None) or []
+            if isinstance(item, FunctionNode)
+            and item.body is not None
+            and not template_parameters(item)
+        ]
+
+    def added(self, record):
+        """Take in a new instance of a class template."""
+        self.types.add_record(record)
+        self.own(record)
+        self.pending.extend(self.member_functions(record))
+
+    replace_words = staticmethod(lambda text, bound: _replace_words(text, bound))
 
     def kept(self, item):
         """What takes the place of ``item``: its instances, after itself when it stays a template of CrossGL's own."""
@@ -322,7 +425,15 @@ class _Instances:
         self.constants.push()
         try:
             self.declare_locals(function)
-            self.rewrite_calls(function)
+            self.records.rewrite(function)
+            if self.records.templates:
+                for node in _operands_first(function.body):
+                    self.deduce_auto(node, function)
+                    self.rewrite_operator(node, function)
+                    self.rewrite_call(node, function)
+            else:
+                for node in _walk(function.body):
+                    self.rewrite_call(node, function)
         finally:
             self.constants.pop()
 
@@ -343,25 +454,49 @@ class _Instances:
         for name in values:
             self.constants.declare(name, values[name])
 
-    def rewrite_calls(self, function):
-        for node in _walk(function.body):
-            name = _callee(node)
-            base = None if name is None else _base(name)
-            if base not in self.templates:
-                continue
-            match = _TEMPLATED.fullmatch(name)
-            given = self.explicit(match) if match else []
-            arguments = node.args or []
-            types = [self.types.type_of(item, function) for item in arguments]
-            if (
-                base not in self.needed
-                and not self.takes_minifloat([*given, *types])
-                and not any(_pointee(item) for item in types)
-            ):
-                continue
-            made = self.instance(base, given, arguments, function)
-            if made is not None:
-                setattr(node, "kernel_name" if _is_launch(node) else "name", made)
+    def rewrite_call(self, node, function):
+        name = _callee(node)
+        base = None if name is None else _base(name)
+        if base not in self.templates:
+            return
+        match = _TEMPLATED.fullmatch(name)
+        given = self.explicit(match) if match else []
+        arguments = node.args or []
+        types = [self.types.type_of(item, function) for item in arguments]
+        if (
+            base not in self.needed
+            and not self.takes_minifloat([*given, *types])
+            and not any(_pointee(item) for item in types)
+            and not self.takes_record([*given, *types])
+        ):
+            return
+        made = self.instance(base, given, arguments, function)
+        if made is not None:
+            setattr(node, "kernel_name" if _is_launch(node) else "name", made)
+
+    def takes_record(self, types):
+        """Whether one of ``types`` is made from a class template or has member functions, which no generic calls."""
+        names = {strip_declarator(str(item))[0] for item in types if item is not None}
+        return any(
+            name in self.records.origins or self.types.methods.get(name)
+            for name in names
+        )
+
+    def deduce_auto(self, node, function):
+        """Name the structure that ``auto c = a + b;`` declares, which later calls take."""
+        if "auto" in str(getattr(node, "vtype", "")).split() and "value" in vars(node):
+            text = self.types.initializer_type(node, function)
+            if text is not None:
+                node.vtype = re.sub(r"\bauto\b", text, str(node.vtype))
+
+    def rewrite_operator(self, node, function):
+        """Instantiate the operator template that ``node`` uses between structures."""
+        operands = _operands(node)
+        name = None if operands is None else f"operator{node_operator(node)}"
+        if name in self.templates and self.takes_record(
+            [self.types.type_of(item, function) for item in operands]
+        ):
+            self.instance(name, [], operands, function)
 
     @staticmethod
     def takes_minifloat(types):
@@ -378,13 +513,18 @@ class _Instances:
             for item in self.templates[name]
             if caller is None or len(item.params or []) == len(arguments)
         ]
-        if len(candidates) != 1:
+        found = [
+            (item, bound)
+            for item in candidates
+            for bound in [self.bind(item, given, arguments, caller)]
+            if bound is not None
+        ]
+        if len(found) != 1 or (len(candidates) != 1 and not self.records.templates):
             return None
-        template = candidates[0]
-        bound = self.bind(template, given, arguments, caller)
-        if bound is None:
-            return None
+        template, bound = found[0]
         key = (name, len(template.params or []), tuple(map(self.canonical, bound)))
+        if len(candidates) != 1:
+            key = (*key, id(template))
         if key in self.made:
             return self.made[key]
         if len(self.made) >= _MAX_INSTANCES:
@@ -393,7 +533,10 @@ class _Instances:
         if special is None and template.body is None:
             return None
         spelled = re.sub(r"\W+", "_", "_".join([name, *bound])).strip("_")
-        if spelled in self.taken:
+        if re.match(r"operator\s*\W", name):
+            # Operators are found by the types of their operands.
+            spelled = name
+        elif spelled in self.taken:
             spelled = unused_identifier_name(spelled, self.taken)
         self.taken.add(spelled)
         self.made[key] = spelled
@@ -407,6 +550,9 @@ class _Instances:
             clone.qualifiers = [*(clone.qualifiers or []), "inline"]
         names = [item.name for item in template_parameters(template)]
         _substitute(clone, dict(zip(names, bound)))
+        clone.return_type = self.records.resolve(str(clone.return_type))
+        self.records.rewrite(clone.params)
+        self.types.functions.setdefault(spelled, []).append(clone)
         self.instances.setdefault(id(template), []).append(clone)
         self.pending.append(clone)
         return spelled
@@ -437,14 +583,29 @@ class _Instances:
             return None
         bound = {item.name: text for item, text in zip(parameters, given)}
         deduced = {}
+        types = {item.name for item in parameters if item.is_type}
         for parameter, argument in zip(template.params or [], arguments):
-            name, value = self.deduce(_parameter(parameter)[1], argument, caller)
+            declared = _parameter(parameter)[1]
+            if self.records.templates:
+                pairs = self.records.deduce(
+                    declared, self.types.type_of(argument, caller)
+                )
+                if pairs is False:
+                    return None
+                for name, value in pairs or ():
+                    if self.canonical(
+                        deduced.setdefault(name, value)
+                    ) != self.canonical(value):
+                        return None
+                    types.add(name)
+                if pairs is not None:
+                    continue
+            name, value = self.deduce(declared, argument, caller)
             if name is not None and name not in bound and value is not None:
                 if self.canonical(deduced.setdefault(name, value)) != self.canonical(
                     value
                 ):
                     return None
-        types = {item.name for item in parameters if item.is_type}
         bound.update({name: text for name, text in deduced.items() if name in types})
         result = []
         for item in parameters:
@@ -491,16 +652,62 @@ class TypeReader:
     """The source types of expressions, as the parser kept them in declarations."""
 
     def __init__(self, program):
-        self.functions, self.members = {}, {}
-        self._declarations = {}
+        self.functions, self.members, self.methods = {}, {}, {}
+        self._declarations, self._deducing = {}, set()
+        self.aliases, self.owners = {}, {}
         for name in (*_PROGRAM_LISTS, "structs"):
             for item in getattr(program, name, None) or []:
                 if isinstance(item, FunctionNode):
                     self.functions.setdefault(str(item.name), []).append(item)
                 elif isinstance(item, StructNode):
-                    self.members[str(item.name)] = dict(
-                        map(_parameter, getattr(item, "members", None) or [])
-                    )
+                    self.add_record(item)
+
+    def add_record(self, record):
+        """Know the members and member functions of the structure ``record``."""
+        members = getattr(record, "members", None) or []
+        self.members[str(record.name)] = dict(map(_parameter, members))
+        methods = self.methods[str(record.name)] = {}
+        for item in [
+            *members,
+            *(getattr(record, "methods", None) or []),
+            *(getattr(record, "static_methods", None) or []),
+        ]:
+            if isinstance(item, FunctionNode) and not template_parameters(item):
+                methods.setdefault(str(item.name), []).append(item)
+
+    def method_result(self, owner, name, count):
+        """The type that the member function ``name`` of the structure ``owner`` returns, or ``None``."""
+        words = _type_words(owner or "")
+        results = {
+            strip_declarator(str(item.return_type).replace("&", ""))[0]
+            for item in self.methods.get(words[0] if words else "", {}).get(name, ())
+            if len(item.params or []) == count and "*" not in str(item.return_type)
+        }
+        return results.pop() if len(results) == 1 else None
+
+    def operator_result(self, node, caller):
+        """The type of an operator on structures, or ``None`` when no structure is an operand."""
+        operands = _operands(node)
+        types = [self.type_of(item, caller) for item in operands]
+        if not any(
+            _type_words(text or "")[:1] and _type_words(text)[0] in self.members
+            for text in types
+        ):
+            return None
+        name = f"operator{node_operator(node)}"
+        found = self.method_result(types[0], name, len(operands) - 1)
+        if found is not None:
+            return found
+        wanted = [_record_words(text) for text in types]
+        results = {
+            _record_words(item.return_type)[0]
+            for item in self.functions.get(name, ())
+            if not template_parameters(item)
+            and _record_words(item.return_type)
+            and [_record_words(_parameter(part)[1]) for part in item.params or []]
+            == wanted
+        }
+        return results.pop() if len(results) == 1 else None
 
     def type_of(self, node, caller):
         """The type of the operand ``node`` in ``caller``, or ``None``."""
@@ -517,7 +724,8 @@ class TypeReader:
         if isinstance(node, CastNode):
             return str(node.target_type)
         if isinstance(node, ArrayAccessNode):
-            return _pointee(self.type_of(node.array, caller))
+            array = self.type_of(node.array, caller)
+            return _pointee(array) or self.method_result(array, "operator[]", 1)
         if isinstance(node, MemberAccessNode):
             owner = _type_words(self.type_of(node.object, caller) or "")
             return self.members.get(owner[0] if owner else "", {}).get(str(node.member))
@@ -525,6 +733,10 @@ class TypeReader:
             return self.type_of(node.true_expr, caller)
         if isinstance(node, FunctionCallNode):
             return self.result_type(node, caller)
+        if isinstance(node, (BinaryOpNode, UnaryOpNode)) and node.op != "&":
+            result = self.operator_result(node, caller)
+            if result is not None:
+                return result
         if isinstance(node, UnaryOpNode):
             inner = self.type_of(node.operand, caller)
             if node.op == "*":
@@ -555,15 +767,51 @@ class TypeReader:
             ]:
                 by_name.setdefault(_parameter(item)[0], []).append(item)
             known = self._declarations[id(caller)] = (caller, by_name)
-        found = {_parameter(item)[1] for item in known[1].get(name, ())}
+        if name not in known[1] and id(caller) in self.owners:
+            owner = self.owners[id(caller)][1]
+            return owner if name == "this" else self.members.get(owner, {}).get(name)
+        found = {
+            (
+                self.initializer_type(item, caller)
+                if "auto" in _parameter(item)[1].split()
+                else _parameter(item)[1]
+            )
+            for item in known[1].get(name, ())
+        }
         if len(found) != 1:
             return None
-        vtype = found.pop().strip()
+        vtype = (found.pop() or "auto").strip()
+        vtype = self.aliases.get(vtype, vtype)
         return None if "auto" in vtype.split() else vtype
+
+    def initializer_type(self, item, caller):
+        """The type of the structure that ``auto c = a + b;`` declares, or ``None``."""
+        if getattr(item, "value", None) is None or id(item) in self._deducing:
+            return None
+        self._deducing.add(id(item))
+        try:
+            text = self.type_of(item.value, caller)
+        finally:
+            self._deducing.discard(id(item))
+        words = _type_words(text or "")
+        return words[0] if len(words) == 1 and words[0] in self.members else None
 
     def result_type(self, node, caller):
         """The type of a call of a function of the program, or of a conversion such as ``float(x)``."""
+        if isinstance(node.name, MemberAccessNode):
+            owner = self.type_of(node.name.object, caller)
+            return self.method_result(
+                owner, str(node.name.member), len(node.args or [])
+            )
         name = str(node.name)
+        if name in self.members:
+            return name
+        owner, _, member = name.rpartition("::")
+        if owner in self.members:
+            return self.method_result(owner, member, len(node.args or []))
+        if id(caller) in self.owners and name not in self.functions:
+            owner = self.owners[id(caller)][1]
+            return self.method_result(owner, name, len(node.args or []))
         if name in _TYPE_NAMES or MINIFLOAT.fullmatch(name):
             return name
         functions = [
@@ -589,6 +837,10 @@ def _type_words(text):
     text = re.sub(r"(&&|[*&])", r" \1 ", str(text))
     skipped = ("const", "volatile", "__restrict__", "__restrict", "restrict")
     return [word for word in text.split() if word not in skipped]
+
+
+def _record_words(text):
+    return [word for word in _type_words(text or "") if word not in ("&", "&&")]
 
 
 def _pointee(text):

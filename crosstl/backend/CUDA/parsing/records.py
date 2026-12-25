@@ -161,6 +161,9 @@ class CudaRecordMixin:
 
     def parse_struct(self):
         struct_index = self.current_index
+        pending = getattr(self, "pending_template_header", None)
+        is_template = pending is not None and pending[1] == struct_index
+        template_parameters = self.take_template_header(struct_index)
         aggregate_type = self.eat(self.current_token[0])[1]
         attributes = self.parse_cuda_struct_attribute_prefix()
         name = self.parse_name_component()
@@ -169,20 +172,21 @@ class CudaRecordMixin:
         self.struct_names.add(name)
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
-            return self.mark_union(
-                StructNode(name, [], attributes=attributes), aggregate_type
-            )
+            node = StructNode(name, [], attributes=attributes)
+            node.template_parameters = template_parameters
+            return self.mark_union(node, aggregate_type)
         bases = []
         if self.current_token[0] == "COLON":
             bases = self.skip_struct_inheritance_clause()
         self.eat("LBRACE")
-        self.begin_struct_methods(name, struct_index)
+        self.begin_struct_methods(name, struct_index, is_template)
         try:
             members = self.parse_struct_members()
         finally:
             node = self.end_struct_methods(StructNode(name, [], attributes=attributes))
         node.members = members
         node.base_classes = bases
+        node.template_parameters = template_parameters
         self.eat("RBRACE")
         self.eat("SEMICOLON")
 
@@ -195,6 +199,8 @@ class CudaRecordMixin:
         while self.current_token[0] not in {"LBRACE", "EOF"}:
             name = self.eat(self.current_token[0])[1]
             if name in self.struct_names:
+                if self.current_token[0] == "LESS_THAN":
+                    name += self.parse_template_suffix()
                 bases.append(name)
         return bases
 

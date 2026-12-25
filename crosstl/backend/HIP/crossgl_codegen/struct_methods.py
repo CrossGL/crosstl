@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import re
 
+from ...CUDA.record_bases import flatten_base_structures
 from ...CUDA.record_operators import lower_record_operators
 from ...CUDA.struct_methods import StructMethodDialect, lower_struct_methods
 from ..HipAst import (
@@ -150,8 +151,22 @@ def _lowers_member_functions(record):
     return not (
         getattr(record, "is_union", False)
         or getattr(record, "is_record_template", False)
-        or getattr(record, "base_classes", None)
+        or any(isinstance(base, dict) for base in getattr(record, "base_classes", ()))
     )
+
+
+def _name_bases(record, records):
+    """Give the bases of ``record`` by name when each is one of ``records`` that has its member functions lowered."""
+    bases = getattr(record, "base_classes", None) or []
+    known = {str(item.name) for item in records if _lowers_member_functions(item)}
+    names = [str(base["type"]) for base in bases if isinstance(base, dict)]
+    if (
+        bases
+        and len(names) == len(bases)
+        and known.issuperset(names)
+        and not any(base["is_virtual"] for base in bases)
+    ):
+        record.base_classes = names
 
 
 def lower_hip_struct_methods(program, refuse, builtin=()):
@@ -197,6 +212,7 @@ def lower_hip_struct_methods(program, refuse, builtin=()):
         elif _is_record(statement) and statement.name not in {
             record.name for record in records
         }:
+            _name_bases(statement, records)
             # A record whose member functions stay unlowered is still given to the pass, with none, so that a
             # call of one is refused rather than kept as a member call.
             statement.methods = [
@@ -218,7 +234,8 @@ def lower_hip_struct_methods(program, refuse, builtin=()):
             records.append(statement)
     view = _ProgramView(statements, records, method_names)
     try:
-        lower_record_operators(view, refuse, "HIP", builtin)
+        derived = flatten_base_structures(view, refuse, "HIP")
+        lower_record_operators(view, refuse, "HIP", builtin, derived)
         inserted = lower_struct_methods(view, refuse, HIP_STRUCT_METHODS)
     finally:
         for record in records:

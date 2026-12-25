@@ -19,8 +19,9 @@ class HipAliasMixin:
             declaration.template_parameters = parameters
         for record in declaration if isinstance(declaration, list) else [declaration]:
             if isinstance(record, StructNode):
-                # The member functions of a record template depend on its parameters, so the importer keeps none.
+                # The member functions of a record template depend on its parameters: only its instances have any.
                 record.is_record_template = True
+                record.template_parameters = parameters or None
         return declaration
 
     def parse_template_prefixed_declaration_body(self):

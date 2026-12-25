@@ -12,7 +12,7 @@ import re
 
 from ..common_ast import FunctionNode, MemberAccessNode, VariableNode
 from .keyword_renames import source_identifier_names
-from .record_types import parameter_name, walk
+from .record_types import base_names, parameter_name, walk
 
 __all__ = [
     "hoist_static_members",
@@ -95,8 +95,8 @@ def _hoist(program, structs, declared, literals=False):
     for struct in structs:
         owner = str(struct.name)
         names = owned.setdefault(owner, {})
-        for base in getattr(struct, "base_classes", None) or []:
-            names.update(owned.get(str(base), {}))
+        for base in base_names(struct):
+            names.update(owned.get(base, {}))
         kept = []
         for member in struct.members:
             if not is_static_member(member) or not _is_constant(
@@ -188,7 +188,14 @@ def _strings(value):
 def _rewrite_in_structure(struct, names):
     """Write the constants for the bare names that the declarations and member functions of ``struct`` read."""
     functions = []
-    for field in ("members", "methods", "constructors", "conversions", "friends"):
+    for field in (
+        "members",
+        "methods",
+        "static_methods",
+        "constructors",
+        "conversions",
+        "friends",
+    ):
         for item in getattr(struct, field, None) or []:
             if isinstance(item, FunctionNode):
                 functions.append(item)

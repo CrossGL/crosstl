@@ -423,17 +423,7 @@ class _Operators:
         if element is not None:
             if words.endswith("*"):
                 return value
-            if self.constructors(element) is None:
-                return self.aggregate_elements(words, element, value)
-            if isinstance(value, InitializerListNode):
-                value.elements = [
-                    self.initial_value(element, item) for item in value.elements
-                ]
-            elif value is None and self.default_constructor(element) is not None:
-                self.refuse(
-                    f"declares an array of '{element}', whose constructor each element would call"
-                )
-            return value
+            return self.elements(words, element, value)
         if self.constructors(words) is None:
             if value is None:
                 return self.implicit_value(words, value)
@@ -494,23 +484,33 @@ class _Operators:
         if getattr(record, "is_union", False):
             return False
         return any(
-            getattr(member, "value", None) is not None
-            or self.default_constructor(str(member.vtype)) is not None
-            or (
-                self.constructors(str(member.vtype)) is None
-                and self.types.record_of(str(member.vtype)) not in (None, record.name)
-                and self.sets_members(
-                    self.types.records[self.types.record_of(str(member.vtype))]
-                )
-            )
+            getattr(member, "value", None) is not None or self.is_set(str(member.vtype))
             for member in getattr(record, "members", None) or []
             if isinstance(member, VariableNode) and not is_static_member(member)
         )
 
-    def aggregate_elements(self, vtype, element, value):
-        """``value`` as the initializer of the array ``vtype`` of structures that no constructor of the program makes."""
+    def is_set(self, vtype):
+        """Whether an object of type ``vtype``, or an element of that array, has a value when nothing initializes it."""
+        if "*" in type_words(vtype) or "&" in type_words(vtype):
+            return False
+        element = self.types.element(self.types.resolved(type_words(vtype)))
+        if element is not None:
+            return self.is_set(element)
+        if self.constructors(vtype) is not None:
+            return self.default_constructor(vtype) is not None
+        record = self.types.records.get(self.types.record_of(vtype) or "")
+        return record is not None and self.sets_members(record)
+
+    def elements(self, vtype, element, value):
+        """``value`` as the initializer of the array ``vtype`` of structures."""
         record = self.types.records.get(self.types.record_of(element) or "")
-        if record is None or not self.sets_members(record):
+        if record is None or not self.is_set(element):
+            if self.constructors(element) is not None and isinstance(
+                value, InitializerListNode
+            ):
+                value.elements = [
+                    self.initial_value(element, item) for item in value.elements
+                ]
             return value
         extent = re.search(r"\[\s*(\d+)\s*\]|\[\s*\]", vtype)
         count = None if extent is None else extent[1] or 0
@@ -526,7 +526,7 @@ class _Operators:
         ):
             self.refuse(
                 f"declares an array of '{record.name}' without a value for each element, whose members have default "
-                "values"
+                "values or whose constructor each element would call"
             )
             return value
         missing = int(count) - len(value.elements)
@@ -690,7 +690,7 @@ class _Operators:
         ):
             return False
         if not parameters and not initializers:
-            return not any(self.default_constructor(field) for field in fields.values())
+            return not any(self.is_set(field) for field in fields.values())
         if count is not None and count != len(parameters):
             return False
         return [
@@ -744,18 +744,24 @@ class _Operators:
                 first.extend(self.initialized(place, vtype, list(given[name])))
             elif value is not None:
                 first.append(AssignmentNode(place, copy.deepcopy(value)))
-            elif self.default_constructor(vtype) is not None or (
-                self.constructors(vtype) is None
-                and self.types.record_of(vtype) is not None
-                and self.sets_members(self.types.records[self.types.record_of(vtype)])
-            ):
-                made = self.initial_value(vtype, None)
-                if made is not None:
-                    first.append(AssignmentNode(place, made))
+            elif self.is_set(vtype):
+                first.extend(self.assigned(place, self.initial_value(vtype, None)))
         function.body = [*first, *_statements(function.body)]
         function.struct_constructor = True
         function.return_type = record
         return True
+
+    def assigned(self, place, value):
+        """The assignments that give ``place`` the ``value`` of an object that nothing initializes."""
+        if not isinstance(value, InitializerListNode):
+            return [] if value is None else [AssignmentNode(place, value)]
+        return [
+            assignment
+            for index, item in enumerate(value.elements)
+            for assignment in self.assigned(
+                ArrayAccessNode(copy.deepcopy(place), str(index)), item
+            )
+        ]
 
     def initialized(self, place, vtype, arguments):
         """The assignments that ``: member(arguments)`` makes to ``place``."""
