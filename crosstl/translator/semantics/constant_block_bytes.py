@@ -13,6 +13,10 @@ OpenGL output gives narrow members 32 bits, as it does in storage buffers, unles
 
 :func:`read_constant_block_bytes` declares such a block as the 32-bit words of the same bytes and writes each read of
 a member on them, as :mod:`.memory_views` does for storage buffers.
+
+The Metal importer marks a reference whose members MSL places elsewhere than std140 does. In
+``struct Args { float4 scale; half bias; }`` every member starts at the same byte in both, but a target that gives
+``bias`` 32 bits reads the two bytes after it too, so :func:`mark_narrow_references` marks such a reference as well.
 """
 
 from __future__ import annotations
@@ -21,12 +25,17 @@ import copy
 
 from .. import ast as A
 from ..codegen.glsl_block_layout import declared_buffer_layout
-from .hub_types import iter_structs, type_from_node
+from .constant_reference_layouts import (
+    is_constant_reference,
+    is_stage_entry,
+    stage_entry_ids,
+)
+from .hub_types import BOOL, iter_functions, iter_structs, type_from_node
 from .memory_pointers import lowered_program
 from .memory_views import layout_rules
 from .narrow_storage import keeps_source_layout
 
-__all__ = ["TARGETS", "read_constant_block_bytes"]
+__all__ = ["TARGETS", "mark_narrow_references", "read_constant_block_bytes"]
 
 TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
 
@@ -45,6 +54,34 @@ def _is_narrow(value_type, structs, active=()):
         _is_narrow(member.member_type, structs, (*active, name))
         for member in structs[name].members
     )
+
+
+def mark_narrow_references(program, target, source="") -> None:
+    """Mark the constant references of ``program`` that hold narrow values with the layout of MSL."""
+    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+        return
+    if layout_rules(source) != "metal":
+        return
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    entries = stage_entry_ids(program)
+    for function in iter_functions(program):
+        if not is_stage_entry(function, entries):
+            continue
+        for parameter in function.parameters or []:
+            if not is_constant_reference(parameter):
+                continue
+            held = parameter.param_type.referenced_type
+            value = type_from_node(held)
+            if (
+                (value is None or value.scalar != BOOL)  # see bool_storage.py
+                and declared_buffer_layout(parameter.attributes) is None
+                and not getattr(parameter.param_type, "is_mutable", False)
+                and _is_narrow(held, structs)
+            ):
+                parameter.attributes = [
+                    *(parameter.attributes or []),
+                    A.AttributeNode("buffer_layout", [A.IdentifierNode("metal")]),
+                ]
 
 
 def _narrow_blocks(program):

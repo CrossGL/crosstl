@@ -49,6 +49,7 @@ from ..linked_varyings import locate_tessellation_varyings
 from ..memory_pointers import lower_memory_pointers
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_primitive_inputs import mark_primitive_inputs
+from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_simd_group_width import require_metal_simd_group_width
@@ -59,6 +60,7 @@ from ..object_pointers import resolve_object_pointers
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..pointer_members import split_pointer_members
 from ..private_views import lower_private_views
+from ..program_words import WAVE_WORDS
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
@@ -76,6 +78,7 @@ from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
 from ..triangle_corners import read_triangle_corners
+from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
 from ..unread_control_points import declare_unread_control_points
 from ..vertex_input_positions import attribute_vertex_input_positions
@@ -105,13 +108,15 @@ def run(program, report, entry_point=None) -> None:
     spell_slang_vertex_indices(program, report.target)
     return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
+    lower_metal_dispatch_inputs(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target)
-    lower_metal_lane_functions(program, report.target)
-    lower_missing_wave_operations(program, report.target)
-    if report.target == "wgsl":
-        # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
-        lower_partitioned_wave_operations(program, report.target)
-        lower_wave_rotations(program, report.target)
+    if report.may_use_part(*WAVE_WORDS):
+        lower_metal_lane_functions(program, report.target)
+        lower_missing_wave_operations(program, report.target)
+        if report.target == "wgsl":
+            # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
+            lower_partitioned_wave_operations(program, report.target)
+            lower_wave_rotations(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
@@ -139,6 +144,7 @@ def run(program, report, entry_point=None) -> None:
     # Values read from words are unpacked with functions that some targets lack.
     define_builtin_functions(program, report.target)
     split_unions_after_pointers(program, report.target)
+    read_union_lanes(program, report.target)
     resolve_object_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
@@ -165,7 +171,8 @@ def run(program, report, entry_point=None) -> None:
     declare_task_payload_storage(program, report.target)
     lower_wgsl_mesh_stages(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
-    read_triangle_corners(program, report.target)
+    if report.may_use_part("triangle"):
+        read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
     lower_wgsl_ray_stages(program, report.target)

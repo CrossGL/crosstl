@@ -1,11 +1,11 @@
 """Minimum-LOD clamped texture sampling, refused for targets whose emitters cannot attach the clamp to a sample.
 
 CrossGL's ``textureClamp`` family (:mod:`crosstl.translator.codegen.texture_lod_clamp`) is lowered by the HLSL,
-MSL, desktop GLSL, SPIR-V and Slang emitters. The other targets used to print the CrossGL call verbatim, which no target
-compiler accepts. :func:`refuse_texture_lod_clamp` refuses them before generation with
+MSL, desktop GLSL, SPIR-V and Slang emitters, and by :mod:`.glsl_es_level_clamps` for GLSL ES and WebGL. The other
+targets used to print the CrossGL call verbatim, which no target compiler accepts.
+:func:`refuse_texture_lod_clamp` refuses them before generation with
 :class:`~crosstl.translator.codegen.texture_lod_clamp.TextureLodClampUnsupportedError`:
 
-* GLSL ES 3.00 (WebGL 2) has no clamped sampling functions; GL_ARB_sparse_texture_clamp is desktop OpenGL only.
 * WGSL's sampling built-ins take no minimum-LOD operand (WGSL section 17.7); WebGPU sets the clamp as sampler state
   (``GPUSamplerDescriptor.lodMinClamp``), shared by every sample through that sampler.
 * CUDA and HIP texture fetches take no minimum-LOD operand either; the clamp is texture object state
@@ -25,7 +25,7 @@ from .rewrite import child_slots, get_child
 
 __all__ = ["LOD_CLAMP_TARGETS", "refuse_texture_lod_clamp"]
 
-# Targets whose emitters lower the clamp (GLSL ES profiles of "opengl" are refused by its version requirements).
+# Targets whose emitters lower the clamp.
 LOD_CLAMP_TARGETS = frozenset(
     {
         "directx",
@@ -36,15 +36,12 @@ LOD_CLAMP_TARGETS = frozenset(
         "vulkan",
         "spirv",
         "slang",
+        "webgl",
         "cgl",
         "crossgl",
     }
 )
 _REASONS = {
-    "webgl": (
-        "GLSL ES 3.00 has no clamped sampling functions, and GL_ARB_sparse_texture_clamp is a desktop OpenGL "
-        "extension"
-    ),
     "wgsl": (
         "WGSL sampling built-ins take no minimum-LOD operand; WebGPU sets the clamp as sampler state "
         "(GPUSamplerDescriptor.lodMinClamp), shared by every sample through the sampler"

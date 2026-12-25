@@ -76,6 +76,7 @@ from .enum_utils import (
     enum_value_expression,
     generic_enum_specialized_type_name,
 )
+from .fixed_sampler_contracts import fixed_sampler_records, with_slang_fixed_samplers
 from .fragment_output_targets import frag_data_attachment_index
 from .generic_function_utils import (
     generic_function_call_name,
@@ -550,7 +551,7 @@ class SlangCodeGen(
         finally:
             self.slang_foreign_type_names = None
         refuse_written_generic_pointers(code, self.refuse_lowering, "Slang")
-        return code
+        return with_slang_fixed_samplers(code, fixed_sampler_records(ast), ast)
 
     def collect_function_tables(self, ast):
         """Set what the generator knows of the program's functions before it writes any of them."""
