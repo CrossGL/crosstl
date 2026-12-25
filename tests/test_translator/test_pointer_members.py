@@ -312,3 +312,12 @@ def test_conditional_pointers_in_hlsl_become_one_index(tmp_path):
     )
     code = _translate(tmp_path, "metal", "", once, "directx")
     assert code.count("n++") == 1 and "float*" not in code
+
+
+@pytest.mark.parametrize("target", ["slang", "rust"])
+def test_a_structure_that_keeps_its_pointers_is_refused(tmp_path, target):
+    # The assignment drops the ``const`` of the pointer, which Metal rejects, so the structure stays as it is.
+    declarations = "struct Cursor { const device float* src; device float* dst; };"
+    body = "Cursor c{in, out}; c.dst = c.src; out[i] = c.src[i];"
+    with pytest.raises(ValueError, match="pointer"):
+        _translate(tmp_path, "metal", declarations, body, target)

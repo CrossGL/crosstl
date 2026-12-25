@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import crosstl
 from crosstl.project import (
     ProjectConfig,
     build_native_loader_dispatch_request,
@@ -226,6 +227,21 @@ def test_float_minimum_changes_the_element(tmp_path, target):
     written = kernel_values(tmp_path, source, target, buffers, 4)
     assert written[3] == results[1:5]
     assert written[1] == [1.0, *map(min, results[1:5], values), 1.0]
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_atomics_on_a_readonly_buffer_are_refused(tmp_path, target):
+    path = tmp_path / "kernel.metal"
+    path.write_text("""#include <metal_stdlib>
+using namespace metal;
+kernel void run(const device atomic_int* a [[buffer(0)]], device int* out [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+  out[i] = atomic_fetch_add_explicit(&a[i], 1, memory_order_relaxed);
+}""")
+    with pytest.raises(
+        ValueError, match="read-write|readonly|RWStructuredBuffer|read_write"
+    ):
+        crosstl.translate(str(path), backend=target, format_output=False)
 
 
 @pytest.mark.parametrize("target", ("directx", "opengl"))
