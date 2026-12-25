@@ -44,11 +44,15 @@ from .rewrite import call, clone, is_pure, set_child
 from .sampler_states import decode_sampler_state, is_sampler_constructor
 from .scoped_walk import ScopedWalker, program_stages
 
-__all__ = ["write_fixed_sampler_reads"]
+__all__ = ["READ_HELPER_PREFIX", "write_fixed_sampler_reads"]
 
-_PREFIX = "cgl_rule_sampler_"
+# The functions this pass adds; none has a side effect.
+READ_HELPER_PREFIX = "cgl_rule_sampler_"
 _MARK = "fixed-sampler-read"
-_TEXTURE = re.compile(r"(?P<kind>[iu]?)texture(?P<rank>[123])D(?P<array>Array)?")
+# A depth texture (``texture2DShadow``) read through a sampler that does not compare gives its texels too.
+_TEXTURE = re.compile(
+    r"(?P<kind>[iu]?)texture(?P<rank>[123])D(?P<array>Array)?(?:Shadow)?"
+)
 _READS = {"texture": 3, "textureLod": 4}
 _DIRECT3D = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 _LANES = "xyz"
@@ -295,7 +299,7 @@ class _Reads(ScopedWalker):
         if len(values) > 1:
             body = f"{_INTS[shape.lanes]}({', '.join(values)})"
         filtering = "nearest" if corner is None else "linear"
-        name = _PREFIX + self.key(state, shape, filtering, *axes)
+        name = READ_HELPER_PREFIX + self.key(state, shape, filtering, *axes)
         return self.define(
             name,
             f"{_INTS[shape.lanes]} {name}({self.parameters(shape, corner)}) {{\n"
@@ -317,7 +321,7 @@ class _Reads(ScopedWalker):
             lane for address, lane in zip(addresses, _LANES) if address in _BORDERS
         )
         filtering = "nearest" if corner is None else "linear"
-        name = _PREFIX + self.key(state, shape, filtering, "inside", axes)
+        name = READ_HELPER_PREFIX + self.key(state, shape, filtering, "inside", axes)
         return self.define(
             name,
             f"bool {name}({self.parameters(shape, corner)}) {{\n"
@@ -325,7 +329,7 @@ class _Reads(ScopedWalker):
         )
 
     def weight_function(self, state, shape):
-        name = _PREFIX + self.key(state, shape, "weight")
+        name = READ_HELPER_PREFIX + self.key(state, shape, "weight")
         ranked = _FLOATS[shape.rank]
         product = " * ".join(f"w{lane}" for lane in _lanes(shape.rank))
         return self.define(
@@ -338,7 +342,7 @@ class _Reads(ScopedWalker):
         )
 
     def axis(self, kind):
-        name = f"{_PREFIX}axis_{kind}"
+        name = f"{READ_HELPER_PREFIX}axis_{kind}"
         return self.define(
             name, f"int {name}(float c, int size) {{\n    {_AXES[kind]}\n}}"
         )
@@ -370,41 +374,51 @@ def _border(state, shape):
     )
 
 
-def _remove_unread_samplers(program, names):
-    """Drop the declarations of the samplers ``names`` that no read uses any more."""
-    used = {
+def _read_names(root, owner=None, field=None):
+    return {
         node.name
-        for node, *_ in ordered_nodes(program)
+        for node, *_ in ordered_nodes(root, owner, field)
         if isinstance(node, A.IdentifierNode)
     }
 
-    def unread(node):
-        return node.name in names and node.name not in used
 
-    lists = [program.global_variables]
-    lists += [stage.local_variables for stage in program_stages(program)]
-    for declarations in lists:
+def _remove_unread_samplers(program, names):
+    """Drop the declarations of the samplers ``names`` that no read uses any more.
+
+    A sampler declared in a function is only read there, so a function's reads decide about its own samplers.
+    """
+
+    def drop(declarations, used, is_fixed):
         declarations[:] = [
             node
             for node in declarations
-            if fixed_declaration_state(node) is None or not unread(node)
+            if not (is_fixed(node) and node.name in names and node.name not in used)
         ]
-    constants = getattr(program, "constants", None) or []
-    constants[:] = [
-        node
-        for node in constants
-        if not is_sampler_type(getattr(node, "const_type", None)) or not unread(node)
-    ]
-    removals = [
-        (getattr(owner, field), node)
-        for function in iter_functions(program)
-        for node, owner, field, key in ordered_nodes(function.body, function, "body")
-        if key is not None
-        and fixed_declaration_state(node) is not None
-        and unread(node)
-    ]
-    for statements, node in removals:
-        statements[:] = [item for item in statements if item is not node]
+
+    def is_declaration(node):
+        return fixed_declaration_state(node) is not None
+
+    used = _read_names(program)
+    drop(program.global_variables, used, is_declaration)
+    for stage in program_stages(program):
+        drop(stage.local_variables, used, is_declaration)
+    drop(
+        getattr(program, "constants", None) or [],
+        used,
+        lambda node: is_sampler_type(getattr(node, "const_type", None)),
+    )
+    for function in iter_functions(program):
+        used = _read_names(function.body, function, "body")
+        removals = {
+            id(statements): statements
+            for node, owner, field, key in ordered_nodes(
+                function.body, function, "body"
+            )
+            if key is not None and is_declaration(node)
+            for statements in [getattr(owner, field)]
+        }
+        for statements in removals.values():
+            drop(statements, used, is_declaration)
 
 
 def write_fixed_sampler_reads(program, target) -> int:
