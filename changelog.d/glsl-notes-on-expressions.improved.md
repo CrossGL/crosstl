@@ -1,0 +1,1 @@
+GLSL output of large compute shaders takes about 40% less time. The ranges of variables that the generator notes on each expression no longer slow down every walk over the program, and the names of the built-in functions that a program calls are reserved before it is written.
