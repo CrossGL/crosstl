@@ -8,6 +8,7 @@ Metal's own. The storage a cast views must also have the width the source declar
 
 from __future__ import annotations
 
+import re
 import struct
 
 import pytest
@@ -137,9 +138,9 @@ def _refusal(source):
             "@custom_layout struct Pair { uint a; uint b; }",
             "target-lowering-unavailable",
         ),
-        ("struct Pair { device float* a; uint b; }", "target-layout-unproven"),
+        ("struct Pair { sampler a; uint b; }", "target-layout-unproven"),
     ],
-    ids=("unknown-attribute", "pointer-member"),
+    ids=("unknown-attribute", "sampler-member"),
 )
 def test_records_without_a_known_layout_are_refused(record, reason):
     error = _refusal(f"""shader main {{
@@ -150,6 +151,17 @@ def test_records_without_a_known_layout_are_refused(record, reason):
     }}
 }}""")
     assert (error.target_type, error.reason) == ("Pair", reason)
+
+
+def test_a_record_with_a_pointer_member_keeps_its_cast():
+    metal = MetalCodeGen().generate(parse("""shader main {
+    struct Pair { device float* a; uint b; }
+    uint read(const device uint* words) {
+        const device Pair* view = (const device Pair*)words;
+        return view.b;
+    }
+}"""))
+    assert re.search(r"reinterpret_cast<const device Pair ?\*>\(words\)", metal), metal
 
 
 @pytest.mark.parametrize(

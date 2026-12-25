@@ -61,16 +61,6 @@ CASES = {
         "(++offset) + view.data",
     ),
 }
-FOREIGN_DIAGNOSTICS = {
-    (
-        "conditional-pointer",
-        "directx",
-    ): "project.translate.directx-resource-pointer-parameter-unsupported",
-    (
-        "conditional-pointer",
-        "opengl",
-    ): "project.translate.opengl-storage-pointer-unsupported",
-}
 
 
 def source(case):
@@ -228,12 +218,6 @@ def test_project_preserves_pointer_offset_calls(tmp_path, target, scoped, case):
         ),
         format_output=False,
     ).to_json()
-    unsupported = FOREIGN_DIAGNOSTICS.get((case, target))
-    if unsupported:
-        assert report["summary"]["failedCount"] == 1
-        assert [item["code"] for item in report["diagnostics"]] == [unsupported]
-        assert not any(item["status"] == "translated" for item in report["artifacts"])
-        return
     assert not report["diagnostics"], report["diagnostics"]
     (artifact,) = report["artifacts"]
     assert artifact["status"] == "translated"
@@ -321,15 +305,8 @@ def _request(root, target, case):
     return original, request, expected
 
 
-@pytest.mark.parametrize(
-    "case,target",
-    [
-        (case, target)
-        for case in CASES
-        for target in ("metal", "directx", "opengl")
-        if (case, target) not in FOREIGN_DIAGNOSTICS
-    ],
-)
+@pytest.mark.parametrize("target", ("metal", "directx", "opengl"))
+@pytest.mark.parametrize("case", CASES)
 def test_pointer_offsets_compile(tmp_path, target, case):
     tool = {"metal": "xcrun", "directx": "dxc", "opengl": "glslangValidator"}[target]
     if not shutil.which(tool):
@@ -339,20 +316,7 @@ def test_pointer_offsets_compile(tmp_path, target, case):
     assert module.is_file() and module.stat().st_size
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        case
-        for case in CASES
-        if (
-            case,
-            {"darwin": "metal", "win32": "directx", "linux": "opengl"}.get(
-                sys.platform
-            ),
-        )
-        not in FOREIGN_DIAGNOSTICS
-    ],
-)
+@pytest.mark.parametrize("case", CASES)
 def test_pointer_offsets_execute_natively(tmp_path, case):
     if os.environ.get(REQUIRE_ENV) != "1":
         pytest.skip(f"set {REQUIRE_ENV}=1 for required pointer-offset execution")

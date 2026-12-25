@@ -1,0 +1,1 @@
+CUDA and HIP kernel templates are read: each version that the program launches or instantiates becomes an entry point, such as `scale_float`. Function templates with explicit specializations, with a function as an argument or with a default value are read the same way.

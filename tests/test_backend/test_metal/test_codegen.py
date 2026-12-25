@@ -2641,7 +2641,7 @@ def test_codegen_texture_sample_compare_array_options_roundtrip():
     )
 
 
-def test_codegen_depth_array_sample_compare_bias_option_from_msl_spec_is_diagnostic():
+def test_codegen_depth_array_sample_compare_bias_option_from_msl_spec():
     # Provenance: Apple Metal Shading Language Specification, section 6.13.10
     # "2D depth texture array", version 2025-10-23. The documented overload is
     # sample_compare(sampler, float2 coord, uint array, float compare, lod_options).
@@ -2656,15 +2656,12 @@ def test_codegen_depth_array_sample_compare_bias_option_from_msl_spec_is_diagnos
             shadowSampler, uv, layer, compare, bias(lodBias));
     }
     """
-    crossgl, message = metal_import_partial_output(convert, code)
+    crossgl = convert(code)
 
     assert (
-        "Metal depth compare LOD option bias on shadowMap: CrossGL depth compares "
-        "have no bias operand"
-    ) in message
-    assert "textureCompare(shadowMap, shadowSampler, uv, layer, compare" not in crossgl
-    assert "bias(lodBias)" not in crossgl
-    assert "unsupported" not in crossgl
+        "textureCompare(shadowMap, shadowSampler, vec3(uv, layer), compare, lodBias)"
+        in crossgl
+    )
 
 
 def test_codegen_texture_sample_bias_and_gradient_options_roundtrip():
@@ -6975,7 +6972,8 @@ def test_codegen_sizeof_and_cast():
     """
     result = convert(code)
     assert "int a = 4;" in result
-    assert "alignof(float4)" in result
+    assert "int b = 16;" in result
+    assert "alignof(" not in result
     assert "int c = 16;" in result
     assert "int d = 2;" in result
     assert "int e = 32;" in result
@@ -6986,7 +6984,7 @@ def test_codegen_sizeof_and_cast():
 def test_codegen_rejects_sizeof_known_aggregate_without_layout_contract():
     code = """
     struct Payload {
-        alignas(16) float value;
+        device float* value;
     };
 
     int payload_size() {
@@ -7597,8 +7595,8 @@ def test_codegen_rejects_unresolved_function_local_struct_extent():
             "default initializer",
         ),
         (
-            "typedef struct alignas(16) { uint value; } LocalValue;",
-            "alignment or attributes",
+            "typedef struct alignas(UNKNOWN) { uint value; } LocalValue;",
+            "alignment does not fold",
         ),
         (
             "typedef struct { volatile uint value; } LocalValue;",
@@ -8905,7 +8903,7 @@ def test_codegen_preserves_native_address_space_qualifiers():
     crossgl = convert(code)
 
     assert "void update(inout threadgroup Payload scratch" in crossgl
-    assert "inout device float[] values" in crossgl
+    assert "device float* values" in crossgl
     assert "in constant uint count" in crossgl
     assert "inout thread float localValue" in crossgl
     assert "threadgroup Payload scratch;" in crossgl
@@ -8915,7 +8913,7 @@ def test_codegen_preserves_native_address_space_qualifiers():
 
     metal = MetalCodeGen().generate(parse_crossgl(crossgl))
     assert "void update(threadgroup Payload& scratch" in metal
-    assert "device float values[]" in metal
+    assert "device float* values" in metal
     assert "constant uint& count" in metal
     assert "thread float& localValue" in metal
     assert "threadgroup Payload scratch;" in metal
@@ -11044,21 +11042,54 @@ def test_metal_compound_operator_updates_a_copy_and_stores_it(tmp_path):
 @pytest.mark.parametrize(
     "operator_body, kernel_body",
     [
-        # Storage that is not thread memory keeps the source assignment.
-        (
-            "a.value += b.value; return a;",
-            "device Box_float* boxes = (device Box_float*)out; boxes[0] += b;",
-        ),
         # A body that returns another value has no value form.
         ("a.value += b.value; return b;", "Box_float a; a.value = 1.0f; a += b;"),
-        # Neither does a body that returns early.
+        # A target evaluated twice would advance the index twice.
         (
-            "if (b.value > 0.0f) { return a; } a.value += b.value; return a;",
-            "Box_float a; a.value = 1.0f; a += b;",
+            "a.value += b.value; return a;",
+            "Box_float a[2]; uint i = 0; a[i++] += b;",
         ),
     ],
 )
-def test_metal_compound_operator_keeps_unproven_shapes(operator_body, kernel_body):
+def test_metal_compound_operator_refuses_unproven_shapes(operator_body, kernel_body):
+    source = f"""
+    template <typename T>
+    struct Box {{ T value; }};
+
+    template <typename T>
+    constexpr thread Box<T>& operator+=(thread Box<T>& a, Box<T> b) {{
+      {operator_body}
+    }}
+
+    kernel void add_boxes(device float* out [[buffer(0)]]) {{
+      Box<float> b;
+      b.value = 2.0f;
+      {kernel_body}
+      out[1] = b.value;
+    }}
+    """
+    with pytest.raises(MetalSourceOverloadResolutionError, match="no built-in"):
+        convert_without_preprocessing(MetalPreprocessor().preprocess(source))
+
+
+@pytest.mark.parametrize(
+    "operator_body, kernel_body, expected",
+    [
+        (
+            "a.value += b.value; return a;",
+            "device Box_float* boxes = (device Box_float*)out; boxes[0] += b;",
+            "boxes[0] = {helper}(boxes[0], b);",
+        ),
+        (
+            "if (b.value > 0.0f) { return a; } a.value += b.value; return a;",
+            "Box_float a; a.value = 1.0f; a += b;",
+            "a = {helper}(a, b);",
+        ),
+    ],
+)
+def test_metal_compound_operator_updates_the_whole_object(
+    operator_body, kernel_body, expected
+):
     source = f"""
     template <typename T>
     struct Box {{ T value; }};
@@ -11078,10 +11109,8 @@ def test_metal_compound_operator_keeps_unproven_shapes(operator_body, kernel_bod
     crossgl = normalize(
         convert_without_preprocessing(MetalPreprocessor().preprocess(source))
     )
-    assert "+= b;" in crossgl
-    assert "crosstl_metal_operator_add_assign__Box_float__Box_float(a, b)" not in (
-        crossgl
-    )
+    helper = "crosstl_metal_operator_add_assign__Box_float__Box_float"
+    assert expected.replace("{helper}", helper) in crossgl
 
 
 def test_codegen_preserves_builtin_aggregate_pointer_arithmetic(tmp_path):

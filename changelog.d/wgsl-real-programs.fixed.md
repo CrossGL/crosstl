@@ -1,0 +1,4 @@
+- WGSL output: a texture sampled under a condition turns the derivative analysis off instead of giving a module that Tint refuses.
+- WGSL output: an unsigned value compared with the size of a texture, a comparison among the arguments of a vector constructor, a subpass input beside a position input, and a task stage without a payload give valid modules.
+- WGSL output: storage buffers that no stage writes are read-only where a vertex stage exists, and a vertex stage without a position is refused.
+- WGSL output: an early return in front of a loop with barriers is lowered when the loop steps by a constant or a specialization constant.

@@ -2,6 +2,8 @@
 
 import re
 
+from ..free_operator_names import OPERATOR_HELPER_PREFIX, operator_label
+from ..library_overloads import LIBRARY_OVERLOAD_NAMES
 from ..MetalAst import (
     DesignatedInitializerNode,
     FunctionCallNode,
@@ -23,6 +25,16 @@ from .support import (
     MetalSourceOverloadResolutionError,
     MetalStructAliasResolutionError,
 )
+
+
+def names_template_parameter(type_text, function):
+    """Whether ``type_text`` depends on a type parameter of the template ``function``."""
+    parameters = {
+        name
+        for _kind, name in getattr(function, "template_parameters", None) or ()
+        if name
+    }
+    return not parameters.isdisjoint(re.findall(r"[A-Za-z_]\w*", str(type_text)))
 
 
 class MetalSourceOverloadMixin:
@@ -61,6 +73,17 @@ class MetalSourceOverloadMixin:
             generic_call_name = self.map_generic_function_call_name(name)
             if generic_call_name is not None:
                 return generic_call_name
+            unscoped = name.removeprefix("metal::")
+            if (
+                unscoped != name
+                and unscoped not in self.user_function_names
+                and (
+                    unscoped in LIBRARY_OVERLOAD_NAMES
+                    or unscoped in METAL_LIBRARY_MATH_FUNCTIONS
+                )
+            ):
+                # `metal::ldexp(x, n)` calls what `ldexp(x, n)` does when the source declares no `ldexp` of its own.
+                return unscoped
             return self.sanitize_identifier(name)
 
         target_type = self.normalized_metal_type(
@@ -110,7 +133,7 @@ class MetalSourceOverloadMixin:
         if args:
             return None
         match = re.fullmatch(
-            r"(?:metal::)?numeric_limits<(.+)>::"
+            r"(?:::)?(?:metal::)?numeric_limits<(.+)>::"
             r"(max|min|lowest|infinity|quiet_NaN|signaling_NaN|epsilon|denorm_min)",
             str(name),
         )
@@ -122,6 +145,14 @@ class MetalSourceOverloadMixin:
             self.resolve_type_alias(source_type.strip())
         )
         mapped_type = self.map_type(resolved_type)
+
+        vector = re.fullmatch(r"(?!packed_)([a-z]\w*?)([234])", resolved_type)
+        if vector is not None:
+            # The limits of a vector type are those of its component type in every component.
+            component = self.metal_numeric_limits_expression(
+                f"metal::numeric_limits<{vector.group(1)}>::{operation}"
+            )
+            return None if component is None else f"{mapped_type}({component})"
 
         float_bits = {
             "max": "0x7f7fffffu",
@@ -204,7 +235,10 @@ class MetalSourceOverloadMixin:
                 # The positive magnitude of LONG_MIN is not a signed literal.
                 value = maximum + "l" if operation == "max" else f"(-{maximum}l - 1l)"
             return f"{mapped_type}({value})"
-        if resolved_type == "bool" and operation in {"min", "lowest", "max"}:
+        if resolved_type in integer_ranges:
+            # No infinity, NaN, epsilon or subnormals: the members are `T()`.
+            return f"{mapped_type}(0)"
+        if resolved_type == "bool":
             return "true" if operation == "max" else "false"
         return None
 
@@ -291,7 +325,12 @@ class MetalSourceOverloadMixin:
                 return f"{binding[0]}{suffix}"
         resolved = self.resolve_local_type_aliases(metal_type)
         resolved = self.substitute_template_type_text(resolved)
-        resolved = self.resolve_type_alias(resolved)
+        try:
+            resolved = self.resolve_type_alias(resolved)
+        except MetalStructAliasResolutionError:
+            # ``typename Owner<T>::type`` in a template has no type before ``T`` does ([temp.dep.type]).
+            if not names_template_parameter(resolved, context):
+                raise
         return re.sub(r"\s+", " ", str(resolved).strip())
 
     def metal_source_overload_value_type(self, metal_type):
@@ -447,9 +486,22 @@ class MetalSourceOverloadMixin:
             signature.append(descriptor or ("unknown", parameter_type or ""))
         return tuple(signature)
 
+    def parameter_type_descriptor(self, parameter, parameter_type, describe):
+        """``describe(parameter_type)``, or None for a type that a template parameter leaves open."""
+        try:
+            return describe(parameter_type)
+        except MetalStructAliasResolutionError:
+            if not names_template_parameter(
+                parameter_type, self.parameter_type_contexts.get(id(parameter))
+            ):
+                raise
+            return None
+
     def metal_source_overload_parameter_identity(self, parameter):
         parameter_type = self.metal_source_overload_parameter_type(parameter)
-        descriptor = self.metal_source_overload_type_identity(parameter_type)
+        descriptor = self.parameter_type_descriptor(
+            parameter, parameter_type, self.metal_source_overload_type_identity
+        )
         descriptor = descriptor or ("unknown", parameter_type or "")
         reference_depth = 0
         type_without_references = str(parameter_type or "").rstrip()
@@ -463,7 +515,9 @@ class MetalSourceOverloadMixin:
 
     def metal_source_overload_portable_parameter_identity(self, parameter):
         parameter_type = self.metal_source_overload_parameter_type(parameter)
-        descriptor = self.metal_source_overload_portable_type_identity(parameter_type)
+        descriptor = self.parameter_type_descriptor(
+            parameter, parameter_type, self.metal_source_overload_portable_type_identity
+        )
         descriptor = descriptor or ("unknown", parameter_type or "")
         reference_depth = 0
         type_without_references = str(parameter_type or "").rstrip()
@@ -806,11 +860,15 @@ class MetalSourceOverloadMixin:
         free helper named ``Struct__operator_*``. Once the member is removed,
         built-in expressions must call that helper explicitly. Admit only one
         exact receiver helper with a readonly thread reference and a native
-        arithmetic scalar result; ambiguous or mutating conversions remain
-        unsupported.
+        arithmetic scalar result that needs no cast; ambiguous or mutating
+        conversions remain unsupported.
         """
 
-        candidates = self.metal_lowered_readonly_scalar_conversions(metal_type)
+        candidates = [
+            candidate
+            for candidate in self.metal_lowered_readonly_scalar_conversions(metal_type)
+            if not getattr(candidate[0], "is_explicit_conversion", False)
+        ]
         return candidates[0] if len(candidates) == 1 else None
 
     def metal_lowered_readonly_scalar_conversions(self, metal_type):
@@ -977,16 +1035,11 @@ class MetalSourceOverloadMixin:
         helpers[aggregate_index] = conversion[0]
         return tuple(helpers), tuple(converted_types)
 
-    def metal_free_operator_helper_label(self, operator, arity):
-        if operator == "-" and arity == 1:
-            return "negate"
-        return self.metal_free_operator_helper_labels.get(operator)
-
     def metal_free_operator_candidates(self, operator, arity):
-        label = self.metal_free_operator_helper_label(operator, arity)
+        label = operator_label(operator, arity)
         if label is None:
             return []
-        prefix = f"{self.metal_free_operator_helper_prefix}{label}__"
+        prefix = f"{OPERATOR_HELPER_PREFIX}{label}__"
         candidates = []
         overloads_by_name = getattr(self, "user_function_overloads_by_name", {})
         for function_name in self.metal_free_operator_helper_names(
@@ -1014,7 +1067,7 @@ class MetalSourceOverloadMixin:
             or cache[0] is not overloads_by_name
             or cache[1] != len(overloads_by_name)
         ):
-            helper_prefix = self.metal_free_operator_helper_prefix
+            helper_prefix = OPERATOR_HELPER_PREFIX
             cache = (
                 overloads_by_name,
                 len(overloads_by_name),

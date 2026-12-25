@@ -57,6 +57,7 @@ __all__ = [
     "only_simd_group_overloads",
     "overloads_simd_group_function",
     "simd_group_library_overload_selected",
+    "unqualified_simd_group_function",
 ]
 
 # MSL 4, section 6.9.2 (SIMD-group functions) and section 6.9.3 (quad-group functions).
@@ -147,6 +148,22 @@ def overloads_simd_group_function(template: Any) -> bool:
         not getattr(template, "template_constraints", None)
         and template.name in SIMD_GROUP_FUNCTION_NAMES
     )
+
+
+def unqualified_simd_group_function(name: Any, user_functions: Collection[str]) -> str:
+    """``simd_x`` for a call of ``metal::simd_x`` that CrossGL keeps under its Metal name, any other name as it is.
+
+    A function of the source with that name would capture the unqualified call, so the qualified name stays then.
+    """
+    text = str(name)
+    unqualified = text.lstrip(":").removeprefix("metal::")
+    if (
+        unqualified != text
+        and unqualified in SIMD_GROUP_FUNCTION_NAMES
+        and unqualified not in user_functions
+    ):
+        return unqualified
+    return text
 
 
 def only_simd_group_overloads(candidates: Sequence[Any]) -> bool:

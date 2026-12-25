@@ -12,10 +12,13 @@ from ..ast import (
 from ..refusals import MojoRefusal
 from .lowering_refusals import refuse_unsupported
 from .mojo_exact_lookups import MOJO_RAY_TRACING_INTRINSICS
+from .mojo_remainders import FLOORED_REMAINDER_HELPER
 from .mojo_tables import (
     MOJO_ATOMIC_OP_ALIASES,
     MOJO_DTYPE_INFO,
+    MOJO_FLOAT_ATOMIC_TYPES,
     MOJO_FLOAT_DTYPES,
+    MOJO_GATHER_METHODS,
     MOJO_GENERIC_TEXTURE_BUILTINS,
     MOJO_INTEGER_DTYPES,
     MOJO_MATRIX_TYPES,
@@ -37,7 +40,7 @@ class MojoBuiltinCallMixin:
         resource_args = list(fetch_args if fetch_args is not None else args)
 
         if operation in {"Sample", "sample", "texture"}:
-            if argument_count >= 2:
+            if argument_count >= 3:
                 return self.generate_resource_builtin_call(
                     args, "sample_offset", "vec4"
                 )
@@ -94,70 +97,12 @@ class MojoBuiltinCallMixin:
                 ),
                 "float",
             ),
-            "Gather": (
-                ("texture_gather_offset" if argument_count >= 2 else "texture_gather"),
-                "vec4",
-            ),
-            "GatherRed": (
-                ("texture_gather_offset" if argument_count >= 2 else "texture_gather"),
-                "vec4",
-            ),
-            "GatherGreen": (
-                ("texture_gather_offset" if argument_count >= 2 else "texture_gather"),
-                "vec4",
-            ),
-            "GatherBlue": (
-                ("texture_gather_offset" if argument_count >= 2 else "texture_gather"),
-                "vec4",
-            ),
-            "GatherAlpha": (
-                ("texture_gather_offset" if argument_count >= 2 else "texture_gather"),
-                "vec4",
-            ),
-            "GatherCmp": (
-                (
-                    "texture_gather_compare_offset"
-                    if argument_count >= 3
-                    else "texture_gather_compare"
-                ),
-                "vec4",
-            ),
-            "GatherCmpRed": (
-                (
-                    "texture_gather_compare_offset"
-                    if argument_count >= 3
-                    else "texture_gather_compare"
-                ),
-                "vec4",
-            ),
-            "GatherCmpGreen": (
-                (
-                    "texture_gather_compare_offset"
-                    if argument_count >= 3
-                    else "texture_gather_compare"
-                ),
-                "vec4",
-            ),
-            "GatherCmpBlue": (
-                (
-                    "texture_gather_compare_offset"
-                    if argument_count >= 3
-                    else "texture_gather_compare"
-                ),
-                "vec4",
-            ),
-            "GatherCmpAlpha": (
-                (
-                    "texture_gather_compare_offset"
-                    if argument_count >= 3
-                    else "texture_gather_compare"
-                ),
-                "vec4",
-            ),
         }.get(operation)
         if resource_builtin is not None:
             helper_base, return_kind = resource_builtin
             return self.generate_resource_builtin_call(args, helper_base, return_kind)
+        if operation in MOJO_GATHER_METHODS:
+            return self.generate_gather_method(operation, args, argument_count)
 
         if operation in MOJO_GENERIC_TEXTURE_BUILTINS:
             helper_base, return_kind = MOJO_GENERIC_TEXTURE_BUILTINS[operation]
@@ -203,6 +148,26 @@ class MojoBuiltinCallMixin:
             )
 
         raise MojoRefusal(f"Unsupported Mojo texture operation {operation}")
+
+    def generate_gather_method(self, operation, args, argument_count):
+        """HLSL's ``GatherGreen`` and the like: a gather whose name says the component."""
+        compares, component = MOJO_GATHER_METHODS[operation]
+        if compares:
+            if component:
+                raise MojoRefusal(
+                    f"Unsupported {operation} for Mojo codegen; a depth texture has "
+                    "one component to compare"
+                )
+            offset = "_offset" if argument_count >= 3 else ""
+            return self.generate_resource_builtin_call(
+                args, f"texture_gather_compare{offset}", "vec4"
+            )
+        if component:
+            args = [*args, component]
+        offset = "_offset" if argument_count >= 2 else ""
+        return self.generate_resource_builtin_call(
+            args, f"texture_gather{offset}", "vec4"
+        )
 
     def generate_texture_op_node(self, expr):
         operation = getattr(expr, "operation", "")
@@ -264,7 +229,10 @@ class MojoBuiltinCallMixin:
             return None
         if self.is_texture_resource_type(mapped_target_type):
             return None
-        if target_type not in MOJO_SCALAR_ATOMIC_TYPES:
+        floating = target_type in MOJO_FLOAT_ATOMIC_TYPES
+        if target_type not in MOJO_SCALAR_ATOMIC_TYPES and not (
+            floating and operation not in {"and", "or", "xor"}
+        ):
             raise MojoRefusal(
                 f"Unsupported {func_name} for Mojo codegen; "
                 f"scalar integer target required: {target_type}"
@@ -317,7 +285,12 @@ class MojoBuiltinCallMixin:
         value_expr = self.generate_expression(
             args[1], target_type, f"{func_name} value"
         )
-        if operation == "add":
+        if operation in {"add", "sub"}:
+            if operation == "sub":
+                # Mojo's static fetch_sub takes no pointer; integers wrap, so adding the negation subtracts.
+                value_expr = (
+                    f"-({value_expr})" if floating else f"{mojo_type}(0) - {value_expr}"
+                )
             lines.append(
                 f"{indent_str}var {temp_name}: {mojo_type} = {atomic}.fetch_add({pointer}, {value_expr})\n"
             )
@@ -330,6 +303,13 @@ class MojoBuiltinCallMixin:
             "or": "({old} | {value})",
             "xor": "({old} ^ {value})",
         }.get(operation)
+        if floating and operation in {"min", "max"}:
+            # A NaN gives way to the other operand, as in C's fmin and fmax.
+            order = "<" if operation == "min" else ">"
+            update = (
+                f"({{value}} if {{value}} {order} {{old}} or {{old}} != {{old}} "
+                "else {old})"
+            )
         if update is None:
             raise MojoRefusal(f"Unsupported Mojo scalar atomic operation {func_name}")
         # Mojo's Atomic has no fetch_and, fetch_or, fetch_xor or exchange, and its min and max return nothing, so
@@ -465,8 +445,15 @@ class MojoBuiltinCallMixin:
         name = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
         return name.replace("__", "_").strip("_").lower()
 
+    def vector_constructor_converts(self, func_name, arg):
+        """Whether a vector constructor converts the leading components of its one vector argument."""
+        info = self.vector_type_info(self.expression_result_type(arg))
+        return (
+            info is not None and info[1] >= self.vector_constructor_info[func_name][1]
+        )
+
     def generate_vector_constructor(self, func_name, args):
-        if len(args) == 1:
+        if len(args) == 1 and not self.vector_constructor_converts(func_name, args[0]):
             self.validate_image_result_target_shape(
                 args[0], func_name, f"vector constructor {func_name} argument 1"
             )
@@ -722,8 +709,8 @@ class MojoBuiltinCallMixin:
     def generate_mod_call(self, args):
         generated_args = [self.generate_expression(arg) for arg in args]
         if len(generated_args) != 2:
-            self.required_math_helpers.add("fmod")
-            return f"fmod({', '.join(generated_args)})"
+            self.required_math_helpers.add(FLOORED_REMAINDER_HELPER)
+            return f"{FLOORED_REMAINDER_HELPER}({', '.join(generated_args)})"
 
         left_type = self.expression_result_type(args[0])
         right_type = self.expression_result_type(args[1])
@@ -749,8 +736,8 @@ class MojoBuiltinCallMixin:
             helper_name = self.mod_helper_name(dtype, "ss", 1, 1)
             return f"{helper_name}({generated_args[0]}, {generated_args[1]})"
 
-        self.required_math_helpers.add("fmod")
-        return f"fmod({generated_args[0]}, {generated_args[1]})"
+        self.required_math_helpers.add(FLOORED_REMAINDER_HELPER)
+        return f"{FLOORED_REMAINDER_HELPER}({generated_args[0]}, {generated_args[1]})"
 
     def generate_vector_mod_call(self, generated_args, left_info, right_info):
         if left_info is not None and right_info is not None:
@@ -885,6 +872,18 @@ class MojoBuiltinCallMixin:
         validation_args, sampler_arg = self.split_sampler_arg(args)
         texture_type = self.expression_result_type(validation_args[0])
         mapped_type = self.map_type(texture_type)
+        if helper_name == "sample" and len(validation_args) == 3:
+            # The third operand is GLSL's bias or HLSL's texel offset.
+            width = self.vector_type_info(
+                self.expression_result_type(validation_args[2])
+            )
+            dtype = self.expression_mojo_dtype(validation_args[2])
+            offset = width is not None or dtype in {"DType.int32", "DType.uint32"}
+            return self.generate_resource_builtin_call(
+                args, "sample_offset" if offset else "sample", "vec4"
+            )
+        if self.is_shadow_resource_type(mapped_type):
+            return self.generate_resource_builtin_call(args, helper_name, "vec4")
         self.validate_texture_sample_args(validation_args, helper_name, mapped_type)
         if self.resource_sample_coord_type(mapped_type) is not None:
             if sampler_arg is None:
@@ -901,7 +900,9 @@ class MojoBuiltinCallMixin:
             elif helper_name == "sample_grad":
                 self.required_resource_grad_sampler_types.add(mapped_type)
 
-        generated_args = ", ".join(self.generate_expression(arg) for arg in args)
+        generated_args = ", ".join(
+            self.generate_mojo_resource_operand(arg) for arg in args
+        )
         if sampler_arg is not None:
             helper_name = f"{helper_name}_sampler"
         return f"{helper_name}({generated_args})"

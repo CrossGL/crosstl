@@ -178,6 +178,15 @@ def _shared_argument_type(sequencer, name, arguments):
     return types[0] if len(mapped) == 1 else None
 
 
+# Atomic functions that return the old value of the memory they name first.
+_MEMORY_ATOMICS = frozenset(
+    {
+        *("atomicAdd", "atomicMin", "atomicMax", "atomicAnd", "atomicOr"),
+        *("atomicXor", "atomicExchange", "atomicCompSwap"),
+    }
+)
+
+
 class _Effects:
     """Side effects of expressions and of the program's functions, for one HLSL generator."""
 
@@ -685,6 +694,8 @@ class _Sequencer:
         source_type = self.source_type(argument)
         if source_type is None and isinstance(argument, FunctionCallNode):
             source_type = _builtin_result_type(_callee_name(argument))
+            if source_type is None and _callee_name(argument) in _MEMORY_ATOMICS:
+                source_type = self.source_type(argument.arguments[0])
         name = self.temporary(source_type) if source_type is not None else None
         if name is None:
             return None

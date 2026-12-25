@@ -10,7 +10,8 @@ outside the shader instead, in objects the shader only names through a binding:
 * Vulkan through an immutable sampler of the descriptor set layout (``VkDescriptorSetLayoutBinding::
   pImmutableSamplers``) or a sampler descriptor at the shader's ``sampler`` binding;
 * OpenGL through a sampler object bound to the texture unit of each combined uniform the sampler is read through
-  (OpenGL 4.6 section 8.2), since GLSL combines every texture with the sampler state it is read through.
+  (OpenGL 4.6 section 8.2), since GLSL combines every texture with the sampler state it is read through. WebGL 2
+  has the same sampler objects (``gl.createSampler``).
 
 :func:`bind_fixed_samplers` turns every fixed sampler of a program into a sampler resource the host binds, so the
 shader samples exactly as it would through a bound sampler, and records each one's state in
@@ -20,7 +21,8 @@ artifact header (HLSL, GLSL) or an ``OpSourceExtension "crosstl-fixed-samplers: 
 the host creates the sampler from it. The state keeps the CrossGL (MSL) vocabulary of
 :class:`.sampler_states.SamplerState`. The host maps it as follows:
 
-* ``clamp_to_zero`` addressing is border addressing with a transparent black border;
+* ``clamp_to_zero`` addressing is border addressing with a transparent black border, which WebGL 2 does not have, so
+  a sampler with either is refused there unless its reads become texel fetches (:mod:`.fixed_sampler_reads`);
 * ``mip_filter::none`` is point mip filtering with the maximum LOD at 0 (Direct3D) or 0.25 (Vulkan section 13.1.1);
 * ``max_anisotropy(n)`` above 1 selects anisotropic filtering with that maximum;
 * ``lod_clamp(min, max)`` sets the minimum and maximum LOD;
@@ -44,13 +46,22 @@ from ..artifact_contracts import FIXED_SAMPLER_PREFIX
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import iter_functions
 from .rewrite import child_slot_list, get_child, set_child
-from .sampler_states import SamplerState, decode_sampler_state, is_sampler_constructor
+from .sampler_states import (
+    FixedSamplerStateUnsupportedError,
+    SamplerState,
+    decode_sampler_state,
+    is_sampler_constructor,
+)
 
 __all__ = [
     "ANNOTATION",
+    "BINDING_TARGETS",
     "FixedSamplerCoordinatesUnsupportedError",
     "bind_fixed_samplers",
+    "fixed_declaration_state",
     "fixed_sampler_header",
+    "is_sampler_type",
+    "ordered_nodes",
 ]
 
 ANNOTATION = "fixed_samplers"
@@ -70,6 +81,8 @@ BINDING_TARGETS = frozenset(
         "glsl",
     }
 )
+_WEBGL = "webgl"
+_BORDER_ADDRESSES = frozenset({"clamp_to_zero", "clamp_to_border"})
 _FIXED_QUALIFIERS = frozenset({"const", "constexpr"})
 _DROPPED_QUALIFIERS = _FIXED_QUALIFIERS | {"static"}
 _INLINE_NAME = "crosstl_fixed_sampler"
@@ -91,13 +104,13 @@ class FixedSamplerCoordinatesUnsupportedError(TranslationDiagnostic):
         )
 
 
-def _is_sampler_type(var_type) -> bool:
+def is_sampler_type(var_type) -> bool:
     return getattr(var_type, "name", None) == "sampler" or str(var_type) == "sampler"
 
 
-def _fixed_declaration_state(node):
+def fixed_declaration_state(node):
     """The state a fixed sampler declaration fixes, or ``None`` for any other node."""
-    if not isinstance(node, A.VariableNode) or not _is_sampler_type(
+    if not isinstance(node, A.VariableNode) or not is_sampler_type(
         getattr(node, "var_type", None)
     ):
         return None
@@ -114,7 +127,7 @@ def _fixed_declaration_state(node):
 _UNREAD = object()
 
 
-def _ordered_nodes(node, owner=None, field=None, key=None):
+def ordered_nodes(node, owner=None, field=None, key=None):
     """``(node, owner, field, key)`` for every node under ``node`` in source order.
 
     The walk keeps the slots still to visit on a stack and reads each when it reaches it, as a recursive walk does;
@@ -152,7 +165,7 @@ def _declared_names(program):
         if name:
             counts[name] = counts.get(name, 0) + 1
 
-    for node, *_ in _ordered_nodes(program):
+    for node, *_ in ordered_nodes(program):
         if isinstance(node, (A.VariableNode, A.FunctionNode, A.StructNode)):
             count(getattr(node, "name", None))
         for parameter in getattr(node, "parameters", None) or []:
@@ -175,7 +188,7 @@ def _slot_number(attribute):
 
 
 def _attributes(program):
-    for node, *_ in _ordered_nodes(program):
+    for node, *_ in ordered_nodes(program):
         for holder in [node, *(getattr(node, "parameters", None) or [])]:
             yield from getattr(holder, "attributes", None) or []
 
@@ -213,7 +226,7 @@ def _globals(program):
 
 
 def _rename(body, old, new):
-    for node, *_ in _ordered_nodes(body):
+    for node, *_ in ordered_nodes(body):
         if isinstance(node, A.IdentifierNode) and node.name == old:
             node.name = new
             node.identifier = new
@@ -249,6 +262,16 @@ class _Binder:
         """
         if state.coord == "pixel":
             raise FixedSamplerCoordinatesUnsupportedError(self.target, label)
+        if self.target == _WEBGL and _BORDER_ADDRESSES & {
+            state.s_address,
+            state.t_address,
+            state.r_address,
+        }:
+            raise FixedSamplerStateUnsupportedError(
+                self.target,
+                label,
+                "OpenGL ES 3.0 samplers address no border, so WebGL 2 has no clamp_to_zero or clamp_to_border",
+            )
         if self.vulkan:
             attributes = [
                 _integer_attribute("set", self.slot),
@@ -264,7 +287,7 @@ class _Binder:
     def run(self):
         for declarations in _globals(self.program):
             for node in declarations:
-                state = _fixed_declaration_state(node)
+                state = fixed_declaration_state(node)
                 if state is not None:
                     node.attributes = [
                         *node.attributes,
@@ -279,7 +302,7 @@ class _Binder:
         constants = getattr(self.program, "constants", None) or []
         for node in list(constants):
             value = getattr(node, "value", None)
-            if _is_sampler_type(getattr(node, "const_type", None)) and (
+            if is_sampler_type(getattr(node, "const_type", None)) and (
                 is_sampler_constructor(value)
             ):
                 constants.remove(node)
@@ -291,9 +314,9 @@ class _Binder:
     def bind_function(self, function):
         removals = []
         for node, owner, field, key in list(
-            _ordered_nodes(function.body, function, "body")
+            ordered_nodes(function.body, function, "body")
         ):
-            state = _fixed_declaration_state(node)
+            state = fixed_declaration_state(node)
             if state is not None and owner is not None and key is not None:
                 name = self.name_for(node.name)
                 self.declare(state, name, f"'{node.name}'")
@@ -324,7 +347,9 @@ def _state_json(state):
 def bind_fixed_samplers(program, target):
     """Turn every fixed sampler of ``program`` into a bound sampler for ``target``; returns the state records."""
     target = str(target or "").lower()
-    if target not in BINDING_TARGETS or not isinstance(program, A.ShaderNode):
+    if (target not in BINDING_TARGETS and target != _WEBGL) or not isinstance(
+        program, A.ShaderNode
+    ):
         return []
     records = _Binder(program, target).run()
     if records:

@@ -19,7 +19,9 @@ SPV_KHR_ray_query instruction, so each CrossGL method is one spirv-std call:
   with the images and samplers.
 
 The object-to-world and world-to-object matrices are 4x3 and 3x4 matrices, which glam has no type for, so they are
-refused by name, as is a query that is not a local of a function: spirv-std makes a query only with ``ray_query!``.
+refused by name, as is a query in a struct or at module scope: spirv-std makes a query only with ``ray_query!``. A
+function takes a query as ``&mut RayQuery``, the caller's query, whichever way CrossGL passes it: ``initialize`` takes
+``&mut self``, and a query cannot be copied.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ from ..ray_query_vocabulary import (
     ray_query_type_flags,
 )
 from .ast_walk import walk_ast_values
+from .c_reference_parameters import OUTPUT_QUALIFIERS
 
 # The CrossGL spellings of an acceleration structure type.
 ACCELERATION_STRUCTURE_TYPE_NAMES = frozenset(
@@ -185,6 +188,11 @@ _MATRICES = frozenset(
         "CommittedWorldToObject4x3",
     }
 )
+# The matrices rust-gpu's Matrix4x3 holds: one three-component column for each index.
+_COLUMN_MATRICES = {
+    "CandidateObjectToWorld": "get_candidate_intersection_object_to_world",
+    "CommittedObjectToWorld": "get_committed_intersection_object_to_world",
+}
 _ARITIES = {
     **{name: (0,) for name in _GETTERS},
     **{name: (0,) for name in _COMMANDS},
@@ -207,7 +215,7 @@ _CONSTANT_PREFIXES = (
     "gl_RayFlags",
     "gl_RayQuery",
 )
-_RAY_QUERY_MACRO = re.compile(r"\bray_query!\(")
+_RAY_QUERY_NAME = re.compile(r"\bray_query!\(|&mut RayQuery\b")
 _ACCELERATION_STRUCTURE = re.compile(r"\bAccelerationStructure\b")
 
 
@@ -293,6 +301,19 @@ def rust_gpu_ray_query_declaration(generator, stmt, vtype):
     return f"spirv_std::ray_query!(let mut {name});"
 
 
+def register_rust_gpu_ray_query_parameter(generator, parameter):
+    """Record the template flags of the ``RayQuery`` ``parameter`` of the function being written."""
+    declared = getattr(parameter, "param_type", None)
+    if is_ray_query_type(_type_spelling(generator, declared)):
+        generator.rust_ray_query_types = getattr(generator, "rust_ray_query_types", {})
+        generator.rust_ray_query_types[parameter.name] = declared
+
+
+def rust_gpu_ray_query_parameter_type(param_type):
+    """``&mut RayQuery`` for a parameter of the ray query type ``param_type``, else ``None``."""
+    return "&mut RayQuery" if is_ray_query_type(param_type) else None
+
+
 def _template_flags(generator, query):
     name = query.name if isinstance(query, IdentifierNode) else None
     declared = (getattr(generator, "rust_ray_query_types", None) or {}).get(name)
@@ -359,7 +380,8 @@ def generate_rust_gpu_ray_query_op(generator, operation, query, arguments):
         )
     if operation in _MATRICES:
         return generator.refuse_lowering(
-            f"ray query: '{operation}' returns a 4x3 or 3x4 matrix, and glam has no non-square matrix type",
+            f"ray query: '{operation}' returns a 4x3 or 3x4 matrix, and glam has no non-square matrix type; "
+            "only a column of an object-to-world matrix at a literal index is a value",
             "()",
         )
     arities = _ARITIES.get(operation)
@@ -393,6 +415,43 @@ def generate_rust_gpu_ray_query_op(generator, operation, query, arguments):
         return f"{{ let hit_t: f32 = {hit_t}; {generate} }}"
     method, _result_type, form = _GETTERS[operation]
     return form.format(_unsafe(f"{receiver}.{method}()"))
+
+
+def _matrix_column(generator, matrix, index):
+    """``(query, method, column)`` of ``query.CommittedObjectToWorld()[2]``, or ``None`` for any other access."""
+    if isinstance(matrix, RayQueryOpNode):
+        operation, query = matrix.operation, matrix.query_expr
+    elif isinstance(matrix, FunctionCallNode):
+        parts = _member_call_parts(generator, matrix)
+        if parts is None:
+            return None
+        operation, query, _arguments = parts
+    else:
+        return None
+    column = index.value if isinstance(index, LiteralNode) else index
+    if operation not in _COLUMN_MATRICES or str(column) not in ("0", "1", "2", "3"):
+        return None
+    if not _is_query(generator, query):
+        return None
+    return query, _COLUMN_MATRICES[operation], "xyzw"[int(column)]
+
+
+def rust_gpu_ray_query_column(generator, matrix, index):
+    """The ``Vec3`` column that ``matrix[index]`` reads of an object-to-world matrix, else ``None``.
+
+    glam has no matrix of four three-component columns, so only its columns are values.
+    """
+    found = _matrix_column(generator, matrix, index)
+    if found is None:
+        return None
+    query, method, axis = found
+    receiver = generator.generate_expression(query)
+    return f"({_unsafe(f'{receiver}.{method}()')}).{axis}_axis"
+
+
+def rust_gpu_ray_query_column_type(generator, matrix, index):
+    """``"vec3"`` when ``matrix[index]`` is a column of an object-to-world matrix, else ``None``."""
+    return None if _matrix_column(generator, matrix, index) is None else "vec3"
 
 
 def _member_call_parts(generator, call):
@@ -516,10 +575,12 @@ def _refuse_queries_outside_locals(generator, ast):
             if is_ray_query_type(
                 _type_spelling(generator, getattr(parameter, "param_type", None))
             ):
-                generator.refuse_lowering(
-                    f"ray query: parameter '{parameter.name}' of '{value.name}' is a RayQuery; the rust-gpu "
-                    "output keeps each query in the function that declares it"
-                )
+                # A reference already shares the caller's query: there is nothing to copy in or out.
+                parameter.qualifiers = [
+                    qualifier
+                    for qualifier in getattr(parameter, "qualifiers", None) or []
+                    if str(qualifier).lower() not in OUTPUT_QUALIFIERS
+                ]
 
 
 def prepare_rust_gpu_ray_queries(generator, ast):
@@ -546,7 +607,7 @@ def add_rust_gpu_ray_query_imports(code):
     names = []
     if _ACCELERATION_STRUCTURE.search(code):
         names.append("AccelerationStructure")
-    if _RAY_QUERY_MACRO.search(code):
+    if _RAY_QUERY_NAME.search(code):
         names.append("RayQuery")
     anchor = "use spirv_std::spirv;\n"
     if not names or anchor not in code:

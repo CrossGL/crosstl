@@ -190,6 +190,7 @@ class MojoLibraryCalls:
             if type(node).__name__ == "FunctionNode"
         }
         self.library_imports = {}
+        self.library_functions = {}
         for node in getattr(ast, "includes", None) or []:
             module = getattr(node, "module_name", None) or getattr(node, "module", None)
             if not isinstance(module, str):
@@ -283,6 +284,21 @@ class MojoLibraryCalls:
         if text is None:
             return None
         return [text] if text else []
+
+    def library_function(self, stem, write):
+        """The name of a CrossGL function the output declares; ``write(name)`` is its text on the first call."""
+        if stem not in self.library_functions:
+            name = stem
+            while name in self.user_function_names:
+                name += "_"
+            self.library_functions[stem] = (name, write(name))
+        return self.library_functions[stem][0]
+
+    def with_library_functions(self, code):
+        """``code`` with the functions that library calls need before its first declaration."""
+        start = "shader main {\n"
+        texts = "".join(text for _, text in self.library_functions.values())
+        return code.replace(start, start + texts, 1)
 
     def temporary_name(self, stem):
         """A name for a value the importer keeps, which no name of the program has."""

@@ -1,7 +1,7 @@
 """Array constructors used as values, for targets that build arrays only where they are declared.
 
 GLSL writes an array value as a constructor, ``vec3[2](a, b)``, wherever an expression may stand (GLSL 4.60
-section 5.4.4, "Array Constructors"). HLSL, MSL and the SPIR-V generator build an array from its elements only in
+section 5.4.4, "Array Constructors"). HLSL, MSL, OpenCL C and the SPIR-V generator build an array from its elements only in
 an aggregate initializer: the initializer list of a declaration, or a member of a structure or array being
 initialized. A declaration's own array constructor is already its initializer list (:mod:`.unsized_arrays`);
 anywhere else generators emitted the GLSL spelling or refused it.
@@ -51,7 +51,18 @@ __all__ = [
 _ARRAY_CONSTRUCTOR = re.compile(r"\s*(\w+)\s*\[\s*(\w*)\s*\]((?:\s*\[\s*\w*\s*\])*)\s*")
 # Targets whose generators build arrays only in aggregate initializers.
 _DECLARATION_ONLY_TARGETS = frozenset(
-    {"metal", "directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "vulkan", "spirv"}
+    {
+        "metal",
+        "directx",
+        "hlsl",
+        "dx11",
+        "dx12",
+        "d3d11",
+        "d3d12",
+        "vulkan",
+        "spirv",
+        "opencl",
+    }
 )
 # C++ targets: no array constructor expression, and a C array cannot be assigned.
 _CPP_TARGETS = frozenset({"cuda", "hip"})
@@ -226,12 +237,61 @@ class _Hoister:
     def block(self, statements):
         index = 0
         while index < len(statements):
+            statements[index] = self._filled(statements[index])
             hoisted = self.statement(statements[index])
             statements[index:index] = hoisted
             index += len(hoisted) + 1
 
+    def _filled(self, statement):
+        """``statement``, or for C++, which assigns no array, a loop that fills the array with one constant.
+
+        ``tile = float[64](0.0, ...)`` is how a WGSL workgroup variable gets its zeros.
+        """
+        node = statement
+        if isinstance(node, A.ExpressionStatementNode):
+            node = node.expression
+        if (
+            self.target not in _CPP_TARGETS
+            or not isinstance(node, A.AssignmentNode)
+            or node.operator != "="
+            or not is_pure(node.target)
+        ):
+            return statement
+        sizes, value = [], node.value
+        while (shape := array_constructor_dimensions(value)) is not None:
+            elements = list(value.arguments or [])
+            if len(elements) != shape[1] or any(
+                _constant_text(element) != _constant_text(elements[0])
+                for element in elements
+            ):
+                return statement
+            sizes.append(len(elements))
+            value = elements[0]
+        if not sizes or _constant_text(value) is None:
+            return statement
+        place, indices = node.target, []
+        for _ in sizes:
+            indices.append(self._fresh_name("cgl_element"))
+            place = A.ArrayAccessNode(place, A.IdentifierNode(indices[-1]))
+        filled = A.ExpressionStatementNode(A.AssignmentNode(place, value))
+        for name, size in zip(reversed(indices), reversed(sizes)):
+            count = A.PrimitiveType("int")
+            filled = A.ForNode(
+                A.VariableNode(name, count, A.LiteralNode(0, count)),
+                A.BinaryOpNode(A.IdentifierNode(name), "<", A.LiteralNode(size, count)),
+                A.UnaryOpNode("++", A.IdentifierNode(name), is_postfix=True),
+                A.BlockNode([filled]),
+            )
+        self.count += 1
+        return filled
+
     def body(self, node, field):
         child = getattr(node, field, None)
+        if isinstance(child, A.ASTNode):
+            filled = self._filled(child)
+            if filled is not child:
+                child = filled
+                set_child(node, field, None, child)
         if isinstance(child, A.BlockNode):
             self.block(child.statements)
         elif isinstance(child, list):
@@ -346,17 +406,6 @@ class _Hoister:
                 set_child(owner, field, None, A.IdentifierNode(name))
 
     def _walk(self, node, hoisted, slot, effects):
-        if (
-            self.target in _CPP_TARGETS
-            and isinstance(node, A.AssignmentNode)
-            and array_constructor_dimensions(node.value) is not None
-        ):
-            self._refuse(
-                f"array constructor '{_spelled(*array_constructor_dimensions(node.value))}' is assigned to an "
-                "array",
-                "array-constructor-assigned",
-                getattr(node, "source_location", None),
-            )
         aggregate = self._is_aggregate(node)
         for field, key in list(child_slots(node)):
             child = get_child(node, field, key)
@@ -458,13 +507,27 @@ class _Hoister:
             source_location=location,
         )
 
-    def _fresh_name(self):
+    def _fresh_name(self, prefix=_TEMPORARY_PREFIX):
         index = 0
-        while f"{_TEMPORARY_PREFIX}_{index}" in self.names:
+        while f"{prefix}_{index}" in self.names:
             index += 1
-        name = f"{_TEMPORARY_PREFIX}_{index}"
+        name = f"{prefix}_{index}"
         self.names.add(name)
         return name
+
+
+def _constant_text(value):
+    """A text that two values share when both are the same constant: literals and constructors of them."""
+    if isinstance(value, A.LiteralNode):
+        return repr((value.value, getattr(value.literal_type, "name", None)))
+    if isinstance(value, A.UnaryOpNode) and value.operator in ("-", "+"):
+        operand = _constant_text(value.operand)
+        return None if operand is None else value.operator + operand
+    if isinstance(value, A.FunctionCallNode) and is_pure(value):
+        parts = [_constant_text(argument) for argument in value.arguments or []]
+        name = call_name(value) or _indexed_type(value.function)
+        return None if None in parts or not name else f"{name}({parts})"
+    return None
 
 
 def _integer_constants(program):

@@ -8,6 +8,8 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics.aliased_buffers import aliased_memory, is_aliased_buffer
+from ..semantics.member_placements import block_array_member_offsets
 from ..semantics.shader_records import (
     is_shader_record_buffer,
     shader_record_memory_layout,
@@ -18,6 +20,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .ast_walk import walk_ast_values
+from .glsl_block_layout import STD140_LAYOUT, declared_buffer_layout
 from .glsl_block_opaque_members import opaque_block_member_reason
 from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .glsl_zero_values import zero_array_value
@@ -100,6 +103,9 @@ class OpenGLStructuredBufferMixin:
         return names
 
     def walk_ast(self, root):
+        lowered = getattr(self, "glsl_lowered_program", None)
+        if lowered is not None and lowered.root is root:
+            return lowered.nodes()
         return walk_ast_values(root)
 
     def is_sampler_type(self, vtype):
@@ -277,6 +283,8 @@ class OpenGLStructuredBufferMixin:
         array = zero_array_value(self, None, mapped_type)
         if array is not None:
             return array
+        if self.is_glsl_reference_type(mapped_type):
+            return f"{mapped_type}(uint64_t(0))"
         struct = self.glsl_struct_node(mapped_type)
         if struct is not None:
             member_values = []
@@ -568,6 +576,10 @@ class OpenGLStructuredBufferMixin:
             for member in getattr(struct, "members", []) or []:
                 record_type(getattr(member, "member_type", None))
 
+        for cbuffer in getattr(ast, "cbuffers", None) or []:
+            for member in getattr(cbuffer, "members", None) or []:
+                record_type(getattr(member, "member_type", None))
+
         for node in global_vars or []:
             node_type = self.resource_node_type(node)
             if self.is_glsl_buffer_block_variable(node, node_type):
@@ -831,10 +843,23 @@ class OpenGLStructuredBufferMixin:
         pads = glsl_push_constant_struct_pads(
             self, node, struct, var_name, array_suffix
         )
-        for member in getattr(struct, "members", []) or []:
+        offsets = None
+        if array_suffix and node is not None and not is_push_constant(node):
+            offsets = block_array_member_offsets(
+                self.structs_by_name.values(),
+                struct,
+                declared_buffer_layout(node.attributes) or STD140_LAYOUT,
+                STD140_LAYOUT,
+            )
+        for index, member in enumerate(getattr(struct, "members", []) or []):
             code += pads.get(getattr(member, "name", None), "")
+            # A member of structure type keeps its row_major, as in a buffer block.
+            orientation = self.glsl_uniform_member_orientation(member)
+            if offsets:
+                orientation += f"layout(offset = {offsets[index]}) "
             code += self.generate_struct_member_declaration(
                 member,
+                indent=f"    {orientation}",
                 struct_name=struct_name,
                 preserve_unsized_arrays=True,
             )
@@ -1024,6 +1049,13 @@ class OpenGLStructuredBufferMixin:
         self.glsl_hlsl_register_by_id = {}
         used_source_bindings = {}
         deferred_registers = []
+        self.aliased_bindings = {}
+        # Buffers that share one memory (semantics/aliased_buffers.py) take the same binding.
+        self.aliased_buffer_names = {
+            self.resource_node_name(node)
+            for node in global_vars
+            if is_aliased_buffer(node)
+        }
         for order, node in enumerate(global_vars):
             metadata = self.global_resource_binding_metadata(node)
             if metadata is None:
@@ -1173,9 +1205,15 @@ class OpenGLStructuredBufferMixin:
     ):
         explicit_binding = self.explicit_resource_binding_index(node)
         if explicit_binding is None:
-            return self.next_available_resource_binding(
+            memory = aliased_memory(node)
+            if memory in self.aliased_bindings:
+                return self.aliased_bindings[memory]
+            binding = self.next_available_resource_binding(
                 used_bindings, binding_cursors, namespace, count
             )
+            if memory is not None:
+                self.aliased_bindings[memory] = binding
+            return binding
         node_name = self.resource_node_name(node)
         should_remap_overlap = self.should_remap_stage_entry_resource_binding_conflict(
             used_bindings,
@@ -1204,11 +1242,13 @@ class OpenGLStructuredBufferMixin:
     ):
         count = max(count or 1, 1)
         end = start + count - 1
+        shared = getattr(self, "aliased_buffer_names", frozenset())
         ranges = used_bindings.setdefault(namespace, [])
         for used_start, used_end, used_name in ranges:
             if start <= used_end and used_start <= end:
-                if used_start == start and used_end == end and used_name == name:
-                    return
+                if used_start == start and used_end == end:
+                    if used_name == name or {used_name, name} <= shared:
+                        return
                 raise OpenGLRefusal(
                     f"Conflicting {target} resource binding for '{name}': "
                     f"{self.resource_binding_range_label(namespace, start, end)} "

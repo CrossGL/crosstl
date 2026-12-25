@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 from ..aggregate_equality import lower_aggregate_equality
+from ..atomic_fences import lower_atomic_fences
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
+from ..atomic_operand_types import convert_atomic_operands
+from ..atomic_subtraction import lower_atomic_subtraction
+from ..bfloat16_values import lower_bfloat16_values
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
 from ..comma_statements import split_comma_statements
+from ..composed_functions import lower_composed_functions
 from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
+from ..float_bit_atomics import lower_float_bit_atomics
 from ..float_relations import lower_float_relations
+from ..generic_deduction import write_generic_arguments
 from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
 from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
@@ -21,8 +28,11 @@ from ..local_references import lower_local_references
 from ..match_statements import lower_match_statements
 from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
+from ..narrow_operands import convert_narrow_operands
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..numeric_traits import lower_numeric_traits
+from ..output_argument_copies import copy_output_arguments
+from ..packed_functions import lower_packed_functions
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
 from ..runtime_global_initializers import lower_runtime_global_initializers
@@ -34,8 +44,12 @@ from ..tail_values import return_tail_values
 from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
 from ..union_word_views import split_union_word_views
+from ..unused_templates import drop_unused_templates
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
+from ..vector_value_conversions import write_vector_conversions
+from ..weak_compare_exchange import lower_weak_compare_exchange
+from ..zero_structures import shorten_zero_structures
 
 __all__ = ["run"]
 
@@ -44,15 +58,24 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_numeric_traits(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
+    shorten_zero_structures(program, report.target)
     lower_match_statements(program, report.target)
+    drop_unused_templates(program, report.target)
+    write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
+    lower_composed_functions(program, report.target)
+    lower_bfloat16_values(program, report.target)
+    # The helpers these calls become have declared result types, which the conversions read.
+    lower_hlsl_intrinsics(program, report.target)
+    write_vector_conversions(program, report.source, report.target)
+    convert_narrow_operands(program, report.source, report.target)
     lower_runtime_global_initializers(program, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
-    lower_hlsl_intrinsics(program, report.target)
+    lower_packed_functions(program, report.target)
     rewrite_hlsl_call_forms(program, report.target)
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
@@ -75,5 +98,11 @@ def run(program, report, entry_point=None) -> None:
     convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
+    lower_float_bit_atomics(program, report.target)
+    lower_atomic_subtraction(program, report.target)
     canonicalize_atomic_calls(program, report.target)
+    convert_atomic_operands(program, report.target)
+    lower_weak_compare_exchange(program, report.target)
+    lower_atomic_fences(program, report.target)
     hlsl_out_argument_atomics(program, report.target)
+    copy_output_arguments(program, report.target)

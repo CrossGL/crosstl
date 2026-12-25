@@ -245,13 +245,26 @@ def hlsl_function(hlsl, name):
 
 
 @pytest.mark.parametrize("backend", ["directx", "vulkan"])
-def test_pixel_coordinates_are_refused(tmp_path, backend):
+def test_pixel_coordinates_in_a_helper_are_refused(tmp_path, backend):
+    helper = "static float4 read(texture2d<float> t, sampler s, float2 p) { return t.sample(s, p); }\n"
+    source = PIXEL.replace(
+        "using namespace metal;", "using namespace metal;\n" + helper
+    )
+    source = source.replace("tex.sample(", "read(tex, ")
     with pytest.raises(FixedSamplerCoordinatesUnsupportedError) as raised:
-        _translate(tmp_path, PIXEL, backend)
+        _translate(tmp_path, source, backend)
     assert (
         raised.value.project_diagnostic_code
         == f"project.translate.{backend}-unnormalized-sampler-coordinates-unsupported"
     )
+
+
+def test_a_sample_at_pixel_coordinates_is_a_fetch(tmp_path):
+    hlsl = _translate(tmp_path, PIXEL, "directx")
+    assert "tex.Load(" in hlsl
+    assert "SamplerState" not in hlsl
+    _compile_hlsl(tmp_path, hlsl)
+    _assemble(tmp_path, _translate(tmp_path, PIXEL, "vulkan"))
 
 
 def _validate_glsl(tmp_path, glsl):
@@ -344,9 +357,33 @@ def test_gles_keeps_version_first_above_the_fixed_sampler_record(tmp_path):
     _validate_glsl(tmp_path, glsl)
 
 
-def test_webgl_still_refuses_fixed_sampler_state(tmp_path):
-    with pytest.raises(FixedSamplerStateUnsupportedError):
-        _translate(tmp_path, SAMPLERS, "webgl")
+def test_webgl_binds_a_sampler_without_a_border(tmp_path):
+    border = "mip_filter::linear, address::clamp_to_border"
+    with pytest.raises(FixedSamplerStateUnsupportedError, match="address no border"):
+        source = SAMPLERS.replace(
+            "compare_func::less, address::clamp_to_border", border
+        )
+        _translate(
+            tmp_path,
+            source.replace(
+                "sample_compare(compare, in.uv, 0.5)", "sample(compare, in.uv)"
+            ),
+            "webgl",
+        )
+    # The comparison reads one texel of level 0, or the border's value, so it needs no sampler with a border.
+    webgl = _translate(tmp_path, SAMPLERS, "webgl")
+    assert re.search(r"texelFetch\(\s*depth,", webgl)
+    states = {
+        uniform["uniform"]: record["state"]
+        for record in parse_fixed_sampler_contract(webgl)
+        for uniform in record["uniforms"]
+    }
+    assert "mirrored_repeat" in {
+        value for state in states.values() for value in map(str, state.values())
+    }
+    for uniform in states:
+        assert re.search(rf"uniform \w+ {uniform};", webgl)
+    _validate_glsl(tmp_path, webgl)
 
 
 KEYWORD_NAMED_SAMPLER = """#include <metal_stdlib>
@@ -368,3 +405,26 @@ def test_hlsl_keeps_the_record_of_a_sampler_renamed_from_a_keyword(tmp_path):
     assert re.search(r"SamplerState linear_ : register\(s0\);", hlsl), hlsl
     assert records["linear_"]["register"] == "s0"
     assert records["linear_"]["state"]["mag_filter"] == "linear"
+
+
+UNUSED = """#include <metal_stdlib>
+using namespace metal;
+static float shadow(depth2d<float> map, float2 uv, float z) {
+    constexpr sampler less(filter::linear, compare_func::less);
+    return map.sample_compare(less, uv, z);
+}
+fragment float4 shade(float4 position [[position]], texture2d<float> tex [[texture(0)]]) {
+    constexpr sampler s(filter::linear);
+    return tex.sample(s, position.xy);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["opengl", "gles"])
+def test_glsl_needs_no_state_for_a_sampler_of_an_unused_function(tmp_path, target):
+    path = tmp_path / "unused.metal"
+    path.write_text(UNUSED, encoding="utf-8")
+    code = crosstl.translate(str(path), target, format_output=False)
+    (record,) = parse_fixed_sampler_contract(code)
+    assert record["name"] == "s"
+    assert [uniform["uniform"] for uniform in record["uniforms"]] == ["tex"]

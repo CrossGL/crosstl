@@ -444,6 +444,14 @@ class SpirvCooperativeMatrixMixin:
     def storage_buffer_parameter_type_is_compatible(
         self, declared_type: str, actual_type: str
     ) -> bool:
+        # ``S[]`` is a buffer of ``S`` that an entry point takes as an array, and is passed as a pointer to them.
+        runtime_array = self.split_outer_array_type(actual_type)
+        if (
+            runtime_array is not None
+            and not runtime_array[1]
+            and self.storage_buffer_resource_type_name(actual_type) is None
+        ):
+            actual_type = f"{runtime_array[0]}*"
         declared_type = self.storage_buffer_resource_type_name(declared_type)
         actual_type = self.storage_buffer_resource_type_name(actual_type)
         declared_info = self.storage_buffer_resource_type_info(declared_type)

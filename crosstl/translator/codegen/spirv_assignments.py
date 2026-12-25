@@ -10,6 +10,7 @@ from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
     AssignmentNode,
+    BinaryOpNode,
     ConstructorNode,
     CooperativeMatrixOpNode,
     FunctionCallNode,
@@ -277,6 +278,13 @@ class SpirvAssignmentMixin:
         if folded is not None:
             return folded
 
+        if isinstance(expr, ConstructorNode):
+            struct_constant = self.process_constant_struct_constructor_node(
+                expr, target_type
+            )
+            if struct_constant is not None:
+                return struct_constant
+
         if isinstance(expr, FunctionCallNode):
             callee_expr = getattr(expr, "function", getattr(expr, "name", None))
             callee_name = getattr(callee_expr, "name", callee_expr)
@@ -359,6 +367,28 @@ class SpirvAssignmentMixin:
             return self.register_constant(int_value, target_type)
         return value
 
+    def process_constant_struct_constructor_node(
+        self, expr: ConstructorNode, target_type: Optional[SpirvId]
+    ) -> Optional[SpirvId]:
+        """The constant that ``S { a: 1, b: vec3(0) }`` is, or ``None`` when a field is not one."""
+        type_name = self.convert_type_node_to_string(expr.constructor_type)
+        struct_type = self.struct_types.get(type_name)
+        members = self.current_struct_members.get(type_name)
+        if struct_type is None or members is None:
+            return None
+        if target_type is not None and target_type.id != struct_type.id:
+            return None
+        named = dict(expr.named_arguments or {})
+        if expr.arguments or set(named) != {name for _type, name in members}:
+            return None
+        values = []
+        for member_type, name in members:
+            value = self.process_constant_expression(named[name], member_type)
+            if value is None:
+                return None
+            values.append(value)
+        return self.register_composite_constant(struct_type, values)
+
     def process_constant_struct_constructor(
         self, callee_name, expr, target_type: SpirvId
     ) -> Optional[SpirvId]:
@@ -385,7 +415,8 @@ class SpirvAssignmentMixin:
             else:
                 values.append(self.default_value_for_type(member_type))
 
-        if len(args) < len(members):
+        # ``S()`` is the structure with every member zero.
+        if args and len(args) < len(members):
             self.refuse_lowering(
                 f"Constructor {struct_name} expected {len(members)} "
                 f"members but got {len(args)}"
@@ -448,6 +479,9 @@ class SpirvAssignmentMixin:
                 )
             return access
         if isinstance(expr, ArrayAccessNode):
+            if isinstance(expr.array, BinaryOpNode):
+                moved = BinaryOpNode(expr.array, "+", expr.index)
+                return self.dereference_pointer_from_expression(moved)
             index = evaluate_subscript_index(self, expr.index)
             if index is None:
                 return None
@@ -1270,6 +1304,12 @@ class SpirvAssignmentMixin:
     ) -> Optional[List[SpirvId]]:
         source_vector_info = self.vector_component_type_and_count(value.type.base_type)
         if source_vector_info is None:
+            # Metal, HLSL and Slang give every named component a scalar's value.
+            scalar = self.convert_scalar_to_type(value, member_type)
+            if self.normalize_primitive_name(
+                scalar.type.base_type
+            ) == self.normalize_primitive_name(member_type.type.base_type):
+                return [scalar] * component_count
             self.refuse_lowering(
                 f"Cannot assign scalar value to vector swizzle {member_name}"
             )
@@ -1331,7 +1371,14 @@ class SpirvAssignmentMixin:
             rhs_value = self.process_expression(value_expr)
             if rhs_value is None:
                 return True
-            if self.is_scalar_numeric_value(rhs_value):
+            by_matrix = (
+                spv_operator == "*"
+                and self.matrix_type_info_from_type(self.value_types.get(rhs_value.id))
+                is not None
+            )
+            if by_matrix:
+                rhs_components = None  # `v.xy *= m` is the product v.xy * m
+            elif self.is_scalar_numeric_value(rhs_value):
                 # `v.xy op= s` applies the scalar to every selected component
                 # (GLSL 4.60 section 5.9; HLSL scalar promotion).
                 scalar = self.convert_scalar_to_type(rhs_value, member_type)
@@ -1340,10 +1387,12 @@ class SpirvAssignmentMixin:
                 rhs_components = self.convert_vector_swizzle_assignment_components(
                     rhs_value, member_type, len(member_indices), member_name
                 )
-            if rhs_components is None:
+            if by_matrix:
+                rhs_vector = rhs_value
+            elif rhs_components is None:
                 return True
-
-            rhs_vector = self.composite_construct(swizzle_type, rhs_components)
+            else:
+                rhs_vector = self.composite_construct(swizzle_type, rhs_components)
             shared_components = self.load_vector_components(
                 base_pointer, member_indices, member_type
             )

@@ -17,11 +17,13 @@ from ..ast import (
     ReturnNode,
     VariableNode,
 )
+from ..loop_controls import writes_loop_control
 from .array_utils import (
     evaluate_literal_int_expression,
     format_c_style_array_declaration,
     split_array_type_suffix,
 )
+from .directx_pointer_alias_errors import DirectXResourcePointerAliasError
 from .directx_values import (
     DirectXCooperativeMatrixUnsupportedError,
     DirectXForInIterableError,
@@ -39,8 +41,12 @@ from .hlsl_atomic_conditions import (
     generate_hlsl_atomic_condition_while,
     hlsl_atomic_condition_loop_guard,
 )
+from .hlsl_loop_updates import hlsl_statement_loop_update
 from .hlsl_struct_list_assignment import generate_hlsl_struct_list_assignment
-from .hlsl_word_views import generate_hlsl_word_view_assignment
+from .hlsl_word_views import (
+    generate_hlsl_word_view_assignment,
+    refuse_hlsl_view_write,
+)
 from .match_utils import (
     generate_match_expression_assignment,
     generate_ordered_conditional_match,
@@ -123,6 +129,13 @@ class DirectXStatementMixin:
                         reason="local-pointer-declaration-unsupported",
                         source_location=getattr(stmt, "source_location", None),
                     )
+                raise DirectXResourcePointerAliasError(
+                    f"DirectX cannot tell which buffer the pointer '{stmt.name}' reaches",
+                    function_name=self.current_function_name,
+                    pointer_name=stmt.name,
+                    reason="local-pointer-backing-unresolved",
+                    source_location=getattr(stmt, "source_location", None),
+                )
             if isinstance(source_vtype, ReferenceType):
                 raise DirectXPrivatePointerParameterError(
                     "DirectX cannot preserve aliasing for local reference "
@@ -203,10 +216,15 @@ class DirectXStatementMixin:
                     return self.hlsl_record_generated_statement_int_constants(
                         stmt, aggregate_code
                     )
+                # The statements after the declaration write the variable.
+                assigned_declaration = (
+                    f"{self.local_variable_qualifier(stmt, omit_const=True)}"
+                    f"{base_declaration}"
+                )
                 ternary_init = (
                     self.generate_hlsl_typed_buffer_atomic_ternary_initialization(
                         initial_value,
-                        declaration,
+                        assigned_declaration,
                         stmt_name,
                         vtype,
                         indent,
@@ -222,7 +240,7 @@ class DirectXStatementMixin:
                 if atomic_init is not None:
                     return self.hlsl_record_generated_statement_int_constants(
                         stmt,
-                        f"{indent_str}{declaration};\n"
+                        f"{indent_str}{assigned_declaration};\n"
                         f"{self.generate_statement_code(atomic_init, indent)}",
                     )
                 if self.hlsl_expression_contains_typed_buffer_atomic(initial_value):
@@ -408,6 +426,7 @@ class DirectXStatementMixin:
         word_store = generate_hlsl_word_view_assignment(self, node, target, value, op)
         if word_store is not None:
             return word_store
+        refuse_hlsl_view_write(self, target)
 
         pointer_store = self.generate_hlsl_resource_pointer_dereference_assignment(
             target, value, op
@@ -818,6 +837,7 @@ class DirectXStatementMixin:
         code += "\n"
         return code
 
+    @writes_loop_control("directx")
     def generate_for(self, node, indent):
         indent_str = "    " * indent
         previous_local_variable_types = dict(self.local_variable_types)
@@ -898,7 +918,13 @@ class DirectXStatementMixin:
                 else:
                     update = self.generate_hlsl_discarded_update(node.update)
 
-            code = f"{indent_str}for ({init}; {condition}; {update}) {{\n"
+            code = ""
+            if "\n" in update:
+                code, condition_guard = hlsl_statement_loop_update(
+                    self, node.update, condition, condition_guard, indent
+                )
+                condition = update = ""
+            code += f"{indent_str}for ({init}; {condition}; {update}) {{\n"
             code += condition_guard
 
             body = getattr(node, "body", [])
@@ -983,6 +1009,7 @@ class DirectXStatementMixin:
             return step
         return self.generate_discarded_expression(expression).strip().rstrip(";")
 
+    @writes_loop_control("directx")
     def generate_for_in(self, node, indent):
         indent_str = "    " * indent
         pattern = getattr(node, "pattern", "item")
@@ -1294,6 +1321,7 @@ class DirectXStatementMixin:
             or getattr(getattr(node, "iterable", None), "source_location", None),
         )
 
+    @writes_loop_control("directx")
     def generate_while(self, node, indent):
         atomic_loop = generate_hlsl_atomic_condition_while(self, node, indent)
         if atomic_loop is not None:
@@ -1311,6 +1339,7 @@ class DirectXStatementMixin:
         code += f"{indent_str}}}\n"
         return code
 
+    @writes_loop_control("directx")
     def generate_do_while(self, node, indent):
         atomic_loop = generate_hlsl_atomic_condition_do_while(self, node, indent)
         if atomic_loop is not None:

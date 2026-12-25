@@ -1,0 +1,1 @@
+Rust `Option`, `Result` and enumerations with data translate: each type becomes a structure with a tag, and patterns, `?`, `let ... else`, comparisons and the usual methods, such as `map`, `and_then`, `unwrap_or` and `ok_or`, use its members. The checked integer methods, such as `checked_add`, and `try_normalize` return them.

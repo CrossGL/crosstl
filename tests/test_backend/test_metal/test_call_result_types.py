@@ -40,6 +40,8 @@ def _infer(source, expression, local_types=None):
             "lin<int>(i)",
             "float",
         ),
+        # A deduced template parameter as the return type.
+        ("template <typename T> T lin(T i) { return i; }", "lin(i)", "int"),
         # Overloads agreeing on the return type.
         (
             "float lin(int i) { return float(i); }\n"
@@ -67,8 +69,7 @@ def test_call_to_source_function_has_declared_return_type(source, expression, ex
 @pytest.mark.parametrize(
     "source,expression",
     (
-        # Dependent, deduced, reference, pointer and void return types.
-        ("template <typename T> T lin(T i) { return i; }", "lin(i)"),
+        # Deduced, reference, pointer and void return types.
         ("auto lin(int i) { return float(i); }", "lin(i)"),
         ("thread float& lin(thread float& i) { return i; }", "lin(i)"),
         ("void lin(int i) { }", "lin(i)"),

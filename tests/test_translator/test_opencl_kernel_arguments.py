@@ -171,19 +171,15 @@ def test_mojo_takes_the_address_of_variables(tmp_path):
     assert "def through_parameter(var x: Float32)" in code
 
 
-@pytest.mark.parametrize(
-    ("body", "value"),
-    [("float3 v = 0; set(&v.y);", "v.y"), ("float a[2]; set(&a[1]);", "a[1]")],
-)
-def test_mojo_refuses_the_address_of_a_component(body, value):
-    shader = f"""
-    shader S {{
-        void set(ptr<float> q) {{ q[0] = 1.0; }}
-        compute {{
+def test_mojo_refuses_the_address_of_a_component():
+    shader = """
+    shader S {
+        void set(ptr<float> q) { q[0] = 1.0; }
+        compute {
             layout(local_size_x = 1) in;
-            void main() {{ {body.replace("float3", "vec3").replace("= 0", "= vec3(0.0)")} }}
-        }}
-    }}
+            void main() { vec3 v = vec3(0.0); set(&v.y); }
+        }
+    }
     """
     from crosstl.translator import parse
     from crosstl.translator.codegen.mojo_codegen import MojoCodeGen

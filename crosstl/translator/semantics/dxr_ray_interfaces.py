@@ -96,12 +96,13 @@ _TRANSFORMS = {
 }
 # Every zero-argument DXR call above; a function the program defines under one of these names is its own.
 DXR_SYSTEM_VALUE_CALLS = frozenset(_INTRINSICS) | frozenset(_TRANSFORMS)
-TARGETS = GLSL_TARGETS | SPIRV_TARGETS
+TARGETS = GLSL_TARGETS | SPIRV_TARGETS | {"wgsl", "webgpu"}
 _TARGET_LABELS = {
     "opengl": "OpenGL",
     "glsl": "OpenGL",
     "vulkan": "Vulkan",
     "spirv": "Vulkan",
+    "wgsl": "WGSL",
 }
 _DXR_CONSTANTS = {dxr: glsl for glsl, dxr in _CONSTANTS.items()}
 _RAY_DESC_MEMBERS = (
@@ -125,7 +126,11 @@ class DxrRayInterfaceUnsupportedError(TranslationDiagnostic):
     """A DXR ray tracing construct CrossTL does not lower to GL_EXT_ray_tracing or SPV_KHR_ray_tracing yet."""
 
     def __init__(self, stage, capability, detail, target="opengl"):
-        target = "vulkan" if str(target).lower() in SPIRV_TARGETS else "opengl"
+        target = str(target).lower()
+        if target in SPIRV_TARGETS:
+            target = "vulkan"
+        else:
+            target = "wgsl" if target in ("wgsl", "webgpu") else "opengl"
         self.stage = stage
         self.missing_capabilities = (f"{target}.{capability}",)
         super().__init__(

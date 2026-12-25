@@ -4,6 +4,8 @@ import re
 
 from ..ast import IdentifierNode
 from ..refusals import WGSLRefusal
+from ..semantics.wgsl_resource_arrays import ARRAY_BASE
+from .dual_source_outputs import blend_source
 from .entry_resources import resources_meet, resources_of_different_entries
 from .stage_io_semantic_locations import semantic_location as shared_semantic_location
 from .wgsl_entry_resources import (
@@ -17,6 +19,8 @@ class WGSLBindingMixin:
     """Binding members of ``WGSLCodeGen``."""
 
     def stage_return_attributes(self, stage_name, function):
+        if stage_name == "task":
+            return ("@builtin(mesh_task_size)",)
         attributes = getattr(function, "attributes", []) or []
         if not attributes and stage_name == "fragment":
             return_type = getattr(function, "return_type", None)
@@ -37,6 +41,11 @@ class WGSLBindingMixin:
 
     def wgsl_attributes(self, attributes, direction="generic"):
         rendered = []
+        # HLSL and Slang members have a semantic beside their explicit location, which comes first.
+        placed = any(
+            self.semantic_key(getattr(attr, "name", attr)) == "location"
+            for attr in attributes or []
+        )
         for attr in attributes or []:
             semantic = str(getattr(attr, "name", attr))
             explicit_attribute = self.explicit_wgsl_attribute(attr, semantic)
@@ -51,9 +60,15 @@ class WGSLBindingMixin:
                 continue
 
             location = self.attribute_location(attr, semantic, direction)
-            if location is not None:
+            if location is not None and not placed:
                 rendered.append(f"@location({location})")
 
+        if (
+            self._blends_two_sources
+            and direction == "target"
+            and any(text.startswith("@location(") for text in rendered)
+        ):
+            rendered.append(f"@blend_src({blend_source(attributes)})")
         return " ".join(rendered)
 
     def explicit_wgsl_attribute(self, attr, name):
@@ -63,6 +78,7 @@ class WGSLBindingMixin:
             "invariant",
             "interpolate",
             "location",
+            "per_primitive",
         }:
             return None
 
@@ -384,6 +400,12 @@ class WGSLBindingMixin:
         return group, binding, register_class
 
     def explicit_binding_attributes(self, node):
+        array = (getattr(node, "annotations", None) or {}).get(ARRAY_BASE)
+        if array is not None:
+            # The first element has the binding of the array, and the others the next free ones.
+            group, binding = self.resolved_explicit_binding_components(array)
+            start = int(str(binding), 0) + 1 if str(binding).isdigit() else None
+            return self.next_binding_attributes(group=group, start=start)
         group, binding = self.resolved_explicit_binding_components(node)
         if binding is None:
             return ""

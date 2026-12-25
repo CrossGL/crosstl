@@ -5920,7 +5920,7 @@ class TestCudaCodeGen:
         assert "uint a = min(x, 32u);" in cuda_code
         assert "int b = max(y, 3);" in cuda_code
         assert "uint mixed = min(static_cast<unsigned int>(y), 32u);" in cuda_code
-        assert "double wide = fmax(d, 2.0f);" in cuda_code
+        assert "double wide = fmax(d, static_cast<double>(2.0f));" in cuda_code
         assert "float narrow = fminf(f, 1.0f);" in cuda_code
         # int64_t is long on LP64 Linux, so both operands are cast to one type.
         assert (
@@ -8290,7 +8290,7 @@ class TestCudaCodeGen:
         )
         assert (
             "uint2 badVector = /* unsupported CUDA atomic call: atomicAdd on "
-            "uint2 requires supported scalar int/uint/u64/float target */ "
+            "uint2 requires supported scalar int/uint/i64/u64/float target */ "
             "make_uint2(0u, 0u);" in cuda_code
         )
         assert "atomicAdd(sharedCounters[" not in cuda_code
@@ -8408,7 +8408,7 @@ class TestCudaCodeGen:
         )
         assert (
             "uint2 badVector = /* unsupported CUDA atomic call: atomicAdd_system on "
-            "uint2 requires supported scalar int/uint/u64/float target */ "
+            "uint2 requires supported scalar int/uint/i64/u64/float target */ "
             "make_uint2(0u, 0u);" in cuda_code
         )
         assert "_block(outp[" not in cuda_code
@@ -8567,7 +8567,7 @@ class TestCudaCodeGen:
         )
         assert (
             "uint2 blockedVector = /* unsupported CUDA atomic call: atomicAdd on "
-            "uint2* requires supported scalar int/uint/u64/float target */ "
+            "uint2* requires supported scalar int/uint/i64/u64/float target */ "
             "make_uint2(0u, 0u);" in cuda_code
         )
         assert (
@@ -8594,7 +8594,7 @@ class TestCudaCodeGen:
         )
         assert (
             "uint2 blockedVectorMember = /* unsupported CUDA atomic call: "
-            "atomicAdd on uint2* requires supported scalar int/uint/u64/float target "
+            "atomicAdd on uint2* requires supported scalar int/uint/i64/u64/float target "
             "*/ make_uint2(0u, 0u);" in cuda_code
         )
         assert "atomicAdd(readonly" not in cuda_code
@@ -8901,12 +8901,12 @@ class TestCudaCodeGen:
         assert (
             "uint2 vectorOld = /* unsupported CUDA structured buffer atomic: "
             "atomicAdd on RWStructuredBuffer<uint2> requires supported scalar "
-            "int/uint/u64/float target */ make_uint2(0u, 0u);" in cuda_code
+            "int/uint/i64/u64/float target */ make_uint2(0u, 0u);" in cuda_code
         )
         assert (
             "uint2 vectorAddressOld = /* unsupported CUDA structured buffer atomic: "
             "atomicAdd on RWStructuredBuffer<uint2> requires supported scalar "
-            "int/uint/u64/float target */ make_uint2(0u, 0u);" in cuda_code
+            "int/uint/i64/u64/float target */ make_uint2(0u, 0u);" in cuda_code
         )
         assert "atomicAdd(&&" not in cuda_code
         assert "atomicCAS(&&" not in cuda_code
@@ -9023,6 +9023,7 @@ class TestCudaCodeGen:
                 float oldAdd = atomicAdd(values[index], value);
                 float oldExchange = atomicExchange(values[index], value);
                 float oldMin = atomicMin(values[index], value);
+                float oldAnd = atomicAnd(values[index], value);
             }
 
             compute {
@@ -9041,8 +9042,8 @@ class TestCudaCodeGen:
         assert "float oldAdd = atomicAdd(&values[index], value);" in cuda_code
         assert "float oldExchange = atomicExch(&values[index], value);" in cuda_code
         assert (
-            "float oldMin = /* unsupported CUDA structured buffer atomic: "
-            "atomicMin on RWStructuredBuffer<float> requires supported scalar "
+            "float oldAnd = /* unsupported CUDA structured buffer atomic: "
+            "atomicAnd on RWStructuredBuffer<float> requires supported scalar "
             "int/uint/i64/u64 target */ 0.0f;" in cuda_code
         )
         assert "float oldAdd = /* unsupported CUDA structured buffer atomic" not in (
@@ -16231,7 +16232,10 @@ class TestCudaCodeGen:
         assert "__device__ float bumpScalar(float weight)" in cuda_code
         assert "weight = (weight + 1.0f);" in cuda_code
         assert "return (weight * 2.0f);" in cuda_code
-        assert "__device__ float bumpArray(float values[3], int slot)" in cuda_code
+        assert (
+            "__device__ float bumpArray(float values_crosstl_input[3], int slot)"
+            in cuda_code
+        )
         assert "values[slot] = (values[slot] + 1.0f);" in cuda_code
         assert "values[0] = (values[slot] * 0.5f);" in cuda_code
         assert "return (values[slot] + values[0]);" in cuda_code
@@ -16285,7 +16289,7 @@ class TestCudaCodeGen:
         assert "struct Payload {" in cuda_code
         assert "float values[3];" in cuda_code
         assert (
-            "__device__ float bumpNested(float values[2][3], int row, int col)"
+            "__device__ float bumpNested(float values_crosstl_input[2][3], int row, int col)"
             in cuda_code
         )
         assert "values[row][col] = (values[row][col] + 1.0f);" in cuda_code
@@ -20916,7 +20920,8 @@ class TestCudaCodeGen:
         assert "__constant__" in cuda_code
         assert "__constant__ float4x4 viewProjection;" in cuda_code
         assert "__constant__ float3 cameraPosition;" in cuda_code
-        assert "__constant__ float time;" in cuda_code
+        # <time.h> declares a function time.
+        assert "__constant__ float global_time;" in cuda_code
         assert "__constant__ int frameCount;" in cuda_code
         assert (
             "// CrossGL resource metadata: name=SceneParams kind=cbuffer set=0 "

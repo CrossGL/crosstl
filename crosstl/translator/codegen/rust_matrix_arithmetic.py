@@ -16,11 +16,6 @@ from .rust_gpu_spelling import GLAM_AXES
 class RustMatrixArithmeticMixin:
     """Lower the componentwise matrix operations that glam does not define."""
 
-    def square_matrix_type_info(self, type_name):
-        """The matrix info of a type that glam has, a square matrix, else ``None``."""
-        info = self.matrix_type_info(type_name)
-        return info if info and info["columns"] == info["rows"] else None
-
     def generate_repeated_matrix(self, expr, source_type, matrix_type):
         """A ``matrix_type`` whose every component is the scalar ``expr``."""
         info = self.matrix_type_info(matrix_type)
@@ -48,8 +43,8 @@ class RustMatrixArithmeticMixin:
         self, left_expr, right_expr, left_type, right_type, operator
     ):
         """``left_expr operator right_expr`` with a matrix operand where glam lacks the operator, else ``None``."""
-        left_matrix = self.square_matrix_type_info(left_type)
-        right_matrix = self.square_matrix_type_info(right_type)
+        left_matrix = self.matrix_type_info(left_type)
+        right_matrix = self.matrix_type_info(right_type)
         if left_matrix and right_matrix:
             if operator != "/" or left_matrix != right_matrix:
                 return None
@@ -90,12 +85,12 @@ class RustMatrixArithmeticMixin:
         return f"({left} {operator} {right})"
 
     def generate_componentwise_matrix_product(self, func_name, args):
-        """``matrixCompMult(a, b)`` of two square matrices, else ``None``."""
+        """``matrixCompMult(a, b)`` of two matrices of one shape, else ``None``."""
         if func_name != "matrixCompMult" or len(args or []) != 2:
             return None
         left_type, right_type = (self.expression_result_type(arg) for arg in args)
-        info = self.square_matrix_type_info(left_type)
-        if info is None or info != self.square_matrix_type_info(right_type):
+        info = self.matrix_type_info(left_type)
+        if info is None or info != self.matrix_type_info(right_type):
             return None
         left, right = (self.generate_expression(arg) for arg in args)
         return self.generate_columnwise_matrix(
@@ -108,7 +103,7 @@ class RustMatrixArithmeticMixin:
             return None
         target_type = self.expression_result_type(target)
         value_type = self.expression_result_type(value)
-        if self.square_matrix_type_info(target_type) is None:
+        if self.matrix_type_info(target_type) is None:
             return None
         if self.normalize_scalar_type(value_type):
             if operator == "/=":
@@ -116,7 +111,7 @@ class RustMatrixArithmeticMixin:
             lhs = self.generate_assignment_target_expression(target)
             rhs = self.generate_repeated_matrix(value, value_type, target_type)
             return f"{lhs} {operator} {rhs}"
-        if operator != "/=" or self.square_matrix_type_info(value_type) is None:
+        if operator != "/=" or self.matrix_type_info(value_type) is None:
             return None
         if not is_reevaluable_place(target):
             return self.refuse_lowering(

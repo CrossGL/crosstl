@@ -13,7 +13,6 @@ from crosstl.translator import parse as parse_crossgl
 from crosstl.translator.ast import ShaderStage
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.SPIRV_codegen import VulkanSPIRVCodeGen
-from crosstl.translator.source_registry import BINARY_SPIRV_UNSUPPORTED_MESSAGE
 
 
 def generate_code(ast_node):
@@ -5844,7 +5843,7 @@ def test_translate_api_rejects_binary_spv_source_with_clear_error(tmp_path):
     shader_path = tmp_path / "fragment.spv"
     shader_path.write_bytes(b"\x03\x02\x23\x07")
 
-    with pytest.raises(ValueError, match=re.escape(BINARY_SPIRV_UNSUPPORTED_MESSAGE)):
+    with pytest.raises(ValueError, match="this file has 4 bytes"):
         crosstl.translate(str(shader_path), backend="rust", format_output=False)
 
 
@@ -5854,7 +5853,7 @@ def test_translate_api_rejects_binary_spv_mislabeled_as_spvasm(tmp_path):
     shader_path = tmp_path / "fragment.spvasm"
     shader_path.write_bytes(b"\x03\x02\x23\x07")
 
-    with pytest.raises(ValueError, match=re.escape(BINARY_SPIRV_UNSUPPORTED_MESSAGE)):
+    with pytest.raises(ValueError, match="this file has 4 bytes"):
         crosstl.translate(str(shader_path), backend="rust", format_output=False)
 
 
@@ -6630,7 +6629,7 @@ def test_glslang_integer_dot_product_codegen_reparse():
     assert "int4 inputA @input @location(0);" in generated_code
     assert "int4 inputB @input @location(1);" in generated_code
     assert "int outValue @output @location(0);" in generated_code
-    assert "outValue = spirvSDot(inputA, inputB);" in generated_code
+    assert "outValue = dotEXT(inputA, inputB);" in generated_code
     assert "outValue = dot;" not in generated_code
     assert "Unhandled statement type" not in generated_code
 
@@ -6726,7 +6725,7 @@ def test_spirv_spec_undef_codegen_reparse():
 
     parse_crossgl(generated_code)
     assert "float4 outVec @output @location(0);" in generated_code
-    assert generated_code.count("outVec = spirvUndef_vec4();") == 2
+    assert generated_code.count("outVec = float4(0.0);") == 2
     assert "outVec = undefValue;" not in generated_code
     assert "outVec = bodyUndef;" not in generated_code
     assert "OpUndef" not in generated_code
@@ -6740,7 +6739,7 @@ def test_spirv_spec_constant_null_codegen_reparse():
 
     parse_crossgl(generated_code)
     assert "float4 outVec @output @location(0);" in generated_code
-    assert generated_code.count("outVec = spirvNull_vec4();") == 2
+    assert generated_code.count("outVec = float4(0.0);") == 2
     assert "outVec = nullVec;" not in generated_code
     assert "outVec = bodyNull;" not in generated_code
     assert "OpConstantNull" not in generated_code
@@ -7362,10 +7361,10 @@ def test_spirv_glslang_ray_query_convert_codegen_reparse():
     assert "uint2 tlas;" in generated_code
     assert "rayQueryEXT rayQuery;" in generated_code
     assert (
-        "rayQueryInitializeEXT(rayQuery, accelerationStructureEXT(tlas), 0, 0, "
+        "rayQuery.TraceRayInline(accelerationStructureEXT(tlas), 0, 0, "
         "float3(0.0, 0.0, 0.0), 0.0, float3(1.0, 1.0, 1.0), 1.0);" in generated_code
     )
-    assert "rayQueryTerminateEXT(rayQuery);" in generated_code
+    assert "rayQuery.Abort();" in generated_code
     assert "OpRayQuery" not in generated_code
     assert "%ray_query" not in generated_code
     assert "Unhandled statement type" not in generated_code
@@ -7380,23 +7379,16 @@ def test_spirv_naga_ray_query_proceed_and_getters_codegen_reparse():
     assert "accelerationStructureEXT topLevelAS @set(0) @binding(0);" in generated_code
     assert "RWStructuredBuffer<Results> results @set(0) @binding(1);" in generated_code
     assert "rayQueryEXT rayQuery;" in generated_code
+    assert "results[0].proceeded = (rayQuery.Proceed() ? 1 : 0);" in generated_code
     assert (
-        "results[0].proceeded = (rayQueryProceedEXT(rayQuery) ? 1 : 0);"
-        in generated_code
+        "results[0].intersectionType = " "rayQuery.CommittedStatus();" in generated_code
     )
-    assert (
-        "results[0].intersectionType = "
-        "rayQueryGetIntersectionTypeEXT(rayQuery, 1);" in generated_code
-    )
-    assert (
-        "results[0].distance = rayQueryGetIntersectionTEXT(rayQuery, 1);"
-        in generated_code
-    )
+    assert "results[0].distance = rayQuery.CommittedRayT();" in generated_code
     assert (
         "results[0].barycentrics = "
-        "rayQueryGetIntersectionBarycentricsEXT(rayQuery, 1);" in generated_code
+        "rayQuery.CommittedTriangleBarycentrics();" in generated_code
     )
-    assert "rayQueryTerminateEXT(rayQuery);" in generated_code
+    assert "rayQuery.Abort();" in generated_code
     assert "OpRayQuery" not in generated_code
     assert "intersection_type" not in generated_code
     assert "Unhandled statement type" not in generated_code
@@ -7735,25 +7727,19 @@ def test_spirv_cross_sparse_texture_resident_codegen_reparse():
     assert "float2 vUV @input @location(0);" in generated_code
     assert "float4 FragColor @output @location(0);" in generated_code
     assert (
-        "texel = spirvSparseTexel(spirvImageSparseSample(uSamp, vUV));"
+        "int sparse_code = textureResidency(texture(uSamp, vUV), sparse_texel);"
         in generated_code
     )
-    assert (
-        "ret = spirvSparseTexelsResident("
-        "spirvSparseResidencyCode(spirvImageSparseSample(uSamp, vUV)));"
-        in generated_code
-    )
-    assert (
-        "FragColor = spirvSparseTexel(spirvImageSparseSample(uSamp, vUV));"
-        in generated_code
-    )
+    assert "texel = sparse_texel;" in generated_code
+    assert "ret = textureResident(sparse_code);" in generated_code
+    assert "FragColor = sparse_texel;" in generated_code
     assert "texel = sparse[1];" not in generated_code
     assert "ret = resident;" not in generated_code
     assert "OpImageSparse" not in generated_code
     assert "Unhandled statement type" not in generated_code
 
 
-def test_spirv_sparse_dref_sample_keeps_dref_helper_name_codegen_reparse():
+def test_spirv_sparse_dref_sample_is_a_reported_compare_codegen_reparse():
     tokens = tokenize_code(SPIRV_SPEC_SPARSE_DREF_SAMPLE_ASSEMBLY)
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
@@ -7761,11 +7747,11 @@ def test_spirv_sparse_dref_sample_keeps_dref_helper_name_codegen_reparse():
     parse_crossgl(generated_code)
     assert "sampler2DShadow shadowTex @set(0) @binding(0);" in generated_code
     assert (
-        "depthOut = spirvSparseTexel("
-        "spirvImageSparseSampleDrefLod(shadowTex, coord.xy, coord[2], 0.0));"
+        "int sparse_code = textureResidency("
+        "textureCompareLod(shadowTex, coord.xy, coord[2], 0.0), sparse_texel);"
         in generated_code
     )
-    assert "spirvImageSparseSampleDrefCompare" not in generated_code
+    assert "depthOut = sparse_texel;" in generated_code
     assert "Unhandled statement type" not in generated_code
 
 
@@ -7778,14 +7764,11 @@ def test_spirv_tools_sparse_image_read_codegen_reparse():
     assert "uimage2D storageImage @set(0) @binding(0);" in generated_code
     assert "uint4 outColor @output @location(0);" in generated_code
     assert (
-        "outColor = spirvSparseTexel("
-        "spirvImageSparseRead(storageImage, uint2(0, 1)));" in generated_code
+        "int sparse_code = textureResidency("
+        "imageLoad(storageImage, uint2(0, 1)), sparse_texel);" in generated_code
     )
-    assert (
-        "resident = spirvSparseTexelsResident("
-        "spirvSparseResidencyCode("
-        "spirvImageSparseRead(storageImage, uint2(0, 1))));" in generated_code
-    )
+    assert "outColor = sparse_texel;" in generated_code
+    assert "resident = textureResident(sparse_code);" in generated_code
     assert "outColor = sparse[1];" not in generated_code
     assert "resident = is_resident;" not in generated_code
     assert "OpImageSparseRead" not in generated_code
@@ -7804,18 +7787,17 @@ def test_spirv_tools_sparse_image_fetch_gather_codegen_reparse():
     assert "float4 gatherOut @output @location(1);" in generated_code
     assert "bool residentOut @output @location(2);" in generated_code
     assert (
-        "fetchOut = spirvSparseTexel("
-        "spirvImageSparseFetch(imageVar, uint2(0, 1), 0));" in generated_code
+        "int fetch_sparse_code = textureResidency("
+        "texelFetch(imageVar, uint2(0, 1), 0), fetch_sparse_texel);" in generated_code
     )
+    assert "fetchOut = fetch_sparse_texel;" in generated_code
+    assert "residentOut = textureResident(fetch_sparse_code);" in generated_code
     assert (
-        "residentOut = spirvSparseTexelsResident("
-        "spirvSparseResidencyCode("
-        "spirvImageSparseFetch(imageVar, uint2(0, 1), 0)));" in generated_code
+        "int gather_sparse_code = textureResidency("
+        "textureGather(sampledVar, uint2(0, 1), 0), gather_sparse_texel);"
+        in generated_code
     )
-    assert (
-        "gatherOut = spirvSparseTexel("
-        "spirvImageSparseGather(sampledVar, uint2(0, 1), 0));" in generated_code
-    )
+    assert "gatherOut = gather_sparse_texel;" in generated_code
     assert "fetchOut = fetch_sparse[1];" not in generated_code
     assert "gatherOut = gather_sparse[1];" not in generated_code
     assert "residentOut = resident;" not in generated_code
@@ -8102,7 +8084,7 @@ def test_spirv_tools_quantize_to_f16_codegen_reparse():
     parse_crossgl(generated_code)
     assert "float inputValue @input @location(0);" in generated_code
     assert "float color @output @location(0);" in generated_code
-    assert "color = spirvQuantizeToF16(inputValue);" in generated_code
+    assert "color = float(half(inputValue));" in generated_code
     assert "color = quantized;" not in generated_code
     assert "OpQuantizeToF16" not in generated_code
     assert "Unhandled statement type" not in generated_code
@@ -10605,9 +10587,7 @@ def test_glslang_cooperative_matrix_length_codegen_reparse():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "spirvCoopMat_nv_half_scope_value_3_rows_value_16_cols_value_8" in (
-        generated_code
-    )
+    assert "CooperativeMatrix<half,16,8,subgroup>" in (generated_code)
     assert "spirv_CooperativeMatrixLengthNV" not in generated_code
     parse_crossgl(generated_code)
 

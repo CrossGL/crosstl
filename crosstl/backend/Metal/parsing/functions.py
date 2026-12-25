@@ -1,5 +1,7 @@
 """Function declarations in the Metal parser: defaulted and deleted functions, method qualifiers, operator suffixes, trailing return types, stage attributes, parameters and attributes."""
 
+import re
+
 from crosstl.translator.refusals import MetalSyntaxError
 
 from ..MetalAst import (
@@ -7,6 +9,11 @@ from ..MetalAst import (
     VariableNode,
 )
 from .parser_tables import STAGE_ATTRIBUTE_NAMES
+
+# An attribute's argument is an integer constant, `static_cast<uint32_t>(1024)` as a macro spells it.
+_CAST_LITERAL = re.compile(
+    r"\bstatic_cast\s*<\s*(?:u?int(?:32_t|64_t)?|u?long|size_t)\s*>\s*\(\s*(\d+)[uUlL]*\s*\)"
+)
 
 
 class MetalFunctionParsingMixin:
@@ -116,7 +123,8 @@ class MetalFunctionParsingMixin:
             vtype, qualifiers = self.parse_type_specifier(attributes=attributes)
             qualifier_contract = dict(self.last_type_specifier_qualifier_contract)
             name, array_sizes, type_suffix, grouped_suffix = self.parse_declarator()
-            if grouped_suffix and self.current_token[0] == "LPAREN":
+            is_function_pointer = grouped_suffix and self.current_token[0] == "LPAREN"
+            if is_function_pointer:
                 self.parse_function_pointer_parameter_suffix()
             param_type = self.apply_declarator_type_suffix(vtype, type_suffix)
             attributes.extend(self.parse_attributes())
@@ -135,6 +143,7 @@ class MetalFunctionParsingMixin:
             var_node.array_sizes = array_sizes
             self.apply_declarator_metadata(var_node, type_suffix, grouped_suffix)
             var_node.default_value = default_value
+            var_node.is_function_pointer = is_function_pointer
             params.append(var_node)
 
             if self.current_token[0] == "COMMA":
@@ -146,6 +155,24 @@ class MetalFunctionParsingMixin:
                     f"Expected comma or closing parenthesis, got {self.current_token[0]}"
                 )
         return params
+
+    @staticmethod
+    def decay_unsized_array_parameters(params):
+        """Read ``const float values[]`` as the pointer it declares ([dcl.fct]/5).
+
+        Without an address space it points to thread storage, as a pointer to a local array does.
+        """
+
+        for param in params:
+            if getattr(param, "array_sizes", None) != [None]:
+                continue
+            param.array_sizes = []
+            param.vtype = f"{param.vtype}*"
+            if not {"constant", "device", "thread", "threadgroup"} & set(
+                param.qualifiers
+            ):
+                param.qualifiers = [*param.qualifiers, "thread"]
+                param.pointee_qualifiers = [*param.pointee_qualifiers, "thread"]
 
     def parse_function_pointer_parameter_suffix(self):
         self.parse_balanced_token_text(
@@ -228,7 +255,10 @@ class MetalFunctionParsingMixin:
                 if "(" in part and part.endswith(")"):
                     name, arg_str = part.split("(", 1)
                     arg_str = arg_str[:-1]  # remove trailing )
-                    args = [arg.strip() for arg in split_top_level(arg_str)]
+                    args = [
+                        _CAST_LITERAL.sub(r"\1", arg.strip())
+                        for arg in split_top_level(arg_str)
+                    ]
                     name = name.strip()
                 attributes.append(AttributeNode(name.strip(), args))
 

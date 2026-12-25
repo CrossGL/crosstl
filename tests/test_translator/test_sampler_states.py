@@ -53,9 +53,9 @@ def number(value):
     return A.LiteralNode(value, A.PrimitiveType("float"))
 
 
-def translate(tmp_path, backend):
+def translate(tmp_path, backend, source=SOURCE):
     path = tmp_path / "shader.metal"
-    path.write_text(SOURCE)
+    path.write_text(source)
     return crosstl.translate(str(path), backend=backend)
 
 
@@ -152,16 +152,19 @@ def test_metal_round_trip_compiles(tmp_path):
     assert compiled.returncode == 0, compiled.stderr
 
 
-# Direct3D, Vulkan and OpenGL bind fixed state as host samplers instead (test_fixed_sampler_bindings.py).
+# Direct3D, Vulkan, OpenGL and WebGL bind fixed state as host samplers instead (test_fixed_sampler_bindings.py), and
+# WebGL has no sampler with a border. A sampler without mip filtering becomes texel fetches there.
 @pytest.mark.parametrize(
     ("backend", "code", "cites"),
-    [("webgl", "webgl", "GLSL 4.60 section 4.1.7")],
+    [("webgl", "webgl", "samplers address no border")],
 )
 def test_targets_without_shader_declared_sampler_state_refuse_it(
     tmp_path, backend, code, cites
 ):
+    filtered = "compare_func::less, mip_filter::linear, address::clamp_to_border"
+    source = SOURCE.replace("compare_func::less, address::clamp_to_border", filtered)
     with pytest.raises(FixedSamplerStateUnsupportedError) as raised:
-        translate(tmp_path, backend)
+        translate(tmp_path, backend, source)
 
     assert (
         raised.value.project_diagnostic_code

@@ -6,13 +6,16 @@ from ..binding_constants import fold_binding_constants
 from ..builtin_definitions import define_builtin_functions
 from ..constant_calls import fold_constant_calls
 from ..constant_extents import fold_constant_extents, fold_stage_layout_counts
+from ..constant_operations import lower_constant_operations
 from ..device_private_globals import lower_device_private_globals
 from ..fixed_width_math import lower_fixed_width_math
 from ..function_name_collisions import rename_colliding_functions
-from ..host_constants import lower_host_constants
+from ..host_constants import lower_host_constants, lower_uniform_initializers
+from ..integer_dot_products import lower_integer_dot_products
 from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
 from ..local_extents import fold_local_extents
+from ..metal_math_spellings import write_squared_lengths
 from ..predefined_constants import lower_predefined_constants
 from ..stage_constants import (
     hoist_stage_specialization_constants,
@@ -31,6 +34,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    lower_constant_operations(program, report.target)
     lower_predefined_constants(program, report.target)
     hoist_stage_specialization_constants(program, report.target)
     rename_shared_stage_names(program, report.target)
@@ -38,11 +42,14 @@ def run(program, report, entry_point=None) -> None:
     fold_binding_constants(program, report.target)
     bind_vulkan_slots(program, report.target)
     lower_host_constants(program, report.target)
+    lower_uniform_initializers(program, report.target)
     fold_constant_extents(program, report.target)
     fold_local_extents(program, report.target)
     fold_stage_layout_counts(program, report.target)
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)
+    write_squared_lengths(program, report.target)
+    lower_integer_dot_products(program, report.target)
     define_builtin_functions(program, report.target)
     lower_integer_math(program, report.target)
     lower_fixed_width_math(program, report.target)

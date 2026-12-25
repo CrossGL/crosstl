@@ -26,6 +26,7 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import OpenGLRefusal, TranslatorArgumentError
+from ..semantics.mesh_primitive_inputs import reads_primitive_inputs
 from .apple_sdk_includes import is_apple_sdk_include
 from .array_utils import evaluate_literal_int_expression
 from .entry_selection import entry_function_names, entry_type_references
@@ -35,6 +36,7 @@ from .glsl_invocation_reorder import invocation_reorder_extension_lines
 from .glsl_scalar_block_layout import scalar_block_layout_extension_line
 from .glsl_source_directives import glsl_target_profile_is_es
 from .glsl_tessellation_modes import remember_scoped_control_sources
+from .glsl_version_choices import compared_version
 from .glsl_version_floor import (
     LOWEST_DESKTOP_VERSION_LINE,
     RAY_TRACING_VERSION_LINE,
@@ -47,6 +49,7 @@ from .glsl_version_requirements import (
     with_es_default_precisions,
 )
 from .glsl_vulkan_descriptor_sets import descriptor_binding_qualifier
+from .hlsl_entry_arguments import entry_argument_names
 from .opengl_values import OpenGLEntryPointSelectionError
 from .stage_utils import (
     collect_stage_entry_records,
@@ -258,6 +261,7 @@ class OpenGLProgramOptionMixin:
             )
         referenced_names.difference_update(function_names)
         referenced_names.update(referenced_types)
+        referenced_names |= entry_argument_names(ast, entry_function.name)
 
         # GLSL keeps struct declarations, so their field types must remain available.
         structs = list(getattr(ast, "structs", []) or [])
@@ -367,6 +371,18 @@ class OpenGLProgramOptionMixin:
             ast,
             [function for _id, _stage, function in entries],
         )
+
+    def stage_function_names(self, ast, target_stage=None):
+        """The names of the stage entries and of the functions they reach; ``None`` without an entry."""
+        entries = collect_stage_entry_records(
+            ast, target_stage, self.combined_stage_entry_types()
+        )
+        functions = [function for _id, _stage, function in entries]
+        if not functions:
+            return None
+        return self.reachable_function_names(ast, functions) | {
+            function.name for function in functions
+        }
 
     def generate_stage(self, ast, shader_type):
         """Generate GLSL source for a single requested shader stage."""
@@ -488,7 +504,7 @@ class OpenGLProgramOptionMixin:
             # The binding layout raises the version line to one that has it.
             return True
 
-        version_number = self.glsl_version_number(version_line)
+        version_number = compared_version(self, self.glsl_version_number(version_line))
         if version_number is None:
             return True
         # layout(binding) arrived in GLSL 4.20 and GLSL ES 3.10 (section 4.4.5 and 4.4.6).
@@ -653,7 +669,7 @@ class OpenGLProgramOptionMixin:
     def glsl_version_supports_bit_casts(self):
         """Return whether floatBitsToUint exists: GLSL 3.30 or GLSL ES 3.00."""
         version_line = getattr(self, "current_glsl_version_line", None)
-        version_number = self.glsl_version_number(version_line)
+        version_number = compared_version(self, self.glsl_version_number(version_line))
         if version_number is None:
             return True
         return version_number >= (300 if self.glsl_version_is_es(version_line) else 330)
@@ -741,9 +757,10 @@ class OpenGLProgramOptionMixin:
         if self.uses_nonuniform_ext(ast):
             lines.append("#extension GL_EXT_nonuniform_qualifier : require")
         # A program written against GL_NV_mesh_shader keeps it: glslang refuses both extensions together.
-        if stage_names & self.MESH_STAGE_NAMES and not self.glsl_extension_enabled(
-            "GL_NV_mesh_shader"
-        ):
+        if (
+            stage_names & self.MESH_STAGE_NAMES
+            or reads_primitive_inputs(ast, stage_names)
+        ) and not self.glsl_extension_enabled("GL_NV_mesh_shader"):
             lines.append("#extension GL_EXT_mesh_shader : require")
         uses_ray_stage = bool(stage_names & self.RAY_STAGE_NAMES)
         if uses_ray_stage:

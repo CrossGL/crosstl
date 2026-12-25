@@ -2,6 +2,7 @@
 
 from .c_reference_parameters import (
     is_output_parameter,
+    is_pointer_parameter,
     reference_declarator,
 )
 from .value_array_parameters import (
@@ -107,7 +108,9 @@ class CudaFunctionPartsMixin:
                 declarator = self.format_typed_declarator(declaration_type, param_name)
                 if stage_name is None and is_output_parameter(param):
                     # out and inout copy back to the caller; a C++ reference binds it.
-                    declarator = reference_declarator(declarator, param_name)
+                    declarator = reference_declarator(
+                        declarator, param_name, is_pointer_parameter(param)
+                    )
                 declarator = self.apply_restrict_qualifier_to_declaration(
                     declarator, param_name, param
                 )

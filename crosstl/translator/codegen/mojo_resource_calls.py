@@ -20,6 +20,7 @@ from .mojo_tables import (
     MOJO_RESOURCE_QUERY_MEMBER_REQUIREMENTS,
     MOJO_TYPED_BUFFER_LOAD_RESOURCE_TYPES,
 )
+from .mojo_texture_helpers import mojo_type_lanes
 
 
 class MojoResourceCallMixin:
@@ -69,7 +70,9 @@ class MojoResourceCallMixin:
         self.required_resource_size_types.add(resource_type)
         self.required_resource_size_helpers.add((helper_name, resource_type))
 
-        generated_args = ", ".join(self.generate_expression(arg) for arg in args)
+        generated_args = ", ".join(
+            self.generate_mojo_resource_operand(arg) for arg in args
+        )
         return f"{helper_name}({generated_args})"
 
     def generate_resource_query_levels_call(self, args):
@@ -150,7 +153,9 @@ class MojoResourceCallMixin:
             elif self.resource_texel_coord_type(resource_type) is not None:
                 self.required_resource_texel_fetch_types.add(resource_type)
 
-        generated_args = ", ".join(self.generate_expression(arg) for arg in args)
+        generated_args = ", ".join(
+            self.generate_mojo_resource_operand(arg) for arg in args
+        )
         return f"{helper_name}({generated_args})"
 
     def validate_texel_fetch_args(self, args, resource_type, *, with_offset=False):
@@ -159,11 +164,6 @@ class MojoResourceCallMixin:
             raise MojoRefusal(
                 f"Unsupported {helper_name} for Mojo codegen; "
                 f"texture resource required: {resource_type}"
-            )
-        if self.is_shadow_resource_type(resource_type):
-            raise MojoRefusal(
-                f"Unsupported {helper_name} for Mojo codegen; "
-                f"non-shadow texture required: {resource_type}"
             )
         if self.resource_texel_coord_type(resource_type) is None or (
             with_offset and self.resource_offset_coord_type(resource_type) is None
@@ -208,8 +208,24 @@ class MojoResourceCallMixin:
             if self.resource_texel_coord_type(resource_type) is not None:
                 self.required_image_load_types.add(resource_type)
 
-        generated_args = ", ".join(self.generate_expression(arg) for arg in args)
+        generated_args = ", ".join(
+            self.generate_mojo_resource_operand(arg) for arg in args
+        )
         return f"image_load({generated_args})"
+
+    def generate_image_load_shorthand(self, expr, target_type):
+        """``imageLoad`` where a narrower value is wanted: the texel's leading components."""
+        load = self.generate_image_load_call(expr.args)
+        if target_type is None:
+            return load
+        loaded_type = self.expression_result_type(expr)
+        width = self.image_load_shorthand_width(loaded_type, target_type)
+        if width is None:
+            return load
+        if width == 1:
+            return f"{load}[0]"
+        lanes = "xyz"[:width]
+        return self.generate_swizzle(load, loaded_type, lanes, range(width), expr)
 
     def generate_image_store_call(self, args):
         if args:
@@ -219,7 +235,9 @@ class MojoResourceCallMixin:
             if self.resource_texel_coord_type(resource_type) is not None:
                 self.required_image_store_types.add(resource_type)
 
-        generated_args = ", ".join(self.generate_expression(arg) for arg in args)
+        generated_args = ", ".join(
+            self.generate_mojo_resource_operand(arg) for arg in args
+        )
         return f"image_store({generated_args})"
 
     def validate_image_load_args(self, args, resource_type):
@@ -294,11 +312,28 @@ class MojoResourceCallMixin:
     def validate_image_store_value_type(self, value_arg, resource_type):
         expected_type = self.image_value_type(resource_type)
         actual_type = self.resource_builtin_arg_type(value_arg)
+        if self.image_store_value_converts(value_arg, expected_type):
+            return
         if actual_type != expected_type:
             raise MojoRefusal(
                 "Unsupported image_store for Mojo codegen; value for "
                 f"{resource_type} must be {expected_type}, got {actual_type}"
             )
+
+    def image_store_value_converts(self, value_arg, expected_type):
+        """Whether ``imageStore`` takes a value narrower than a texel: a scalar is splatted."""
+        dtype, width = mojo_type_lanes(expected_type)
+        actual_dtype, actual_width = mojo_type_lanes(
+            self.resource_builtin_arg_type(value_arg)
+        )
+        if (
+            width == 4
+            and actual_width == 1
+            and self.mojo_dtype_converts(actual_dtype, dtype)
+        ):
+            self.mojo_resource_argument_types[id(value_arg)] = expected_type
+            return True
+        return False
 
     def generate_buffer_load_call(self, args):
         if args:
@@ -645,7 +680,7 @@ class MojoResourceCallMixin:
         if source_type is None:
             return "UInt32"
         arg_type = self.map_type(source_type)
-        if arg_type in {"Float32", "Int32", "UInt32"}:
+        if arg_type in MOJO_REINTERPRET_BUILTINS.values():
             return arg_type
         if self.vector_type_info(source_type) is not None:
             return arg_type
@@ -663,19 +698,47 @@ class MojoResourceCallMixin:
             return f"{helper_base}()"
 
         validation_args, sampler_arg = self.split_sampler_arg(args)
-        self.validate_texture_builtin_resource(validation_args, helper_base)
+        operation = helper_base
+        labels = self.validate_texture_builtin_resource(validation_args, operation)
+        if labels is None:
+            raise MojoRefusal(
+                f"Unsupported {operation} for Mojo codegen on "
+                f"{self.map_type(self.expression_result_type(args[0]))}"
+            )
+        combined = "gather" not in operation and self.is_combined_comparison(
+            validation_args
+        )
+        if combined:
+            return_kind = "float"
+        divisor = None
+        if "proj" in operation:
+            # The last component of a projective coordinate divides the others.
+            info = self.vector_type_info(
+                self.expression_result_type(validation_args[1])
+            )
+            divisor = info[1] - 1
         helper_base = (
             f"{helper_base}_sampler" if sampler_arg is not None else helper_base
         )
-        arg_types = tuple(self.resource_builtin_arg_type(arg) for arg in args)
+        if divisor is not None:
+            helper_base = f"{helper_base}{divisor + 1}"
+        if combined:
+            helper_base = f"{helper_base}_depth"
+        arg_types = tuple(self.mojo_resource_operand_type(arg) for arg in args)
         helper_name = self.resource_builtin_helper_name(helper_base, arg_types)
         self.required_resource_builtin_helpers[(helper_name, arg_types)] = {
             "name": helper_name,
+            "base": operation,
+            "combined": combined,
+            "labels": labels,
+            "divisor": divisor,
             "arg_types": arg_types,
             "return_type": self.resource_builtin_return_type(return_kind, args),
         }
 
-        generated_args = ", ".join(self.generate_expression(arg) for arg in args)
+        generated_args = ", ".join(
+            self.generate_mojo_resource_operand(arg) for arg in args
+        )
         return f"{helper_name}({generated_args})"
 
     def validate_texture_builtin_resource(self, args, helper_base):
@@ -710,12 +773,16 @@ class MojoResourceCallMixin:
                 f"Unsupported {helper_base} for Mojo codegen; "
                 f"non-shadow texture required: {resource_type}"
             )
-        self.validate_texture_builtin_args(args, helper_base, resource_type)
+        return self.validate_texture_builtin_args(args, helper_base, resource_type)
 
     def validate_texture_builtin_args(self, args, helper_base, resource_type):
-        argument_specs = self.texture_builtin_argument_specs(helper_base, resource_type)
+        argument_specs = self.texture_builtin_argument_specs(
+            helper_base,
+            resource_type,
+            combined=self.is_combined_comparison(args),
+        )
         if argument_specs is None:
-            return
+            return None
 
         allowed_counts = {
             len(specs)
@@ -733,16 +800,21 @@ class MojoResourceCallMixin:
             if len(args) - 1 != len(specs):
                 continue
             if not self.texture_arg_specs_known(specs):
-                return
+                return None
             for index, (label, expected_type) in enumerate(specs, start=1):
                 self.validate_resource_argument_type(
                     args[index], expected_type, helper_base, resource_type, label
                 )
-            return
+            return [label for label, _expected in specs]
+        return None
 
-    def texture_builtin_argument_specs(self, helper_base, resource_type):
+    def texture_builtin_argument_specs(
+        self, helper_base, resource_type, combined=False
+    ):
         sample_coord = self.resource_sample_coord_type(resource_type)
         compare_coord = self.resource_compare_coord_type(resource_type)
+        if compare_coord is not None and not combined:
+            sample_coord = compare_coord
         offset_coord = self.resource_offset_coord_type(resource_type)
         projected_coord = self.resource_projected_coord_type(resource_type)
 
@@ -787,8 +859,26 @@ class MojoResourceCallMixin:
         ):
             return None
 
+        gradient = compare_coord or sample_coord
+        offsets = [(f"offset{corner}", offset_coord) for corner in range(4)]
+        offset_array = ("offsets", self.map_type("ivec2[4]"))
         specs = {
-            "sample_offset": [[("coordinate", sample_coord), ("offset", offset_coord)]],
+            "sample": [
+                [("coordinate", sample_coord)],
+                [("coordinate", sample_coord), ("bias", "Float32")],
+            ],
+            "sample_lod": [[("coordinate", sample_coord), ("lod", "Float32")]],
+            "sample_grad": [
+                [("coordinate", sample_coord), ("ddx", gradient), ("ddy", gradient)]
+            ],
+            "sample_offset": [
+                [("coordinate", sample_coord), ("offset", offset_coord)],
+                [
+                    ("coordinate", sample_coord),
+                    ("offset", offset_coord),
+                    ("bias", "Float32"),
+                ],
+            ],
             "sample_lod_offset": [
                 [
                     ("coordinate", sample_coord),
@@ -855,21 +945,10 @@ class MojoResourceCallMixin:
                 ],
             ],
             "texture_gather_offsets": [
-                [
-                    ("coordinate", sample_coord),
-                    ("offset0", offset_coord),
-                    ("offset1", offset_coord),
-                    ("offset2", offset_coord),
-                    ("offset3", offset_coord),
-                ],
-                [
-                    ("coordinate", sample_coord),
-                    ("offset0", offset_coord),
-                    ("offset1", offset_coord),
-                    ("offset2", offset_coord),
-                    ("offset3", offset_coord),
-                    ("component", "Int32"),
-                ],
+                [("coordinate", sample_coord), *offsets],
+                [("coordinate", sample_coord), *offsets, ("component", "Int32")],
+                [("coordinate", sample_coord), offset_array],
+                [("coordinate", sample_coord), offset_array, ("component", "Int32")],
             ],
             "texture_compare": [[("coordinate", compare_coord), ("depth", "Float32")]],
             "texture_compare_offset": [
@@ -912,25 +991,25 @@ class MojoResourceCallMixin:
                 ]
             ],
             "texture_compare_proj": [
-                [("coordinate", compare_coord), ("depth", "Float32")]
+                [("coordinate", projected_coord), ("depth", "Float32")]
             ],
             "texture_compare_proj_offset": [
                 [
-                    ("coordinate", compare_coord),
+                    ("coordinate", projected_coord),
                     ("depth", "Float32"),
                     ("offset", offset_coord),
                 ]
             ],
             "texture_compare_proj_lod": [
                 [
-                    ("coordinate", compare_coord),
+                    ("coordinate", projected_coord),
                     ("depth", "Float32"),
                     ("lod", "Float32"),
                 ]
             ],
             "texture_compare_proj_lod_offset": [
                 [
-                    ("coordinate", compare_coord),
+                    ("coordinate", projected_coord),
                     ("depth", "Float32"),
                     ("lod", "Float32"),
                     ("offset", offset_coord),
@@ -938,7 +1017,7 @@ class MojoResourceCallMixin:
             ],
             "texture_compare_proj_grad": [
                 [
-                    ("coordinate", compare_coord),
+                    ("coordinate", projected_coord),
                     ("depth", "Float32"),
                     ("ddx", compare_coord),
                     ("ddy", compare_coord),
@@ -946,7 +1025,7 @@ class MojoResourceCallMixin:
             ],
             "texture_compare_proj_grad_offset": [
                 [
-                    ("coordinate", compare_coord),
+                    ("coordinate", projected_coord),
                     ("depth", "Float32"),
                     ("ddx", compare_coord),
                     ("ddy", compare_coord),
@@ -964,7 +1043,21 @@ class MojoResourceCallMixin:
                 ]
             ],
         }
-        return specs.get(helper_base)
+        forms = specs.get(helper_base)
+        last = {
+            "sample_proj": "bias",
+            "sample_proj_offset": "bias",
+            "texture_compare": "bias",
+            "texture_compare_offset": "bias",
+            "texture_compare_proj": "bias",
+            "texture_compare_proj_offset": "bias",
+            "texture_gather_compare": "component",
+            "texture_gather_compare_offset": "component",
+        }.get(helper_base)
+        if forms and last is not None:
+            kind = "Float32" if last == "bias" else "Int32"
+            forms = [*forms, [*forms[0], (last, kind)]]
+        return forms
 
     def texture_arg_specs_known(self, specs):
         return all(expected_type is not None for _, expected_type in specs)
@@ -996,15 +1089,18 @@ class MojoResourceCallMixin:
             )
         self.validate_image_atomic_args(args, helper_base, resource_type, return_type)
 
-        arg_types = tuple(self.resource_builtin_arg_type(arg) for arg in args)
+        arg_types = tuple(self.mojo_resource_operand_type(arg) for arg in args)
         helper_name = self.resource_builtin_helper_name(helper_base, arg_types)
         self.required_resource_builtin_helpers[(helper_name, arg_types)] = {
             "name": helper_name,
+            "base": helper_base,
             "arg_types": arg_types,
             "return_type": return_type,
         }
 
-        generated_args = ", ".join(self.generate_expression(arg) for arg in args)
+        generated_args = ", ".join(
+            self.generate_mojo_resource_operand(arg) for arg in args
+        )
         return f"{helper_name}({generated_args})"
 
     def validate_image_atomic_args(self, args, helper_base, resource_type, value_type):
@@ -1083,10 +1179,52 @@ class MojoResourceCallMixin:
     ):
         actual_type = self.resource_builtin_arg_type(arg)
         if actual_type != expected_type:
+            if self.mojo_operand_converts(actual_type, expected_type):
+                # A coordinate, level or value of another number type converts, as GLSL and HLSL convert it.
+                self.mojo_resource_argument_types[id(arg)] = expected_type
+                return
             raise MojoRefusal(
                 f"Unsupported {helper_name} for Mojo codegen; {label} for "
                 f"{resource_type} must be {expected_type}, got {actual_type}"
             )
+
+    @staticmethod
+    def mojo_dtype_converts(actual_dtype, expected_dtype):
+        """Whether a number type converts without a cast in the source: not from float to integer."""
+        if None in (actual_dtype, expected_dtype) or actual_dtype == "DType.bool":
+            return False
+        return "float" not in actual_dtype or "float" in expected_dtype
+
+    def mojo_operand_converts(self, actual_type, expected_type):
+        actual_dtype, actual_width = mojo_type_lanes(actual_type)
+        expected_dtype, expected_width = mojo_type_lanes(expected_type)
+        return actual_width == expected_width and self.mojo_dtype_converts(
+            actual_dtype, expected_dtype
+        )
+
+    def mojo_resource_operand_type(self, arg):
+        """The Mojo type a resource helper takes an operand as."""
+        return self.mojo_resource_argument_types.get(
+            id(arg)
+        ) or self.resource_builtin_arg_type(arg)
+
+    def generate_mojo_resource_operand(self, arg):
+        """An operand of a resource helper, converted to the type the helper takes."""
+        expression = self.generate_expression(arg)
+        target = self.mojo_resource_argument_types.pop(id(arg), None)
+        if target is None:
+            return expression
+        dtype, width = mojo_type_lanes(target)
+        if width == 1:
+            return f"{target}({expression})"
+        source_dtype, source_width = mojo_type_lanes(
+            self.resource_builtin_arg_type(arg)
+        )
+        if source_dtype == dtype:
+            return f"{target}({expression})"
+        if source_width == 1:
+            return f"{target}(({expression}).cast[{dtype}]())"
+        return f"({expression}).cast[{dtype}]()"
 
     def resource_builtin_return_type(self, return_kind, args=None):
         if return_kind == "float":

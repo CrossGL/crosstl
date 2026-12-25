@@ -92,10 +92,14 @@ def test_execution_barrier_rejects_arguments(target, software):
     assert getattr(error.value, "reason", None) == "invalid-argument-count"
 
 
-def test_directx_native_execution_barrier_requires_an_explicit_contract():
-    with pytest.raises(ValueError) as error:
-        _codegen("directx", False).generate_stage(parse(_canonical(BARRIER)), "compute")
-    assert getattr(error.value, "reason", None) == "execution-barrier-contract-unproven"
+def test_directx_native_execution_barrier_is_a_fence(tmp_path):
+    # Direct3D runs the lanes of a wave simultaneously, so there is nothing to wait for.
+    generated = _codegen("directx", False).generate_stage(
+        parse(_canonical(BARRIER)), "compute"
+    )
+    assert "GroupMemoryBarrier();" in generated
+    assert "WithGroupSync" not in generated
+    _compile(generated, "directx", tmp_path)
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl"])

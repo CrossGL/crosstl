@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import functools
 import importlib
 import importlib.util
 import inspect
@@ -17,6 +18,7 @@ from .backend.OpenCL.target_lowering import (
     normalize_opencl_intermediate_for_target,
     validate_opencl_intermediate_for_target,
 )
+from .backend.SPIRV.binary_module import assembly_from_binary, is_binary_module
 from .output_target import target_for_output
 from .translator.codegen import (
     backend_names,
@@ -44,9 +46,12 @@ from .translator.semantics.narrow_storage import (
 )
 from .translator.semantics.rule_pragmas import rule_pragma
 from .translator.semantics.subgroup_matrices import keep_native_matrices
+from .translator.semantics.word_view_fallback import (
+    generate_or_view_words,
+    request_word_views,
+)
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
-    BINARY_SPIRV_UNSUPPORTED_MESSAGE,
     SOURCE_REGISTRY,
     register_default_sources,
 )
@@ -60,7 +65,6 @@ except ImportError:
     FORMATTER_AVAILABLE = False
 
 
-SPIRV_BINARY_MAGIC_PREFIXES = (b"\x03\x02\x23\x07", b"\x07\x23\x02\x03")
 STDOUT_OUTPUT_PATH = "-"
 CLI_PROG = "crosstl"
 
@@ -135,12 +139,26 @@ def _non_empty_project_arg(option):
     return parse
 
 
+_BINARY_SPIRV_EXTENSIONS = (".spv", ".spirv")
+
+
+def _source_of_file(file_path: str):
+    if file_path.lower().endswith(_BINARY_SPIRV_EXTENSIONS):
+        return SOURCE_REGISTRY.get("vulkan")
+    return SOURCE_REGISTRY.get_by_extension(file_path)
+
+
 def _read_shader_source(file_path: str, source_name: str) -> str:
     with open(file_path, "rb") as file:
         shader_bytes = file.read()
 
-    if source_name == "vulkan" and shader_bytes.startswith(SPIRV_BINARY_MAGIC_PREFIXES):
-        raise ValueError(BINARY_SPIRV_UNSUPPORTED_MESSAGE)
+    # Some tools write the assembly text to a ``.spv`` file; text has no zero byte.
+    if source_name == "vulkan" and (
+        is_binary_module(shader_bytes)
+        or file_path.lower().endswith(_BINARY_SPIRV_EXTENSIONS)
+        and (b"\0" in shader_bytes or b"Op" not in shader_bytes)
+    ):
+        return assembly_from_binary(shader_bytes)
 
     return shader_bytes.decode("utf-8", errors="replace")
 
@@ -237,7 +255,8 @@ def translate(
             when the target backend supports entry-scoped generation.
         narrow_buffer_layout (str, optional): How a target without 8- and 16-bit storage
             holds such values in storage buffers: "widened" gives each one 32 bits,
-            "source" keeps the source's byte offsets (OpenGL). Defaults to "widened".
+            "source" keeps the source's byte offsets (OpenGL, DirectX, Vulkan, WGSL, Slang). A program
+            whose buffers have no widened form keeps them either way. Defaults to "widened".
         index_ranges (str, optional): What OpenGL output, whose subscripts have 32 bits,
             does with a 64-bit one it cannot prove to fit: "assumed" converts it, which
             is exact for every element, "proved" refuses it. Defaults to "assumed".
@@ -283,9 +302,13 @@ def _target_program(
     source_options,
     entry_point,
     entry_points=None,
+    word_views=False,
     narrow_buffer_layout="widened",
 ):
-    """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``."""
+    """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``.
+
+    ``word_views`` writes reinterpreted pointers on 32-bit words (:mod:`.translator.semantics.word_view_fallback`).
+    """
     file_path = os.fspath(file_path)
     if not isinstance(file_path, str):
         raise TypeError(
@@ -303,7 +326,7 @@ def _target_program(
     source_spec = (
         SOURCE_REGISTRY.get(source_backend)
         if source_backend
-        else SOURCE_REGISTRY.get_by_extension(file_path)
+        else _source_of_file(file_path)
     )
     if not source_spec:
         if source_backend:
@@ -401,6 +424,8 @@ def _target_program(
             raise ValueError(
                 f"Unsupported translation scenario: {file_path} to {backend}"
             )
+        if source_spec.name == "slang":
+            reverse_codegen.target = normalized_backend
         # Translate to CrossGL first, then to target backend
         lower_default_arguments(ast)
         intermediate_code = reverse_codegen.generate(ast)
@@ -413,7 +438,7 @@ def _target_program(
                 cgl_ast, normalized_backend
             )
             validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
-        if source_spec.name == "cuda" and normalized_backend in {
+        if source_spec.name in {"cuda", "mojo"} and normalized_backend in {
             "directx",
             "metal",
             "vulkan",
@@ -422,6 +447,8 @@ def _target_program(
         if source_spec.name == "hip" and normalized_backend == "directx":
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
         program = cgl_ast
+    if word_views:
+        request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
     keep_native_matrices(program, requested_backend)
     apply_rule_carrying(
@@ -482,7 +509,8 @@ def _translate_with_codegen(
     narrow_buffer_layout="widened",
     index_ranges="assumed",
 ):
-    target = _target_program(
+    import_target = functools.partial(
+        _target_program,
         file_path,
         backend,
         source_backend,
@@ -493,12 +521,17 @@ def _translate_with_codegen(
         narrow_buffer_layout=narrow_buffer_layout,
     )
     check_index_ranges(index_ranges)
+    target = import_target()
     target.index_ranges = index_ranges
     codegen = None
     if target.code is not None:
         generated_code = target.code
     else:
-        generated_code, codegen = _generate_for_target(target, entry_point)
+        generated_code, codegen = generate_or_view_words(
+            target.program,
+            lambda program: _generate_for_target(target, entry_point, program),
+            lambda: import_target(word_views=True).program,
+        )
     generated_code = _finish_output(
         generated_code, target.normalized_backend, format_output, save_shader
     )
@@ -525,28 +558,37 @@ def translate_entries(
     Returns the artifacts by entry name, in the order given.
     """
     names = [_validated_entry_point(name) for name in entry_points]
-    target = _target_program(
-        file_path,
-        backend,
-        source_backend,
-        include_paths=include_paths,
-        defines=defines,
-        source_options=source_options,
-        entry_point=names[0] if names else None,
-        entry_points=names,
-        narrow_buffer_layout=narrow_buffer_layout,
+    import_target = functools.lru_cache(maxsize=None)(
+        lambda word_views=False: _target_program(
+            file_path,
+            backend,
+            source_backend,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+            entry_point=names[0] if names else None,
+            entry_points=names,
+            narrow_buffer_layout=narrow_buffer_layout,
+            word_views=word_views,
+        )
+    )
+    target = import_target()
+    copies = callable(
+        getattr(get_codegen(target.requested_backend), "entry_scoped_ast", None)
     )
     check_index_ranges(index_ranges)
     target.index_ranges = index_ranges
     artifacts = {}
     for name in names:
-        program = target.program
-        if not callable(
-            getattr(get_codegen(target.requested_backend), "entry_scoped_ast", None)
-        ):
+
+        def generate(program, name=name):
             # A generator legalizes the program it is given in place; entry_scoped_ast returns a copy instead.
-            program = copy.deepcopy(program)
-        code, _codegen = _generate_for_target(target, name, program=program)
+            program = program if copies else copy.deepcopy(program)
+            return _generate_for_target(target, name, program)
+
+        code, _codegen = generate_or_view_words(
+            target.program, generate, lambda: import_target(True).program
+        )
         artifacts[name] = _finish_output(
             code, target.normalized_backend, format_output, None
         )
@@ -677,7 +719,7 @@ def _legacy_parser():
         choices=NARROW_BUFFER_LAYOUTS,
         default="widened",
         help="How storage buffers hold 8- and 16-bit values where the target has no storage of that size: "
-        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL only)",
+        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL, DirectX, Vulkan, WGSL and Slang)",
     )
     parser.set_defaults(func=_run_single_file)
     return parser
@@ -7310,7 +7352,7 @@ def _build_parser():
         choices=NARROW_BUFFER_LAYOUTS,
         default="widened",
         help="How storage buffers hold 8- and 16-bit values where the target has no storage of that size: "
-        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL only)",
+        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL, DirectX, Vulkan, WGSL and Slang)",
     )
     translate_parser.set_defaults(func=_run_single_file)
 

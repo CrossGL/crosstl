@@ -25,13 +25,14 @@ CrossGL carries ray tracing stages in two spellings, the one each importer reads
 * ``TraceRay`` gets a ``RayDesc`` built by a helper function and the payload variable of its location;
   ``CallShader`` the callable data variable of its location, ``ReportHit`` the hit attribute variable, or a
   placeholder like the entry parameter's when the stage reports no attributes;
+* a hit object (:mod:`.hit_objects`) made, traced, invoked or read with GLSL's separate ray operands and payload or
+  ``@hitObjectAttributeEXT`` locations gets the same ``RayDesc`` and variables;
 * the built-in variables become the DXR intrinsics with the same value, converted to the GLSL type where the two
   differ (``gl_PrimitiveID`` is an ``int``, ``PrimitiveIndex()`` a ``uint``); ray flag and hit kind constants become
   the DXR names of the same values.
 
-What has no DXR form, or no lowering yet, is refused with :class:`RayInterfaceUnsupportedError`: the object/world
-transform matrices (their orientation in HLSL is not settled yet), ``gl_CullMaskEXT`` and
-``gl_HitTriangleVertexPositionsEXT`` (no DXR equivalent before shader model 6.9), a payload location no variable
+What has no DXR form, or no lowering yet, is refused with :class:`RayInterfaceUnsupportedError`: ``gl_CullMaskEXT`` and
+``gl_HitTriangleVertexPositionsEXT`` (shader model 6.9 has no function that reads them), a payload location no variable
 declares, ``IgnoreHit``/``AcceptHitAndEndSearch`` outside the entry point of a stage with an ``inout`` parameter,
 and module-scope interface variables shared by several ray stages of one program.
 """
@@ -42,6 +43,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .hub_types import call_name
 from .rewrite import child_slot_list, get_child, set_child
 
 __all__ = ["RayInterfaceUnsupportedError", "lower_glsl_ray_interfaces"]
@@ -65,6 +67,7 @@ _KINDS = {
     "raypayloadinnv": "payload_in",
     "hitattributeext": "hit_attribute",
     "hitattributenv": "hit_attribute",
+    "hitobjectattributeext": "hit_object_attribute",
     "callabledataext": "callable",
     "callabledatanv": "callable",
     "callabledatainext": "callable_in",
@@ -74,6 +77,7 @@ _STRUCT_PREFIX = {
     "payload": "CrossGLRayPayload",
     "payload_in": "CrossGLRayPayload",
     "hit_attribute": "CrossGLHitAttributes",
+    "hit_object_attribute": "CrossGLHitAttributes",
     "callable": "CrossGLCallableData",
     "callable_in": "CrossGLCallableData",
 }
@@ -110,11 +114,15 @@ _BUILTINS = {
     "gl_InstanceCustomIndexEXT": ("InstanceID", "int"),
     "gl_GeometryIndexEXT": ("GeometryIndex", "int"),
 }
+# CrossGL's mat4x3 and HLSL's float3x4 are both three rows of four numbers, so GLSL's ``gl_ObjectToWorldEXT`` is
+# ``ObjectToWorld3x4()``, and its transpose ``gl_ObjectToWorld3x4EXT`` is ``ObjectToWorld4x3()``.
+_TRANSFORMS = {
+    "gl_ObjectToWorldEXT": ("ObjectToWorld3x4", 4, 3),
+    "gl_WorldToObjectEXT": ("WorldToObject3x4", 4, 3),
+    "gl_ObjectToWorld3x4EXT": ("ObjectToWorld4x3", 3, 4),
+    "gl_WorldToObject3x4EXT": ("WorldToObject4x3", 3, 4),
+}
 _UNSUPPORTED_BUILTINS = {
-    "gl_ObjectToWorldEXT": "the object-to-world matrix",
-    "gl_WorldToObjectEXT": "the world-to-object matrix",
-    "gl_ObjectToWorld3x4EXT": "the object-to-world matrix",
-    "gl_WorldToObject3x4EXT": "the world-to-object matrix",
     "gl_CullMaskEXT": "the cull mask",
     "gl_HitTriangleVertexPositionsEXT": "the hit triangle's vertex positions",
 }
@@ -136,6 +144,7 @@ _CONSTANTS = {
 }
 _TERMINATORS = frozenset({"IgnoreHit", "AcceptHitAndEndSearch"})
 _RAY_DESC_HELPER = "crossgl_ray_desc"
+_HIT_OBJECT = "dx::HitObject::"
 
 
 class RayInterfaceUnsupportedError(TranslationDiagnostic):
@@ -252,12 +261,38 @@ def _uses_glsl_spelling(program, variables):
                 or (node.operation == "ReportHit" and len(node.arguments) == 2)
             ):
                 return True
+            if _hit_object_form(node) is not None:
+                return True
     return False
 
 
+def _hit_object_form(node):
+    """``(function, arguments)`` of a hit object call that spells its ray or variables as GLSL does, or ``None``."""
+    if not isinstance(node, A.FunctionCallNode):
+        return None
+    name, arguments = str(call_name(node)), node.arguments or []
+    if name.startswith(_HIT_OBJECT):
+        function = name[len(_HIT_OBJECT) :]
+        if (function, len(arguments)) in {("TraceRay", 11), ("MakeMiss", 6)} or (
+            function == "Invoke"
+            and len(arguments) == 2
+            and _literal_int(arguments[1]) is not None
+        ):
+            return function, arguments
+    elif (
+        isinstance(node.function, A.MemberAccessNode)
+        and node.function.member == "GetAttributes"
+        and len(arguments) == 1
+        and _literal_int(arguments[0]) is not None
+    ):
+        return "GetAttributes", arguments
+    return None
+
+
 class _Lowering:
-    def __init__(self, program, stage):
+    def __init__(self, program, stage, supported=()):
         self.program = program
+        self.supported = supported
         self.stage = stage
         self.label = _stage_label(stage)
         self.taken = {struct.name for struct in getattr(program, "structs", None) or []}
@@ -282,6 +317,8 @@ class _Lowering:
         self.by_kind = {}
         self.wrapped = set()
         self.unused_attributes = None
+        # An argument of a hit object call -> the module variable it is a local copy of.
+        self.copied = {}
 
     def refuse(self, capability, detail):
         raise RayInterfaceUnsupportedError(self.label, capability, detail)
@@ -438,7 +475,69 @@ class _Lowering:
             attributes = self.single("hit_attribute") or self.placeholder_attributes()
             node.arguments.append(A.IdentifierNode(attributes.name))
 
+    def rewrite_hit_object(self, function, arguments):
+        """Give a GLSL-spelled hit object call its ``RayDesc`` and its payload or attribute variable, in place."""
+        ray = {"TraceRay": 6, "MakeMiss": 2}.get(function)
+        if function != "MakeMiss":
+            kinds = (
+                ("hit_object_attribute",)
+                if function == "GetAttributes"
+                else ("payload", "payload_in")
+            )
+            variable = self.variable_at(kinds, _literal_int(arguments[-1]), function)
+            local = self.unused(f"crossgl_{variable.name}")
+            arguments[-1] = A.IdentifierNode(local)
+            self.copied[id(arguments[-1])] = variable
+        if ray is not None:
+            arguments[ray : ray + 4] = [
+                A.FunctionCallNode(
+                    A.IdentifierNode(self.ray_desc_helper()), arguments[ray : ray + 4]
+                )
+            ]
+
+    def copy_hit_object_variables(self, block):
+        """Pass each variable of a hit object call as a local copy, in the statements of ``block``.
+
+        DXC 1.9 reads address zero for a ``static`` variable that ``dx::HitObject`` takes as ``inout``.
+        """
+        statements = []
+        for statement in block.statements:
+            passed = [node for node in _walk(statement) if id(node) in self.copied]
+            if not passed:
+                statements.append(statement)
+                continue
+            variables = [(node.name, self.copied.pop(id(node))) for node in passed]
+            statements.append(
+                A.BlockNode(
+                    [
+                        *(
+                            A.VariableNode(
+                                local,
+                                copy.deepcopy(variable.var_type),
+                                A.IdentifierNode(variable.name),
+                            )
+                            for local, variable in variables
+                        ),
+                        statement,
+                        *(
+                            A.AssignmentNode(
+                                A.IdentifierNode(variable.name), A.IdentifierNode(local)
+                            )
+                            for local, variable in variables
+                        ),
+                    ]
+                )
+            )
+        block.statements[:] = statements
+
     def rewrite_expression(self, node):
+        if self.copied and isinstance(node, A.BlockNode):
+            self.copy_hit_object_variables(node)
+            return None
+        hit_object = _hit_object_form(node)
+        if hit_object is not None:
+            self.rewrite_hit_object(*hit_object)
+            return None
         if isinstance(node, A.RayTracingOpNode):
             self.rewrite_call(node)
             return None
@@ -449,10 +548,17 @@ class _Lowering:
             return A.MemberAccessNode(A.IdentifierNode(name), "value")
         if name in _CONSTANTS:
             return A.IdentifierNode(_CONSTANTS[name])
-        if name in _UNSUPPORTED_BUILTINS:
+        if name in _UNSUPPORTED_BUILTINS and name not in self.supported:
             self.refuse(
                 "ray-builtin",
                 f"{name} ({_UNSUPPORTED_BUILTINS[name]}) has no DXR lowering in CrossTL yet",
+            )
+        if name in _TRANSFORMS:
+            intrinsic, columns, rows = _TRANSFORMS[name]
+            # The constructor gives the value a type that column reads and products need.
+            return A.FunctionCallNode(
+                A.IdentifierNode(f"mat{columns}x{rows}"),
+                [A.FunctionCallNode(A.IdentifierNode(intrinsic), [])],
             )
         if name in _BUILTINS:
             intrinsic, glsl_type = _BUILTINS[name]
@@ -569,8 +675,11 @@ class _Lowering:
         entry.body.statements[:0] = copy_in
 
 
-def lower_glsl_ray_interfaces(program):
-    """Rewrite GLSL-style ray tracing interfaces of ``program`` into their DXR form (see the module docstring)."""
+def lower_glsl_ray_interfaces(program, supported=()):
+    """Rewrite GLSL-style ray tracing interfaces of ``program`` into their DXR form (see the module docstring).
+
+    ``supported`` names built-ins without a DXR form that the target reads in a way of its own.
+    """
     ray_stages = [
         stage
         for stage in _stages(program)
@@ -595,4 +704,4 @@ def lower_glsl_ray_interfaces(program):
     for stage in ray_stages:
         variables = [*global_variables, *stage_variables[id(stage)]]
         if _uses_glsl_spelling(program, variables) and stage.entry_point is not None:
-            _Lowering(program, stage).run(variables)
+            _Lowering(program, stage, supported).run(variables)

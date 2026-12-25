@@ -17,6 +17,7 @@ from .dialect import Buffer, Dialect, NoSpelling, ProbeError
 from .languages import DIALECTS
 from .model import (
     ATOMIC_OPERANDS,
+    POINTER_SIZED,
     RAYTRACING_STAGES,
     VOID,
     Feature,
@@ -361,6 +362,8 @@ class _Builder:
                 self.mutated = (param.type, local)
             else:
                 value = self.value(param.type)
+                if bound := _index_bound(signature, param):
+                    value = f"({value}) % {bound}"
                 self.lines.append(dialect.declare(param.type, local, value))
                 arguments.append(local)
                 kind = param.type
@@ -446,6 +449,24 @@ class _Builder:
             dialect.declare(kind, "r", value),
             dialect.store(dialect.stored(output, stored)),
         ]
+
+
+# glam's types of 3-vectors aligned to 16 bytes, which have no CrossGL type of their own.
+_ALIGNED = frozenset({"Vec3A", "Mat3A"})
+
+
+def _index_bound(signature: Signature, param: Param) -> int | None:
+    """The number of values ``param`` may take when it is the index that a method of glam's vectors and matrices takes
+    as a ``usize``, and ``None`` for another parameter.
+
+    glam panics for a larger index, so a probe that passed any word would stop before it stored its result.
+    """
+    if param.type.scalar not in POINTER_SIZED or param.type.shape or param.type.opaque:
+        return None
+    receiver = signature.params[0].type
+    if receiver.opaque in _ALIGNED:
+        return 3
+    return receiver.shape[-1] if receiver.shape and not receiver.count else None
 
 
 def build(

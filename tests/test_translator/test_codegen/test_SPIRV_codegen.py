@@ -11547,7 +11547,7 @@ kernel void k(device float* o [[buffer(0)]],
             "Cannot assign 2-component vector to 3-component swizzle xyz"
             in spv_code_refused
         )
-        assert "Cannot assign scalar value to vector swizzle xy" in spv_code_refused
+        assert "swizzle xy " not in spv_code_refused + " "
         assert "Invalid vector swizzle xq for v3float" in spv_code_refused
         assert "Unsupported LHS type" not in spv_code_refused
         assert "Could not find member" not in spv_code_refused
@@ -16647,7 +16647,7 @@ kernel void k(device float* o [[buffer(0)]],
                 void main() {
                     uint readonlyOld = atomicAdd(readBlock.value, 1u);
                     uint writeonlyOld = atomicAdd(writeBlock.value, 1u);
-                    float floatOld = atomicAdd(floatBlock.value, 1.0);
+                    float floatOld = atomicOr(floatBlock.value, 1.0);
                     uint vectorOld = atomicAdd(vectorBlock.value, 1u);
                 }
             }
@@ -16658,10 +16658,7 @@ kernel void k(device float* o [[buffer(0)]],
             VulkanSPIRVCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
         spv_code_refused = str(refusal.value)
         assert "atomicAdd requires a read-write storage buffer" in spv_code_refused
-        assert (
-            "atomicAdd currently supports only int or uint buffer members"
-            in spv_code_refused
-        )
+        assert "atomicOr does not support float buffer members" in spv_code_refused
         assert (
             "atomicAdd requires a scalar int or uint buffer member" in spv_code_refused
         )
@@ -27558,16 +27555,16 @@ kernel void k(device float* o [[buffer(0)]],
             VulkanSPIRVCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
         spv_code_refused = str(refusal.value)
         for warning in [
-            "textureCompare accepts only texture, optional sampler, coordinate, and depth operands",
-            "textureCompareOffset accepts only texture, optional sampler, coordinate, depth, and offset operands",
+            "textureCompare bias is not valid for explicit-lod SPIR-V sampling",
+            "textureCompareOffset bias is not valid for explicit-lod SPIR-V sampling",
             "textureCompareLod accepts only texture, optional sampler, coordinate, depth, and LOD operands",
             "textureCompareLodOffset accepts only texture, optional sampler, coordinate, depth, and LOD and offset operands",
             "textureCompareGrad accepts only texture, optional sampler, coordinate, depth, and dx and dy gradient operands",
             "textureCompareGradOffset accepts only texture, optional sampler, coordinate, depth, and dx and dy gradient and offset operands",
             "textureGatherCompare accepts only texture, optional sampler, coordinate, and depth operands",
             "textureGatherCompareOffset accepts only texture, optional sampler, coordinate, depth, and offset operands",
-            "textureCompareProj accepts only texture, optional sampler, coordinate, and depth operands",
-            "textureCompareProjOffset accepts only texture, optional sampler, coordinate, depth, and offset operands",
+            "textureCompareProj bias is not valid for explicit-lod SPIR-V sampling",
+            "textureCompareProjOffset bias is not valid for explicit-lod SPIR-V sampling",
             "textureCompareProjLod accepts only texture, optional sampler, coordinate, depth, and LOD operands",
             "textureCompareProjLodOffset accepts only texture, optional sampler, coordinate, depth, and LOD and offset operands",
             "textureCompareProjGrad accepts only texture, optional sampler, coordinate, depth, and dx and dy gradient operands",
@@ -27576,13 +27573,13 @@ kernel void k(device float* o [[buffer(0)]],
             assert warning in spv_code_refused
         assert (
             spv_code_refused.count(
-                "textureCompare accepts only texture, optional sampler, coordinate, and depth operands"
+                "textureCompare bias is not valid for explicit-lod SPIR-V sampling"
             )
             == 2
         )
         assert (
             spv_code_refused.count(
-                "textureCompareProj accepts only texture, optional sampler, coordinate, and depth operands"
+                "textureCompareProj bias is not valid for explicit-lod SPIR-V sampling"
             )
             == 2
         )
@@ -34094,7 +34091,7 @@ class TestSpirvShaderValidation:
             "symbolic_local_array<extent>"
         )
 
-    def test_metal_simdgroup_matrix_reports_structured_spirv_error(self, tmp_path):
+    def test_metal_simdgroup_matrix_elements_belong_to_the_lane(self, tmp_path):
         source_path = tmp_path / "simdgroup_matrix.metal"
         source_path.write_text(
             """
@@ -34104,30 +34101,19 @@ class TestSpirvShaderValidation:
             kernel void simdgroup_matrix_value(
                 device float* output [[buffer(0)]],
                 uint index [[thread_position_in_grid]]) {
-              simdgroup_matrix<float, 8, 8> value;
+              simdgroup_matrix<float, 8, 8> value = simdgroup_matrix<float, 8, 8>(2.0f);
               output[index] = value.thread_elements()[0];
             }
             """,
             encoding="utf-8",
         )
 
-        with pytest.raises(
-            UnsupportedSPIRVFeatureError,
-            match=(
-                "SPIR-V cooperative-matrix lowering is not available for "
-                "'CooperativeMatrix<float,8,8,subgroup,unspecified,unspecified>'; "
-                "scalar substitution would change "
-                "subgroup-distributed matrix semantics"
-            ),
-        ) as exc_info:
-            crosstl.translate(
-                str(source_path),
-                backend="vulkan",
-                format_output=False,
-            )
+        spirv = crosstl.translate(
+            str(source_path), backend="vulkan", format_output=False
+        )
 
-        assert exc_info.value.feature == "cooperative-matrix-lowering"
-        assert exc_info.value.missing_capabilities == ("spirv.cooperative_matrix.khr",)
+        assert "BuiltIn SubgroupLocalInvocationId" in spirv
+        assert_spirv_module_validates(spirv, tmp_path)
 
     def test_default_profile_rejects_cooperative_matrix_ast_type_with_diagnostic(
         self,

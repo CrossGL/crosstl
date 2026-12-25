@@ -1,0 +1,1 @@
+- SPIR-V input takes the composites of SPV_EXT_replicated_composites.

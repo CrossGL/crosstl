@@ -10,6 +10,8 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..integer_literals import WIDE_INTEGER_SUFFIXES
+from ..loop_controls import emit_loop_hint
 from ..refusals import (
     CudaRefusal,
     supersedes_pending_refusals,
@@ -22,6 +24,7 @@ from .cuda_constant_folding import (
     is_device_variable,
 )
 from .cuda_hip_array_copies import generate_cpp_array_copy
+from .cuda_hip_array_returns import returned_array_value
 from .for_initializers import join_for_initializer
 from .gpu_device_globals import (
     at_file_scope,
@@ -257,6 +260,8 @@ class CudaStatementMixin:
             and not isinstance(value, bool)
         ):
             return f"{value}u"
+        if literal_type in WIDE_INTEGER_SUFFIXES and isinstance(value, int):
+            return f"{value}{WIDE_INTEGER_SUFFIXES[literal_type]}"
         if literal_type == "float":
             float_text = c_float_literal_text(value)
             if float_text is not None:
@@ -332,6 +337,7 @@ class CudaStatementMixin:
         if node.update:
             update_str = self.format_for_clause_expression(node.update)
 
+        emit_loop_hint(self.emit, node, "cuda")
         self.emit(f"for ({init_str}; {condition_str}; {update_str}) {{")
 
         self.indent_level += 1
@@ -356,6 +362,7 @@ class CudaStatementMixin:
             end = self.visit(iterable)
             comparator = "<"
 
+        emit_loop_hint(self.emit, node, "cuda")
         self.emit(
             f"for (int {pattern} = {start}; {pattern} {comparator} {end}; ++{pattern}) {{"
         )
@@ -367,6 +374,7 @@ class CudaStatementMixin:
     def visit_WhileNode(self, node):
         """Visit while loop"""
         condition = self.visit(node.condition) if node.condition else ""
+        emit_loop_hint(self.emit, node, "cuda")
         self.emit(f"while ({condition}) {{")
 
         self.indent_level += 1
@@ -379,6 +387,7 @@ class CudaStatementMixin:
 
     def visit_DoWhileNode(self, node):
         """Visit do-while loop."""
+        emit_loop_hint(self.emit, node, "cuda")
         self.emit("do {")
 
         self.indent_level += 1
@@ -518,7 +527,7 @@ class CudaStatementMixin:
         if node.value:
             if isinstance(node.value, MatchNode):
                 return self.emit_match_expression_return(node.value)
-            value = self.visit(node.value)
+            value = returned_array_value(self, node.value) or self.visit(node.value)
             self.emit(f"return {value};")
         else:
             self.emit("return;")

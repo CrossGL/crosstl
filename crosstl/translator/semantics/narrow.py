@@ -263,6 +263,16 @@ def widened(node):
     return None
 
 
+def _widen_uniform(node):
+    """Give a reference to a narrow value in constant memory, a uniform of its own in WGSL, the ``int`` of a member."""
+    if (
+        isinstance(node, A.ReferenceType)
+        and str(node.address_space or "").lower() == "constant"
+        and widened(node.referenced_type) is not None
+    ):
+        node.referenced_type = widened(node.referenced_type)
+
+
 def _parameter_type(parameter):
     declared = getattr(parameter, "param_type", None)
     return declared if declared is not None else getattr(parameter, "var_type", None)
@@ -326,6 +336,32 @@ def saturated(expr, narrow: HubType):
 
 
 # The pass -------------------------------------------------------------------------------------------------------
+def mentions_narrow(program) -> bool:
+    """Whether ``program`` declares or converts to an 8- or 16-bit integer."""
+    for node in program.walk():
+        for field in (
+            "var_type",
+            "param_type",
+            "return_type",
+            "member_type",
+            "const_type",
+        ):
+            declared = getattr(node, field, None)
+            if (
+                widened(declared) is not None
+                or narrow_of(element_type_node(declared)) is not None
+            ):
+                return True
+        if isinstance(node, A.FunctionCallNode) and (
+            narrow_from_name(call_name(node))
+            or call_names_narrow_type_arguments(node, narrow_of)
+        ):
+            return True
+        if isinstance(node, A.CastNode) and narrow_of(node.target_type) is not None:
+            return True
+    return False
+
+
 class NarrowLegalizer:
     def __init__(self, program, source, target):
         self.program = program
@@ -383,7 +419,7 @@ class NarrowLegalizer:
         return entries
 
     def run(self):
-        if not self._mentions_narrow():
+        if not mentions_narrow(self.program):
             return
         program, scope = self.program, self.scope
         stages = self._stages()
@@ -420,30 +456,6 @@ class NarrowLegalizer:
         self.generic_calls.verify_drained()
         self.retype()
         self.verify()
-
-    def _mentions_narrow(self) -> bool:
-        for node in self.program.walk():
-            for field in (
-                "var_type",
-                "param_type",
-                "return_type",
-                "member_type",
-                "const_type",
-            ):
-                declared = getattr(node, field, None)
-                if (
-                    widened(declared) is not None
-                    or narrow_of(element_type_node(declared)) is not None
-                ):
-                    return True
-            if isinstance(node, A.FunctionCallNode) and (
-                narrow_from_name(call_name(node))
-                or call_names_narrow_type_arguments(node, narrow_of)
-            ):
-                return True
-            if isinstance(node, A.CastNode) and narrow_of(node.target_type) is not None:
-                return True
-        return False
 
     def _declare_variables(self, variables):
         for variable in variables:
@@ -679,18 +691,34 @@ class NarrowLegalizer:
             )
 
     def _normalize_declaration(self, node, type_field, value_field):
-        narrow = narrow_of(getattr(node, type_field, None))
         value = getattr(node, value_field, None)
         if value is None:
             return
-        if narrow is not None:
-            set_child(node, value_field, None, self.coerce(value, narrow))
-        elif isinstance(value, A.ArrayLiteralNode):
-            element = narrow_of(
-                getattr(getattr(node, type_field, None), "element_type", None)
-            )
-            if element is not None:
-                value.elements = [self.coerce(item, element) for item in value.elements]
+        initializer = self._initial_value(value, getattr(node, type_field, None))
+        if initializer is not value:
+            set_child(node, value_field, None, initializer)
+
+    def _initial_value(self, value, declared):
+        """``value`` as an initializer of ``declared``, whose brace lists have the shape of the type."""
+        narrow = narrow_of(declared)
+        if not isinstance(value, A.ArrayLiteralNode):
+            return value if narrow is None else self.coerce(value, narrow)
+        if narrow is None:
+            if isinstance(declared, A.ArrayType):
+                value.elements = [
+                    self._initial_value(item, declared.element_type)
+                    for item in value.elements
+                ]
+            return value
+        components = []
+        for item in value.elements or [_literal(0, 1)]:
+            lanes = getattr(self.scope.infer(item), "lanes", 1)
+            components.append(self.coerce(item, narrow.with_lanes(lanes)))
+        if narrow.lanes == 1 and len(components) == 1:
+            return components[0]
+        vector = call(f"ivec{narrow.lanes}", components)
+        vector.annotations["cgl_narrow"] = narrow
+        return vector
 
     # Narrow typing of source expressions ------------------------------------------------------------------------
     def coerce(self, expr, narrow):
@@ -861,4 +889,7 @@ def legalize_narrow_integers(program, source, target) -> bool:
     if target not in NARROW_TARGETS or not isinstance(program, A.ShaderNode):
         return False
     NarrowLegalizer(program, str(source or ""), target).run()
+    if target == "wgsl":
+        for node in program.walk():
+            _widen_uniform(getattr(node, "param_type", None))
     return True

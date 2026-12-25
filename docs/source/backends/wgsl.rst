@@ -70,8 +70,12 @@ The initial WGSL target surface covers common portable shader output:
   and texture sampling calls that need explicit WebGPU binding lowering before
   they can emit valid WGSL
 * typed diagnostics (``project.translate.wgsl-numeric-type-unsupported``) for
-  64-bit floating-point, 64-bit integer and bfloat16 types, which WGSL cannot
-  represent; they are never narrowed to ``f32`` or ``i32``
+  64-bit floating-point and bfloat16 types and vectors of 64-bit integers, which
+  WGSL cannot represent; they are never narrowed to ``f32`` or ``i32``
+* 64-bit integers written as ``vec2<u32>``, the low word in ``x`` and the high
+  word in ``y``, with generated functions for arithmetic, shifts, comparisons and
+  conversions; buffers keep their layout. A 64-bit atomic and a use whose type is
+  not known are refused with ``project.translate.wgsl-wide-integer-unsupported``
 * ``texture(sampler, coords, bias)`` lowered to ``textureSampleBias`` with the
   texture's split sampler, and ``texture(texture, sampler, coords, bias)``,
   the form HLSL ``SampleBias`` and Metal ``bias()`` import as, with its
@@ -92,6 +96,28 @@ The initial WGSL target surface covers common portable shader output:
 * typed diagnostics (``project.translate.wgsl-cube-texel-fetch-unsupported``)
   for ``texelFetch`` and ``texelFetchOffset`` on cube and cube array textures,
   for which WGSL has no ``textureLoad``
+* storage buffers whose 8- and 16-bit values take 32 bits, or keep the source's bytes
+  with ``narrow_buffer_layout="source"`` (see :doc:`glsl`)
+
+Extensions of wgpu
+------------------
+
+The WGSL specification has no ray queries, barycentric weights, per-vertex fragment
+inputs, draw index, or mesh, task and ray tracing stages. For a program that uses them
+the output names the extension of wgpu (naga) that has them, such as ``enable wgpu_ray_query;``,
+``enable wgpu_per_vertex;``, ``enable draw_index;`` or ``enable wgpu_mesh_shader;``.
+naga traces rays with hit group offset, stride and miss shader 0 only, and has no
+intersection or callable shaders; other uses are refused. Such a module needs the matching wgpu feature and does not run in a browser.
+
+Extensions of wgpu
+------------------
+
+The WGSL specification has no ray queries, barycentric weights, per-vertex fragment
+inputs, draw index, or mesh, task and ray tracing stages. For a program that uses them
+the output names the extension of wgpu (naga) that has them, such as ``enable wgpu_ray_query;``,
+``enable wgpu_per_vertex;``, ``enable draw_index;`` or ``enable wgpu_mesh_shader;``.
+naga traces rays with hit group offset, stride and miss shader 0 only, and has no
+intersection or callable shaders; other uses are refused. Such a module needs the matching wgpu feature and does not run in a browser.
 
 Implementation Notes
 --------------------

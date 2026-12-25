@@ -1,1 +1,0 @@
-Rust output is formatted with rustfmt when it is installed, and is otherwise left as generated. It was given to clang-format, which has no Rust mode and broke a long `#[spirv(...)]` attribute with a backslash, so the shader did not compile.

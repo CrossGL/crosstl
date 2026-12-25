@@ -101,7 +101,7 @@ def test_globally_qualified_alias_target_names_the_global_namespace():
         + "}\n"
     )
     assert "uint[3] sizes;" in crossgl
-    assert "float[4] v = float[4](1.0, 2.0, 3.0, 4.0);" in crossgl
+    assert "float[4] v = {1.0, 2.0, 3.0, 4.0};" in crossgl
     assert "lib::metal::array" not in crossgl
 
 

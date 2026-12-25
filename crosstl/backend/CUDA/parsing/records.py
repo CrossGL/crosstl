@@ -172,8 +172,9 @@ class CudaRecordMixin:
             return self.mark_union(
                 StructNode(name, [], attributes=attributes), aggregate_type
             )
+        bases = []
         if self.current_token[0] == "COLON":
-            self.skip_struct_inheritance_clause()
+            bases = self.skip_struct_inheritance_clause()
         self.eat("LBRACE")
         self.begin_struct_methods(name, struct_index)
         try:
@@ -181,15 +182,21 @@ class CudaRecordMixin:
         finally:
             node = self.end_struct_methods(StructNode(name, [], attributes=attributes))
         node.members = members
+        node.base_classes = bases
         self.eat("RBRACE")
         self.eat("SEMICOLON")
 
         return self.mark_union(node, aggregate_type)
 
     def skip_struct_inheritance_clause(self):
+        """Skip ``: public Base`` and return the base structures of the program that it names."""
         self.eat("COLON")
+        bases = []
         while self.current_token[0] not in {"LBRACE", "EOF"}:
-            self.eat(self.current_token[0])
+            name = self.eat(self.current_token[0])[1]
+            if name in self.struct_names:
+                bases.append(name)
+        return bases
 
     def is_out_of_class_member_definition_start(self):
         index = self.current_index
@@ -359,7 +366,7 @@ class CudaRecordMixin:
                 continue
             if self.is_identifier_value("friend"):
                 if self.is_struct_method_start():
-                    self.skip_struct_method()
+                    self.parse_friend_function()
                 else:
                     self.skip_until_semicolon()
                 continue

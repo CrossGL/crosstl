@@ -22,6 +22,8 @@ from ..member_address_types import merge_receiver_variable_types
 from ..scope_qualifier_keywords import NON_SCOPE_KEYWORDS
 from ..template_argument_text import normalize_template_argument_text
 from ..template_struct_receivers import add_template_struct_receivers
+from ..text_scanners import next_template_head
+from ..typedef_structs import typedef_struct_definitions
 from .support import (
     CONTAINING_SPAN_CACHE_LIMIT,
     SCAN_STOP_RE,
@@ -113,6 +115,7 @@ class MetalFunctionDefinitionMixin:
         structs: Sequence[_MetalStructDefinition],
         template_structs: Optional[Sequence[_MetalTemplateStruct]] = None,
     ) -> _MetalReachabilityTypeContext:
+        structs = [*typedef_struct_definitions(self, code), *structs]
         structs_by_name = {struct.name: struct for struct in structs}
         struct_names = set(structs_by_name)
         scan_skip_spans = sorted(
@@ -157,10 +160,15 @@ class MetalFunctionDefinitionMixin:
         buffer_element_types = self._collect_buffer_element_types(
             code,
             scan_skip_spans,
+            source_type_aliases,
+            struct_type_aliases,
+            structs,
         )
         local_variable_types = self._collect_local_variable_types(
             code,
             scan_skip_spans,
+            source_type_aliases,
+            structs,
         )
         merge_receiver_variable_types(
             code, local_variable_types, receiver_variable_types
@@ -185,6 +193,7 @@ class MetalFunctionDefinitionMixin:
                 self._active_static_constexpr_functions,
                 include_file_scope=True,
             ),
+            receiver_variable_types=receiver_variable_types,
         )
         return _MetalReachabilityTypeContext(
             buffer_element_types=buffer_element_types,
@@ -536,6 +545,8 @@ class MetalFunctionDefinitionMixin:
         return inferred_types
 
     def _qualified_function_owner(self, header: str) -> Optional[str]:
+        if "::" not in header:
+            return None
         parameter_span = self._function_parameter_list_span(header)
         if parameter_span is None:
             return None
@@ -786,10 +797,9 @@ class MetalFunctionDefinitionMixin:
         spans: List[Tuple[int, int]] = []
         pos = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[pos:])
-            if match is None:
+            start = next_template_head(code, pos)
+            if start is None:
                 break
-            start = pos + match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
@@ -1254,7 +1264,10 @@ class MetalFunctionDefinitionMixin:
         return canonical
 
     def _unique_struct_specialization_identifier(
-        self, struct_name: str, key: Tuple[str, Tuple[str, ...]]
+        self,
+        struct_name: str,
+        key: Tuple[str, Tuple[str, ...]],
+        named_arguments: Optional[List[str]] = None,
     ) -> str:
         """Name ``key``'s concrete struct without taking another key's name.
 
@@ -1262,7 +1275,9 @@ class MetalFunctionDefinitionMixin:
         as ``!flag`` and ``flag`` give the same text. A later key takes the
         first numbered suffix that no other specialization owns.
         """
-        preferred = self._template_specialization_identifier(struct_name, list(key[1]))
+        preferred = self._template_specialization_identifier(
+            struct_name, list(key[1]) or named_arguments or []
+        )
         owner = (key[0], tuple(key[1]))
         candidate, suffix = preferred, 2
         while self._materialized_struct_specializations.get(candidate, owner) != owner:

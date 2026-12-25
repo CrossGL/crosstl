@@ -84,7 +84,10 @@ def _common_arm_type(preprocessor, true_type: str, false_type: str) -> str | Non
     right_parts = preprocessor._scalar_and_width(right)
     if left_parts is None or right_parts is None:
         return None
-    if left_parts[1] != 1 or right_parts[1] != 1:
+    if (left_parts[1] == 1) != (right_parts[1] == 1):
+        # The scalar arm converts to the vector type of the other: `m ? v * scale : 0`.
+        return left if right_parts[1] == 1 else right
+    if left_parts[1] != 1:
         return None
     left_base, right_base = left_parts[0], right_parts[0]
     integral = preprocessor._METAL_INTEGRAL_SCALAR_TYPES

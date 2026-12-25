@@ -95,8 +95,8 @@ def test_slang_writes_interlocked_calls_for_groupshared_atomics(tmp_path):
     [
         (
             "shared float total;",
-            "atomicAdd(total, 1.0);",
-            "needs an int or uint target",
+            "atomicOr(total, 1.0);",
+            "needs a 32- or 64-bit integer target",
         ),
         ("shared uint count;", "atomicAdd(count);", "takes a target and 1 value"),
         (

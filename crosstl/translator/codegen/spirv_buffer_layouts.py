@@ -33,6 +33,7 @@ from ..semantics.shader_records import (
 )
 from ..vulkan_memory_scope import needs_device_coherence
 from .buffer_member_layout import member_explicit_offset
+from .comma_expressions import is_comma_expression
 from .memory_qualifier_names import memory_qualifier_name
 from .spirv_entry_resources import spirv_entry_scope
 from .spirv_exact_lookups import SPIRV_MEMORY_QUALIFIERS
@@ -1509,7 +1510,7 @@ class SpirvBufferLayoutMixin:
             if self.process_fragment_discard_statement(stmt):
                 return
             self.process_expression(stmt)  # Just evaluate and discard result
-        elif isinstance(stmt, (UnaryOpNode, BinaryOpNode)):
+        elif isinstance(stmt, (UnaryOpNode, BinaryOpNode)) or is_comma_expression(stmt):
             self.process_expression(stmt)
         elif hasattr(stmt, "expression"):
             expression = stmt.expression

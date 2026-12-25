@@ -1,0 +1,1 @@
+CUDA and HIP output accept writable texel buffers (`imageBuffer`, `RWBuffer<T>` and Metal's writable `texture_buffer`) with loads, stores, sizes and atomic operations. Functions that take storage images read and write each image in its own texel format.

@@ -11,11 +11,14 @@ from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
     function_requires_no_contraction,
 )
+from ..switch_scope_declarations import share_switch_declarations
 from ..thread_hierarchy import (
     kernel_workgroup_size_attribute,
     normalize_threadgroup_size_option,
 )
+from ..union_initializers import construct_unions
 from .array_extents import IntegerConstants
+from .array_pointers import pointed_array
 from .block_votes import BlockVoteLibrary, insert_block_vote_functions
 from .buffer_layout_import import EmittedBufferLayouts
 from .buffer_memory_qualifiers import buffer_access, buffer_memory_attributes
@@ -51,8 +54,17 @@ from .function_templates import (
     template_parameters,
 )
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
+from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
+from .library_functions import define_library_functions
+from .minifloats import lower_minifloats
+from .numeric_limits import resolve_numeric_limits
 from .parameter_defaults import parameter_default_suffix
+from .pointer_casts import crossgl_cast, referenced_type
+from .record_bases import flatten_base_structures
+from .record_operators import lower_record_operators
+from .static_local_memory import hoist_static_locals
+from .static_members import hoist_static_members
 from .struct_methods import lower_struct_methods
 from .surface_formats import (
     SurfaceAccessMixin,
@@ -61,6 +73,7 @@ from .surface_formats import (
     is_address_of,
     surface_value_type,
 )
+from .template_instances import TypeReader, instantiate_templates
 from .texture_elements import (
     TEXTURE_SAMPLE_COORDINATES as CUDA_TEXTURE_SAMPLE_COORDINATES,
 )
@@ -303,6 +316,7 @@ class CudaToCrossGLConverter(
         self.namespace_scope_variable = False
         # Inside a __global__ kernel or a __device__ function, where host runtime calls are refused.
         self.in_device_code = False
+        self.host_functions = {}
         self.namespace_constant_names = set()
         self.function_templates = {}
         self.directed_rounding = None
@@ -311,11 +325,48 @@ class CudaToCrossGLConverter(
         """Render ``ast_node`` as CrossGL, or raise :class:`CudaImportRefused` listing every construct it cannot carry."""
         return self.refusals.run(self.render_program, ast_node)
 
+    @staticmethod
+    def parsed_functions(source):
+        """The functions of a CUDA or HIP source text."""
+        from .CudaLexer import CudaLexer
+        from .CudaParser import CudaParser
+
+        return CudaParser(CudaLexer(source).tokenize()).parse().functions
+
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
+        instantiate_templates(ast_node)
         drop_unreferenced_functions(ast_node)
+        resolve_numeric_limits(ast_node, self.parsed_functions)
+        lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
+        define_library_functions(
+            ast_node, TypeReader(ast_node).type_of, self.parsed_functions
+        )
+        self.host_functions = host_functions(ast_node)
+        share_switch_declarations(ast_node)
+        matrices = self.collect_generated_matrix_helper_types(ast_node)
+        hoist_static_members(ast_node, matrices)
+        lower_record_operators(
+            ast_node,
+            self.refuse_import,
+            builtin=matrices,
+            derived=flatten_base_structures(ast_node, self.refuse_import),
+        )
         lower_struct_methods(ast_node, self.refuse_import)
+        hoist_static_locals(
+            ast_node,
+            [*ast_node.functions, *ast_node.kernels],
+            ast_node.global_variables,
+            lambda variable, _function: ast_node.global_variables.append(variable),
+            self.refuse_import,
+        )
+        ast_node.functions[0:0] = construct_unions(
+            [*ast_node.structs, *(getattr(ast_node, "typedefs", None) or [])],
+            [*ast_node.functions, *ast_node.kernels],
+            source_identifier_names(ast_node),
+            variables=ast_node.global_variables,
+        )
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []
@@ -348,7 +399,7 @@ class CudaToCrossGLConverter(
         )
         self.cuda_async_sync_scopes = [{}]
         self.variable_type_scopes = [{}]
-        self.integer_constants = IntegerConstants()
+        self.integer_constants = IntegerConstants(getattr(ast_node, "functions", None))
         self.warp_mask_value_scopes = [{}]
         self.namespace_aliases = getattr(ast_node, "namespace_aliases", {}) or {}
         self.global_resource_binding_count = 0
@@ -448,12 +499,16 @@ class CudaToCrossGLConverter(
     def collect_global_resource_object_type_hints_from_function(
         self, node, global_names, hints
     ):
+        if not global_names:
+            return
         local_names = self.collect_declared_variable_names(node)
+        surface_names = set(global_names) - set(local_names)
+        if not surface_names:
+            return
         variable_types = {
             **self.global_surface_variable_types,
             **declared_variable_types(node),
         }
-        surface_names = set(global_names) - set(local_names)
 
         def collect(current):
             if current is None:
@@ -788,6 +843,8 @@ class CudaToCrossGLConverter(
                 self.convert_cuda_type_to_crossgl,
                 f"{return_type} {param_str}",
             )
+            if id(node) in self.host_functions:
+                self.emit(HOST_FUNCTION_ATTRIBUTE)
             self.emit(f"{prefix}{return_type} {function_name}({param_str}) {{")
 
             self.indent_level += 1
@@ -1381,11 +1438,14 @@ class CudaToCrossGLConverter(
             return False
 
     def visit_CastNode(self, node):
+        referenced = referenced_type(str(node.target_type))
+        if referenced is not None:
+            pointee = self.convert_cuda_type_to_crossgl(referenced)
+            return f"(*{crossgl_cast(f'ptr<{pointee}>', f'&{self.visit(node.expression)}')})"
         target_type = self.convert_cuda_type_to_crossgl(node.target_type)
         if self.is_value_compound_literal(node):
             return self.format_compound_literal(node)
-        expression = self.visit(node.expression)
-        return f"{target_type}({expression})"
+        return crossgl_cast(target_type, self.visit(node.expression))
 
     def compound_literal_crossgl_type(self, type_name):
         return self.convert_cuda_type_to_crossgl(type_name)
@@ -1462,10 +1522,14 @@ class CudaToCrossGLConverter(
             "__half2": "vec2<f16>",
             "__nv_bfloat16": "bfloat16",
             "__nv_bfloat162": "vec2<bfloat16>",
+            "nv_bfloat16": "bfloat16",
+            "nv_bfloat162": "vec2<bfloat16>",
             "float": "f32",
             "double": "f64",
             "size_t": "u64",
             "ptrdiff_t": "i64",
+            "intptr_t": "i64",
+            "uintptr_t": "u64",
             # clock_t is long on the LP64 hosts CUDA and ROCm compile device code for (C11 7.27.1).
             "clock_t": "i64",
             **self.VECTOR1_TYPE_MAPPING,
@@ -1519,6 +1583,8 @@ class CudaToCrossGLConverter(
         if expression_template_type is not None:
             return expression_template_type
 
+        if pointed_array(cuda_type) is not None:
+            return self.convert_cuda_pointer_type(cuda_type)
         if self.has_array_suffix(cuda_type):
             return self.convert_cuda_array_type(cuda_type, type_mapping)
 

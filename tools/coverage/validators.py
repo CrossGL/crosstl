@@ -459,23 +459,23 @@ def host_sized_glsl(source: str) -> str:
 
 
 def host_sized_rust(source: str) -> str:
-    """``source`` as a rust-gpu host compiles it: with the macro that sizes its entry points defined after
-    ``#![no_std]``, on the same line, so that the log's line numbers are those of ``source``
+    """``source`` as a rust-gpu host compiles it: with the macro that sizes its entry points defined after the crate's
+    inner attributes such as ``#![no_std]``, on the line of the last one, so that the log's line numbers are those of ``source``
     (crosstl/translator/codegen/rust_gpu_workgroup_size.py).
     """
     from crosstl.translator.codegen.rust_gpu_workgroup_size import (
         HOST_WORKGROUP_SIZE_MACRO,
     )
 
-    crate = "#![no_std]"
-    if f"\n{HOST_WORKGROUP_SIZE_MACRO}!(" not in source or crate not in source:
+    crate = re.search(r"^#!\[no_std\](?:\n#!\[[^\n]*\])*", source, re.MULTILINE)
+    if f"\n{HOST_WORKGROUP_SIZE_MACRO}!(" not in source or crate is None:
         return source
     size = ", ".join([HOST_WORKGROUP_SIZE] * 3)
     macro = (
         f"macro_rules! {HOST_WORKGROUP_SIZE_MACRO} "
         f"{{ ($entry:ident) => {{ $entry!({size}); }}; }}"
     )
-    return source.replace(crate, f"{crate} {macro}", 1)
+    return f"{source[:crate.end()]} {macro}{source[crate.end():]}"
 
 
 def _dxc(
@@ -654,13 +654,23 @@ def naga_source(source: str) -> str:
     return _NAGA_UNIMPLEMENTED.sub("", source)
 
 
+# The extensions of wgpu, which only naga compiles. A module that enables one says so in its first lines, so Tint would
+# report nothing but the unknown name. naga's view index needs no directive.
+_NAGA_EXTENSION = re.compile(
+    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)", re.M
+)
+
+
 def _wgsl(name: str, source: str, scratch: str) -> Verdict:
-    """Check WGSL with naga, and then with Tint where it is installed (the coverage run requires both)."""
+    """Check WGSL with naga, and then with Tint where it is installed (the coverage run requires both).
+
+    A module that uses an extension of wgpu is checked with naga alone.
+    """
     folder = Path(scratch, "naga")
     folder.mkdir()
     folder.joinpath(name).write_text(naga_source(source))
     checked = run([*command("naga"), name], str(folder))
-    if not checked.accepted or not command("tint"):
+    if not checked.accepted or not command("tint") or _NAGA_EXTENSION.search(source):
         return checked
     return run([*command("tint"), name], scratch)
 

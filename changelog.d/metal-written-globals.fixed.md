@@ -1,1 +1,0 @@
-Metal output: a module-scope variable without a qualifier that a function writes (a WGSL `var<private>`, a plain GLSL global) becomes a local of each entry point, passed by reference to the functions that reach it, instead of being refused; and a program-scope threadgroup variable that no function names is left out instead of refusing the program.

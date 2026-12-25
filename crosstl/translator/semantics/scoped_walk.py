@@ -34,7 +34,9 @@ class ScopedWalker:
         self.program = program
         self.scope = TypeScope(program)
         for constant in getattr(program, "constants", None) or []:
-            self.scope.declare(constant.name, constant.const_type)
+            # A constant buffer built as a structure has no type of its own here.
+            if getattr(constant, "const_type", None) is not None:
+                self.scope.declare(constant.name, constant.const_type)
         for variable in getattr(program, "global_variables", None) or []:
             # Layout declarations share the list and declare no value.
             if getattr(variable, "name", None) is None:
@@ -91,16 +93,24 @@ class ScopedWalker:
         for field, key in child_slot_list(node):
             self._walk(get_child(node, field, key))
         if isinstance(node, A.VariableNode):
-            declared = node.var_type
-            if self.infers_locals and (
-                declared is None or getattr(declared, "name", None) == "auto"
-            ):
-                declared = self.scope.infer(node.initial_value) or declared
-            self.scope.declare(node.name, declared)
+            self.visit_declaration(node)
+            self.declare(node)
         else:
             self.visit(node)
         if scoped:
             self.scope.pop()
 
+    def declare(self, node):
+        """Called once per variable declared in a body, after the nodes of its initializer; names it in its scope."""
+        declared = node.var_type
+        if self.infers_locals and (
+            declared is None or getattr(declared, "name", None) == "auto"
+        ):
+            declared = self.scope.infer(node.initial_value) or declared
+        self.scope.declare(node.name, declared)
+
     def visit(self, node):
         """Called once per non-declaration node, after its children."""
+
+    def visit_declaration(self, node):
+        """Called once per declaration of a local variable, after its initializer and before it is in scope."""

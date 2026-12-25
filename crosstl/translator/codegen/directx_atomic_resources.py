@@ -1,5 +1,8 @@
 """Atomic resources and typed buffers in the HLSL generator: texture attributes, registers, image semantics, descriptors and bindings, ternary returns and byte address queries."""
 
+from functools import cache
+from types import MappingProxyType
+
 from ..ast import (
     ArrayLiteralNode,
     ArrayNode,
@@ -22,6 +25,7 @@ from .directx_values import (
 )
 from .generic_function_utils import generic_function_call_name
 from .hlsl_conservative_depth import hlsl_conservative_depth_semantic
+from .hlsl_float_atomics import generate_byte_address_float_atomic
 from .hlsl_image_formats import dxc_vulkan_image_format_prefix
 from .hlsl_semantic_attributes import (
     hlsl_argument_semantic_name,
@@ -44,6 +48,28 @@ from .image_access_contracts import (
 )
 from .memory_qualifier_names import memory_qualifier_name
 from .resource_arrays import is_private_pointer_parameter
+
+
+@cache
+def _scalar_image_format_components():
+    return MappingProxyType(
+        {
+            image_format: image_format_component_type(image_format)
+            for image_format in supported_image_formats()
+            if image_format_channel_count(image_format) == 1
+        }
+    )
+
+
+@cache
+def _vector_image_format_components():
+    return MappingProxyType(
+        {
+            image_format: image_format_vector_type(image_format)
+            for image_format in supported_image_formats()
+            if image_format_channel_count(image_format) in {2, 3, 4}
+        }
+    )
 
 
 class DirectXAtomicResourceMixin:
@@ -629,6 +655,11 @@ class DirectXAtomicResourceMixin:
             self.required_byteaddress_atomic_helpers
         ):
             helper_name = self.byteaddress_atomic_helper_name(operation, component_type)
+            if component_type == "float":
+                helpers.append(
+                    generate_byte_address_float_atomic(helper_name, operation)
+                )
+                continue
             value_type = self.map_type(component_type)
             use_uint_bits = self.byteaddress_atomic_uses_uint_bits(
                 operation, component_type
@@ -851,18 +882,10 @@ class DirectXAtomicResourceMixin:
         return supported_image_formats()
 
     def scalar_image_format_components(self):
-        return {
-            image_format: image_format_component_type(image_format)
-            for image_format in supported_image_formats()
-            if image_format_channel_count(image_format) == 1
-        }
+        return _scalar_image_format_components()
 
     def vector_image_format_components(self):
-        return {
-            image_format: image_format_vector_type(image_format)
-            for image_format in supported_image_formats()
-            if image_format_channel_count(image_format) in {2, 3, 4}
-        }
+        return _vector_image_format_components()
 
     def attribute_value_to_string(self, value):
         if value is None:
@@ -1177,6 +1200,10 @@ class DirectXAtomicResourceMixin:
                     )
                     if location_semantic is not None:
                         return location_semantic
+                    location = self.hlsl_location_attribute_index(attr)
+                    if location is not None:
+                        # A structure that no entry point takes or returns.
+                        return f"TEXCOORD{location}"
                 return self.semantic_attribute_name(attr)
         return None
 

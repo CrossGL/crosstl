@@ -23,6 +23,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..loop_controls import writes_loop_control
 from ..math_namespaces import (
     METAL_FAST_MATH_FUNCTIONS,
     METAL_MATH_NAMESPACE_ANNOTATION,
@@ -44,8 +45,10 @@ from .match_utils import (
     is_switch_lowerable_match,
 )
 from .matrix_compound_assignment import matrix_product_assignment
+from .mentioned_words import mentioned_words
 from .metal_array_copies import generate_metal_array_copy
 from .metal_debug_printf import metal_debug_printf_statement
+from .metal_narrow_storage_views import narrow_vector_storage_type
 from .metal_safe_math import precise_namespace_eligible
 
 
@@ -679,38 +682,24 @@ class MetalStatementMixin:
         if address_space_assignment is not None:
             return address_space_assignment
 
-        layout_store = self.metal_hlsl_layout_store_target(target)
-        if layout_store is not None:
-            lhs, write_conversion = layout_store
-            if write_conversion and op == "=":
-                rhs = f"{write_conversion}({rhs})"
-            return f"{lhs} {op} {rhs}"
         if op != "=":
             byte_update = self.metal_narrow_integer_update_expression(
                 node, target, op, value
             )
             if byte_update is not None:
                 return byte_update
+        layout_store = self.metal_hlsl_layout_store_target(target)
+        if layout_store is not None:
+            lhs, write_conversion = layout_store
+            if write_conversion and op == "=":
+                rhs = f"{write_conversion}({rhs})"
+            return f"{lhs} {op} {rhs}"
 
         lhs = self.generate_expression(target)
-        native_vector = self.metal_native_narrow_bitcast_storage_type(
-            self.expression_result_type(target)
-        )
-        member_target = target
-        while isinstance(member_target, ArrayAccessNode):
-            member_target = member_target.array
-        if (
-            op == "="
-            and isinstance(member_target, MemberAccessNode)
-            and native_vector is not None
-            and native_vector[-1:] in {"2", "3", "4"}
-            and self.member_lookup_type_name(
-                self.expression_result_type(member_target.object)
-            )
-            in self.structs_by_name
-        ):
-            # Aggregate storage retains narrow vectors; arithmetic values do not.
-            rhs = f"{native_vector}({rhs})"
+        stored_vector = narrow_vector_storage_type(self, target)
+        if op == "=" and stored_vector is not None:
+            # Memory keeps narrow vectors; arithmetic values do not.
+            rhs = f"{stored_vector}({rhs})"
         if op == "=" and self.pointer_assignment_needs_address(target, value):
             rhs = f"&{rhs}"
         matrix_update = self.metal_matrix_compound_assignment(
@@ -864,6 +853,7 @@ class MetalStatementMixin:
 
         return code + "\n"
 
+    @writes_loop_control("metal")
     def generate_for(self, node, indent):
         indent_str = "    " * indent
         previous_local_variable_types = dict(self.local_variable_types)
@@ -944,6 +934,7 @@ class MetalStatementMixin:
                 return f"{base_type}{match.group(2)}"
         return self.metal_array_element_type(type_name)
 
+    @writes_loop_control("metal")
     def generate_while(self, node, indent):
         indent_str = "    " * indent
         condition = self.generate_expression(getattr(node, "condition", ""))
@@ -955,6 +946,7 @@ class MetalStatementMixin:
         code += f"{indent_str}}}\n"
         return code
 
+    @writes_loop_control("metal")
     def generate_do_while(self, node, indent):
         indent_str = "    " * indent
         condition = self.generate_expression(getattr(node, "condition", ""))
@@ -1099,12 +1091,14 @@ class MetalStatementMixin:
 
         code = ""
         previous_unused_declarations = self.current_unused_local_declaration_names
+        mentions = {}
         try:
             for index, stmt in enumerate(statements):
                 self.current_unused_local_declaration_names = (
                     self.unused_local_declaration_names_for_statement(
                         stmt,
                         statements[index + 1 :],
+                        mentions,
                     )
                 )
                 code += self.generate_statement(stmt, indent)
@@ -1112,11 +1106,27 @@ class MetalStatementMixin:
             self.current_unused_local_declaration_names = previous_unused_declarations
         return code
 
-    def unused_local_declaration_names_for_statement(self, stmt, remaining_statements):
+    def unused_local_declaration_names_for_statement(
+        self, stmt, remaining_statements, mentions
+    ):
+        """The local ``stmt`` declares when nothing after it reads the variable.
+
+        ``mentions`` remembers the words in each statement for the other declarations of the same block, so a
+        statement is searched for a name only when it has that word.
+        """
         name = getattr(stmt, "name", None)
         if not name or not isinstance(stmt, (VariableNode, ArrayNode)):
             return set()
-        if self.statement_sequence_uses_identifier(remaining_statements, name):
+        for index, following in enumerate(remaining_statements):
+            words = mentions.get(id(following))
+            if words is None:
+                words = mentions[id(following)] = mentioned_words(following)
+            if name in words:
+                following = remaining_statements[index:]
+                break
+        else:
+            return {name}
+        if self.statement_sequence_uses_identifier(following, name):
             return set()
         return {name}
 

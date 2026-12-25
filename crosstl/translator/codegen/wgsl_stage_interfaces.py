@@ -27,6 +27,7 @@ from .wgsl_stage_io import (
     entry_parameter_locations,
     refuse_unmapped_system_semantic,
 )
+from .wgsl_stage_kinds import WORKGROUP_STAGES, stage_attributes
 
 
 class WGSLStageInterfaceMixin:
@@ -96,18 +97,23 @@ class WGSLStageInterfaceMixin:
                 self.stage_workgroup_size_defaults(stage_node),
                 self.workgroup_size_constants(),
             )
-            if stage_name == "compute"
+            if stage_name in WORKGROUP_STAGES
             else None
         )
         self._current_function_return_type = getattr(entry_point, "return_type", None)
         try:
-            attributes = [f"@{stage_name}"]
-            if stage_name == "compute":
+            attributes = stage_attributes(self, stage_node, stage_name)
+            if stage_name in WORKGROUP_STAGES:
                 attributes.append(self.generate_workgroup_size_attribute(stage_node))
             stage_resource_parameter_ids = {
                 id(parameter)
                 for parameter in getattr(entry_point, "parameters", [])
                 if self.is_stage_resource_parameter(parameter)
+            }
+            self._entry_resource_names = {
+                parameter.name
+                for parameter in getattr(entry_point, "parameters", [])
+                if id(parameter) in stage_resource_parameter_ids
             }
             self.push_identifier_scope(
                 getattr(param, "name", "")
@@ -152,11 +158,12 @@ class WGSLStageInterfaceMixin:
                 self.pop_identifier_scope()
             overrides = (
                 self.stage_workgroup_size_overrides(stage_node)
-                if stage_name == "compute"
+                if stage_name in WORKGROUP_STAGES
                 else []
             )
             return "\n".join(overrides + attributes + [f"{signature} {body}"])
         finally:
+            self._entry_resource_names = set()
             self._current_stage_name = previous_stage
             self._current_workgroup_size = previous_workgroup_size
             self._current_function_return_type = previous_function_return_type
@@ -351,6 +358,7 @@ class WGSLStageInterfaceMixin:
         return None
 
     def member_stage_binding(self, member, direction="generic"):
+        implied = None  # by a semantic; an explicit location comes first
         for attr in getattr(member, "attributes", []) or []:
             semantic = str(getattr(attr, "name", attr))
             key = self.semantic_key(semantic)
@@ -360,10 +368,9 @@ class WGSLStageInterfaceMixin:
                 return "location", self.attribute_integer_argument(attr)
             if self.BUILTIN_SEMANTICS.get(key):
                 return "builtin", None
-            location = self.attribute_location(attr, semantic, direction)
-            if location is not None:
-                return "location", location
-        return None, None
+            if implied is None:
+                implied = self.attribute_location(attr, semantic, direction)
+        return (None, None) if implied is None else ("location", implied)
 
     def struct_member_direction(self, struct_name):
         """``"target"`` for the members of a structure a fragment entry point returns, else ``"generic"``."""

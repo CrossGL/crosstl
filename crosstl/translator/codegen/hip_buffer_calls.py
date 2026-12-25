@@ -7,6 +7,7 @@ from ..ast import (
     PointerAccessNode,
     UnaryOpNode,
 )
+from .cuda_hip_pointer_buffers import pointer_buffer_call
 from .cuda_metal_builtins import float_compare_swap, wide_atomic_pointer
 from .cuda_volatile_atomics import nonvolatile_atomic_pointer
 
@@ -34,6 +35,10 @@ class HipBufferCallMixin:
         )
         if byte_address_call is not None:
             return byte_address_call
+
+        pointer_call = pointer_buffer_call(self, func_name, raw_args)
+        if pointer_call is not None:
+            return pointer_call
 
         member_call = self.structured_buffer_member_call(function_expr)
         if member_call is not None:
@@ -322,35 +327,36 @@ class HipBufferCallMixin:
         # atomicCAS, atomicAnd, atomicOr and atomicXor, and long long and unsigned long long for atomicMin and
         # atomicMax, as CUDA's do.
         integer_kinds = {"int", "uint"}
-        word_kinds = {*integer_kinds, "uint64"}
-        min_max_kinds = {*word_kinds, "int64"}
+        # float_compare_swap runs the other ones on a long long.
+        word_kinds = {*integer_kinds, "uint64", "int64"}
+        min_max_kinds = {*word_kinds, "float"}
         # CrossGL's atomicCompSwap on a float compares bits (HLSL's InterlockedCompareExchangeFloatBitwise);
-        # float_compare_swap runs it on the int overload.
+        # float_compare_swap runs it on the int overload, and min, max and sub of a float through helpers.
         compare_kinds = {*word_kinds, "float"}
         add_exchange_kinds = {*word_kinds, "float"}
         operations = {
-            "atomicAdd": ("atomicAdd", 2, add_exchange_kinds, "int/uint/u64/float"),
-            "atomicSub": ("atomicSub", 2, integer_kinds, "int/uint"),
-            "atomicMin": ("atomicMin", 2, min_max_kinds, "int/uint/i64/u64"),
-            "atomicMax": ("atomicMax", 2, min_max_kinds, "int/uint/i64/u64"),
-            "atomicAnd": ("atomicAnd", 2, word_kinds, "int/uint/u64"),
-            "atomicOr": ("atomicOr", 2, word_kinds, "int/uint/u64"),
-            "atomicXor": ("atomicXor", 2, word_kinds, "int/uint/u64"),
+            "atomicAdd": ("atomicAdd", 2, add_exchange_kinds, "int/uint/i64/u64/float"),
+            "atomicSub": ("atomicSub", 2, {*integer_kinds, "float"}, "int/uint/float"),
+            "atomicMin": ("atomicMin", 2, min_max_kinds, "int/uint/i64/u64/float"),
+            "atomicMax": ("atomicMax", 2, min_max_kinds, "int/uint/i64/u64/float"),
+            "atomicAnd": ("atomicAnd", 2, word_kinds, "int/uint/i64/u64"),
+            "atomicOr": ("atomicOr", 2, word_kinds, "int/uint/i64/u64"),
+            "atomicXor": ("atomicXor", 2, word_kinds, "int/uint/i64/u64"),
             "atomicInc": ("atomicInc", 2, {"uint"}, "uint"),
             "atomicDec": ("atomicDec", 2, {"uint"}, "uint"),
             "atomicExchange": (
                 "atomicExch",
                 2,
                 add_exchange_kinds,
-                "int/uint/u64/float",
+                "int/uint/i64/u64/float",
             ),
             "atomicCompareExchange": (
                 "atomicCAS",
                 3,
                 compare_kinds,
-                "int/uint/u64/float",
+                "int/uint/i64/u64/float",
             ),
-            "atomicCompSwap": ("atomicCAS", 3, compare_kinds, "int/uint/u64/float"),
+            "atomicCompSwap": ("atomicCAS", 3, compare_kinds, "int/uint/i64/u64/float"),
         }
         # HIP's system-scoped atomics (atomicAdd_system, atomicCAS_system, ...)
         # take the same operands as the device-wide intrinsic they are named

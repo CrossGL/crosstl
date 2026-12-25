@@ -258,7 +258,13 @@ kernel void run(device const float4x4* a [[buffer(0)]], device const half2x4* h 
 
 @pytest.mark.parametrize(
     ("target", "language"),
-    (("directx", "hlsl"), ("opengl", "glsl"), ("slang", "slang")),
+    (
+        ("directx", "hlsl"),
+        ("opengl", "glsl"),
+        ("slang", "slang"),
+        ("vulkan", "spirv"),
+        ("wgsl", "wgsl"),
+    ),
 )
 def test_half_matrices_keep_their_columns(tmp_path, target, language):
     source = tmp_path / "half.metal"
@@ -267,13 +273,15 @@ def test_half_matrices_keep_their_columns(tmp_path, target, language):
     if target == "slang":
         assert "half4x4 narrowed = half4x4(a.Load(0));" in code
         assert "half2x2 rows = transpose(half2x2(" in code
-    if not shutil.which("spirv-as") or not lowering.can_lower(language):
+    if not shutil.which("spirv-as") or not (
+        language == "spirv" or lowering.can_lower(language)
+    ):
         pytest.skip(f"the {target} compiler or spirv-as is not installed")
     env = _vulkan_runtime()
     if env is None:
         pytest.skip("no host Vulkan runtime with vkrun")
-    # GLSL stores a half as a 32-bit float.
-    half_words = "<8f" if target == "opengl" else "<8e"
+    # GLSL, SPIR-V and WGSL store a half as a 32-bit float.
+    half_words = "<8f" if target in ("opengl", "vulkan", "wgsl") else "<8e"
     buffers = [
         struct.pack("<16f", *range(1, 17)),
         struct.pack(half_words, *range(20, 28)),

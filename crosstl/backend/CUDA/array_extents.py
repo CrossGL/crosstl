@@ -26,9 +26,12 @@ from ..common_ast import (
     CastNode,
     DesignatedInitializerNode,
     FunctionCallNode,
+    IfNode,
     InitializerListNode,
+    ReturnNode,
     TernaryOpNode,
     UnaryOpNode,
+    VariableNode,
 )
 
 __all__ = [
@@ -74,7 +77,7 @@ _DECLARATION_QUALIFIERS = frozenset(
 _TOKEN = re.compile(
     r"\s*(?:(?P<number>0[xX][0-9A-Fa-f]+|0[bB][01]+|\d+)(?P<suffix>[uUlL]*)"
     r"|(?P<name>(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)"
-    r"|(?P<op><<|>>|<=|>=|==|!=|&&|\|\||[-+*/%&|^~!<>()?:]))"
+    r"|(?P<op><<|>>|<=|>=|==|!=|&&|\|\||[-+*/%&|^~!<>()?:,]))"
 )
 _BINARY_PRECEDENCE = {
     "||": 1,
@@ -107,8 +110,14 @@ _MAX_EXTENT = 2**31 - 1
 class IntegerConstants:
     """The integral constants in scope where the importer is, by name; ``None`` marks a name that is not one."""
 
-    def __init__(self):
+    def __init__(self, functions=()):
         self.scopes = [{}]
+        # The ``constexpr`` functions of the program by their unqualified name, ``None`` for an overloaded one.
+        self.functions = {}
+        for function in functions or ():
+            if "constexpr" in (getattr(function, "qualifiers", None) or ()):
+                name = str(getattr(function, "name", "")).rsplit("::", 1)[-1]
+                self.functions[name] = None if name in self.functions else function
 
     def push(self):
         self.scopes.append({})
@@ -284,6 +293,16 @@ class _TextEvaluator:
         name = token.group("name")
         if name is None:
             raise _NotConstant
+        function = getattr(self.constants, "functions", {}).get(
+            name.rsplit("::", 1)[-1]
+        )
+        if function is not None and self.take_op("("):
+            arguments = []
+            while not self.take_op(")"):
+                if arguments and not self.take_op(","):
+                    raise _NotConstant
+                arguments.append(self.conditional())
+            return _call_value(function, arguments, self.constants)
         value = self.constants.lookup(name) if self.constants is not None else None
         if value is None:
             raise _NotConstant
@@ -295,6 +314,66 @@ def _cast_unsigned(type_text):
     if not words or not words <= (_INTEGRAL_WORDS | {"static_cast"}) - {"auto"}:
         raise _NotConstant
     return bool(words & _UNSIGNED_WORDS)
+
+
+def _call_value(function, arguments, constants):
+    """The value a ``constexpr`` function returns for constant ``arguments``, nodes or values ([dcl.constexpr]).
+
+    Its body may declare constants, test them with ``if`` and return. Anything else is not evaluated.
+    """
+    parameters = function.params or []
+    if len(parameters) != len(arguments) or function.body is None:
+        raise _NotConstant
+    inner = IntegerConstants()
+    inner.functions = constants.functions
+    # A name of the program that the parameters do not hide keeps its value.
+    inner.scopes = [constants.scopes[0], {}]
+    for parameter, argument in zip(parameters, arguments):
+        value = (
+            argument
+            if isinstance(argument, tuple)
+            else _evaluate_node(argument, constants)
+        )[0]
+        inner.declare(parameter.name, _converted(value, parameter.vtype))
+    result = _returned(function.body, inner)
+    if result is None:
+        raise _NotConstant
+    return _converted(result[0], function.return_type)
+
+
+def _converted(value, type_text):
+    words = [
+        word for word in str(type_text).split() if word not in _DECLARATION_QUALIFIERS
+    ]
+    if words == ["bool"]:
+        return int(bool(value)), False
+    unsigned = _cast_unsigned(" ".join(words))
+    if not (0 if unsigned else -_MAX_EXTENT) <= value <= _MAX_EXTENT:
+        raise _NotConstant
+    return value, unsigned
+
+
+def _returned(statements, constants):
+    """The value the first ``return`` that ``statements`` reach gives, or ``None`` where they reach none."""
+    for statement in statements if isinstance(statements, list) else [statements]:
+        if isinstance(statement, ReturnNode):
+            return _evaluate_node(statement.value, constants)
+        if isinstance(statement, VariableNode):
+            value = integral_constant_declaration_value(statement, constants)
+            if value is None:
+                raise _NotConstant
+            constants.declare(statement.name, value)
+        elif isinstance(statement, IfNode) and not statement.if_chain:
+            taken = _evaluate_node(statement.condition, constants)[0]
+            branch = statement.if_body if taken else statement.else_body
+            constants.push()
+            value = None if branch is None else _returned(branch, constants)
+            constants.pop()
+            if value is not None:
+                return value
+        else:
+            raise _NotConstant
+    return None
 
 
 def _evaluate_node(node, constants):
@@ -322,11 +401,14 @@ def _evaluate_node(node, constants):
         if unsigned and value < 0:
             raise _NotConstant
         return value, unsigned
-    if (
-        isinstance(node, FunctionCallNode)
-        and isinstance(node.name, str)
-        and len(node.args) == 1
-    ):
+    if isinstance(node, FunctionCallNode) and isinstance(node.name, str):
+        function = getattr(constants, "functions", {}).get(
+            node.name.strip().rsplit("::", 1)[-1]
+        )
+        if function is not None:
+            return _call_value(function, node.args or [], constants)
+        if len(node.args or []) != 1:
+            raise _NotConstant
         match = _CAST_CALLS.fullmatch(node.name.strip())
         if match is None:
             raise _NotConstant
@@ -427,6 +509,8 @@ _EXPRESSION_BINARY_OPERATORS = frozenset(
     {"+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^"}
 )
 _EXPRESSION_UNARY_OPERATORS = frozenset({"+", "-", "~"})
+# The operators of the condition of an extent such as ``n - 1 > 0 ? n - 1 : 1``.
+_CONDITION_OPERATORS = frozenset({"<", ">", "<=", ">=", "==", "!=", "&&", "||"})
 # C++ words that read like names but make an extent no CrossGL expression can spell.
 _NOT_EXTENT_NAMES = frozenset(
     {"sizeof", "alignof", "decltype", "true", "false", "nullptr", "this"}
@@ -440,16 +524,18 @@ def expression_extent(size, rename=None, declared=None):
     the importer reads the template, so the extent cannot fold; CrossGL substitutes the generic value into an
     expression extent (``array<f32, (K * 2)>``) in every declaration, so it is written as the expression. Each name
     is spelled through ``rename`` (the importer's output name for it), and a literal becomes its decimal value with
-    ``u`` when the source literal is unsigned. A qualified name, a template-id, ``sizeof``, a call, a comparison or a
-    conditional has no CrossGL extent spelling, and gives ``None``; so does a name for which ``declared`` is false,
-    such as a macro of a header the importer did not read, because no target can size the array by it.
+    ``u`` when the source literal is unsigned. A comparison is kept in the condition of ``c ? a : b``. A qualified
+    name, a template-id, ``sizeof``, a call or a truth value has no CrossGL extent spelling, and gives ``None``; so
+    does a name for which ``declared`` is false, such as a macro of a header the importer did not read, because no
+    target can size the array by it.
     """
     text = str(size).strip()
     pieces = []
     position = 0
     previous = None  # "operand", "open", "close" or "operator"
-    depth = 0
-    has_name = False
+    # For each open parenthesis, the number of ``?`` still without their ``:``.
+    questions = [0]
+    has_name = has_condition = compares = False
     while position < len(text):
         match = _TOKEN.match(text, position)
         if match is None or match.end() == position:
@@ -483,13 +569,25 @@ def expression_extent(size, rename=None, declared=None):
                 return None
             pieces.append("(")
             previous = "open"
-            depth += 1
+            questions.append(0)
         elif op == ")":
-            if previous not in ("operand", "close") or depth == 0:
+            if previous not in ("operand", "close") or len(questions) == 1:
+                return None
+            if questions.pop():
                 return None
             pieces.append(")")
             previous = "close"
-            depth -= 1
+        elif previous in ("operand", "close") and op in ("?", ":"):
+            questions[-1] += 1 if op == "?" else -1
+            if questions[-1] < 0:
+                return None
+            pieces.append(f" {op} ")
+            previous = "operator"
+            has_condition = True
+        elif previous in ("operand", "close") and op in _CONDITION_OPERATORS:
+            pieces.append(f" {op} ")
+            previous = "operator"
+            compares = True
         elif previous in ("operand", "close") and op in _EXPRESSION_BINARY_OPERATORS:
             pieces.append(f" {op} ")
             previous = "operator"
@@ -500,7 +598,9 @@ def expression_extent(size, rename=None, declared=None):
             previous = "operator"
         else:
             return None
-    if depth != 0 or previous not in ("operand", "close") or not has_name:
+    if questions != [0] or previous not in ("operand", "close") or not has_name:
+        return None
+    if compares and not has_condition:
         return None
     expression = "".join(pieces)
     if _wrapped_in_parentheses(expression):

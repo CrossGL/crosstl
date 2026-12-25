@@ -88,7 +88,7 @@ class HipStatementMixin:
             node.update if hasattr(node, "update") else None
         )
 
-        self.emit(f"for ({init}; {condition}; {update}) {{")
+        self.emit(f"{node.loop_attribute}for ({init}; {condition}; {update}) {{")
 
         self.indent_level += 1
         if hasattr(node, "body") and node.body:
@@ -106,7 +106,7 @@ class HipStatementMixin:
 
     def visit_RangeForNode(self, node):
         iterable = self.visit(node.iterable)
-        self.emit(f"for {node.name} in {iterable} {{")
+        self.emit(f"{node.loop_attribute}for {node.name} in {iterable} {{")
 
         self.indent_level += 1
         if hasattr(node, "body") and node.body:
@@ -122,7 +122,7 @@ class HipStatementMixin:
     def visit_WhileNode(self, node):
         self.validate_record_scalar_context(node.condition, "while condition")
         condition = self.visit(node.condition)
-        self.emit(f"while ({condition}) {{")
+        self.emit(f"{node.loop_attribute}while ({condition}) {{")
 
         self.indent_level += 1
         if hasattr(node, "body") and node.body:
@@ -138,7 +138,7 @@ class HipStatementMixin:
     def visit_DoWhileNode(self, node):
         self.validate_record_scalar_context(node.condition, "do-while condition")
         condition = self.visit(node.condition)
-        self.emit("do {")
+        self.emit(f"{node.loop_attribute}do {{")
 
         self.indent_level += 1
         if hasattr(node, "body") and node.body:

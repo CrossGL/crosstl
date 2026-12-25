@@ -24,6 +24,8 @@ import re
 
 from ..ast import PreprocessorNode
 from ..refusals import OpenGLRefusal
+from .glsl_version_floor import glsl_version_may_rise
+from .glsl_version_requirements import resolve_version_line, stage_requirements
 
 __all__ = [
     "DESKTOP_EXTENSIONS_IN_ES_CORE",
@@ -119,10 +121,22 @@ DESKTOP_EXTENSIONS_IN_ES_CORE = frozenset(
     }
 )
 
+# Extensions that GLSL ES output enables itself where it uses them. ``nonuniformEXT`` is left in no index of a block array
+# and in no WebGL output, so the program's own line can name an extension without a use.
+ES_EXTENSIONS_ENABLED_BY_USE = frozenset({"GL_EXT_nonuniform_qualifier"})
+
 # The desktop version a GLSL ES ``#version`` maps to in desktop output (:func:`_profile_version_line`).
 DESKTOP_VERSIONS_OF_ES = {100: 330, 300: 330, 310: 450, 320: 450}
 
 _EXTENSION_LINE = re.compile(r"^\s*#\s*extension\s+([A-Za-z_]\w*)\s*:\s*(\w+)")
+
+
+_RAY_TRACING = "GL_EXT_ray_tracing"
+
+
+def _names_extension(line, extension):
+    match = _EXTENSION_LINE.match(line)
+    return match is not None and match.group(1) == extension
 
 
 def glsl_target_profile_is_es(target_profile):
@@ -152,6 +166,8 @@ def _foreign_extension(name, is_es):
     Both are ``None`` for an extension of the output's own profile.
     """
     if is_es:
+        if name in ES_EXTENSIONS_ENABLED_BY_USE:
+            return 0, None
         if not name.startswith("GL_ARB_"):
             return None, None
         if name in DESKTOP_EXTENSIONS_IN_ES_CORE:
@@ -214,8 +230,8 @@ def _profile_version_line(codegen, version_line):
 def glsl_source_directives(codegen, ast, target_stage):
     """Return ``(version_line, lines)``: the ``#version`` line output starts from and the other preprocessor lines.
 
-    The version line is the program's own in the output's profile, the generator's default when it has none, or the
-    version an earlier rendering of the program had to rise to. Each profile leaves out the other's extensions and
+    The version line is the program's own in the output's profile, the lowest one with the program's stages when it has
+    none, or the version an earlier rendering of the program had to rise to. Each profile leaves out the other's extensions and
     starts from a version that has their constructs.
     """
     version_line = None
@@ -234,9 +250,20 @@ def glsl_source_directives(codegen, ast, target_stage):
     if version_line is None:
         version_line = codegen.default_glsl_version_line(ast, target_stage)
     version_line = _profile_version_line(codegen, version_line)
+    if glsl_version_may_rise(codegen):
+        # Every rendering raises the line at least this far, so starting from it saves rendering the program twice.
+        version_line, _unmet = resolve_version_line(
+            version_line,
+            stage_requirements(codegen.glsl_stage_names(ast, target_stage)),
+            codegen.glsl_preprocessor_extensions(ast),
+        )
     required_version_line = getattr(codegen, "glsl_required_version_line", None)
     if required_version_line is not None:
         version_line = required_version_line
+    if not codegen.glsl_stage_names(ast, target_stage) & codegen.RAY_STAGE_NAMES:
+        # It adds nothing to the other stages: ray queries and acceleration structures are GL_EXT_ray_query's there.
+        # glslang refuses it for an OpenGL shader of another stage.
+        lines = [line for line in lines if not _names_extension(line, _RAY_TRACING)]
     lines, minimum = _profile_lines(
         version_line,
         lines,

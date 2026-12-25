@@ -2,6 +2,7 @@
 
 import re
 
+from crosstl.translator.loop_controls import hinted_loop, words_loop_attribute
 from crosstl.translator.refusals import OpenGLSyntaxError
 
 from ..switch_clauses import record_default_position
@@ -457,6 +458,7 @@ class GLSLParser:
         self.current_token = self.tokens[self.index]
         self.anonymous_struct_count = 0
         self.known_type_names = set()
+        self.subroutine_uniform_names = self.declared_subroutine_uniforms(self.tokens)
         self.struct_member_type_names = {}
         self.current_xfb_output_buffer = None
         self.xfb_output_stride_by_buffer = {}
@@ -2379,7 +2381,15 @@ class GLSLParser:
 
     def parse_statement(self):
         self.skip_newlines()
+        start = self.index
         self.skip_statement_attributes()
+        hint = words_loop_attribute(
+            [text for _, text in self.tokens[start : self.index]]
+        )
+        statement = self.parse_statement_after_attributes()
+        return hinted_loop(hint, statement) if hint else statement
+
+    def parse_statement_after_attributes(self):
         if self.current_token[0] in ("RBRACE", "EOF"):
             return None
         if self.current_token[0] == "SEMICOLON":
@@ -2944,9 +2954,29 @@ class GLSLParser:
             break
         return expr
 
+    @staticmethod
+    def declared_subroutine_uniforms(tokens):
+        """The names that the ``subroutine uniform`` declarations among ``tokens`` declare."""
+        tokens = [token for token in tokens if token[0] != "NEWLINE"]
+        names = set()
+        for index, token in enumerate(tokens[:-1]):
+            if token[0] != "SUBROUTINE" or tokens[index + 1][0] != "UNIFORM":
+                continue
+            for previous, declared in zip(tokens[index + 2 :], tokens[index + 3 :]):
+                if declared[0] == "SEMICOLON":
+                    break
+                if declared[0] == "IDENTIFIER" and previous[0] in {
+                    "IDENTIFIER",
+                    "COMMA",
+                }:
+                    names.add(declared[1])
+        return names
+
     def is_array_constructor_suffix(self, expr):
         if not isinstance(expr, VariableNode) or self.current_token[0] != "LBRACKET":
             return False
+        if expr.name in self.subroutine_uniform_names:
+            return False  # ``shade[1](n)`` calls an element.
 
         idx = self.index
         saw_suffix = False

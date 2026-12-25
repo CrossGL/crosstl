@@ -1,0 +1,1 @@
+Mojo output declares a shared scalar of a kernel function in shared memory, reads the work-item indices of SPIR-V programs, and rounds, adds and calls math functions on `double` values without converting them to `Float32`.

@@ -18,6 +18,8 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
     PrimitiveType,
+    RayQueryOpNode,
+    RayTracingOpNode,
     ReturnNode,
     SwitchNode,
     SwizzleNode,
@@ -29,7 +31,7 @@ from .wgsl_boolean_xor import (
     wgsl_boolean_xor_assignment,
     wgsl_boolean_xor_assignment_statement,
 )
-from .wgsl_buffer_atomics import WGSLCompareExchangeLoop
+from .wgsl_buffer_atomics import WGSLCompareExchangeLoop, WGSLFloatUpdateLoop
 from .wgsl_integer_operands import (
     BITWISE_OPERATORS,
     MIXED_INTEGER_OPERATORS,
@@ -64,6 +66,8 @@ class WGSLStatementMixin:
         pad = "    " * indent
         if isinstance(stmt, WGSLCompareExchangeLoop):
             return self.generate_compare_exchange_loop(stmt, indent)
+        if isinstance(stmt, WGSLFloatUpdateLoop):
+            return self.generate_float_update_loop(stmt, indent)
         lowered = self.lower_branching_conditionals(stmt)
         if lowered is not None:
             return "\n".join(
@@ -128,6 +132,11 @@ class WGSLStatementMixin:
             expression = self.generate_statement_expression(stmt.expression)
             if self.is_multi_barrier_memory_lowering(stmt.expression):
                 return "\n".join(f"{pad}{call};" for call in expression.split("; "))
+            if isinstance(stmt.expression, RayTracingOpNode) or (
+                isinstance(stmt.expression, RayQueryOpNode)
+                and self.expression_type(stmt.expression) is None
+            ):
+                return f"{pad}{expression};"
             user_functions = set(self._function_identifier_names.values())
             user_functions.update(self._function_signature_identifier_names.values())
             user_functions.update(self._function_overloads_by_name)

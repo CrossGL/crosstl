@@ -15,31 +15,76 @@ waits for that binding (unreachable_constrained_callers.py), in the next.
 from __future__ import annotations
 
 import dataclasses
+import re
 from typing import Any
 
-__all__ = ["constrained_call_references"]
+from .preprocessing.support import (
+    DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
+    SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION,
+)
+
+__all__ = ["allow_written_specializations", "constrained_call_references"]
 
 
 def constrained_call_references(
-    preprocessor: Any, code: str, names: set[str]
+    preprocessor: Any,
+    code: str,
+    names: set[str],
+    start: int = 0,
+    nested_names: set[str] | None = None,
 ) -> list[Any]:
-    """Every call to one of ``names`` in ``code``, nested calls included, in source order."""
+    """Every call to one of ``names`` in ``code`` from ``start`` on, nested calls included, in source order.
+
+    ``nested_names`` limits the calls that are reported from the arguments of another one.
+    """
 
     references = []
-    pending = list(preprocessor._find_static_constexpr_calls(code, names))
+    pending = list(preprocessor._find_static_constexpr_calls(code, names, start))
     while pending:
         call = pending.pop()
         references.append(call)
-        start = call.argument_open + 1
+        inner = call.argument_open + 1
         for nested in preprocessor._find_static_constexpr_calls(
-            code[start : call.span[1] - 1], names
+            code[inner : call.span[1] - 1],
+            names if nested_names is None else nested_names,
         ):
             pending.append(
                 dataclasses.replace(
                     nested,
-                    span=(nested.span[0] + start, nested.span[1] + start),
-                    argument_open=nested.argument_open + start,
+                    span=(nested.span[0] + inner, nested.span[1] + inner),
+                    argument_open=nested.argument_open + inner,
                 )
             )
     references.sort(key=lambda call: call.span)
     return references
+
+
+def allow_written_specializations(
+    preprocessor: Any, code: str, template_ids: list[tuple[int, int]]
+) -> None:
+    """Raise the default specialization limit by the called ``template_ids`` that the source itself writes out.
+
+    A kernel that switches over ``reduce<T, OP, 2048>(...)`` to ``reduce<T, OP, 1>(...)`` enumerates its instantiations
+    like a list of explicit ones does. The limit guards against templates that instantiate each other without end, so
+    calls in instantiated functions raise nothing. A limit that the user configured stays.
+    """
+    if preprocessor.specialization_limit_is_configured:
+        return
+    instantiated = [
+        function.body_span
+        for function in preprocessor._find_non_template_function_definitions(
+            code, preprocessor._find_template_declaration_spans(code)
+        )
+        if function.name in preprocessor._materialized_function_names
+    ]
+    written = {
+        re.sub(r"\s+", "", code[start:end])
+        for start, end in template_ids
+        if preprocessor._containing_span(start, instantiated) is None
+    }
+    count = sum("<" in template_id for template_id in written)
+    preprocessor.max_template_specializations = max(
+        preprocessor.max_template_specializations,
+        DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+        + SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION * count,
+    )

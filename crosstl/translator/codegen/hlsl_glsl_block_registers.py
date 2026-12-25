@@ -25,7 +25,8 @@ from typing import List
 
 from ..ast import ArrayType, FunctionNode, NamedType
 from ..refusals import DirectXRefusal
-from .glsl_block_layout import block_struct_placements
+from ..semantics.hub_types import type_from_node
+from .glsl_block_layout import METAL_LAYOUT, block_struct_placements
 from .glsl_hlsl_cbuffer import (
     COMPONENTS,
     WORD_SIZE,
@@ -39,9 +40,11 @@ from .hlsl_buffer_layout import (
     BYTE_BOOL,
     CBUFFER_REGISTER_SIZE,
     HLSL_CBUFFER_LAYOUT,
+    NARROW_SCALARS,
     HlslLayoutType,
     align_to,
     cbuffer_held_struct_placements,
+    scalar_type,
     vector_type,
 )
 
@@ -54,7 +57,15 @@ HLSL_SCALAR_TYPES = {
     "double": "double",
     "long": "int64_t",
     "ulong": "uint64_t",
+    "int16": "int16_t",
+    "uint16": "uint16_t",
+    "float16": "float16_t",
+    # HLSL has no 8-bit integers: a value of one takes 32 bits.
+    "int8": "int",
+    "uint8": "uint",
 }
+# Reinterpretations of the 16 bits of a ``uint16_t``.
+_FROM_HALF_WORD = {"int16": "asint16", "uint16": "", "float16": "asfloat16"}
 _PACKOFFSET = re.compile(r"\s*:\s*packoffset\s*\([^)]*\)\s*$")
 _ORIENTATION = re.compile(r"^(?:row_major|column_major)\s+")
 
@@ -119,6 +130,43 @@ def with_byte_booleans(layout_type):
             (name, new or old)
             for (name, new), (_name, old) in zip(changed, layout_type.members)
         ),
+    )
+
+
+def with_byte_integers(member):
+    """``member``, a ``(name, type, ...)`` tuple, with the layout of an 8-bit integer type in place of the type."""
+    return (member[0], _byte_layout(member[1]), *member[2:])
+
+
+def _byte_layout(type_node):
+    if isinstance(type_node, ArrayType):
+        element = _byte_layout(type_node.element_type)
+        if element is type_node.element_type:
+            return type_node
+        return ArrayType(element, type_node.size)
+    value = type_from_node(type_node)
+    if value is None or value.bits != 8 or value.kind not in ("i", "u"):
+        return type_node
+    scalar = NARROW_SCALARS[(value.kind, 8)]
+    return scalar_type(scalar) if value.lanes == 1 else vector_type(scalar, value.lanes)
+
+
+def _holds_bytes(layout_type):
+    if layout_type.kind == "array":
+        return _holds_bytes(layout_type.element)
+    if layout_type.kind == "struct":
+        return any(_holds_bytes(member) for _name, member in layout_type.members)
+    return layout_type.scalar_size == 1
+
+
+def hlsl_byte_block_plan(layout, layout_type):
+    """The plan of a block with one-byte members, which HLSL has no type for, or ``None`` when it has none."""
+    if layout == METAL_LAYOUT:
+        layout_type = with_byte_booleans(layout_type) or layout_type
+    return (
+        HlslRegisterBlockPlan(layout, layout_type)
+        if _holds_bytes(layout_type)
+        else None
     )
 
 
@@ -239,6 +287,26 @@ def hlsl_value_from_word_pair(scalar, low, high):
     if scalar == "long":
         return f"int64_t({bits})"
     raise DirectXRefusal(f"no 64-bit HLSL reinterpretation for '{scalar}'")
+
+
+def hlsl_value_from_half_word(scalar, word, byte):
+    """A 16-bit scalar at ``byte`` of the ``uint`` expression ``word``."""
+    if scalar not in _FROM_HALF_WORD:
+        raise DirectXRefusal(f"no 16-bit HLSL reinterpretation for '{scalar}'")
+    shifted = f"{word} >> {8 * byte}" if byte else word
+    bits = f"uint16_t({shifted})"
+    convert = _FROM_HALF_WORD[scalar]
+    return f"{convert}({bits})" if convert else bits
+
+
+def hlsl_value_from_byte(scalar, word, byte):
+    """The 8-bit integer at ``byte`` of the ``uint`` expression ``word``, extended to 32 bits."""
+    if scalar == "uint8":
+        return f"(({word} >> {8 * byte}) & 0xffu)" if byte else f"({word} & 0xffu)"
+    if scalar == "int8":
+        bits = f"{word} << {24 - 8 * byte}" if byte < 3 else word
+        return f"(int({bits}) >> 24)"
+    raise DirectXRefusal(f"no 8-bit HLSL reinterpretation for '{scalar}'")
 
 
 class HlslGlslBlockRegisters:
@@ -463,6 +531,31 @@ class HlslGlslBlockRegisters:
             if width == 1:
                 return f"({parts[0]} != 0u)"
             return f"(uint{width}({', '.join(parts)}) != 0u)"
+        if layout_type.scalar_size == 1:
+            parts = [
+                hlsl_value_from_byte(
+                    scalar,
+                    self.hlsl_glsl_block_word(loader, offset),
+                    offset.byte % WORD_SIZE,
+                )
+                for offset in (location.shifted(index) for index in range(width))
+            ]
+            if width == 1:
+                return parts[0]
+            return f"{hlsl_vector_type_name(scalar, width)}({', '.join(parts)})"
+        if layout_type.scalar_size == 2:
+            offsets = [location.shifted(2 * index) for index in range(width)]
+            parts = [
+                hlsl_value_from_half_word(
+                    scalar,
+                    self.hlsl_glsl_block_word(loader, offset),
+                    offset.byte % WORD_SIZE,
+                )
+                for offset in offsets
+            ]
+            if width == 1:
+                return parts[0]
+            return f"{hlsl_vector_type_name(scalar, width)}({', '.join(parts)})"
         if layout_type.scalar_size == 8:
             parts = [
                 hlsl_value_from_word_pair(
@@ -494,9 +587,11 @@ class HlslGlslBlockRegisters:
 __all__ = [
     "HlslGlslBlockRegisters",
     "HlslRegisterBlockPlan",
+    "hlsl_byte_block_plan",
     "hlsl_cbuffer_register_plan",
     "hlsl_members_hold_struct_placements",
     "hlsl_value_from_words",
     "hlsl_value_from_word_pair",
     "with_byte_booleans",
+    "with_byte_integers",
 ]

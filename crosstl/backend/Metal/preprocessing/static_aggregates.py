@@ -12,11 +12,18 @@ from typing import (
 )
 
 from ..concrete_free_operators import materialize_concrete_free_operators
+from ..free_operator_names import (
+    COMPOUND_OPERATORS,
+    OPERATOR_HELPER_PREFIX,
+    OPERATOR_TOKEN,
+    operator_label,
+)
 from ..integral_constant_locals import (
     fold_concrete_function_integral_constant_arithmetic,
     is_folded_integral_constant_operator,
 )
 from ..static_assertion_sources import concrete_static_assertion_conditions
+from ..text_scanners import next_template_head
 from ..value_traits import (
     complete_template_arguments,
     enable_if_parts,
@@ -37,8 +44,11 @@ from .support import (
 )
 
 _TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
+_BOOLEAN_VARIABLE_RE = re.compile(
+    r"\s*(?:static\s+)?constexpr\s+(?:constant\s+)?bool\s+(?P<name>[A-Za-z_]\w*)"
+)
 _FREE_OPERATOR_NAME_RE = re.compile(
-    r"\boperator\s*(?P<operator>==|!=|<=|>=|[+\-*/%]=|[+\-*/%<>])\s*\("
+    rf"\boperator\s*(?P<operator>{OPERATOR_TOKEN})\s*\("
 )
 # A free operator's name follows its template head before any of these characters.
 _DECLARATION_BREAK_RE = re.compile(r"[;{}]")
@@ -515,26 +525,6 @@ class MetalStaticAggregateMixin:
                     )
         return results[0] if len(results) == 1 else None
 
-    _FREE_OPERATOR_LABELS = {
-        "+": "add",
-        "-": "subtract",
-        "*": "multiply",
-        "/": "divide",
-        "%": "modulo",
-        "==": "equal",
-        "!=": "not_equal",
-        "<": "less",
-        ">": "greater",
-        "<=": "less_equal",
-        ">=": "greater_equal",
-        "+=": "add_assign",
-        "-=": "subtract_assign",
-        "*=": "multiply_assign",
-        "/=": "divide_assign",
-        "%=": "modulo_assign",
-    }
-    _COMPOUND_FREE_OPERATORS = frozenset({"+=", "-=", "*=", "/=", "%="})
-
     def _find_boolean_variable_templates(
         self, code: str
     ) -> Dict[str, List[_MetalBooleanVariableTemplate]]:
@@ -547,10 +537,9 @@ class MetalStaticAggregateMixin:
         )
         cursor = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[cursor:])
-            if match is None:
+            template_start = next_template_head(code, cursor)
+            if template_start is None:
                 break
-            template_start = cursor + match.start()
             cursor = template_start + len("template")
             if self._containing_span(template_start, ignored) is not None:
                 continue
@@ -560,16 +549,12 @@ class MetalStaticAggregateMixin:
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
                 continue
-            header = re.match(
-                r"\s*(?:static\s+)?constexpr\s+(?:constant\s+)?bool\s+"
-                r"(?P<name>[A-Za-z_]\w*)",
-                code[angle_end + 1 :],
-            )
+            header = _BOOLEAN_VARIABLE_RE.match(code, angle_end + 1)
             if header is None:
                 cursor = angle_end + 1
                 continue
             name = header.group("name")
-            name_end = angle_end + 1 + header.end()
+            name_end = header.end()
             position = name_end
             while position < len(code) and code[position].isspace():
                 position += 1
@@ -1034,7 +1019,7 @@ class MetalStaticAggregateMixin:
         callers lower ``x op= y`` to ``x = helper(x, y)``. Only that shape
         qualifies: a thread (or unqualified) non-const reference first
         parameter, a value second parameter, a reference return of the same
-        type and a body whose single ``return`` is its last statement and
+        type and a body that ends with a ``return`` and whose every ``return``
         names the first parameter. Threadgroup and device overloads keep their
         templates, so their compound assignments stay unlowered.
         """
@@ -1057,9 +1042,10 @@ class MetalStaticAggregateMixin:
         if returned is None or returned.group("type") != value_type:
             return None
         masked = self._mask_comments_and_literals(body)
-        returns = list(re.finditer(r"\breturn\b", masked))
-        final = re.search(rf"\breturn\s+{re.escape(names[0])}\s*;\s*$", masked.rstrip())
-        if len(returns) != 1 or final is None or final.start() != returns[0].start():
+        returned_name = rf"\breturn\s+{re.escape(names[0])}\s*;"
+        if re.search(rf"{returned_name}\s*\Z", masked) is None or len(
+            re.findall(r"\breturn\b", masked)
+        ) != len(re.findall(returned_name, masked)):
             return None
         if re.search(rf"&\s*{re.escape(names[0])}\b", masked):
             # A body that takes the parameter's address could leak the copy.
@@ -1070,10 +1056,7 @@ class MetalStaticAggregateMixin:
     def _free_operator_helper_name(
         self, operator: str, parameter_types: Sequence[str]
     ) -> str:
-        if operator == "-" and len(parameter_types) == 1:
-            label = "negate"
-        else:
-            label = self._FREE_OPERATOR_LABELS[operator]
+        label = operator_label(operator, len(parameter_types))
         identities = []
         for parameter_type in parameter_types:
             identity = re.sub(
@@ -1085,7 +1068,7 @@ class MetalStaticAggregateMixin:
             identity = self._normalize_template_argument_text(identity)
             identity = re.sub(r"[^A-Za-z0-9_]+", "_", identity).strip("_")
             identities.append(identity or "unknown")
-        return f"crosstl_metal_operator_{label}__" + "__".join(identities)
+        return f"{OPERATOR_HELPER_PREFIX}{label}__" + "__".join(identities)
 
     def _rewrite_materialized_free_operator_calls(
         self,
@@ -1110,8 +1093,7 @@ class MetalStaticAggregateMixin:
             return body
         type_by_name = dict(zip(parameter_names, parameter_types))
         replacements: List[Tuple[int, int, str]] = []
-        pattern = re.compile(r"\boperator\s*(?P<operator>==|!=|<=|>=|[+\-*/%<>])\s*\(")
-        for match in pattern.finditer(body):
+        for match in _FREE_OPERATOR_NAME_RE.finditer(body):
             open_paren = match.end() - 1
             close_paren = self._find_matching_delimiter(body, open_paren, "(", ")")
             if close_paren is None:
@@ -1226,7 +1208,7 @@ class MetalStaticAggregateMixin:
                         rf"\b{re.escape(source_name)}\s*<", parameter_type
                     ):
                         continue
-                    if definition.operator in self._COMPOUND_FREE_OPERATORS:
+                    if definition.operator in COMPOUND_OPERATORS:
                         # ``thread complex_t<T>& a`` binds ``T`` through the
                         # referenced type; the value form drops the reference.
                         parameter_type = re.sub(
@@ -1299,9 +1281,9 @@ class MetalStaticAggregateMixin:
                     parameter_types,
                     emitted_names,
                 )
-                if re.search(r"\boperator\s*(?:==|!=|<=|>=|[+\-*/%<>])\s*\(", body):
+                if _FREE_OPERATOR_NAME_RE.search(body):
                     continue
-                if definition.operator in self._COMPOUND_FREE_OPERATORS:
+                if definition.operator in COMPOUND_OPERATORS:
                     value_form = self._compound_free_operator_value_form(
                         return_type, parameters, parameter_types, body
                     )

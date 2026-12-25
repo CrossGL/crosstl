@@ -9,15 +9,22 @@ from ..aggregate_constructors import (
     aggregate_constructor_arguments,
     has_every_member,
 )
-from ..aggregate_scalar_conversions import render_aggregate_scalar_conversion
+from ..aggregate_scalar_conversions import (
+    generate_condition,
+    refuse_structure_operator,
+    render_aggregate_scalar_conversion,
+)
 from ..atomic_result_conversions import (
     convert_atomic_result,
     is_atomic_result_call,
 )
+from ..free_operator_names import COMPOUND_OPERATORS
+from ..half_texels import render_half_texel_operand
 from ..implicit_constructor_conversions import converted_assignment_value
 from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
+    ASTNode,
     BinaryOpNode,
     CastNode,
     DesignatedInitializerNode,
@@ -33,7 +40,6 @@ from .support import (
     MetalConstexprBranchLoweringError,
     MetalConstructorContractError,
     MetalIndexedComponentTypeResolutionError,
-    MetalSourceOverloadResolutionError,
     MetalWideVectorLoweringError,
 )
 
@@ -48,14 +54,26 @@ class MetalStatementMixin:
         self.current_variable_type_qualifiers = dict(previous_variable_type_qualifiers)
         self.template_binding_shadow_scopes.append(set())
         try:
-            for declaration in self.for_initializer_declarations(node.init):
-                self.current_variable_types[declaration.name] = declaration.vtype
+            for declaration, initializer in self.for_initializer_declarations(
+                node.init
+            ):
+                declared_type = declaration.vtype
+                if self.is_plain_metal_auto_type(declared_type):
+                    # `for (auto i = first; ...)`: the body reads `i` with its deduced type.
+                    declared_type = self.inferred_metal_declaration_type(
+                        declaration, initializer
+                    )
+                self.current_variable_types[declaration.name] = declared_type
                 self.current_variable_type_qualifiers[declaration.name] = (
                     self.metal_declaration_type_qualifiers(declaration)
                 )
 
             init = self.generate_for_clause(node.init, is_main)
-            condition = self.generate_for_clause(node.condition, is_main)
+            condition = (
+                generate_condition(self, node.condition, is_main)
+                if isinstance(node.condition, ASTNode)
+                else self.generate_for_clause(node.condition, is_main)
+            )
             update = self.generate_for_clause(node.update, is_main)
 
             code = f"for ({init}; {condition}; {update}) {{\n"
@@ -68,17 +86,20 @@ class MetalStatementMixin:
             self.current_variable_type_qualifiers = previous_variable_type_qualifiers
 
     def for_initializer_declarations(self, initializer):
+        """The variables a ``for`` statement declares, each with its initializer or None."""
         if isinstance(initializer, (list, tuple)):
             return [
                 declaration
                 for item in initializer
                 for declaration in self.for_initializer_declarations(item)
             ]
-        declaration = (
-            initializer.left if isinstance(initializer, AssignmentNode) else initializer
+        declaration, value = (
+            (initializer.left, initializer.right)
+            if isinstance(initializer, AssignmentNode)
+            else (initializer, None)
         )
         if isinstance(declaration, VariableNode) and declaration.vtype:
-            return [declaration]
+            return [(declaration, value)]
         return []
 
     def generate_for_clause(self, expr, is_main):
@@ -122,14 +143,14 @@ class MetalStatementMixin:
             self.current_variable_type_qualifiers = previous_variable_qualifiers
 
     def generate_while_loop(self, node, indent, is_main):
-        condition = self.generate_expression(node.condition, is_main)
+        condition = generate_condition(self, node.condition, is_main)
         code = f"while ({condition}) {{\n"
         code += self.generate_scoped_function_body(node.body, indent + 1, is_main)
         code += "    " * indent + "}\n"
         return code
 
     def generate_do_while_loop(self, node, indent, is_main):
-        condition = self.generate_expression(node.condition, is_main)
+        condition = generate_condition(self, node.condition, is_main)
         code = "do {\n"
         code += self.generate_scoped_function_body(node.body, indent + 1, is_main)
         code += "    " * indent + f"}} while ({condition});\n"
@@ -143,13 +164,13 @@ class MetalStatementMixin:
         code = ""
         if node.if_chain:
             for condition, body in node.if_chain:
-                code += f"if ({self.generate_expression(condition, is_main)}) {{\n"
+                code += f"if ({generate_condition(self, condition, is_main)}) {{\n"
                 code += self.generate_scoped_function_body(body, indent + 1, is_main)
                 code += "    " * indent + "}"
         if node.else_if_chain:
             for condition, body in node.else_if_chain:
                 code += (
-                    f" else if ({self.generate_expression(condition, is_main)}) {{\n"
+                    f" else if ({generate_condition(self, condition, is_main)}) {{\n"
                 )
                 code += self.generate_scoped_function_body(body, indent + 1, is_main)
                 code += "    " * indent + "}"
@@ -177,11 +198,15 @@ class MetalStatementMixin:
                 for index, (condition, body) in enumerate(chain)
             )
         for condition, body, is_constexpr in branches:
-            rendered = self.generate_expression(condition, is_main)
+            rendered = generate_condition(self, condition, is_main)
             if is_constexpr:
                 value = self.evaluate_value_template_constant_expression(
                     self.substitute_local_integral_constant_text(rendered),
-                    constants={"true": 1, "false": 0},
+                    constants={
+                        **self.scoped_enumerator_constants,
+                        "true": 1,
+                        "false": 0,
+                    },
                 )
                 if value is None:
                     raise MetalConstexprBranchLoweringError(
@@ -210,7 +235,7 @@ class MetalStatementMixin:
 
     def generate_small_vector_component_read(self, expression, info, is_main=False):
         vector = self.generate_postfix_operand(expression.array, is_main)
-        index = self.generate_expression(expression.index, is_main)
+        index = self.generate_index(expression.index, is_main)
         helper = self.small_vector_index_helper_name(info, "get")
         return f"{helper}({vector}, {index})"
 
@@ -225,7 +250,7 @@ class MetalStatementMixin:
         vector = self.generate_with_structured_buffer_lvalue(
             target.array, lambda: self.generate_postfix_operand(target.array, is_main)
         )
-        return f"{vector}[{self.generate_expression(target.index, is_main)}]"
+        return f"{vector}[{self.generate_index(target.index, is_main)}]"
 
     def generate_small_vector_component_assignment(
         self,
@@ -257,7 +282,7 @@ class MetalStatementMixin:
             return f"{component} {operator} {rendered_value}"
 
         vector = self.generate_postfix_operand(target.array, is_main)
-        index = self.generate_expression(target.index, is_main)
+        index = self.generate_index(target.index, is_main)
         helper = self.small_vector_index_helper_name(
             info,
             operation,
@@ -283,13 +308,11 @@ class MetalStatementMixin:
         if component is not None:
             return f"{component}{operator}" if postfix else f"({operator}{component})"
         vector = self.generate_postfix_operand(target.array, is_main)
-        index = self.generate_expression(target.index, is_main)
+        index = self.generate_index(target.index, is_main)
         helper = self.small_vector_index_helper_name(
             info, operation, computation_type=computation_type
         )
         return f"{helper}({vector}, {index})"
-
-    METAL_COMPOUND_ASSIGNMENT_OPERATORS = frozenset({"+=", "-=", "*=", "/=", "%="})
 
     def metal_side_effect_free_lvalue_part(self, expr):
         """Whether evaluating ``expr`` again reads the same value and writes nothing."""
@@ -356,37 +379,48 @@ class MetalStatementMixin:
         qualifiers.update(str(variable_type).split())
         return not qualifiers & {"threadgroup", "device", "constant", "volatile"}
 
+    def metal_repeatable_lvalue(self, expr):
+        """Whether ``expr`` names the same object each time and evaluating it again changes nothing."""
+        if isinstance(expr, UnaryOpNode) and expr.op == "*":
+            expr = expr.operand
+        return self.metal_side_effect_free_lvalue_part(expr)
+
     def generate_metal_compound_operator_assignment(self, node, is_main):
         """Lower ``x op= y`` on an aggregate through its source ``operator op=``.
 
         The preprocessor materializes a thread ``operator op=`` as a helper
         that applies the source body to a copy of ``x`` and returns it, so
         ``x = helper(x, y)`` stores the value the source operator stores in
-        ``x``. ``x`` must be a repeatable thread-storage lvalue; anything
-        else keeps the source assignment.
+        ``x``. A device or threadgroup ``x`` is read and written back as a whole:
+        the source has an overload for it, or it would not compile. An ``x`` that
+        cannot be evaluated twice is refused.
         """
         operator = getattr(node, "operator", None)
-        if operator not in self.METAL_COMPOUND_ASSIGNMENT_OPERATORS:
+        if operator not in COMPOUND_OPERATORS:
             return None
         target_type = self.expression_metal_type(node.left)
         if (
             target_type is None
+            or self.metal_pointer_pointee_type_once(target_type) is not None
             or self.normalized_metal_type(self.resolve_type_alias(target_type))
             not in self.struct_member_types
-            or not self.metal_free_operator_candidates(operator, 2)
-            or not self.metal_private_compound_lvalue(node.left)
         ):
             return None
-        try:
+        call = None
+        if self.metal_repeatable_lvalue(node.left):
             call = self.generate_metal_free_operator_call(
                 operator,
                 (node.left, node.right),
                 is_main,
                 getattr(node, "source_location", None),
             )
-        except MetalSourceOverloadResolutionError:
-            return None
         if call is None:
+            refuse_structure_operator(
+                self,
+                operator,
+                (node.left,),
+                getattr(node, "source_location", None),
+            )
             return None
         return f"{self.generate_expression(node.left, is_main)} = {call}"
 
@@ -516,13 +550,17 @@ class MetalStatementMixin:
         ):
             initializer_type = self.expression_metal_type(node.left)
         converted_rhs = None
-        if component_info is None and lhs_info is None:
+        if lhs_info is None:
             converted_rhs = render_aggregate_scalar_conversion(
                 self,
                 (
-                    getattr(node.left, "vtype", None)
-                    if isinstance(node.left, VariableNode)
-                    else None
+                    initializer_type
+                    if component_info is not None
+                    else (
+                        getattr(node.left, "vtype", None)
+                        if isinstance(node.left, VariableNode)
+                        else None
+                    )
                 )
                 or self.expression_metal_type(node.left),
                 node.right,
@@ -565,6 +603,9 @@ class MetalStatementMixin:
                 self.materialized_constexpr_expression_contexts.pop()
         op = node.operator
         if op != "=" and op.endswith("="):
+            rhs = render_half_texel_operand(
+                self, op[:-1], node.right, rhs, self.expression_metal_type(node.right)
+            )
             bfloat_plan = self.metal_bfloat_arithmetic_plan(
                 op[:-1],
                 self.expression_metal_type(node.left),
@@ -959,13 +1000,16 @@ class MetalStatementMixin:
     def normalize_literal_string(self, value):
         if "'" in value and re.match(r"^(?:0[xX][0-9a-fA-F]|0[bB][01]|\d|\.\d)", value):
             value = value.replace("'", "")
-        if re.fullmatch(
-            r"(?:(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?"
-            r"|0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?\d+)[hH]",
+        narrow = re.fullmatch(
+            r"((?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?"
+            r"|0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?\d+)([hH]|[bB][fF])",
             value,
-        ):
-            # A half literal keeps its type: `h * 0.5h` is half arithmetic, `h * 0.5` float (MSL section 2.1).
-            return f"float16({value[:-1]})"
+        )
+        if narrow:
+            # A half or bfloat literal keeps its type: `h * 0.5h` is half arithmetic, `h * 0.5` float (MSL section
+            # 2.1).
+            digits, suffix = narrow.groups()
+            return f"{'float16' if suffix in 'hH' else 'bfloat16'}({digits})"
         if re.fullmatch(r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)[uUlL]*", value):
             digits, type_name = integer_literal_parts(value, legacy_octal=True)
             suffix = {"int": "", "uint": "u", "int64_t": "l", "uint64_t": "ul"}[

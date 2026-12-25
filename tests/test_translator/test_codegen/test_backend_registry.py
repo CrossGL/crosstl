@@ -19,6 +19,7 @@ from crosstl.translator.source_registry import (
     HIP_ARTIFACT_UNSUPPORTED_MESSAGE,
     METAL_BINARY_UNSUPPORTED_MESSAGE,
     SOURCE_REGISTRY,
+    SPIRV_JSON_UNSUPPORTED_MESSAGE,
     WEBGL_SOURCE_UNSUPPORTED_MESSAGE,
     WGSL_SOURCE_UNSUPPORTED_MESSAGE,
     register_default_sources,
@@ -30,11 +31,13 @@ shader main {
         vec2 texCoord @ TEXCOORD0;
     };
     struct VSOutput {
+        vec4 position @ gl_Position;
         vec4 color @ COLOR;
     };
     vertex {
         VSOutput main(VSInput input) {
             VSOutput output;
+            output.position = vec4(input.texCoord, 0.0, 1.0);
             output.color = vec4(input.texCoord, 0.0, 1.0);
             return output;
         }
@@ -528,7 +531,7 @@ def test_source_registry_known_unsupported_extensions_raise_clear_diagnostic(
         ("shader.wgsl.json", WGSL_SOURCE_UNSUPPORTED_MESSAGE),
         ("shader.webgl.glsl", WEBGL_SOURCE_UNSUPPORTED_MESSAGE),
         ("shader.webgl.glsl.json", WEBGL_SOURCE_UNSUPPORTED_MESSAGE),
-        ("shader.spv.json", BINARY_SPIRV_UNSUPPORTED_MESSAGE),
+        ("shader.spv.json", SPIRV_JSON_UNSUPPORTED_MESSAGE),
         ("shader.metallib.json", METAL_BINARY_UNSUPPORTED_MESSAGE),
         ("shader.dxil.json", DIRECTX_BINARY_UNSUPPORTED_MESSAGE),
         ("shader.fatbin.json", CUDA_ARTIFACT_UNSUPPORTED_MESSAGE),

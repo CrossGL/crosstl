@@ -3,8 +3,8 @@
 DirectX lowers a storage pointer to its backing buffer plus an element offset.
 A step whose value is discarded (an expression statement or a loop update)
 moves that offset by one element, exactly as ``p += 1`` does, for local
-pointers and helper parameters alike. A step whose value is used is refused
-with a typed diagnostic instead of naming the lowered pointer.
+pointers and helper parameters alike. A step whose value is used gives the
+place before or after it, as in Metal.
 """
 
 import re
@@ -12,9 +12,6 @@ import re
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.directx_codegen import (
-    DirectXResourcePointerParameterError,
-)
 from tests.test_translator.test_project_translation import (
     assert_directx_compute_validates_if_available,
 )
@@ -122,18 +119,23 @@ def test_storage_pointer_loop_update_step_moves_its_offset(tmp_path):
     assert_directx_compute_validates_if_available(generated, tmp_path)
 
 
-def test_storage_pointer_step_whose_value_is_used_is_refused(tmp_path):
-    with pytest.raises(DirectXResourcePointerParameterError, match="step"):
-        translate(
-            tmp_path,
-            """
+def test_storage_pointer_step_whose_value_is_used_keeps_the_place_before_it(tmp_path):
+    generated = translate(
+        tmp_path,
+        """
 [[kernel]] void steps(
     const device float* values [[buffer(0)]],
     device float* out [[buffer(1)]],
     uint lid [[thread_position_in_grid]]) {
   const device float* p = values + lid;
   const device float* q = p++;
-  out[lid] = q[0] + p[0];
+  out[lid] = q[0] - p[0];
 }
 """,
-        )
+    )
+    assert re.search(
+        r"int p = int\(lid\);\s*int q = p\+\+;\s*"
+        r"out_\[lid\] = \(values\[uint\(q\)\] - values\[uint\(p\)\]\);",
+        generated,
+    ), generated
+    assert_directx_compute_validates_if_available(generated, tmp_path)

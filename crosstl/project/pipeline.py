@@ -46,9 +46,17 @@ from crosstl.backend.Metal.auto_placeholders import (
     is_auto_placeholder,
 )
 from crosstl.backend.Metal.bool_dispatch_callbacks import expand_bool_dispatch_callbacks
+from crosstl.backend.Metal.class_scope_calls import (
+    class_scope_definitions,
+    definitions_with_calls,
+    with_class_scope_spans,
+)
 from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
+)
+from crosstl.backend.Metal.explicit_operator_calls import (
+    shorten_explicit_operator_calls,
 )
 from crosstl.backend.Metal.free_template_overloads import select_template_matches
 from crosstl.backend.Metal.function_specialization import (
@@ -58,11 +66,13 @@ from crosstl.backend.Metal.function_specialization import (
     _normalize_metal_type_text,
     _strip_metal_attribute_blocks,
     _template_parameter_values_from_arguments,
+    function_body_start,
     unique_specialization_identifier,
 )
 from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
+from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
 from crosstl.backend.Metal.member_lowering_layers import (
     lower_members_with_late_specializations,
 )
@@ -70,10 +80,16 @@ from crosstl.backend.Metal.mpp_matmul2d import lower_matmul2d_operations
 from crosstl.backend.Metal.orphaned_explicit_specializations import (
     prune_orphaned_explicit_specializations,
 )
+from crosstl.backend.Metal.parenthesized_receivers import (
+    unwrap_parenthesized_receivers,
+)
 from crosstl.backend.Metal.post_member_helpers import (
     lower_members_before_post_member_helpers,
 )
 from crosstl.backend.Metal.return_type_enablers import fold_concrete_enablers
+from crosstl.backend.Metal.template_hiding_objects import (
+    rename_template_hiding_objects,
+)
 from crosstl.backend.Metal.template_overloads import (
     declared_type_names,
     select_instantiated_overload,
@@ -82,6 +98,7 @@ from crosstl.backend.Metal.text_scanners import (
     brace_block_spans,
     mask_comments_and_literals,
 )
+from crosstl.backend.Metal.texture_type_defaults import without_default_texture_access
 from crosstl.backend.Metal.unused_specialization_members import (
     prune_unreferenced_specialization_members,
 )
@@ -89,6 +106,11 @@ from crosstl.backend.Metal.variable_templates import (
     materialize_value_variable_templates,
 )
 from crosstl.glsl_builtins import GLSL_BUILTIN_INT_LIMITS
+from crosstl.integral_literals import (
+    CFamilyIntegralLiteralError,
+    parse_c_family_integral_expression,
+    parse_c_family_integral_literal,
+)
 from crosstl.project import preprocessed_locations
 from crosstl.project.directx_toolchain import (
     directx_target_profiles_for_source,
@@ -117,14 +139,14 @@ from crosstl.project.dispatch_planning import (
     plan_dispatch_artifacts,
 )
 from crosstl.project.glsl_entry_split import host_sizes_unit, per_entry_split
+from crosstl.project.helper_specializations import (
+    helper_specialization_reasons,
+    recorded_helper_specializations,
+)
 from crosstl.project.host_reflection import (
     empty_host_interface_record,
     host_interface_record,
     reflect_target_host_interface,
-)
-from crosstl.project.integral_literals import (
-    CFamilyIntegralLiteralError,
-    parse_c_family_integral_literal,
 )
 from crosstl.project.metal_declaration_scopes import (
     DeclarationScan,
@@ -242,9 +264,18 @@ from crosstl.translator.semantics.declared_identifiers import (
     generate_refusing_undeclared_identifiers,
     recorded_undeclared_identifier,
 )
+from crosstl.translator.semantics.immediate_parameters import (
+    recording_helper_specializations,
+)
 from crosstl.translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
+    kept_source_bytes,
+    recording_kept_source_bytes,
     request_narrow_buffer_layout,
+)
+from crosstl.translator.semantics.word_view_fallback import (
+    generate_or_view_words,
+    request_word_views,
 )
 from crosstl.translator.source_registry import (
     SOURCE_REGISTRY,
@@ -1927,6 +1958,7 @@ REPORT_ARTIFACT_FIELDS = frozenset(
         "templateMaterialization",
         "requiredCapabilities",
         "bfloat16Lowering",
+        "helperSpecializations",
         "entryPoint",
         "execution",
         "dispatchArtifact",
@@ -12934,6 +12966,7 @@ def _set_crossgl_stage_subgroup_width(stage: Any, subgroup_width: int) -> None:
             [LiteralNode(subgroup_width, PrimitiveType("int"))],
         )
     )
+    stage.annotations["project_subgroup_width"] = subgroup_width
 
 
 def _project_subgroup_width_rule_execution_metadata(
@@ -14314,6 +14347,7 @@ def _expand_metal_without_template_materialization(
         file_path=file_path,
     )
     processed = preprocessor.lower_library_spellings(processed)
+    processed = preprocessor.lower_template_spellings(processed)
     return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
 
@@ -14510,8 +14544,8 @@ def _is_metal_variadic_template(template: Any) -> bool:
 
 
 def _metal_template_header(template: Any) -> str:
-    body_start = template.source.find("{")
-    return template.source if body_start == -1 else template.source[:body_start]
+    source = template.source
+    return source[: function_body_start(source)]
 
 
 def _metal_template_returns_void(template: Any) -> bool:
@@ -14642,8 +14676,8 @@ def _plain_template_function_call_names(
     template: Any,
     template_names: set[str],
 ) -> set[str]:
-    body_start = template.source.find("{")
-    if body_start == -1:
+    body_start = function_body_start(template.source)
+    if body_start == len(template.source):
         return set()
     body_end = template.source.rfind("}")
     body = template.source[body_start + 1 : body_end if body_end != -1 else None]
@@ -15156,10 +15190,7 @@ def _metal_find_implicit_template_function_calls(
 ) -> list[tuple[str, list[str], tuple[int, int]]]:
     calls: list[tuple[str, list[str], tuple[int, int]]] = []
     environment_cache = type_cache or _MetalMaterializationTypeEnvironmentCache()
-    functions = preprocessor._find_non_template_function_definitions(
-        source,
-        list(excluded_spans),
-    )
+    functions = definitions_with_calls(preprocessor, source, list(excluded_spans))
     constant_owner_spans = [(0, len(source))]
     constant_type_aliases = preprocessor._collect_local_type_alias_bindings(
         source,
@@ -15547,7 +15578,7 @@ def _materialize_implicit_template_function_calls(
         materialized,
         templates_by_name,
         template_spans,
-        reachable_function_spans,
+        with_class_scope_spans(preprocessor, materialized, reachable_function_spans),
         return_types,
         type_cache=type_cache,
         work_budget=work_budget,
@@ -16164,6 +16195,8 @@ def _collect_metal_template_type_bindings(
     if expected in template_parameters:
         return _metal_merge_template_binding(bindings, expected, actual_binding)
 
+    expected = without_default_texture_access(expected)
+    actual = without_default_texture_access(actual)
     expected_pointee = _metal_pointer_pointee_type(expected)
     actual_pointee = _metal_pointer_pointee_type(actual)
     if (
@@ -17201,7 +17234,7 @@ def _metal_local_constant_declaration(
     return match.group("name"), value
 
 
-def _metal_local_using_alias(
+def _metal_local_type_alias(
     preprocessor: Any,
     statement: str,
     aliases: Mapping[str, str],
@@ -17217,13 +17250,20 @@ def _metal_local_using_alias(
         cleaned,
         re.DOTALL,
     )
-    if match is None:
+    if match is not None:
+        name, written = match.group("name"), match.group("type")
+    elif re.match(r"typedef\b", cleaned):
+        parts = _metal_declared_type_and_name(cleaned[len("typedef") :].strip())
+        if parts is None:
+            return None
+        written, name = parts
+    else:
         return None
     return (
-        match.group("name"),
+        name,
         _metal_resolve_type_identifiers(
             preprocessor,
-            match.group("type"),
+            written,
             aliases=aliases,
             constants=constants,
             cache=cache,
@@ -17563,7 +17603,7 @@ def _metal_function_type_environment(
                 environment.update(field_types)
                 break
     constants: dict[str, str] = {}
-    aliases: dict[str, str] = {}
+    aliases = environment.aliases
     header = _metal_function_header(source, function)
     for type_text, name, _variadic in _metal_function_parameter_declarations(
         preprocessor,
@@ -17605,7 +17645,7 @@ def _metal_function_type_environment(
         )
     for start, end in spans:
         statement = source[start:end]
-        alias = _metal_local_using_alias(
+        alias = _metal_local_type_alias(
             preprocessor,
             statement,
             aliases,
@@ -18069,6 +18109,7 @@ def _infer_plain_template_helper_arguments(
     template_structs_by_name: Mapping[str, Any] | None = None,
     static_values: Mapping[str, str] | None = None,
     decay_local_array_arguments: bool = True,
+    resolve_type: Callable[[str], str] = str,
 ) -> list[str] | None:
     header = _metal_template_header(template)
     parameter_declarations = _metal_function_parameter_declarations(
@@ -18276,13 +18317,18 @@ def _infer_plain_template_helper_arguments(
             ):
                 return None
             continue
-        if not _collect_metal_template_type_bindings(
-            preprocessor,
-            expected_type=expected_type,
-            actual_type=actual_type,
-            bindings=bindings,
-            template_parameters=template_parameters,
-            template_structs_by_name=template_structs_by_name,
+        # Type aliases are resolved only for a pair that does not match as written, so a deduced argument keeps the
+        # name the source gave it.
+        if not any(
+            _collect_metal_template_type_bindings(
+                preprocessor,
+                expected_type=resolved(expected_type),
+                actual_type=resolved(actual_type),
+                bindings=bindings,
+                template_parameters=template_parameters,
+                template_structs_by_name=template_structs_by_name,
+            )
+            for resolved in (str, resolve_type)
         ):
             return None
 
@@ -18440,6 +18486,16 @@ def _infer_plain_template_helper_matches(
             else canonical_explicit_arguments
         )
 
+        def resolve_type(type_text: str) -> str:
+            for aliases, position, _source in template_argument_alias_contexts:
+                type_text = (
+                    preprocessor._canonicalize_type_aliases_at(
+                        type_text, aliases, position
+                    )
+                    or type_text
+                )
+            return type_text
+
         def infer(arguments_to_use: Sequence[str]) -> list[str] | None:
             return _infer_plain_template_helper_arguments(
                 preprocessor,
@@ -18451,6 +18507,7 @@ def _infer_plain_template_helper_matches(
                 template_structs_by_name,
                 static_values,
                 decay_local_array_arguments=decay_local_array_arguments,
+                resolve_type=resolve_type,
             )
 
         arguments = infer(preferred_explicit_arguments)
@@ -18671,7 +18728,9 @@ def _materialize_plain_template_helper_calls(
             )
         )
         concrete_function_names = {function.name for function in functions}
-        reachable = set(reachable_function_spans)
+        class_scopes = class_scope_definitions(preprocessor, working)
+        functions = functions + class_scopes
+        reachable = {*reachable_function_spans, *(scope.span for scope in class_scopes)}
         replacements: list[tuple[int, int, str]] = []
         new_materializations: list[str] = []
         unresolved_template_names: set[str] = set()
@@ -21429,6 +21488,11 @@ def _unresolved_metal_template_placeholders_in_type(
         # such as ``__Add<uint>`` would otherwise leave a bare ``Add`` fragment.
         specialization = registry.get(token)
         if specialization is None or len(specialization) < 2 or depth > 8:
+            if not any(
+                token.startswith(f"{name}_") for name in template_type_names or ()
+            ):
+                # The program's own name, as ``block_q5_K`` or ``pair_K_a``.
+                return []
             return token.split("_")[1:]
         parts: list[str] = []
         for argument in specialization[1]:
@@ -22044,9 +22108,9 @@ def _metal_dispatch_bool_callback_contract(
     if condition_type != "bool" or callback_type != "F":
         return False
 
-    body_start = template.source.find("{")
+    body_start = function_body_start(template.source)
     body_end = template.source.rfind("}")
-    if body_start == -1 or body_end <= body_start:
+    if body_end <= body_start:
         return False
     condition_name = re.escape(parameters[0][1])
     callback_name = re.escape(parameters[1][1])
@@ -22292,6 +22356,7 @@ def _project_template_materialization_for_artifact(
         "template" not in source
         and "static_assert" not in source
         and "#include" not in source
+        and "#import" not in source
     ):
         return None
 
@@ -22447,11 +22512,18 @@ def _project_template_materialization_for_artifact(
         if cached is not None:
             return cached
         preprocessor._configure_integral_constant_contracts(preprocessed)
-        preprocessed = expand_bool_dispatch_callbacks(preprocessor, preprocessed)
+        preprocessed = lift_local_lambdas(
+            preprocessor, expand_bool_dispatch_callbacks(preprocessor, preprocessed)
+        )
         preprocessed = lower_matmul2d_operations(preprocessor, preprocessed)
         preprocessed = _canonicalize_metal_struct_template_aliases(
             preprocessor,
             preprocessed,
+        )
+        preprocessed = unwrap_parenthesized_receivers(
+            shorten_explicit_operator_calls(
+                rename_template_hiding_objects(preprocessed)
+            )
         )
         preprocessed = preprocessor._elide_stateless_compile_time_globals(preprocessed)
         templates = preprocessor._find_template_functions(preprocessed)
@@ -22471,10 +22543,9 @@ def _project_template_materialization_for_artifact(
             if instantiation.host_name == entry_point
         ]
     )
-    if templates:
-        # A concrete functor used as a helper argument can be materialized below.
-        # Diagnose any residue after specialization, not before it has run.
-        unsupported_type_records = unresolved_type_records
+    # A concrete functor is materialized below or, in a source without function templates, when the unit is parsed.
+    # Diagnose any residue after specialization, not before it has run.
+    unsupported_type_records = unresolved_type_records
     if unsupported_type_records and not source_instantiations:
         metadata = _template_materialization_metadata(
             specializations=[],
@@ -22715,6 +22786,7 @@ def _project_template_materialization_for_artifact(
         fail_closed_static_assertions=True,
         host_names={entry_point} if entry_point is not None else None,
     )
+    preprocessed = lift_local_lambdas(preprocessor, preprocessed)
 
     templates = preprocessor._find_template_functions(preprocessed)
     templates_by_name = {template.name: template for template in templates}
@@ -25977,7 +26049,7 @@ def _specialization_id_value(
             parsed_value = value
         else:
             try:
-                parsed_value = parse_c_family_integral_literal(spelling)
+                parsed_value = parse_c_family_integral_expression(spelling)
             except CFamilyIntegralLiteralError as exc:
                 signed_value = None
                 if exc.reason == "negative":
@@ -25993,7 +26065,7 @@ def _specialization_id_value(
             else str(value).strip()
         )
         try:
-            parsed_value = parse_c_family_integral_literal(spelling)
+            parsed_value = parse_c_family_integral_expression(spelling)
         except CFamilyIntegralLiteralError as exc:
             signed_value = None
             if exc.reason == "negative":
@@ -26121,7 +26193,7 @@ def _specialization_source_attributes(
     attributes: list[tuple[int, int, str, str]] = []
     attribute_pattern = re.compile(
         r"\b(?P<name>function_constant|constant_id)\s*\(\s*"
-        r"(?P<spelling>[^)]*?)\s*\)",
+        r"(?P<spelling>(?:[^()]|\((?:[^()]|\([^()]*\))*\))*?)\s*\)",
         re.IGNORECASE,
     )
     for match in attribute_pattern.finditer(statement):
@@ -26134,7 +26206,9 @@ def _specialization_source_attributes(
             )
         )
 
-    layout_pattern = re.compile(r"\blayout\s*\((?P<body>[^)]*)\)", re.IGNORECASE)
+    layout_pattern = re.compile(
+        r"\blayout\s*\((?P<body>(?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)", re.IGNORECASE
+    )
     assignment_pattern = re.compile(
         r"\bconstant_id\s*=\s*(?P<spelling>[^,]*?)(?=\s*(?:,|$))",
         re.IGNORECASE,
@@ -26208,6 +26282,17 @@ def _specialization_attributes_with_source_spelling(
             source_spelling=source_spelling,
             maximum_id=attribute.maximum_id,
         )
+        if (
+            parsed.reason in ("unsupported-expression", "invalid-literal")
+            and attribute.constant_id is not None
+        ):
+            # The source names a macro, whose value the parsed program has.
+            parsed = replace(
+                parsed,
+                constant_id=attribute.constant_id,
+                reason=None,
+                parsed_value=attribute.parsed_value,
+            )
         values.append(
             _ProjectSpecializationAttribute(
                 name=attribute.name,
@@ -26260,8 +26345,8 @@ def _specialization_invalid_id_message(
         )
     if reason == "unsupported-expression":
         return (
-            f"Specialization constant '{name}' id {rendered} must be one C-family "
-            "integral literal; constant expressions are not supported."
+            f"Specialization constant '{name}' id {rendered} must be an integer constant "
+            "expression of literals and macros."
         )
     if reason == "conflicting-ids":
         return f"Specialization constant '{name}' carries conflicting numeric ids."
@@ -27352,6 +27437,7 @@ def _set_crossgl_stage_workgroup_size(
         }
     )
     stage.execution_config = execution_config
+    stage.annotations["project_workgroup_size"] = tuple(workgroup_size)
 
 
 def _crossgl_ast_for_project_target(
@@ -27366,6 +27452,7 @@ def _crossgl_ast_for_project_target(
     source_is_materialized: bool = False,
     frozen_constants: Sequence[Mapping[str, Any]] = (),
     entry_point: str | None = None,
+    word_views: bool = False,
     narrow_buffer_layout: str = "widened",
 ) -> Any:
     register_default_sources()
@@ -27410,6 +27497,8 @@ def _crossgl_ast_for_project_target(
             raise ValueError(
                 f"Reverse translation not supported for source backend {source_backend}"
             )
+        if source_backend == "slang":
+            reverse_codegen.target = normalize_backend_name(target) or target
         intermediate = reverse_codegen.generate(source_ast)
 
     ast = cgl_spec.parse(
@@ -27419,6 +27508,8 @@ def _crossgl_ast_for_project_target(
         intermediate.encode("utf-8")
     ).hexdigest()
     ast = fold_frozen_specialization_branches(ast, frozen_constants)
+    if word_views:
+        request_word_views(ast)
     request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
@@ -27458,6 +27549,7 @@ def _apply_project_workgroup_linearization(
     )
     if not records:
         return execution
+    ast.annotations["project_linearized_entry"] = selected_entry_point
     updated = record_workgroup_linearization(execution, records)
     if entries:
         refreshed = []
@@ -28282,6 +28374,50 @@ def _generate_project_target_from_crossgl_ast(
     return generated
 
 
+def _generate_project_target_or_view_words(
+    *, ast: Any, import_ast: Callable[..., Any], target: str, **options: Any
+) -> str:
+    """Generate the artifact of ``ast``, which ``import_ast()`` returned.
+
+    A program whose reinterpreted pointers the generator refuses is imported again with those pointers as words
+    (:mod:`crosstl.translator.semantics.word_view_fallback`) and gets the workgroup and subgroup sizes that the
+    project set on the first one. A project with metadata preconditions keeps the refusal: the generator proves from
+    them that each pointer stays in its buffer, and the second form has no such proof.
+    """
+
+    def generate(program):
+        return _generate_project_target_from_crossgl_ast(
+            ast=program, target=target, **options
+        )
+
+    if options.get("metadata_preconditions"):
+        return generate(ast)
+
+    def import_word_views():
+        program = import_ast(word_views=True)
+        originals = {
+            stage.entry_point.name: stage
+            for stage in _crossgl_compute_stages(ast, None)
+        }
+        for stage in _crossgl_compute_stages(program, None):
+            original = originals.get(stage.entry_point.name)
+            for name, configure in (
+                ("project_workgroup_size", _set_crossgl_stage_workgroup_size),
+                ("project_subgroup_width", _set_crossgl_stage_subgroup_width),
+            ):
+                if name in getattr(original, "annotations", {}):
+                    configure(stage, original.annotations[name])
+        if "project_linearized_entry" in ast.annotations:
+            linearize_compute_workgroups(
+                program,
+                target=target,
+                entry_point=ast.annotations["project_linearized_entry"],
+            )
+        return program
+
+    return generate_or_view_words(ast, generate, import_word_views)
+
+
 def _entry_immutable_storage(function, contracts, ast, entry_point):
     """Resolve the contracts naming the selected entry's source entry point.
 
@@ -28759,6 +28895,8 @@ def _finalize_project_generated_artifact(
     source_entry_point: str | None = None,
     report_output_path: Path | None = None,
     undeclared_identifier_refusal: Exception | None = None,
+    helper_specializations: Sequence[Mapping[str, Any]] = (),
+    keeps_source_bytes: bool = False,
 ) -> tuple[list[dict[str, Any]], list[ProjectDiagnostic]]:
     report_output_path = report_output_path or output_path
     header = frozen_specialization_header(artifact.get("specializationConstants", []))
@@ -28786,6 +28924,12 @@ def _finalize_project_generated_artifact(
         # Generation succeeded on a name the program never declares; no scan above named a construct instead.
         raise undeclared_identifier_refusal
 
+    if keeps_source_bytes:
+        artifact["provenance"]["narrowBufferLayout"] = "source"
+    if helper_specializations:
+        artifact["helperSpecializations"] = [
+            copy.deepcopy(dict(record)) for record in helper_specializations
+        ]
     if source_entry_point is not None:
         reflected = reflect_target_host_interface(output_path, target=target)
         # Without an interface reader the artifact keeps its planned names. WGSL output names an entry itself.
@@ -29845,6 +29989,20 @@ def _translate_project_impl(
                         translate_kwargs["source_options"] = translation_source_options
                     generated_source = None
                     crossgl_ast = None
+                    import_crossgl_ast = functools.partial(
+                        _crossgl_ast_for_project_target,
+                        input_path=translation_input_path,
+                        source_backend=translation_source_backend,
+                        original_source_backend=unit.source_backend,
+                        target=target,
+                        include_paths=translation_include_paths,
+                        defines=translation_defines,
+                        source_options=translation_source_options,
+                        source_is_materialized=template_materialization is not None,
+                        frozen_constants=specialization_constants,
+                        entry_point=selected_entry_point,
+                        narrow_buffer_layout=narrow_buffer_layout,
+                    )
                     configured_workgroup_rule = (
                         _configured_workgroup_size_rule(config, unit.relative_path)
                         is not None
@@ -29899,21 +30057,7 @@ def _translate_project_impl(
                         or directx_groupshared_bool_storage is not None
                         or dispatch_region is not None
                     ):
-                        crossgl_ast = _crossgl_ast_for_project_target(
-                            input_path=translation_input_path,
-                            source_backend=translation_source_backend,
-                            original_source_backend=unit.source_backend,
-                            target=target,
-                            include_paths=translation_include_paths,
-                            defines=translation_defines,
-                            source_options=translation_source_options,
-                            source_is_materialized=(
-                                template_materialization is not None
-                            ),
-                            frozen_constants=specialization_constants,
-                            entry_point=selected_entry_point,
-                            narrow_buffer_layout=narrow_buffer_layout,
-                        )
+                        crossgl_ast = import_crossgl_ast()
                         workgroup_execution = _project_workgroup_execution_metadata(
                             ast=crossgl_ast,
                             config=config,
@@ -30062,11 +30206,12 @@ def _translate_project_impl(
                                     )
                                     split_artifact["execution"] = split_execution
                                     try:
-                                        split_source = _generate_project_target_from_crossgl_ast(
+                                        split_source = _generate_project_target_or_view_words(
                                             dispatch_region=dispatch_region,
                                             provenance=split_artifact["provenance"],
                                             index_ranges=index_ranges,
                                             ast=crossgl_ast,
+                                            import_ast=import_crossgl_ast,
                                             target=target,
                                             output_path=split_output_path,
                                             entry_point=materialized_entry,
@@ -30142,6 +30287,14 @@ def _translate_project_impl(
                                                     crossgl_ast
                                                 )
                                             ),
+                                            helper_specializations=(
+                                                recorded_helper_specializations(
+                                                    crossgl_ast
+                                                )
+                                            ),
+                                            keeps_source_bytes=kept_source_bytes(
+                                                crossgl_ast
+                                            ),
                                         )
                                     )
                                     artifact_records.extend(records)
@@ -30164,11 +30317,12 @@ def _translate_project_impl(
                             else:
                                 artifact["execution"] = execution
                                 try:
-                                    generated_source = _generate_project_target_from_crossgl_ast(
+                                    generated_source = _generate_project_target_or_view_words(
                                         dispatch_region=dispatch_region,
                                         provenance=artifact["provenance"],
                                         index_ranges=index_ranges,
                                         ast=crossgl_ast,
+                                        import_ast=import_crossgl_ast,
                                         target=target,
                                         output_path=output_path,
                                         entry_point=selected_entry_point,
@@ -30240,30 +30394,17 @@ def _translate_project_impl(
                         or directx_groupshared_bool_storage is not None
                         or dispatch_region is not None
                     ):
-                        crossgl_ast = crossgl_ast or _crossgl_ast_for_project_target(
-                            input_path=translation_input_path,
-                            source_backend=translation_source_backend,
-                            original_source_backend=unit.source_backend,
-                            target=target,
-                            include_paths=translation_include_paths,
-                            defines=translation_defines,
-                            source_options=translation_source_options,
-                            source_is_materialized=(
-                                template_materialization is not None
-                            ),
-                            frozen_constants=specialization_constants,
-                            entry_point=selected_entry_point,
-                            narrow_buffer_layout=narrow_buffer_layout,
-                        )
+                        crossgl_ast = crossgl_ast or import_crossgl_ast()
                         if dispatch_region is not None:
                             _validate_project_dispatch_region_execution(
                                 dispatch_region, artifact.get("execution")
                             )
-                        generated_source = _generate_project_target_from_crossgl_ast(
+                        generated_source = _generate_project_target_or_view_words(
                             dispatch_region=dispatch_region,
                             provenance=artifact["provenance"],
                             index_ranges=index_ranges,
                             ast=crossgl_ast,
+                            import_ast=import_crossgl_ast,
                             target=target,
                             output_path=output_path,
                             entry_point=selected_entry_point,
@@ -30295,11 +30436,19 @@ def _translate_project_impl(
                         undeclared_identifier_refusal = recorded_undeclared_identifier(
                             crossgl_ast
                         )
+                        helper_specializations = recorded_helper_specializations(
+                            crossgl_ast
+                        )
+                        keeps_source_bytes = kept_source_bytes(crossgl_ast)
                     else:
-                        with deferring_undeclared_identifier_refusals() as deferred:
-                            generated_source = translate(
-                                str(translation_input_path), **translate_kwargs
-                            )
+                        with recording_helper_specializations() as copies:
+                            with recording_kept_source_bytes() as kept:
+                                with deferring_undeclared_identifier_refusals() as deferred:
+                                    generated_source = translate(
+                                        str(translation_input_path), **translate_kwargs
+                                    )
+                        helper_specializations = copies
+                        keeps_source_bytes = bool(kept)
                         undeclared_identifier_refusal = next(iter(deferred), None)
                     if not generated_records_finalized:
                         artifact_records, generated_diagnostics = (
@@ -30315,6 +30464,8 @@ def _translate_project_impl(
                                 undeclared_identifier_refusal=(
                                     undeclared_identifier_refusal
                                 ),
+                                helper_specializations=helper_specializations,
+                                keeps_source_bytes=keeps_source_bytes,
                             )
                         )
                         staged_artifact_paths.update(
@@ -58010,7 +58161,10 @@ def _report_contract_diagnostics(path: Path, report: Any) -> list[ProjectDiagnos
                     )
                 )
             reasons.extend(
-                _artifact_bfloat16_lowering_contract_reasons(index, artifact)
+                [
+                    *_artifact_bfloat16_lowering_contract_reasons(index, artifact),
+                    *helper_specialization_reasons(index, artifact),
+                ]
             )
             if isinstance(project, Mapping):
                 reasons.extend(
@@ -58565,27 +58719,39 @@ def _glslang_guard_macro_for_command(command: Sequence[str]) -> str | None:
 
 def _glslang_source_uses_guard(source: str, macro: str) -> bool:
     return any(
-        match.group(1).upper() == macro
+        macro in _glslang_guard_macros(match)
         for match in GLSLANG_STAGE_GUARD_RE.finditer(source)
     )
 
 
+def _glslang_guard_macros(match: re.Match) -> list[str]:
+    names = (name.upper() for name in GLSLANG_STAGE_MACRO_RE.findall(match.group(0)))
+    return [name for name in names if name in GLSLANG_STAGE_BY_GUARD_MACRO]
+
+
 def _filter_glslang_guarded_stage_source(source: str, macro: str) -> str:
     output = []
-    stage_guard_stack = []
+    # Whether each open condition keeps its lines; None for one that is not a stage guard, which stays in the source.
+    conditions = []
     for line in source.splitlines(keepends=True):
-        guard_match = GLSLANG_STAGE_GUARD_LINE_RE.match(line)
-        if guard_match:
-            stage_guard_stack.append(guard_match.group(1).upper() == macro)
+        guard = GLSLANG_STAGE_GUARD_RE.match(line.rstrip("\r\n"))
+        guarded = _glslang_guard_macros(guard) if guard else ()
+        if guarded:
+            conditions.append(macro in guarded)
             continue
-        if stage_guard_stack and GLSLANG_PREPROCESSOR_ELSE_RE.match(line):
-            stage_guard_stack[-1] = not stage_guard_stack[-1]
-            continue
-        if stage_guard_stack and GLSLANG_PREPROCESSOR_ENDIF_RE.match(line):
-            stage_guard_stack.pop()
-            continue
-        if all(stage_guard_stack):
+        if GLSLANG_PREPROCESSOR_IF_RE.match(line):
+            conditions.append(None)
+        elif conditions and conditions[-1] is not None:
+            if GLSLANG_PREPROCESSOR_ELSE_RE.match(line):
+                conditions[-1] = not conditions[-1]
+                continue
+            if GLSLANG_PREPROCESSOR_ENDIF_RE.match(line):
+                conditions.pop()
+                continue
+        if False not in conditions:
             output.append(line)
+        if conditions and GLSLANG_PREPROCESSOR_ENDIF_RE.match(line):
+            conditions.pop()
     return "".join(output)
 
 
@@ -59034,10 +59200,13 @@ GLSLANG_STAGE_BY_GUARD_MACRO = {
     "GL_FRAGMENT_SHADER": "frag",
     "GL_COMPUTE_SHADER": "comp",
     "GL_GEOMETRY_SHADER": "geom",
+    "GL_TESSELLATION_CONTROL_SHADER": "tesc",
+    "GL_TESSELLATION_EVALUATION_SHADER": "tese",
     "GL_TESS_CONTROL_SHADER": "tesc",
     "GL_TESS_EVALUATION_SHADER": "tese",
     "GL_MESH_SHADER_EXT": "mesh",
     "GL_TASK_SHADER_EXT": "task",
+    "GL_RAY_GENERATION_SHADER_EXT": "rgen",
     "GL_RAYGEN_SHADER_EXT": "rgen",
     "GL_INTERSECTION_SHADER_EXT": "rint",
     "GL_ANY_HIT_SHADER_EXT": "rahit",
@@ -59052,17 +59221,19 @@ GLSLANG_GENERATED_STAGE_COMMENT_RE = re.compile(
     r"^\s*//\s*([A-Za-z_ -]+)\s+Shader\b",
     re.IGNORECASE | re.MULTILINE,
 )
+# The guard of one stage or of several: ``#ifdef GL_A_SHADER`` or ``#if defined(GL_A_SHADER) || defined(GL_B_SHADER)``.
 GLSLANG_STAGE_GUARD_RE = re.compile(
-    r"^\s*#\s*(?:if|ifdef)\s+" r"(GL_[A-Z0-9_]+(?:_SHADER|_SHADER_EXT))\b",
+    r"^[ \t]*#[ \t]*(?:ifdef[ \t]+GL_[A-Z0-9_]+_SHADER(?:_EXT)?"
+    r"|if[ \t]+(?:defined[ \t]*\([ \t]*)?GL_[A-Z0-9_]+_SHADER(?:_EXT)?\b"
+    r"(?:[ \t]*\)(?:[ \t]*\|\|[ \t]*defined[ \t]*\([ \t]*GL_[A-Z0-9_]+_SHADER(?:_EXT)?[ \t]*\))*)?)"
+    r"[ \t]*\r?$",
     re.IGNORECASE | re.MULTILINE,
 )
+GLSLANG_STAGE_MACRO_RE = re.compile(r"GL_[A-Z0-9_]+_SHADER(?:_EXT)?\b", re.IGNORECASE)
 GLSLANG_SPECIALIZATION_CONSTANT_RE = re.compile(
     r"\blayout\s*\(\s*constant_id\s*=", re.IGNORECASE
 )
-GLSLANG_STAGE_GUARD_LINE_RE = re.compile(
-    r"^\s*#\s*(?:if|ifdef)\s+(GL_[A-Z0-9_]+(?:_SHADER|_SHADER_EXT))\b",
-    re.IGNORECASE,
-)
+GLSLANG_PREPROCESSOR_IF_RE = re.compile(r"^\s*#\s*if", re.IGNORECASE)
 GLSLANG_PREPROCESSOR_ELSE_RE = re.compile(r"^\s*#\s*else\b", re.IGNORECASE)
 GLSLANG_PREPROCESSOR_ENDIF_RE = re.compile(r"^\s*#\s*endif\b", re.IGNORECASE)
 GLSLANG_GLOBAL_STAGE_IO_RE = re.compile(
@@ -59120,9 +59291,8 @@ def _glslang_stage_from_generated_source(source: str) -> str | None:
             return stage
 
     for match in GLSLANG_STAGE_GUARD_RE.finditer(source):
-        stage = GLSLANG_STAGE_BY_GUARD_MACRO.get(match.group(1).upper())
-        if stage:
-            return stage
+        for macro in _glslang_guard_macros(match):
+            return GLSLANG_STAGE_BY_GUARD_MACRO[macro]
 
     return None
 
@@ -59136,10 +59306,11 @@ def _glslang_guarded_stages(artifact_path: Path) -> tuple[str, ...]:
     stages = []
     seen = set()
     for match in GLSLANG_STAGE_GUARD_RE.finditer(source):
-        stage = GLSLANG_STAGE_BY_GUARD_MACRO.get(match.group(1).upper())
-        if stage is not None and stage not in seen:
-            stages.append(stage)
-            seen.add(stage)
+        for macro in _glslang_guard_macros(match):
+            stage = GLSLANG_STAGE_BY_GUARD_MACRO[macro]
+            if stage not in seen:
+                stages.append(stage)
+                seen.add(stage)
     return tuple(stages)
 
 

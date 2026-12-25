@@ -114,3 +114,25 @@ def test_constant_buffers_keep_the_metal_bindings_on_the_gpu(tmp_path):
     actual = _run(metal, device, metal_path.read_text(encoding="utf-8"))
 
     assert actual == expected
+
+
+@pytest.mark.parametrize("operator", ("+=", "-=", "*=", ">>="))
+def test_compound_assignments_read_a_constant_buffer(tmp_path, operator):
+    slang = _translate(
+        tmp_path,
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void arange(constant uint& step [[buffer(0)]], device uint* out [[buffer(1)]]) {\n"
+        f"  uint t = 9; t {operator} step; out[0] = t;\n}}\n",
+    )
+
+    assert f"t {operator} uint(step);" in slang
+    if shutil.which("slangc") is None:
+        pytest.skip("slangc is not available")
+    path = tmp_path / "arange.slang"
+    path.write_text(slang, encoding="utf-8")
+    result = subprocess.run(
+        ["slangc", str(path), "-target", "spirv", "-o", str(tmp_path / "out.spv")],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -45,6 +45,7 @@ from ..ast import (
 from ..semantics.stage_varyings import explicit_location, location_span
 from .ast_walk import walk_ast_values
 from .rust_gpu_interface import workgroup_type_name
+from .rust_gpu_per_vertex import per_vertex_builtins
 from .stage_io_semantic_locations import allocate_locations
 
 __all__ = [
@@ -238,6 +239,11 @@ def _builtin_record(name, builtin, type_name, kind):
 
 
 def _crossgl_type(type_name):
+    if type_name.endswith("]"):
+        element, size = type_name[:-1].split("[")
+        return ArrayType(
+            _crossgl_type(element), LiteralNode(int(size), PrimitiveType("int"))
+        )
     if type_name == "vec4":
         return VectorType(PrimitiveType("float"), 4)
     return PrimitiveType(type_name)
@@ -296,7 +302,10 @@ def plan_rust_geometry_interface(generator, ast, stage_names) -> None:
         if isinstance(value, IdentifierNode)
     }
     for builtins, kind in (
-        (_INPUT_BUILTINS, STAGE_INPUT_KIND),
+        (
+            {**_INPUT_BUILTINS, **per_vertex_builtins("gl_in", count)},
+            STAGE_INPUT_KIND,
+        ),
         (_OUTPUT_BUILTINS, STAGE_OUTPUT_KIND),
     ):
         for name in sorted(builtins):

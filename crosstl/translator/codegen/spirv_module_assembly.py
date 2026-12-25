@@ -35,6 +35,8 @@ from .spirv_compute_derivative_groups import (
 )
 from .spirv_conservative_depth import depth_layout_execution_modes
 from .spirv_dead_types import drop_unused_runtime_array_structs
+from .spirv_device_memory import physical_memory_model
+from .spirv_empty_structs import fill_empty_structs
 from .spirv_entry_interfaces import complete_entry_point_interfaces
 from .spirv_entry_resources import scope_spirv_entry_resources
 from .spirv_entry_workgroup_sizes import emit_entry_local_size_id
@@ -44,6 +46,7 @@ from .spirv_geometry_streams import (
     stream_decorations,
 )
 from .spirv_per_vertex_builtins import lower_per_vertex_builtin_arrays
+from .spirv_ray_builtins import volatile_ray_input_decorations
 from .spirv_specialized_workgroup_size import declare_specialized_workgroup_size
 from .spirv_union_storage import lower_union_storage
 from .spirv_values import (
@@ -52,6 +55,9 @@ from .spirv_values import (
 )
 from .stage_utils import requests_early_fragment_tests
 from .workgroup_size_extents import fold_workgroup_size_extents
+
+# ``min`` and ``max`` of these languages return the operand that is not a NaN; GLSL leaves the choice open.
+_NAN_AVOIDING_SOURCES = frozenset({"directx", "metal", "slang"})
 
 
 class SpirvModuleAssemblyMixin:
@@ -231,9 +237,10 @@ class SpirvModuleAssemblyMixin:
                 imports.append(line)
             elif line.startswith("OpMemoryModel "):
                 if "VulkanMemoryModel" in self.required_capabilities:
-                    memory_model.append("OpMemoryModel Logical VulkanKHR")
-                else:
-                    memory_model.append(line)
+                    line = "OpMemoryModel Logical VulkanKHR"
+                memory_model.append(
+                    physical_memory_model(line, self.required_capabilities)
+                )
             elif line.startswith("OpEntryPoint "):
                 entry_points.append(line)
             elif line.startswith("OpExecutionMode"):
@@ -260,6 +267,16 @@ class SpirvModuleAssemblyMixin:
             )
 
         annotations.extend(self.decorations)
+        annotations.extend(
+            f"OpDecorate %{self.global_variables[name].id} Aliased"
+            for name in sorted(self.aliased_buffer_names)
+            if name in self.global_variables
+        )
+        if "VulkanMemoryModel" not in self.required_capabilities:
+            # The Vulkan memory model replaces the decoration with a memory operand on each load.
+            annotations.extend(
+                volatile_ray_input_decorations(entry_points, annotations)
+            )
         if getattr(self, "geometry_streams_used", False):
             stream_annotations, unplaced = stream_decorations(
                 global_variables, debug_names, self.geometry_output_streams
@@ -282,6 +299,7 @@ class SpirvModuleAssemblyMixin:
             return result
 
         body = self.ordered_function_body_lines(body)
+        declarations, body = fill_empty_structs(declarations, body)
         debug_names, annotations, declarations = drop_unused_runtime_array_structs(
             debug_names,
             annotations,
@@ -457,6 +475,8 @@ class SpirvModuleAssemblyMixin:
                 f"SPIR-V generation needs a ShaderNode, got {type(ast).__name__}"
             )
 
+        rules = ast.annotations.get("rule_carrying") or {}
+        self.min_max_avoid_nan = rules.get("source") in _NAN_AVOIDING_SOURCES
         ast = lower_union_storage(ast, "vulkan")
         source_ast, fixed_samplers = ast, fixed_sampler_records(ast)
         validate_recursion_free(ast, "vulkan")

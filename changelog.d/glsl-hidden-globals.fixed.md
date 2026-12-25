@@ -1,1 +1,0 @@
-A parameter or local of a GLSL function named after a stage input, a vertex output or a member of an unnamed buffer block keeps its own value. The translation read the input, output or buffer instead, without an error.

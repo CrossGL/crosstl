@@ -302,7 +302,7 @@ class HipExpressionMixin:
         subscript = vector_matrix_subscript(self, node, HipLoweringRefused, "HIP")
         if subscript is not None:
             return subscript
-        array = self.visit(node.array)
+        array = postfix_operand(self.visit(node.array))
         self.subscript_index_depth += 1
         try:
             index = self.visit(node.index)
@@ -380,7 +380,7 @@ class HipExpressionMixin:
             if raw_member_access in self.builtin_map:
                 return self.builtin_map[raw_member_access]
 
-        object_expr = self.visit(node.object)
+        object_expr = postfix_operand(self.visit(node.object))
         member_access = f"{object_expr}.{node.member}"
         if not raw_object_shadows_builtin and member_access in self.builtin_map:
             return self.builtin_map[member_access]
@@ -390,6 +390,12 @@ class HipExpressionMixin:
             return swizzle
 
         return member_access
+
+    def visit_PointerReinterpretNode(self, node) -> str:
+        """``(T*)p``: a pointer to the same memory as elements of another type."""
+        pointee = self.map_type(node.target_type.pointee_type)
+        const = "" if getattr(node.target_type, "is_mutable", True) else "const "
+        return f"(({const}{pointee}*)({self.visit(node.expression)}))"
 
     def visit_PointerAccessNode(self, node) -> str:
         pointer_expr = self.visit(getattr(node, "pointer_expr", None))

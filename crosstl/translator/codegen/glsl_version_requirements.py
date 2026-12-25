@@ -676,6 +676,7 @@ def generated_program_requirements(code, stage_names=(), guard_macros=None):
         typed_overload_requirements,
     )
     from .glsl_interface_versions import (
+        block_array_names,
         integer_constant_names,
         interface_line_requirements,
         sampler_array_names,
@@ -690,6 +691,7 @@ def generated_program_requirements(code, stage_names=(), guard_macros=None):
     body = _COMMENTS.sub("", str(code or ""))
     struct_names = frozenset(_STRUCT_NAME.findall(body))
     sampler_arrays = sampler_array_names(body)
+    block_arrays = block_array_names(body)
     constants = integer_constant_names(body)
     # GL_KHR_vulkan_glsl gives push-constant block members offsets at every version.
     in_push_constants = False
@@ -721,7 +723,7 @@ def generated_program_requirements(code, stage_names=(), guard_macros=None):
             in_push_constants = False
         member_ids = None if in_push_constants else ids
         for requirement in interface_line_requirements(
-            stripped, stage, member_ids, sampler_arrays, constants
+            stripped, stage, member_ids, sampler_arrays, constants, block_arrays
         ):
             found.setdefault(requirement, None)
         if _NOPERSPECTIVE_DECLARATION.match(stripped):

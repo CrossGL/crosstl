@@ -5,6 +5,7 @@ from ..ast import (
 )
 from .c_reference_parameters import (
     is_output_parameter,
+    is_pointer_parameter,
     reference_declarator,
 )
 from .stage_utils import (
@@ -125,7 +126,9 @@ class HipFunctionPartsMixin:
                 declaration = self.visit_parameter(param)
                 if stage_name is None and is_output_parameter(param):
                     # out and inout copy back to the caller; a C++ reference binds it.
-                    declaration = reference_declarator(declaration, param_name)
+                    declaration = reference_declarator(
+                        declaration, param_name, is_pointer_parameter(param)
+                    )
                 param_declarations.append(declaration)
             metadata_param = self.query_metadata_parameter(param_name, param_type)
             if metadata_param:

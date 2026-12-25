@@ -546,6 +546,10 @@ def _metal_storage_pointer_reinterpret_contract(
     return contract
 
 
+# A pointer of these languages converts to one of another type, and types there are laid out as in the source.
+_C_POINTER_TARGETS = frozenset({"cuda", "hip"})
+
+
 def validate_pointer_reinterpretation_target(ast, target):
     """Reject targets that cannot preserve the shared pointer-view contract."""
 
@@ -562,6 +566,9 @@ def validate_pointer_reinterpretation_target(ast, target):
         # Metal keeps record views natively; typed-buffer targets reuse their
         # scalar view lowering for one-scalar wrapper records.
         normalize_scalar_wrapper_views(ast)
+        return
+
+    if target in _C_POINTER_TARGETS:
         return
 
     from ..ast import FunctionNode, PointerReinterpretNode

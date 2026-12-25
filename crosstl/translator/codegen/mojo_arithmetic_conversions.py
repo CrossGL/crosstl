@@ -13,16 +13,21 @@ The second and third operands of ``?:`` take their common type too (C17 section 
 needs two values of one type, and gives a literal ``Int`` or ``Float64``, so there a literal is converted as well.
 """
 
-from ..ast import LiteralNode, UnaryOpNode
+from functools import reduce
+
+from ..ast import FunctionCallNode, IdentifierNode, LiteralNode, UnaryOpNode
 from .mojo_tables import MOJO_SCALAR_DTYPES
 
 __all__ = [
     "MojoArithmeticConversionMixin",
     "common_scalar_dtype",
+    "is_literal",
     "mojo_dtype_type_name",
     "mojo_scalar_kind",
 ]
 
+# Functions of ``std.math`` whose parameters have one type, as the overload that C chooses for mixed arguments has.
+_COMMON_TYPE_FUNCTIONS = frozenset({"atan2", "copysign", "fma", "hypot", "pow"})
 _SHIFT_OPERATORS = frozenset({"<<", ">>"})
 _FLOAT_BITS = {"DType.float16": 16, "DType.float32": 32, "DType.float64": 64}
 _INTEGER_BITS = {
@@ -65,7 +70,8 @@ def mojo_dtype_type_name(dtype):
     return _DTYPE_TYPE_NAMES[dtype]
 
 
-def _is_literal(expr):
+def is_literal(expr):
+    """Whether ``expr`` is a numeric literal, which may have a sign."""
     if isinstance(expr, UnaryOpNode) and getattr(expr, "op", None) == "-":
         expr = expr.operand
     return isinstance(expr, LiteralNode) and not isinstance(expr.value, (bool, str))
@@ -119,12 +125,50 @@ class MojoArithmeticConversionMixin:
         """The operand code of a scalar binary operation, each converted to the operands' common type."""
         dtypes = self.mojo_binary_operand_dtypes(expr, op)
         if dtypes is None:
+            if op in _SHIFT_OPERATORS:
+                right_code = self.mojo_shift_count(expr, right_code)
             return left_code, right_code
         left, right, common = dtypes
         return (
             self.mojo_converted_operand(expr.left, left, common, left_code),
             self.mojo_converted_operand(expr.right, right, common, right_code),
         )
+
+    def mojo_common_type_call(self, func_name, expr):
+        """``expr`` with its floating-point scalar arguments converted to their common type, which Mojo's take."""
+        if func_name not in _COMMON_TYPE_FUNCTIONS:
+            return expr
+        dtypes = [
+            mojo_scalar_kind(self, self.expression_result_type(argument))
+            for argument in expr.arguments
+        ]
+        if None in dtypes or len(set(dtypes)) == 1:
+            return expr
+        common = reduce(common_scalar_dtype, dtypes)
+        converted = [
+            (
+                argument
+                if dtype == common or is_literal(argument)
+                else FunctionCallNode(
+                    IdentifierNode(mojo_dtype_type_name(common)), [argument]
+                )
+            )
+            for argument, dtype in zip(expr.arguments, dtypes)
+        ]
+        return FunctionCallNode(expr.function, converted)
+
+    def mojo_shift_count(self, expr, code):
+        """The count of a vector shift with the element type of the value, which ``SIMD.__lshift__`` takes."""
+        value = self.vector_type_info(self.expression_result_type(expr.left))
+        count = self.vector_type_info(self.expression_result_type(expr.right))
+        number = mojo_scalar_kind(self, self.expression_result_type(expr.right))
+        if value is not None and number not in (None, value[0]):
+            if is_literal(expr.right):
+                return code
+            return f"{self.mojo_dtype_constructor(value[0])}({code})"
+        if value is None or count is None or value[0] == count[0]:
+            return code
+        return f"({code}).cast[{value[0]}]()"
 
     def mojo_converted_conditional_branches(self, expr, target_type):
         """The code of the numeric scalar operands of ``c ? a : b``, both of one type, or ``None`` for other operands.
@@ -145,7 +189,7 @@ class MojoArithmeticConversionMixin:
         rendered = []
         for branch, dtype in zip(branches, dtypes):
             code = self.generate_expression(branch)
-            if not _is_literal(branch):
+            if not is_literal(branch):
                 current = dtype
             elif isinstance(branch, UnaryOpNode) and steps[0].startswith("DType.uint"):
                 # An unsigned constructor takes no negative literal.
@@ -162,7 +206,7 @@ class MojoArithmeticConversionMixin:
         return self.map_type(_DTYPE_TYPE_NAMES[dtype])
 
     def mojo_converted_operand(self, operand, dtype, common, code):
-        if dtype == common or _is_literal(operand):
+        if dtype == common or is_literal(operand):
             return code
         return f"{self.mojo_dtype_constructor(common)}({code})"
 
@@ -179,7 +223,7 @@ class MojoArithmeticConversionMixin:
     def mojo_converted_to_target(self, expr, code, target_type):
         """``code`` converted to the numeric scalar ``target_type`` it initializes, when its own type differs."""
         target = mojo_scalar_kind(self, target_type)
-        if target is None or _is_literal(expr):
+        if target is None or is_literal(expr):
             return code
         source = mojo_scalar_kind(self, self.expression_result_type(expr))
         if source is None or source == target:

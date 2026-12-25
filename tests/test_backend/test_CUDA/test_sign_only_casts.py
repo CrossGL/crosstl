@@ -63,7 +63,7 @@ def test_a_sign_only_pointer_cast_imports_as_a_pointer_cast(tmp_path, language):
         "}\n"
     )
     crossgl = _import(tmp_path, language, source)
-    assert "var words: ptr<u32> = ptr<u32>(data);" in crossgl
+    assert "var words: ptr<u32> = ((u32*)data);" in crossgl
 
 
 @pytest.mark.parametrize("language", ["cuda", "hip"])

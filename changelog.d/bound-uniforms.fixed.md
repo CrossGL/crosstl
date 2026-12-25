@@ -1,0 +1,1 @@
+A WGSL or Rust uniform that is a number, vector, matrix or array keeps its set and binding in SPIR-V and Slang, and the buffers of a Metal kernel keep their numbers in SPIR-V next to an array of textures.

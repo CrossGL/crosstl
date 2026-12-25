@@ -26,8 +26,6 @@ _REASONS = {
     "gl_BaseInstanceARB": (
         "WGSL has no base-instance built-in; @builtin(instance_index) already includes the base"
     ),
-    "gl_DrawID": "WGSL has no draw-index built-in (WebGPU has no multi-draw)",
-    "gl_DrawIDARB": "WGSL has no draw-index built-in (WebGPU has no multi-draw)",
     "gl_PointCoord": (
         "WebGPU draws a point as one pixel and WGSL has no point-sprite coordinate"
     ),

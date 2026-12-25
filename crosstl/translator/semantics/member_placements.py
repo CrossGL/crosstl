@@ -18,7 +18,7 @@ HLSL and GLSL output declare a struct once, by their own rules, so they read a c
 placements that move a scalar from its 16-byte registers (:mod:`..codegen.glsl_hlsl_cbuffer`,
 :mod:`..codegen.hlsl_glsl_block_registers`); they place a push-constant block's own members only, not those of a
 struct it holds. Every target but SPIR-V declared the ``T`` of an array of ``ConstantBuffer<T>`` without its
-placements. For those targets
+placements; GLSL output, except GLSL ES, now states them as ``layout(offset = N)``. For the other targets
 :func:`refuse_unplaced_member_offsets` raises :class:`MemberPlacementError` when the declared placements put any
 scalar somewhere other than the target's own rules would. Placements that agree with them, such as the offsets an
 importer writes for every member, are accepted.
@@ -59,6 +59,7 @@ from ..codegen.glsl_block_layout import (
     block_struct_placements,
     crossgl_struct_layout_type,
     declared_buffer_layout,
+    layout_struct_placements,
     member_explicit_alignment,
 )
 from ..codegen.glsl_hlsl_cbuffer import layout_scalar_offsets
@@ -67,9 +68,12 @@ from ..codegen.hlsl_buffer_layout import (
     HLSL_STRUCTURED_LAYOUT,
     HlslLayoutError,
     array_type,
+    struct_type,
 )
 from ..codegen.push_constant_blocks import is_push_constant
+from ..codegen.slang_hlsl_cbuffer_layout import slang_placed_packoffsets
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .buffer_references import is_buffer_reference
 from .constant_buffer_layouts import TARGET_LAYOUTS
 from .constant_buffers import constant_buffer_element
 from .hub_types import iter_functions, iter_structs
@@ -77,12 +81,15 @@ from .hub_types import iter_functions, iter_structs
 __all__ = [
     "ConstantBufferArrayLayoutError",
     "MemberPlacementError",
+    "block_array_member_offsets",
     "refuse_unplaced_member_offsets",
     "refuse_unplaced_storage_member_offsets",
 ]
 
 METAL_TARGETS = frozenset({"metal"})
 SLANG_TARGETS = frozenset({"slang"})
+# Targets whose block members can state their byte offset (GLSL 4.40; not GLSL ES).
+OFFSET_QUALIFIER_TARGETS = frozenset({"opengl", "glsl"})
 SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 # Declared layouts the Metal generator plans, placing explicit offsets with padding and packed storage.
 METAL_PLANNED_LAYOUTS = frozenset({HLSL_CBUFFER_LAYOUT, *GLSL_BLOCK_LAYOUTS})
@@ -113,9 +120,25 @@ class ConstantBufferArrayLayoutError(TranslationDiagnostic):
 
 class _Structs:
     def __init__(self, program):
+        self._collect(iter_structs(program))
+
+    @classmethod
+    def of(cls, struct_nodes):
+        structs = cls.__new__(cls)
+        structs._collect(struct_nodes)
+        return structs
+
+    def _collect(self, struct_nodes):
         self.structs = {}
-        for struct in iter_structs(program):
+        self.references = set()  # a member of these types holds an address
+        for struct in struct_nodes:
             name = getattr(struct, "name", None)
+            if is_buffer_reference(struct):
+                self.references.add(name)
+                continue
+            if getattr(struct, "members", None) is None:
+                # An enumeration: its values are scalars.
+                continue
             if isinstance(name, str) and not getattr(struct, "is_cbuffer", False):
                 self.structs.setdefault(name, struct)
 
@@ -124,7 +147,11 @@ class _Structs:
         return [
             (
                 member.name,
-                member.member_type,
+                (
+                    A.PrimitiveType("uint64_t")
+                    if _struct_name(member.member_type) in self.references
+                    else member.member_type
+                ),
                 member_is_row_major(member),
                 member_explicit_offset(member) if placed else None,
                 member_explicit_alignment(member) if placed is True else None,
@@ -303,6 +330,36 @@ def _element_struct(structs, variable):
     return structs.structs.get(name) if name is not None else None
 
 
+def block_array_member_offsets(struct_nodes, struct, layout, native):
+    """The byte offset GLSL's ``layout(offset = N)`` states for each member of ``struct``, the ``T`` of an array of
+    ``ConstantBuffer<T>`` declared with ``layout``, or ``None`` when a ``native`` block has every scalar there anyway.
+
+    A block states the offsets of its own members only (GLSL 4.60 section 4.4.5). Raises :class:`HlslLayoutError`
+    when they do not put every scalar at its declared byte: an offset that is not a multiple of the member's
+    alignment, or a struct, array or matrix whose inside the two layouts place differently.
+    """
+    structs = _Structs.of(struct_nodes)
+    declared = structs.layout_type(struct.name, struct.members, True)
+    plain = structs.layout_type(struct.name, struct.members, False)
+    wanted = layout_scalar_offsets(declared, layout)
+    if wanted == layout_scalar_offsets(plain, native):
+        return None
+    placements, _size = layout_struct_placements(declared, layout, root=True)
+    offsets = tuple(placement.offset for placement in placements)
+    for (name, member_type), offset in zip(plain.members, offsets):
+        alignment = block_alignment(member_type, native)
+        if offset % alignment:
+            raise HlslLayoutError(
+                f"member '{name}' is at byte {offset}, which is not a multiple of its {native} alignment {alignment}"
+            )
+    placed = struct_type(struct.name, plain.members, offsets)
+    if layout_scalar_offsets(placed, native) != wanted:
+        raise HlslLayoutError(
+            f"a struct, array or matrix of '{struct.name}' is laid out differently inside by the {native} rules"
+        )
+    return offsets
+
+
 def _check_constant_buffer_arrays(structs, program, target, native):
     """Refuse an array of ``ConstantBuffer<T>`` whose ``T`` the target would lay out at other bytes than declared.
 
@@ -310,7 +367,8 @@ def _check_constant_buffer_arrays(structs, program, target, native):
     buffer with a declared layout cannot hold it, and HLSL and GLSL output declare the array's ``T`` once, by the
     target's own constant-buffer rules (``native``) and without member placements. The host writes each element by
     the declared ``@ buffer_layout``, or by ``native`` when there is none, with the placements of ``T`` and of the
-    structs it holds.
+    structs it holds. Desktop GLSL output states the offsets of the block's own members
+    (:func:`block_array_member_offsets`).
     """
     for variable in _variables(program):
         if not isinstance(getattr(variable, "var_type", None), A.ArrayType):
@@ -320,6 +378,18 @@ def _check_constant_buffer_arrays(structs, program, target, native):
             continue
         declared = declared_buffer_layout(getattr(variable, "attributes", None))
         layout = declared or native
+        if target in OFFSET_QUALIFIER_TARGETS:
+            try:
+                block_array_member_offsets(
+                    structs.structs.values(), struct, layout, native
+                )
+            except HlslLayoutError as exc:
+                raise ConstantBufferArrayLayoutError(
+                    f"array of constant buffers '{variable.name}': {exc}, so the layout(offset) of GLSL's "
+                    "block members cannot place it",
+                    target=target,
+                ) from exc
+            continue
         try:
             wanted = layout_scalar_offsets(
                 structs.layout_type(struct.name, struct.members, True), layout
@@ -346,6 +416,32 @@ def _check_constant_buffer_arrays(structs, program, target, native):
         )
 
 
+def _holds_placed_struct(structs, member):
+    inner = _struct_name(member.member_type)
+    return inner in structs.structs and structs.holds_placements(
+        structs.structs[inner].members
+    )
+
+
+def _slang_names_registers(structs, block, layout):
+    """Whether Slang output places every member of ``block`` at its declared byte.
+
+    It writes a ``packoffset`` for each, or reads an HLSL-packed block that needs it from registers.
+    """
+    if layout == HLSL_CBUFFER_LAYOUT:
+        return True
+    if layout not in {None, STD140_LAYOUT} or any(
+        isinstance(member, A.StructMemberNode) and _holds_placed_struct(structs, member)
+        for member in block.members or []
+    ):
+        return False
+    try:
+        slang_placed_packoffsets(structs.layout_type(block.name, block.members, True))
+    except HlslLayoutError:
+        return False
+    return True
+
+
 def _check_blocks(structs, program, target, layouts, planned, push_constants):
     """Refuse a constant block, other than a push-constant block unless ``push_constants``, that declares no layout
     in ``planned`` and whose placements move a scalar under one of ``layouts``."""
@@ -356,6 +452,8 @@ def _check_blocks(structs, program, target, layouts, planned, push_constants):
             continue
         layout = declared_buffer_layout(getattr(block, "attributes", None))
         if layout in planned or not structs.holds_placements(block.members):
+            continue
+        if target in SLANG_TARGETS and _slang_names_registers(structs, block, layout):
             continue
         if any(
             structs.placements_move(block.name, block.members, native)
@@ -492,10 +590,8 @@ def _check_slang_cbuffer(structs, block, target, name=None, moved=_SLANGC_MOVES_
     for member in block.members or []:
         if not isinstance(member, A.StructMemberNode):
             continue
-        inner = _struct_name(member.member_type)
-        if inner in structs.structs and structs.holds_placements(
-            structs.structs[inner].members
-        ):
+        if _holds_placed_struct(structs, member):
+            inner = _struct_name(member.member_type)
             _refuse(
                 target,
                 name,
@@ -632,5 +728,9 @@ def refuse_unplaced_member_offsets(program, target) -> None:
             target,
             (TARGET_LAYOUTS[target],),
             lambda variable, declared: is_push_constant(variable)
-            or (hlsl and declared is not None),
+            or (hlsl and declared is not None)
+            or (
+                target in OFFSET_QUALIFIER_TARGETS
+                and isinstance(variable.var_type, A.ArrayType)
+            ),
         )

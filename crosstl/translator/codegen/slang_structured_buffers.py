@@ -1,11 +1,17 @@
 """Structured and typed buffers in the Slang generator: resource predicates, atomics, loads, stores, counters and member calls."""
 
+import re
+
 from ..ast import (
     ArrayAccessNode,
     MemberAccessNode,
 )
 from .array_utils import split_array_type_suffix
-from .slang_structured_atomics import structured_buffer_atomic_location
+from .slang_structured_atomics import (
+    FLOAT_ATOMICS,
+    INTEGER_ATOMICS,
+    structured_buffer_atomic_location,
+)
 
 
 class SlangStructuredBuffersMixin:
@@ -115,6 +121,8 @@ class SlangStructuredBuffersMixin:
         suffix = 1
         used_names = set(self.user_symbol_names) | set(self.expression_temp_names)
         used_names.update(name for name in self.variable_types if name)
+        # Also those the function declares later.
+        used_names |= self.slang_variable_names
         while candidate in used_names:
             candidate = f"{base_name}_{suffix}"
             suffix += 1
@@ -172,7 +180,7 @@ class SlangStructuredBuffersMixin:
             self, target, buffer_type
         )
         element_type = element_type or "uint"
-        result_type = element_type if element_type in {"int", "uint"} else "uint"
+        result_type = element_type if element_type in INTEGER_ATOMICS else "uint"
         if self.buffer_resource_accesses.get(buffer_name) == "readonly":
             return diagnostic(
                 func_name,
@@ -185,7 +193,10 @@ class SlangStructuredBuffersMixin:
                 "requires RWStructuredBuffer resource",
                 result_type,
             )
-        if element_type not in {"int", "uint"}:
+        # slangc declares the float forms itself (OpAtomicFAddEXT, OpAtomicFMinEXT, OpAtomicFMaxEXT).
+        if element_type == "float" and func_name in FLOAT_ATOMICS:
+            result_type = element_type
+        elif element_type not in INTEGER_ATOMICS:
             return diagnostic(
                 func_name,
                 "requires scalar int or uint RWStructuredBuffer element",
@@ -289,7 +300,8 @@ class SlangStructuredBuffersMixin:
         result_type = self.convert_type(result_type)
         if not expected_type or not result_type:
             return None
-        if expected_type == result_type:
+        if expected_type in (result_type, result_type.removeprefix("u")):
+            # Slang converts ``uint`` words to ``int`` where they are used, keeping the bits.
             return None
         return f"returns {result_type} but target expects {expected_type}"
 
@@ -385,7 +397,9 @@ class SlangStructuredBuffersMixin:
 
         buffer = self.generate_expression(args[0])
         index = self.generate_expression(args[1])
-        return f"{buffer}.Load({index})"
+        return self.slang_storage_array_elements.element(
+            f"{buffer}.Load({index})", buffer_type
+        )
 
     def buffer_store_expression(self, args, statement_context=False):
         if len(args) < 3:
@@ -428,7 +442,10 @@ class SlangStructuredBuffersMixin:
         buffer = self.generate_expression(args[0])
         index = self.generate_expression(args[1])
         value = self.generate_expression(args[2])
-        store = f"{buffer}[{index}] = {value}"
+        element = self.slang_storage_array_elements.element(
+            f"{buffer}[{index}]", buffer_type
+        )
+        store = f"{element} = {value}"
         return store if statement_context else f"({store})"
 
     def buffer_append_expression(self, args):
@@ -519,6 +536,14 @@ class SlangStructuredBuffersMixin:
             helper_name = self.buffer_dimensions_helper_name(buffer_type)
             return f"{helper_name}({buffer})"
 
+        kind = str(buffer_type or "").split("<", 1)[0]
+        if len(args) == 3 and kind in {
+            "AppendStructuredBuffer",
+            "ConsumeStructuredBuffer",
+        }:
+            outputs = ", ".join(map(self.generate_expression, args[1:]))
+            return f"{self.generate_expression(args[0])}.GetDimensions({outputs})"
+
         if not self.is_structured_buffer_resource_type(buffer_type):
             return self.unsupported_structured_buffer_call(
                 "buffer_dimensions",
@@ -538,6 +563,8 @@ class SlangStructuredBuffersMixin:
             return f"{buffer}.GetDimensions({dimensions})"
 
         # A structured buffer's GetDimensions always writes the stride as well, so a lone output takes the count.
+        if self.get_expression_name(args[0]) in self.slang_scalar_buffer_names:
+            buffer_type = re.sub(r">$", ", ScalarDataLayout>", str(buffer_type).strip())
         helper_name = self.buffer_dimensions_helper_name(buffer_type)
         if len(args) == 2:
             return f"{self.generate_expression(args[1])} = {helper_name}({buffer})"
@@ -622,6 +649,14 @@ class SlangStructuredBuffersMixin:
         receiver_type = self.structured_buffer_resource_type(receiver)
 
         member = str(getattr(func_expr, "member", ""))
+        if (
+            member == "Load"
+            and self.slang_storage_array_elements.is_wrapped_buffer_type(
+                self.type_name_string(receiver_type)
+            )
+        ):
+            rendered = ", ".join(self.generate_expression(arg) for arg in args)
+            return f"{self.generate_expression(receiver)}.Load({rendered}).v"
         if self.is_byte_address_buffer_resource_type(receiver_type) and member in {
             "Load",
             "Load2",

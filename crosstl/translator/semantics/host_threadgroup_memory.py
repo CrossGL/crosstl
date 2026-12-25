@@ -12,9 +12,17 @@ workgroup memory in the shader. A specialization constant may size it there, so 
 The constant is named after the kernel and the argument, and counts bytes as Metal does. By default the arguments of a
 kernel share the 16,384 bytes that every Vulkan and WebGPU device has. HLSL has no specialization constants: its output
 declares each one as a ``static const``, whose value the host replaces when it compiles a variant.
+
+OpenGL output declares such an argument itself, as an array of its element type whose length is a macro that the host
+defines, ``CROSSGL_THREADGROUP_<kernel>_<argument>_EXTENT`` (``codegen/opengl_workgroup_pointers.py``). Where the
+kernel reads the memory as another type, :func:`declare_macro_sized_memory` declares it here with the same macro, and
+:mod:`.memory_pointers` turns it into words.
 """
 
 from __future__ import annotations
+
+import re
+from itertools import count
 
 from .. import ast as A
 from ..codegen.host_workgroup_size_ids import (
@@ -26,11 +34,18 @@ from .compute_entry_values import _global_names, _unique
 from .hub_types import iter_functions, type_from_node
 from .memory_views import ViewWords, _ViewError, layout_rules
 
-__all__ = ["TARGETS", "declare_host_threadgroup_memory"]
+__all__ = [
+    "EXTENT_MACROS",
+    "TARGETS",
+    "declare_host_threadgroup_memory",
+    "declare_macro_sized_memory",
+]
 
 TARGETS = frozenset({"directx", "hlsl", "slang", "vulkan", "spirv", "wgsl"})
 _WORKGROUP = frozenset({"threadgroup", "workgroup", "groupshared", "shared"})
 _DEVICE_BYTES = 16384
+# The program's annotation that names the arrays sized by a macro: ``{macro: kernel_argument}``.
+EXTENT_MACROS = "threadgroup_extent_macros"
 
 
 def _threadgroup_type(parameter):
@@ -60,61 +75,104 @@ def _int(value):
     return A.LiteralNode(value, A.PrimitiveType("int"))
 
 
-def _next_id(program):
-    """The smallest specialization id that the program and its host-chosen workgroup size leave free."""
+def _free_ids(program):
+    """The specialization ids that the program and its host-chosen workgroup size leave free, in order."""
     used = program_specialization_ids(program) | set(host_workgroup_size_ids(program))
-    return min(set(range(len(used) + 1)) - used)
+    yield from (number for number in count() if number not in used)
 
 
 def declare_host_threadgroup_memory(program, target, source="") -> None:
     """Declare the threadgroup memory arguments of the compute entries of ``program`` in the kernel."""
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return
-    stages = getattr(program, "stages", None) or {}
-    entries = {id(getattr(stage, "entry_point", None)) for stage in stages.values()}
     views = ViewWords(program, layout_rules(source), False)
-    for function in list(iter_functions(program)):
-        if not isinstance(function.body, A.BlockNode) or not (
-            id(function) in entries or function_stage_name(function) == "compute"
-        ):
-            continue
-        found = [(p, *_threadgroup_type(p)) for p in function.parameters or []]
-        found = [item for item in found if item[1] is not None]
+    ids = _free_ids(program)
+    for function, found in _entry_arguments(program):
         sized = [item for item in found if item[2]]
         try:
             strides = {p.name: _element_bytes(views, t) for p, t, _ in sized}
         except _ViewError:
             continue
-        declared = []
-        for parameter, value_type, pointer in found:
-            if pointer:
-                share = _DEVICE_BYTES // len(sized) // 16 * 16
-                size = _size_constant(program, function, parameter, share)
-                stride = strides[parameter.name]
-                if stride != 1:
-                    size = A.BinaryOpNode(size, "/", _int(stride))
-                value_type = A.ArrayType(value_type, size)
-            declared.append(
-                A.VariableNode(parameter.name, value_type, qualifiers=["threadgroup"])
-            )
-        if declared:
-            function.parameters = [
-                p
-                for p in function.parameters
-                if not any(p is item[0] for item in found)
-            ]
-            function.body.statements = [*declared, *function.body.statements]
+        sizes = {}
+        for parameter, _type, _pointer in sized:
+            share = _DEVICE_BYTES // len(sized) // 16 * 16
+            size = _size_constant(program, function, parameter, share, ids)
+            stride = strides[parameter.name]
+            if stride != 1:
+                size = A.BinaryOpNode(size, "/", _int(stride))
+            sizes[parameter.name] = size
+        _declare(function, found, sizes)
 
 
-def _size_constant(program, function, parameter, default):
-    """Declare the constant that holds the size of ``parameter`` in bytes, and return a use of it."""
+def declare_macro_sized_memory(program) -> bool:
+    """Declare the threadgroup pointers of the compute entries of ``program`` as arrays that a macro sizes.
+
+    Returns whether there was one.
+    """
+    changed = False
+    for function, found in list(_entry_arguments(program)):
+        sizes = {
+            parameter.name: _extent_macro(program, function, parameter)
+            for parameter, _type, pointer in found
+            if pointer
+        }
+        if sizes:
+            changed = True
+            _declare(function, [item for item in found if item[2]], sizes)
+    return changed
+
+
+def _entry_arguments(program):
+    """Each compute entry with threadgroup arguments, and ``(argument, type, whether it is a pointer)`` of each."""
+    stages = getattr(program, "stages", None) or {}
+    entries = {id(getattr(stage, "entry_point", None)) for stage in stages.values()}
+    for function in list(iter_functions(program)):
+        if isinstance(function.body, A.BlockNode) and (
+            id(function) in entries or function_stage_name(function) == "compute"
+        ):
+            found = [(p, *_threadgroup_type(p)) for p in function.parameters or []]
+            found = [item for item in found if item[1] is not None]
+            if found:
+                yield function, found
+
+
+def _declare(function, found, sizes):
+    """Declare the arguments ``found`` in the body of ``function``, the pointers with the number of elements given."""
+    declared = []
+    for parameter, value_type, pointer in found:
+        if pointer:
+            value_type = A.ArrayType(value_type, sizes[parameter.name])
+        declared.append(
+            A.VariableNode(parameter.name, value_type, qualifiers=["threadgroup"])
+        )
+    dropped = {id(item[0]) for item in found}
+    function.parameters = [p for p in function.parameters if id(p) not in dropped]
+    function.body.statements = [*declared, *function.body.statements]
+
+
+def _extent_macro(program, function, parameter):
+    """The macro that holds the number of elements of ``parameter``."""
+    words = re.sub(r"[^A-Za-z0-9]+", "_", f"{function.name}_{parameter.name}")
+    macros = program.annotations.setdefault(EXTENT_MACROS, {})
+    base = f"CROSSGL_THREADGROUP_{words.strip('_').upper()}_EXTENT"
+    names = (f"{base}_{number}" for number in count(2))
+    macro = base if base not in macros else next(n for n in names if n not in macros)
+    macros[macro] = f"{function.name}_{parameter.name}"
+    return A.IdentifierNode(macro)
+
+
+def _size_constant(program, function, parameter, default, ids):
+    """Declare the constant that holds the size of ``parameter`` in bytes, and return a use of it.
+
+    It takes the next one of ``ids``.
+    """
     name = _unique(f"{function.name}_{parameter.name}_bytes", _global_names(program))
     constant = A.VariableNode(
         name,
         A.PrimitiveType("int"),
         _int(default),
         qualifiers=["const"],
-        attributes=[A.AttributeNode("constant_id", [_int(_next_id(program))])],
+        attributes=[A.AttributeNode("constant_id", [_int(next(ids))])],
     )
     program.global_variables = [*(program.global_variables or []), constant]
     return A.IdentifierNode(name)
