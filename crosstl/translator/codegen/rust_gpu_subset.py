@@ -293,6 +293,10 @@ _HOST_ONLY = (
         re.compile(r"[:<\[]\s*ptr<"),
         "a pointer without a known memory (ptr) is not lowered to rust-gpu",
     ),
+    (
+        re.compile(r"^\s+pub \w+: \*(?:mut|const) ", re.MULTILINE),
+        "a pointer in a structure is not lowered to rust-gpu, whose logical addressing cannot store a pointer",
+    ),
     # Indexing a CrossGL pointer is written as ``*(p).add(i)``; rust-gpu's logical addressing cannot offset a pointer.
     (
         re.compile(r"\*\([\w.]+\)\.add\("),

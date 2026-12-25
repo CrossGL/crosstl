@@ -441,9 +441,11 @@ class InstanceWriter(ViewWriter):
         return None
 
     def _is_condition(self, node):
-        """Whether ``node`` is an expression whose truth is tested: ``if (p)``, ``p ? a : b``, ``!p``, ``p && q``."""
+        """Whether the truth of ``node`` is tested: ``if (p)``, ``while (p)``, ``p ? a : b``, ``!p``, ``p && q``."""
         parent = self.info.parents.get(id(node))
-        if isinstance(parent, (A.IfNode, A.TernaryOpNode)):
+        if isinstance(
+            parent, (A.IfNode, A.TernaryOpNode, A.WhileNode, A.DoWhileNode, A.ForNode)
+        ):
             tested = getattr(parent, "condition", None)
             if tested is None:
                 tested = getattr(parent, "if_condition", None)

@@ -1476,10 +1476,13 @@ def _declare_words(lowering):
             if lowering.word_kind(declaration.name, memory) == word_kind(memory):
                 continue
             element = lowering.types.element(memory)
+            value = getattr(declaration, "initial_value", None)
+            if element is None and word_kind(memory) is not None and value is None:
+                declaration.var_type = A.PrimitiveType("uint")
+                continue
             if element is None:
                 raise _ViewError(declaration.name)
             shape = lowering.views.shape(element)
-            value = getattr(declaration, "initial_value", None)
             if value is not None:
                 count = literal_int(getattr(declaration.var_type, "size", None))
                 if count is None:

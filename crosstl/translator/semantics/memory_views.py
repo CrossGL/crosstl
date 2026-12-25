@@ -376,8 +376,8 @@ class ViewWords:
             self.helpers[key] = (name, write(name, root, kind, shape))
         return self.helpers[key][0]
 
-    def atomic_helper(self, operation, root):
-        """The name of the function for the float atomic ``operation`` on a word of ``root``, a buffer of ``uint``.
+    def atomic_helper(self, operation, root, indexed=True):
+        """The name of the function for the float atomic ``operation`` on a word of ``root``, ``uint`` words.
 
         The word is exchanged until no other invocation changed it since it was read. Both comparisons are of bits, as
         C's compare-exchange compares memory.
@@ -389,7 +389,7 @@ class ViewWords:
             while name in self.names:
                 name, suffix = f"{base}_{suffix}", suffix + 1
             self.names.add(name)
-            word = f"{root}[at >> 2u]"
+            word = f"{root}[at >> 2u]" if indexed else root
             if operation == "atomicCompareExchangeWeak":
                 text = (
                     f"bool {name}(uint at, inout float expected, float value) {{ "

@@ -698,13 +698,13 @@ class ViewWriter:
         if not self.lowering.float_words:
             return
         place = self.lowering.place(self.instance, node.arguments[0])
-        if place is None or place.space not in ("entry", "global"):
+        value = type_from_node(place.type) if place is not None else None
+        if value is None or (value.kind, value.bits, value.lanes) != ("f", 32, 1):
             return
-        value = type_from_node(place.type)
-        if value is not None and (value.kind, value.bits, value.lanes) == ("f", 32, 1):
-            if place.space == "entry":
-                raise _NeedsGlobal(self.info, place.root)
+        if place.space == "global":
             raise _NeedsView((None, place.root))
+        if place.space == "entry" or place.root in self.info.workgroup_locals:
+            raise _NeedsGlobal(self.info, place.root)
 
     def _float_atomic(self, node, name, place, leaf, word):
         """The atomic built-in ``name`` on a ``float`` that is a ``uint`` word of a buffer."""
@@ -719,7 +719,9 @@ class ViewWriter:
         if len(arguments) != (2 if name == "atomicCompareExchangeWeak" else 1):
             raise _PointerFormError(name)
         try:
-            helper = self.lowering.views.atomic_helper(name, place.root)
+            helper = self.lowering.views.atomic_helper(
+                name, place.root, isinstance(word, A.ArrayAccessNode)
+            )
         except KeyError as error:
             raise _PointerFormError(name) from error
         return call(helper, [self._address(leaf), *arguments])

@@ -55,6 +55,13 @@ KERNELS = {
   if (p == nullptr) { out[i] += 10; }""",
         [3.0, 13.0, 13.0],
     ),
+    "conditions of loops": (
+        """const device float* p = in + 1; uint n = 0; float sum = 0;
+  do { sum += p[n]; n++; if (n == 2) { p = nullptr; } } while (p);
+  for (const device float* q = in; q; n++) { if (n > 3 + i) { q = nullptr; } else { sum += q[n]; } }
+  out[i] = sum;""",
+        [12.0, 17.0, 23.0],
+    ),
 }
 
 

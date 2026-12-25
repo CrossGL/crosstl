@@ -221,6 +221,16 @@ def _struct_name(type_node, structs):
     return None
 
 
+def _reads_only(member):
+    """Whether the pointer ``member`` points at constant data."""
+    declared = member.member_type
+    names = _names(getattr(member, "qualifiers", None)) | _names(member.attributes)
+    names.add(getattr(declared, "address_space", None))
+    return not getattr(declared, "is_mutable", True) or bool(
+        names & {"const", "constant", "readonly"}
+    )
+
+
 def _drop_functions(program, ids):
     program.functions = [f for f in program.functions or [] if id(f) not in ids]
     for stage in program_stages(program):
@@ -371,6 +381,12 @@ class _Splitter:
             return self.pointed(node.pointer_expr)
         return self.struct_of(node.object_expr)
 
+    def pointer_member(self, node):
+        """The declaration of the pointer that ``node`` reads from a split structure, or ``None``."""
+        if not isinstance(node, (A.MemberAccessNode, A.PointerAccessNode)):
+            return None
+        return self.pointers.get(self.owner(node), {}).get((node.member,))
+
     def member_struct(self, outer, name):
         for member in self.members[outer]:
             if member.name == name:
@@ -514,8 +530,12 @@ class _Splitter:
             if self.lookup(node) is not None or node.name in self.pointers:
                 raise _Unsplit("the value of the structure")
             return node
-        if isinstance(node, A.AssignmentNode) and self.struct_of(node.target):
-            raise _Unsplit("the value of an assignment of the structure")
+        if isinstance(node, A.AssignmentNode):
+            if self.struct_of(node.target):
+                raise _Unsplit("the value of an assignment of the structure")
+            target, value = map(self.pointer_member, (node.target, node.value))
+            if value and _reads_only(value) and target and not _reads_only(target):
+                raise _Unsplit("a pointer to constant data that loses its const")
         if isinstance(node, (A.CastNode, A.PointerReinterpretNode)):
             if self.pointers.keys() & _type_names(node.target_type):
                 raise _Unsplit("a cast to the structure")

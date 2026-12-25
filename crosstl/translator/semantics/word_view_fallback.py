@@ -32,6 +32,7 @@ from ..codegen.glsl_union_storage import OpenGLUnionLayoutError
 from ..codegen.hlsl_refusals import DirectXLoweringRefused
 from ..codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
+    OpenGLScalarConversionError,
     OpenGLStoragePointerError,
     OpenGLWorkgroupPointerError,
 )
@@ -78,6 +79,8 @@ def _refuses_a_pointer(error):
         return any(map(_SPIRV_POINTER_REFUSAL.search, error.reasons))
     if isinstance(error, UnsupportedSPIRVFeatureError):
         return error.feature in _SPIRV_POINTER_FEATURES
+    if isinstance(error, OpenGLScalarConversionError):
+        return "*" in str(error.source_type)  # The truth of a pointer.
     if isinstance(error, (DirectXLoweringRefused, OpenGLLoweringRefused)):
         return all(reason.startswith("generic pointer:") for reason in error.reasons)
     return isinstance(error, _POINTER_REFUSALS) and not _PROGRAM_FAULT.search(
