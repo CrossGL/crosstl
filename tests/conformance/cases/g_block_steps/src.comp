@@ -1,0 +1,37 @@
+#version 450
+// GLSL 4.60 section 5.9: ++ and -- change an l-value by one and yield its old or its new value, componentwise for
+// vectors and matrices; section 6.3 evaluates the condition of a for loop before its body and the update after it,
+// also when the body ends in continue. Every l-value here is a member of a buffer block. Each invocation steps its
+// own element only.
+layout(local_size_x = 64) in;
+struct Item { uint n; uint words[3]; float f; vec3 v; mat2 m; };
+layout(std430, binding = 0) readonly buffer Inp { uint x[64]; } inp;
+layout(std430, binding = 1) buffer Outp { Item items[64]; } outp;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    outp.items[i].n = inp.x[i] % 5u;
+    outp.items[i].f = 0.5;
+    outp.items[i].v = vec3(1.0, 2.0, 3.0);
+    outp.items[i].m = mat2(1.0, 2.0, 3.0, 4.0);
+    outp.items[i].n++;
+    uint before = outp.items[i].n++;
+    uint after = --outp.items[i].f > 0.0 ? 1u : 2u;
+    outp.items[i].v.y--;
+    outp.items[i].v++;
+    outp.items[i].m[1]--;
+    outp.items[i].m++;
+    if (outp.items[i].n-- > 4u) {
+        after += 10u;
+    }
+    outp.items[i].words[0] = before;
+    outp.items[i].words[1] = after;
+    uint turns = 0u;
+    for (; outp.items[i].v.x < 6.0; outp.items[i].v += vec3(1.0, 2.0, 0.5)) {
+        if ((turns++ & 1u) == 0u) {
+            continue;
+        }
+        outp.items[i].f += 0.25;
+    }
+    outp.items[i].words[2] = turns;
+}

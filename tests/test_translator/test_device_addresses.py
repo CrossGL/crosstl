@@ -8,7 +8,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.semantics.device_addresses import DeviceAddressError
 from tests.conformance.runtimes import provision
 from tools.coverage import execution, lowering
@@ -322,9 +321,14 @@ def test_a_slang_hit_shader_traces_with_another_payload(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("target", "version"), [("gles", "#version 320 es"), ("opengl", "#version 450")]
+    ("target", "version"),
+    [
+        ("gles", "#version 300 es"),
+        ("webgl", "#version 300 es"),
+        ("opengl", "#version 450"),
+    ],
 )
-def test_an_array_of_blocks_indexed_by_a_variable_needs_its_glsl_version(
+def test_an_array_of_blocks_indexed_by_a_variable_has_the_form_of_its_glsl_version(
     tmp_path, target, version
 ):
     path = tmp_path / "kernel.vert"
@@ -334,10 +338,6 @@ def test_an_array_of_blocks_indexed_by_a_variable_needs_its_glsl_version(
     )
     code = crosstl.translate(str(path), backend=target, format_output=False)
     assert code.lstrip().startswith(version)
-    constant = path.read_text().replace("u[i]", "u[1]")
-    path.write_text(constant)
-    code = crosstl.translate(str(path), backend="webgl", format_output=False)
-    assert code.lstrip().startswith("#version 300 es")
-    path.write_text(constant.replace("u[1]", "u[i]"))
-    with pytest.raises(TranslationDiagnostic, match="a block array indexed"):
-        crosstl.translate(str(path), backend="webgl", format_output=False)
+    # GLSL ES 3.00 takes constants only, so a function compares the index.
+    assert ("u[i].v" in code) == (target == "opengl")
+    assert ("return u[1].v;" in code) == (target != "opengl")

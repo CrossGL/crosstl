@@ -13,6 +13,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MetalRefusal
+from ..semantics.memory_places import is_null_pointer
 from ..validation import collect_duplicate_cbuffer_member_names
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -780,7 +781,7 @@ class MetalLocalDeclarationMixin:
     def local_pointer_initializer_needs_address(self, node, initial_value):
         if not isinstance(self.local_variable_type_node(node), PointerType):
             return False
-        if initial_value is None:
+        if initial_value is None or is_null_pointer(initial_value):
             return False
         if (
             isinstance(initial_value, UnaryOpNode)
@@ -822,7 +823,7 @@ class MetalLocalDeclarationMixin:
         target_type = self.expression_result_type(target)
         if self.pointer_pointee_type_name(target_type) is None:
             return False
-        if value is None:
+        if value is None or is_null_pointer(value):
             return False
         if self.expression_is_raw_pointer_identifier(value):
             return False
