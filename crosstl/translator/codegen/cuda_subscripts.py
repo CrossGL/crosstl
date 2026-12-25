@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import re
 
+from ..ast import AssignmentNode, BinaryOpNode
 from ..matrix_shape import crossgl_matrix_shape
+from ..semantics.rewrite import is_pure
 from .c_reference_parameters import is_output_parameter
 
 _COMPONENTS = ("x", "y", "z", "w")
@@ -251,3 +253,16 @@ def matrix_column_output_arguments(generator, params, raw_args):
         if matrix_column_type(base_type) is not None:
             positions.append(position)
     return positions
+
+
+def matrix_product_assignment(generator, target, value, operator):
+    """``target = target * value`` for ``target *= value`` with a matrix ``value``, or ``None``.
+
+    The matrix structures define the product of a matrix or a vector and a matrix, not the compound assignment.
+    """
+    value_type = _type_name(generator, generator.expression_result_type(value))
+    if operator != "*=" or matrix_column_type(value_type) is None:
+        return None
+    if not is_pure(target):
+        return None
+    return AssignmentNode(target, BinaryOpNode(target, "*", value))

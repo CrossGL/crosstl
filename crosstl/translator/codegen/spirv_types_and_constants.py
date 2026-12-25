@@ -155,6 +155,7 @@ class SpirvTypeConstantMixin:
         self.inline_storage_buffer_functions = {}
         self.stage_local_inline_storage_buffer_functions = {}
         self.inline_storage_buffer_call_stack = []
+        self.spirv_local_scalar_pointer_names = set()
         self.inline_return_context_stack = []
         self.inline_return_presence_by_node_id = {}
         self.generic_function_definitions = {}
@@ -269,6 +270,8 @@ class SpirvTypeConstantMixin:
         # share a slot as the image and sampler halves of one combined image sampler.
         self.binding_occupants = {}
         self.shared_binding_nodes = set()
+        self.aliased_buffer_names = set()
+        self.aliased_slots = {}
         # Descriptor slots of resources bound by HLSL register or vk::binding, by node id.
         self.hlsl_descriptor_slots = {}
         # Descriptor slots of the current entry point's buffer/texture/sampler parameters, by parameter name.
@@ -333,6 +336,18 @@ class SpirvTypeConstantMixin:
         if name in self.primitive_types:
             return self.primitive_types[name]
 
+        # One module declares ``OpTypeInt 16 0`` once: as the bits of a bfloat, or as a value only stored.
+        twin = {
+            self.BFLOAT16_TYPE_NAME: "stored_u16",
+            "stored_u16": self.BFLOAT16_TYPE_NAME,
+        }.get(name)
+        if twin in self.primitive_types:
+            if twin == "stored_u16":
+                self.require_capability("Int16")
+            shared = self.primitive_types[twin].id
+            self.primitive_types[name] = SpirvId(shared, SpirvType(name), name)
+            return self.primitive_types[name]
+
         id_value = self.get_id()
         if name == "void":
             self.emit(f"%{id_value} = OpTypeVoid")
@@ -356,6 +371,9 @@ class SpirvTypeConstantMixin:
         elif name == self.BFLOAT16_TYPE_NAME:
             self.require_capability("Int16")
             self.emit(f"%{id_value} = OpTypeInt 16 0")
+        elif name in ("stored_u8", "stored_u16"):
+            # The storage capability of its memory allows the type for loads, stores and conversions alone.
+            self.emit(f"%{id_value} = OpTypeInt {name[8:]} 0")
 
         spirv_type = SpirvType(name)
         spirv_id = SpirvId(id_value, spirv_type, name)
@@ -1253,7 +1271,7 @@ class SpirvTypeConstantMixin:
                 return None
             operator = getattr(expr, "operator", getattr(expr, "op", None))
             return self.emit_specialization_constant_unary_operation(operator, operand)
-        return specialization_conversion_expression(self, expr)
+        return specialization_conversion_expression(self, expr, target_type)
 
     def register_vector_constant(
         self, vector_type: SpirvId, components: List[SpirvId]

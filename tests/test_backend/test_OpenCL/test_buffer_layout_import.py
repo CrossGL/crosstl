@@ -89,8 +89,8 @@ def test_a_kernel_buffer_carries_the_layout_of_opencl(tmp_path, declaration, lay
         "typedef struct { float4 a; } __attribute__((aligned(64))) T;",
         "typedef struct { float4 a; } __attribute__((aligned(sizeof(float8)))) T;",
         "typedef struct { float a; float b __attribute__((aligned(16))); } T;",
-        "typedef struct { float a; float8 b; } T;",
-        "typedef union { float a; int b; } T;",
+        "typedef struct { char a; float8 b; } __attribute__((packed)) T;",
+        "typedef union { float a[3]; int b; } T;",
     ],
 )
 def test_an_element_without_a_crossgl_layout_is_refused(tmp_path, declaration):
@@ -137,7 +137,8 @@ def test_struct_members_are_read_and_written_where_the_host_stores_them(
     from tools.coverage import execution, validators
 
     code = _translate(tmp_path, READ_WRITE, target)
-    if not validators.available(target):
+    tools = all(validators.command(tool) for tool in ("spirv-as", "spirv-dis"))
+    if not (validators.available(target) and tools):
         pytest.skip(f"no {target} compiler")
     assembly = tmp_path / "out.spvasm"
     assembly.write_text(execution.as_spirv(target, code), encoding="utf-8")

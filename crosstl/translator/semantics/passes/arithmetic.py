@@ -1,47 +1,76 @@
 """Arithmetic: warp and wave operations, 16-bit and 8-bit types, and the source language's operation rules.
 
 The source's rules are annotated and lowered after the narrow types are legalized. Binary64 math comes after the rule
-intrinsics, and the rules a target meets for the whole program come last.
+intrinsics, the rules a target meets for the whole program after it, and the arrays of arrays that WebGL holds in
+structures come last, when no pass adds another.
 """
 
 from __future__ import annotations
 
 from ..annotate import Annotator
+from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
 from ..bool_storage import legalize_bool_storage
-from ..half import legalize_half_floats
+from ..compound_conversions import write_compound_conversions
+from ..converted_reference_arguments import convert_reference_arguments
+from ..double_literals import round_suffixed_double_literals
+from ..double_narrowing import narrow_double_arithmetic
+from ..half import HALF_TARGETS, legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..lower import Lowerer
+from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
+from ..overloaded_functions import rename_half_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
+from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
 from ..rule_table import source_families
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
-from ..warp import legalize_cuda_warp_intrinsics
+from ..unsigned_promotion import promote_unsigned_operands
+from ..warp import WARP_INTRINSICS, legalize_cuda_warp_intrinsics
 from ..webgl_bit_functions import lower_webgl_bit_functions
+from ..webgl_nested_arrays import wrap_nested_arrays
+from ..wide_integers import legalize_wide_integers
+from ..wide_switches import lower_wide_switches
 
 __all__ = ["run"]
 
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
-    legalize_cuda_warp_intrinsics(program, report.target, entry_point)
-    lower_partitioned_wave_operations(program, report.target)
-    lower_wave_rotations(program, report.target)
+    convert_reference_arguments(program, report.target)
+    if report.may_use(WARP_INTRINSICS):
+        legalize_cuda_warp_intrinsics(program, report.target, entry_point)
+    if report.may_use_part(*WAVE_WORDS):
+        lower_partitioned_wave_operations(program, report.target)
+        lower_wave_rotations(program, report.target)
+    widen_mixed_operands(program)
+    write_compound_conversions(program, report.source, report.target)
+    promote_unsigned_operands(program, report.source, report.target)
+    narrow_double_arithmetic(program, report.target)
+    legalize_bfloat16(program, report.source, report.target)
+    if report.target in HALF_TARGETS:
+        rename_half_overloads(program, report.target)
     legalize_half_floats(program, report.source, report.target)
-    round_half_matrices(program, report.target)
+    if report.may_use_part(*MATRIX_TYPE_WORDS):
+        round_half_matrices(program, report.target)
     legalize_bit_functions(program, report.source, report.target)
     legalize_narrow_integers(program, report.source, report.target)
     wrap_narrow_arithmetic(program, report.source, report.target)
-    refuse_spirv_instructions(program, report.target)
+    if report.may_use_part("spirv"):
+        refuse_spirv_instructions(program, report.target)
     Annotator(program, report.source, report, report.declared_families).run()
     Lowerer(program, report.target, report).run()
     lower_binary64_math(program, report.target)
-    lower_webgl_bit_functions(program, report.target)
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
+    lower_wide_switches(program, report.target)
+    legalize_wide_integers(program, report.target)
+    lower_webgl_bit_functions(program, report.target)
     legalize_bool_storage(program, report.source, report.target)
+    round_suffixed_double_literals(program, report.target)
+    wrap_nested_arrays(program, report.target)

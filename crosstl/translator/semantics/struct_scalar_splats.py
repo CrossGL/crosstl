@@ -27,6 +27,7 @@ import re
 
 from .. import ast as A
 from ..structure_conversions import registered_structure_conversion_for_identity
+from .buffer_references import is_buffer_reference
 from .hub_types import call_name, type_from_node
 from .rewrite import call, clone, is_pure
 from .scoped_walk import ScopedWalker, program_stages
@@ -68,7 +69,7 @@ def expand_struct_scalar_splats(program, source, target) -> int:
 
 
 def struct_member_types(program):
-    """``{struct name: [(member name, member type), ...]}`` for the program's structures, in declaration order."""
+    """``{struct name: [(member name, member type), ...]}`` for the structures a constructor builds from members."""
     structs = {}
     declared = list(getattr(program, "structs", None) or [])
     for stage in program_stages(program):
@@ -78,6 +79,8 @@ def struct_member_types(program):
             continue
         if getattr(struct, "is_forward_declaration", False):
             continue
+        if is_buffer_reference(struct):
+            continue  # its constructor takes an address, not members
         members = []
         for member in getattr(struct, "members", None) or []:
             member_type = getattr(member, "member_type", None)

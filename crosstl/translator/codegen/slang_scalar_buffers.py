@@ -14,19 +14,24 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["slang_scalar_buffer_type"]
+__all__ = ["is_scalar_buffer", "slang_scalar_buffer_type"]
 
 _STRUCTURED_BUFFER = re.compile(
     r"(?P<type>\w*StructuredBuffer\s*<.*[^\s])\s*>(?P<arrays>(?:\s*\[[^\[\]]*\])*)"
 )
 
 
-def slang_scalar_buffer_type(mapped_type, node):
-    """``mapped_type`` with ``ScalarDataLayout`` when ``node`` is a structured buffer marked for it."""
-    if not isinstance(mapped_type, str) or not any(
+def is_scalar_buffer(node):
+    """Whether ``node`` declares a structured buffer marked for the scalar layout."""
+    return any(
         str(getattr(attribute, "name", "")) == "scalar_buffer_elements"
         for attribute in getattr(node, "attributes", None) or []
-    ):
+    )
+
+
+def slang_scalar_buffer_type(mapped_type, node):
+    """``mapped_type`` with ``ScalarDataLayout`` when ``node`` is a structured buffer marked for it."""
+    if not isinstance(mapped_type, str) or not is_scalar_buffer(node):
         return mapped_type
     match = _STRUCTURED_BUFFER.fullmatch(mapped_type.strip())
     if match is None:

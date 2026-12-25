@@ -20,9 +20,13 @@ lane ``R * C * K / lanes`` multiplications, as on Metal, for any subgroup size.
 
 Sums of products are computed in ``float`` and rounded once to the element type of the result.
 
+The elements that GLSL and SPIR-V give a lane, ``cooperative_matrix_lane_element``, are then all elements of the matrix.
+That is one of the distributions a driver may choose, except that they lie in every lane: a sum over the lanes would
+count each one several times, so a program that computes one is refused.
+
 The pass leaves a program alone when the target has these matrices itself, when it reads the elements of one lane
-(``cooperative_matrix_element``), and when a type names the lane mapping, the use or the layout that a target's own
-lowering needs. The generators then translate or refuse it as before.
+(``cooperative_matrix_element``, which :mod:`.lane_matrices` writes), and when a type names the lane mapping, the use
+or the layout that a target's own lowering needs. The generators then translate or refuse it as before.
 """
 
 from __future__ import annotations
@@ -40,21 +44,48 @@ from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 from .scoped_walk import parameter_type, program_stages
 
 __all__ = [
+    "SUBGROUP_MATRIX_NODES",
+    "Matrices",
+    "MatrixFunction",
     "SubgroupMatrixUnsupportedError",
+    "is_native",
     "keep_native_matrices",
     "lower_subgroup_matrices",
+    "matrices_can_be_written",
+    "matrix_functions",
+    "reads_lanes",
+    "statements_of",
 ]
+
+# The nodes that hold a subgroup matrix type or an operation on one.
+SUBGROUP_MATRIX_NODES = frozenset({"CooperativeMatrixOpNode", "CooperativeMatrixType"})
 
 # The target profiles whose generator declares the matrices themselves.
 _NATIVE_PROFILES = frozenset({"vulkan-khr-cooperative-matrix"})
 _NATIVE = "native_subgroup_matrices"
+# The targets whose generator can write matrices with a named lane mapping, for software subgroups.
+_FRAGMENT_TARGETS = frozenset({"directx", "opengl"})
 
 _PREFIX = "cgl_matrix_"
 _ELEMENTWISE = {
     "elementwise_add": "+",
     "elementwise_subtract": "-",
     "elementwise_multiply": "*",
+    "elementwise_divide": "/",
 }
+# The operations that only this pass translates: no generator has a form of its own for them.
+_ONLY_LOWERED = frozenset(
+    {"elementwise_divide", "scale", "convert", "lane_element", "lane_length"}
+)
+# Parts of the names of the wave operations whose result counts equal values of several lanes more than once.
+_COUNTING = ("Sum", "Product", "CountBits", "BitXor")
+# The sizes of Metal's own matrices, which hold no integers.
+_METAL_SIZES = frozenset({(4, 4), (8, 8)})
+_INTEGERS = frozenset(
+    {"int", "uint"}
+    | {f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 64)}
+    | {f"{sign}int{bits}_t" for sign in ("", "u") for bits in (8, 16, 32, 64)}
+)
 _NARROW_FLOATS = frozenset(
     {"half", "float16", "float16_t", "bfloat", "bfloat16", "bfloat16_t"}
 )
@@ -93,7 +124,7 @@ def _template(text):
     return SOURCE_REGISTRY.get("cgl").parse(source).functions[0].body
 
 
-def _statements(text, operands=None):
+def statements_of(text, operands=None):
     """The statements of ``text``, in which ``$name`` is a name no program has, or the expression ``operands`` gives."""
     body = clone(_template(text.replace("$", _PREFIX)))
     names = {_PREFIX + name: node for name, node in (operands or {}).items()}
@@ -145,36 +176,55 @@ def _operations_in(node):
     )
 
 
-def _applies(program):
-    """Whether ``program`` uses subgroup matrices and only in the ways this pass can write."""
+def reads_lanes(program):
+    """Whether ``program`` reads or writes the elements of a matrix that one lane holds."""
+    return any(
+        isinstance(value, A.CooperativeMatrixOpNode) and value.operation == "element"
+        for value in walk_ast_values(program)
+    )
+
+
+def matrices_can_be_written(program, target, mappings=None):
+    """Whether ``program`` uses subgroup matrices, all of them of a kind that ordinary values can stand for.
+
+    A type may name the lanes that hold the elements, by one of ``mappings`` if they are given, unless ``target`` has
+    a lowering of its own for such types.
+    """
     used = False
     for value in walk_ast_values(program):
-        if isinstance(value, A.CooperativeMatrixOpNode):
-            if value.operation == "element":
-                return False
-        elif isinstance(value, A.CooperativeMatrixType):
+        if isinstance(value, A.CooperativeMatrixType):
             used = True
+            unspecified = value.UNSPECIFIED_FRAGMENT_CONTRACT
             if (
                 value.scope != "subgroup"
-                or {value.use, value.layout} != {value.UNSPECIFIED_FRAGMENT_CONTRACT}
-                or value.fragment_layout is not None
-                or value.subgroup_size is not None
-                or value.elements_per_lane is not None
-                or value.fragment_mapping is not None
+                or {value.use, value.layout} != {unspecified}
                 or literal_int(value.rows) is None
                 or literal_int(value.cols) is None
+            ):
+                return False
+            lanes = (
+                value.fragment_layout,
+                value.subgroup_size,
+                value.elements_per_lane,
+                value.fragment_mapping,
+            )
+            if any(field is not None for field in lanes) and (
+                target in _FRAGMENT_TARGETS
+                or value.fragment_layout != "metal_thread_elements"
+                or (mappings is not None and value.fragment_mapping not in mappings)
             ):
                 return False
     return used
 
 
-class _Matrices:
+class Matrices:
     """Rewrites the functions of one program."""
 
     def __init__(self, program, target):
         self.program, self.target = program, target
         self.functions = {
-            function.name: function.return_type for function in _functions(program)
+            function.name: function.return_type
+            for function in matrix_functions(program)
         }
         self.members = {
             struct.name: {m.name: m.member_type for m in struct.members}
@@ -214,18 +264,43 @@ class _Matrices:
         self.structures.setdefault(name, (matrix.element_type, rows * columns))
         return name
 
+    def refuse_counted_elements(self):
+        """Refuse a sum over the lanes beside elements of one lane, which it would count once for each lane."""
+        operations = {
+            node.operation
+            for node in walk_ast_values(self.program)
+            if isinstance(node, (A.CooperativeMatrixOpNode, A.WaveOpNode))
+        }
+        counting = [
+            name
+            for name in sorted(operations)
+            if any(part in name for part in _COUNTING)
+        ]
+        if "lane_element" in operations and counting:
+            self.refuse(
+                f"the elements that one lane holds of a matrix, in a program with {counting[0]}"
+            )
+
+    def representation(self, matrix):
+        """The type of the value that stands for ``matrix``."""
+        return A.NamedType(self.structure(matrix))
+
     def run(self):
+        self.refuse_counted_elements()
         renamer = ScopedRenamer(
             read_names(self.program) | declared_names(self.program), None
         )
-        for function in _functions(self.program):
+        for function in matrix_functions(self.program):
             if _operations_in(function.body):
                 self.separate(function, renamer)
-                _Function(self, function).run()
+                self.rewrite(function)
         self.replace_types()
         for name, (element, count) in self.structures.items():
             member = A.StructMemberNode("elements", A.ArrayType(element, count))
             self.program.structs.append(A.StructNode(name, [member]))
+
+    def rewrite(self, function):
+        MatrixFunction(self, function).run()
 
     def replace_types(self):
         replaced = {}
@@ -235,7 +310,7 @@ class _Matrices:
                 return replaced[id(declared)][1]
             new = declared
             if isinstance(declared, A.CooperativeMatrixType):
-                new = A.NamedType(self.structure(declared))
+                new = self.representation(declared)
             elif _matrix_of(declared) is not None:
                 new = clone(declared)
                 inner = (
@@ -255,7 +330,7 @@ class _Matrices:
                         setattr(node, name, replace(value))
 
 
-def _functions(program):
+def matrix_functions(program):
     """Every function of ``program`` once: the module's, then those of each stage."""
     found = list(program.functions or [])
     for stage in program_stages(program):
@@ -265,7 +340,7 @@ def _functions(program):
     return list(unique.values())
 
 
-class _Function:
+class MatrixFunction:
     """Rewrites one function: takes its operations out, decides which matrices a lane needs whole, writes the loops."""
 
     def __init__(self, matrices, function):
@@ -284,7 +359,24 @@ class _Function:
                     self.locals.add(node.name)
         self.locals -= {parameter.name for parameter in function.parameters or []}
 
+    def replace_lane_elements(self, node):
+        """Write the elements a lane holds as those of its matrix, which are all of them, and their number likewise."""
+        for name, key in child_slot_list(node):
+            child = get_child(node, name, key)
+            self.replace_lane_elements(child)
+            if not isinstance(child, A.CooperativeMatrixOpNode):
+                continue
+            if child.operation == "lane_length":
+                _, rows, columns = self.matrix(child.arguments[0])
+                number = A.LiteralNode(rows * columns, A.PrimitiveType("int"))
+                set_child(node, name, key, number)
+            elif child.operation == "lane_element":
+                matrix, index = child.arguments
+                elements = A.MemberAccessNode(matrix, "elements")
+                set_child(node, name, key, A.ArrayAccessNode(elements, index))
+
     def run(self):
+        self.replace_lane_elements(self.function.body)
         self.take_out(self.function.body)
         if not self.operations:
             return
@@ -298,7 +390,7 @@ class _Function:
             shares = shares or shared
             operation.block.statements[:] = self.loops(operation, shared)
         if shares:
-            self.function.body.statements[:0] = _statements(
+            self.function.body.statements[:0] = statements_of(
                 "uint $lanes = WaveActiveSum(1u); uint $lane = WavePrefixSum(1u);"
             )
 
@@ -414,6 +506,8 @@ class _Function:
         """Note the operation ``node``, which writes ``result``, and return the block that will compute it."""
         name, arguments = node.operation, list(node.arguments)
         if name in ("load", "store"):
+            if _is_value_load(node):
+                arguments.insert(0, result)
             if len(arguments) < 2:
                 self.refuse(f"a subgroup matrix {name} without a pointer")
             if name == "store":
@@ -425,7 +519,10 @@ class _Function:
             self.refuse(f"the result of a subgroup matrix {name} is not used")
         block = A.BlockNode([])
         operation = _Operation(name, block, self.variable(result, before))
-        if name in ("load", "store", "fill", "diagonal"):
+        if name == "scale":
+            operation.matrices["A"] = self.variable(arguments[0], before)
+            operation.arguments = arguments[1:]
+        elif name in ("load", "store", "fill", "diagonal"):
             operation.arguments = arguments
             if any(_operations_in(argument) for argument in arguments):
                 self.refuse(
@@ -528,14 +625,22 @@ class _Function:
             if name == "diagonal":
                 value = f"({row} == {column}) ? $value : {element}(0)"
             text = f"{element} $value = {element}($V); {head} {{ $D.elements[$e] = {value}; }}"
-            return _statements(text, operands)
+            return statements_of(text, operands)
         if name == "negate":
-            return _statements(
+            return statements_of(
                 f"{head} {{ $D.elements[$e] = -$A.elements[$e]; }}", operands
+            )
+        if name == "scale":
+            operands["V"] = operation.arguments[0]
+            text = f"{element} $value = {element}($V); {head} {{ $D.elements[$e] = {element}($A.elements[$e] * $value); }}"
+            return statements_of(text, operands)
+        if name == "convert":
+            return statements_of(
+                f"{head} {{ $D.elements[$e] = {element}($A.elements[$e]); }}", operands
             )
         if name in _ELEMENTWISE:
             text = f"{element}($A.elements[$e] {_ELEMENTWISE[name]} $B.elements[$e])"
-            return _statements(f"{head} {{ $D.elements[$e] = {text}; }}", operands)
+            return statements_of(f"{head} {{ $D.elements[$e] = {text}; }}", operands)
         return self.product(operation, head, row, column, operands)
 
     def product(self, operation, head, row, column, operands):
@@ -566,16 +671,26 @@ class _Function:
                 {target}.elements[$e] = {summed};
             }}
             {after}"""
-        statements = _statements(text, operands)
+        statements = statements_of(text, operands)
         if after:
             declared = _matrix_of(self.type_of(operation.result))
             statements.insert(0, A.VariableNode(f"{_PREFIX}product", declared))
         return statements
 
     def transfer(self, operation, head, row, column):
-        """The loop of a load or a store: element ``(r, c)`` is at ``r * stride + c``, or ``c * stride + r``.
+        """The loop of a load or a store."""
+        text, place, operands = self.memory(operation)
+        declared, element = place(row, column)
+        step = f"$D.elements[$e] = {element};"
+        if operation.name == "store":
+            step = f"{element} = $D.elements[$e];"
+        return statements_of(f"{text} {head} {{ {declared} {step} }}", operands)
 
-        A matrix origin ``(x, y)`` moves it to ``(y + r) * stride + x + c``.
+    def memory(self, operation):
+        """The memory of a load or a store: element ``(r, c)`` is at ``r * stride + c``, or ``c * stride + r``.
+
+        A matrix origin ``(x, y)`` moves it to ``(y + r) * stride + x + c``. Gives the statements that come first, a
+        function from ``r`` and ``c`` to the declaration an element needs and the element, and their operands.
         """
         _, _, columns = self.matrix(operation.result)
         pointer, *rest = operation.arguments
@@ -583,9 +698,9 @@ class _Function:
         operands = {"D": operation.result}
         base, offset, inner = self.address(pointer)
         operands["S"] = base
-        text, along = "", f"{row} * $stride + {column}"
+        text, along = "", "@row * $stride + @column"
         position = along
-        crosswise = f"{column} * $stride + {row}"
+        crosswise = "@column * $stride + @row"
         if transposed is not None:
             literal = getattr(transposed, "value", None)
             if literal is True:
@@ -602,7 +717,7 @@ class _Function:
                 )
             operands["X"], operands["Y"] = self.components(origin)
             text += "uint $left = uint($X); uint $top = uint($Y);"
-            position = f"($top + {row}) * $stride + $left + {column}"
+            position = "($top + @row) * $stride + $left + @column"
         length = columns if stride is None else literal_int(stride)
         if length is None:
             operands["N"] = stride
@@ -613,16 +728,14 @@ class _Function:
             operands["O"] = offset
             text += "uint $offset = uint($O);"
             position = f"$offset + {position}"
-        place = f"$S[{position}]"
-        if inner is not None:
-            place = f"$S[$at / {inner}u][$at % {inner}u]"
-            position = f"uint $at = {position};"
-        else:
-            position = ""
-        step = f"$D.elements[$e] = {place};"
-        if operation.name == "store":
-            step = f"{place} = $D.elements[$e];"
-        return _statements(f"{text} {head} {{ {position} {step} }}", operands)
+
+        def place(row, column):
+            index = position.replace("@row", row).replace("@column", column)
+            if inner is None:
+                return "", f"$S[{index}]"
+            return f"uint $at = {index};", f"$S[$at / {inner}u][$at % {inner}u]"
+
+        return text, place, operands
 
     def components(self, origin):
         """The column and the row of the matrix origin ``origin``."""
@@ -728,13 +841,17 @@ def _is_zero(node):
     return bool(arguments) and all(_is_zero(argument) for argument in arguments)
 
 
-def _store_mixed_products(program):
-    """Give each product of two component types the form ``simdgroup_multiply(d, a, b)``: MSL's ``*`` needs one type."""
+def _store_results(program):
+    """Give each operation that Metal has only with the matrix it writes that form.
+
+    These are the products of two component types, ``simdgroup_multiply(d, a, b)``, since MSL's ``*`` needs one type,
+    the loads and ``simdgroup_multiply_accumulate(d, a, b, c)``.
+    """
 
     def is_mixed(node):
-        return (
-            isinstance(node, A.CooperativeMatrixOpNode)
-            and node.operation == "multiply"
+        return isinstance(node, A.CooperativeMatrixOpNode) and (
+            _is_value_form(node)
+            or node.operation == "multiply"
             and node.has_mixed_component_types()
         )
 
@@ -758,8 +875,36 @@ def _store_mixed_products(program):
                 written.append(node)
                 continue
             product.arguments.insert(0, target)
+            if product.operation == "load":
+                product.result_type = None
             written.append(A.ExpressionStatementNode(product))
         statements[:] = written
+
+
+def _is_value_load(node):
+    """Whether ``node`` is a load written as the value it reads, ``cooperative_matrix_load<T>(memory, stride)``."""
+    return node.operation == "load" and node.result_type is not None
+
+
+def _is_value_form(node):
+    """Whether ``node`` is a load or an accumulation written as the value it computes."""
+    accumulates = node.operation == "multiply_accumulate" and len(node.arguments) == 3
+    return accumulates or _is_value_load(node)
+
+
+def _needs_lowering(program, target):
+    """Whether a target with matrices of its own lacks a type or an operation of ``program``."""
+    for value in walk_ast_values(program):
+        if isinstance(value, A.CooperativeMatrixOpNode):
+            if value.operation in _ONLY_LOWERED or _is_value_form(value):
+                return True
+        elif target == "metal" and isinstance(value, A.CooperativeMatrixType):
+            size = literal_int(value.rows), literal_int(value.cols)
+            if None not in size and size not in _METAL_SIZES:
+                return True
+            if literal_int(value.rows) and _name(value.element_type) in _INTEGERS:
+                return True
+    return False
 
 
 def keep_native_matrices(program, backend) -> None:
@@ -768,9 +913,19 @@ def keep_native_matrices(program, backend) -> None:
         program.annotations[_NATIVE] = True
 
 
+def is_native(program) -> bool:
+    """Whether the generator declares the matrices of ``program`` itself."""
+    return bool(program.annotations.get(_NATIVE))
+
+
 def lower_subgroup_matrices(program, target) -> None:
     """Write the subgroup matrices of ``program`` as structures that hold every element."""
-    if target == "metal":
-        _store_mixed_products(program)
-    elif not program.annotations.get(_NATIVE) and _applies(program):
-        _Matrices(program, target).run()
+    native = target == "metal" or is_native(program)
+    if native:
+        _store_results(program)
+    if (
+        (not native or _needs_lowering(program, target))
+        and not reads_lanes(program)
+        and matrices_can_be_written(program, target)
+    ):
+        Matrices(program, target).run()

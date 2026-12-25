@@ -1866,7 +1866,7 @@ class TestCudaParser:
         assert launch.blocks == "grid"
         assert launch.threads == "block"
         assert launch.shared_mem == "0"
-        assert launch.stream == "NULL"
+        assert launch.stream == "nullptr"
         assert launch.args == ["params"]
         assert isinstance(ast.functions[0].body[3], FunctionCallNode)
         assert ast.functions[0].body[3].name == "cudaLaunchCooperativeKernel"

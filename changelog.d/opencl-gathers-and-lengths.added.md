@@ -1,0 +1,1 @@
+OpenCL C output writes texture gathers of 2D images and 2D image arrays, takes 16-bit numbers as kernel arguments, and reads the length of a buffer `b` from a kernel argument `uint b_length` that follows the program's own arguments and that the host sets.

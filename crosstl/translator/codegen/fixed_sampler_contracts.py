@@ -1,7 +1,7 @@
 """Write the fixed-sampler records of :mod:`..semantics.fixed_samplers` into a generated artifact.
 
 Each record names a sampler that replaced a fixed sampler state, with the state the host must give it. The generator
-adds the register (HLSL) or descriptor set and binding (SPIR-V) it emitted for that sampler, read back from its own
+adds the register (HLSL, Slang), descriptor set and binding (SPIR-V, Slang) or group and binding (WGSL) it emitted for that sampler, read back from its own
 output, and writes the records the artifact uses as its ``crosstl-fixed-samplers`` header. A sampler the artifact
 uses but does not declare under its recorded name is refused, because a host could not bind its state.
 """
@@ -12,7 +12,7 @@ import json
 import re
 
 from ..artifact_contracts import FIXED_SAMPLER_PREFIX, with_artifact_contract_header
-from ..ast import IdentifierNode
+from ..ast import FunctionNode, IdentifierNode
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..semantics.fixed_samplers import ANNOTATION, fixed_sampler_header
 from ..semantics.rewrite import child_slots, get_child
@@ -24,7 +24,9 @@ __all__ = [
     "parse_fixed_sampler_contract",
     "with_glsl_fixed_samplers",
     "with_hlsl_fixed_samplers",
+    "with_slang_fixed_samplers",
     "with_spirv_fixed_samplers",
+    "with_wgsl_fixed_samplers",
 ]
 
 
@@ -46,7 +48,8 @@ def fixed_sampler_records(ast):
     return [dict(record) for record in annotations.get(ANNOTATION) or []]
 
 
-def _referenced_names(ast):
+def _referenced_names(ast, functions=None):
+    """The identifiers ``ast`` reads, only in the functions named ``functions`` unless that is ``None``."""
     names, stack, seen = set(), [ast], set()
     while stack:
         node = stack.pop()
@@ -58,12 +61,16 @@ def _referenced_names(ast):
         seen.add(id(node))
         if isinstance(node, IdentifierNode):
             names.add(node.name)
+        elif isinstance(node, FunctionNode) and not (
+            functions is None or node.name in functions
+        ):
+            continue
         stack.extend(get_child(node, field, key) for field, key in child_slots(node))
     return names
 
 
-def _used(records, ast):
-    names = _referenced_names(ast)
+def _used(records, ast, functions=None):
+    names = _referenced_names(ast, functions)
     return [record for record in records if record["name"] in names]
 
 
@@ -86,15 +93,54 @@ def with_hlsl_fixed_samplers(code, records, ast):
     return with_artifact_contract_header(code, fixed_sampler_header(resolved))
 
 
-def with_glsl_fixed_samplers(code, records, pairs, ast):
+def with_slang_fixed_samplers(code, records, ast):
+    """Slang ``code`` with the header: the register of each sampler for Direct3D, its set and binding for Vulkan."""
+    resolved = []
+    for record in _used(records, ast):
+        match = re.search(
+            r"\[\[vk::binding\((\d+), (\d+)\)\]\]\s*(?:SamplerState|SamplerComparisonState)\s+"
+            rf"{re.escape(record['name'])}\s*:\s*register\((s\d+)(?:, space(\d+))?\)",
+            code,
+        )
+        if match is None:
+            raise FixedSamplerBindingError("slang", record["name"])
+        binding, group, register, space = match.groups()
+        record.update(binding=int(binding), set=int(group))
+        record.update(register=register, space=int(space or 0))
+        resolved.append(record)
+    if not resolved:
+        return code
+    return with_artifact_contract_header(code, fixed_sampler_header(resolved))
+
+
+def with_wgsl_fixed_samplers(code, records, ast, name_of):
+    """WGSL ``code`` with the header: the group and binding of each sampler, which ``name_of`` spells in WGSL."""
+    resolved = []
+    for record in _used(records, ast):
+        name = name_of(record["name"])
+        match = re.search(
+            rf"@group\((\d+)\) @binding\((\d+)\)\s*var {re.escape(name)}: sampler(?:_comparison)?;",
+            code,
+        )
+        if match is None:
+            raise FixedSamplerBindingError("wgsl", record["name"])
+        record.update(name=name, group=int(match.group(1)), binding=int(match.group(2)))
+        resolved.append(record)
+    if not resolved:
+        return code
+    return with_artifact_contract_header(code, fixed_sampler_header(resolved))
+
+
+def with_glsl_fixed_samplers(code, records, pairs, ast, functions=None):
     """GLSL ``code`` with a ``// crosstl-fixed-samplers:`` header naming the combined uniforms of each sampler.
 
     OpenGL GLSL has no separate samplers: each texture read through a sampler state is a combined uniform
     (:mod:`.sampler_pairs`), and the host binds a sampler object with that state to the uniform's texture unit
-    (OpenGL 4.6 section 8.2). Each record lists those uniforms, with the unit the declaration names.
+    (OpenGL 4.6 section 8.2). Each record lists those uniforms, with the unit the declaration names. A sampler that no
+    function in ``functions``, those the entry points reach, reads belongs to no uniform and needs no state.
     """
     resolved = []
-    for record in _used(records, ast):
+    for record in _used(records, ast, functions):
         uniforms = []
         for pair in pairs or ():
             if pair.get("sampler") != record["name"] or pair["uniform"] in (
@@ -159,7 +205,7 @@ def with_spirv_fixed_samplers(code, records, ast):
 
 
 def parse_fixed_sampler_contract(source):
-    """The fixed-sampler records of an HLSL or SPIR-V assembly artifact, or ``[]`` without any."""
+    """The fixed-sampler records of an artifact, or ``[]`` without any."""
     prefix = FIXED_SAMPLER_PREFIX[len("// ") :]
     for line in source.splitlines():
         text = line.strip()

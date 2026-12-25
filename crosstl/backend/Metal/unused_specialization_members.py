@@ -12,14 +12,19 @@ asks every target to translate a body the source compiler never checked.
 whenever any text outside the removed helpers names it, including a prototype or a qualified ``Sum_cplx::member``
 spelling. Operator members stay as well, because code generation binds them to expressions without naming them. A
 source without an entry point is a library: nothing in it instantiates anything, and its helpers are left as lowered.
+An instantiation of a function template that only such helpers call goes with them: ``And<bool>::atomic_update`` calls
+``mlx_atomic_store_explicit<bool>``, which a kernel that reads ``And<bool>::init`` alone does not need.
 """
 
 import re
 from typing import Any, Dict, List, Set, Tuple
 
+from .value_receiver_calls import functions_called_on_values
+
 _LOWERED_HEADER_RE = re.compile(
     r"(?m)^[ \t]*static[ \t]+inline\b[^;{}()]*?\b(?P<name>[A-Za-z_]\w*)\s*\("
 )
+_EXPLICIT_SPECIALIZATION_RE = re.compile(r"template\s*<\s*>")
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 _QUALIFIED_MEMBER_RE = re.compile(r"\b(?P<owner>[A-Za-z_]\w*)\s*::\s*(?P<member>\w+)")
 _ENTRY_RE = re.compile(
@@ -66,6 +71,29 @@ def _lowered_definitions(
     return definitions
 
 
+def _add_instantiated_functions(
+    preprocessor: Any,
+    code: str,
+    masked: str,
+    definitions: Dict[str, List[Tuple[int, int, str, str]]],
+) -> None:
+    """Add the instantiations of function templates, which a member that goes may be the only one to call."""
+    names = preprocessor._materialized_function_names
+    if not names:
+        return
+    for function in preprocessor._find_non_template_function_definitions(
+        code, preprocessor._find_template_declaration_spans(code)
+    ):
+        start, end = function.span
+        if (
+            function.name in names
+            and function.name not in definitions
+            and not function.name.startswith("operator")
+            and _ENTRY_RE.search(masked[start : function.body_span[0]]) is None
+        ):
+            definitions[function.name] = [(start, end, "", "")]
+
+
 def _implicit_member_call(masked: str, start: int, end: int) -> bool:
     """Whether the identifier at ``masked[start:end]`` is an unqualified call, so names a member of the implicit
     object rather than a member of another object (``a.f()``, ``p->f()``) or a qualified name (``N::f()``).
@@ -99,7 +127,8 @@ def _referencing_definitions(
     by_member: Dict[Tuple[str, str], List[str]] = {}
     for name, entries in definitions.items():
         for _start, _end, specialization, member in entries:
-            by_member.setdefault((specialization, member), []).append(name)
+            if member:
+                by_member.setdefault((specialization, member), []).append(name)
     owner_specializations = {
         name: {specialization for _s, _e, specialization, _m in entries}
         for name, entries in definitions.items()
@@ -136,6 +165,17 @@ def _referencing_definitions(
     return callees, external
 
 
+def _without_templates(preprocessor: Any, masked: str) -> str:
+    """``masked`` with blanks for its templates, except explicit specializations, which are concrete code."""
+    parts, position = [], 0
+    for start, end in preprocessor._find_template_declaration_spans(masked):
+        if start < position or _EXPLICIT_SPECIALIZATION_RE.match(masked, start):
+            continue
+        parts += [masked[position:start], " " * (end - start)]
+        position = end
+    return "".join([*parts, masked[position:]])
+
+
 def prune_unreferenced_specialization_members(preprocessor: Any, code: str) -> str:
     """Remove lowered specialization members that the translated program never uses."""
     specializations = sorted(
@@ -148,6 +188,7 @@ def prune_unreferenced_specialization_members(preprocessor: Any, code: str) -> s
     if _ENTRY_RE.search(masked) is None:
         return code
     definitions = _lowered_definitions(preprocessor, masked, specializations)
+    _add_instantiated_functions(preprocessor, code, masked, definitions)
     if not definitions:
         return code
     spans = sorted(
@@ -158,6 +199,18 @@ def prune_unreferenced_specialization_members(preprocessor: Any, code: str) -> s
     if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
         return code
     callees, external = _referencing_definitions(masked, definitions, spans)
+    # Code generation finds the member that ``(a + b).norm()`` names once it knows the type of the value. A call in a
+    # template is no use yet: its instantiations name what they call.
+    called_from = _without_templates(preprocessor, masked)
+    outside, position = [], 0
+    for start, end, name in spans:
+        outside.append(called_from[position:start])
+        position = end
+        callees[name].update(
+            functions_called_on_values(called_from[start:end], definitions)
+        )
+    outside.append(called_from[position:])
+    external.update(functions_called_on_values("".join(outside), definitions))
     # A helper is live when code outside the helpers names it, or when a live helper does.
     live: Set[str] = set()
     pending = sorted(external)

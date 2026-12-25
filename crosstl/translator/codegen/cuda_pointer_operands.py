@@ -21,11 +21,13 @@ An operand that is neither an address, a pointer nor an assignable value, a ``bo
 from __future__ import annotations
 
 from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode, UnaryOpNode
+from .pointer_device_memory import pointer_device_memory_call
 
 __all__ = [
     "POINTER_OPERAND_FUNCTIONS",
     "cuda_pointer_operand_call",
     "hip_pointer_operand_call",
+    "pointer_address",
     "pointer_operand_arguments",
 ]
 
@@ -39,6 +41,8 @@ POINTER_OPERAND_FUNCTIONS = {
 }
 _STORES = frozenset({"__stcg", "__stcs", "__stwb", "__stwt"})
 _ASSIGNABLE = (IdentifierNode, MemberAccessNode, ArrayAccessNode)
+# The integers as wide as a pointer, as CrossGL spells ``uintptr_t`` and ``intptr_t``.
+_ADDRESS_TYPES = frozenset({"u64", "i64", "uint64", "int64", "uint64_t", "int64_t"})
 _BOOL_TYPES = frozenset({"bool"})
 
 
@@ -111,3 +115,17 @@ def hip_pointer_operand_call(codegen, func_name, raw_args, args, refusal):
     else:
         target = text
     return f"({target} = {args[1]})"
+
+
+def pointer_address(codegen, func_name, raw_args, args):
+    """``u64(p)`` of a pointer ``p``: its address, which C++ reads with ``reinterpret_cast`` (C++17 [expr.reinterpret.cast]).
+
+    A read or write of device memory at an address (:mod:`..semantics.device_addresses`) is the way back. Returns
+    ``None`` for any other call.
+    """
+    if func_name not in _ADDRESS_TYPES or len(raw_args) != 1:
+        return pointer_device_memory_call(codegen, func_name, raw_args)
+    operand = _type_text(codegen, raw_args[0])
+    if not (operand.endswith(("*", "[]")) or operand.startswith("ptr<")):
+        return None
+    return f"reinterpret_cast<{codegen.map_type(func_name)}>({args[0]})"

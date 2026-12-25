@@ -207,3 +207,30 @@ def test_bit_conversions_of_halves(tmp_path):
         assert words[2 * index] == half_bits(single), single
         half = struct.unpack("<e", struct.pack("<H", bits & 0xFFFF))[0]
         assert words[2 * index + 1] == word(half), hex(bits)
+
+
+def test_wgsl_converts_the_operands_and_results_of_packed_dot_products(tmp_path):
+    source = """
+    RWStructuredBuffer<uint> words : register(u0);
+    RWStructuredBuffer<int> signs : register(u1);
+    [numthreads(1, 1, 1)]
+    void main(uint3 id : SV_DispatchThreadID) {
+        uint u = id.x;
+        int k = signs[0];
+        words[0] = dot4add_i8packed(u, 2u, -5);
+        words[1] = dot4add_u8packed(u, k, k);
+        words[2] = dot4add_i8packed(u, u, u);
+        signs[1] = dot4add_u8packed(u, 2u, 5);
+        signs[2] = dot4add_i8packed(u, u, k);
+        words[3] = asuint(dot4add_i8packed(u, u, k) * 0.5);
+    }
+    """
+    code = translate(tmp_path, "wgsl", source)
+    assert "u32((-5 + dot4I8Packed(u, 2u)))" in code
+    assert "= (u32(k) + dot4U8Packed(u, u32(k)));" in code
+    assert "u32((i32(u) + dot4I8Packed(u, u)))" in code
+    assert "i32((5 + dot4U8Packed(u, 2u)))" in code
+    assert "= (k + dot4I8Packed(u, u));" in code
+    if validators.available("wgsl"):
+        verdict = validators.validate("wgsl", code, "compute")
+        assert verdict.accepted, verdict.log + code

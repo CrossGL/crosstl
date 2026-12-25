@@ -39,7 +39,14 @@ __all__ = [
 ]
 
 _FLOAT_COMPONENTS = {"float", "half"}
-_LANE_LOOP_COMPONENTS = _FLOAT_COMPONENTS | {"int", "uint", "short", "ushort"}
+_LANE_LOOP_COMPONENTS = _FLOAT_COMPONENTS | {
+    "int",
+    "uint",
+    "short",
+    "ushort",
+    "char",
+    "uchar",
+}
 
 _COMBINE = {
     "sum": "result + other",

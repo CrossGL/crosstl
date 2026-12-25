@@ -1744,6 +1744,80 @@ static inline int32_t crosstl_directx_native_loader_create_pipeline(
     }
 }
 
+template <typename Integer>
+static inline bool crosstl_directx_native_loader_integer_text(
+    const CrossTLNativeLoaderSpecializationRequest *request,
+    const wchar_t *suffix,
+    std::wstring *value_out) {
+    Integer value = 0;
+    if (request->payload_size_bytes != sizeof(value)) {
+        return false;
+    }
+    std::memcpy(&value, request->payload, sizeof(value));
+    if (std::numeric_limits<Integer>::is_signed &&
+        value == std::numeric_limits<Integer>::min()) {
+        // The digits of the least value are not a literal of its type.
+        *value_out = L"(-" + std::to_wstring(std::numeric_limits<Integer>::max()) +
+                     suffix + L" - 1)";
+    } else {
+        *value_out = std::to_wstring(value) + suffix;
+    }
+    return true;
+}
+
+template <typename Real>
+static inline bool crosstl_directx_native_loader_real_text(
+    Real value, const char *suffix, std::wstring *value_out) {
+    if (!std::isfinite(value)) {
+        return false;
+    }
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::setprecision(std::numeric_limits<Real>::max_digits10) << value;
+    std::string encoded = stream.str();
+    if (encoded.find('.') == std::string::npos &&
+        encoded.find('e') == std::string::npos &&
+        encoded.find('E') == std::string::npos) {
+        encoded += ".0";
+    }
+    encoded += suffix;
+    value_out->assign(encoded.begin(), encoded.end());
+    return true;
+}
+
+template <typename Real>
+static inline bool crosstl_directx_native_loader_float_text(
+    const CrossTLNativeLoaderSpecializationRequest *request,
+    const char *suffix,
+    std::wstring *value_out) {
+    Real value = 0;
+    if (request->payload_size_bytes != sizeof(value)) {
+        return false;
+    }
+    std::memcpy(&value, request->payload, sizeof(value));
+    return crosstl_directx_native_loader_real_text(value, suffix, value_out);
+}
+
+static inline bool crosstl_directx_native_loader_half_text(
+    const CrossTLNativeLoaderSpecializationRequest *request,
+    std::wstring *value_out) {
+    uint16_t bits = 0u;
+    if (request->payload_size_bytes != sizeof(bits)) {
+        return false;
+    }
+    std::memcpy(&bits, request->payload, sizeof(bits));
+    int exponent = (bits >> 10) & 0x1f;
+    int significand = bits & 0x3ff;
+    if (exponent == 0x1f) {
+        return false;
+    }
+    float value = exponent == 0
+                      ? std::ldexp((float)significand, -24)
+                      : std::ldexp((float)(significand + 0x400), exponent - 25);
+    return crosstl_directx_native_loader_real_text(
+        (bits & 0x8000) != 0 ? -value : value, "f", value_out);
+}
+
 static inline int32_t crosstl_directx_native_loader_specialization_value(
     CrossTLDirectXNativeLoaderContext *context,
     const CrossTLNativeLoaderSpecializationDescriptor *descriptor,
@@ -1783,51 +1857,52 @@ static inline int32_t crosstl_directx_native_loader_specialization_value(
         *value_out = value ? L"true" : L"false";
         return CROSSTL_DIRECTX_NATIVE_LOADER_OK;
     }
-    if (request->payload_size_bytes != sizeof(uint32_t)) {
-        return crosstl_directx_native_loader_fail(
-            context,
-            CROSSTL_DIRECTX_NATIVE_LOADER_SPECIALIZATION_PAYLOAD_INVALID);
-    }
+    bool decoded = false;
+    bool supported = true;
     if (crosstl_directx_native_loader_ascii_equal(
             descriptor->type_name, "int32")) {
-        int32_t value = 0;
-        std::memcpy(&value, request->payload, sizeof(value));
-        if (value == std::numeric_limits<int32_t>::min()) {
-            *value_out = L"(-2147483647 - 1)";
-        } else {
-            *value_out = std::to_wstring(value);
-        }
-        return CROSSTL_DIRECTX_NATIVE_LOADER_OK;
+        decoded = crosstl_directx_native_loader_integer_text<int32_t>(
+            request, L"", value_out);
+    } else if (crosstl_directx_native_loader_ascii_equal(
+                   descriptor->type_name, "uint32")) {
+        decoded = crosstl_directx_native_loader_integer_text<uint32_t>(
+            request, L"u", value_out);
+    } else if (crosstl_directx_native_loader_ascii_equal(
+                   descriptor->type_name, "int16")) {
+        decoded = crosstl_directx_native_loader_integer_text<int16_t>(
+            request, L"", value_out);
+    } else if (crosstl_directx_native_loader_ascii_equal(
+                   descriptor->type_name, "uint16")) {
+        decoded = crosstl_directx_native_loader_integer_text<uint16_t>(
+            request, L"u", value_out);
+    } else if (crosstl_directx_native_loader_ascii_equal(
+                   descriptor->type_name, "int64")) {
+        decoded = crosstl_directx_native_loader_integer_text<int64_t>(
+            request, L"ll", value_out);
+    } else if (crosstl_directx_native_loader_ascii_equal(
+                   descriptor->type_name, "uint64")) {
+        decoded = crosstl_directx_native_loader_integer_text<uint64_t>(
+            request, L"ull", value_out);
+    } else if (crosstl_directx_native_loader_ascii_equal(
+                   descriptor->type_name, "float32")) {
+        decoded = crosstl_directx_native_loader_float_text<float>(
+            request, "f", value_out);
+    } else if (crosstl_directx_native_loader_ascii_equal(
+                   descriptor->type_name, "float16")) {
+        decoded = crosstl_directx_native_loader_half_text(request, value_out);
+    } else if (crosstl_directx_native_loader_ascii_equal(
+                   descriptor->type_name, "float64")) {
+        decoded = crosstl_directx_native_loader_float_text<double>(
+            request, "L", value_out);
+    } else {
+        supported = false;
     }
-    if (crosstl_directx_native_loader_ascii_equal(
-            descriptor->type_name, "uint32")) {
-        uint32_t value = 0u;
-        std::memcpy(&value, request->payload, sizeof(value));
-        *value_out = std::to_wstring(value) + L"u";
-        return CROSSTL_DIRECTX_NATIVE_LOADER_OK;
-    }
-    if (crosstl_directx_native_loader_ascii_equal(
-            descriptor->type_name, "float32")) {
-        float value = 0.0f;
-        std::memcpy(&value, request->payload, sizeof(value));
-        if (!std::isfinite(value)) {
-            return crosstl_directx_native_loader_fail(
-                context,
-                CROSSTL_DIRECTX_NATIVE_LOADER_SPECIALIZATION_PAYLOAD_INVALID);
-        }
-        std::ostringstream stream;
-        stream.imbue(std::locale::classic());
-        stream << std::setprecision(std::numeric_limits<float>::max_digits10)
-               << value;
-        std::string encoded = stream.str();
-        if (encoded.find('.') == std::string::npos &&
-            encoded.find('e') == std::string::npos &&
-            encoded.find('E') == std::string::npos) {
-            encoded += ".0";
-        }
-        encoded += "f";
-        value_out->assign(encoded.begin(), encoded.end());
-        return CROSSTL_DIRECTX_NATIVE_LOADER_OK;
+    if (supported) {
+        return decoded
+                   ? CROSSTL_DIRECTX_NATIVE_LOADER_OK
+                   : crosstl_directx_native_loader_fail(
+                         context,
+                         CROSSTL_DIRECTX_NATIVE_LOADER_SPECIALIZATION_PAYLOAD_INVALID);
     }
     return crosstl_directx_native_loader_fail(
         context,

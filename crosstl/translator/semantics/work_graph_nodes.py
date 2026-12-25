@@ -108,6 +108,13 @@ BARRIER_FLAGS = frozenset(
 )
 DISPATCH_GRID = "SV_DispatchGrid"
 TRACK_RW_INPUT_SHARING = "node_track_rw_input_sharing"
+# Every word a work-graph construct is recognized by: a program with none of them has no node stage either.
+WORK_GRAPH_NAMES = (
+    WORK_GRAPH_TYPES
+    | NODE_FUNCTIONS
+    | BARRIER_FLAGS
+    | {DISPATCH_GRID, TRACK_RW_INPUT_SHARING, A.ShaderStage.NODE.value}
+)
 _GRID_ATTRIBUTES = ("node_dispatch_grid", "node_max_dispatch_grid")
 _THREAD_GROUP_ATTRIBUTES = ("numthreads", "workgroup_size", "local_size")
 _ARRAY_ONLY_ATTRIBUTES = ("node_array_size", "unbounded_sparse_nodes")
@@ -193,6 +200,9 @@ def _attribute_names(node):
     ]
 
 
+_CONSTRUCT_NODES = (A.NamedType, A.FunctionCallNode, A.IdentifierNode, A.AttributeNode)
+
+
 def _construct(node) -> str:
     """The work-graph construct ``node`` names, or an empty string."""
     if isinstance(node, A.NamedType) and node.name in WORK_GRAPH_TYPES:
@@ -220,7 +230,7 @@ def _walk_with_attributes(root):
 def _first_construct(roots):
     for root in roots:
         for node in _walk_with_attributes(root):
-            found = _construct(node)
+            found = _construct(node) if isinstance(node, _CONSTRUCT_NODES) else ""
             if found:
                 return found, node
     return "", None

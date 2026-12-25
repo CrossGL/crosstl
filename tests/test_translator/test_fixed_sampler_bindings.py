@@ -24,6 +24,7 @@ from crosstl.translator.semantics.fixed_samplers import (
 from crosstl.translator.semantics.sampler_states import (
     FixedSamplerStateUnsupportedError,
 )
+from tools.coverage import validators
 
 SAMPLERS = """#include <metal_stdlib>
 using namespace metal;
@@ -245,13 +246,26 @@ def hlsl_function(hlsl, name):
 
 
 @pytest.mark.parametrize("backend", ["directx", "vulkan"])
-def test_pixel_coordinates_are_refused(tmp_path, backend):
+def test_pixel_coordinates_in_a_helper_are_refused(tmp_path, backend):
+    helper = "static float4 read(texture2d<float> t, sampler s, float2 p) { return t.sample(s, p); }\n"
+    source = PIXEL.replace(
+        "using namespace metal;", "using namespace metal;\n" + helper
+    )
+    source = source.replace("tex.sample(", "read(tex, ")
     with pytest.raises(FixedSamplerCoordinatesUnsupportedError) as raised:
-        _translate(tmp_path, PIXEL, backend)
+        _translate(tmp_path, source, backend)
     assert (
         raised.value.project_diagnostic_code
         == f"project.translate.{backend}-unnormalized-sampler-coordinates-unsupported"
     )
+
+
+def test_a_sample_at_pixel_coordinates_is_a_fetch(tmp_path):
+    hlsl = _translate(tmp_path, PIXEL, "directx")
+    assert "tex.Load(" in hlsl
+    assert "SamplerState" not in hlsl
+    _compile_hlsl(tmp_path, hlsl)
+    _assemble(tmp_path, _translate(tmp_path, PIXEL, "vulkan"))
 
 
 def _validate_glsl(tmp_path, glsl):
@@ -344,9 +358,33 @@ def test_gles_keeps_version_first_above_the_fixed_sampler_record(tmp_path):
     _validate_glsl(tmp_path, glsl)
 
 
-def test_webgl_still_refuses_fixed_sampler_state(tmp_path):
-    with pytest.raises(FixedSamplerStateUnsupportedError):
-        _translate(tmp_path, SAMPLERS, "webgl")
+def test_webgl_binds_a_sampler_without_a_border(tmp_path):
+    border = "mip_filter::linear, address::clamp_to_border"
+    with pytest.raises(FixedSamplerStateUnsupportedError, match="address no border"):
+        source = SAMPLERS.replace(
+            "compare_func::less, address::clamp_to_border", border
+        )
+        _translate(
+            tmp_path,
+            source.replace(
+                "sample_compare(compare, in.uv, 0.5)", "sample(compare, in.uv)"
+            ),
+            "webgl",
+        )
+    # The comparison reads one texel of level 0, or the border's value, so it needs no sampler with a border.
+    webgl = _translate(tmp_path, SAMPLERS, "webgl")
+    assert re.search(r"texelFetch\(\s*depth,", webgl)
+    states = {
+        uniform["uniform"]: record["state"]
+        for record in parse_fixed_sampler_contract(webgl)
+        for uniform in record["uniforms"]
+    }
+    assert "mirrored_repeat" in {
+        value for state in states.values() for value in map(str, state.values())
+    }
+    for uniform in states:
+        assert re.search(rf"uniform \w+ {uniform};", webgl)
+    _validate_glsl(tmp_path, webgl)
 
 
 KEYWORD_NAMED_SAMPLER = """#include <metal_stdlib>
@@ -368,3 +406,126 @@ def test_hlsl_keeps_the_record_of_a_sampler_renamed_from_a_keyword(tmp_path):
     assert re.search(r"SamplerState linear_ : register\(s0\);", hlsl), hlsl
     assert records["linear_"]["register"] == "s0"
     assert records["linear_"]["state"]["mag_filter"] == "linear"
+
+
+UNUSED = """#include <metal_stdlib>
+using namespace metal;
+static float shadow(depth2d<float> map, float2 uv, float z) {
+    constexpr sampler less(filter::linear, compare_func::less);
+    return map.sample_compare(less, uv, z);
+}
+fragment float4 shade(float4 position [[position]], texture2d<float> tex [[texture(0)]]) {
+    constexpr sampler s(filter::linear);
+    return tex.sample(s, position.xy);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["opengl", "gles"])
+def test_glsl_needs_no_state_for_a_sampler_of_an_unused_function(tmp_path, target):
+    path = tmp_path / "unused.metal"
+    path.write_text(UNUSED, encoding="utf-8")
+    code = crosstl.translate(str(path), target, format_output=False)
+    (record,) = parse_fixed_sampler_contract(code)
+    assert record["name"] == "s"
+    assert [uniform["uniform"] for uniform in record["uniforms"]] == ["tex"]
+
+
+def _accepted(language, code):
+    if validators.available(language):
+        verdict = validators.validate(language, code, "fragment")
+        assert verdict.accepted, verdict.log
+
+
+def test_wgsl_binds_each_fixed_sampler_after_the_other_resources(tmp_path):
+    source = SAMPLERS.replace("address::clamp_to_border", "address::repeat")
+    code = _translate(tmp_path, source.replace("fallback", "filter"), "wgsl")
+    records = _records(code)
+    assert list(records) == [
+        "linearRepeat",
+        "filter_",
+        "compare",
+        "crosstl_fixed_sampler_0",
+    ]
+    for name, record in records.items():
+        kind = "sampler_comparison" if name == "compare" else "sampler"
+        place = f"@group({record['group']}) @binding({record['binding']})"
+        assert f"{place}\nvar {name}: {kind};" in code
+    assert records["linearRepeat"]["state"]["max_anisotropy"] == 8
+    assert "@group(0) @binding(2)\nvar user: sampler;" in code
+    _accepted("wgsl", code)
+
+
+def test_slang_binds_each_fixed_sampler_for_both_apis(tmp_path):
+    code = _translate(tmp_path, SAMPLERS, "slang")
+    records = _records(code)
+    assert [record["register"] for record in records.values()] == [
+        "s1",
+        "s2",
+        "s3",
+        "s4",
+    ]
+    for name, record in records.items():
+        kind = "SamplerComparisonState" if name == "compare" else "SamplerState"
+        place = f"[[vk::binding({record['binding']}, {record['set']})]]"
+        assert f"{place} {kind} {name} : register({record['register']})" in code
+    assert "SamplerState user : register(s0)" in code
+    _accepted("slang", code)
+
+
+def test_a_wgsl_helper_with_a_sampler_of_its_own_takes_no_other(tmp_path):
+    code = _translate(tmp_path, SHADOWED, "wgsl")
+    assert "fn blurred(tex: texture_2d<f32>, uv: vec2<f32>)" in code
+    assert "tex_sampler" not in code
+    assert len(_records(code)) == 2
+    _accepted("wgsl", code)
+
+
+def test_wgsl_helpers_keep_the_samplers_they_read_through(tmp_path):
+    source = """#version 450
+layout(binding = 0) uniform sampler2D a;
+layout(binding = 1) uniform texture2D b;
+layout(binding = 2) uniform sampler s;
+layout(binding = 3) uniform sampler2D c;
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 o;
+vec4 sampled(sampler2D t, vec2 p) { return texture(t, p); }
+vec4 passed(sampler2D t, vec2 p) { return sampled(t, p) * texelFetch(t, ivec2(0), 0); }
+vec4 explicit_(texture2D t, sampler z, vec2 p) { return texture(sampler2D(t, z), p); }
+vec4 fetched(sampler2D t) { return texelFetch(t, ivec2(0), 0); }
+void main() { o = passed(a, uv) + explicit_(b, s, uv) + fetched(c); }
+"""
+    path = tmp_path / "shader.frag"
+    path.write_text(source, encoding="utf-8")
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    assert "passed(a, a_sampler, " in code
+    assert "explicit_(b, s, " in code
+    assert "fetched(c)" in code
+    assert "b_sampler" not in code and "c_sampler" not in code
+    _accepted("wgsl", code)
+
+
+@pytest.mark.parametrize("target", ["wgsl", "slang"])
+def test_reads_no_host_sampler_makes_are_fetches(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+constexpr sampler pixels(coord::pixel, filter::linear);
+fragment float4 shade(float4 at [[position]], texture2d<uint> ids [[texture(0)]],
+                      texture2d<float> tex [[texture(1)]]) {
+    constexpr sampler nearest;
+    return float4(ids.sample(nearest, at.xy)) + tex.sample(pixels, at.xy);
+}
+"""
+    code = _translate(tmp_path, source, target)
+    assert "crosstl-fixed-samplers" not in code
+    _accepted(target, code)
+
+
+def test_a_border_in_wgsl_is_fetched_or_refused(tmp_path):
+    code = _translate(tmp_path, SAMPLERS, "wgsl")
+    assert "compare" not in _records(code)
+    _accepted("wgsl", code)
+    filtered = "compare_func::less, mip_filter::linear, address::clamp_to_border"
+    source = SAMPLERS.replace("compare_func::less, address::clamp_to_border", filtered)
+    with pytest.raises(FixedSamplerStateUnsupportedError, match="WebGPU samplers"):
+        _translate(tmp_path, source, "wgsl")

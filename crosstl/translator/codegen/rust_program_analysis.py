@@ -53,6 +53,7 @@ from .rust_gpu_layouts import (
     layout_mismatch,
     storage_buffer_rule,
 )
+from .rust_gpu_spelling import GLAM_MATRIX
 from .rust_gpu_storage import PADDED_ELEMENTS
 from .rust_gpu_workgroup_size import workgroup_size_infos
 from .rust_resource_bindings import (
@@ -888,7 +889,8 @@ class RustProgramAnalysisMixin:
     def rust_type_default_derive_supported(self, rust_type):
         array_type = self.parse_rust_array_type(str(rust_type))
         if array_type is None:
-            return True
+            # The default of a glam matrix is the identity, and a structure's default is zero.
+            return GLAM_MATRIX.fullmatch(str(rust_type)) is None
         element_type, size = array_type
         if size is not None:
             try:

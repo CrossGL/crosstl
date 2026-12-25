@@ -36,6 +36,8 @@ from .structured_layouts import (
     MOJO_TARGETS,
     RUST_TARGETS,
     StructuredLayoutUnsupportedError,
+    element_stride,
+    exceeds_direct3d_element,
     holds_boolean,
     layouts_agree,
 )
@@ -47,6 +49,7 @@ _TARGET_RULES = {
     "metal": "metal",
     **{target: "hlsl" for target in sorted(HLSL_TARGETS)},
     **{target: "mojo" for target in sorted(MOJO_TARGETS)},
+    "opencl": "opencl",
     **{target: "rust" for target in sorted(RUST_TARGETS)},
 }
 TARGETS = frozenset(_TARGET_RULES)
@@ -84,6 +87,9 @@ def _element_type(declaration, rules):
     type_node = getattr(declaration, "var_type", None) or getattr(
         declaration, "param_type", None
     )
+    while isinstance(type_node, A.ArrayType):
+        # Every buffer of an array holds the same elements.
+        type_node = type_node.element_type
     if isinstance(type_node, A.PointerType):
         space = str(getattr(type_node, "address_space", None) or "")
         if "buffer" in _qualifiers(declaration) or space == "device":
@@ -121,10 +127,12 @@ def mark_default_buffer_layouts(program, target) -> int:
             continue
         context = f"buffer {getattr(declaration, 'name', '')}"
         try:
-            if holds_boolean(program, element, context, cache) or layouts_agree(
-                program, element, "std430", rules, context, cache
-            ):
+            if holds_boolean(program, element, context, cache):
                 continue
+            if layouts_agree(program, element, "std430", rules, context, cache):
+                stride = element_stride(program, element, "std430", context, cache)
+                if rules != "hlsl" or not exceeds_direct3d_element(stride):
+                    continue
         except StructuredLayoutUnsupportedError:
             continue
         declaration.attributes = list(

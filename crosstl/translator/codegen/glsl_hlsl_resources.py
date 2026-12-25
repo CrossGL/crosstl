@@ -85,7 +85,7 @@ class GLSLHlslResourceMixin:
         depend on declaration order. Overlapping registers of one class remain
         errors.
         """
-        source_ranges = {}
+        source_ranges, aliased = {}, {}
         ordered = sorted(
             deferred,
             key=lambda entry: (
@@ -107,9 +107,13 @@ class GLSLHlslResourceMixin:
                 )
             except ValueError as error:
                 raise HlslRegisterOverlapError(str(error)) from error
-            target = self.next_available_resource_binding_from(
-                used_bindings, namespace, register_index, count
-            )
+            target = aliased.get((namespace, register))
+            if target is None:
+                target = self.next_available_resource_binding_from(
+                    used_bindings, namespace, register_index, count
+                )
+            if name in self.aliased_buffer_names:
+                aliased[namespace, register] = target
             self.reserve_resource_binding_range(
                 used_bindings, "OpenGL", namespace, target, count, name
             )

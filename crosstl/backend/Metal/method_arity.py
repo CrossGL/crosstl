@@ -53,6 +53,38 @@ def accepts_argument_count(
     return required <= count <= total
 
 
+_NAMED_PARAMETER_RE = re.compile(
+    r"(?P<type>.*[\s*&>])(?P<name>[A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*", re.DOTALL
+)
+_TYPE_WORDS = frozenset(
+    "const volatile device constant thread threadgroup coherent unsigned signed struct typename".split()
+)
+_INTEGER_WORDS = frozenset({"int", "short", "long", "char"})
+
+
+def with_every_parameter_named(parameters: list[str]) -> list[str]:
+    """The declarations of ``parameters``, with a name for each that has none.
+
+    A function that hands its parameters on needs a name for the ``uint32_t`` of ``operator()(T value, uint32_t)``.
+    """
+    named = []
+    for index, parameter in enumerate(parameters):
+        declaration = re.sub(r"\[\[.*?\]\]", " ", parameter, flags=re.DOTALL).strip()
+        match = _NAMED_PARAMETER_RE.fullmatch(declaration)
+        words = match.group("type").split() if match is not None else []
+        if (
+            match is None
+            or set(words) <= _TYPE_WORDS
+            and (
+                match.group("name") in _INTEGER_WORDS
+                or not {"unsigned", "signed"} & set(words)
+            )
+        ) and re.fullmatch(r"[\w\s:<>,*&]+", declaration):
+            parameter = f"{declaration} unnamed_{index}"
+        named.append(parameter)
+    return named
+
+
 _DROPPABLE_ARGUMENT_RE = re.compile(
     r"(?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*"
     r"(?:\s*<[^;{}()]*>)?\s*(?:\{\s*\}|\(\s*\))?"

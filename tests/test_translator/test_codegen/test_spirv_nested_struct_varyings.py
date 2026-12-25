@@ -101,9 +101,9 @@ def test_metal_nested_stage_in_structs_flatten_to_distinct_locations(tmp_path):
     assembly = crosstl.translate(str(path), backend="vulkan")
 
     locations = _locations(assembly)
-    assert locations["CrossGL_fragment_input_in_v_normal"] == 0
-    assert locations["CrossGL_fragment_input_in_v_uv"] == 1
-    assert locations["CrossGL_fragment_input_in_p_color"] == 2
+    assert locations["CrossGL_fragment_input_in__interface_normal"] == 0
+    assert locations["CrossGL_fragment_input_in__interface_uv"] == 1
+    assert locations["CrossGL_fragment_input_in__interface_color"] == 2
     assert "BuiltIn FragCoord" in assembly
     assert not any("position" in name for name in locations)
     _validate(tmp_path, assembly)

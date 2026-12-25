@@ -96,7 +96,12 @@ class OpenGLNumericConversionMixin:
                 "constructor-arguments-have-side-effects",
             )
         if not arguments:
-            return self.glsl_registered_default_struct_construction(expr, constructor)
+            registered = self.glsl_registered_default_struct_construction(
+                expr, constructor
+            )
+            return registered or self.glsl_value_initialized_expression(
+                expr, constructor
+            )
         if len(arguments) != 1:
             return None
 
@@ -409,6 +414,13 @@ class OpenGLNumericConversionMixin:
             return types[0]
         common = self._glsl_common_floating_operand(infos)
         return types[0] if common is None else types[infos.index(common)]
+
+    def glsl_is_narrow_element(self, vtype):
+        """Whether a pointer to ``vtype`` points at a value held in a wider GLSL type, which its uses must know."""
+        return (
+            self.glsl_narrow_float_width(vtype) is not None
+            or self.glsl_narrow_integer_contract(vtype) is not None
+        )
 
     def glsl_narrow_float_width(self, vtype):
         return self.glsl_half_width(vtype) or self.glsl_bfloat_width(vtype)
@@ -932,7 +944,7 @@ class OpenGLNumericConversionMixin:
                 source_element = binding.get("source_element_type")
                 return (
                     source_element
-                    if self.glsl_narrow_float_width(source_element) is not None
+                    if self.glsl_is_narrow_element(source_element)
                     else binding["element_type"]
                 )
 

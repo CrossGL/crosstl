@@ -650,7 +650,7 @@ class TestHipCodeGen:
         result = codegen.generate(ast)
 
         assert (
-            "verificationPathMatrix = " "ptr<u32>(malloc(((numNodes * numNodes) * 4)));"
+            "verificationPathMatrix = " "((u32*)(malloc(((numNodes * numNodes) * 4))));"
         ) in result
 
     def test_public_rocm_bandwidth_enum_class_conversion(self):
@@ -3625,7 +3625,7 @@ class TestHipCodeGen:
         result = codegen.generate(ast)
 
         assert (
-            "// Kernel launch: scale<float><<<vec3<u32>(1, 1, 1), "
+            "// Kernel launch: scale_float<<<vec3<u32>(1, 1, 1), "
             "vec3<u32>(32, 1, 1)>>>()" in result
         )
         assert "// Arguments: data, 2.0f" in result
@@ -3858,7 +3858,7 @@ class TestHipCodeGen:
         assert (
             result.count(
                 "// HIP driver launch kernel ex: config: driverConfig, "
-                "function: function, params: args, extra: NULL"
+                "function: function, params: args, extra: nullptr"
             )
             == 2
         )
@@ -3887,7 +3887,7 @@ class TestHipCodeGen:
         assert (
             "// HIP extended module launch kernel: function: function, "
             "global work size: (512, 1, 1), local work size: (64, 1, 1), "
-            "shared memory: 0, stream: stream, params: args, extra: NULL, "
+            "shared memory: 0, stream: stream, params: args, extra: nullptr, "
             "start event: startEvent, stop event: stopEvent, "
             "flags: hipExtAnyOrderLaunch"
         ) in result
@@ -4112,7 +4112,7 @@ class TestHipCodeGen:
         result = codegen.generate(ast)
 
         assert (
-            "// Kernel launch: scale<float><<<vec3<u32>(1, 1, 1), "
+            "// Kernel launch: scale_float<<<vec3<u32>(1, 1, 1), "
             "vec3<u32>(32, 1, 1), 0, 0>>>()" in result
         )
         assert "// Arguments: data, 2.0f" in result
@@ -5196,7 +5196,7 @@ class TestHipCodeGen:
         ) in result
         assert (
             "// HIP batched 3D memory copy: count: 1, operations: (&batch3DOp), "
-            "fail index output: failIndex, flags: 0u, stream: stream"
+            "fail index output: failIndex, flags: 0ul, stream: stream"
         ) in result
         assert "// HIP 3D peer memory copy: params: peerCopyParams" in result
         assert (
@@ -6595,7 +6595,7 @@ class TestHipCodeGen:
         ) in result
         assert (
             "// HIP batched 3D memory copy: count: 1, operations: batch3DOps, "
-            "fail index output: failIndices[1], flags: 0u, stream: stream"
+            "fail index output: failIndices[1], flags: 0ul, stream: stream"
         ) in result
         assert (
             "// HIP get symbol address: output: symbolPtrs[0], symbol: symbol" in result
@@ -8555,7 +8555,7 @@ class TestHipCodeGen:
         assert (
             "var driverLaunched: bool = ((/* HIP driver launch kernel ex: "
             "config: driverConfig, function: function, params: args, extra: "
-            "NULL */ hipSuccess) == hipSuccess);"
+            "nullptr */ hipSuccess) == hipSuccess);"
         ) in result
         assert (
             "var extendedLaunched: bool = ((/* HIP extended kernel launch: "
@@ -8607,14 +8607,14 @@ class TestHipCodeGen:
         assert (
             "if (((/* HIP extended module launch kernel: function: function, "
             "global work size: (512, 1, 1), local work size: (64, 1, 1), "
-            "shared memory: 0, stream: stream, params: args, extra: NULL, "
+            "shared memory: 0, stream: stream, params: args, extra: nullptr, "
             "start event: startEvent, stop event: stopEvent, flags: "
             "hipExtAnyOrderLaunch */ hipSuccess) == hipSuccess))"
         ) in result
         assert (
             "return (/* HIP HCC module launch kernel: function: function, "
             "global work size: (512, 1, 1), local work size: (64, 1, 1), "
-            "shared memory: 0, stream: stream, params: args, extra: NULL, "
+            "shared memory: 0, stream: stream, params: args, extra: nullptr, "
             "start event: startEvent, stop event: stopEvent, flags: "
             "hipExtAnyOrderLaunch */ hipSuccess);"
         ) in result
@@ -11908,11 +11908,11 @@ class TestHipCodeGen:
         ) in result
         assert (
             "// HIP stream wait value64: stream: stream, address: ptr64, "
-            "value: 11u, flags: hipStreamWaitValueGte"
+            "value: 11ul, flags: hipStreamWaitValueGte"
         ) in result
         assert (
             "// HIP stream write value64: stream: stream, address: ptr64, "
-            "value: 13u, flags: 0"
+            "value: 13ul, flags: 0"
         ) in result
         assert (
             "// HIP stream batch memory op: stream: stream, count: 2, "
@@ -11926,7 +11926,7 @@ class TestHipCodeGen:
         assert (
             "var wrote: bool = "
             "((/* HIP stream write value64: stream: stream, address: ptr64, "
-            "value: 2u, flags: 0 */ hipSuccess) == hipSuccess);"
+            "value: 2ul, flags: 0 */ hipSuccess) == hipSuccess);"
         ) in result
         assert (
             "var selected: hipError_t = "
@@ -17005,7 +17005,7 @@ class TestHipCodeGen:
             "var lid: u32 = (gl_LocalInvocationID.x % int(gl_SubgroupSize));" in result
         )
         assert "var bid: u32 = gl_WorkGroupID.x;" in result
-        assert "var warp_mask: u64 = (1u << lid);" in result
+        assert "var warp_mask: u64 = (1ul << lid);" in result
         assert "std::uint" not in result
         assert "std::size_t" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
@@ -17299,7 +17299,7 @@ class TestHipCodeGen:
         result = codegen.generate(ast)
 
         assert "var x: f32 = f32(i);" in result
-        assert "var p: ptr<f32> = ptr<f32>(input);" in result
+        assert "var p: ptr<f32> = ((f32*)input);" in result
         assert "// HIP memory allocate: data, bytes: (n * 4)" in result
         assert "static_cast" not in result
         assert "const_cast" not in result
@@ -17768,7 +17768,8 @@ class TestHipCodeGen:
         assert "var weights: array<f32, 4> = {1.0f, 2.0f, 3.0f, 4.0f};" in result
         assert "array<f32, 3> taps;" in result
         assert "array<array<f32, 2>, 2> matrix;" in result
-        assert "array<f32, 4> input" in result
+        # A parameter that is declared as an array is a pointer ([dcl.fct]/5).
+        assert "var<storage, read_write> input: array<f32>" in result
         assert "var local: array<f32, 2> = {1.0f, 2.0f};" in result
 
     def test_designated_initializer_conversion(self):
@@ -17795,10 +17796,11 @@ class TestHipCodeGen:
         codegen = HipToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var values: array<i32, 4> = {[2] = 7, [0] = 1};" in result
-        assert "var point: Pair = {.y = 2.0f, .x = 1.0f};" in result
+        assert "var values: array<i32, 4> = i32[4](1, 0, 7, 0);" in result
+        assert "var point: Pair = Pair(1.0f, 2.0f);" in result
         assert (
-            "var points: array<Pair, 2> = " "{[0].y = 2.0f, [1].x = 3.0f};"
+            "var points: array<Pair, 2> = "
+            "Pair[2](Pair(0.0f, 2.0f), Pair(3.0f, 0.0f));"
         ) in result
 
     def test_kernel_pointer_parameters_lower_to_storage_arrays(self):
@@ -17906,14 +17908,14 @@ class TestHipCodeGen:
         assert "var cached: f32 = 1.0f;" in result
         assert "var mask: u32 = 3u;" in result
         assert "var signedMask: i32 = (-1);" in result
-        assert "var wide: i64 = 2;" in result
-        assert "var uwide: u64 = 3u;" in result
+        assert "var wide: i64 = 2l;" in result
+        assert "var uwide: u64 = 3ul;" in result
         assert "out: array<u32>" in result
         assert "@group(0) @binding(1) var<uniform> scale: f32" in result
         assert "@group(0) @binding(2) var<uniform> x: i64" in result
         assert "var local: i32 = 1;" in result
         assert "var idx: u32 = 2u;" in result
-        assert "var y: u64 = 1u;" in result
+        assert "var y: u64 = 1ul;" in result
         assert "var z: i64 = i64(x);" in result
         assert "var tmp: f32 = 0.0f;" in result
 
@@ -18159,7 +18161,7 @@ class TestHipCodeGen:
         assert "var hex: i8 = '\\x7f';" in result
         assert "var oct: i8 = '\\377';" in result
         assert "var p: ptr<i32> = nullptr;" in result
-        assert "var q: ptr<i32> = NULL;" in result
+        assert "var q: ptr<i32> = nullptr;" in result
         assert "return (yes && (!no));" in result
 
     def test_control_flow_and_cast_expression_conversion(self):
@@ -18543,7 +18545,7 @@ class TestHipCodeGen:
         code = """
         class State {
         public:
-            static constexpr int Value = true ? 3 : 4;
+            static constexpr int Value = computed(3);
         };
         int host() { return State::Value; }
         """
@@ -18593,27 +18595,6 @@ class TestHipCodeGen:
         ("name", "records", "helpers", "body", "feature"),
         [
             (
-                "nontrivial-default-constructor",
-                "class State { public: int value; State(): value(7) {} };",
-                "",
-                "State state; output[0]=state.value;",
-                "default constructor",
-            ),
-            (
-                "nontrivial-value-constructor",
-                "class State { public: int value; State(int v): value(v*2) {} };",
-                "",
-                "State state(input[0]); output[0]=state.value;",
-                "constructor",
-            ),
-            (
-                "default-member-initializer",
-                "struct State { int value=11; };",
-                "",
-                "State state; output[0]=state.value;",
-                "default member initializer",
-            ),
-            (
                 "nontrivial-copy-constructor",
                 "class State { public: int value; State(): value(0) {} "
                 "State(const State& other): value(other.value+1) {} };",
@@ -18630,15 +18611,6 @@ class TestHipCodeGen:
                 "right.value=input[1]; "
                 "output[0]=(input[2] ? left : right).get();",
                 "record method call",
-            ),
-            (
-                "custom-conversion-operator",
-                "class State { public: int value; explicit operator int() const "
-                "{ return value+3; } };",
-                "",
-                "State state; state.value=input[0]; "
-                "output[0]=static_cast<int>(state);",
-                "conversion operator",
             ),
             (
                 "base-slicing-parameter",
@@ -18746,7 +18718,7 @@ class TestHipCodeGen:
                     "Flag flag; flag.value=input[0]; if (flag) { output[0]=1; } "
                     "else { output[0]=0; }",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "contextual-bool-while",
@@ -18757,7 +18729,7 @@ class TestHipCodeGen:
                     "Flag flag; flag.value=input[0]; while (flag) { output[0]=1; "
                     "break; }",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "contextual-bool-for",
@@ -18768,7 +18740,7 @@ class TestHipCodeGen:
                     "Flag flag; flag.value=input[0]; for (; flag; ) { output[0]=1; "
                     "break; }",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "contextual-bool-do-while",
@@ -18779,7 +18751,7 @@ class TestHipCodeGen:
                     "Flag flag; flag.value=input[0]; do { output[0]=flag.value; "
                     "flag.value=0; } while (flag);",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "contextual-bool-ternary",
@@ -18790,7 +18762,7 @@ class TestHipCodeGen:
                     "Flag flag; flag.value=input[0]; "
                     "output[0]=flag ? input[1] : input[2];",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "integral-switch",
@@ -18801,7 +18773,7 @@ class TestHipCodeGen:
                     "Index index; index.value=input[0]; switch (index) { case 1: "
                     "output[0]=7; break; default: output[0]=9; }",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "integral-array-index",
@@ -18812,7 +18784,7 @@ class TestHipCodeGen:
                     "int values[2]={input[0],input[1]}; Index index; "
                     "index.value=input[2]; output[0]=values[index];",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "free-plus",
@@ -18823,7 +18795,7 @@ class TestHipCodeGen:
                     "State left{input[0]}; State right{input[1]}; "
                     "output[0]=left+right;",
                 ),
-                "record operator",
+                None,
             ),
             (
                 "free-equality",
@@ -18834,7 +18806,7 @@ class TestHipCodeGen:
                     "State left{input[0]}; State right{input[1]}; "
                     "output[0]=(left==right) ? 1 : 0;",
                 ),
-                "record operator",
+                None,
             ),
             (
                 "member-compound-plus",
@@ -18845,7 +18817,7 @@ class TestHipCodeGen:
                     "State left{input[0]}; State right{input[1]}; left+=right; "
                     "output[0]=left.value;",
                 ),
-                "overloaded operator",
+                None,
             ),
             (
                 "free-compound-plus",
@@ -18856,7 +18828,7 @@ class TestHipCodeGen:
                     "State left{input[0]}; State right{input[1]}; left+=right; "
                     "output[0]=left.value;",
                 ),
-                "record operator",
+                None,
             ),
             (
                 "member-subscript",
@@ -18866,7 +18838,7 @@ class TestHipCodeGen:
                     "",
                     "State state{{input[0],input[1]}}; " "output[0]=state[input[2]&1];",
                 ),
-                "overloaded operator",
+                None,
             ),
             (
                 "const-member-subscript",
@@ -18877,7 +18849,7 @@ class TestHipCodeGen:
                     "const State state{{input[0],input[1]}}; "
                     "output[0]=state[input[2]&1];",
                 ),
-                "overloaded operator",
+                None,
             ),
             (
                 "call-operator",
@@ -18887,7 +18859,7 @@ class TestHipCodeGen:
                     "",
                     "State state{input[0]}; output[0]=state(input[1]);",
                 ),
-                "overloaded operator",
+                None,
             ),
             (
                 "unsigned-bitfield",
@@ -19040,6 +19012,109 @@ class TestHipCodeGen:
                 ),
                 None,
             ),
+            (
+                "nontrivial-default-constructor",
+                hip_record_probe_source(
+                    "class State { public: int value; State(): value(7) {} };",
+                    "",
+                    "State state; output[0]=state.value;",
+                ),
+                None,
+            ),
+            (
+                "nontrivial-value-constructor",
+                hip_record_probe_source(
+                    "class State { public: int value; State(int v): value(v*2) {} };",
+                    "",
+                    "State state(input[0]); output[0]=state.value;",
+                ),
+                None,
+            ),
+            (
+                "default-member-initializer",
+                hip_record_probe_source(
+                    "struct State { int value=11; };",
+                    "",
+                    "State state; output[0]=state.value;",
+                ),
+                None,
+            ),
+            (
+                "custom-assignment",
+                (
+                    "struct State { int value; State& operator=(const State& other) "
+                    "{ value=other.value+1; return *this; } }; "
+                    "__global__ void probe(int* output) { State left{1}; "
+                    "State right{2}; left=right; output[0]=left.value; }"
+                ),
+                None,
+            ),
+            (
+                "overloaded-plus",
+                (
+                    "struct State { int value; int operator+(int other) const "
+                    "{ return value+other+1; } }; __global__ void probe(int* output) "
+                    "{ State state{1}; output[0]=state+1; }"
+                ),
+                None,
+            ),
+            (
+                "nested-default-constructor",
+                (
+                    "class Inner { public: int value; Inner(): value(9) {} }; "
+                    "struct Outer { Inner item; }; __global__ void probe(int* output) "
+                    "{ Outer state; output[0]=state.item.value; }"
+                ),
+                None,
+            ),
+            (
+                "partial-default-member",
+                (
+                    "struct State { int left; int right=9; }; "
+                    "__global__ void probe(int* output) { State state{1}; "
+                    "output[0]=state.right; }"
+                ),
+                None,
+            ),
+            (
+                "custom-conversion-operator",
+                hip_record_probe_source(
+                    "class State { public: int value; explicit operator int() const "
+                    "{ return value+3; } };",
+                    "",
+                    "State state; state.value=input[0]; "
+                    "output[0]=static_cast<int>(state);",
+                ),
+                None,
+            ),
+            (
+                "implicit-conversion-variable",
+                (
+                    "class State { public: int value; operator int() const "
+                    "{ return value+1; } }; __global__ void probe(int* output) "
+                    "{ State state; state.value=1; int value=state; output[0]=value; }"
+                ),
+                None,
+            ),
+            (
+                "implicit-conversion-binary",
+                (
+                    "class State { public: int value; operator int() const "
+                    "{ return value+1; } }; __global__ void probe(int* output) "
+                    "{ State state; state.value=1; output[0]=state+1; }"
+                ),
+                None,
+            ),
+            (
+                "implicit-conversion-return",
+                (
+                    "class State { public: int value; operator int() const "
+                    "{ return value+1; } }; int consume(State state) { return state; } "
+                    "__global__ void probe(int* output) { State state; state.value=1; "
+                    "output[0]=consume(state); }"
+                ),
+                None,
+            ),
         ],
     )
     def test_native_valid_record_operator_and_layout_semantics(
@@ -19155,43 +19230,6 @@ class TestHipCodeGen:
                 "destructor",
             ),
             (
-                "custom-assignment",
-                "struct State { int value; State& operator=(const State& other) "
-                "{ value=other.value+1; return *this; } }; "
-                "__global__ void probe(int* output) { State left{1}; "
-                "State right{2}; left=right; output[0]=left.value; }",
-                "assignment operator",
-            ),
-            (
-                "implicit-conversion-variable",
-                "class State { public: int value; operator int() const "
-                "{ return value+1; } }; __global__ void probe(int* output) "
-                "{ State state; state.value=1; int value=state; output[0]=value; }",
-                "conversion operator",
-            ),
-            (
-                "implicit-conversion-binary",
-                "class State { public: int value; operator int() const "
-                "{ return value+1; } }; __global__ void probe(int* output) "
-                "{ State state; state.value=1; output[0]=state+1; }",
-                "conversion operator",
-            ),
-            (
-                "implicit-conversion-return",
-                "class State { public: int value; operator int() const "
-                "{ return value+1; } }; int consume(State state) { return state; } "
-                "__global__ void probe(int* output) { State state; state.value=1; "
-                "output[0]=consume(state); }",
-                "conversion operator",
-            ),
-            (
-                "overloaded-plus",
-                "struct State { int value; int operator+(int other) const "
-                "{ return value+other+1; } }; __global__ void probe(int* output) "
-                "{ State state{1}; output[0]=state+1; }",
-                "overloaded operator",
-            ),
-            (
                 "derived-return",
                 "struct Base { int value; }; struct Derived : Base { int extra; }; "
                 "Base make(Derived value) { return value; } "
@@ -19206,20 +19244,6 @@ class TestHipCodeGen:
                 "Derived state; state.value=2; state.extra=3; "
                 "base=state; output[0]=base.value; }",
                 "derived-to-base assignment",
-            ),
-            (
-                "nested-default-constructor",
-                "class Inner { public: int value; Inner(): value(9) {} }; "
-                "struct Outer { Inner item; }; __global__ void probe(int* output) "
-                "{ Outer state; output[0]=state.item.value; }",
-                "default constructor",
-            ),
-            (
-                "partial-default-member",
-                "struct State { int left; int right=9; }; "
-                "__global__ void probe(int* output) { State state{1}; "
-                "output[0]=state.right; }",
-                "default member initializer",
             ),
             (
                 "inherited-function-style-conversion",
@@ -19545,7 +19569,7 @@ class TestHipCodeGen:
                     "State state{input[0]}; State& alias=identity(state); "
                     "alias.value+=input[1]; output[0]=state.value;",
                 ),
-                "non-const record reference",
+                None,
             ),
             (
                 "nested-reference-parameter",

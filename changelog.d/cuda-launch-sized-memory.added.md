@@ -1,0 +1,1 @@
+CUDA and HIP output keep shared memory that the host sizes at the launch, `extern __shared__ T name[]`. CUDA and HIP input fold array sizes that `constexpr` functions compute, take template arguments that name a local constant or another template, and infer a template's type from a buffer passed as a pointer.

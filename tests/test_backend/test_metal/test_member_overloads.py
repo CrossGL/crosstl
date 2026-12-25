@@ -259,6 +259,9 @@ def test_receiver_declaration_index_preserves_alias_and_lexical_shadowing():
             declaration.declaration_position,
             len(source),
         )
+        if source[declaration.declaration_end] == ")":
+            # A parameter: its scope ends with the body of the function.
+            expected_scope = (expected_scope[0], source.rindex("}"))
         assert (declaration.scope_start, declaration.scope_end) == expected_scope
 
 
@@ -519,7 +522,7 @@ def test_preprocessor_materializes_struct_constructor_before_member_lowering():
 
     output = MetalPreprocessor().preprocess(source)
 
-    concrete_name = "BlockLoader_32_2_2_32"
+    concrete_name = "BlockLoader_32_128"
     concrete_body = output.split(f"struct {concrete_name} {{", 1)[1].split("};", 1)[0]
     assert f"{concrete_name}(int source_stride)" in concrete_body
     assert "BlockLoader(int source_stride)" not in concrete_body

@@ -14,7 +14,8 @@ from __future__ import annotations
 
 from crosstl.translator.refusals import SpirvSyntaxError
 
-from .VulkanAst import ArrayAccessNode, MemberAccessNode
+from .cooperative_matrix_import import indexed
+from .VulkanAst import MemberAccessNode
 
 __all__ = ["chain_base_pointee", "member_name", "walk_indices"]
 
@@ -34,7 +35,7 @@ def chain_base_pointee(base_operand, types, variables_by_id, expression_type_ids
         else (expression_type_ids or {}).get(base_operand)
     )
     pointer_type = types.get(pointer_type_id, {})
-    if pointer_type.get("kind") != "pointer":
+    if pointer_type.get("kind") not in {"pointer", "device_reference"}:
         return None
     return pointer_type.get("type_id")
 
@@ -72,6 +73,6 @@ def walk_indices(
             )
             type_id = member_types[member_index]
             continue
-        access = ArrayAccessNode(access, operand_expression(index_operand))
+        access = indexed(access, type_info, operand_expression(index_operand))
         type_id = parser.spirv_composite_index_type_id(type_id, index_operand, types)
     return access

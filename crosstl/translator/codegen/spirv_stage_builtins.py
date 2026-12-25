@@ -475,6 +475,8 @@ class SpirvStageBuiltinMixin:
         elif builtin_name in {"FragSizeEXT", "FragInvocationCountEXT"}:
             self.require_capability("FragmentDensityEXT")
             self.require_extension("SPV_EXT_fragment_invocation_density")
+        elif builtin_name in {"ClipDistance", "CullDistance"}:
+            self.require_capability(builtin_name)
         elif builtin_name in {"SampleId", "SamplePosition"}:
             self.require_capability("SampleRateShading")
         elif builtin_name == "FragStencilRefEXT":

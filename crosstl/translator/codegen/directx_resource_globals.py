@@ -23,6 +23,7 @@ from .enum_utils import (
     sanitize_type_name,
 )
 from .hlsl_constant_matrices import hlsl_constant_matrix_member_type
+from .hlsl_entry_arguments import rename_references
 from .image_access_contracts import (
     TEXTURE_COMPARE_INTRINSIC_NAMES,
     TEXTURE_GATHER_COMPARE_INTRINSIC_NAMES,
@@ -176,9 +177,7 @@ class DirectXResourceGlobalMixin:
             previous_local_variable_types = self.local_variable_types
             self.local_variable_types = self.function_scope_variable_types(func)
             try:
-                for node in self.walk_ast(getattr(func, "body", [])):
-                    if not isinstance(node, FunctionCallNode):
-                        continue
+                for node in self.hlsl_function_calls(func):
                     func_expr = getattr(node, "function", getattr(node, "name", None))
                     func_name_expr = self.expression_name(func_expr)
                     if func_name_expr not in self.regular_texture_function_names():
@@ -221,9 +220,7 @@ class DirectXResourceGlobalMixin:
                 if not sampler_param_names:
                     continue
 
-                for node in self.walk_ast(getattr(func, "body", [])):
-                    if not isinstance(node, FunctionCallNode):
-                        continue
+                for node in self.hlsl_function_calls(func):
                     func_expr = getattr(node, "function", getattr(node, "name", None))
                     callee_name = self.expression_name(func_expr)
                     required_indices = self.comparison_sampler_parameter_indices(
@@ -253,9 +250,7 @@ class DirectXResourceGlobalMixin:
         functions = self.collect_functions(root)
 
         for func in functions:
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 callee_name = self.expression_name(func_expr)
                 required_indices = self.comparison_sampler_parameter_indices(
@@ -291,9 +286,7 @@ class DirectXResourceGlobalMixin:
                         getattr(param, "param_type", getattr(param, "vtype", None))
                     )
                 }
-                for node in self.walk_ast(getattr(func, "body", [])):
-                    if not isinstance(node, FunctionCallNode):
-                        continue
+                for node in self.hlsl_function_calls(func):
                     func_expr = getattr(node, "function", getattr(node, "name", None))
                     func_name = self.expression_name(func_expr)
                     if func_name not in texture_funcs:
@@ -323,9 +316,7 @@ class DirectXResourceGlobalMixin:
         try:
             for func in functions:
                 self.local_variable_types = self.function_scope_variable_types(func)
-                for node in self.walk_ast(getattr(func, "body", [])):
-                    if not isinstance(node, FunctionCallNode):
-                        continue
+                for node in self.hlsl_function_calls(func):
                     func_expr = getattr(node, "function", getattr(node, "name", None))
                     func_name = self.expression_name(func_expr)
                     args = getattr(node, "arguments", getattr(node, "args", []))
@@ -358,6 +349,13 @@ class DirectXResourceGlobalMixin:
         return members
 
     def function_scope_variable_types(self, func):
+        """The type name of each parameter and local variable of ``func``."""
+        kept = getattr(self, "hlsl_program_functions", None)
+        if kept is None:
+            return self._function_scope_variable_types(func)
+        return dict(kept.variable_types(func, self._function_scope_variable_types))
+
+    def _function_scope_variable_types(self, func):
         variable_types = {}
         for param in getattr(func, "parameters", getattr(func, "params", [])):
             param_type = getattr(param, "param_type", getattr(param, "vtype", None))
@@ -696,9 +694,11 @@ class DirectXResourceGlobalMixin:
                         emitted_name = self.hlsl_scoped_entry_resource_name(
                             func,
                             original_name,
-                            used_names,
+                            used_names
+                            | self.collect_hlsl_program_identifier_names(func),
                         )
-                        proxy.name = emitted_name
+                        proxy.name = parameter.name = emitted_name
+                        rename_references(func, {original_name: emitted_name})
                     if emitted_name:
                         self.hlsl_promoted_entry_resource_parameter_names[
                             id(parameter)
@@ -764,7 +764,12 @@ class DirectXResourceGlobalMixin:
                     ),
                 )
                 cbuffer.is_cbuffer = True
-                if self.hlsl_half_storage.shape(member_type):
+                if self.hlsl_half_storage.lowered(
+                    member_type
+                ) and self.hlsl_type_contains_bfloat16(member_type):
+                    cbuffer.members[0].add_annotation("directx.half_storage", True)
+                    self.hlsl_half_storage.constant_types[member_name] = member_type
+                elif self.hlsl_half_storage.shape(member_type):
                     cbuffer.members[0].add_annotation("directx.half_storage", True)
                     self.hlsl_half_storage.constant_types[member_name] = member_type
                     self.hlsl_half_storage.resources[buffer_name] = {
@@ -796,6 +801,8 @@ class DirectXResourceGlobalMixin:
             return None
         if self.is_hlsl_bfloat16_type(element_type):
             return self.hlsl_bfloat16_scalar_type_name(element_type)
+        if self.hlsl_bfloat16_vector_lanes(element_type) is not None:
+            return element_type
 
         mapped_type = self.map_type(element_type)
         if self.is_scalar_value_type(element_type) or self.is_vector_value_type(
@@ -1434,7 +1441,12 @@ class DirectXResourceGlobalMixin:
 
     def texture_argument_analysis_type(self, texture_arg, global_resource_types=None):
         texture_name = self.expression_name(texture_arg)
-        if texture_name and global_resource_types:
+        # A parameter or local of the function hides the resource of its name.
+        if (
+            texture_name
+            and global_resource_types
+            and texture_name not in self.local_variable_types
+        ):
             texture_type = global_resource_types.get(texture_name)
             if texture_type is not None:
                 return texture_type

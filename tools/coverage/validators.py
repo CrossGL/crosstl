@@ -288,10 +288,33 @@ def suffix(language: str, stage: str) -> str:
 _ESSL_VERSION = re.compile(r"\A(?:\s|//[^\n]*\n)*#\s*version\s+300\s+es\b")
 
 
+# The extensions of WebGL 2 that glslang does not take in GLSL ES 3.00. Each adds a part of desktop GLSL to it.
+_WEBGL_EXTENSION = re.compile(
+    r"^[ \t]*#[ \t]*extension[ \t]+GL_(?:ANGLE_clip_cull_distance|NV_shader_noperspective_interpolation"
+    r"|OES_sample_variables|OES_shader_multisample_interpolation)\b.*$",
+    re.M,
+)
+
+
+def webgl_checked_source(source: str) -> str:
+    """The text glslang checks a WebGL shader as.
+
+    It is the shader itself, or, for one that enables an extension of ``_WEBGL_EXTENSION``, the same shader as desktop
+    GLSL 4.50, which has GLSL ES 3.00's precision qualifiers and what these extensions add.
+    """
+    checked, extensions = _WEBGL_EXTENSION.subn("", source)
+    if not extensions:
+        return source
+    return re.sub(r"\bversion\s+300\s+es\b", "version 450", checked, count=1)
+
+
 def _essl(name: str, source: str, scratch: str) -> Verdict:
     """Check a WebGL shader with glslang as GLSL ES 3.00, the shading language of WebGL 2."""
     if not _ESSL_VERSION.match(source):
         return Verdict(False, "error: the shader does not begin with #version 300 es")
+    checked = webgl_checked_source(source)
+    if checked != source:
+        Path(scratch, name).write_text(checked)
     return run([*command("glslangValidator"), name], scratch)
 
 
@@ -459,23 +482,23 @@ def host_sized_glsl(source: str) -> str:
 
 
 def host_sized_rust(source: str) -> str:
-    """``source`` as a rust-gpu host compiles it: with the macro that sizes its entry points defined after
-    ``#![no_std]``, on the same line, so that the log's line numbers are those of ``source``
+    """``source`` as a rust-gpu host compiles it: with the macro that sizes its entry points defined after the crate's
+    inner attributes such as ``#![no_std]``, on the line of the last one, so that the log's line numbers are those of ``source``
     (crosstl/translator/codegen/rust_gpu_workgroup_size.py).
     """
     from crosstl.translator.codegen.rust_gpu_workgroup_size import (
         HOST_WORKGROUP_SIZE_MACRO,
     )
 
-    crate = "#![no_std]"
-    if f"\n{HOST_WORKGROUP_SIZE_MACRO}!(" not in source or crate not in source:
+    crate = re.search(r"^#!\[no_std\](?:\n#!\[[^\n]*\])*", source, re.MULTILINE)
+    if f"\n{HOST_WORKGROUP_SIZE_MACRO}!(" not in source or crate is None:
         return source
     size = ", ".join([HOST_WORKGROUP_SIZE] * 3)
     macro = (
         f"macro_rules! {HOST_WORKGROUP_SIZE_MACRO} "
         f"{{ ($entry:ident) => {{ $entry!({size}); }}; }}"
     )
-    return source.replace(crate, f"{crate} {macro}", 1)
+    return f"{source[:crate.end()]} {macro}{source[crate.end():]}"
 
 
 def _dxc(
@@ -654,13 +677,23 @@ def naga_source(source: str) -> str:
     return _NAGA_UNIMPLEMENTED.sub("", source)
 
 
+# The extensions of wgpu, which only naga compiles. A module that enables one says so in its first lines, so Tint would
+# report nothing but the unknown name. naga's view index needs no directive.
+_NAGA_EXTENSION = re.compile(
+    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)", re.M
+)
+
+
 def _wgsl(name: str, source: str, scratch: str) -> Verdict:
-    """Check WGSL with naga, and then with Tint where it is installed (the coverage run requires both)."""
+    """Check WGSL with naga, and then with Tint where it is installed (the coverage run requires both).
+
+    A module that uses an extension of wgpu is checked with naga alone.
+    """
     folder = Path(scratch, "naga")
     folder.mkdir()
     folder.joinpath(name).write_text(naga_source(source))
     checked = run([*command("naga"), name], str(folder))
-    if not checked.accepted or not command("tint"):
+    if not checked.accepted or not command("tint") or _NAGA_EXTENSION.search(source):
         return checked
     return run([*command("tint"), name], scratch)
 

@@ -9,6 +9,7 @@ from typing import (
     Tuple,
 )
 
+from ..explicit_operator_calls import index_dereferenced_functors
 from .support import (
     IDENTIFIER_RE,
     SIMPLE_DECLARATION_EVENT_RE,
@@ -274,6 +275,9 @@ class MetalLocalVariableMixin:
             scan_skip_spans,
             field_structs_by_name,
         )
+        code = index_dereferenced_functors(
+            self, code, operator_call_structs, struct_type_aliases, scan_skip_spans
+        )
 
         variable_types = self._collect_struct_variable_types(
             code, struct_names, scan_skip_spans
@@ -304,7 +308,9 @@ class MetalLocalVariableMixin:
                 if entry[1] in struct_names and entry not in method_entries
             )
             method_entries.sort(key=lambda item: item[0])
-        buffer_element_types = self._collect_buffer_element_types(code, scan_skip_spans)
+        buffer_element_types = self._collect_buffer_element_types(
+            code, scan_skip_spans, struct_type_aliases=struct_type_aliases
+        )
         local_variable_types = self._collect_local_variable_types(
             code,
             scan_skip_spans,

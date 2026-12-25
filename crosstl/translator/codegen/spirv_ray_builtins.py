@@ -18,6 +18,8 @@ The ray flag and hit kind constants (GLSL_EXT_ray_tracing section 7.2, GL_EXT_ra
 
 from __future__ import annotations
 
+import re
+
 from ..ray_query_vocabulary import ray_query_constant
 
 __all__ = [
@@ -26,6 +28,7 @@ __all__ = [
     "ray_builtin_info",
     "ray_constant_value",
     "transposed_ray_builtin",
+    "volatile_ray_input_decorations",
 ]
 
 RAY_EXECUTION_MODELS = frozenset(
@@ -75,6 +78,47 @@ def transposed_ray_builtin(name):
     return _TRANSPOSED.get(str(name))
 
 
+# Inputs whose value can change while a ray stage runs: reporting an intersection shortens the ray, and an invocation
+# may continue in another subgroup after tracing a ray or calling a shader. Without the Vulkan memory model they must
+# be decorated Volatile in these execution models (VUID-StandaloneSpirv-VulkanMemoryModel-04678).
+_RESUMED_MODELS = RAY_EXECUTION_MODELS - {"AnyHitKHR"}
+_VOLATILE_INPUTS = {
+    "RayTmaxKHR": frozenset({"IntersectionKHR"}),
+    **{
+        builtin: _RESUMED_MODELS
+        for builtin in (
+            "SubgroupSize",
+            "SubgroupLocalInvocationId",
+            "SubgroupEqMask",
+            "SubgroupGeMask",
+            "SubgroupGtMask",
+            "SubgroupLeMask",
+            "SubgroupLtMask",
+            "SMIDNV",
+            "WarpIDNV",
+        )
+    },
+}
+
+
+def volatile_ray_input_decorations(entry_points, annotations):
+    """``OpDecorate … Volatile`` lines for the built-ins the ``OpEntryPoint`` lines read as volatile inputs."""
+    models = {}
+    for line in entry_points:
+        _, model, _, *interface = re.sub(r'"[^"]*"', "", line).split()
+        for variable in interface:
+            models.setdefault(variable, set()).add(model)
+    decorations = []
+    for line in annotations:
+        match = re.fullmatch(r"OpDecorate (%\w+) BuiltIn (\w+)", line)
+        if match is None:
+            continue
+        variable, builtin = match.groups()
+        if models.get(variable, set()) & _VOLATILE_INPUTS.get(builtin, frozenset()):
+            decorations.append(f"OpDecorate {variable} Volatile")
+    return decorations
+
+
 # GLSL_EXT_ray_tracing section 7.2 and GL_EXT_ray_flags_primitive_culling; SPIR-V "Ray Flags" and hit kinds.
 RAY_CONSTANTS = {
     "gl_RayFlagsNoneEXT": 0x0,
@@ -90,6 +134,8 @@ RAY_CONSTANTS = {
     "gl_RayFlagsSkipAABBEXT": 0x200,
     "gl_HitKindFrontFacingTriangleEXT": 0xFE,
     "gl_HitKindBackFacingTriangleEXT": 0xFF,
+    "HIT_KIND_TRIANGLE_FRONT_FACE": 0xFE,
+    "HIT_KIND_TRIANGLE_BACK_FACE": 0xFF,
 }
 
 

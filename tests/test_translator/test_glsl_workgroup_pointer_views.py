@@ -3,19 +3,17 @@
 ``threadgroup float* words = (threadgroup float*)tile;`` over ``threadgroup float tile[128]`` views the array with
 its own element type, so it is the array itself plus an offset. GLSL output refused every such view with "without a
 concrete shared-array backing object" because the pointer binding did not look through the view. A view of another
-scalar width packs the array into 32-bit words instead (see ``test_glsl_groupshared_word_views.py``); only a view
-that keeps the 32-bit width but changes the element type stays refused with a typed diagnostic.
+type reads the 32-bit words of the array instead (see ``test_glsl_groupshared_word_views.py``).
 """
 
 import shutil
+import struct
 import subprocess
 
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.pointer_reinterpret import (
-    PointerReinterpretationError,
-)
+from tests.test_translator.test_memory_views import _results
 
 SOURCE = """
 shader main {
@@ -112,14 +110,15 @@ def test_metal_reinterpret_cast_to_its_own_element_type(tmp_path):
     )
 
 
+@pytest.mark.parametrize("target", ["opengl", "directx"])
 @pytest.mark.parametrize("element", ["uint", "int"])
-def test_views_that_change_the_element_type_are_refused(tmp_path, element):
-    with pytest.raises(PointerReinterpretationError) as raised:
-        _translate(tmp_path, SOURCE % {"element": element})
-
-    error = raised.value
-    assert error.reason == "workgroup-view-type-change"
-    assert error.address_space == "workgroup"
-    assert error.source_type == element
-    assert error.target_type == "float"
-    assert "cannot be aliased" in str(error)
+def test_views_of_another_type_read_the_bits_of_the_shared_array(
+    tmp_path, target, element
+):
+    bits = [0x3F800000 + 1024 * lane for lane in range(128)]
+    given = list(struct.unpack("<128I", struct.pack("<128f", *bits)))
+    source = SOURCE % {"element": element}
+    _inp, out = _results(tmp_path, target, source, ".cgl", [given, [7] * 128])
+    held = struct.unpack("<128f", struct.pack("<128I", *bits))
+    sums = [held[64 + lane] + held[32 + lane] for lane in range(64)] + [0.0] * 64
+    assert out == list(struct.unpack("<128I", struct.pack("<128f", *sums)))

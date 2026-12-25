@@ -660,7 +660,9 @@ def test_wide_integer_switch_cases_share_a_lexical_scope():
             return a / v;
         }
     """)
-    assert "return uint64(a) / uint64(v);" in output
+    # The `uint v` of the first case hides the parameter in the second one too.
+    assert output.index("uint v_1;") < output.index("switch")
+    assert "return uint64(a) / uint64(v_1);" in output
     assert "return a / v;" in output
     parse_crossgl(output)
 
@@ -4740,7 +4742,7 @@ def test_codegen_texture_method_descriptors():
     ] == ["status output"]
     gather_cmp_red_offsets = converter.texture_method_descriptor("GatherCmpRed", 7)
     assert gather_cmp_red_offsets["fallback_expression"] == "vec4(0.0)"
-    assert "four-offset overload" in gather_cmp_red_offsets["diagnostic_reason"]
+    assert "2D textures only" in gather_cmp_red_offsets["diagnostic_reason"]
     # GatherCmpGreen is CrossGL's compare gather of component 1, its last operand.
     gather_cmp_green = converter.texture_method_descriptor("GatherCmpGreen", 4)
     assert gather_cmp_green["function"] == "textureGatherCompareOffset"
@@ -4759,13 +4761,9 @@ def test_codegen_texture_method_descriptors():
         converter.texture_method_descriptor("GatherBlue", 3)["function"]
         == "textureGatherOffset"
     )
-    assert (
-        converter.texture_method_descriptor("GatherBlue", 6)["function"]
-        == "textureGatherOffsets"
-    )
-    assert converter.texture_method_descriptor("GatherBlue", 7)[
-        "dropped_parameters"
-    ] == ["status output"]
+    gather_blue_offsets = converter.texture_method_descriptor("GatherBlue", 6)
+    assert gather_blue_offsets["fallback_expression"] == "vec4(0.0)"
+    assert "2D textures only" in gather_blue_offsets["diagnostic_reason"]
     assert converter.texture_method_descriptor("Sample", 3, "TextureCube") == {
         "member": "Sample",
         "function": "textureClamp",
@@ -5155,7 +5153,7 @@ def test_codegen_texture_gather_compare_red_imports_to_helpers():
         }
     """).strip()
 
-    crossgl, message = hlsl_import_partial_output(generate_crossgl, code)
+    crossgl = generate_crossgl(code)
 
     assert "texture2DShadow shadowMap;" in crossgl
     assert "texture2DArrayShadow shadowArray;" in crossgl
@@ -5164,17 +5162,15 @@ def test_codegen_texture_gather_compare_red_imports_to_helpers():
         "textureGatherCompareOffset(shadowArray, compareSampler, uvLayer, depth, "
         "offset0)"
     ) in crossgl
-    # The one-offset Status overload is a residency query; the four-offset one imports as four gathers, which no
-    # single residency code covers.
+    # A Status overload is a residency query. With four offsets it is that of the first gather, as in DXC's output.
     assert (
         "vec4 redStatus = (status = uint(textureResidency(textureGatherCompareOffset(shadowArray, "
         "compareSampler, uvLayer, depth, offset0), crosstl_status_texel_0)), crosstl_status_texel_0);"
     ) in crossgl
     assert (
-        "DirectX tiled-resource status for Texture2DArray.GatherCmpRed: the read imports as 'vec4("
-        in message
-    )
-    assert "not as one CrossGL texture read that textureResidency can wrap" in message
+        "vec4(crosstl_status_texel_1.x, textureGatherCompareOffset(shadowArray, "
+        "compareSampler, uvLayer, depth, "
+    ) in crossgl
     assert (
         "textureGatherCompareOffset(shadowArray, compareSampler, uvLayer, depth, "
         "offset0).x"
@@ -5196,8 +5192,7 @@ def test_codegen_texture_gather_compare_red_imports_to_helpers():
         "textureGatherCompareOffset(shadowArray, compareSampler, uvLayer, depth, "
         "offset0, 1)"
     ) in crossgl
-    assert "GatherCmpGreen" not in message
-    assert "GatherCmpRed four-offset overload" not in crossgl
+    assert "takes four offsets" not in crossgl
     assert ".GatherCmpRed(" not in crossgl
     assert ".GatherCmpGreen(" not in crossgl
 
@@ -5452,9 +5447,9 @@ def test_codegen_texture_status_and_clamp_overloads_import_as_valid_crossgl():
     assert "textureGatherOffset(colorMap, linearSampler, uv, offset)" in crossgl
     assert "textureGatherOffset(colorMap, linearSampler, uv, offset, 0)" in crossgl
     assert (
-        "textureGatherOffsets(colorMap, linearSampler, uv, offset, offset, "
-        "offset, offset, 0)"
-    ) in crossgl
+        "vec4(crosstl_status_texel_8.x, textureGatherOffset(colorMap, linearSampler, uv, offset, 0).y, "
+        in crossgl
+    )
     assert (
         "textureGatherCompareOffset(shadowMap, compareSampler, uv, depth, offset)"
         in crossgl
@@ -5592,7 +5587,7 @@ def test_codegen_tiled_resource_status_loads_import_as_residency_queries(tmp_pat
         "crosstl_status_texel_1)), crosstl_status_texel_1);"
     ) in crossgl
     assert (
-        "vec4 ms = (status = uint(textureResidency(texelFetchOffset(msMap, pixel, sampleIndex, offset), "
+        "vec4 ms = (status = uint(textureResidency(texelFetch(msMap, ((pixel) + offset), sampleIndex), "
         "crosstl_status_texel_2)), crosstl_status_texel_2);"
     ) in crossgl
     assert "bool mapped = textureResident(int(status));" in crossgl
@@ -5689,9 +5684,10 @@ def test_codegen_sampled_texture_load_reads_a_uint_operand_as_its_offset():
     assert "texelFetchOffset(colorMap, pixel, lod, ivec2(status))" in crossgl
     assert "texelFetchOffset(layers, pixelLayer, lod, ivec2(status))" in crossgl
     assert "texelFetchOffset(volume, voxel, lod, ivec3(status))" in crossgl
-    assert "texelFetchOffset(msMap, pixel, sampleIndex, ivec2(status))" in crossgl
+    assert "texelFetch(msMap, ((pixel) + ivec2(status)), sampleIndex)" in crossgl
     assert (
-        "texelFetchOffset(msLayers, pixelLayer, sampleIndex, ivec2(status))" in crossgl
+        "texelFetch(msLayers, ((pixelLayer) + ivec3(ivec2(status), 0)), sampleIndex)"
+        in crossgl
     )
     assert "textureResidency" not in crossgl
     assert ".Load(" not in crossgl
@@ -6268,8 +6264,9 @@ def test_codegen_append_consume_multidimensional_buffer_arrays_roundtrip():
 
     hlsl = TranslatorHLSLCodeGen().generate(parse_crossgl(crossgl))
 
+    # DXC refuses the source: the first array takes every register after u0, u8 included. It moves to its own space.
     assert (
-        "AppendStructuredBuffer<uint> appendQueues[][2] : register(u0, space6);" in hlsl
+        "AppendStructuredBuffer<uint> appendQueues[][2] : register(u0, space7);" in hlsl
     )
     assert "ConsumeStructuredBuffer<uint> consumeQueues[] : register(u8, space6);" in (
         hlsl

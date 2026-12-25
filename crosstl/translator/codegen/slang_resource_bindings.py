@@ -154,6 +154,7 @@ class SlangResourceBindingsMixin:
             (
                 "Sampler",
                 "Texture",
+                "SubpassInput",
                 "Buffer<",
                 "StructuredBuffer",
                 "ByteAddressBuffer",
@@ -290,11 +291,57 @@ class SlangResourceBindingsMixin:
                 self.reserve_slang_vk_binding_range(
                     *slot, 1, self.slang_resource_name(declaration)
                 )
+        self.slang_unregistered_arrays = self.slang_arrays_without_register(
+            declarations
+        )
         for declaration, type_name, forced_prefix in declarations:
             self.reserve_explicit_slang_resource_declaration(
                 declaration, type_name, forced_prefix
             )
         self.slang_vulkan_slots.update(self.slang_entry_bindings.place(node))
+
+    def slang_arrays_without_register(self, declarations):
+        """Arrays whose Vulkan binding cannot be a register as well.
+
+        The array takes one Vulkan binding but a register for every element
+        from its number on, so it runs into resources with later bindings.
+        slangc then picks registers for it.  A sampler array of a known length
+        keeps its register, since later samplers move behind it.
+        """
+        spaces = {}
+        for declaration, type_name, forced_prefix in declarations:
+            binding, _text = self.explicit_slang_resource_binding(declaration)
+            descriptor_set, _text = self.explicit_slang_resource_set(declaration)
+            written = self.explicit_slang_register(declaration)
+            number = binding if binding is not None else written[1]
+            prefix = self.slang_register_prefix_for_type(
+                type_name, declaration, written[0] or forced_prefix
+            )
+            if number is None or prefix is None:
+                continue
+            space = self.slang_resource_register_space_key(descriptor_set, written[3])
+            count = self.slang_resource_array_count(declaration, type_name)
+            end = number
+            if written[1] is None and count is None:
+                end = float("inf")
+            elif written[1] is None and prefix != "s":
+                end = number + max(count, 1) - 1
+            spaces.setdefault((prefix, space), []).append((number, end, declaration))
+        return {
+            id(declaration)
+            for used in spaces.values()
+            for number, end, declaration in used
+            if end > number
+            and any(
+                other is not declaration
+                and number <= later <= end
+                and self.slang_entry_bindings.resources.meet(
+                    self.slang_resource_name(declaration),
+                    self.slang_resource_name(other),
+                )
+                for later, _end, other in used
+            )
+        }
 
     def slang_resource_declarations(self, node):
         declarations = []
@@ -385,7 +432,11 @@ class SlangResourceBindingsMixin:
             )
             return
 
-        if binding is not None and prefix is not None:
+        if (
+            binding is not None
+            and prefix is not None
+            and id(node) not in self.slang_unregistered_arrays
+        ):
             self.reserve_slang_resource_register_range(
                 prefix,
                 binding,
@@ -736,8 +787,12 @@ class SlangResourceBindingsMixin:
             vk_binding_expr = str(vk_binding)
 
         prefix = ""
+        for attribute in getattr(node, "attributes", None) or []:
+            if attribute.name == "input_attachment_index":
+                index = self.attribute_value_to_string(attribute.arguments[0])
+                prefix = f"[[vk::input_attachment_index({index})]] "
         if vk_binding_expr is not None:
-            prefix = f"[[vk::binding({vk_binding_expr}, {vk_descriptor_set_expr})]] "
+            prefix += f"[[vk::binding({vk_binding_expr}, {vk_descriptor_set_expr})]] "
 
         if register_binding is None and explicit_binding is not None:
             register_binding = explicit_binding
@@ -748,6 +803,9 @@ class SlangResourceBindingsMixin:
             register_space_suffix = f", space{descriptor_set}"
         elif register_space_expr is not None and register_space_expr.isdigit():
             register_space_suffix = f", space{register_space_expr}"
+
+        if id(node) in self.slang_unregistered_arrays:
+            return prefix, ""
 
         suffix = ""
         if register_prefix and register_binding is not None:

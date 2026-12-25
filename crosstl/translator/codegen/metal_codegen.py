@@ -44,6 +44,7 @@ from ..ast import (
     WaveOpNode,
     WhileNode,
 )
+from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
 from ..resource_identity import resource_identity_marker
@@ -79,6 +80,7 @@ from .metal_array_arguments import MetalArrayArguments
 from .metal_array_copies import generate_metal_array_initializer
 from .metal_atomic_addresses import metal_vector_component_address
 from .metal_buffer_scalars import metal_buffer_scalar_type
+from .metal_buffer_sizes import with_metal_buffer_sizes
 from .metal_call_expressions import MetalCallExpressionMixin
 from .metal_call_lowering import MetalCallLoweringMixin
 from .metal_constant_initializers import (
@@ -90,6 +92,7 @@ from .metal_entry_return import (
 )
 from .metal_expression_forms import MetalExpressionFormMixin
 from .metal_feature_errors import UnsupportedMetalFeatureError
+from .metal_float_atomics import metal_float_atomic_call
 from .metal_function_dependencies import MetalFunctionDependencyMixin
 from .metal_function_parts import MetalFunctionPartsMixin
 from .metal_function_state import (
@@ -107,7 +110,10 @@ from .metal_keyword_identifiers import METAL_KEYWORD_IDENTIFIERS
 from .metal_local_declarations import MetalLocalDeclarationMixin
 from .metal_matrix_builtins import MetalMatrixBuiltins
 from .metal_mesh_outputs import MetalMeshOutputMixin
-from .metal_narrow_storage_views import pointer_used_global_names
+from .metal_narrow_storage_views import (
+    narrow_vector_storage_type,
+    pointer_used_global_names,
+)
 from .metal_narrow_vectors import MetalNarrowVectorMixin
 from .metal_parameter_address_spaces import MetalParameterAddressSpaceMixin
 from .metal_post_tessellation import MetalPostTessellationMixin
@@ -598,8 +604,14 @@ class MetalCodeGen(
             "WaveMultiPrefixBitXor",
         }
     )
-    METAL_WAVE_NUMERIC_COMPONENT_TYPES = {"float", "half", "int", "uint"}
-    METAL_WAVE_INTEGER_COMPONENT_TYPES = {"int", "uint"}
+    # The element types that ``metal_simdgroup`` and ``metal_quadgroup`` enable their functions for.
+    METAL_WAVE_INTEGER_COMPONENT_TYPES = frozenset(
+        {"int", "uint", "short", "ushort", "char", "uchar"}
+    )
+    METAL_WAVE_NUMERIC_COMPONENT_TYPES = METAL_WAVE_INTEGER_COMPONENT_TYPES | {
+        "float",
+        "half",
+    }
     METAL_GLSL_SUBGROUP_LANE_BUILTINS = {
         "gl_SubgroupInvocationID": (
             "thread_index_in_simdgroup",
@@ -673,6 +685,7 @@ class MetalCodeGen(
         self.metal_hlsl_cbuffer_plans = {}
         self.metal_hlsl_struct_plans = {}
         self.metal_hlsl_structured_buffers = {}
+        self.metal_packed_pointer_locals = {}
         self.metal_hlsl_cbuffer_array_members = {}
         self.metal_runtime_initialized_constants = set()
         self.metal_emulated_matrix_shapes = set()
@@ -1403,7 +1416,8 @@ class MetalCodeGen(
         with self.metal_render_walks.suspended():
             ast, target_stage = self.rewrite_rendered_program(ast, target_stage)
         with self.metal_render_walks.replaying():
-            return self.render_rewritten_program(ast, target_stage)
+            code = self.render_rewritten_program(ast, target_stage)
+        return with_metal_buffer_sizes(code, self, ast)
 
     def render_rewritten_program(self, ast, target_stage):
         """Render ``ast`` once its rewrites are done; generation only reads the AST from here on."""
@@ -2453,10 +2467,18 @@ class MetalCodeGen(
         ):
             rhs = f"{promoted}({rhs})"
         binary = operator[0] if operator in {"++", "--"} else operator[:-1]
-        converted = self.metal_narrow_integer_conversion_expression(
-            f"({promoted}({lhs}) {binary} ({rhs}))", value_type
+        converted = f"({promoted}({lhs}) {binary} ({rhs}))"
+        stored, conversion = self.metal_hlsl_layout_store_target(target) or (
+            lhs,
+            narrow_vector_storage_type(self, target),
         )
-        updated = f"({lhs} = {converted})"
+        if conversion:
+            converted = f"{conversion}{converted}"
+        else:
+            converted = self.metal_narrow_integer_conversion_expression(
+                converted, value_type
+            )
+        updated = f"({stored} = {converted})"
         if value is None and getattr(node, "is_postfix", False):
             inverse = "-" if operator == "++" else "+"
             # Fixed-width increment is bijective; invert the stored result.
@@ -2775,7 +2797,16 @@ class MetalCodeGen(
             literal_type_name = self.type_name_string(
                 getattr(expr, "literal_type", None)
             )
-            if literal_type_name in {"bool", "int", "uint", "float", "half"}:
+            if literal_type_name in {
+                "bool",
+                "int",
+                "uint",
+                "int64_t",
+                "uint64_t",
+                "half",
+                "float",
+                "double",
+            }:
                 return literal_type_name
             value = getattr(expr, "value", None)
             if isinstance(value, float):
@@ -2793,6 +2824,7 @@ class MetalCodeGen(
         wide_atomic = discarded_wide_atomic_call(self, expr)
         if wide_atomic is not None:
             return wide_atomic
+        expr = self.metal_matrix_builtins.step(expr) or expr
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
             return self.generate_assignment(expr)
         if is_comma_expression(expr):
@@ -2862,6 +2894,7 @@ class MetalCodeGen(
             )
         return assignment
 
+    @writes_loop_control("metal")
     def generate_for_in(self, node, indent):
         indent_str = "    " * indent
         pattern = getattr(node, "pattern", "item")
@@ -3260,7 +3293,7 @@ class MetalCodeGen(
                 self.local_variable_types.get(root_name)
             )
             == "StructuredBuffer"
-        )
+        ) and not self.stores_through_member_pointer(target)
         if readonly and operation != "load":
             return self.unsupported_metal_buffer_resource_atomic_call(
                 func_name, target, "requires writable storage"
@@ -3299,7 +3332,7 @@ class MetalCodeGen(
         bitwise_float = (
             mapped_target_type == "float"
             and address_space == "threadgroup"
-            and operation in {"load", "store", "compare_exchange_expected"}
+            and operation in {"load", "store", "exchange", "compare_exchange_expected"}
         )
         atomic_type = f"atomic_{'uint' if bitwise_float else mapped_target_type}"
         qualifier = "const " if readonly else ""
@@ -3312,12 +3345,21 @@ class MetalCodeGen(
                 atomic_target, args, mapped_target_type, bitwise_float=bitwise_float
             )
         value = self.generate_expression_with_expected(args[1], mapped_target_type)
+        if mapped_target_type == "float":
+            call = metal_float_atomic_call(
+                self, operation, address_space, target_expr, value
+            )
+            if call is not None:
+                return call
         if bitwise_float:
             value = f"as_type<uint>({value})"
-        return (
+        call = (
             f"atomic_{operation}_explicit("
             f"{atomic_target}, {value}, memory_order_relaxed)"
         )
+        if bitwise_float and operation == "exchange":
+            return f"as_type<float>({call})"
+        return call
 
     def format_parameter_declaration(
         self, raw_param_type, mapped_type, name, node=None, shader_type=None
@@ -3534,6 +3576,8 @@ class MetalCodeGen(
                 "load",
                 "store",
                 "fetch_add",
+                "fetch_min",
+                "fetch_max",
                 "exchange",
                 "compare_exchange",
                 "compare_exchange_expected",
@@ -3636,6 +3680,15 @@ class MetalCodeGen(
                 f"{compare_value}, {replacement})"
             )
 
+        if operation in {"fetch_min", "fetch_max"} and (
+            access["component_type"] == "float"
+        ):
+            memory = f"{access.get('memory', '')}device"
+            pointer = (
+                f"reinterpret_cast<{memory} float*>({access['buffer']} + {offset})"
+            )
+            value = self.generate_expression_with_expected(args[1], access["type"])
+            return metal_float_atomic_call(self, operation, memory, pointer, value)
         atomic_type = f"atomic_{access['component_type']}"
         atomic_target = (
             f"reinterpret_cast<{access.get('memory', '')}device {atomic_type}*>"

@@ -10,7 +10,9 @@ tree from those declarations:
   its continue target runs the continue construct and then ``continue``s: the construct is emitted where control
   reaches it, which duplicates it at every early ``continue`` but keeps its effects on every path.
 * A selection becomes ``if``/``else`` and a switch ``switch`` with fall-through cases ordered after the cases that
-  fall into them.
+  fall into them. One with nothing but a ``default`` becomes plain statements (``single_case_switch.py``).
+* A branch from a switch to the merge block of the loop around it leaves both: it sets a flag and leaves the switch,
+  which an ``if (flag) { break; }`` follows.
 * A conditional branch without a merge instruction is allowed only when one target leaves the construct; it becomes
   ``if (condition) { break; }`` or the like.
 * Every ``OpPhi`` that is not a plain value or a two-way selection becomes a function-scope variable assigned on each
@@ -26,8 +28,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from crosstl.translator.loop_controls import loop_attribute
 
 from .assembly_validation import check_control_flow_operands
+from .single_case_switch import single_default_statements
 from .VulkanAst import (
     AssignmentNode,
     BreakNode,
@@ -71,6 +75,7 @@ class Block:
     index: int
     instructions: list = field(default_factory=list)
     merge: tuple | None = None
+    loop_attribute: str = ""
     terminator: tuple = ("OpUnreachable", [])
     successors: list = field(default_factory=list)
     phis: list = field(default_factory=list)
@@ -118,6 +123,7 @@ def build_function_cfg(raw_instructions):
             control.append((current.label, opcode, list(operands)))
         if opcode == "OpLoopMerge" and len(operands) >= 2:
             current.merge = ("loop", operands[0], operands[1])
+            current.loop_attribute = _loop_attribute(operands[2:])
         elif opcode == "OpSelectionMerge" and operands:
             current.merge = ("selection", operands[0])
         elif opcode == "OpPhi" and result_id and operands:
@@ -234,14 +240,17 @@ class _Frame:
     continue_target: str | None = None
     next_case: str | None = None
     case_targets: frozenset = frozenset()
+    switch: str | None = None
+    leave: list = field(default_factory=list)
 
 
 class StructuredEmitter:
     """Builds a function's CrossGL statement tree from its CFG and per-block statements.
 
     ``hooks`` provides ``statements(label)``, the statements the block's instructions produced;
-    ``expression(value_id)``; ``phi_variable(phi_id)``, the reference to a variable phi; and
-    ``phi_temporary(phi_id)``, a ``(declaration, reference)`` pair for a copy temporary.
+    ``expression(value_id)``; ``phi_variable(phi_id)``, the reference to a variable phi;
+    ``phi_temporary(phi_id)``, a ``(declaration, reference)`` pair for a copy temporary; and ``leave_flag(label)``,
+    such a pair for a flag that the switch in block ``label`` sets to leave the loop around it.
     """
 
     def __init__(self, cfg, phi_kinds, hooks):
@@ -342,11 +351,7 @@ class StructuredEmitter:
             if target == frame.continue_target:
                 return "continue"
             if target == frame.merge:
-                if crossed_switch:
-                    raise SpirvUnstructuredControlFlowError(
-                        f"branch to loop merge {target} from inside a switch breaks out of two constructs"
-                    )
-                return "break"
+                return "leave" if crossed_switch else "break"
             break
         self._refuse_outer_exit(target, frames)
         return "inline"
@@ -374,6 +379,8 @@ class StructuredEmitter:
             return self._enter(target, frames)
         if kind == "break":
             out.append(BreakNode())
+        elif kind == "leave":
+            out.extend(self._leave_loop(frames))
         elif kind == "back":
             out.append(ContinueNode())
         elif kind == "continue":
@@ -389,8 +396,20 @@ class StructuredEmitter:
             )
         return None
 
+    def _leave_loop(self, frames):
+        """Set the flag of every switch between here and the loop, and leave the innermost one."""
+        flags = []
+        for frame in reversed(frames):
+            if frame.kind == "loop":
+                break
+            if frame.kind == "switch":
+                if not frame.leave:
+                    frame.leave.extend(self.hooks.leave_flag(frame.switch))
+                flags.append(AssignmentNode(frame.leave[1], "true"))
+        return [*flags, BreakNode()]
+
     def _is_jump(self, kind):
-        return kind in ("break", "back", "continue")
+        return kind in ("break", "back", "continue", "leave")
 
     def _arm(self, pred, target, frames):
         arm = []
@@ -467,7 +486,9 @@ class StructuredEmitter:
         finally:
             self._active.discard(block.label)
         self._emit_region(following, inner, body)
-        out.append(_finish_loop(body))
+        loop_node = _finish_loop(body)
+        loop_node.loop_attribute = block.loop_attribute
+        out.append(loop_node)
         return self._follow(None, merge, frames, out)
 
     def _fallthrough_targets(self, block, targets, frames):
@@ -544,11 +565,13 @@ class StructuredEmitter:
                 # Copies at the case's start would also run on fall-through, which assigns these phis itself, so
                 # the switch edge assigns them before the switch: only this case reads them.
                 out.extend(self.edge_copies(block.label, target))
-        cases = []
+        cases, leave = [], []
         for target in order:
             frame = _Frame(
                 "switch",
                 merge=merge,
+                switch=block.label,
+                leave=leave,
                 next_case=falls.get(target),
                 case_targets=frozenset(targets),
             )
@@ -563,13 +586,27 @@ class StructuredEmitter:
                 default_label == target,
                 body,
             )
-        merge_frame = _Frame("switch", merge=merge, case_targets=frozenset(targets))
+        merge_frame = _Frame(
+            "switch",
+            merge=merge,
+            switch=block.label,
+            leave=leave,
+            case_targets=frozenset(targets),
+        )
         merge_body = self._arm(block.label, merge, [*frames, merge_frame])
         merge_literals = [literal for literal, label in pairs if label == merge]
         default_is_merge = default_label == merge
         if not (default_is_merge and len(merge_body) == 1):
             self._append_case_group(cases, merge_literals, default_is_merge, merge_body)
+        statements = single_default_statements(cases, leave, self._append_if)
+        if statements is not None:
+            out.extend(statements)
+            return self._follow(None, merge, frames, out)
+        if leave:
+            out.append(AssignmentNode(leave[0], "false"))
         out.append(SwitchNode(self.hooks.expression(selector_id), cases))
+        if leave:
+            out.append(IfNode(leave[1], [BreakNode()]))
         return self._follow(None, merge, frames, out)
 
     def _append_case_group(self, cases, literals, is_default, body):
@@ -625,6 +662,17 @@ def _strip_trailing_continue(body):
             replacement = IfNode(last.condition, if_body, else_body or None)
         return [*body[:-1], replacement]
     return body
+
+
+def _loop_attribute(controls):
+    """The CrossGL hint for the Loop Control operands of ``OpLoopMerge``: a mask, then the literals of its bits."""
+    names = str(controls[0]).split("|") if controls else []
+    if "DontUnroll" in names:
+        return loop_attribute(unroll=False)
+    if "PartialCount" in names:
+        # Its literal is the last one: no later bit has an operand.
+        return loop_attribute(controls[-1])
+    return loop_attribute() if "Unroll" in names else ""
 
 
 def _finish_loop(body):

@@ -23,6 +23,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .declared_types import _nodes, declared_type_names
 
 __all__ = [
+    "MATRIX_WORDS",
     "AmbiguousMatrixSpellingError",
     "ambiguous_matrix_spelling",
     "refuse_ambiguous_matrix_spellings",
@@ -30,6 +31,8 @@ __all__ = [
 
 _SPELLING = re.compile(r"(?:simd_)?(float|double|min16float|min10float)([234])x([234])")
 _PREFIX = {"double": "dmat"}
+# Parts of every spelling above whose reading depends on the source language.
+MATRIX_WORDS = ("2x3", "2x4", "3x2", "3x4", "4x2", "4x3")
 
 
 def ambiguous_matrix_spelling(name):
@@ -78,12 +81,15 @@ def refuse_ambiguous_matrix_spellings(program, target):
 
     A structure, alias or other declaration the program itself names ``float2x3`` is its own type and is kept.
     """
-    declared = declared_type_names(program)
+    declared = None
     for node in _nodes(program):
         name = _spelled_name(node)
-        if not isinstance(name, str) or name in declared:
+        if not isinstance(name, str) or ambiguous_matrix_spelling(name) is None:
             continue
-        if ambiguous_matrix_spelling(name) is not None:
+        # Few programs have such a spelling, so the names they declare are collected only here.
+        if declared is None:
+            declared = declared_type_names(program)
+        if name not in declared:
             raise AmbiguousMatrixSpellingError(
                 target, name, source_location=getattr(node, "source_location", None)
             )

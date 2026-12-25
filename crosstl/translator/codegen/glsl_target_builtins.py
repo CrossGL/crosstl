@@ -22,9 +22,7 @@ OPENGL_UNAVAILABLE_BUILTINS = {
     "gl_QuadGroupInvocationID": _QUAD_GROUP,
 }
 
-_ES_CLIP = "GLSL ES 3.00 has no clip or cull distances"
 _ES_BARYCENTRIC = "GLSL ES 3.00 has no fragment barycentrics"
-_ES_SAMPLE = "GLSL ES 3.00 has no per-sample shading variables (GLSL ES 3.20)"
 _ES_LAYER = "GLSL ES 3.00 has no layered or multi-viewport rendering"
 _ES_DENSITY = "GLSL ES 3.00 has no fragment density map queries (GL_EXT_fragment_invocation_density)"
 _ES_SHADING_RATE = (
@@ -37,8 +35,6 @@ ES_STENCIL_EXPORT = "GLSL ES has no stencil reference output (GL_ARB_shader_sten
 # OpenGL ES Shading Language 3.00, section 7 (built-in variables) against GLSL 4.60 section 7.
 WEBGL_UNAVAILABLE_BUILTINS = {
     **OPENGL_UNAVAILABLE_BUILTINS,
-    "gl_ClipDistance": _ES_CLIP,
-    "gl_CullDistance": _ES_CLIP,
     "gl_BaryCoordEXT": _ES_BARYCENTRIC,
     "gl_BaryCoordNoPerspEXT": _ES_BARYCENTRIC,
     "gl_BaryCoordNV": _ES_BARYCENTRIC,
@@ -46,11 +42,6 @@ WEBGL_UNAVAILABLE_BUILTINS = {
     "gl_PrimitiveID": "GLSL ES 3.00 has no primitive ID (GLSL ES 3.20)",
     "gl_Layer": _ES_LAYER,
     "gl_ViewportIndex": _ES_LAYER,
-    "gl_SampleID": _ES_SAMPLE,
-    "gl_SamplePosition": _ES_SAMPLE,
-    "gl_SampleMaskIn": _ES_SAMPLE,
-    "gl_SampleMask": _ES_SAMPLE,
-    "gl_NumSamples": _ES_SAMPLE,
     "gl_HelperInvocation": "GLSL ES 3.00 has no helper-invocation query (GLSL ES 3.10)",
     "gl_DrawID": "GLSL ES 3.00 has no draw index",
     "gl_BaseVertex": "GLSL ES 3.00 has no base vertex",

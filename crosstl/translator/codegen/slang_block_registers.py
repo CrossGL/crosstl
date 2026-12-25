@@ -66,7 +66,9 @@ class SlangBlockRegisters(HlslGlslBlockRegisters):
             )
             return None
         try:
-            if offsets == layout_scalar_offsets(layout_type, STD140_LAYOUT):
+            if offsets == layout_scalar_offsets(
+                layout_type, STD140_LAYOUT
+            ) and not _places_inside(layout_type):
                 return None
         except HlslLayoutError:
             pass  # std140 has no place for a packed vector.
@@ -107,6 +109,21 @@ class SlangBlockRegisters(HlslGlslBlockRegisters):
                 found.add(name)
                 pending |= self._names_by_function.get(name, set())
         return found
+
+
+def _places_inside(layout_type):
+    """Whether a member of ``layout_type`` holds a structure whose own members name their bytes, which no Slang
+    ``cbuffer`` keeps."""
+    pending = [member_type for _name, member_type in layout_type.members]
+    while pending:
+        inner = pending.pop()
+        if any(offset is not None for offset in getattr(inner, "offsets", None) or ()):
+            return True
+        pending.extend(member[1] for member in getattr(inner, "members", None) or ())
+        element = getattr(inner, "element", None)
+        if element is not None:
+            pending.append(element)
+    return False
 
 
 def _mentioned(function):

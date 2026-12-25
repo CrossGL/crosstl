@@ -42,6 +42,7 @@ from .spirv_call_expressions import SpirvCallExpressionMixin
 from .spirv_control_flow import SpirvControlFlowMixin
 from .spirv_cooperative_matrices import SpirvCooperativeMatrixMixin
 from .spirv_default_uniforms import SpirvDefaultUniformMixin
+from .spirv_entry_bindings import restore_shadowed_globals, shadowed_global_state
 from .spirv_entry_locations import (
     interface_location_state,
     restore_interface_location_state,
@@ -544,6 +545,9 @@ class VulkanSPIRVCodeGen(
         entry_interface_locations = (
             interface_location_state(self) if is_entry_point else None
         )
+        shadowed_globals = (
+            shadowed_global_state(self, function_node) if is_entry_point else None
+        )
         program_cbuffer_members = self.cbuffer_members
         entry_cbuffer_members = (
             self.entry_cbuffer_members.get(function_node.name, {})
@@ -638,6 +642,7 @@ class VulkanSPIRVCodeGen(
             self.restore_resource_binding_state(previous_entry_resource_binding_state)
         if entry_interface_locations is not None:
             restore_interface_location_state(self, entry_interface_locations)
+        restore_shadowed_globals(self, shadowed_globals)
         if entry_cbuffer_members:
             for name, member in self.cbuffer_members.items():
                 if name not in entry_cbuffer_members:

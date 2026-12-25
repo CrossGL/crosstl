@@ -8,6 +8,7 @@ from typing import (
 )
 
 from .spirv_atomic_load_store import SPIRV_ATOMIC_LOAD_STORE_FUNCTIONS
+from .spirv_float_atomics import float_atomic_instruction
 from .spirv_values import (
     SpirvId,
     SpirvType,
@@ -380,8 +381,9 @@ class SpirvTextureCallMixin:
         component_type = self.register_primitive_type(
             metadata.get("component_type", "float")
         )
+        # Component i is texel i0 j0 of the footprint at offset i, as with ConstOffsets; a gather returns it last.
         gathered_components = []
-        for index, offset_id in enumerate(offsets):
+        for offset_id in offsets:
             gathered = self.emit_image_gather(
                 sampled_image_id,
                 coord_id,
@@ -390,7 +392,7 @@ class SpirvTextureCallMixin:
                 offset_id,
             )
             gathered_components.append(
-                self.composite_extract(gathered, component_type, index)
+                self.composite_extract(gathered, component_type, 3)
             )
 
         id_value = self.get_id()
@@ -1229,15 +1231,12 @@ class SpirvTextureCallMixin:
             return self.default_value_for_buffer_atomic_failure(
                 function_name, args, target_type
             )
-        # OpAtomicUMax and OpAtomicUMin on a 64-bit integer take the
-        # Int64Atomics capability; the other 64-bit atomics stay refused.
-        wide_atomic = type_name == "u64" and function_name in {
-            "atomicMax",
-            "atomicMin",
-        }
-        if type_name not in {"int", "uint"} and not wide_atomic:
+        # Atomics on 64-bit integers take the Int64Atomics capability.
+        wide_atomic = type_name in {"u64", "i64"}
+        float_atomic = float_atomic_instruction(self, function_name, type_name)
+        if type_name not in {"int", "uint"} and not wide_atomic and not float_atomic:
             self.refuse_lowering(
-                f"{function_name} currently supports only int or uint " "buffer members"
+                f"{function_name} does not support {type_name} buffer members"
             )
             return self.default_value_for_buffer_atomic_failure(
                 function_name, args, target_type
@@ -1259,7 +1258,8 @@ class SpirvTextureCallMixin:
             comparator_id = None
             value_id = self.convert_value_to_type(args[1], target_type)
 
-        atomic_operation = {
+        signed = type_name in {"int", "i64"}
+        atomic_operation = float_atomic or {
             "atomicAdd": "OpAtomicIAdd",
             "atomicAnd": "OpAtomicAnd",
             "atomicOr": "OpAtomicOr",
@@ -1267,9 +1267,9 @@ class SpirvTextureCallMixin:
             "atomicExchange": "OpAtomicExchange",
         }.get(function_name)
         if atomic_operation is None and function_name == "atomicMin":
-            atomic_operation = "OpAtomicSMin" if type_name == "int" else "OpAtomicUMin"
+            atomic_operation = "OpAtomicSMin" if signed else "OpAtomicUMin"
         if atomic_operation is None and function_name == "atomicMax":
-            atomic_operation = "OpAtomicSMax" if type_name == "int" else "OpAtomicUMax"
+            atomic_operation = "OpAtomicSMax" if signed else "OpAtomicUMax"
 
         scope = self.spirv_scope_constant("Workgroup" if workgroup else "Device")
         semantics = self.spirv_memory_semantics_constant()
@@ -1460,8 +1460,17 @@ class SpirvTextureCallMixin:
         return SpirvId(id_value, result_type.type)
 
     def projected_shadow_image_operands(
-        self, function_name: str, extra_args: List[SpirvId]
+        self,
+        function_name: str,
+        extra_args: List[SpirvId],
+        bias_operand: Optional[str] = None,
     ) -> str:
+        if bias_operand is not None:
+            if function_name == "textureCompareProj":
+                return bias_operand
+            return self.image_operands(
+                self.image_offset_operand(extra_args[0]), bias_operand
+            )
         if function_name == "textureCompareProj":
             return (
                 self.default_lod_operand()

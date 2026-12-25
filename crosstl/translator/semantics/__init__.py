@@ -35,6 +35,7 @@ from .device_private_globals import DevicePrivateGlobalUnsupportedError
 from .device_variables import DeviceVariableUnsupportedError
 from .dxr_ray_interfaces import DxrRayInterfaceUnsupportedError
 from .feedback_textures import FeedbackTextureUnsupportedError
+from .flat_arrays import WalkedArrayError
 from .fragment_colour_outputs import (
     FragmentColourOutputUnsupportedError,
     name_fragment_colour_outputs,
@@ -61,12 +62,14 @@ from .matrix_spellings import AmbiguousMatrixSpellingError
 from .metal_ray_dispatch import MetalRayDispatchUnsupportedError
 from .metal_runtime_types import MetalRuntimeTypeUnsupportedError
 from .narrow import NarrowIntegerUnsupportedError, legalize_narrow_integers
+from .nested_stage_interfaces import NestedStageInterfaceError
 from .opaque_structs import OpaqueStructUnsupportedError, legalize_opaque_struct_members
 from .packed_members import PackedMemberLayoutError
 from .partitioned_waves import PartitionedWaveUnsupportedError
 from .passes import GROUPS
 from .portable_math import PortableMathError
 from .powi_helpers import PowiUnsupportedError
+from .program_words import ProgramWords, program_words
 from .relative_vertex_ids import RelativeVertexIdUnsupportedError
 from .returned_pointers import WrittenCallError
 from .row_major_members import RowMajorMemberError
@@ -143,6 +146,7 @@ __all__ = [
     "ComputeInputParameterError",
     "ConstantReferenceLayoutError",
     "DevicePrivateGlobalUnsupportedError",
+    "NestedStageInterfaceError",
     "PackedMemberLayoutError",
     "StageInterfaceUnsupportedError",
     "TessFactorUnsupportedError",
@@ -168,6 +172,7 @@ __all__ = [
     "WorkGraphUnsupportedError",
     "WorkgroupCollectiveError",
     "WorkgroupUniformLoadError",
+    "WalkedArrayError",
     "WrittenCallError",
     "HlslGeometryStreamUnsupportedError",
     "RowMajorStructMemberUnsupportedError",
@@ -242,9 +247,18 @@ class RuleReport:
     unresolved: int = 0
     configurations: set = field(default_factory=set)
     declared_families: frozenset = frozenset()
+    words: ProgramWords = None
 
     def count(self, family):
         self.annotated[family] = self.annotated.get(family, 0) + 1
+
+    def may_use(self, names) -> bool:
+        """Whether the program held one of ``names`` before the first pass; true when its words were not read."""
+        return self.words is None or self.words.any_of(names)
+
+    def may_use_part(self, *parts) -> bool:
+        """Whether a word of the program contained one of the lower-case ``parts``, as :meth:`may_use`."""
+        return self.words is None or self.words.any_containing(*parts)
 
     def to_json(self) -> dict:
         return {
@@ -269,6 +283,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     """
     report = RuleReport(source=str(source or ""), target=str(target or ""))
     report.declared_families = take_declared_families(program, report.target)
+    report.words = program_words(program)
     for group in GROUPS:
         group.run(program, report, entry_point)
     annotations = getattr(program, "annotations", None)

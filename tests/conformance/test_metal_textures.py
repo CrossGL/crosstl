@@ -8,6 +8,7 @@ sampler state is wrong.
 
 import os
 
+import numpy as np
 import pytest
 
 from . import metal_textures
@@ -138,6 +139,40 @@ def test_texels_depend_on_slot_and_slice_and_fill_every_texel():
     assert metal_textures.texels(record, 1) != slices
 
 
+@pytest.mark.parametrize(
+    "kind", ["texture2d", "texture2d_array", "texture3d", "texturecube_array"]
+)
+def test_the_second_level_differs_at_every_coordinate(kind):
+    record = metal_textures.declaration(f"{kind}<uint> t [[texture(0)]]")
+    assert metal_textures.levels(record) == 2
+    width, height, depth = metal_textures.extent(record, 0)
+    assert metal_textures.extent(record, 1) == (2, 2, max(1, depth // 2))
+    pairs = zip(
+        metal_textures.texels(record, 0),
+        metal_textures.texels(record, 0, 1),
+        strict=True,
+    )
+    for full, half in pairs:
+        full = np.frombuffer(full, "<u4").reshape(depth, height, width, 4)
+        half = np.frombuffer(half, "<u4").reshape(max(1, depth // 2), 2, 2, 4)
+        for axis, size in enumerate(full.shape[:3]):
+            half = half.repeat(size // half.shape[axis], axis)
+        assert (full != half).all()
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "texture1d<float> t",
+        "texture_buffer<float> t",
+        "texture2d<float, access::write> t",
+    ],
+)
+def test_textures_without_levels_have_one(declared):
+    record = metal_textures.declaration(f"{declared} [[texture(0)]]")
+    assert metal_textures.levels(record) == 1
+
+
 def test_interface_lists_textures_and_samplers_beside_the_buffers(tmp_path):
     path = tmp_path / "probe.metal"
     path.write_text(_kernel())
@@ -240,6 +275,7 @@ _NATIVE = os.environ.get("CROSSTL_CONFORMANCE_NATIVE") == "1"
     [
         (_kernel(), "supported"),
         (_kernel(body=_SAMPLE.replace(").x;", ").y;")), "wrong"),
+        (_kernel(body=_SAMPLE.replace("level(0.0)", "level(1.0)")), "wrong"),
         (
             _kernel(
                 params="texture2d<float> tex [[texture(1)]], sampler smp [[sampler(0)]]"
@@ -255,7 +291,7 @@ _NATIVE = os.environ.get("CROSSTL_CONFORMANCE_NATIVE") == "1"
             "wrong",
         ),
     ],
-    ids=["same", "component", "slot", "inline-sampler"],
+    ids=["same", "component", "level", "slot", "inline-sampler"],
 )
 def test_coverage_compares_texture_reads_on_the_apple_gpu(translated, expected):
     from tools.coverage import execution

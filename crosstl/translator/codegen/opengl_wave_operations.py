@@ -918,10 +918,7 @@ class OpenGLWaveOperationMixin:
         )
         if binding is not None and binding.get("element_type") is not None:
             source_element = binding.get("source_element_type")
-            if source_type and (
-                self.glsl_narrow_float_width(source_element) is not None
-                or self.glsl_narrow_integer_contract(source_element) is not None
-            ):
+            if source_type and self.glsl_is_narrow_element(source_element):
                 return source_element
             return binding["element_type"]
 

@@ -26,6 +26,7 @@ from .array_utils import (
 from .enum_utils import sanitize_type_name
 from .glsl_specialization_dependents import runtime_specialization_dependents
 from .glsl_specialization_macros import glsl_specialization_macro_name
+from .glsl_stage_entries import GLSL_STAGE_ENTRY_TYPES
 from .opengl_values import (
     GLSL_SPIRV_GUARD,
     OpenGLSpecializationConstantError,
@@ -201,12 +202,17 @@ class OpenGLSpecializationConstantMixin:
                 )
                 continue
             if binding.get("kind") == "workgroup-pointer":
+                extent = binding["array_size"]
+                if extent is None and binding.get("host_sized_extent"):
+                    extent = sanitize_type_name(
+                        binding.get("extent_macro") or "host_sized"
+                    )
                 suffix_parts.append(
                     "{}_{}_{}_{}".format(
                         sanitize_type_name(param_name),
                         sanitize_type_name(binding["root"]),
                         sanitize_type_name(binding["element_type"]),
-                        binding["array_size"],
+                        extent,
                     )
                 )
                 continue
@@ -1095,24 +1101,7 @@ class OpenGLSpecializationConstantMixin:
         return value_code
 
     def combined_stage_entry_types(self):
-        return {
-            "vertex",
-            "fragment",
-            "compute",
-            "geometry",
-            "tessellation_control",
-            "tessellation_evaluation",
-            "mesh",
-            "task",
-            "amplification",
-            "object",
-            "ray_generation",
-            "ray_intersection",
-            "ray_closest_hit",
-            "ray_any_hit",
-            "ray_miss",
-            "ray_callable",
-        }
+        return GLSL_STAGE_ENTRY_TYPES
 
     def combined_stage_entry_names(self, ast, target_stage=None):
         """Return distinct helper names for monolithic multi-stage output."""

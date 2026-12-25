@@ -1,0 +1,1 @@
+Slang output reads signed specialization constants so that slangc writes valid SPIR-V when a program also uses 8-, 16- or 64-bit integers, and SPIR-V and WGSL output convert a `float` matrix that a function returns to a half matrix.

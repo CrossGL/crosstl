@@ -1,0 +1,3 @@
+- 8-bit members of a Metal `constant` structure, such as `char pad` or `uchar4 color`, are read from their own bytes in HLSL constant blocks.
+- `[[sample_mask]]` outputs of Metal compile in GLSL, whose `gl_SampleMask` is signed.
+- Metal's statement attributes, such as `[[fallthrough]]`, `[[likely]]` and `[[clang::loop(unroll)]]`, are read.

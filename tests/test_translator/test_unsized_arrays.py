@@ -107,11 +107,12 @@ shader S {
     compute { void main() { float l[]; l[0] = 1.0; } }
 }"""
     ),
+    # No call says how long the array is: a called function takes its callers' length.
     "parameter": (
         """
 shader S {
     float first(float v[]) { return v[0]; }
-    compute { void main() { float a[2]; a[0] = 1.0; a[1] = 2.0; float r = first(a); } }
+    compute { void main() { } }
 }"""
     ),
     "stage_uniform": (
@@ -402,6 +403,15 @@ def test_unsized_value_arrays_are_refused(tmp_path, case, backend):
         translate(tmp_path, REFUSED[case], backend)
     assert raised.value.code == f"project.translate.{backend}-unsized-array-unsupported"
     assert raised.value.missing_capabilities == (f"{backend}.unsized-value-array",)
+
+
+def test_a_parameter_of_any_size_takes_its_callers_length(tmp_path):
+    source = REFUSED["parameter"].replace(
+        "void main() { }",
+        "void main() { float a[2]; a[0] = 1.0; a[1] = 2.0; float r = first(a); }",
+    )
+    assert "float first(float v[2])" in translate(tmp_path, source, "glsl")
+    assert "fn first(v: [f32; 2]) -> f32" in translate(tmp_path, source, "rust")
 
 
 FLEXIBLE_MEMBER_METAL = {

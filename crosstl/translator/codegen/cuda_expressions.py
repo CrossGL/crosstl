@@ -272,7 +272,7 @@ class CudaExpressionMixin:
                 if raw_member_access in self.builtin_map:
                     return self.builtin_map[raw_member_access]
 
-        obj = self.visit(object_node)
+        obj = postfix_operand(self.visit(object_node))
         member_access = f"{obj}.{node.member}"
         if (
             member_access in self.builtin_map
@@ -285,6 +285,12 @@ class CudaExpressionMixin:
             return swizzle
 
         return member_access
+
+    def visit_PointerReinterpretNode(self, node):
+        """``(T*)p``: a pointer to the same memory as elements of another type."""
+        pointee = self.map_type(node.target_type.pointee_type)
+        const = "" if getattr(node.target_type, "is_mutable", True) else "const "
+        return f"(({const}{pointee}*)({self.visit(node.expression)}))"
 
     def visit_PointerAccessNode(self, node):
         """Visit C-style pointer member access."""
@@ -340,9 +346,9 @@ class CudaExpressionMixin:
         if subscript is not None:
             return subscript
         if hasattr(node, "array_expr"):
-            array = self.visit(node.array_expr)
+            array = postfix_operand(self.visit(node.array_expr))
         else:
-            array = self.visit(node.array)
+            array = postfix_operand(self.visit(node.array))
 
         self.subscript_index_depth += 1
         try:

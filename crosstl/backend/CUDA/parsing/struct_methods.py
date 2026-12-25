@@ -3,14 +3,17 @@
 A struct body can define member functions next to its data members. The parser keeps each one whose receiver
 CrossGL can pass as an ordinary parameter: a named, non-static, non-virtual, non-template member function with a
 body. It stores them on the struct node as ``methods``, and :mod:`crosstl.backend.CUDA.struct_methods` turns each
-into a free function that takes the receiver first. Every other member function, such as a constructor, an
-operator, a template, a member of a struct template or a declaration defined outside the class, is skipped as
-before. The name of every member function, kept or skipped, goes into ``struct_method_names`` on the program, so
+into a free function that takes the receiver first. Constructors, with their member initializers, go into
+``constructors`` and ``friend`` functions defined in the body into ``friends``, both for
+:mod:`crosstl.backend.CUDA.record_operators`. Every other member function, such as a conversion function, a template,
+a member of a struct template or a declaration defined outside the class, is skipped as before. The name of every member function, kept or skipped, goes into ``struct_method_names`` on the program, so
 that a member call the importer cannot resolve to a kept function is refused instead of written through as a member
 call that no target declares.
 """
 
-from ..CudaAst import FunctionNode, KernelNode
+from crosstl.translator.refusals import CudaSyntaxError
+
+from ..CudaAst import FunctionNode, InitializerListNode, KernelNode
 
 __all__ = ["CudaStructMethodMixin"]
 
@@ -22,6 +25,9 @@ class _StructMethodSink:
         self.owner = owner
         self.keep = keep
         self.methods = []
+        self.constructors = []
+        self.conversions = []
+        self.friends = []
 
 
 class CudaStructMethodMixin:
@@ -58,12 +64,145 @@ class CudaStructMethodMixin:
         """Attach the member functions kept since :meth:`begin_struct_methods` to ``node``."""
         sink = self.struct_method_sinks.pop()
         node.methods = list(sink.methods)
+        node.constructors = list(sink.constructors)
+        node.constructors_kept = sink.keep
+        node.conversions = list(sink.conversions)
+        node.friends = list(sink.friends)
         return node
+
+    def parse_friend_function(self):
+        """Keep a ``friend`` function that the current struct body defines; skip a declaration or a template."""
+        start = self.current_index
+        sink = self.struct_method_sinks[-1] if self.struct_method_sinks else None
+        if sink is not None and sink.keep:
+            self.eat("IDENTIFIER")
+            try:
+                function = self.parse_function()
+            except CudaSyntaxError:
+                function = None
+            if isinstance(function, FunctionNode) and function.body is not None:
+                if not isinstance(function, KernelNode):
+                    sink.friends.append(function)
+                    return
+            self.move_to_token(start)
+        self.skip_struct_method()
+
+    def move_to_token(self, index):
+        self.current_index = index
+        self.current_token = self.tokens[index]
+
+    def parse_struct_constructor(self, sink):
+        """Keep the constructor at the current token on ``sink``; return whether there is one it can read."""
+        start = self.current_index
+        qualifiers = []
+        while (
+            self.current_token[0] in self.FUNCTION_SPECIFIER_TOKENS
+            or self.is_function_identifier_specifier()
+            or self.current_token[1] == "explicit"
+        ):
+            if self.current_token[0] in self.FUNCTION_ATTRIBUTE_TOKENS:
+                self.parse_function_attribute()
+            else:
+                qualifiers.append(self.current_token[1])
+                self.eat(self.current_token[0])
+        owner = str(sink.owner)
+        if (
+            self.current_token != ("IDENTIFIER", owner)
+            or self.current_index + 1 >= len(self.tokens)
+            or self.tokens[self.current_index + 1][0] != "LPAREN"
+        ):
+            self.move_to_token(start)
+            return False
+        self.eat("IDENTIFIER")
+        try:
+            params = self.parse_parameters()
+            self.skip_post_function_qualifiers()
+            initializers = self.parse_member_initializers()
+        except CudaSyntaxError:
+            self.move_to_token(start)
+            return False
+        body = None
+        if self.current_token[0] == "LBRACE":
+            body = self.parse_block()
+        elif self.current_token[0] == "ASSIGN":
+            defaulted = self.tokens[self.current_index + 1][1] == "default"
+            self.skip_function_declaration_assignment_suffix()
+            body = [] if defaulted else None
+        elif self.current_token[0] == "SEMICOLON":
+            self.eat("SEMICOLON")
+        function = FunctionNode(owner, owner, params, body, qualifiers, [])
+        function.member_initializers = initializers
+        function.struct_method_owner = owner
+        sink.constructors.append(function)
+        return True
+
+    def parse_conversion_function(self, sink):
+        """Keep the conversion function at the current token, ``operator float() const``; return whether there is one."""
+        start = self.current_index
+        qualifiers = []
+        while (
+            self.current_token[0] in self.FUNCTION_SPECIFIER_TOKENS
+            or self.is_function_identifier_specifier()
+            or self.current_token[1] == "explicit"
+        ):
+            if self.current_token[0] in self.FUNCTION_ATTRIBUTE_TOKENS:
+                self.parse_function_attribute()
+            else:
+                qualifiers.append(self.current_token[1])
+                self.eat(self.current_token[0])
+        if self.current_token[1] == "operator" and (
+            self.operator_function_name_end_index_at(self.current_index) is None
+        ):
+            try:
+                self.eat(self.current_token[0])
+                target = self.parse_type()
+                self.eat("LPAREN")
+                self.eat("RPAREN")
+                is_const = self.current_token[0] == "CONST"
+                self.skip_post_function_qualifiers()
+                body = self.parse_block()
+            except CudaSyntaxError:
+                self.move_to_token(start)
+                return False
+            name = f"operator {target}"
+            function = FunctionNode(target, name, [], body, qualifiers, [])
+            function.struct_method_owner = str(sink.owner)
+            function.struct_method_is_const = is_const
+            sink.conversions.append(function)
+            return True
+        self.move_to_token(start)
+        return False
+
+    def parse_member_initializers(self):
+        """``: a(x), b{y}`` as ``[("a", [x]), ("b", [y])]``."""
+        initializers = []
+        if self.current_token[0] != "COLON":
+            return initializers
+        self.eat("COLON")
+        while True:
+            name = self.eat("IDENTIFIER")[1]
+            if self.current_token[0] == "LBRACE":
+                values = self.parse_initializer_list()
+                arguments = (
+                    values.elements
+                    if len(values.elements) < 2
+                    else [InitializerListNode(values.elements)]
+                )
+            else:
+                arguments = self.parse_argument_list()
+            initializers.append((name, arguments))
+            if self.current_token[0] != "COMMA":
+                return initializers
+            self.eat("COMMA")
 
     def parse_or_skip_struct_method(self):
         """Keep the member function at the current token when it can be lowered; otherwise skip it."""
         sink = self.struct_method_sinks[-1] if self.struct_method_sinks else None
         owner = sink.owner if sink is not None else None
+        if sink is not None and (
+            self.parse_struct_constructor(sink) or self.parse_conversion_function(sink)
+        ):
+            return
         name, plain, is_const = self.struct_method_signature_at(
             self.current_index, owner
         )
@@ -88,8 +227,8 @@ class CudaStructMethodMixin:
     def struct_method_signature_at(self, index, owner):
         """``(name, plain, is_const)`` of the member function that starts at ``index``.
 
-        ``name`` is ``None`` for a constructor, destructor, conversion function or operator, which no member call
-        names. ``plain`` says whether the parser keeps the function (see the module docstring), and ``is_const``
+        ``name`` is ``None`` for a constructor, destructor or conversion function, which no member call names, and
+        ``operator+`` for an operator. ``plain`` says whether the parser keeps the function (see the module docstring), and ``is_const``
         whether it is declared ``const``.
         """
         tokens = self.tokens
@@ -129,11 +268,17 @@ class CudaStructMethodMixin:
             or self.is_function_identifier_specifier_at_index(name_index)
         ):
             name_index += 1
-        if name_index + 1 >= len(tokens) or tokens[name_index][1] == "operator":
+        if name_index + 1 >= len(tokens):
             return None, False, False
         if not self.is_function_name_token(tokens[name_index]):
             return None, False, False
         name = tokens[name_index][1]
+        if name == "operator":
+            end = self.operator_function_name_end_index_at(name_index)
+            if end is None or end >= len(tokens):
+                return None, False, False
+            name += "".join(value for _type, value in tokens[name_index + 1 : end])
+            name_index = end - 1
         if tokens[name_index + 1][0] != "LPAREN":
             return name, False, False
         index = self.skip_balanced_tokens_at_index(name_index + 1, "LPAREN", "RPAREN")

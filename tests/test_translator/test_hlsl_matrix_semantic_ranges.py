@@ -35,17 +35,49 @@ def translate(tmp_path, second):
     )
 
 
+CROSSGL = """shader main {
+  struct VSOutput {
+    vec4 Pos @gl_Position;
+    mat4 view @MATRIX0;
+    mat4 projection @MATRIX1;
+  };
+  vertex {
+    VSOutput main(uint id @gl_VertexID) {
+      VSOutput output;
+      output.Pos = vec4(float(id));
+      output.view = mat4(1.0);
+      output.projection = mat4(1.0);
+      return output;
+    }
+  }
+}
+"""
+
+
 def test_overlapping_matrix_semantics_are_refused(tmp_path):
     # MATRIX0 covers MATRIX0-MATRIX3, so MATRIX1 overlaps it; DXC rejected the output ("Semantic 'MATRIX' overlap").
+    path = tmp_path / "shader.cgl"
+    path.write_text(CROSSGL)
     with pytest.raises(
         InterfaceLocationConflictError, match="MATRIX1-MATRIX4 overlaps"
     ):
-        translate(tmp_path, 1)
+        crosstl.translate(str(path), backend="directx", format_output=False)
+
+
+def test_overlapping_hlsl_matrix_semantics_become_locations(tmp_path):
+    # Direct3D refuses them; DXC accepts them for Vulkan, which links the stages by location.
+    hlsl = translate(tmp_path, 1)
+    assert "MATRIX" not in hlsl
+    compile_vertex(tmp_path, hlsl)
 
 
 def test_disjoint_matrix_semantics_are_kept(tmp_path):
     hlsl = translate(tmp_path, 4)
     assert "MATRIX4" in hlsl
+    compile_vertex(tmp_path, hlsl)
+
+
+def compile_vertex(tmp_path, hlsl):
     if shutil.which("dxc"):
         (tmp_path / "out.hlsl").write_text(hlsl)
         result = subprocess.run(

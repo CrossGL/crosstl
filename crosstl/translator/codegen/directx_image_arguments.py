@@ -237,6 +237,7 @@ class DirectXImageArgumentMixin:
                     rendered_args.append("")
                     continue
                 refuse_hlsl_buffer_block_reference_argument(self, arg)
+                self.refuse_hlsl_union_reference(arg)
                 byte = self.hlsl_byte_integer_shape(expected_type) is not None
                 assignments, arg = self.hlsl_stabilize_inout_lvalue(
                     call_node or arg,
@@ -842,7 +843,7 @@ class DirectXImageArgumentMixin:
             return
         coord_type = self.expression_result_type(args[1])
         coord_dimension = integer_coordinate_dimension_from_type_name(
-            self.type_name_string(coord_type), self.map_type
+            self.type_name_string(coord_type), self.widened_coordinate_type
         )
         if coord_dimension is None or coord_dimension == expected_dimension:
             return
@@ -889,7 +890,7 @@ class DirectXImageArgumentMixin:
                     )
                 )
             offset_dimension = integer_coordinate_dimension_from_type_name(
-                self.type_name_string(offset_type), self.map_type
+                self.type_name_string(offset_type), self.widened_coordinate_type
             )
             if offset_dimension is None or offset_dimension == expected_dimension:
                 continue

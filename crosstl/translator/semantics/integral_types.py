@@ -51,6 +51,17 @@ INTEGER_REPRESENTATIONS = {
     "uint64_t": (64, False),
     "uint64": (64, False),
     "size_t": (64, False),
+    # CrossGL's own spellings, which the CUDA, HIP, Rust and WGSL readers write.
+    "i8": (8, True),
+    "u8": (8, False),
+    "i16": (16, True),
+    "u16": (16, False),
+    "i32": (32, True),
+    "int32": (32, True),
+    "u32": (32, False),
+    "uint32": (32, False),
+    "i64": (64, True),
+    "u64": (64, False),
 }
 
 

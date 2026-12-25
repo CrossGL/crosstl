@@ -13,6 +13,7 @@ from .half_width import (
     binary32_half_token,
     resolve_native_16_bit_types,
 )
+from .min_precision_storage import native_16_bit_token
 from .preprocessor import HLSLPreprocessor, Macro
 
 # using sets for faster lookup
@@ -723,6 +724,9 @@ class HLSLLexer:
                 binary32 = binary32_half_token(token_type, text)
                 if binary32 is not None:
                     token_type, text = binary32
+            else:
+                text = native_16_bit_token(text) or text
+                token_type = KEYWORDS.get(text, token_type)
 
             if token_type not in SKIP_TOKENS:
                 yield (token_type, text)

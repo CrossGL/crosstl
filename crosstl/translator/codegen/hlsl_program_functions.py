@@ -16,12 +16,14 @@ The kept list is used only while the containers that hold top-level and stage-lo
 the root and for each stage, every list or tuple attribute must be the same object with the same length as when the
 list was taken, and the stages must be the same objects. A pass that appends, removes or replaces a function or a
 stage therefore makes the generator walk again. Every answer is a new list, because callers extend the list they
-receive. The generator drops the kept list when emission starts and when the attempt ends, including by an error.
+receive. The calls in each function's body and the types of its variables, which two dozen of those analyses look through, are
+kept the same way.
+The generator drops the kept list when emission starts and when the attempt ends, including by an error.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 __all__ = ["HlslProgramFunctions", "program_container_shape"]
 
@@ -50,12 +52,29 @@ def program_container_shape(root: Any) -> tuple:
 class HlslProgramFunctions:
     """The function list of one program, kept for one analysis phase."""
 
-    __slots__ = ("root", "functions", "shape")
+    __slots__ = ("root", "functions", "shape", "_calls", "_variable_types")
 
     def __init__(self, root: Any, functions: list) -> None:
         self.root = root
         self.functions = tuple(functions)
         self.shape = program_container_shape(root)
+        self._calls = {}
+        self._variable_types = {}
+
+    def calls(self, body: Any, collect: Callable[[Any], list]) -> tuple:
+        """What ``collect`` finds in the function body ``body``, looked for once."""
+        key = id(body)
+        if key not in self._calls:
+            # The body is kept beside its calls, so that no other object can take its identity.
+            self._calls[key] = (body, tuple(collect(body)))
+        return self._calls[key][1]
+
+    def variable_types(self, function: Any, collect: Callable[[Any], dict]) -> dict:
+        """What ``collect`` finds in ``function``, looked for once."""
+        key = id(function)
+        if key not in self._variable_types:
+            self._variable_types[key] = (function, collect(function))
+        return self._variable_types[key][1]
 
     def lookup(self, root: Any) -> list | None:
         """A new copy of the kept list for ``root``, or ``None`` when the generator must walk."""

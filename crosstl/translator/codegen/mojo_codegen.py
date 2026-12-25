@@ -12,6 +12,7 @@ from ..ast import (
     ConstructorNode,
     EnumNode,
     FunctionCallNode,
+    IdentifierNode,
     MatchNode,
     MemberAccessNode,
     MeshOpNode,
@@ -32,7 +33,7 @@ from ..refusals import MojoRefusal
 from ..semantics.declared_types import declared_type_names
 from ..unhandled import UNHANDLED
 from .array_utils import collect_literal_int_constants
-from .comma_expressions import is_comma_expression, refuse_comma_expression
+from .comma_expressions import is_comma_expression
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .enum_utils import type_node_contains_generic_parameter
 from .generic_function_utils import (
@@ -57,10 +58,12 @@ from .mojo_math_helpers import MojoMathHelperMixin
 from .mojo_matrix_ops import MojoMatrixOpMixin
 from .mojo_numeric_functions import MOJO_NUMERIC_CALLABLE_NAMES
 from .mojo_pointer_expressions import MojoPointerExpressionMixin
+from .mojo_pointer_values import NULL_POINTER, type_pointer_values
 from .mojo_private_globals import MojoPrivateGlobalMixin
 from .mojo_refusals import (  # noqa: F401  (registers the Mojo refusal)
     MojoLoweringRefused,
 )
+from .mojo_remainders import MojoRemainderMixin
 from .mojo_resource_access import MojoResourceAccessMixin
 from .mojo_resource_calls import MojoResourceCallMixin
 from .mojo_resource_helpers import MojoResourceHelperMixin
@@ -68,7 +71,8 @@ from .mojo_resource_types import MojoResourceTypeMixin
 from .mojo_result_types import MojoResultTypeMixin
 from .mojo_return_aliases import MojoReturnAliasMixin
 from .mojo_semantics import MojoSemanticMixin
-from .mojo_shared_memory import MojoSharedMemoryMixin
+from .mojo_sequenced_expressions import MojoSequencedExpressionMixin
+from .mojo_shared_memory import SHARED_ARRAY, MojoSharedMemoryMixin
 from .mojo_split_builtins import MojoSplitBuiltinMixin
 from .mojo_stage_contracts import MojoStageContractMixin
 from .mojo_statements import MojoStatementMixin
@@ -85,8 +89,6 @@ from .mojo_tables import (
     MOJO_BYTE_ADDRESS_BUFFER_TYPES,
     MOJO_BYTE_ADDRESS_LOAD_METHODS,
     MOJO_BYTE_ADDRESS_STORE_METHODS,
-    MOJO_CONCRETE_RESOURCE_TYPES,
-    MOJO_CONCRETE_SAMPLED_TEXTURE_TYPES,
     MOJO_DTYPE_INFO,
     MOJO_DTYPE_SUFFIX,
     MOJO_FLOAT_DTYPES,
@@ -146,6 +148,7 @@ from .mojo_tables import (
     MojoScalarConversionError,
 )
 from .mojo_target_shapes import MojoTargetShapeMixin
+from .mojo_texture_helpers import MojoTextureHelperMixin
 from .mojo_type_declarations import MojoTypeDeclarationMixin
 from .mojo_types import MojoTypeMixin
 from .mojo_values import MojoValueMixin
@@ -172,8 +175,6 @@ __all__ = [
     "MOJO_BYTE_ADDRESS_BUFFER_TYPES",
     "MOJO_BYTE_ADDRESS_LOAD_METHODS",
     "MOJO_BYTE_ADDRESS_STORE_METHODS",
-    "MOJO_CONCRETE_RESOURCE_TYPES",
-    "MOJO_CONCRETE_SAMPLED_TEXTURE_TYPES",
     "MOJO_DTYPE_INFO",
     "MOJO_DTYPE_SUFFIX",
     "MOJO_FLOAT_DTYPES",
@@ -237,12 +238,14 @@ __all__ = [
 
 class MojoCodeGen(
     MojoKernelArgumentMixin,
+    MojoSequencedExpressionMixin,
     MojoBufferObjectMixin,
     MojoPrivateGlobalMixin,
     MojoStageContractMixin,
     MojoReturnAliasMixin,
     MojoGenericTypeMixin,
     MojoResourceTypeMixin,
+    MojoTextureHelperMixin,
     MojoResourceAccessMixin,
     MojoSemanticMixin,
     MojoTypeDeclarationMixin,
@@ -266,6 +269,7 @@ class MojoCodeGen(
     MojoSplitBuiltinMixin,
     MojoSharedMemoryMixin,
     MojoArithmeticConversionMixin,
+    MojoRemainderMixin,
     MojoResultTypeMixin,
 ):
     """Emit Mojo-like shader source from the shared CrossGL AST."""
@@ -338,6 +342,9 @@ class MojoCodeGen(
         self.requires_bitcast_import = False
         self.requires_threadfence_import = False
         self.requires_atomic_import = False
+        self.required_texture_runtime = set()
+        self.mojo_image_formats = {}
+        self.mojo_resource_argument_types = {}
         self.requires_shared_memory_imports = False
         self.required_bit_imports = set()
         self.required_wave_helpers = {}
@@ -353,6 +360,8 @@ class MojoCodeGen(
         self.required_matrix_constructor_helpers = {}
         self.required_matrix_diagonal_helpers = set()
         self.required_math_helpers = set()
+        self.called_math_helpers = set()
+        self.required_math_helper_bits = {}
         self.required_fract_helpers = set()
         self.required_mod_helpers = set()
         self.required_saturate_helpers = set()
@@ -378,6 +387,8 @@ class MojoCodeGen(
         self.swizzle_assignment_counter = 0
         self.increment_expression_counter = 0
         self.expression_prelude_stack = []
+        self.mojo_sequenced_count = 0
+        self.mojo_sequenced_operators = {}
         self.type_mapping = {
             # Scalar Types
             "void": "None",
@@ -416,6 +427,12 @@ class MojoCodeGen(
             "float": "Float32",
             "double": "Float64",
             "half": "Float16",
+            "float16": "Float16",
+            "float16_t": "Float16",
+            "float32_t": "Float32",
+            "float64_t": "Float64",
+            "int32_t": "Int32",
+            "uint32_t": "UInt32",
             "min10float": "Float16",
             "min16float": "Float16",
             "bool": "Bool",
@@ -423,6 +440,7 @@ class MojoCodeGen(
             "str": "String",
             # CrossGL char is a signed 8-bit integer, not text.
             "char": "Int8",
+            "uchar": "UInt8",
             **{
                 name: f"SIMD[{dtype}, {storage_width}]"
                 for name, (dtype, _, storage_width, _) in MOJO_VECTOR_TYPES.items()
@@ -582,6 +600,9 @@ class MojoCodeGen(
         ast = canonicalize_separate_textures(ast)
         # A storage block holding one runtime-sized array is that array: a pointer argument of the kernel.
         lower_mojo_single_array_storage_blocks(ast)
+        self.mark_mojo_shared_array_values(ast)
+        type_pointer_values(ast)
+        self.called_math_helpers = self.math_helpers_called_by(ast)
         self.struct_types = {}
         self.function_return_types = {}
         self.function_parameter_types = {}
@@ -650,6 +671,9 @@ class MojoCodeGen(
         self.requires_bitcast_import = False
         self.requires_threadfence_import = False
         self.requires_atomic_import = False
+        self.required_texture_runtime = set()
+        self.mojo_image_formats = {}
+        self.mojo_resource_argument_types = {}
         self.requires_shared_memory_imports = False
         self.required_bit_imports = set()
         self.required_wave_helpers = {}
@@ -665,6 +689,7 @@ class MojoCodeGen(
         self.required_matrix_constructor_helpers = {}
         self.required_matrix_diagonal_helpers = set()
         self.required_math_helpers = set()
+        self.required_math_helper_bits = {}
         self.required_fract_helpers = set()
         self.required_mod_helpers = set()
         self.required_saturate_helpers = set()
@@ -689,6 +714,8 @@ class MojoCodeGen(
         self.swizzle_assignment_counter = 0
         self.increment_expression_counter = 0
         self.expression_prelude_stack = []
+        self.mojo_sequenced_count = 0
+        self.mojo_sequenced_operators = {}
 
         header = "# Generated Mojo Shader Code\n"
         header += "from std.math import *\n"
@@ -729,7 +756,8 @@ class MojoCodeGen(
 
         global_vars = getattr(ast, "global_variables", [])
         for node in global_vars:
-            code += self.generate_module_variable_declaration(node)
+            if not self.declare_mojo_module_shared_variable(node):
+                code += self.generate_module_variable_declaration(node)
 
         cbuffers = self.get_cbuffer_nodes(ast)
         if cbuffers:
@@ -744,6 +772,7 @@ class MojoCodeGen(
             [*functions, *self.mojo_stage_functions(ast)],
             {
                 **self.mojo_module_kernel_arguments,
+                **self.mojo_program_shared_arguments(ast),
                 **self.mojo_private_global_arguments(),
             },
         )
@@ -828,6 +857,7 @@ class MojoCodeGen(
                         stage.entry_point, shader_type=stage_name, stage_node=stage
                     )
                     self.stage_local_function_extra_params = previous_extra_params
+        helpers = self.generate_required_helpers()
         if self.required_reinterpret_helpers or self.requires_bitcast_import:
             header += "from std.memory import bitcast\n"
         if self.requires_shared_memory_imports:
@@ -850,7 +880,7 @@ class MojoCodeGen(
 
         return (
             header
-            + self.generate_required_helpers()
+            + helpers
             + self.mojo_buffer_object_helper_source()
             + wave_helpers
             + code
@@ -907,7 +937,14 @@ class MojoCodeGen(
     def generate_expression_value(self, expr, target_type=None, target_context=None):
         """Render a CrossGL expression as Mojo expression syntax in its own type."""
         if is_comma_expression(expr):
-            return refuse_comma_expression("Mojo", expr)
+            return self.generate_mojo_comma_expression(
+                expr, target_type, target_context
+            )
+        if isinstance(expr, IdentifierNode) and NULL_POINTER in expr.annotations:
+            return f"{self.map_type(expr.annotations[NULL_POINTER])}.unsafe_dangling()"
+        shared_array = self.mojo_shared_array_value(expr)
+        if shared_array is not None:
+            return shared_array
         if isinstance(expr, str):
             return self.generate_mojo_string_expression(expr, target_type)
         elif isinstance(expr, (int, float, bool)):
@@ -1127,99 +1164,7 @@ class MojoCodeGen(
             or resource_builtin_sampler_required
         ):
             resource_types.add("Sampler")
-        if (
-            self.required_resource_types
-            or resource_sampled_types
-            or self.required_resource_builtin_helpers
-            or self.required_buffer_resource_types
-            or self.required_buffer_load_helpers
-            or self.required_buffer_store_helpers
-            or self.required_buffer_append_helpers
-            or self.required_buffer_consume_helpers
-            or self.required_buffer_dimensions_helpers
-            or self.required_byte_address_vector_load_helpers
-            or self.required_byte_address_vector_store_helpers
-        ):
-            if self.resource_requirements_use_concrete_bindings(resource_types):
-                code += "# CrossGL resource bindings\n"
-                for resource_type in sorted(resource_types):
-                    code += self.generate_concrete_resource_type(resource_type)
-                for resource_type in sorted(
-                    self.required_resource_sample_sampler_types
-                ):
-                    code += self.generate_concrete_resource_sample_sampler_helper(
-                        resource_type
-                    )
-            else:
-                code += "# CrossGL resource placeholders\n"
-                for resource_type in sorted(resource_types):
-                    code += self.generate_resource_type(resource_type)
-                for buffer_type in sorted(self.required_buffer_resource_types):
-                    code += self.generate_buffer_resource_type(buffer_type)
-                for resource_type in sorted(self.required_resource_sample_types):
-                    code += self.generate_resource_sample_helper(resource_type)
-                for resource_type in sorted(
-                    self.required_resource_sample_sampler_types
-                ):
-                    code += self.generate_resource_sample_sampler_helper(resource_type)
-                for resource_type in sorted(self.required_resource_lod_types):
-                    code += self.generate_resource_lod_helper(resource_type)
-                for resource_type in sorted(self.required_resource_lod_sampler_types):
-                    code += self.generate_resource_lod_sampler_helper(resource_type)
-                for resource_type in sorted(self.required_resource_grad_types):
-                    code += self.generate_resource_grad_helper(resource_type)
-                for resource_type in sorted(self.required_resource_grad_sampler_types):
-                    code += self.generate_resource_grad_sampler_helper(resource_type)
-                if any(
-                    helper_name == "texture_size"
-                    for helper_name, _resource_type in (
-                        self.required_resource_size_helpers
-                    )
-                ):
-                    code += self.generate_mip_dimension_helper()
-                for helper_name, resource_type in sorted(
-                    self.required_resource_size_helpers
-                ):
-                    code += self.generate_resource_size_helper(
-                        helper_name, resource_type
-                    )
-                for resource_type in sorted(self.required_resource_query_level_types):
-                    code += self.generate_resource_query_levels_helper(resource_type)
-                for helper_name, resource_type in sorted(
-                    self.required_resource_sample_count_helpers
-                ):
-                    code += self.generate_resource_sample_count_helper(
-                        helper_name, resource_type
-                    )
-                for resource_type in sorted(self.required_resource_texel_fetch_types):
-                    code += self.generate_texel_fetch_helper(resource_type)
-                for resource_type in sorted(
-                    self.required_resource_texel_fetch_offset_types
-                ):
-                    code += self.generate_texel_fetch_offset_helper(resource_type)
-                for resource_type in sorted(self.required_image_load_types):
-                    code += self.generate_image_load_helper(resource_type)
-                for resource_type in sorted(self.required_image_store_types):
-                    code += self.generate_image_store_helper(resource_type)
-                for key in sorted(self.required_resource_builtin_helpers):
-                    code += self.generate_resource_builtin_helper(
-                        self.required_resource_builtin_helpers[key]
-                    )
-                for key in sorted(self.required_buffer_load_helpers):
-                    code += self.generate_buffer_load_helper(*key)
-                for key in sorted(self.required_buffer_store_helpers):
-                    code += self.generate_buffer_store_helper(*key)
-                for key in sorted(self.required_buffer_append_helpers):
-                    code += self.generate_buffer_append_helper(*key)
-                for key in sorted(self.required_buffer_consume_helpers):
-                    code += self.generate_buffer_consume_helper(*key)
-                for key in sorted(self.required_buffer_dimensions_helpers):
-                    code += self.generate_buffer_dimensions_helper(*key)
-                for key in sorted(self.required_byte_address_vector_load_helpers):
-                    code += self.generate_byte_address_vector_load_helper(*key)
-                for key in sorted(self.required_byte_address_vector_store_helpers):
-                    code += self.generate_byte_address_vector_store_helper(*key)
-            code += "\n"
+        code += self.generate_mojo_resource_helpers(resource_types)
 
         if self.required_geometry_stream_helpers:
             code += "# CrossGL geometry stream placeholders\n"
@@ -1262,8 +1207,7 @@ class MojoCodeGen(
             or non_matrix_saturate_helpers
         ):
             code += "# CrossGL math helpers\n"
-            for helper_name in sorted(self.required_math_helpers):
-                code += self.generate_math_helper(helper_name)
+            code += self.generate_math_helpers()
             for key in sorted(self.required_fract_helpers):
                 code += self.generate_fract_helper(key)
             for key in sorted(self.required_mod_helpers):
@@ -1325,6 +1269,8 @@ class MojoCodeGen(
         self.variable_types = value
 
     def expression_result_type(self, expr):
+        if isinstance(expr, IdentifierNode) and SHARED_ARRAY in expr.annotations:
+            return expr.annotations[SHARED_ARRAY]
         handled = self.mojo_pointer_expression_result_type(expr)
         if handled is not UNHANDLED:
             return handled
@@ -1368,7 +1314,7 @@ class MojoCodeGen(
             if target_type in MOJO_SCALAR_ATOMIC_TYPES:
                 return target_type
             resource_type = self.map_type(self.expression_result_type(expr.target))
-            value_type = self.image_value_type(resource_type)
+            value_type = self.image_atomic_value_type(resource_type)
             if value_type == "UInt32":
                 return "uint"
             return "int"

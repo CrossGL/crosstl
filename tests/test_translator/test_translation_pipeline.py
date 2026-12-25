@@ -18,7 +18,9 @@ from crosstl.translator.codegen.pointer_reinterpret import (
 )
 from crosstl.translator.codegen.stage_refusals import StageUnsupportedError
 from crosstl.translator.source_registry import (
+    BINARY_SPIRV_UNSUPPORTED_MESSAGE,
     SOURCE_REGISTRY,
+    SPIRV_JSON_UNSUPPORTED_MESSAGE,
     SourceSpec,
     register_default_sources,
 )
@@ -1825,7 +1827,7 @@ UNSUPPORTED_SOURCE_EXTENSION_DIAGNOSTICS = {
     "shader.metallib": "Compiled Metal artifacts",
     "shader.wesl": "provide the WGSL module (.wgsl) itself",
     "shader.wgsl.json": "provide the WGSL module (.wgsl) itself",
-    "shader.spv.json": "Binary SPIR-V input files",
+    "shader.spv.json": "SPIR-V JSON files",
     "shader.metallib.json": "Compiled Metal artifacts",
     "shader.dxil.json": "Compiled DirectX shader binaries",
     "shader.fatbin.json": "Generated CUDA/NVIDIA artifacts",
@@ -1853,13 +1855,11 @@ def test_source_registry_exposes_known_unsupported_extension_diagnostics():
 
     assert (
         SOURCE_REGISTRY.unsupported_extension_message("shader.spv")
-        == "Binary SPIR-V input files (.spv) are not supported; provide SPIR-V "
-        "assembly (.spvasm) or disassemble the binary with spirv-dis first."
+        == BINARY_SPIRV_UNSUPPORTED_MESSAGE
     )
     assert (
         SOURCE_REGISTRY.unsupported_extension_message("shader.spv.json")
-        == "Binary SPIR-V input files (.spv) are not supported; provide SPIR-V "
-        "assembly (.spvasm) or disassemble the binary with spirv-dis first."
+        == SPIRV_JSON_UNSUPPORTED_MESSAGE
     )
     assert SOURCE_REGISTRY.unsupported_extension_message("shader.cgl") is None
 
@@ -1878,7 +1878,14 @@ def test_known_unsupported_source_extensions_are_not_source_files(filename, diag
 
 @pytest.mark.parametrize(
     ("filename", "diagnostic"),
-    sorted(UNSUPPORTED_SOURCE_EXTENSION_DIAGNOSTICS.items()),
+    # ``translate`` reads a binary module; this file is none.
+    sorted(
+        {
+            **UNSUPPORTED_SOURCE_EXTENSION_DIAGNOSTICS,
+            "shader.spv": "does not start with SPIR-V's magic number",
+            "shader.spirv": "does not start with SPIR-V's magic number",
+        }.items()
+    ),
 )
 def test_translate_reports_specific_diagnostic_for_unsupported_source_extensions(
     tmp_path, filename, diagnostic

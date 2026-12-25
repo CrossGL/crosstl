@@ -6,6 +6,7 @@ from ..ast import (
     IdentifierNode,
     MemberAccessNode,
     PointerAccessNode,
+    PointerReinterpretNode,
     RayQueryOpNode,
     RayTracingOpNode,
     StructNode,
@@ -18,6 +19,7 @@ from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
+from ..semantics.unsized_arrays import is_launch_sized
 from ..unhandled import UNHANDLED
 from .barrier_peephole import merge_adjacent_cuda_barriers
 from .c_narrow_integer_vectors import generic_narrow_vector_spelling
@@ -43,7 +45,8 @@ from .cuda_function_prototypes import (
 from .cuda_gather import CudaGatherMixin
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
-from .cuda_library_functions import rename_cuda_library_functions
+from .cuda_hip_array_returns import array_call_declaration, returned_array_type
+from .cuda_library_functions import calls_assert, rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
 from .cuda_matrix_types import matrix_expression_type
@@ -58,7 +61,12 @@ from .cuda_shared_memory import helper_shared_variables
 from .cuda_stage_attributes import CudaStageAttributeMixin
 from .cuda_stage_checks import CudaStageCheckMixin
 from .cuda_statements import CudaStatementMixin
+from .cuda_storage_texel_buffers import (
+    STORAGE_TEXEL_BUFFER_TYPE,
+    CudaStorageTexelBufferMixin,
+)
 from .cuda_subgroup_inputs import is_subgroup_builtin_input
+from .cuda_subscripts import matrix_product_assignment
 from .cuda_surface_texels import CudaSurfaceTexelMixin
 from .cuda_tables import (
     CUDA_64BIT_BITCAST_FUNCTIONS,
@@ -156,6 +164,7 @@ class CudaCodeGen(
     CudaVectorTypeMixin,
     CudaTextureMixin,
     CudaTexelBufferMixin,
+    CudaStorageTexelBufferMixin,
     CudaSurfaceTexelMixin,
     CudaGatherMixin,
     LoweringRefusalMixin,
@@ -532,6 +541,8 @@ class CudaCodeGen(
         # CrossGL's fixed-width integers lower to uint8_t, int64_t and friends, which none of the
         # CUDA headers above declares.
         self.emit("#include <cstdint>")
+        if calls_assert(node):
+            self.emit("#include <cassert>")
         self.emit("")
         self.emit(MATRIX_HELPERS_MARKER)
         self.emit("")
@@ -740,7 +751,9 @@ class CudaCodeGen(
 
         if hasattr(node, "return_type"):
             self.current_function_return_type = node.return_type
-            return_type = self.convert_crossgl_type_to_cuda(node.return_type)
+            return_type = returned_array_type(
+                self, node.return_type
+            ) or self.convert_crossgl_type_to_cuda(node.return_type)
         else:
             self.current_function_return_type = "void"
             return_type = "void"
@@ -909,6 +922,8 @@ class CudaCodeGen(
                     elif qualifier == "static":
                         qualifiers.append("static")
                     elif "workgroup" in qualifier or "shared" in qualifier:
+                        if is_launch_sized(node):
+                            qualifiers.append("extern")
                         qualifiers.append("__shared__")
                     elif "uniform" in qualifier:
                         qualifiers.append("__constant__")
@@ -922,13 +937,26 @@ class CudaCodeGen(
 
             declaration_type = self.glsl_buffer_block_declaration_type(var_type, node)
             declarator = self.apply_volatile_qualifier_to_declarator(
-                self.format_typed_declarator(declaration_type, node.name), node
+                self.format_typed_declarator(
+                    declaration_type,
+                    node.name,
+                    dynamic_array_as_pointer=not is_launch_sized(node),
+                ),
+                node,
             )
+            if "const" in qualifiers:
+                # The type of a pointer to constant memory already says so.
+                declarator = declarator.removeprefix("const ")
             declaration = f"{qualifier_str}{declarator}"
             declaration = self.apply_restrict_qualifier_to_declaration(
                 declaration, node.name, node
             )
             if initial_value is not None:
+                array_call = array_call_declaration(
+                    self, node.name, declaration, initial_value
+                )
+                if array_call is not None:
+                    return array_call
                 array_initializer = generate_cpp_array_initializer(
                     self, initial_value, var_type
                 )
@@ -954,6 +982,9 @@ class CudaCodeGen(
         )
         if diagnostic is not None:
             return diagnostic
+        product = matrix_product_assignment(self, node.target, node.value, operator)
+        if product is not None:
+            return self.format_assignment_expression(product)
         # C++ has no floating %=; x = x % y lowers the remainder through fmodf.
         remainder = float_remainder_assignment(
             node.target,
@@ -1090,6 +1121,19 @@ class CudaCodeGen(
         mapped_type = self.convert_crossgl_type_to_cuda(constructor_type)
         return f"{mapped_type}({', '.join(args)})"
 
+    def cuda_half2_from_vector(self, vector_info, value):
+        """The ``half2`` of a two-component vector of another type, which is evaluated once."""
+        vector_type = vector_info["type"]
+        name = f"cgl_half2_from_{vector_type}"
+        self.helper_functions.setdefault(
+            name,
+            f"__host__ __device__ inline half2 {name}({vector_type} value)\n"
+            "{\n"
+            "    return __floats2half2_rn(static_cast<float>(value.x), static_cast<float>(value.y));\n"
+            "}",
+        )
+        return f"{name}({value})"
+
     def cuda_half_constructor_expression(self, constructor_type, raw_args, args):
         """Lower CrossGL FP16 constructors to CUDA's documented half intrinsics."""
         if constructor_type in {"f16", "half", "float16", "float16_t"}:
@@ -1107,6 +1151,9 @@ class CudaCodeGen(
             arg_type = self.type_name_string(self.expression_result_type(raw_args[0]))
             if arg_type in {"vec2<f16>", "half2", "f16vec2"}:
                 return args[0]
+            lanes = self.vector_type_info(arg_type)
+            if lanes is not None and len(lanes["components"]) == 2:
+                return self.cuda_half2_from_vector(lanes, args[0])
             return f"__float2half2_rn({args[0]})"
 
         return f"__floats2half2_rn({args[0]}, {args[1]})"
@@ -1309,6 +1356,9 @@ class CudaCodeGen(
             "samplerBuffer": "cudaTextureObject_t",
             "isamplerBuffer": "cudaTextureObject_t",
             "usamplerBuffer": "cudaTextureObject_t",
+            "imageBuffer": STORAGE_TEXEL_BUFFER_TYPE,
+            "iimageBuffer": STORAGE_TEXEL_BUFFER_TYPE,
+            "uimageBuffer": STORAGE_TEXEL_BUFFER_TYPE,
             "image1D": "cudaSurfaceObject_t",
             "image1DArray": "cudaSurfaceObject_t",
             "image2D": "cudaSurfaceObject_t",
@@ -1458,6 +1508,8 @@ class CudaCodeGen(
             member_type = self.member_access_member_type(node)
             if member_type is not None:
                 return member_type
+        if isinstance(node, PointerReinterpretNode):
+            return f"ptr<{self.type_name_string(node.target_type.pointee_type)}>"
         if isinstance(node, PointerAccessNode):
             member_type = self.pointer_access_member_type(node)
             if member_type is not None:
@@ -1614,6 +1666,9 @@ class CudaCodeGen(
 
     def generate_resource_call(self, func_name, raw_args, args):
         handled = self.texel_buffer_call(func_name, raw_args, args)
+        if handled is not UNHANDLED:
+            return handled
+        handled = self.storage_texel_buffer_call(func_name, raw_args, args)
         if handled is not UNHANDLED:
             return handled
 

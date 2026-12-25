@@ -1407,9 +1407,9 @@ def test_wgsl_codegen_declares_unused_storage_images_with_write_access():
     assert "outputImage: texture_storage_2d<rgba8unorm, write>;" in generated
 
 
-def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
+def test_wgsl_codegen_declares_storage_images_no_helper_uses_with_write_access():
     shader = """
-    shader WGSLStorageImageMissingAccess {
+    shader WGSLStorageImageUnusedByHelper {
         image2D outputImage @binding(2) @rgba8;
         void keep(image2D passed) {
             return;
@@ -1422,15 +1422,11 @@ def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
     }
     """
 
-    with pytest.raises(
-        ValueError,
-        match=(
-            r"WGSL target requires storage image resource outputImage to declare "
-            r"an access mode \(@readonly, @writeonly, or @readwrite\) or use it "
-            r"in imageLoad/imageStore so access can be inferred"
-        ),
-    ):
-        WGSLCodeGen().generate(parse_shader(shader))
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    # Nothing reads or writes the image, so the write access of an unused one fits.
+    assert "outputImage: texture_storage_2d<rgba8unorm, write>;" in generated
+    assert "fn keep_outputImage()" in generated
 
 
 def test_wgsl_codegen_translates_complex_shader_storage_image_contract():
@@ -3188,6 +3184,21 @@ def test_translate_hlsl_packed_dot4add_to_wgsl_packed_dot_products(tmp_path):
     validate_wgsl_with_naga(tmp_path, generated)
 
 
+def test_hlsl_packed_dot4add_converts_its_operands(tmp_path):
+    source_path = tmp_path / "dot4.hlsl"
+    source_path.write_text(
+        "RWStructuredBuffer<int> a;\n"
+        "[numthreads(1, 1, 1)] void main() {\n"
+        "    a[0] = dot4add_i8packed(a[1], 5, a[3]);\n"
+        "    a[4] = dot4add_u8packed(a[1], a[2], a[3]);\n}\n",
+        encoding="utf-8",
+    )
+    generated = crosstl.translate(str(source_path), backend="wgsl")
+    assert "(a[3] + dot4I8Packed(u32(a[1]), 5))" in generated
+    assert "(u32(a[3]) + dot4U8Packed(u32(a[1]), u32(a[2])))" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
+
+
 def test_wgsl_packed_dot4add_requires_three_arguments():
     shader = parse_shader("""
         shader PackedDot {
@@ -3211,9 +3222,8 @@ def test_wgsl_packed_dot4add_requires_three_arguments():
         "geometry",
         "tessellation_control",
         "tessellation_evaluation",
-        "mesh",
-        "task",
-        "ray_generation",
+        "ray_intersection",
+        "ray_callable",
     ),
 )
 def test_wgsl_codegen_rejects_non_webgpu_stage_targets(stage):
@@ -4502,7 +4512,10 @@ def test_wgsl_codegen_lowers_texture_helper_parameters_and_lod_size_calls():
         "fn sampleEnv(tex: texture_cube<f32>, tex_sampler: sampler, "
         "direction: vec3<f32>) -> vec4<f32>"
     ) in generated
-    assert "var size: vec2<u32> = textureDimensions(tex, 0);" in generated
+    assert (
+        "var size: vec2<u32> = vec2<u32>(vec2<i32>(textureDimensions(tex, 0)));"
+        in generated
+    )
     assert "textureSampleLevel(tex, tex_sampler, direction, 1.0)" in generated
     assert "return sampleEnv(envMap, envMap_sampler, normal);" in generated
 
@@ -4910,11 +4923,13 @@ def test_wgsl_codegen_refuses_texel_fetches_on_cube_textures(sampler_type, fetch
     assert raised.value.function_name == fetch.split("(")[0]
 
 
-def test_wgsl_codegen_refuses_array_texture_coordinate_from_a_user_function():
+def test_wgsl_codegen_refuses_array_texture_coordinate_from_a_function_that_writes():
     shader = """
     shader WGSLArrayTextureCallCoordinate {
         uniform sampler2DArray tex;
+        int calls;
         ivec3 nextCoord() {
+            calls += 1;
             return ivec3(0, 0, 1);
         }
         fragment {
@@ -4929,14 +4944,34 @@ def test_wgsl_codegen_refuses_array_texture_coordinate_from_a_user_function():
         WGSLCodeGen().generate(parse_shader(shader))
 
 
-def test_wgsl_codegen_rejects_plain_sampler_for_explicit_shadow_compare():
+def test_wgsl_codegen_declares_sampler_that_only_compares_as_comparison():
     shader = """
-    shader WGSLBadShadowSampler {
+    shader WGSLShadowSampler {
         sampler2DShadow shadowMap;
         sampler plainSampler;
         fragment {
             float main(vec2 uv @ TEXCOORD0) @ gl_FragColor {
                 return textureCompare(shadowMap, plainSampler, uv, 0.5);
+            }
+        }
+    }
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+    assert "var plainSampler: sampler_comparison;" in generated
+    assert "textureSampleCompare(shadowMap, plainSampler, uv, 0.5)" in generated
+
+
+def test_wgsl_codegen_rejects_sampler_that_filters_and_compares():
+    shader = """
+    shader WGSLBadShadowSampler {
+        sampler2DShadow shadowMap;
+        sampler2D image;
+        sampler plainSampler;
+        fragment {
+            float main(vec2 uv @ TEXCOORD0) @ gl_FragColor {
+                return textureCompare(shadowMap, plainSampler, uv, 0.5)
+                    * texture(image, plainSampler, uv).x;
             }
         }
     }
@@ -7118,7 +7153,7 @@ def test_wgsl_codegen_converts_int_conditional_branches_to_the_other_type(tmp_pa
     validate_wgsl_with_naga(tmp_path, generated)
 
 
-def test_wgsl_codegen_refuses_a_conditional_with_an_untyped_branch():
+def test_wgsl_codegen_types_a_conditional_with_a_determinant():
     shader = """
     shader WGSLUnresolvedConditionalBranch {
         compute {
@@ -7133,11 +7168,10 @@ def test_wgsl_codegen_refuses_a_conditional_with_an_untyped_branch():
     }
     """
 
-    # determinant(m) is not typed, so the branch types are unknown. Typing the
-    # declaration from the known branch alone would emit `var x: i32` around a
-    # select whose other operand is f32, which naga rejects.
-    with pytest.raises(ValueError, match="cannot infer a concrete type"):
-        WGSLCodeGen().generate(parse_shader(shader))
+    # Typing the declaration from the literal alone would emit `var x: i32` around
+    # a select whose other operand is f32, which naga rejects.
+    wgsl = WGSLCodeGen().generate(parse_shader(shader))
+    assert "var x: f32 = select(determinant(m), f32(1), (k > 0));" in wgsl
 
 
 def test_wgsl_codegen_types_logical_not_of_a_boolean_vector(tmp_path):

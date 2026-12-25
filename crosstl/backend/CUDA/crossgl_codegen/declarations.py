@@ -10,6 +10,7 @@ from ..array_extents import (
     size_unsized_array_declaration,
 )
 from ..array_parameters import adjust_array_parameters
+from ..array_pointers import pointed_array
 from ..CudaAst import (
     CastNode,
     DesignatedInitializerNode,
@@ -92,6 +93,9 @@ class CudaImportDeclarationMixin:
 
     def cuda_kernel_buffer_element_type(self, cuda_type):
         """The CrossGL element type of the buffer a kernel pointer parameter binds."""
+        array = pointed_array(cuda_type)
+        if array is not None:
+            return self.convert_cuda_type_to_crossgl(array)
         element_type = self.convert_cuda_pointer_element_type(cuda_type)
         return self.crossgl_safe_generic_type_argument(element_type)
 
@@ -640,20 +644,21 @@ class CudaImportDeclarationMixin:
         size_unsized_array_declaration(node)
         var_type = self.convert_cuda_variable_type_to_crossgl(node.vtype, node.name)
         self.register_vector1_name(node.name, node.vtype)
-        if (
-            node.value is None
-            and self.function_body_depth > 0
-            and "static" in node.qualifiers
-        ):
+        if self.function_body_depth > 0 and "static" in node.qualifiers:
             # A function-scope static __constant__ local has static storage,
             # so without an initializer every element is zero, and device
             # code cannot write constant memory. Emit it as a function-scope
-            # constant of zeros: it must neither take a resource binding
-            # (which would also collide with the kernel parameters) nor be
+            # constant, of zeros or of its initializer: it must neither take a
+            # resource binding (which would also collide with the kernel parameters) nor be
             # read uninitialized by a later backend. A block-scope extern
             # declaration names a namespace-scope variable the host may have
             # written, so it is not one.
-            self.emit(f"let {node.name}: {var_type} = {crossgl_zero_value(var_type)};")
+            value = (
+                crossgl_zero_value(var_type)
+                if node.value is None
+                else self.visit(node.value)
+            )
+            self.emit(f"let {node.name}: {var_type} = {value};")
             return
         binding = self.allocate_global_resource_binding()
         if node.value:

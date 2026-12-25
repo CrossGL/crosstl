@@ -231,11 +231,10 @@ def test_static_resource_aggregate_executes(tmp_path, case):
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl"])
-@pytest.mark.parametrize("initializer", ["{}", "{inputs, inputs}"])
-def test_static_metadata_does_not_hide_invalid_instance_arity(
-    tmp_path, target, initializer
-):
-    source = _source("resource").replace("Cursor c{inputs};", f"Cursor c{initializer};")
+def test_static_metadata_does_not_hide_invalid_instance_arity(tmp_path, target):
+    source = _source("resource").replace(
+        "Cursor c{inputs};", "Cursor c{inputs, inputs};"
+    )
     (tmp_path / "source.metal").write_text(source)
     report = translate_project(
         ProjectConfig(

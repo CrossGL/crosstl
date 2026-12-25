@@ -18,6 +18,10 @@ templates lookup from that body can see in the same way, although the carrier's 
 A template consulted by a call whose every constrained candidate was disabled is still removed: that call is left
 for a native overload, which a residual unconstrained declaration must not capture.
 
+An explicit specialization is not a candidate of its own ([temp.expl.spec]/12): with every primary of its name and
+namespace removed, no call can select it, and it goes too (``orphaned_specializations``). Left behind, it would read
+as an overload that competes with the library function of its name.
+
 The name and parameter list of a function definition, such as ``template <> half twice(half v) { ... }`` or a
 concrete overload ``float twice(float v) { ... }``, read like a call but name no function, so they are no unbound
 reference (``defines_function``).
@@ -29,6 +33,7 @@ from typing import Any, Callable, Iterable, List, NamedTuple, Sequence, Set, Tup
 __all__ = [
     "DeferredConstrainedCall",
     "defines_function",
+    "orphaned_specializations",
     "removable_constrained_templates",
 ]
 
@@ -56,6 +61,10 @@ class DeferredConstrainedCall(NamedTuple):
     name: str
     qualified_name: str
     position: int
+
+    @classmethod
+    def of(cls, call: Any, position: int) -> "DeferredConstrainedCall":
+        return cls(call.name, call.qualified_name, position)
 
     @property
     def span(self) -> Span:
@@ -99,3 +108,27 @@ def removable_constrained_templates(
                 changed = True
                 break
     return sorted(removed)
+
+
+def orphaned_specializations(
+    removed_spans: Iterable[Span],
+    templates: Sequence[Any],
+    specializations: Iterable[Any],
+) -> List[Span]:
+    """The spans of the explicit ``specializations`` whose every primary among ``templates`` is removed."""
+    removed = set(removed_spans)
+    kept = {
+        (template.namespace, template.name)
+        for template in templates
+        if template.span not in removed
+    }
+    gone = {
+        (template.namespace, template.name)
+        for template in templates
+        if template.span in removed
+    } - kept
+    return sorted(
+        specialization["span"]
+        for specialization in specializations
+        if (specialization["namespace"], specialization["name"]) in gone
+    )

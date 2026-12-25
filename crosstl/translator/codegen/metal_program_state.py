@@ -245,6 +245,7 @@ class MetalProgramStateMixin:
         self.unsupported_glsl_buffer_block_struct_names = set()
         self.required_image_atomic_compare_helpers = set()
         self.required_pointer_atomic_compare_helpers = set()
+        self.metal_float_atomic_helpers = set()
         self.required_metal_inverse_helpers = set()
         self.metal_matrix_builtins = MetalMatrixBuiltins(self)
         self.metal_array_arguments = MetalArrayArguments(self)

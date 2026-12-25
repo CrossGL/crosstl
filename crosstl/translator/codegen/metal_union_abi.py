@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 
-from ..ast import ArrayType, StructNode
+from ..ast import ArrayType, PointerType, StructNode
 
 __all__ = ["NATIVE_UNION_ABIS", "metal_struct_layout", "verify_foreign_union_layout"]
 
@@ -93,10 +93,20 @@ def _member_layout(codegen, member, resolving):
     return _text_layout(codegen, _member_type_text(codegen, member), member, resolving)
 
 
+def _buffer_pointer_layout(member):
+    """The layout of a pointer to a buffer, the 64-bit address that the host writes into the structure, or ``None``."""
+    member_type = getattr(member, "member_type", None)
+    if isinstance(member_type, PointerType) and (
+        getattr(member_type, "address_space", None) in ("device", "constant")
+    ):
+        return 8, 8
+    return None
+
+
 def metal_struct_layout(codegen, struct, resolving=frozenset()):
     """``(size, alignment)`` in Metal of a structure: a plain one by C++ rules, a union contract by its members.
 
-    ``None`` when a member's layout is not known (a pointer, a resource) or the declaration that Metal output writes
+    ``None`` when a member's layout is not known (a pointer to private memory, a resource) or the declaration that Metal output writes
     is not the plain one.
     """
     names = _attribute_names(codegen, struct)
@@ -114,7 +124,9 @@ def metal_struct_layout(codegen, struct, resolving=frozenset()):
     for member in getattr(struct, "members", None) or ():
         if "static" in _attribute_names(codegen, member):
             continue
-        layout = _member_layout(codegen, member, resolving)
+        layout = _buffer_pointer_layout(member) or _member_layout(
+            codegen, member, resolving
+        )
         if layout is None:
             return None
         member_size, member_alignment = layout

@@ -1,0 +1,1 @@
+A Metal file whose entry points use one name for different resources translates to one valid HLSL file. Post-tessellation functions that read no control points translate to HLSL and Slang, and `ushort` view and sample indices to types that DXC accepts.

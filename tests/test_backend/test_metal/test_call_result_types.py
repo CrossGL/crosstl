@@ -16,9 +16,11 @@ using namespace metal;
 """
 
 
-def _infer(source, expression, local_types=None):
+def _infer(source, expression, local_types=None, *, explicit_templates_only=False):
     preprocessor = MetalPreprocessor()
-    with preprocessor._call_result_scope.active(PRELUDE + source):
+    with preprocessor._call_result_scope.active(
+        PRELUDE + source, explicit_templates_only=explicit_templates_only
+    ):
         return preprocessor._infer_argument_type(
             expression, {}, dict(local_types or {"i": "int"})
         )
@@ -40,6 +42,8 @@ def _infer(source, expression, local_types=None):
             "lin<int>(i)",
             "float",
         ),
+        # A deduced template parameter as the return type.
+        ("template <typename T> T lin(T i) { return i; }", "lin(i)", "int"),
         # Overloads agreeing on the return type.
         (
             "float lin(int i) { return float(i); }\n"
@@ -67,8 +71,7 @@ def test_call_to_source_function_has_declared_return_type(source, expression, ex
 @pytest.mark.parametrize(
     "source,expression",
     (
-        # Dependent, deduced, reference, pointer and void return types.
-        ("template <typename T> T lin(T i) { return i; }", "lin(i)"),
+        # Deduced, reference, pointer and void return types.
         ("auto lin(int i) { return float(i); }", "lin(i)"),
         ("thread float& lin(thread float& i) { return i; }", "lin(i)"),
         ("void lin(int i) { }", "lin(i)"),
@@ -225,7 +228,7 @@ def test_constrained_call_with_helper_call_argument_reaches_spirv(tmp_path):
         (
             "template <typename R, typename T> T convert(T v) { return v; }",
             "convert<half>(i)",
-            None,
+            "int",
         ),
         (
             "template <typename R, typename T> R convert(T v) { return R(v); }\n"
@@ -267,14 +270,34 @@ def test_explicit_arguments_do_not_guess_unsupported_return_types(return_type):
     assert _infer(source, "convert<float>(i)") is None
 
 
-def test_member_template_name_stays_ambiguous_for_explicit_call_inference():
+@pytest.mark.parametrize(
+    "explicit_templates_only,expected", [(False, "float"), (True, None)]
+)
+def test_member_template_name_stays_ambiguous_for_explicit_call_inference(
+    explicit_templates_only, expected
+):
     source = """
 template <typename R, typename T> R convert(T v) { return R(v); }
 struct Owner {
     template <typename R, typename T> half convert(T v) { return half(v); }
 };
 """
-    assert _infer(source, "convert<float>(i)") is None
+    assert (
+        _infer(
+            source, "convert<float>(i)", explicit_templates_only=explicit_templates_only
+        )
+        == expected
+    )
+
+
+def test_explicit_only_scope_does_not_deduce_an_omitted_result_parameter():
+    source = "template <typename R, typename T> T convert(T v) { return v; }"
+    assert _infer(source, "convert<half>(i)", explicit_templates_only=True) is None
+
+
+def test_explicit_result_preserves_conflicting_argument_deduction():
+    source = "template <typename R, typename T> R convert(T a, T b) { return R(a); }"
+    assert _infer(source, "convert<half>(i, f)", {"i": "int", "f": "float"}) is None
 
 
 def test_member_call_result_scope_only_types_explicit_template_calls_and_restores():

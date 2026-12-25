@@ -1,5 +1,7 @@
 """Result types that ``MojoCodeGen.expression_result_type`` infers, by kind of expression: values and operators, function calls, and texture operations."""
 
+from functools import reduce
+
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
@@ -11,6 +13,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..semantics.sampler_states import is_sampler_constructor
 from ..unhandled import (
     UNHANDLED,
 )
@@ -18,12 +21,19 @@ from .generic_function_utils import (
     generic_function_call_name,
     numeric_trait_method_result_type,
 )
+from .mojo_arithmetic_conversions import (
+    common_scalar_dtype,
+    mojo_dtype_type_name,
+    mojo_scalar_kind,
+)
+from .mojo_bit_functions import MOJO_BIT_FUNCTIONS
 from .mojo_min_max import mojo_min_max_result_type
 from .mojo_numeric_functions import mojo_numeric_function_result_type
 from .mojo_tables import (
     MOJO_ATOMIC_OP_ALIASES,
     MOJO_BUILTIN_PLACEHOLDERS,
     MOJO_DTYPE_INFO,
+    MOJO_FLOAT_ATOMIC_TYPES,
     MOJO_GENERIC_TEXTURE_BUILTINS,
     MOJO_IMAGE_ATOMIC_BUILTINS,
     MOJO_MATRIX_TYPES,
@@ -41,6 +51,7 @@ _PER_LANE_SAME_TYPE_BUILTINS = frozenset(
         "asin",
         "asinh",
         "atanh",
+        "cbrt",
         "ceil",
         "cos",
         "cosh",
@@ -59,6 +70,11 @@ _PER_LANE_SAME_TYPE_BUILTINS = frozenset(
         "tanh",
         "trunc",
     }
+)
+
+# Geometric functions whose result has the type of their first argument.
+_FIRST_ARGUMENT_RESULTS = frozenset(
+    {"normalize", "reflect", "refract", "faceforward", "cross"}
 )
 
 
@@ -199,10 +215,16 @@ class MojoResultTypeMixin:
             matrix_type = self.matrix_function_result_type(func_name, expr.args)
             if matrix_type is not None:
                 return matrix_type
-            if func_name in {"length", "dot"}:
-                return "float"
-            if func_name == "normalize" and expr.args:
+            if func_name in {"length", "dot", "distance"}:
+                info = expr.args and self.vector_type_info(
+                    self.expression_result_type(expr.args[0])
+                )
+                return MOJO_DTYPE_INFO[info[0]][0] if info else "float"
+            if func_name in _FIRST_ARGUMENT_RESULTS and expr.args:
                 return self.expression_result_type(expr.args[0]) or "float"
+            if func_name in {"step", "smoothstep"} and expr.args:
+                # The edges may be scalars.
+                return self.expression_result_type(expr.args[-1]) or "float"
             if func_name in {"inversesqrt", "inverseSqrt", "rsqrt"} and expr.args:
                 return self.expression_result_type(expr.args[0]) or "float"
             if func_name in {"mix", "lerp"} and expr.args:
@@ -217,11 +239,17 @@ class MojoResultTypeMixin:
                 return self.expression_result_type(expr.args[0]) or "float"
             if func_name in {"pow", "modf", "frexp", "ldexp"} and expr.args:
                 return self.expression_result_type(expr.args[0]) or "float"
-            if func_name == "mod" and expr.args:
+            if func_name in {"mod", "fmod", "copysign", "hypot"} and expr.args:
                 for arg in expr.args:
                     arg_type = self.expression_result_type(arg)
                     if self.vector_type_info(arg_type) is not None:
                         return arg_type
+                kinds = [
+                    mojo_scalar_kind(self, self.expression_result_type(arg))
+                    for arg in expr.args
+                ]
+                if None not in kinds:
+                    return mojo_dtype_type_name(reduce(common_scalar_dtype, kinds))
                 return self.expression_result_type(expr.args[0]) or "float"
             if func_name in {"min", "max", "clamp"} and expr.args:
                 min_max_type = mojo_min_max_result_type(self, expr.args)
@@ -237,8 +265,7 @@ class MojoResultTypeMixin:
             if func_name in {"texture", "textureLod", "textureGrad"}:
                 args = self.strip_split_sampler_arg(expr.args)
                 if args:
-                    resource_type = self.map_type(self.expression_result_type(args[0]))
-                    return self.texture_result_type_name(resource_type)
+                    return self.texture_call_result_type(args)
                 return "vec4"
             if func_name in {"texelFetch", "texelFetchOffset"}:
                 if expr.args:
@@ -260,6 +287,8 @@ class MojoResultTypeMixin:
                     return "ivec2"
                 if size_type == "SIMD[DType.int32, 4]":
                     return "ivec3"
+            if is_sampler_constructor(expr):
+                return "sampler"
             if func_name == "imageLoad" and expr.args:
                 resource_type = self.map_type(self.expression_result_type(expr.args[0]))
                 return self.image_result_type_name(resource_type)
@@ -296,7 +325,9 @@ class MojoResultTypeMixin:
                         self.expression_result_type(expr.args[0])
                     )
                     if self.is_texture_resource_type(resource_type):
-                        return self.texture_result_type_name(resource_type)
+                        return self.texture_call_result_type(
+                            self.strip_split_sampler_arg(expr.args)
+                        )
                 return "vec4"
             if func_name == "atomicStore" and not self.is_user_defined_function(
                 func_name
@@ -304,11 +335,14 @@ class MojoResultTypeMixin:
                 return "void"
             if func_name in MOJO_SCALAR_ATOMIC_OPS and expr.args:
                 target_type = self.type_name(self.expression_result_type(expr.args[0]))
-                if target_type in MOJO_SCALAR_ATOMIC_TYPES:
+                if (
+                    target_type in MOJO_SCALAR_ATOMIC_TYPES
+                    or target_type in MOJO_FLOAT_ATOMIC_TYPES
+                ):
                     return target_type
             if func_name in MOJO_IMAGE_ATOMIC_BUILTINS and expr.args:
                 resource_type = self.map_type(self.expression_result_type(expr.args[0]))
-                value_type = self.image_value_type(resource_type)
+                value_type = self.image_atomic_value_type(resource_type)
                 if value_type == "UInt32":
                     return "uint"
                 return "int"
@@ -317,6 +351,9 @@ class MojoResultTypeMixin:
             numeric_type = mojo_numeric_function_result_type(self, func_name, expr.args)
             if numeric_type is not None:
                 return numeric_type
+            if func_name in MOJO_BIT_FUNCTIONS and len(expr.args) == 1:
+                if not self.is_user_defined_function(func_name):
+                    return self.bit_function_result_type(func_name, expr.args[0])
             if (
                 func_name in _PER_LANE_SAME_TYPE_BUILTINS
                 and expr.args
@@ -386,7 +423,7 @@ class MojoResultTypeMixin:
                 resource_type = self.map_type(
                     self.expression_result_type(expr.texture_expr)
                 )
-                value_type = self.image_value_type(resource_type)
+                value_type = self.image_atomic_value_type(resource_type)
                 if value_type == "UInt32":
                     return "uint"
                 return "int"
@@ -397,6 +434,14 @@ class MojoResultTypeMixin:
                 return self.texture_result_type_name(resource_type)
             return "vec4"
         return UNHANDLED
+
+    def bit_function_result_type(self, func_name, operand):
+        """``bitfieldReverse`` keeps the type of its operand, and the counts and positions are ``int`` values."""
+        operand_type = self.expression_result_type(operand)
+        if func_name == "bitfieldReverse":
+            return operand_type
+        vector = self.vector_type_info(operand_type)
+        return "int" if vector is None else f"ivec{vector[1]}"
 
     def per_lane_builtin_result_type(self, args):
         """The type of a per-lane built-in call: its first vector operand's type, else its first operand's."""

@@ -1,0 +1,1 @@
+- GLSL input reads cooperative matrices (`GL_KHR_cooperative_matrix`, `GL_NV_cooperative_matrix`), and SPIR-V input their instructions: loads, stores, products, elementwise operators, conversions and single elements. Every target gets them, Metal as its own matrices where it has the size.

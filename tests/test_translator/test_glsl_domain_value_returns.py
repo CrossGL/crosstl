@@ -153,7 +153,5 @@ def test_domain_value_without_its_hull_is_still_refused_for_glsl(tmp_path):
 
 def test_domain_value_with_a_system_value_semantic_is_refused(tmp_path):
     with pytest.raises(TessellationPatchUnsupportedError) as error:
-        _translate(
-            tmp_path, _source("SV_ClipDistance0"), "opengl", entry_point="Domain"
-        )
+        _translate(tmp_path, _source("SV_ShadingRate"), "opengl", entry_point="Domain")
     assert error.value.reason_code == "system-value"

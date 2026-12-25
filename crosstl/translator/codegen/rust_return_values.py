@@ -193,7 +193,9 @@ class RustReturnValueMixin:
             )
             self.apply_rust_output_arguments(func_name, args, generated_args)
             generated_args.extend(self.generate_captured_function_call_args(func_name))
-            return f"{self.rust_callable_name(callee)}({', '.join(generated_args)})"
+            return self.rust_output_call(
+                f"{self.rust_callable_name(callee)}({', '.join(generated_args)})"
+            )
 
         struct_constructor = self.generate_return_struct_new_call_with_typed_args(
             func_name,
@@ -255,6 +257,9 @@ class RustReturnValueMixin:
         args,
         move_counts=None,
     ):
+        zero = self.generate_zero_structure(func_name, args)
+        if zero is not None:
+            return zero
         type_name = self.struct_constructor_call_type_name(func_name)
         if type_name is None:
             return None

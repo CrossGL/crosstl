@@ -5,7 +5,13 @@ import re
 from ...translator.precise_power import binary32_power_support
 from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBUTE
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
+from ..switch_scope_declarations import share_switch_declarations
+from .aggregate_scalar_conversions import (
+    drop_unused_conversions,
+    mark_conversion_operators,
+)
 from .alignment_specifiers import MetalAlignmentSpecifiers
+from .array_pointers import lower_array_pointers
 from .buffer_layout_import import MetalBufferLayoutImport
 from .builtin_operator_operands import operands_have_no_class_type
 from .color_attachments import (
@@ -103,6 +109,8 @@ from .crossgl_codegen.value_templates import MetalValueTemplateMixin
 from .crossgl_codegen.vector_types import MetalVectorTypeMixin
 from .explicit_specialization_annotations import explicit_specialization_annotation
 from .external_functions import declare_external_functions
+from .free_operator_names import OPERATOR_HELPER_PREFIX
+from .function_arguments import bind_function_arguments
 from .function_constants import import_function_constant_defaults
 from .intersection_import import MetalIntersectionImport
 from .library_structs import declare_referenced_library_structs
@@ -116,6 +124,8 @@ from .simd_aliases import SIMD_TYPE_ALIASES
 from .sparse_color import (
     refuse_sparse_color_reference,
 )
+from .texture_levels import reads_texture_levels
+from .unreachable_recursion import drop_unused_recursive_functions
 
 __all__ = [
     "MetalAtomicCompareExchangeLoweringError",
@@ -218,25 +228,7 @@ class MetalToCrossGLConverter(
         r"^(?:0[xX][0-9a-fA-F]+u?|0[bB][01]+u?|"
         r"(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fF]?|\d+u?)$"
     )
-    metal_free_operator_helper_labels = {
-        "+": "add",
-        "-": "subtract",
-        "*": "multiply",
-        "/": "divide",
-        "%": "modulo",
-        "==": "equal",
-        "!=": "not_equal",
-        "<": "less",
-        ">": "greater",
-        "<=": "less_equal",
-        ">=": "greater_equal",
-        "+=": "add_assign",
-        "-=": "subtract_assign",
-        "*=": "multiply_assign",
-        "/=": "divide_assign",
-        "%=": "modulo_assign",
-    }
-    metal_free_operator_helper_prefix = "crosstl_metal_operator_"
+    metal_free_operator_helper_prefix = OPERATOR_HELPER_PREFIX
     binary_precedence = {
         "||": 1,
         "&&": 2,
@@ -288,6 +280,8 @@ class MetalToCrossGLConverter(
         preserve_resource_origins=False,
         keep_target_constant_layouts=False,
         threadgroup_size=None,
+        domain_partitioning=None,
+        domain_output_topology=None,
     ):
         self.configure_dispatch_and_profile_options(
             binary32_fma_profile,
@@ -305,6 +299,7 @@ class MetalToCrossGLConverter(
             keep_target_constant_layouts,
             threadgroup_size,
         )
+        self.configure_domain_modes(domain_partitioning, domain_output_topology)
         self.configure_log2_root_and_arithmetic_profiles(
             binary32_remainder_profile,
             binary32_additive_profile,
@@ -354,9 +349,22 @@ class MetalToCrossGLConverter(
         if name == "this":
             return getattr(function, "constructor_owner", None)
         member_types = getattr(function, "constructor_member_types", {}) or {}
-        if name not in member_types or self.constructor_identifier_is_shadowed(name):
+        if not isinstance(name, str) or self.constructor_identifier_is_shadowed(name):
             return None
-        return member_types[name]
+        if name in member_types:
+            return member_types[name]
+        # An unqualified static constant of the owner, as the constructor's
+        # initializers and body see it; render_constructor_member_identifier
+        # resolves its value the same way.
+        owner = getattr(function, "constructor_owner", None)
+        member = (
+            self.struct_static_constant_members.get((self.map_struct_name(owner), name))
+            if owner
+            else None
+        )
+        if member is None or not getattr(member, "vtype", None):
+            return None
+        return self.normalized_metal_type(self.resolve_type_alias(member.vtype))
 
     def prepare_metal_atomic_fence_transport_constants(self, ast):
         """Identify enum constants that exist only to name a fence operand."""
@@ -472,13 +480,19 @@ class MetalToCrossGLConverter(
         Raises :class:`MetalImportRefused` listing every Metal construct CrossGL cannot represent faithfully, and
         :class:`.external_functions.MetalExternalFunctionError` for a call to a function the unit only declares, and
         :class:`.namespace_scope_variables.MetalNamespaceLookupError` for an unqualified use of a variable name that
-        several namespaces declare and lookup cannot bind to one of them.
+        several namespaces declare and lookup cannot bind to one of them, and
+        :class:`.array_pointers.MetalArrayPointerError` for a use of a pointer to an array CrossGL has no form for.
         """
         resolve_namespace_scope_variables(ast)
+        bind_function_arguments(ast)
+        drop_unused_recursive_functions(ast)
+        share_switch_declarations(ast)
         declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
+        lower_array_pointers(ast)
         mark_const_cast_written_buffers(ast)
         import_function_constant_defaults(ast)
+        self.read_textures_are_sampled = reads_texture_levels(ast)
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):
@@ -494,6 +508,7 @@ class MetalToCrossGLConverter(
             "    // __crossgl_metal_function_local_aggregates__\n"
         )
         self.reset_program_render_state()
+        mark_conversion_operators(ast.functions)
         self.plan_metal_post_tessellation_functions(ast)
         typedefs, functions = self.prepare_program_declarations(ast)
         code = self.render_program_header(ast, wide_vector_support_marker)
@@ -512,6 +527,7 @@ class MetalToCrossGLConverter(
         )
 
         code = self.render_program_functions(code, functions)
+        code = drop_unused_conversions(code, self.deduced_conversion_text)
 
         return self.finish_program_render(
             code,

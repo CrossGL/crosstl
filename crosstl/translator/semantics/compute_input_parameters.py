@@ -33,9 +33,9 @@ from .builtin_input_reads import (
     _COMPUTE_INPUTS,
     _METAL_COMPUTE_INPUTS,
     _builtin_of,
-    _entries,
     _type_node,
     _walk,
+    stage_entries,
 )
 from .builtin_values import glsl_builtin_name
 from .hub_types import iter_structs, type_from_node
@@ -63,6 +63,8 @@ _NARROWED_INPUTS = {
     ),
     "slang": _SYSTEM_VALUES,
 }
+# Targets whose kernel parameters are arguments the host passes (or that refuse the parameter); their generators read these built-ins elsewhere only.
+_KERNEL_ARGUMENT_TARGETS = frozenset({"cuda", "hip", "rust"})
 _TARGETS = (
     _GLSL_TARGETS
     | _HLSL_TARGETS
@@ -120,6 +122,8 @@ def _places_value(target, builtin, declared):
     shape = _shape(declared)
     signed = shape is not None and shape[0]
     if target == "slang" and _narrow_shape(declared) is not None:
+        return False
+    if target in _KERNEL_ARGUMENT_TARGETS and builtin not in _COMPUTE_INPUTS:
         return False
     if target in _NARROWED_INPUTS:
         return _has_own_type(builtin, declared) or (
@@ -263,7 +267,7 @@ def lower_compute_input_parameters(program, target) -> int:
         return 0
     structures = _Structures(program, target)
     lowered = []
-    for kind, function, _helpers, _stage in _entries(program):
+    for kind, function, _helpers, _stage in stage_entries(program):
         if kind != "compute" or function is None:
             continue
         statements = getattr(getattr(function, "body", None), "statements", None)

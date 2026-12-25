@@ -1,0 +1,1 @@
+OpenCL C output names the address space of the pointers that helper functions take, so CUDA and HIP helpers with atomics on shared or global memory translate, and devices without the generic address space can run the kernels.

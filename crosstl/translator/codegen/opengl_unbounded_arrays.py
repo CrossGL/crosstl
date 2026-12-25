@@ -15,8 +15,8 @@ takes every texture unit that its stage has left, which is as many textures as a
     #endif
 
 The array holds the units from its binding on, so no other texture may have a higher binding, and a program has one
-such array of textures and one of images. OpenGL limits a stage's own units and the units of all stages together
-(GLSL 4.60 section 7.3), and the length keeps to both.
+such array of textures and one of images. Where GLSL output writes no bindings, the host places the array. OpenGL
+limits a stage's own units and the units of all stages together (GLSL 4.60 section 7.3), and the length keeps to both.
 
 A program that uses ray queries or ray tracing is a Vulkan program, since OpenGL has neither. Its unsized arrays,
 structured buffers included, stay unsized. A buffer array of any other program is refused as before: GLSL has no
@@ -29,6 +29,7 @@ import re
 
 from ..ast import ArrayAccessNode, IdentifierNode
 from ..stage_utils import normalize_stage_name
+from .glsl_version_choices import compared_version
 from .glsl_vulkan_resources import NONUNIFORM_EXTENSION
 from .resource_array_bounds import (
     DynamicIndexSizes,
@@ -125,20 +126,21 @@ class UnboundedResourceArrays:
     def _units(self, codegen, ast, target_stage, name):
         records = codegen.glsl_resource_binding_records
         record = next((item for item in records if item["name"] == name), None)
-        if (
-            name in self.buffers
-            or record is None
-            or not codegen.current_glsl_resource_binding_layouts_supported
-            or codegen.glsl_version_is_es(codegen.current_glsl_version_line)
-        ):
+        if name in self.buffers or record is None or not self._names_units(codegen):
             raise self._refusal(name)
         others = [
             item
             for item in records
             if item is not record and item["namespace"] == record["namespace"]
         ]
-        binding = record["binding"]
-        above = next((item for item in others if item["binding"] >= binding), None)
+        # Without a binding in the shader the host gives every texture its units, so the others are only counted.
+        placed = codegen.current_glsl_resource_binding_layouts_supported
+        binding = record["binding"] if placed else 0
+        above = next(
+            (item for item in others if placed and item["binding"] >= binding), None
+        )
+        if not placed and any(item["name"] in self.names for item in others):
+            raise self._refusal(name)
         if above is not None:
             # A binding cannot help against a second such array, or a uniform that GLSL output adds for a sampler.
             added = {
@@ -162,7 +164,7 @@ class UnboundedResourceArrays:
         limit = _smallest(sorted(set(limits)))
         taken = sum(item["count"] for item in others)
         size = f"{limit} - {taken}" if taken else limit
-        if binding == taken and namespace == "texture":
+        if namespace == "texture" and (binding == taken or not placed):
             return size
         total = (
             "gl_MaxImageUnits"
@@ -171,6 +173,15 @@ class UnboundedResourceArrays:
         )
         return (
             f"min({size}, {total} - {binding})" if binding else f"min({size}, {total})"
+        )
+
+    @staticmethod
+    def _names_units(codegen):
+        """GLSL ES has the constants of every stage, and bindings, from 3.10 on."""
+        line = codegen.current_glsl_version_line
+        return (
+            not codegen.glsl_version_is_es(line)
+            or compared_version(codegen, codegen.glsl_version_number(line) or 0) >= 310
         )
 
     def _refusal(self, name, advice=""):

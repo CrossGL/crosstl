@@ -4,11 +4,21 @@
 ``if (T x = f())`` tests the variable it declares, which stays in scope in both branches ([stmt.stmt]/3). ``switch``
 takes the same headers ([stmt.switch]/7). The parser returns the declarations apart from the condition, and the
 statement goes into a block that starts with them.
+
+``while (T x = f()) A`` declares a new variable in each iteration ([stmt.while]/2): it means
+``while (true) { T x = f(); if (!x) break; A }``, and a ``for`` condition does the same.
 """
 
 from __future__ import annotations
 
-from ..MetalAst import AssignmentNode, BlockNode, VariableNode
+from ..MetalAst import (
+    AssignmentNode,
+    BlockNode,
+    BreakNode,
+    IfNode,
+    UnaryOpNode,
+    VariableNode,
+)
 
 _OPENING = frozenset({"LPAREN", "LBRACKET", "LBRACE"})
 _CLOSING = frozenset({"RPAREN", "RBRACKET", "RBRACE"})
@@ -28,6 +38,13 @@ class MetalSelectionHeaderMixin:
                 if self.current_token[0] == "COMMA":
                     leading = self.parse_for_tail_items(leading[0], "SEMICOLON")
             self.eat("SEMICOLON")
+        declarations, condition = self.parse_condition()
+        self.eat("RPAREN")
+        return leading + declarations, condition
+
+    def parse_condition(self):
+        """``(declarations, condition)`` of ``T x = f()`` or of an expression."""
+        leading = []
         if self.is_condition_declaration():
             declaration = self.parse_for_init()
             leading.append(declaration)
@@ -39,8 +56,20 @@ class MetalSelectionHeaderMixin:
             condition = VariableNode("", variable.name)
         else:
             condition = self.parse_expression(allow_comma=True)
-        self.eat("RPAREN")
         return leading, condition
+
+    def parse_loop_condition(self):
+        """``(statements, condition)``: the statements end an iteration of an endless loop when a declared condition fails."""
+        leading, condition = self.parse_condition()
+        if not leading:
+            return [], condition
+        ended = IfNode(if_chain=[(UnaryOpNode("!", condition), [BreakNode()])])
+        return [*leading, ended], "true"
+
+    @staticmethod
+    def with_loop_condition(leading, body):
+        """The ``body`` of a loop after the statements of its condition."""
+        return [*leading, BlockNode(body)] if leading else body
 
     def selection_header_token(self, token_type):
         """The index of the header's first ``token_type`` outside nested brackets, or ``None``."""

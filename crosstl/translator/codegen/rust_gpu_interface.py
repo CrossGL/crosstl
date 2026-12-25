@@ -18,6 +18,8 @@ value and a built-in input by value.
 
 from __future__ import annotations
 
+import re
+
 from ..ast import (
     ArrayType,
     IdentifierNode,
@@ -100,6 +102,9 @@ _RESOURCE_TYPE_PREFIXES = (
 )
 
 
+_BUILTIN_PARAMETER = re.compile(r"(#\[spirv\(\w+\)\]) (\w+: [\w<>]+)")
+
+
 def _qualifiers(node) -> set[str]:
     return {str(q).lower() for q in getattr(node, "qualifiers", None) or []}
 
@@ -142,7 +147,7 @@ def builtin_input_infos(ast):
 
     The records have the shape :func:`.rust_resource_bindings.resource_parameters` threads: a synthetic declaration
     and the CrossGL type, plus the rust-gpu built-in attribute. ``SV_DispatchThreadID`` and
-    ``gl_GlobalInvocationID`` are one built-in; each spelling a program uses is its own parameter.
+    ``gl_GlobalInvocationID`` are one built-in; the entry point takes it once (:func:`repeated_builtin_input`).
     """
     names = sorted(
         {
@@ -163,6 +168,19 @@ def builtin_input_infos(ast):
             "builtin": builtin,
         }
     return infos
+
+
+def repeated_builtin_input(parameters, parameter):
+    """The local that stands for ``parameter`` when ``parameters`` have the same built-in input, else ``None``.
+
+    An entry point has one variable per built-in input (VUID-StandaloneSpirv-OpEntryPoint-09658), but a program may
+    read one by several names, or by name beside a parameter of its own.
+    """
+    repeated = _BUILTIN_PARAMETER.fullmatch(parameter)
+    for match in map(_BUILTIN_PARAMETER.fullmatch, parameters):
+        if match and repeated and match.group(1) == repeated.group(1):
+            return f"let {repeated.group(2)} = {match.group(2).partition(':')[0]};"
+    return None
 
 
 def declared_builtin_input_info(node):

@@ -1,4 +1,4 @@
-"""Mixed-precision cooperative-matrix multiply-accumulate, and targets that refuse cooperative matrices.
+"""Mixed-precision cooperative-matrix multiply-accumulate, and targets without cooperative matrices.
 
 MSL ``simdgroup_multiply_accumulate(d, a, b, c)`` and SPIR-V ``OpCooperativeMatrixMulAddKHR`` take the component
 types of A, B, the accumulator and the result independently: half inputs with a float accumulator is the common
@@ -6,15 +6,16 @@ form. CrossGL used to demand one component type for all four, so such kernels co
 from Metal back to Metal.
 """
 
+import re
+
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.cooperative_matrix_refusals import (
-    CooperativeMatrixLoweringUnsupportedError,
-)
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import CrossGLFunctionBodyParseError, Parser
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_metal_builtin_ownership import _compile
+from tools.coverage import validators
 
 
 def _result_type(parameters, expression):
@@ -138,11 +139,9 @@ TARGETS_WITHOUT_COOPERATIVE_MATRICES = ("cuda", "hip", "slang", "rust", "mojo", 
 
 
 @pytest.mark.parametrize("backend", TARGETS_WITHOUT_COOPERATIVE_MATRICES)
-def test_the_elements_of_one_lane_are_refused_without_cooperative_matrices(
+def test_the_elements_of_one_lane_are_a_vector_without_cooperative_matrices(
     tmp_path, backend
 ):
-    # These emitters used to write the CrossGL type, or a Python representation of
-    # the type or of the operation node, into the program.
     path = tmp_path / "element.cgl"
     path.write_text(
         """
@@ -160,11 +159,13 @@ def test_the_elements_of_one_lane_are_refused_without_cooperative_matrices(
         """,
         encoding="utf-8",
     )
-    with pytest.raises(CooperativeMatrixLoweringUnsupportedError) as caught:
-        crosstl.translate(str(path), backend=backend, format_output=False)
-    assert "operation element" in caught.value.constructs
-    assert "type CooperativeMatrix<float, 8, 8, subgroup>" in caught.value.constructs
-    assert caught.value.target == backend
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert re.search(r"result\[0\] = m(\.y|\[1\])", code)
+    # These emitters used to write the CrossGL type, or the Python representation of a node.
+    assert "CooperativeMatrix" not in code and "Node(" not in code
+    if validators.available(backend):
+        verdict = validators.validate(backend, code)
+        assert verdict.accepted, verdict.log
 
 
 @pytest.mark.parametrize("backend", TARGETS_WITHOUT_COOPERATIVE_MATRICES)
@@ -185,3 +186,38 @@ def test_cooperative_matrix_declaration_alone_is_a_structure(tmp_path, backend):
     )
     code = crosstl.translate(str(path), backend=backend, format_output=False)
     assert "CooperativeMatrix" not in code
+
+
+VALUES = """#include <metal_stdlib>
+using namespace metal;
+kernel void mixed_mma(device const {left}* a [[buffer(0)]], device const half* b [[buffer(1)]],
+                      device float* out [[buffer(2)]]) {{
+    simdgroup_{left}8x8 A;
+    simdgroup_half8x8 B;
+    simdgroup_float8x8 C = simdgroup_float8x8(0.25f);
+    simdgroup_load(A, a, 8);
+    simdgroup_load(B, b, 8);
+    simdgroup_multiply_accumulate(C, A, B, C);
+    simdgroup_store(C, out, 8);
+}}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize("left", ("float", "half"))
+def test_mixed_products_are_formed_in_the_accumulator_type(tmp_path, target, left):
+    # The products and sums of these values are exact in float, and many are not in half.
+    a = [(k * 37 % 101 - 50) * 2.0**-6 for k in range(64)]
+    b = [(k * 53 % 211 - 105) * 2.0**-7 for k in range(64)]
+    rows = range(8)
+    expected = [
+        sum(a[row * 8 + k] * b[k * 8 + column] for k in rows) + 0.25 * (row == column)
+        for row in rows
+        for column in rows
+    ]
+    # These targets keep each half of a buffer in a word of its own.
+    half = "f" if target in ("vulkan", "opengl", "wgsl") else "e"
+    buffers = [("f" if left == "float" else half, a), (half, b), ("f", [0.0] * 64)]
+    source = VALUES.format(left=left)
+    *_read, written = kernel_values(tmp_path, source, target, buffers, 1)
+    assert written == expected

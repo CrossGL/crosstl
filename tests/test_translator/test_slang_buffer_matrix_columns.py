@@ -92,12 +92,13 @@ def test_slang_matrix_load_transposes_the_columns(
 def test_slang_matrix_store_writes_columns(tmp_path):
     code = _flat(_translate(tmp_path, "mat2x3", "slang"))
 
+    stored = re.search(r"(\w+) = \(*a \* 2\.0\)*;", code).group(1)
     assert (
-        "__crossgl_store3_uint(itemsStorage, 48, asuint((a * 2.0)._m00_m10_m20))"
+        f"__crossgl_store3_uint(itemsStorage, 48, asuint({stored}._m00_m10_m20))"
         in code
     )
     assert (
-        "__crossgl_store3_uint(itemsStorage, 64, asuint((a * 2.0)._m01_m11_m21))"
+        f"__crossgl_store3_uint(itemsStorage, 64, asuint({stored}._m01_m11_m21))"
         in code
     )
     assert "Store3(" not in code

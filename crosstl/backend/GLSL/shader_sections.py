@@ -5,6 +5,7 @@ from .block_member_names import (
     instance_block_member_names,
     rename_shadowing_locals,
 )
+from .hidden_globals import rename_hidden_globals
 from .OpenglAst import (
     LayoutNode,
     ReturnNode,
@@ -64,6 +65,12 @@ class GLSLShaderSectionMixin:
                     self.inputs.append(var)
                 if self._is_output_var(var):
                     self.outputs.append(var)
+        qualified_names = set(self.anonymous_ssbo_member_instances)
+        if self.shader_type in ("vertex", "fragment"):
+            qualified_names.update(var.name for var in self.inputs)
+        if self.shader_type == "vertex":
+            qualified_names.update(var.name for var in self.outputs)
+        rename_hidden_globals(node, qualified_names)
 
     def collect_glsl_stage_builtin_writes(
         self,
@@ -74,6 +81,12 @@ class GLSLShaderSectionMixin:
         self.apply_builtin_redeclaration_qualifiers(
             [*self.inputs, *self.outputs], builtin_redeclaration_qualifiers
         )
+        for variable in (*self.inputs, *self.outputs):
+            # ``out float gl_ClipDistance[2];`` gives the built-in a size (GLSL 4.60 section 7.1.7).
+            if variable.name in self.VERTEX_BUILTIN_OUTPUT_TYPES and not getattr(
+                variable, "semantic", None
+            ):
+                variable.semantic = variable.name
 
         fragment_writes_builtin_output = any(
             self.fragment_main_writes_name(node, name)

@@ -27,7 +27,7 @@ a read through ``params``. The struct places each member at the byte the block's
   read of a member goes through the held field, and a read of the whole value builds the program's struct again.
 
 glam's ``Vec4``, ``Mat2`` and ``Mat4`` are 16-byte aligned and its other vector and matrix types are aligned to their
-component (:mod:`.rust_gpu_layouts`), and glam has no non-square matrix. A member none of these forms places at its
+component (:mod:`.rust_gpu_layouts`). A member none of these forms places at its
 offset, a ``bool`` array whose elements are not 16 bytes apart and a whole read of an array of more than
 ``_WHOLE_READ`` elements that needs converting are refused with the member named.
 """
@@ -119,7 +119,7 @@ class _Member:
     registers: int = 1
     count: int | None = None
     matrix: tuple | None = (
-        None  # (size, row_major) of a square matrix read from its registers
+        None  # (vector count, row_major) of a matrix read from its registers
     )
     boolean: bool = False  # registers that hold bool values as u32 words
     struct: str = ""  # the program's struct a held struct stands for
@@ -203,19 +203,14 @@ def _rust_shape(layout_type, path):
         align = 16 if (layout_type.scalar, count) == ("float", 4) else width
         return width * count, align, [k * width for k in range(count)]
     if kind == "matrix":
-        size = layout_type.registers
+        columns, rows = layout_type.registers, layout_type.components
         if layout_type.row_major:
             raise _Unplaced(f"'{path}' is a row-major matrix")
-        if layout_type.components != size:
-            raise _Unplaced(
-                f"'{path}' is a non-square matrix, which glam does not have"
-            )
-        align = (
-            16 if (layout_type.scalar, size) in (("float", 2), ("float", 4)) else width
-        )
-        column = size * width
-        offsets = [c * column + r * width for c in range(size) for r in range(size)]
-        return size * column, align, offsets
+        # glam's Mat2 and every matrix of Vec4 columns start on a 16-byte boundary.
+        aligned = rows == 4 or (columns, rows) == (2, 2)
+        align = 16 if layout_type.scalar == "float" and aligned else width
+        count = columns * rows
+        return count * width, align, [k * width for k in range(count)]
     if kind == "array":
         size, align, offsets = _rust_shape(layout_type.element, f"{path}[]")
         return (
@@ -293,7 +288,7 @@ def _registers(name, layout_type, offset, layout):
     registers = 1
     components = element.components
     if element.kind == "matrix":
-        if element.registers != element.components or element.scalar != "float":
+        if element.scalar != "float":
             return None
         if layout_matrix_vector_stride(element, layout) != _REGISTER:
             return None
@@ -337,6 +332,30 @@ def _registers(name, layout_type, offset, layout):
     )
 
 
+def _check_uniform(placement, layout, name):
+    """Refuse an array or structure that Vulkan puts in no uniform block.
+
+    Without the ``uniformBufferStandardLayout`` feature their alignment and an array's stride are multiples of 16
+    bytes there (Vulkan specification, Offset and Stride Assignment). MSL and std430 pack them closer.
+    """
+    layout_type, offset = placement.layout_type, placement.offset
+    if layout_type.kind not in ("array", "struct"):
+        return
+    stride = (
+        layout_array_stride(layout_type, layout) if layout_type.kind == "array" else 0
+    )
+    if offset % _REGISTER or stride % _REGISTER:
+        what = f"has the array stride {stride}" if stride % _REGISTER else "starts there"  # fmt: skip
+        raise _Unplaced(
+            f"'{name}' is at {layout} offset {offset} and {what}, and a Vulkan uniform block holds arrays and "
+            "structures at multiples of 16 bytes"
+        )
+    element = layout_type.element if layout_type.kind == "array" else layout_type
+    if element.kind == "struct":
+        for member in layout_struct_placements(element, layout)[0]:
+            _check_uniform(member, layout, f"{name}.{member.name}")
+
+
 class _Planner:
     """Plans the members of the structs that hold the constant blocks of one program."""
 
@@ -375,6 +394,9 @@ class _Planner:
                 placements, _size = block_struct_placements(
                     layout_type, layout, root=True
                 )
+            if not is_push_constant(cbuffer):
+                for placement in placements:
+                    _check_uniform(placement, layout, placement.name)
             return self.members(placements, members, layout)
         except HlslLayoutError as error:
             raise _Unplaced(str(error)) from None
@@ -566,7 +588,8 @@ class _Held:
 
     def matrix(self, index):
         member = self.member
-        size, row_major = member.matrix
+        count, row_major = member.matrix
+        shape = count if count == member.components else f"{count}x{member.components}"
         vectors = [
             _components(
                 self.register(_offset_index(index, member.registers, r)),
@@ -574,7 +597,7 @@ class _Held:
             )
             for r in range(member.registers)
         ]
-        matrix = FunctionCallNode(IdentifierNode(f"mat{size}"), vectors)
+        matrix = FunctionCallNode(IdentifierNode(f"mat{shape}"), vectors)
         if row_major:
             return FunctionCallNode(IdentifierNode("transpose"), [matrix])
         return matrix
@@ -746,6 +769,41 @@ def _binding_attributes(cbuffer):
     ]
 
 
+def _displaced_uniforms(ast, constants):
+    """Turn each ``uniform Params params;`` whose Rust structure has other offsets than std140 into a block.
+
+    The block holds the value as its only member, at offset 0, so its bytes are the same.
+    """
+    structs = _structs(ast)
+    for owner, field in [(ast, "global_variables")] + [
+        (stage, "local_variables") for stage in program_stages(ast)
+    ]:
+        for variable in list(getattr(owner, field, None) or []):
+            kind = getattr(variable, "var_type", None)
+            if "uniform" not in (getattr(variable, "qualifiers", None) or []) or (
+                getattr(kind, "name", None) not in structs
+            ):
+                continue
+            name = f"{kind.name}Block"
+            while name in structs:
+                name += "_"
+            block = StructNode(
+                name,
+                [StructMemberNode(variable.name, clone(kind))],
+                attributes=list(getattr(variable, "attributes", None) or []),
+            )
+            try:
+                member = _Planner(ast, constants, set()).block(block)[0]
+            except _Unplaced:
+                continue
+            if member.form == "direct":
+                continue
+            getattr(owner, field).remove(variable)
+            blocks = "cbuffers" if owner is ast else "local_cbuffers"
+            setattr(owner, blocks, [*(getattr(owner, blocks, None) or []), block])
+            yield owner, blocks, block
+
+
 def lower_rust_gpu_constant_blocks(generator, ast) -> None:
     """Declare each constant block of ``ast`` as a struct and a ``uniform`` variable, and read members through it.
 
@@ -760,12 +818,17 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
         for cbuffer in list(getattr(owner, attribute, None) or [])
         if isinstance(cbuffer, StructNode)
     ]
+    constants = rust_integer_constants(ast)
+    values = list(_displaced_uniforms(ast, constants))
+    blocks += values
     if not blocks:
         return
     from .rust_resource_bindings import referenced_identifier_names
 
     taken = _taken_names(ast, referenced_identifier_names(ast))
-    constants = rust_integer_constants(ast)
+    taken -= {
+        member.name for _owner, _name, block in values for member in block.members
+    }
     planner = _Planner(ast, constants, taken)
     sentinels = {}
     declarations = []

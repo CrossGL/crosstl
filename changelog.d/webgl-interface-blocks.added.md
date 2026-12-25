@@ -1,0 +1,1 @@
+WebGL output declares the members of an input or output interface block, and of a structure with a location, as variables of their own, because WebGL 2 has blocks for uniforms only. A vertex and a fragment shader translated apart still link.

@@ -1,0 +1,2 @@
+`++` and `--` of members of GLSL buffer blocks translate to Metal and Slang, and to HLSL also where their value is used, as in `items[count++] = v`. Metal and Slang output stepped a value that was only read, which their compilers reject, and HLSL output refused it.
+Metal output adds and subtracts a number and a matrix in a buffer block (`b.m += 1.0`), steps a matrix (`m++`), and runs a loop whose update writes a vector or matrix of a block. Slang output no longer ends such an update with a semicolon. The results did not compile.

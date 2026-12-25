@@ -12,13 +12,19 @@ from typing import (
 )
 
 from ..alias_template_owners import expose_alias_template_owners
+from ..conditional_types import fold_concrete_conditional_types
+from ..constraint_variables import ConstraintVariables, constraint_variables
 from ..declarator_lists import split_struct_declarator_lists
 from ..integral_constant_locals import (
     fold_concrete_function_integral_constant_arithmetic,
 )
+from ..leading_functor_temporaries import name_leading_functor_temporaries
+from ..member_operators import name_member_operators, return_nothing_when_discarded
 from ..pending_receiver_structs import pending_receiver_struct_names
 from ..qualified_member_types import resolve_qualified_struct_member_types
 from ..static_member_constants import resolve_retained_static_member_owners
+from ..subscript_operators import name_subscript_operators
+from .conversion_operator_templates import expand_conversion_operator_templates
 from .support import (
     MetalStatelessGlobalElisionError,
     MetalStructMethodError,
@@ -95,6 +101,7 @@ class MetalStructMemberLoweringMixin:
         # Lowered calls type their arguments. A value computed from a compile-time loop index exists only once the
         # loop is expanded, and `auto m = mm * Int<4>{};` must already read `Int<4>{}`.
         code = self._lower_concrete_const_for_loop_callbacks(code)
+        code = fold_concrete_conditional_types(self, code)
         code = fold_concrete_function_integral_constant_arithmetic(self, code)
         evaluated = (
             self._evaluate_static_assertions(code)
@@ -108,10 +115,11 @@ class MetalStructMemberLoweringMixin:
         previous_sizeof_source = self._enter_sizeof_source(evaluated)
         try:
             try:
-                with self._call_result_scope.active(
-                    evaluated, explicit_templates_only=True
-                ):
-                    return self._lower_struct_member_functions_impl(evaluated)
+                with constraint_variables(self, evaluated):
+                    with self._call_result_scope.active(
+                        evaluated, explicit_templates_only=True
+                    ):
+                        return self._lower_struct_member_functions_impl(evaluated)
             except (MetalStructMethodError, MetalTemplateSpecializationError):
                 raise
             except Exception:
@@ -147,6 +155,17 @@ class MetalStructMemberLoweringMixin:
         if split_code != code:
             # Every receiver of a declarator list now has its own declaration.
             return self._lower_struct_member_functions_impl(split_code)
+        named_code = name_member_operators(self, code, structs)
+        if named_code == code:
+            named_code = return_nothing_when_discarded(self, code, structs)
+        if named_code != code:
+            return self._lower_struct_member_functions_impl(named_code)
+        named_code = name_subscript_operators(self, code, structs, alias_bindings)
+        if named_code != code:
+            return self._lower_struct_member_functions_impl(named_code)
+        converted = expand_conversion_operator_templates(self, code, structs)
+        if converted != code:
+            return self._lower_struct_member_functions_impl(converted)
         resolved_code = resolve_qualified_struct_member_types(
             self,
             code,
@@ -171,6 +190,12 @@ class MetalStructMemberLoweringMixin:
             template_declaration_spans
             + self._unreachable_function_spans(code, function_excluded_spans)
         )
+        named_code = name_leading_functor_temporaries(
+            self, code, structs, template_declaration_spans
+        )
+        if named_code != code:
+            # The declarations of the temporaries move every later span.
+            return self._lower_struct_member_functions_impl(named_code)
         self._reject_unresolved_temporary_functor_calls(
             code,
             {struct.name: struct for struct in structs},
@@ -197,6 +222,7 @@ class MetalStructMemberLoweringMixin:
             for struct in structs
             for body_span in struct.member_function_body_spans
         )
+        self._constraint_variables = ConstraintVariables(code)
         # Only structs that actually declare at least one member function (a
         # concrete method OR a template method) need rewriting; everything else
         # stays untouched so method-free structs and existing kernels are
@@ -361,19 +387,21 @@ class MetalStructMemberLoweringMixin:
         # names of every struct/union type (so `Type var;` locals of a method-less
         # carrier are tracked).
         all_struct_names = {struct.name for struct in structs}
-        call_replacements = self._rewrite_struct_member_call_sites(
-            code,
-            struct_names,
-            methods_by_struct,
-            template_methods_by_struct,
-            operator_call_structs,
-            struct_spans,
-            field_structs_by_name,
-            instantiated_template_functions,
-            field_structs_by_name=field_structs_by_name,
-            all_struct_spans=all_struct_spans,
-            all_struct_names=all_struct_names,
-        )
+        # This scan covers free function bodies only, where an unqualified call names no member function.
+        with self._call_result_scope.active(code):
+            call_replacements = self._rewrite_struct_member_call_sites(
+                code,
+                struct_names,
+                methods_by_struct,
+                template_methods_by_struct,
+                operator_call_structs,
+                struct_spans,
+                field_structs_by_name,
+                instantiated_template_functions,
+                field_structs_by_name=field_structs_by_name,
+                all_struct_spans=all_struct_spans,
+                all_struct_names=all_struct_names,
+            )
         replacements.extend(call_replacements)
         replacements.extend(
             self._preserve_rewritten_function_parameter_usage(

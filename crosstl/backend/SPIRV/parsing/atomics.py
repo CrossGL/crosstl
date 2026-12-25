@@ -1,5 +1,7 @@
 """Atomics, geometry emission, ray queries, group non-uniform reductions and vector shuffles in the SPIR-V parser."""
 
+from ..ray_query_import import ray_query_call
+from ..ray_tracing_import import SpirvInstructionUnsupportedError
 from ..VulkanAst import (
     ArrayAccessNode,
     FunctionCallNode,
@@ -154,7 +156,8 @@ class VulkanAtomicMixin:
         decorations,
         constants,
     ):
-        return FunctionCallNode(
+        return ray_query_call(
+            opcode,
             self.SPIRV_RAY_QUERY_STATEMENT_FUNCTIONS[opcode],
             [
                 self.spirv_assembly_operand_expression(
@@ -176,8 +179,10 @@ class VulkanAtomicMixin:
         names,
         decorations,
         constants,
+        types,
     ):
-        return FunctionCallNode(
+        return ray_query_call(
+            opcode,
             self.SPIRV_RAY_QUERY_EXPRESSION_FUNCTIONS[opcode],
             [
                 self.spirv_assembly_operand_expression(
@@ -189,6 +194,7 @@ class VulkanAtomicMixin:
                 )
                 for operand in operands[1:]
             ],
+            types.get(operands[0]),
         )
 
     def spirv_assembly_atomic_compare_exchange_expression(
@@ -240,14 +246,18 @@ class VulkanAtomicMixin:
         constants,
     ):
         operation_name = self.SPIRV_GROUP_NON_UNIFORM_REDUCTION_FUNCTIONS[opcode]
-        prefix = self.SPIRV_GROUP_NON_UNIFORM_SCAN_PREFIXES.get(group_operation)
+        partitioned = group_operation.startswith("Partitioned")
+        prefix = self.SPIRV_GROUP_NON_UNIFORM_SCAN_PREFIXES.get(
+            group_operation[:-3] if partitioned else group_operation
+        )
         if prefix is None:
-            sanitized_group_operation = self.spirv_fallback_identifier(
-                group_operation, "group_operation"
+            raise SpirvInstructionUnsupportedError(
+                opcode,
+                f"uses group operation {group_operation}, which has no CrossGL subgroup function",
             )
-            prefix = f"spirvGroupNonUniform{sanitized_group_operation}"
 
-        function_name = f"{prefix}{operation_name}"
+        # CrossGL has the names of GL_NV_shader_subgroup_partitioned, which GL_EXT_shader_subgroup_partitioned renames.
+        function_name = f"{prefix}{operation_name}{'NV' if partitioned else ''}"
         args = [
             self.spirv_assembly_operand_expression(
                 value_operand,
@@ -257,7 +267,7 @@ class VulkanAtomicMixin:
                 constants,
             )
         ]
-        if group_operation == "ClusteredReduce" and extra_operands:
+        if (partitioned or group_operation == "ClusteredReduce") and extra_operands:
             args.append(
                 self.spirv_assembly_operand_expression(
                     extra_operands[0],

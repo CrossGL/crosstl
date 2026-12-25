@@ -1234,11 +1234,9 @@ def test_webgl_codegen_rejects_storage_image_resources():
 @pytest.mark.parametrize(
     "resource_type,diagnostic_type",
     (
-        ("sampler1D", "sampler1D"),
         ("samplerBuffer", "samplerBuffer"),
         ("sampler2DMS", "sampler2DMS"),
         ("samplerCubeArray", "samplerCubeArray"),
-        ("Texture1D", "sampler1D"),
         ("Texture2DMS", "sampler2DMS"),
         ("TextureCubeArray", "samplerCubeArray"),
     ),
@@ -1267,6 +1265,25 @@ def test_webgl_codegen_rejects_sampled_resource_types_outside_glsl_es300(
         ),
     ):
         WebGLCodeGen().generate(parse_shader(shader))
+
+
+@pytest.mark.parametrize("resource_type", ["sampler1D", "Texture1D"])
+def test_webgl_codegen_declares_1d_textures_with_two_dimensions(resource_type):
+    shader = f"""
+    shader WebGLOneDimension {{
+        {resource_type} colorTex;
+
+        fragment {{
+            vec4 main() @ gl_FragColor {{
+                return vec4(float(textureSize(colorTex, 0).x));
+            }}
+        }}
+    }}
+    """
+
+    code = WebGLCodeGen().generate(parse_shader(shader))
+    assert "uniform sampler2D colorTex;" in code
+    assert "vec4(float(textureSize(colorTex, 0).x))" in code
 
 
 @pytest.mark.parametrize(
@@ -1419,11 +1436,11 @@ def test_webgl_translate_spirv_builtin_position_omits_gl_pervertex(tmp_path):
         ),
     ),
 )
-def test_webgl_codegen_rejects_clip_and_cull_distance_writes(
+def test_webgl_codegen_enables_the_extension_of_clip_and_cull_distances(
     declaration, assignment, builtin
 ):
     shader = f"""
-    shader WebGLUnsupportedDistances {{
+    shader WebGLDistances {{
         vertex {{
             {declaration}
 
@@ -1435,11 +1452,9 @@ def test_webgl_codegen_rejects_clip_and_cull_distance_writes(
     }}
     """
 
-    with pytest.raises(
-        WebGLLoweringRefused,
-        match=rf"WebGL target does not support vertex built-in output '{builtin}'",
-    ):
-        WebGLCodeGen().generate(parse_shader(shader))
+    code = WebGLCodeGen().generate(parse_shader(shader))
+    assert code.count("#extension GL_ANGLE_clip_cull_distance : require\n") == 1
+    assert f"{builtin}[0] = 1.0;" in code
 
 
 @pytest.mark.parametrize(
