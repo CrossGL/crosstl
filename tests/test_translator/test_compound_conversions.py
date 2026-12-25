@@ -241,3 +241,16 @@ def test_vectors_of_short_integers_keep_their_width(tmp_path, target):
     assert assembly, code
     output = _run(tmp_path, env, assembly, [shorts, bytes(16)])[1]
     assert struct.unpack("<4i", output) == (-32768, 206, 22, 300 * 300 % 65536 + 1)
+
+
+@pytest.mark.parametrize("target", ("opengl", "vulkan"))
+def test_a_place_behind_an_address_is_converted(tmp_path, target):
+    """Reading an address as a reference has no effect, so the place may be written twice."""
+    path = tmp_path / "address.hlsl"
+    path.write_text(
+        "[[vk::binding(0)]] StructuredBuffer<uint64_t> at;\ntypedef vk::BufferPointer<float> F;\n"
+        "[numthreads(1, 1, 1)] void main() { F f = F(at[1] + 4); f.Get() += 2; }\n"
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    if lowering.can_lower(TARGETS[target]):
+        assert execution.as_spirv(TARGETS[target], code), code

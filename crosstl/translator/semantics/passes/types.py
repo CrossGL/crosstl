@@ -13,6 +13,7 @@ from ..intersection_results import lower_intersection_results
 from ..match_values import lower_match_values
 from ..memory_dereferences import index_memory_dereferences
 from ..program_constants import gather_program_constants
+from ..program_words import STATIC_ASSERTIONS
 from ..returned_pointers import inline_pointer_functions
 from ..row_major_constant_members import store_row_major_constant_members_transposed
 from ..row_major_members import store_row_major_members_transposed
@@ -54,4 +55,5 @@ def run(program, report, entry_point=None) -> None:
     lower_uniform_variables(program, report.target)
     declare_written_globals(program, report.target)
     orient_row_major_struct_members(program, report.target)
-    resolve_static_assertions(program, report.target)
+    if report.may_use(STATIC_ASSERTIONS):
+        resolve_static_assertions(program, report.target)

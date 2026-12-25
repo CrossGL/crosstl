@@ -330,7 +330,8 @@ def _mesh(body, layouts=None, declarations=""):
         (
             _mesh(
                 "paint(0);",
-                declarations="void paint(uint k) { if (k > 1u) return; color[k] = vec3(1.0); }",
+                declarations="void paint(uint k) { for (uint i = 0u; i < 3u; i++) {"
+                " if (i > k) return; color[i] = vec3(1.0); } }",
             ),
             "shader.mesh",
             "helper",
@@ -409,3 +410,18 @@ def test_a_payload_store_before_the_dispatch_is_kept(tmp_path):
     _dxc(tmp_path, hlsl, "as_6_5", "ASMain")
     glsl = _flat(_translate(tmp_path, source, "shader.task", "opengl"))
     assert "task.count = 3u; EmitMeshTasksEXT(3, 1, 1);" in glsl
+
+
+def test_a_helper_that_returns_early_is_written_out(tmp_path):
+    source = _mesh(
+        "for (int i = 0; i < 3; i++) gl_MeshVerticesEXT[i].gl_Position = vec4(1.0);"
+        " gl_PrimitiveTriangleIndicesEXT[0] = uvec3(0, 1, 2); paint(0u); paint(2u);",
+        declarations="void paint(uint k) { if (k > 1u) return; color[k] = vec3(1.0); }",
+    )
+    hlsl = _translate(tmp_path, source, "shader.mesh", "directx")
+    assert "paint" not in hlsl
+    # Each copy writes its vertex only when the helper would not have returned.
+    assert (
+        len(re.findall(r"if \(k_\d > 1u\) \{\s*\} else \{\s*meshVertices\[", hlsl)) == 2
+    )
+    _dxc(tmp_path, hlsl, "ms_6_5", "MSMain")

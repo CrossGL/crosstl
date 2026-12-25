@@ -16,6 +16,7 @@ The ``#version`` line starts at ``#version 300 es`` and rises per construct (:mo
 import re
 
 from ..semantics.glsl_es_block_arrays import select_block_array_elements
+from ..semantics.glsl_es_level_clamps import lower_es_level_clamps
 from ..semantics.glsl_es_level_queries import lower_es_level_queries
 from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
 from .GLSL_codegen import GLSLCodeGen
@@ -85,6 +86,7 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         self.webgl_program_identifier_names = program_identifier_names(ast)
         self.validate_glsl_es_stages(ast, target_stage)
         widen_one_dimensional_textures(ast)
+        lower_es_level_clamps(ast, "gles")
         lower_es_level_queries(ast)
         select_block_array_elements(ast, "gles")
         ast = without_unused_resources(ast, self.lacks_glsl_es_type)

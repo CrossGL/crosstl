@@ -16,7 +16,33 @@ from ..diagnostics import CODE_PREFIX
 from ..refusals import OpenGLRefusal
 from .stage_utils import collect_stage_entry_records
 
-__all__ = ["OpenGLRepeatedStageEntryError", "refuse_repeated_stage_entries"]
+__all__ = [
+    "GLSL_STAGE_ENTRY_TYPES",
+    "OpenGLRepeatedStageEntryError",
+    "refuse_repeated_stage_entries",
+]
+
+# The stages whose entry point becomes a ``main``.
+GLSL_STAGE_ENTRY_TYPES = frozenset(
+    {
+        "vertex",
+        "fragment",
+        "compute",
+        "geometry",
+        "tessellation_control",
+        "tessellation_evaluation",
+        "mesh",
+        "task",
+        "amplification",
+        "object",
+        "ray_generation",
+        "ray_intersection",
+        "ray_closest_hit",
+        "ray_any_hit",
+        "ray_miss",
+        "ray_callable",
+    }
+)
 
 
 class OpenGLRepeatedStageEntryError(OpenGLRefusal):

@@ -6,9 +6,13 @@ from ..array_length import fold_array_lengths
 from ..colour_attachment_inputs import lower_colour_attachment_inputs
 from ..constant_buffer_size import refuse_large_constant_buffers
 from ..constant_buffers import declare_uniform_constant_buffers
-from ..debug_printf import refuse_debug_printf, refuse_debug_printf_values
+from ..debug_printf import (
+    DEBUG_PRINTF_FUNCTIONS,
+    refuse_debug_printf,
+    refuse_debug_printf_values,
+)
 from ..descriptor_arrays import flatten_descriptor_arrays
-from ..feedback_textures import refuse_feedback_textures
+from ..feedback_textures import FEEDBACK_TEXTURE_TYPES, refuse_feedback_textures
 from ..fixed_sampler_reads import write_fixed_sampler_reads
 from ..fixed_samplers import bind_fixed_samplers
 from ..glsl_es_block_arrays import select_block_array_elements
@@ -22,6 +26,7 @@ from ..multisample_offsets import add_multisample_offsets
 from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
 from ..opengl_nonuniform_elements import select_nonuniform_elements
+from ..program_words import TEXTURE_WORDS
 from ..runtime_array_lengths import declare_runtime_array_lengths
 from ..sampler_states import legalize_sampler_states
 from ..shader_records import refuse_shader_record_buffers
@@ -42,21 +47,29 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
-    write_fixed_sampler_reads(program, report.target)
-    bind_fixed_samplers(program, report.target)
-    refuse_imageblocks(program, report.target, entry_point)
+    if report.may_use_part("sampler"):
+        write_fixed_sampler_reads(program, report.target)
+        bind_fixed_samplers(program, report.target)
+    if report.may_use_part("imageblock", "pixel_format"):
+        refuse_imageblocks(program, report.target, entry_point)
     lower_colour_attachment_inputs(program, report.target)
-    legalize_sampler_states(program, report.target)
+    if report.may_use_part("sampler"):
+        legalize_sampler_states(program, report.target)
     refuse_shader_record_buffers(program, report.target)
-    refuse_debug_printf(program, report.target)
-    refuse_debug_printf_values(program, report.source, report.target)
-    write_texel_offset_forms(program, report.target)
-    convert_texture_operands(program, report.target)
+    if report.may_use(DEBUG_PRINTF_FUNCTIONS):
+        refuse_debug_printf(program, report.target)
+        refuse_debug_printf_values(program, report.source, report.target)
+    if report.may_use_part(*TEXTURE_WORDS):
+        write_texel_offset_forms(program, report.target)
+    if report.may_use_part(*TEXTURE_WORDS):
+        convert_texture_operands(program, report.target)
     check_texture_operands(program, report.target)
-    add_multisample_offsets(program, report.target)
+    if report.may_use_part(*TEXTURE_WORDS):
+        add_multisample_offsets(program, report.target)
     refuse_texture_lod_clamp(program, report.target)
     refuse_texture_residency(program, report.target)
-    refuse_feedback_textures(program, report.target)
+    if report.may_use(FEEDBACK_TEXTURE_TYPES):
+        refuse_feedback_textures(program, report.target)
     declare_hlsl_residency_status(program, report.target)
     fold_array_lengths(program, report.target)
     declare_runtime_array_lengths(program, report.target)
@@ -67,14 +80,17 @@ def run(program, report, entry_point=None) -> None:
     legalize_opaque_struct_members(program, report.target)
     flatten_descriptor_arrays(program, report.target)
     format_image_parameters(program, report.target)
-    legalize_shadow_samples(program, report.target)
-    if legalize_offset_gathers(program, report.target):
-        legalize_texel_offsets(program, report.target)
+    if report.may_use_part(*TEXTURE_WORDS):
+        legalize_shadow_samples(program, report.target)
+        if legalize_offset_gathers(program, report.target):
+            legalize_texel_offsets(program, report.target)
     legalize_implicit_lod(program, report.target)
-    lower_webgl_gathers(program, report.target)
+    if report.may_use_part(*TEXTURE_WORDS):
+        lower_webgl_gathers(program, report.target)
     size_webgl_texture_arrays(program, report.target)
     select_sampler_array_elements(program, report.target)
     select_nonuniform_elements(program, report.target)
     select_block_array_elements(program, report.target)
-    write_lod_queries(program, report.target)
+    if report.may_use_part(*TEXTURE_WORDS):
+        write_lod_queries(program, report.target)
     lower_resource_arrays(program, report.target)
