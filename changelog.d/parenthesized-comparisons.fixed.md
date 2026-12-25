@@ -1,1 +1,0 @@
-CUDA and HIP comparisons in parentheses, `((v) < (lo)) ? (lo) : (((v) > (hi)) ? (hi) : (v))`, are no longer read as template arguments, and a `__device__ const` table with an initializer is a constant in every target.

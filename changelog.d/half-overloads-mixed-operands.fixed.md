@@ -1,3 +1,0 @@
-- SPIR-V and WGSL output give functions that differ in `half` and `float` parameters names of their own. A call of one was refused.
-- `mix(0.04h, color.rgb, t)` of a scalar and a vector is translated to every target. SPIR-V, CUDA and HIP output refused it, and HLSL output rounded one component for all three.
-- SPIR-V output accepts a scalar assigned to several components of a vector (`color.gb = 0`).

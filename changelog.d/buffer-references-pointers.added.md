@@ -1,1 +1,0 @@
-- Buffer references (GL_EXT_buffer_reference), SPIR-V and Slang pointers to device memory and `vk::RawBufferLoad` are translated to Metal, CUDA, HIP and OpenCL C, which read the memory through a pointer made from the 64-bit address.

@@ -1,1 +1,0 @@
-- GLSL output translates atomic operations on float members of storage blocks, such as `atomicAdd(st.total, x)`, which it refused.
