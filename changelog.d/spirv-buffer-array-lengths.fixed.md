@@ -1,1 +1,0 @@
-- SPIR-V output takes `length()` of one buffer of an array of buffers, and folds module-scope conversions to `bfloat16`.

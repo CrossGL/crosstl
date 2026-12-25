@@ -1,0 +1,1 @@
+WGSL output writes 64-bit integers (`long`, `uint64_t`, `size_t`) as pairs of 32-bit words, with functions for the arithmetic, shifts, comparisons and conversions. WGSL has no 64-bit integer type, so every shader that used one was refused. Buffers keep their layout.

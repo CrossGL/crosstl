@@ -36,6 +36,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import WGSLRefusal
+from .array_utils import evaluate_literal_int_expression
 from .c_family_operands import prefix_unary_operand
 from .call_graph import validate_recursion_free
 from .comma_expressions import is_comma_expression
@@ -117,6 +118,7 @@ from .wgsl_integer_operands import (
     wgsl_shift_amount,
 )
 from .wgsl_integer_textures import FILTERED_TEXTURE_LOOKUPS
+from .wgsl_ldexp import is_ldexp_call, wgsl_ldexp_call
 from .wgsl_loop_continuing import WGSLLoopContinuingMixin
 from .wgsl_math_calls import WGSLMathCallMixin
 from .wgsl_matrix_inverse import (
@@ -150,6 +152,7 @@ from .wgsl_stage_member_writes import constant_stage_matrix_column
 from .wgsl_statements import WGSLStatementMixin
 from .wgsl_storage_textures import WGSLStorageTextureMixin
 from .wgsl_struct_initializers import (
+    wgsl_same_lanes,
     wgsl_struct_array_initializer,
     wgsl_struct_initializer,
 )
@@ -407,6 +410,7 @@ class WGSLCodeGen(
         "fract": "fract",
         "inversesqrt": "inverseSqrt",
         "inverseSqrt": "inverseSqrt",
+        "fabs": "abs",
         "lerp": "mix",
         "mix": "mix",
         "rsqrt": "inverseSqrt",
@@ -702,6 +706,12 @@ class WGSLCodeGen(
         "memorybarrierimage",
         "allmemorybarrier",
         "memorybarrier",
+        "subgroupbarrier",
+        "subgroupexecutionbarrier",
+        "subgroupmemorybarrier",
+        "subgroupmemorybarrierbuffer",
+        "subgroupmemorybarrierimage",
+        "subgroupmemorybarriershared",
     }
     # WGSL has no memory-only barrier: workgroupBarrier, storageBarrier and
     # textureBarrier each also synchronize execution across the workgroup and,
@@ -711,6 +721,9 @@ class WGSLCodeGen(
     # than the source asks for but never weaker. groupMemoryBarrier orders
     # buffer, image and shared memory (GLSL 4.60 section 8.16), and
     # deviceMemoryBarrier orders buffers and textures (HLSL DeviceMemoryBarrier).
+    # WGSL has no barrier of a subgroup either. Its barriers wait for the whole
+    # workgroup, and a WGSL compiler refuses one that not every invocation
+    # reaches, so a subgroup that waits alone is refused there, not deadlocked.
     WGSL_MEMORY_BARRIER_LOWERING = {
         "groupmemorybarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
         "memorybarriershared": ("workgroupBarrier",),
@@ -719,6 +732,16 @@ class WGSLCodeGen(
         "memorybarrierimage": ("textureBarrier",),
         "allmemorybarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
         "memorybarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
+        "subgroupbarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
+        "subgroupexecutionbarrier": ("workgroupBarrier",),
+        "subgroupmemorybarrier": (
+            "storageBarrier",
+            "textureBarrier",
+            "workgroupBarrier",
+        ),
+        "subgroupmemorybarriershared": ("workgroupBarrier",),
+        "subgroupmemorybarrierbuffer": ("storageBarrier",),
+        "subgroupmemorybarrierimage": ("textureBarrier",),
     }
     WGSL_ACCESS_MODE_IDENTIFIERS = frozenset({"read", "write", "read_write"})
     _used_access_mode_identifiers = frozenset()
@@ -913,6 +936,7 @@ class WGSLCodeGen(
         self._current_expression_expected_type = None
         self._current_function_return_type = None
         self._identifier_scopes = []
+        self._entry_resource_names = set()
         self._identifier_alias_scopes = []
         self._pointer_identifier_scopes = []
         self._parameter_plan_stack = []
@@ -1219,19 +1243,10 @@ class WGSLCodeGen(
         visit(value)
 
     def generate_module_scope_value(self, value, target_type):
-        # A brace list takes the declared type, as in a local declaration: a
-        # short array list is zero-filled and a structure's, vector's or
-        # matrix's list becomes its constructor.
-        # A constant of another scalar type, as in ``const uint B = A;``, is converted.
-        source, target = (
-            self.scalar_type_name(self.expression_type(value)),
-            self.scalar_type_name(target_type),
-        )
-        if isinstance(value, ArrayLiteralNode) or (
-            None not in (source, target) and source != target
-        ):
-            return self.generate_expression_for_target(value, target_type)
-        return self.generate_expression(value)
+        # The value takes the declared type, as in a local declaration: a short
+        # array list is zero-filled, a structure's, vector's or matrix's list
+        # becomes its constructor, and a value of another type is converted.
+        return self.generate_expression_for_target(value, target_type)
 
     def generate_expression_for_target(self, expr, target_type, splat_scalars=True):
         struct_value = wgsl_struct_initializer(self, expr, target_type)
@@ -1305,60 +1320,81 @@ class WGSLCodeGen(
             return f"{target_scalar}({rendered})"
         return rendered
 
-    def generate_padded_array_literal(self, expr, target_type):
-        """``array<T, N>(...)`` for an array literal shorter than its sized array target, else ``None``.
+    def generate_padded_array_literal(self, expr, target_type, typed=False):
+        """``array<T, N>(...)`` for an array literal that needs its declared type, else ``None``.
 
-        A CrossGL aggregate such as ``float[3](0.0)`` or ``{1.0}`` leaves the elements it does not give
-        zero, as GLSL output writes them. WGSL ``array(...)`` would infer a shorter array, which a
-        declared ``array<T, N>`` rejects, so the type is spelled out and each missing element is the
-        zero value ``T()`` (WGSL, "Zero Value Expressions").
+        WGSL ``array(...)`` infers its type from the values. That is not the declared type when the list is short,
+        when a value has another type, or when it nests array lists, so the type is spelled out for those lists
+        and for each list nested in them (``typed``). A CrossGL aggregate such as ``float[3](0.0)`` or ``{1.0}``
+        leaves the elements it does not give zero, as GLSL output writes them, so each is the zero value ``T()``
+        (WGSL, "Zero Value Expressions").
         """
         if not isinstance(expr, ArrayLiteralNode) or not isinstance(
             target_type, ArrayType
         ):
             return None
-        # The size may be a named constant, as in float a[COUNT].
-        declared_size = self.resolve_integer_expression(target_type.size)
-        if declared_size is not None and len(expr.elements) > declared_size:
+        # The size may be a constant expression, as in float a[COUNT - 1].
+        size = (
+            len(expr.elements)
+            if target_type.size is None
+            else evaluate_literal_int_expression(
+                target_type.size, self._constant_values
+            )
+        )
+        if size is None:
+            return None
+        if len(expr.elements) > size:
             array_type = self.type_name_string(target_type)
             raise WGSLAggregateInitializerError(
                 f"WGSL aggregate initializer for '{array_type}' expects at most "
-                f"{declared_size} elements, got {len(expr.elements)}",
+                f"{size} elements, got {len(expr.elements)}",
                 expected_type=array_type,
                 element_count=len(expr.elements),
-                expected_element_count=declared_size,
+                expected_element_count=size,
             )
-        if (
-            not expr.elements
-            and declared_size is not None
-            and self.literal_integer_value(target_type.size) is None
-        ):
+        if not expr.elements and self.literal_integer_value(target_type.size) is None:
             # ``T a[COUNT] = {}`` is the zero value; WGSL cannot infer an empty ``array()``.
             return f"{self.type_name_string(target_type)}()"
-        size = len(expr.elements) if target_type.size is None else declared_size
         element_type = target_type.element_type
-        if size is None or (
-            len(expr.elements) == size
-            and not self.array_elements_need_type(expr.elements, element_type)
+        if not (
+            typed
+            or len(expr.elements) < size
+            or any(
+                self.array_element_needs_type(value, element_type)
+                for value in expr.elements
+            )
         ):
             return None
         element = self.type_name_string(element_type)
         values = [
-            wgsl_array_element(self, value, element_type) for value in expr.elements
+            self.generate_padded_array_literal(value, element_type, typed=True)
+            or wgsl_array_element(self, value, element_type)
+            for value in expr.elements
         ]
         values += [f"{element}()"] * (size - len(values))
         return f"array<{element}, {size}>({', '.join(values)})"
 
-    def array_elements_need_type(self, elements, element_type):
-        """Whether ``array(...)`` would infer another element type than ``element_type`` for ``elements``."""
-        if isinstance(element_type, ArrayType):
-            return any(isinstance(element, ArrayLiteralNode) for element in elements)
-        scalar = self.scalar_type_name(element_type)
-        # An ``i32`` literal has no suffix, so it takes the element type by itself.
-        return scalar is not None and any(
-            self.scalar_type_name(self.expression_type(element))
-            not in {None, scalar, "i32" if isinstance(element, LiteralNode) else None}
-            for element in elements
+    def array_element_needs_type(self, value, element_type):
+        """Whether ``array(...)`` would infer another element type than ``element_type`` from ``value``.
+
+        An integer literal is abstract in WGSL, so it takes the element type unless that is ``u32`` and it is
+        negative.
+        """
+        if isinstance(value, ArrayLiteralNode):
+            return isinstance(element_type, ArrayType)
+        source_type = self.expression_type(value)
+        if not wgsl_same_lanes(self, source_type, element_type):
+            return False
+        element = self.type_name_string(element_type)
+        source = self.type_name_string(source_type)
+        if source == element:
+            return False
+        negated = isinstance(value, UnaryOpNode) and value.operator == "-"
+        literal = value.operand if negated else value
+        return not (
+            isinstance(literal, LiteralNode)
+            and source == "i32"
+            and element in ({"f32"} if negated else {"f32", "u32"})
         )
 
     def generate_expression(self, expr):
@@ -1744,6 +1780,8 @@ class WGSLCodeGen(
             return self.generate_packed_dot4add_call(node, function_name, packed_dot)
         if is_two_argument_frexp_or_modf(self, node):
             return wgsl_frexp_modf_call(self, node)
+        if is_ldexp_call(self, node):
+            return wgsl_ldexp_call(self, node)
         if is_matrix_inverse_call(self, node):
             return wgsl_matrix_inverse_call(self, node)
         if is_float_classification_call(self, node):
@@ -2099,6 +2137,10 @@ class WGSLCodeGen(
                 function_name
             ):
                 return packed_8bit[2]
+            if function_name in self.PACKED_DOT4ADD_FUNCTIONS and not (
+                self.is_user_function_name(function_name)
+            ):
+                return "int" if function_name == "dot4add_i8packed" else "uint"
             if (
                 function_name in {"bitCount", "findLSB", "findMSB"}
                 and len(expr.arguments) == 1

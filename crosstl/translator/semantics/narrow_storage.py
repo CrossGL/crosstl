@@ -2,8 +2,8 @@
 offsets.
 
 GLSL has 8- and 16-bit storage only through Vulkan extensions, so GLSL output gives every ``uchar``, ``short`` and
-``half`` of a storage buffer 32 bits, and the runtime binding manifest reports that layout to the host. A host that
-keeps the source program's bytes has other offsets: ``struct { uchar a; uchar b; ushort c; uint d; }`` takes 8 bytes
+``half`` of a storage buffer 32 bits, and the runtime binding manifest reports that layout to the host. HLSL has 16-bit
+types and no 8-bit one, so HLSL output gives a ``uchar`` 32 bits. A host that keeps the source program's bytes has other offsets: ``struct { uchar a; uchar b; ushort c; uint d; }`` takes 8 bytes
 in Metal, CUDA, HIP, OpenCL C and HLSL and 16 in the output.
 
 ``narrow_buffer_layout="source"`` asks for the source's bytes. :func:`legalize_narrow_storage` then rewrites each
@@ -24,6 +24,7 @@ bits at the value's own offset:
   an 8- or 16-bit scalar the alignment of its size.
 - ``bool`` takes one byte in the C languages and 32 bits elsewhere. A buffer with no 8- or 16-bit number keeps the
   target's ``bool``.
+- HLSL output keeps a buffer whose numbers have 16 bits or more, which it stores in the source's layout already.
 
 The pass shares the traversal of :mod:`.structured_layouts`, whose diagnostics it raises for the accesses neither can
 follow.
@@ -31,12 +32,10 @@ follow.
 
 from __future__ import annotations
 
-import re
-
 from .. import ast as A
 from ..codegen.union_layout import union_size
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .hub_types import HubType, type_from_node
+from .hub_types import buffer_value_type
 from .rewrite import call, is_pure
 from .structured_layouts import (
     _KINDS,
@@ -74,26 +73,20 @@ __all__ = [
 
 LAYOUTS = ("widened", "source")
 
-TARGETS = frozenset({"opengl", "glsl"})
+TARGETS = frozenset({"opengl", "glsl", "directx", "hlsl"})
+# Targets with 16-bit storage and no 8-bit type. Their buffers of 16-bit values keep the source's layout without words
+# (:mod:`.padded_layouts`).
+_HALFWORD_TARGETS = frozenset({"directx", "hlsl"})
 # The program annotation that holds the requested layout.
 _REQUEST = "narrow_buffer_layout"
 # Languages whose ``bool`` takes one byte in a buffer.
 _BYTE_BOOL_SOURCES = frozenset({"metal", "cuda", "hip", "opencl", "mojo", "rust"})
-_NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
 
 
 class NarrowBufferLayoutError(TranslationDiagnostic):
     """A ``narrow_buffer_layout`` that does not exist or that the target does not write."""
 
     code = f"{CODE_PREFIX}narrow-buffer-layout-unsupported"
-
-
-def _value_type(type_node):
-    """:func:`.hub_types.type_from_node`, which does not name GLSL's ``u8vec4`` and its kin."""
-    match = _NARROW_VECTOR.fullmatch(str(getattr(type_node, "name", "") or ""))
-    if match is None or getattr(type_node, "generic_args", None):
-        return type_from_node(type_node)
-    return HubType(match.group(1), int(match.group(2)), int(match.group(3)))
 
 
 class _ByteShapes(_Shapes):
@@ -106,7 +99,7 @@ class _ByteShapes(_Shapes):
         self.bool_bits = bool_bits
 
     def value(self, type_node):
-        value = _value_type(type_node)
+        value = buffer_value_type(type_node)
         if value is None:
             return None
         if value.kind not in _KINDS:
@@ -123,15 +116,30 @@ class _ByteShapes(_Shapes):
         return self.opaque(struct.name, "u", 8 * union_size(struct), 1)
 
 
-def _has_narrow_scalar(shape):
+def _number_widths(shape):
+    """The sizes in bits of the numbers in ``shape``, and 1 for a ``bool`` of one byte."""
     if shape.form == "array":
-        return _has_narrow_scalar(shape.element)
+        return _number_widths(shape.element)
     if shape.form == "struct":
-        return any(_has_narrow_scalar(member) for _name, member, _o in shape.members)
-    if shape.form == "opaque":
-        kind, bits, _rows, _columns = shape.opaque
-        return kind != "b" and bits < 32
-    return shape.kind != "b" and shape.bits < 32
+        return {
+            width
+            for _name, member, _offset in shape.members
+            for width in _number_widths(member)
+        }
+    kind, bits = (
+        shape.opaque[:2] if shape.form == "opaque" else (shape.kind, shape.bits)
+    )
+    if kind == "b":
+        return {1} if bits == 8 else set()
+    return {bits}
+
+
+def _needs_words(shape, target):
+    """Whether ``target`` stores a narrow value of ``shape`` in more bits than the source."""
+    widths = _number_widths(shape)
+    if not widths & {8, 16}:
+        return False
+    return target not in _HALFWORD_TARGETS or bool(widths & {1, 8})
 
 
 # -- planning ----------------------------------------------------------------------------
@@ -194,7 +202,7 @@ class _Planner:
         except StructuredLayoutUnsupportedError:
             # Its element has no computable layout, which the later layout passes report where it matters.
             return None
-        if not _has_narrow_scalar(shape):
+        if not _needs_words(shape, self.target):
             return None
         declared = getattr(declaration, slot)
         name = getattr(declared, "name", "")
@@ -588,7 +596,7 @@ def check_narrow_buffer_layout(layout, target) -> None:
         )
     if layout == "source" and str(target or "").lower() not in TARGETS:
         raise NarrowBufferLayoutError(
-            f"narrow_buffer_layout='source' is supported only by the OpenGL target, not by {target!r}",
+            f"narrow_buffer_layout='source' is supported only by the OpenGL and DirectX targets, not by {target!r}",
             target=target,
         )
 

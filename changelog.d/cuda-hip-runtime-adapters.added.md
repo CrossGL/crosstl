@@ -1,0 +1,1 @@
+CUDA and HIP compute artifacts run on a device in runtime test manifests, with `CudaRuntimeParityAdapter` and `HipRuntimeParityAdapter`. Uniform and storage blocks keep the layout of the source language, and the runtime converts it to the one of the generated C++.
