@@ -112,6 +112,7 @@ def format_c_style_array_declaration(type_name: str, variable_name: str) -> str:
 
     Converts "float[4]", "vec3[]", or "float[3][4]" into
     "float name[4]", "vec3 name[]", or "float name[3][4]".
+    A reference to an array, "float[4]&", becomes "float (&name)[4]".
     Non-array type strings are returned as "type name".
     """
     if not type_name or "[" not in type_name:
@@ -121,7 +122,9 @@ def format_c_style_array_declaration(type_name: str, variable_name: str) -> str:
     if open_bracket < 0:
         return f"{type_name} {variable_name}"
     base_type = type_name[:open_bracket]
-    array_suffix = type_name[open_bracket:]
+    array_suffix = type_name[open_bracket:].rstrip()
+    if array_suffix.endswith("]&"):
+        return f"{base_type} (&{variable_name}){array_suffix[:-1]}"
     return f"{base_type} {variable_name}{array_suffix}"
 
 
