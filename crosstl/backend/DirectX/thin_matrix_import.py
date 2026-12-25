@@ -129,11 +129,11 @@ class HLSLThinMatrixMixin:
                     ]
         return held
 
-    def spread_struct_member(self, struct_name, member):
-        """``(type, array suffix)`` of a member that :meth:`spread_struct_members` marked, else ``None``."""
-        declared = self.struct_member_types.get(struct_name, {}).get(member.name)
+    def struct_member_spelling(self, struct, member):
+        """``(type, array suffix)`` of a member; :meth:`spread_struct_members` makes an array of some."""
+        declared = self.struct_member_types.get(struct.name, {}).get(member.name)
         if not isinstance(declared, _SpreadType):
-            return None
+            return self.map_variable_type(member), self.format_array_suffixes(member)
         scalar, rows, columns = self.thin_matrix_type_shape(declared)
         return self.map_type(scalar), f"[{rows * columns}]"
 

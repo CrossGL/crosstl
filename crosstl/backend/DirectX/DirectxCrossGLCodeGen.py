@@ -918,10 +918,9 @@ class HLSLToCrossGLConverter(
                     if isinstance(member, EnumNode):
                         code += self.generate_enum(member, 2)
                         continue
-                    member_type = self.map_variable_type(member)
+                    member_type, suffix = self.struct_member_spelling(node, member)
                     for line in bit_fields.before(member, member_type):
                         code += f"        {line}\n"
-                    array_suffix = self.format_array_suffixes(member)
                     attributes = self.format_semantic_and_interpolation_attributes(
                         member, member.semantic
                     )
@@ -931,14 +930,11 @@ class HLSLToCrossGLConverter(
                     if member_offset is not None:
                         attributes += f" @offset({member_offset})"
                     qualifier_prefix = self.format_precise_qualifier_prefix(member)
-                    spread = self.spread_struct_member(node.name, member)
-                    if spread is not None:
-                        member_type, array_suffix = spread
                     code += self.format_matrix_layout_attributes(member, 2)
                     code += (
                         f"        {qualifier_prefix}{member_type} "
                         f"{self.render_identifier(member.name)}"
-                        f"{array_suffix}{bit_fields.width_suffix(member)}{attributes};\n"
+                        f"{suffix}{bit_fields.width_suffix(member)}{attributes};\n"
                     )
                 for line in bit_fields.unnamed(
                     getattr(node, "unnamed_bit_fields", None)
