@@ -368,6 +368,18 @@ class OpenGLProgramOptionMixin:
             [function for _id, _stage, function in entries],
         )
 
+    def stage_function_names(self, ast, target_stage=None):
+        """The names of the stage entries and of the functions they reach; ``None`` without an entry."""
+        entries = collect_stage_entry_records(
+            ast, target_stage, self.combined_stage_entry_types()
+        )
+        functions = [function for _id, _stage, function in entries]
+        if not functions:
+            return None
+        return self.reachable_function_names(ast, functions) | {
+            function.name for function in functions
+        }
+
     def generate_stage(self, ast, shader_type):
         """Generate GLSL source for a single requested shader stage."""
         return self.generate_program(ast, target_stage=shader_type)

@@ -19,6 +19,7 @@ from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
 from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
+from ..exits_before_barriers import keep_barriers_in_step
 from ..fragment_colour_outputs import name_fragment_colour_outputs
 from ..fragment_positions import widen_fragment_positions
 from ..fragment_rate_barycentrics import (
@@ -47,6 +48,7 @@ from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_interfaces import flatten_nested_stage_interfaces
 from ..object_pointers import resolve_object_pointers
 from ..partitioned_waves import lower_partitioned_wave_operations
+from ..pointer_members import split_pointer_members
 from ..private_views import lower_private_views
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
@@ -108,6 +110,7 @@ def run(program, report, entry_point=None) -> None:
     lower_buffer_objects(program, report.target)
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
+    split_pointer_members(program, report.target, report.source)
     lower_memory_pointers(program, report.target, report.source)
     split_unions_after_pointers(program, report.target)
     resolve_object_pointers(program, report.target)
@@ -128,5 +131,6 @@ def run(program, report, entry_point=None) -> None:
     lower_dxr_ray_interfaces(program, report.target)
     read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
+    keep_barriers_in_step(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)

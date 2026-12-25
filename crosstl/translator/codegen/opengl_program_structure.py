@@ -1288,6 +1288,7 @@ class OpenGLProgramStructureMixin:
             fixed_sampler_records(ast),
             getattr(self, "combined_sampler_pairs", ()),
             ast,
+            self.stage_function_names(ast, target_stage),
         )
         return with_dispatch_region_header(code, region)
 
