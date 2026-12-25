@@ -7756,7 +7756,7 @@ def test_translate_project_lowers_hlsl_texture_sampling_pair_to_graphics_targets
     assert "OpImageSampleImplicitLod" in vulkan
     assert "WARNING: SPIR-V builtin gl_Position" not in vulkan
 
-    assert "# CrossGL resource bindings" in mojo
+    assert "# CrossGL resources" in mojo
     assert "# CrossGL resource placeholders" not in mojo
     assert (
         "# CrossGL resource metadata: name=g_texture kind=texture set=0 "
@@ -7766,8 +7766,9 @@ def test_translate_project_lowers_hlsl_texture_sampling_pair_to_graphics_targets
         "# CrossGL resource metadata: name=g_sampler kind=sampler set=0 "
         "binding=0 binding_source=explicit register=s0"
     ) in mojo
-    assert "var g_texture: Texture2D = Texture2D(0, 0)" in mojo
-    assert "var g_sampler: Sampler = Sampler(0, 0)" in mojo
+    assert (
+        "def PSMain(input: PSInput, g_texture: Texture2D, g_sampler: Sampler)" in mojo
+    )
     assert "return sample_sampler(g_texture, g_sampler, input.uv)" in mojo
     assert not [
         diagnostic
