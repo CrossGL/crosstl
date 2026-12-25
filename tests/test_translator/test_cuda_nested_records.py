@@ -100,3 +100,33 @@ __global__ void k(float* o) {
         tmp_path, source, target, [("f", [0.0] * 2)], 1, suffix=suffix
     )
     assert list(values[0]) == [7, 42]
+
+
+FRIENDS = """
+template <typename T, int N> struct Vec {
+  using value_type = T; static constexpr int size = N; T d[N];
+  friend __device__ Vec operator+(const Vec& a, const Vec& b) { Vec r; for (int i = 0; i < size; ++i) r.d[i] = a.d[i] + b.d[i]; return r; }
+  __device__ friend value_type dot(const Vec& a, const Vec<T, N>& b) { value_type s = 0; for (int i = 0; i < N; ++i) s += a.d[i] * b.d[i]; return s; }
+  friend std::ostream& operator<<(std::ostream& os, const Vec& v) { return os << v.d[0]; }
+};
+struct Cplx { float r, i;
+  friend __device__ inline Cplx operator-(const Cplx& a) { return Cplx{-a.r, -a.i}; }
+  __device__ friend bool operator==(const Cplx& a, const Cplx& b) { return a.r == b.r && a.i == b.i; }
+  template <typename S> friend __device__ Cplx operator*(S s, const Cplx& a) { return Cplx{s * a.r, s * a.i}; }
+  friend __device__ float norm(Cplx a);
+  struct Inner { int n; friend __device__ int twice(Inner x) { return x.n * 2; } } in_; };
+__device__ float norm(Cplx a) { return a.r * a.r + a.i * a.i; }
+__global__ void k(float* o) {
+  Vec<float, 3> a, b; for (int i = 0; i < 3; ++i) { a.d[i] = i; b.d[i] = 2; } o[0] = dot(a + b, b); Cplx z{1, 2}; Cplx w = -z; o[1] = w.r * 10 + w.i; o[2] = (w == z) + 2 * (-w == z); Cplx y = 3.0f * z; o[3] = y.i; o[4] = norm(y);
+  Cplx::Inner q; q.n = 21; o[5] = twice(q);
+}
+"""
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("target", ["opengl", "vulkan", "directx", "wgsl"])
+def test_friend_functions_are_functions_of_the_program(tmp_path, target, suffix):
+    values = kernel_values(
+        tmp_path, FRIENDS, target, [("f", [0.0] * 6)], 1, suffix=suffix
+    )
+    assert list(values[0]) == [18, -12, 2, 6, 45, 42]

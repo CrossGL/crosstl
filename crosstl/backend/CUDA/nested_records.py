@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from .friend_functions import place_friend_functions
 from .member_definitions import Tokens, place_member_definitions, split_list
 
 __all__ = ["place_nested_records", "place_records"]
@@ -247,10 +248,23 @@ def place_records(tokens, value, renamed_token, lexed, chosen=lambda text: True)
     """``tokens`` with member functions defined in their class, and with no structure inside another one."""
     placed = place_member_definitions(tokens, value, renamed_token)
     moved = place_nested_records(placed, value, renamed_token, lexed, chosen)
-    if moved is placed:
-        return placed
-    # The member functions of a structure that was inside another one: ``float Tree::Node::key() const { ... }``.
-    return place_member_definitions(moved, value, renamed_token)
+    if moved is not placed:
+        # The member functions of a structure that was inside another one: ``float Tree::Node::key() const { ... }``.
+        moved = place_member_definitions(moved, value, renamed_token)
+
+    def start_of(source, index):
+        start = _declaration_start(source, moved, index, value)
+        return next(at for at, item in enumerate(source.at) if item >= start)
+
+    return place_friend_functions(
+        moved,
+        value,
+        lexed,
+        lambda source: _records(source, 0, len(source.text)),
+        _scope_names,
+        lambda name, names: _spelled_out(name, names, {}),
+        start_of,
+    )
 
 
 def _place(source, tokens, value, renamed_token, lexed, outer, inner):

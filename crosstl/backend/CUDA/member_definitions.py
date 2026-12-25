@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["Tokens", "place_member_definitions", "split_list"]
+__all__ = ["Tokens", "is_for_device", "place_member_definitions", "split_list"]
 
 _WORD = re.compile(r"[A-Za-z_]\w*")
 _CLOSING = {"(": ")", "[": "]", "{": "}"}
@@ -262,7 +262,7 @@ def _signature(text, start, end, renamed):
     return [] if signature == [("void",)] else signature
 
 
-def _is_for_device(specifiers):
+def is_for_device(specifiers):
     """Whether a function declared with ``specifiers`` can run on the device; one of the host stays where it is."""
     return any(
         "device" in word.lower() or word in ("constexpr", "consteval")
@@ -340,7 +340,7 @@ def place_member_definitions(tokens, value, renamed_token):
         first = declared[0]
         while first > owner.start and text[first - 1] not in (";", "{", "}"):
             first -= 1
-        if not _is_for_device(text[start:opened] + text[first : declared[0]]):
+        if not is_for_device(text[start:opened] + text[first : declared[0]]):
             continue
 
         def moved(first, last, renamed=renamed):
