@@ -144,7 +144,7 @@ def test_a_gather_reads_the_four_texels_of_the_linear_filter(tmp_path):
     assert "cgl_gather_float_x(t, s, p, (int2)(0, 0))" in code
     assert "cgl_gather_float_w(t, s, p, " in code
     assert "cgl_gather_layer_uint_x(a, fixed_state, " in code
-    body = code.split("float4 cgl_gather_float_x(", 1)[1].split("}\n", 1)[0]
+    body = code.split("float4 cgl_gather_float_x(", 1)[1].split("\n}", 1)[0]
     texels = re.findall(r"corner \+ \(float2\)(\([^)]*\))", body)
     assert texels == ["(0.0f, 1.0f)", "(1.0f, 1.0f)", "(1.0f, 0.0f)", "(0.0f, 0.0f)"]
 
