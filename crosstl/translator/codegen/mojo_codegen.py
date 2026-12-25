@@ -63,6 +63,7 @@ from .mojo_private_globals import MojoPrivateGlobalMixin
 from .mojo_refusals import (  # noqa: F401  (registers the Mojo refusal)
     MojoLoweringRefused,
 )
+from .mojo_remainders import MojoRemainderMixin
 from .mojo_resource_access import MojoResourceAccessMixin
 from .mojo_resource_calls import MojoResourceCallMixin
 from .mojo_resource_helpers import MojoResourceHelperMixin
@@ -268,6 +269,7 @@ class MojoCodeGen(
     MojoSplitBuiltinMixin,
     MojoSharedMemoryMixin,
     MojoArithmeticConversionMixin,
+    MojoRemainderMixin,
     MojoResultTypeMixin,
 ):
     """Emit Mojo-like shader source from the shared CrossGL AST."""

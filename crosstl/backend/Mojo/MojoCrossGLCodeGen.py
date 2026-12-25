@@ -435,7 +435,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             if isinstance(variable, VariableDeclarationNode):
                 self.remember_declared_type(variable)
         try:
-            code = self.generate_shader(ast)
+            code = self.with_library_functions(self.generate_shader(ast))
         finally:
             self.pop_value_scope()
         if self.pointer_kernel_program:

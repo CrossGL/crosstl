@@ -171,6 +171,14 @@ class Lowerer:
             ):
                 # The binary64 helper of libm_binary64, which lower_binary64_math substitutes after this pass.
                 return call(intrinsic, operands)
+            if self.target == "mojo" and result_type.bits == 64:
+                # Mojo's sin and cos take binary64 values, and its round halves to even.
+                if intrinsic in LIBM_INTRINSICS:
+                    return call(LIBM_INTRINSICS[intrinsic][0], operands)
+                if intrinsic in ROUND_AWAY_INTRINSICS:
+                    return self.helpers.call(
+                        f"{intrinsic}_double", result_type.lanes, operands
+                    )
             raise RuleInexpressibleError(
                 f"{intrinsic} on a {result_type.bits}-bit {_KIND_NAMES.get(result_type.kind, 'value')} operand has "
                 f"no helper for {self.target}: the helper takes binary32 values only",

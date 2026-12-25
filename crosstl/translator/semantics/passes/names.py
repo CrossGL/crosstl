@@ -41,6 +41,7 @@ from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..template_assertions import resolve_template_assertions
 from ..tuple_fields import refuse_tuple_fields
+from ..unsized_parameters import resolve_unsized_parameters
 from ..untyped_declarations import type_untyped_declarations
 from ..void_casts import lower_void_casts
 from ..void_values import refuse_void_values
@@ -93,6 +94,7 @@ def run(program, report, entry_point=None) -> None:
         resolve_external_functions(program, report.target, entry_point)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
+    resolve_unsized_parameters(program, report.target)
     rename_overloaded_functions(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)

@@ -156,7 +156,9 @@ def entry_resource(parameter):
         for q in getattr(parameter, "qualifiers", None) or []
         if q in ADDRESS_SPACES
     }
-    if structured_buffer(t) is None and not image_kind(t):
+    if "uniform" in qualifiers and isinstance(t, A.PrimitiveType):
+        pass  # A kernel argument passed by value.
+    elif structured_buffer(t) is None and not image_kind(t):
         if isinstance(t, A.ReferenceType) and spaces == {"__constant"}:
             t = t.referenced_type
         elif not isinstance(t, A.PointerType) or len(spaces) != 1:

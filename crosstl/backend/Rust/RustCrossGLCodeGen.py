@@ -838,12 +838,15 @@ class RustToCrossGLConverter(
     )
 
     def is_mutable_reference_value_parameter(self, param, param_type):
-        """Whether ``param`` is ``&mut T`` of a sized value ``T``, not a resource handle, buffer or slice."""
+        """Whether ``param`` is ``&mut T`` of a sized value ``T``, not a resource handle or buffer.
+
+        A slice counts: it is the caller's array, or a buffer, whose parameter CrossGL then writes without ``inout``.
+        """
         raw_type = str(getattr(param, "vtype", "")).strip()
         if not re.match(r"^&\s*(?:'\w+\s+)?mut\b", raw_type):
             return False
         crossgl_type = str(param_type).strip()
-        if "[]" in crossgl_type or "&" in crossgl_type:
+        if "&" in crossgl_type:
             return False
         base = re.split(r"[\s<\[]", crossgl_type, maxsplit=1)[0]
         if base in self.struct_member_types:

@@ -16,8 +16,8 @@ from ..float_limit_constants import FLOAT_LIMIT_CONSTANTS
 from ..semantics.hub_types import type_from_name
 from ..semantics.rewrite import is_pure
 from ..standard_constants import standard_math_constant
+from .buffer_length_arguments import BUFFER_DIMENSIONS
 from .generic_pointer_spaces import is_null_pointer
-from .opencl_buffer_lengths import BUFFER_DIMENSIONS
 from .opencl_builtins import (
     WORK_ITEM_VALUES,
     common_type,

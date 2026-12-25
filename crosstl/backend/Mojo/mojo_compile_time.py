@@ -212,6 +212,14 @@ class _Names:
             if materialized and not node.args:
                 # A run-time copy of a compile-time value is that value.
                 return VariableNode("", materialized.group(1))
+        elif kind == "CallNode" and not node.args:
+            called = node.callee
+            if (
+                type(called).__name__ == "ArrayAccessNode"
+                and getattr(called.array, "name", None) == "materialize"
+                and isinstance(getattr(called.index, "name", None), str)
+            ):
+                return VariableNode("", called.index.name)
         return node
 
     def is_type_name(self, node) -> bool:

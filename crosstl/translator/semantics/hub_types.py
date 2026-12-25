@@ -650,7 +650,7 @@ class TypeScope:
             # A rule conversion's result has its own scalar type and the operand's lanes.
             first = self.infer(arguments[0]) if arguments else None
             return converted.with_lanes(first.lanes) if first is not None else None
-        if name.startswith("__cgl_"):
+        if name.startswith("__cgl_") and name not in self.functions:
             result = self.infer(arguments[0]) if arguments else None
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))

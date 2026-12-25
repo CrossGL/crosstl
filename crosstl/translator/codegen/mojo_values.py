@@ -310,21 +310,17 @@ class MojoValueMixin:
         return name
 
     def math_helpers_called_by(self, program):
-        """The math helpers that calls of built-in functions and ``%`` in ``program`` need."""
+        """The math helpers that calls of built-in functions in ``program`` need."""
         declared, called = set(), set()
         for node in walk_nodes(program):
             if isinstance(node, FunctionNode):
                 declared.add(node.name)
             elif isinstance(node, FunctionCallNode):
                 called.add(getattr(node.function, "name", node.function))
-            elif isinstance(node, BinaryOpNode) and node.operator == "%":
-                called.add("fmod")
         called = {name for name in called - declared if isinstance(name, str)}
         named = called | {
             self.function_map[name] for name in called if name in self.function_map
         }
-        if "mod" in called:
-            named.add("fmod")
         # A program function named like a helper is another overload of it.
         return self.expanded_math_helpers((named & MOJO_MATH_HELPERS) - declared)
 

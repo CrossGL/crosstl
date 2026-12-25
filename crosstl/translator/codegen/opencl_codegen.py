@@ -25,9 +25,9 @@ from dataclasses import dataclass, replace
 from .. import ast as A
 from ..semantics.double_literals import type_double_literals
 from ..semantics.helpers import helper_resource_names, is_helper
+from .buffer_length_arguments import lower_buffer_lengths
 from .host_workgroup_size_ids import is_host_sized_workgroup
 from .opencl_aggregates import RESULT, OpenCLAggregateMixin, copy_lines
-from .opencl_buffer_lengths import lower_buffer_lengths
 from .opencl_builtins import WORK_ITEM_VALUES as _BUILTIN_VALUES
 from .opencl_builtins import convert, helper_definition, needs_subgroups
 from .opencl_calls import OpenCLCallMixin
