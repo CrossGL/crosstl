@@ -6,8 +6,9 @@ from it, and leaves targets without local references nothing to express.
 
 Only ``auto&`` and ``metal::array<T, N>&`` declarations bound to a path of names joined by ``.`` are replaced: a
 pointer or an index in the initializer could change after the reference is bound. The elements a lane holds of a matrix,
-``results[i * N + j].thread_elements()``, are replaced as well where nothing in the scope writes the index. A vector swizzle is a value, not an
-object, and a name declared again inside the reference's scope would make the path mean something else.
+``results[i * N + j].thread_elements()``, are replaced as well where nothing in the scope writes the index. A vector
+swizzle is a value, not an object, and a name declared again inside the reference's scope would make the path mean
+something else.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ _DECLARATION_RE = re.compile(
     r"(?<=[;{}])\s*(?P<declaration>(?:(?:const|constant|device|thread|threadgroup)\s+)*"
     r"(?:auto\s*&|(?:::\s*)?(?:metal\s*::\s*)?array\s*<[^;{}()&=]*>\s*&)"
     r"\s*(?P<name>[A-Za-z_]\w*)\s*=\s*(?:(?P<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)"
-    r"|(?P<lane>[A-Za-z_]\w*(?:\s*\[[\w\s+*-]*\])?\s*\.\s*thread_elements\s*\(\s*\)))\s*;)"
+    r"|(?P<lane>[A-Za-z_]\w*(?:\s*\[[\w\s+*-]*\])?(?:\s*\.\s*[A-Za-z_]\w*)*\s*\.\s*thread_elements\s*\(\s*\)))\s*;)"
 )
 _WRITTEN_AFTER_RE = re.compile(r"\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))")
 _WRITTEN_BEFORE_RE = re.compile(r"(?:\+\+|--|(?<!&)&)\s*\Z")

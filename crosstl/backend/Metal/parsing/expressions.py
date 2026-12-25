@@ -165,9 +165,12 @@ class MetalExpressionParsingMixin:
         if self.current_token[0] in UNARY_KEYWORDS:
             op = self.current_token[1]
             self.eat(self.current_token[0])
-            if self.current_token[0] == "LPAREN" and self.is_type_in_parens():
+            if self.current_token[0] == "LPAREN" and self.is_type_in_parens(
+                allow_array=True
+            ):
                 self.eat("LPAREN")
                 type_name, _quals = self.parse_type_specifier()
+                type_name += self.array_type_extents()
                 self.eat("RPAREN")
                 return FunctionCallNode(op, [type_name])
             operand = self.parse_unary()
@@ -201,7 +204,13 @@ class MetalExpressionParsingMixin:
             return UnaryOpNode(op, operand)
         return self.parse_postfix()
 
-    def is_type_in_parens(self, *, require_cast_operand=False):
+    def array_type_extents(self):
+        """The text of the extents of the array type ``float[2][3]``, whose element type was read, or ``""``."""
+        start = self.pos
+        self.parse_declarator_array_sizes()
+        return "".join(str(value) for _token, value in self.tokens[start : self.pos])
+
+    def is_type_in_parens(self, *, require_cast_operand=False, allow_array=False):
         if self.current_token[0] != "LPAREN":
             return False
         idx = self.pos + 1
@@ -267,6 +276,10 @@ class MetalExpressionParsingMixin:
         type_name_evidence = type_name_evidence or saw_pointer_suffix
         if require_cast_operand and self.is_abstract_array_pointer_at(idx):
             return True
+        element_end = None
+        while allow_array and type_name_evidence and element_end != idx:
+            element_end = idx
+            idx = self.skip_balanced_tokens_at(idx, "LBRACKET", "RBRACKET")
         if idx >= len(self.tokens) or self.tokens[idx][0] != "RPAREN":
             return False
         if require_cast_operand:

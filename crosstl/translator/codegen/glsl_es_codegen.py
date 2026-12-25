@@ -18,6 +18,7 @@ import re
 from ..semantics.glsl_es_block_arrays import select_block_array_elements
 from ..semantics.glsl_es_level_clamps import lower_es_level_clamps
 from ..semantics.glsl_es_level_queries import lower_es_level_queries
+from ..semantics.glsl_es_shadow_offsets import lower_es_shadow_offsets
 from ..semantics.glsl_es_stage_arrays import flatten_stage_arrays
 from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
 from ..semantics.resource_shadows import rename_resource_shadows
@@ -92,6 +93,7 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         widen_one_dimensional_textures(ast)
         lower_es_level_clamps(ast, "gles")
         lower_es_level_queries(ast)
+        lower_es_shadow_offsets(ast)
         select_block_array_elements(ast, "gles")
         split_es_structure_varyings(ast)
         flatten_stage_arrays(ast, "gles")

@@ -11,16 +11,24 @@ the binary64 helper works on the two words of the value instead:
 * otherwise the bit of weight 0.5 is added to the significand, the carry propagating into the exponent, and the
   fraction bits are cleared, unless they are all zero already.
 
-The result is exact; ``tests/conformance/libm64_accuracy.py`` compares it with a decimal reference.
+HLSL declares ``floor``, ``ceil``, ``trunc`` and ``round`` for ``float`` only, and DXC converts a ``double`` operand
+without an error, so HLSL output calls helpers for them too. ``trunc`` clears the fraction bits, and the others
+compare the operand with it, which is exact.
+
+The results are exact; ``tests/conformance/libm64_accuracy.py`` compares them with a decimal reference.
 """
 
 from __future__ import annotations
 
 from .bits import BITS, HIGH, LOW, PREFIX
 
-__all__ = ["ROUND_AWAY", "sources"]
+__all__ = ["CEIL", "FLOOR", "ROUND_AWAY", "ROUND_EVEN", "TRUNC", "sources"]
 
 ROUND_AWAY = PREFIX + "round_away"
+TRUNC = PREFIX + "trunc"
+FLOOR = PREFIX + "floor"
+CEIL = PREFIX + "ceil"
+ROUND_EVEN = PREFIX + "round_even"
 
 _ROUND_AWAY = f"""double {ROUND_AWAY}(double x) {{
     uint hx = {HIGH}(x);
@@ -55,6 +63,52 @@ _ROUND_AWAY = f"""double {ROUND_AWAY}(double x) {{
 }}"""
 
 
+_TRUNC = f"""double {TRUNC}(double x) {{
+    uint hx = {HIGH}(x);
+    int e = int((hx & 0x7FFFFFFFu) >> 20u) - 1023;
+    if (e < 0) {{
+        return {BITS}(hx & 0x80000000u, 0u);
+    }}
+    if (e >= 52) {{
+        return x;
+    }}
+    if (e < 20) {{
+        return {BITS}(hx & ~(0x000FFFFFu >> uint(e)), 0u);
+    }}
+    return {BITS}(hx, {LOW}(x) & ~(0xFFFFFFFFu >> uint(e - 20)));
+}}"""
+
+_FLOOR = f"""double {FLOOR}(double x) {{
+    double t = {TRUNC}(x);
+    return t > x ? t - 1.0 : t;
+}}"""
+
+_CEIL = f"""double {CEIL}(double x) {{
+    double t = {TRUNC}(x);
+    return t < x ? t + 1.0 : t;
+}}"""
+
+# A value halfway between two integers keeps the even one, whose half is an integer.
+_ROUND_EVEN = f"""double {ROUND_EVEN}(double x) {{
+    double t = {TRUNC}(x);
+    double part = x - t;
+    double half = t * 0.5;
+    if (part > 0.5 || (part == 0.5 && {TRUNC}(half) != half)) {{
+        return t + 1.0;
+    }}
+    if (part < -0.5 || (part == -0.5 && {TRUNC}(half) != half)) {{
+        return t - 1.0;
+    }}
+    return t;
+}}"""
+
+
 def sources() -> list[tuple[str, str]]:
-    """``(name, CrossGL definition)`` of the rounding helper."""
-    return [(ROUND_AWAY, _ROUND_AWAY)]
+    """``(name, CrossGL definition)`` of the rounding helpers, each after the helpers it calls."""
+    return [
+        (ROUND_AWAY, _ROUND_AWAY),
+        (TRUNC, _TRUNC),
+        (FLOOR, _FLOOR),
+        (CEIL, _CEIL),
+        (ROUND_EVEN, _ROUND_EVEN),
+    ]

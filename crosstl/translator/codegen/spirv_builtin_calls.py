@@ -534,6 +534,17 @@ class SpirvBuiltinCallMixin:
                 f"{function_name} requires 32-bit floating-point "
                 "scalar or vector operand"
             )
+        if function_name in (
+            "sqrt",
+            "inversesqrt",
+            "floor",
+            "ceil",
+            "fract",
+            "trunc",
+            "round",
+            "roundEven",
+        ) and not self.metric_operand_is_valid(args[0]):
+            return f"{function_name} requires floating-point scalar or vector operand"
 
         if function_name == "length" and not self.metric_operand_is_valid(args[0]):
             return "length requires floating-point scalar or vector operand"
@@ -594,14 +605,6 @@ class SpirvBuiltinCallMixin:
             "log",
             "exp2",
             "log2",
-            "sqrt",
-            "inversesqrt",
-            "floor",
-            "ceil",
-            "fract",
-            "trunc",
-            "round",
-            "roundEven",
             "degrees",
             "radians",
         }

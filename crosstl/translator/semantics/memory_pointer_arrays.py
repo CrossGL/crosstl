@@ -11,6 +11,9 @@ A kernel that reads several rows keeps a pointer to each:
 :mod:`.memory_pointers` then writes the pointer that is left as the memory it points into and an index. Where elements
 are added after the cast too (``(device const float*)(src + a) + b``) the offsets are the pairs ``ivec2(a, b)``.
 
+The buffer is a parameter, or a pointer variable that keeps its first value. An array that is copied from another one, as
+a structure that holds it is, is that array.
+
 A helper that takes the array (``device const float* const rows[8]``) takes the buffer and the offsets in its place, if
 all its calls pass arrays into memory of one type. An array whose elements point into different variables, or that is
 used as a whole in another way, stays as it is.
@@ -53,7 +56,12 @@ def _sizes(declared):
 
 def index_pointer_arrays(program):
     """Write the local pointer arrays of ``program`` that point into one buffer each as offsets."""
-    functions = [_Function(function) for function in program_function_nodes(program)]
+    functions = list(program_function_nodes(program))
+    stored = _stored_parameters(functions)
+    for function in functions:
+        if isinstance(getattr(function, "body", None), A.BlockNode):
+            _join_copies(function, stored)
+    functions = [_Function(function, stored) for function in functions]
     if not any(function.arrays for function in functions):
         return
     _settle(functions)
@@ -81,6 +89,104 @@ def _written_names(nodes):
         if isinstance(target, A.IdentifierNode):
             written.add(target.name)
     return written
+
+
+def _blocks_of(node, blocks=()):
+    """The variables that ``node`` declares, each with the blocks around it."""
+    if isinstance(node, A.VariableNode):
+        yield node, blocks
+    if isinstance(node, (A.BlockNode, A.ForNode)):
+        blocks = (*blocks, id(node))
+    for field, key in child_slots(node):
+        child = get_child(node, field, key)
+        if isinstance(child, A.ASTNode):
+            yield from _blocks_of(child, blocks)
+
+
+def _stored_parameters(functions):
+    """``(function, position)`` of the parameters that hold an array of pointers which the function changes."""
+    stored, changed = set(), True
+    while changed:
+        changed = False
+        for function in functions:
+            if not isinstance(getattr(function, "body", None), A.BlockNode):
+                continue
+            stores = _stores(list(function_body_nodes(function)), stored)
+            for position, parameter in enumerate(function.parameters or []):
+                key = function.name, position
+                if key not in stored and parameter.name in stores:
+                    if is_pointer_array(parameter.param_type):
+                        stored.add(key)
+                        changed = True
+    return stored
+
+
+def _stores(nodes, stored):
+    """Variable -> position of the last of ``nodes`` that may change it or one of its elements."""
+    stores = {}
+    for position, node in enumerate(nodes):
+        if isinstance(node, A.AssignmentNode):
+            stores[_place(node.target)[0]] = position
+        elif isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--", "&"):
+            stores[_place(node.operand)[0]] = position
+        elif isinstance(node, A.FunctionCallNode):
+            for index, argument in enumerate(node.arguments or []):
+                if (call_name(node), index) in stored:
+                    stores[_place(argument)[0]] = position
+    return stores
+
+
+def _join_copies(function, stored):
+    """Read an array of pointers that is copied from another one from that one, where both never differ."""
+    blocks = {id(node): around for node, around in _blocks_of(function.body)}
+    joined = True
+    while joined:
+        joined = False
+        nodes = list(function_body_nodes(function))
+        declared = {}
+        for position, node in enumerate(nodes):
+            if isinstance(node, A.VariableNode):
+                declared.setdefault(node.name, []).append(node)
+        for position, node in enumerate(nodes):
+            if not isinstance(node, A.VariableNode) or not is_pointer_array(
+                node.var_type
+            ):
+                continue
+            source = getattr(node.initial_value, "name", None)
+            if not len(declared[node.name]) == len(declared.get(source, ())) == 1:
+                continue
+            (origin,) = declared[source]
+            stores = _stores(nodes, stored)
+            later = any(
+                isinstance(other, A.IdentifierNode)
+                and other.name == source
+                and other is not node.initial_value
+                for other in nodes[position:]
+            )
+            same = node.name not in stores and stores.get(source, -1) < position
+            if not same and (later or blocks[id(node)] != blocks[id(origin)]):
+                continue
+            _drop_declarations(function.body, {node.name})
+            for other in nodes:
+                if isinstance(other, A.IdentifierNode) and other.name == node.name:
+                    other.name = other.identifier = source
+            joined = True
+            break
+
+
+def _drop_declarations(node, names):
+    for field, key in list(child_slots(node)):
+        child = get_child(node, field, key)
+        if isinstance(child, A.VariableNode) and child.name in names:
+            continue
+        if isinstance(child, A.ASTNode):
+            _drop_declarations(child, names)
+    if isinstance(node, A.BlockNode):
+        node.statements = [
+            statement
+            for statement in node.statements or []
+            if not (isinstance(statement, A.VariableNode) and statement.name in names)
+        ]
 
 
 def _place(node):
@@ -163,8 +269,9 @@ def _buffer_pointer(declared):
 class _Function:
     """A function, and the arrays of pointers it declares or takes and only uses element by element."""
 
-    def __init__(self, function):
+    def __init__(self, function, stored):
         self.function, self.name = function, function.name
+        self.stored = stored
         self.parameters = list(function.parameters or [])
         self.arrays, self.calls = {}, []
         self.has_body = isinstance(getattr(function, "body", None), A.BlockNode)
@@ -180,11 +287,23 @@ class _Function:
         ]
         declared = [node for node in nodes if isinstance(node, A.VariableNode)]
         names = [node.name for node in declared]
-        written = _written_names(nodes) | set(names)
+        changed = _written_names(nodes)
+        written = changed | set(names)
         self.fixed = {
             parameter.name: parameter.param_type
             for parameter in self.parameters
             if parameter.name not in written
+        }
+        self.blocks = {id(node): blocks for node, blocks in _blocks_of(function.body)}
+        #: The pointer variables that keep their first value, with their places among ``nodes``.
+        self.pointers = {
+            node.name: (position, node)
+            for position, node in enumerate(nodes)
+            if isinstance(node, A.VariableNode)
+            and isinstance(node.var_type, A.PointerType)
+            and node.initial_value is not None
+            and names.count(node.name) == 1
+            and node.name not in changed
         }
         found = [
             _Array(self, node, node.var_type, True)
@@ -252,6 +371,8 @@ class _Function:
                 array.rename(child)
                 if id(child) not in array.targets:
                     set_child(node, field, key, array.pointer(child))
+                elif array.pairs and node in array.updates:
+                    set_child(node, field, key, A.MemberAccessNode(child, "y"))
 
 
 class _Array:
@@ -263,6 +384,7 @@ class _Array:
         self.sizes = _sizes(declared)
         self.depth = len(self.sizes)
         self.stores, self.pointers, self.targets = [], [], set()
+        self.updates = []
         self.cast = self.base = self.memory = self.offsets = None
         self.known = self.pairs = False
 
@@ -292,11 +414,14 @@ class _Array:
         )
         if changed or mentions != len(elements) + len(self.passes):
             return False
-        self.stores = [
+        stores = [
             node
             for node in nodes
             if isinstance(node, A.AssignmentNode) and _place(node.target) == place
         ]
+        # ``p[k] += n`` moves an element within its buffer.
+        self.updates = [node for node in stores if node.operator in ("+=", "-=")]
+        self.stores = [node for node in stores if node not in self.updates]
         self.repeatable = all(is_pure(element) for element in elements)
         if not self.local:
             return not self.stores
@@ -305,7 +430,7 @@ class _Array:
     def _read_pointers(self):
         if self.declaration.initial_value is not None or not self.stores:
             return False
-        fixed = self.owner.fixed
+        fixed = {**self.owner.fixed, **self._variables()}
         self.pointers = [_split(store.value, fixed) for store in self.stores]
         if any(
             store.operator != "=" or pointer is None
@@ -334,7 +459,24 @@ class _Array:
         )
         self.known = True
         self.pairs = any(step is not None for *_pointer, step in self.pointers)
+        self.pairs |= bool(self.updates) and self.cast is not None
         return self.repeatable or not self.pairs
+
+    def _variables(self):
+        """The types of the pointer variables that are in scope wherever the array is used, and keep their values."""
+        blocks = self.owner.blocks[id(self.declaration)]
+        first = min(
+            position
+            for position, node in enumerate(self.owner.nodes)
+            if isinstance(node, A.IdentifierNode) and node.name == self.name
+        )
+        return {
+            name: node.var_type
+            for name, (position, node) in self.owner.pointers.items()
+            if position < first
+            and blocks[: len(self.owner.blocks[id(node)])]
+            == self.owner.blocks[id(node)]
+        }
 
     def form(self):
         """What the arrays that calls pass for one parameter have to share."""
@@ -345,12 +487,15 @@ class _Array:
 
     def take_form(self, source):
         self.cast, self.memory, self.known = source.cast, source.memory, True
+        self.pairs |= bool(self.updates) and self.cast is not None
         if self.sizes[0] is None:
             self.sizes = source.sizes
 
     def write_values(self):
-        """Write the declaration and the stores of a local array."""
-        self.targets = {id(store.target) for store in self.stores}
+        """Write the declaration of a local array and the stores."""
+        self.targets = {id(store.target) for store in (*self.stores, *self.updates)}
+        for update in self.updates:
+            set_child(update, "value", None, call("int", [update.value]))
         for store, (_cast, _base, offset, step) in zip(self.stores, self.pointers):
             zero = A.LiteralNode(0, A.PrimitiveType("int"))
             value = offset or zero
@@ -374,10 +519,20 @@ class _Array:
         """The parameters for the memory the array points into and its offsets."""
         pointer = copy.deepcopy(_element(self.declared))
         pointer.pointee_type = copy.deepcopy(self.memory.pointee_type)
-        qualifiers = list(self.declaration.qualifiers)
+        qualifiers = [
+            qualifier
+            for qualifier in self.declaration.qualifiers
+            if str(qualifier).lower() not in ("inout", "out", "in")
+        ]
+        position = self.owner.parameters.index(self.declaration)
+        moved = (self.owner.name, position) in self.owner.stored
         return [
             A.ParameterNode(self.base.name, pointer, qualifiers=qualifiers),
-            A.ParameterNode(self.offsets, self._offsets_type()),
+            A.ParameterNode(
+                self.offsets,
+                self._offsets_type(),
+                qualifiers=["inout"] if moved else [],
+            ),
         ]
 
     def rename(self, element):

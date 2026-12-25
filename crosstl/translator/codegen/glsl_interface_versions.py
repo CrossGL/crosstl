@@ -23,6 +23,7 @@ and GL_EXT_fragment_shading_rate variables from GLSL 4.50.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 
 from .glsl_es_extensions import (
@@ -79,9 +80,11 @@ _BUILTIN_VARIABLES = {
         "vertex": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
         "tessellation_evaluation": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
     },
+    # GLSL ES has the variable through GL_OES_viewport_array, which needs GLSL ES 3.20 and which the output enables
+    # where it uses the variable (:mod:`.glsl_es_extensions`).
     "gl_ViewportIndex": {
-        "fragment": (430, None, (), ("GL_OES_viewport_array",)),
-        "geometry": (410, None, ("GL_ARB_viewport_array",), ("GL_OES_viewport_array",)),
+        "fragment": (430, 320),
+        "geometry": (410, 320, ("GL_ARB_viewport_array",)),
         "vertex": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
         "tessellation_evaluation": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
     },
@@ -108,6 +111,15 @@ _VARIABLE_USE = re.compile(
 )
 
 
+# What a program can do about a variable its profile lacks.
+_NOTES = {
+    "gl_BaseVertex": (
+        " (HLSL's SV_VertexID reads it, unless the source option zero_base_vertex declares that every draw has a "
+        "base vertex of zero)"
+    ),
+}
+
+
 def _variable_requirement(name, stage):
     """The requirement of built-in variable ``name`` in ``stage`` (the highest of its stages when unknown)."""
     stages = _BUILTIN_VARIABLES[name]
@@ -118,7 +130,12 @@ def _variable_requirement(name, stage):
         entry = max(stages.values(), key=lambda item: item[0] or 0)
     if entry is None:
         return None
-    return _variable(name, *entry)
+    requirement = _variable(name, *entry)
+    if name in _NOTES and requirement.es is None:
+        return dataclasses.replace(
+            requirement, feature=requirement.feature + _NOTES[name]
+        )
+    return requirement
 
 
 _QUALIFIER_REQUIREMENTS = {

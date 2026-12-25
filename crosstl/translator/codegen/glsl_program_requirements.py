@@ -31,9 +31,9 @@ def finish_glsl_program_requirements(codegen, code: str) -> str:
         getattr(codegen, "GLSL_ES_VENDOR_EXTENSIONS", False),
         webgl=codegen.GLSL_TARGET_DISPLAY_NAME == "WebGL",
     )
-    code = codegen.ensure_glsl_version_supports_generated_layouts(code)
     if getattr(codegen, "glsl_shadow_lod_extension_used", False):
         code = require_shadow_lod_extension(code)
+    code = codegen.ensure_glsl_version_supports_generated_layouts(code)
     code = finish_buffer_reference_program(declare_device_memory(code))
     code = codegen.ensure_glsl_formatted_image_load_support(code)
     code = codegen.ensure_glsl_precise_support(code)
