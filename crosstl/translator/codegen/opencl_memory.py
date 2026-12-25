@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from ..ast import TernaryOpNode
 from .opencl_names import cl_name
 from .opencl_refusals import refuse
 from .opencl_types import CLType, convert_type, declaration, value
@@ -79,6 +80,8 @@ class OpenCLMemoryMixin:
         if t.kind == "pointer":
             return text, t
         if t.kind == "array":
+            if isinstance(node, TernaryOpNode):
+                return self.chosen_pointer(self.truth(node.condition), node)
             space = self.lvalue(node)[2]
             return text, CLType("pointer", element=t.element, space=space)
         return text, None
@@ -137,13 +140,16 @@ class OpenCLMemoryMixin:
         if len(spaces) > 1:
             refuse(f"declaration: the pointer '{node.name}' names two address spaces")
         const = t.const
+        source = None
+        if node.initial_value is not None:
+            source = self.pointer_value(node.initial_value)[1]
+        if source is not None:
+            # A read-only initializer makes the pointer read-only, which CrossGL's ``ptr<T>`` does not say.
+            const = const or source.const
         if spaces:
             t = replace(t, space=spaces.pop())
-        elif t.space == "" and node.initial_value is not None:
-            source = self.pointer_value(node.initial_value)[1]
-            if source is not None:
-                t = replace(t, space=source.space)
-                const = const or source.const
+        elif t.space == "" and source is not None:
+            t = replace(t, space=source.space)
         return replace(t, const=const or t.space == "__constant")
 
     # Workgroup variables of a kernel body ---------------------------------------------------------------------------

@@ -150,7 +150,8 @@ class OpenCLStatementMixin:
         name = cl_name(node.name)
         initial = node.initial_value
         text = declaration(t, name)
-        if "const" in qualifiers or not getattr(node, "is_mutable", True):
+        fixed = "const" in qualifiers or not getattr(node, "is_mutable", True)
+        if fixed and not t.const:
             text = f"const {text}"
         if initial is not None:
             text = f"{text} = {self.initializer(initial, t)}"
