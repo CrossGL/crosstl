@@ -39,7 +39,7 @@ def _specialised(target, code, same):
 @pytest.mark.parametrize("same", (False, True))
 def test_the_host_says_whether_two_buffers_are_one(tmp_path, target, same):
     from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
-    from tools.coverage import execution
+    from tools.coverage import execution, validators
 
     path = tmp_path / "mask.metal"
     path.write_text(MASK)
@@ -50,12 +50,21 @@ def test_the_host_says_whether_two_buffers_are_one(tmp_path, target, same):
     if env is None:
         pytest.skip("needs lavapipe and vkrun, DXC and Tint")
     language = VALUE_TARGETS[target]
+    if language and not validators.available(language):
+        pytest.skip(f"needs the {language} compiler")
     code = _specialised(target, code, same)
     assembly = execution.as_spirv(language, code) if language else code
     if target not in ("directx", "wgsl"):
-        assert assembly.count("OpSpecConstantFalse") == 1
+        constant = r"OpSpecConstantFalse( %\w+)|OpSpecConstant( %\w+) 0\b"
+        assert len(re.findall(constant, assembly)) == 1
         if same:
-            assembly = assembly.replace("OpSpecConstantFalse", "OpSpecConstantTrue")
+            assembly = re.sub(
+                constant,
+                lambda m: (
+                    f"OpSpecConstantTrue{m[1]}" if m[1] else f"OpSpecConstant{m[2]} 1"
+                ),
+                assembly,
+            )
     values = ("f", [1.0, 2.0, 3.0])
     mask = values if same else ("f", [0.0, 10.0, 20.0, 30.0])
     buffers = [values, mask, ("f", [0.0] * 3)]
@@ -98,7 +107,8 @@ kernel void helper(device const char * src0 [[buffer(0)]], device const char * s
         crosstl.translate(str(path), backend=target, format_output=False)
 
 
-@pytest.mark.parametrize("target", VALUE_TARGETS)
+# Rust output refuses explicit specializations.
+@pytest.mark.parametrize("target", [t for t in VALUE_TARGETS if t != "rust"])
 def test_a_declared_template_beside_a_reinterpreted_local(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
