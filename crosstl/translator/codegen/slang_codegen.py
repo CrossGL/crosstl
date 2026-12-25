@@ -1179,9 +1179,6 @@ class SlangCodeGen(
             return ""
         if getattr(node, "name", None) in self.glsl_buffer_block_struct_names:
             return ""
-        if getattr(node, "generic_params", None):
-            # A template. Each use of it names a structure with concrete types.
-            return ""
         result = f"struct {node.name}\n{{\n"
         self.indent_level += 1
 

@@ -42,6 +42,7 @@ from ..tail_values import return_tail_values
 from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
 from ..union_word_views import split_union_word_views
+from ..unused_templates import drop_unused_templates
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
@@ -55,6 +56,7 @@ def run(program, report, entry_point=None) -> None:
     lower_numeric_traits(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
     lower_match_statements(program, report.target)
+    drop_unused_templates(program, report.target)
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
