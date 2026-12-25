@@ -33,6 +33,10 @@ _MEMBER_ALIAS_RE = re.compile(
     rf"\busing\s+(?P<name>[A-Za-z_]\w*)\s*=\s*(?:metal\s*::\s*)?(?P<target>{_BUILTIN_TYPE})\s*;"
     rf"|\btypedef\s+(?:metal\s*::\s*)?(?P<old_target>{_BUILTIN_TYPE})\s+(?P<old_name>[A-Za-z_]\w*)\s*;"
 )
+_SCOPE = (
+    r"(?:(?!(?:constant|const|device|thread|threadgroup|typename|volatile|return)\b)"
+    r"[A-Za-z_]\w*\s*::\s*)*"
+)
 _MEMBER_RE = re.compile(r"\s*::\s*([A-Za-z_]\w*)\b(?!\s*(?:::|<))")
 
 
@@ -66,7 +70,20 @@ def _specialization_aliases(preprocessor: Any, masked: str) -> dict[Any, dict]:
             for alias in _MEMBER_ALIAS_RE.finditer(body)
             if body.count("{", 0, alias.start()) == body.count("}", 0, alias.start())
         }
-    return {key: members for key, members in aliases.items() if members}
+    return {
+        key: members
+        for key, members in aliases.items()
+        if members and _is_one_template(masked, key[0])
+    }
+
+
+def _is_one_template(masked: str, name: str) -> bool:
+    """Whether ``name`` has at most one definition besides its specializations: another namespace may reuse it."""
+
+    definitions = re.findall(
+        rf"\b(?:struct|class)\s+{re.escape(name)}\s*(?:\{{|:(?!:))", masked
+    )
+    return len(definitions) <= 1
 
 
 def resolve_explicit_specialization_aliases(preprocessor: Any, code: str) -> str:
@@ -81,7 +98,9 @@ def resolve_explicit_specialization_aliases(preprocessor: Any, code: str) -> str
     names = "|".join(sorted({re.escape(name) for name, _arguments in aliases}))
     replacements = []
     for match in re.finditer(
-        rf"(?<![\w:.])(?:typename\s+)?({names})\s*<", masked, re.ASCII
+        rf"(?<![\w:.])(?:typename\s+)?(?:(?:::\s*)?{_SCOPE})({names})\s*<",
+        masked,
+        re.ASCII,
     ):
         angle_end = preprocessor._find_matching_angle(masked, match.end() - 1)
         if angle_end is None:

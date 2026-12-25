@@ -30,6 +30,7 @@ from types import SimpleNamespace
 from typing import (
     Any,
     Callable,
+    Collection,
     Iterable,
     Iterator,
     List,
@@ -98,6 +99,7 @@ from crosstl.backend.Metal.text_scanners import (
     brace_block_spans,
     mask_comments_and_literals,
 )
+from crosstl.backend.Metal.unreferenced_constrained_templates import names_library
 from crosstl.backend.Metal.unused_specialization_members import (
     prune_unreferenced_specialization_members,
 )
@@ -14675,6 +14677,7 @@ def _plain_template_function_call_names(
     preprocessor: Any,
     template: Any,
     template_names: set[str],
+    library_extensions: Collection[str] = (),
 ) -> set[str]:
     body_start = function_body_start(template.source)
     if body_start == len(template.source):
@@ -14685,6 +14688,13 @@ def _plain_template_function_call_names(
         name
         for name in preprocessor._find_function_references(body, template_names)
         if name != template.name
+        and (
+            name in library_extensions
+            or any(
+                not names_library(body, match.start())
+                for match in re.finditer(rf"\b{re.escape(name)}\s*\(", body)
+            )
+        )
     }
 
 
@@ -14796,6 +14806,11 @@ def _materialize_inherited_source_template_helpers(
     existing_materialized_names: Mapping[tuple[str, tuple[str, ...]], str],
 ) -> _InheritedTemplateMaterialization:
     template_names = set(templates_by_name)
+    library_extensions = {
+        name
+        for name, template in templates_by_name.items()
+        if template.namespace == "metal"
+    }
     template_name_counts = Counter(
         template.name
         for template in preprocessor._find_template_functions(materialized)
@@ -14906,6 +14921,7 @@ def _materialize_inherited_source_template_helpers(
                     preprocessor,
                     template,
                     template_names,
+                    library_extensions,
                 )
             )
             if explicit_specialization is None
@@ -14940,6 +14956,7 @@ def _materialize_inherited_source_template_helpers(
                 child_replacements,
                 [],
                 None,
+                library_extensions,
             )
             source = preprocessor._apply_text_replacements(source, replacements)
 
@@ -14985,6 +15002,7 @@ def _materialize_inherited_source_template_helpers(
                 preprocessor,
                 context.template,
                 template_names,
+                library_extensions,
             )
         ):
             materialized_name = ensure_helper(
@@ -15004,6 +15022,7 @@ def _materialize_inherited_source_template_helpers(
                     replacements_by_name,
                     template_spans,
                     [function_span],
+                    library_extensions,
                 )
             )
 
@@ -15762,9 +15781,11 @@ def _plain_template_call_replacements(
     replacements_by_name: Mapping[str, str],
     excluded_spans: Sequence[tuple[int, int]],
     included_spans: Sequence[tuple[int, int]] | None,
+    library_extensions: Collection[str] = (),
 ) -> list[tuple[int, int, str]]:
+    """The calls to rewrite; ``::metal::precise::sqrt(x)`` is no call of a template outside ``metal``."""
     replacements: list[tuple[int, int, str]] = []
-    for _ident, replacement, i, consumed, scan_end in _template_replacement_scan_sites(
+    for ident, replacement, i, consumed, scan_end in _template_replacement_scan_sites(
         preprocessor,
         source,
         replacements_by_name,
@@ -15774,7 +15795,11 @@ def _plain_template_call_replacements(
         j = i + consumed
         while j < scan_end and source[j].isspace():
             j += 1
-        if j < scan_end and source[j] == "(":
+        if (
+            j < scan_end
+            and source[j] == "("
+            and (ident in library_extensions or not names_library(source, i))
+        ):
             replacements.append((i, i + consumed, replacement))
     return replacements
 
@@ -17899,7 +17924,9 @@ _PlainTemplateHelperCallSite = Tuple[str, List[str], Tuple[int, int], List[str]]
 
 
 # ``::metal::simd_max(x)`` calls the library's function, also in a namespace that declares a template of that name.
-_GLOBAL_METAL_QUALIFIER = re.compile(r"(?<![\w>])::\s*metal\s*::\s*\Z")
+_GLOBAL_METAL_QUALIFIER = re.compile(
+    r"(?<![\w>])::\s*metal\s*::\s*(?:(?:precise|fast)\s*::\s*)?\Z"
+)
 
 
 def _metal_template_reference_names(
@@ -23338,6 +23365,7 @@ def _project_template_materialization_for_artifact(
                 default_call_replacements,
                 current_template_spans,
                 current_reachable_function_spans,
+                {t.name for t in remaining_templates if t.namespace == "metal"},
             )
         )
     if replacements:

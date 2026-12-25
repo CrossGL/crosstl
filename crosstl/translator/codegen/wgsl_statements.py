@@ -153,6 +153,14 @@ class WGSLStatementMixin:
         if isinstance(stmt, ReturnNode):
             if stmt.value is None:
                 return f"{pad}return;"
+            if isinstance(stmt.value, FunctionCallNode) and self.is_void_type(
+                self._current_function_return_type
+            ):
+                # C and HLSL let a void function return the call of another one; a WGSL return names a value.
+                call = self.generate_statement(
+                    ExpressionStatementNode(stmt.value), indent
+                )
+                return f"{call}\n{pad}return;"
             value = self.generate_expression_for_target(
                 stmt.value, self._current_function_return_type
             )

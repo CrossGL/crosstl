@@ -1,0 +1,5 @@
+- Metal code that checks the alignment of a pointer (`(reinterpret_cast<ulong>(p) | reinterpret_cast<ulong>(q)) & 15`) translates to HLSL, GLSL, SPIR-V, Slang and WGSL: the last bits of the address are those of the byte offset into the buffer. Any other use of an address is refused; HLSL, GLSL and Slang output wrote a conversion that did not compile.
+- HLSL output declares a buffer whose element is larger than Direct3D's 2048 bytes as `uint` words, with every member at the byte the source gives it. DXC rejected the structured buffer it wrote before.
+- HLSL output passes an array of a constant structure to a helper that takes it by reference (`const constant array<uint, 2>&`).
+- Metal types that an alias names inside a nested namespace (`detail::Math<T>::type`) are found where the alias is used outside it, `Sampler<float, lib::Source>` and `Sampler<float, Source>` are one type, a function object may have parameters without a name (`uint /*index*/`), and `::metal::precise::sqrt` is never taken for a template of the program with that name.
+- WGSL output writes `return f();` in a function without a value as a call and a `return`.

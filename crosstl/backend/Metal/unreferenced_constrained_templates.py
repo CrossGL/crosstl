@@ -59,7 +59,11 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Tuple
 
-__all__ = ["per_type_template_names", "prune_unreferenced_constrained_templates"]
+__all__ = [
+    "names_library",
+    "per_type_template_names",
+    "prune_unreferenced_constrained_templates",
+]
 
 Span = Tuple[int, int]
 
@@ -88,7 +92,9 @@ _LIBRARY_QUALIFIER = re.compile(
 )
 
 
-def _names_library(masked: str, position: int) -> bool:
+def names_library(masked: str, position: int) -> bool:
+    """Whether the name at ``position`` has a qualifier that lookup resolves in the Metal library only."""
+
     start = max(0, position - 64)
     return _LIBRARY_QUALIFIER.search(masked, start, position) is not None
 
@@ -106,7 +112,7 @@ def _referenced_names(
             if (
                 match.group(0) in names
                 and match.start() not in others
-                and not _names_library(masked, match.start())
+                and not names_library(masked, match.start())
             ):
                 found.add(match.group(0))
     return found

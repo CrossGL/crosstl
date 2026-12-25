@@ -48,6 +48,7 @@ from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
 from .float_atomics import floats_need_words
 from .hub_types import call_name, element_type_node, iter_structs, type_from_node
+from .large_buffer_elements import has_large_elements, large_buffers
 from .memory_places import (
     INDEX,
     MEMBER,
@@ -92,6 +93,7 @@ from .memory_views import (
     packs_vectors,
     word_kind,
 )
+from .pointer_addresses import address_conversion, byte_terms, refuse_addresses
 from .rewrite import child_slots, get_child, is_pure, set_child
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
@@ -896,7 +898,9 @@ class PointerLowering:
         binding = instance.bindings.get(place.root)
         if binding is not None and binding.kind == "buffer":
             # A buffer that a call passes is typed. A view reads the module's buffer instead.
-            return _NeedsGlobal(instance.info, place.root)
+            needed = _NeedsGlobal(instance.info, place.root)
+            needed.for_views = True
+            return needed
         return _NeedsView(self._memory_key(instance, place))
 
     def _whole_view(self, place):
@@ -952,6 +956,18 @@ class PointerLowering:
         if not place.viewed:
             raise self._needs_view(instance, place)
         return self._view_from(place, place.type)
+
+    def byte_terms(self, instance, place):
+        """The terms whose sum is the byte of its memory that the pointer ``place`` points at."""
+        if place.space != NULL and not place.viewed:
+            if self.target not in _VIEW_TARGETS or (
+                place.space == "local" and place.derived
+            ):
+                raise _Unlowerable("an address")
+            raise self._needs_view(instance, place)
+        if place.space != NULL:
+            place = self._view_from(place, place.type)
+        return byte_terms(place)
 
     def _view_from(self, place, pointee):
         """The pointer to ``pointee`` that starts at the viewed ``place``."""
@@ -1281,7 +1297,7 @@ def _write(lowering):
     program.functions = replaced(program.functions)
 
 
-def _declare_globally(lowering, info, name):
+def _declare_globally(lowering, info, name, viewed=False):
     """Declare the buffer or workgroup variable ``name`` of the entry point ``info`` as a module global."""
     program, function = lowering.program, info.function
     if not info.entry:
@@ -1309,7 +1325,7 @@ def _declare_globally(lowering, info, name):
             parameter not in resources and _is_resource(parameter)
             for parameter in function.parameters
         ):
-            if not lowering.viewed:
+            if not lowering.viewed and not viewed:
                 # The remaining resource parameters would be numbered after the globals.
                 raise _Unlowerable(name)
             resources = [
@@ -1756,6 +1772,7 @@ class _Attempts:
         self.viewed, self.words = {(None, name) for name in blocks}, set(blocks)
         self.views = layout_rules(source), packs_vectors(source)
         self.read = {}
+        self.view_buffers = False  # Whether views reach a buffer that a call passes.
         self.float_words = floats_need_words(
             work, target, source, work.annotations.get(WORD_VIEWS)
         )
@@ -1783,6 +1800,7 @@ class _Attempts:
         """Do what the attempt ``lowering`` found missing; whether another attempt can go further."""
         found = {}
         for needed in needs:
+            self.view_buffers |= getattr(needed, "for_views", False)
             if isinstance(needed, _NeedsView):
                 found["view", needed.key] = needed
             elif isinstance(needed, _OneOfSeveral):
@@ -1819,7 +1837,7 @@ class _Attempts:
             self._forget(function)
             return True
         if needed.info.entry:
-            _declare_globally(lowering, needed.info, needed.name)
+            _declare_globally(lowering, needed.info, needed.name, self.view_buffers)
             self._forget(needed.info.function)
             return True
         passed, self.pass_buffers = self.pass_buffers, False
@@ -1848,6 +1866,9 @@ def lowered_program(work, target, source, blocks=frozenset()):
         lowering = attempts.lowering()
         try:
             try:
+                large = {*large_buffers(lowering, source)} - attempts.viewed
+                if large:
+                    raise _Needs([_NeedsView(key) for key in large])
                 lowering.build()
                 _write(lowering)
                 _declare_words(lowering)
@@ -1933,6 +1954,8 @@ def lower_memory_pointers(program, target, source="") -> None:
                 or (pointers and not views_only)
                 or floats_need_words(program, target, source)
             )
+        needed = needed or has_large_elements(program, target, source)
+        needed = needed or address_conversion(program, target, source) is not None
         if not needed and lost is None:
             if (pointers or opened) and views_only:
                 program.annotations[WORD_VIEWS] = False
@@ -1948,6 +1971,7 @@ def lower_memory_pointers(program, target, source="") -> None:
             program.annotations[WORD_VIEWS] = False
             return
     lowered = lowered_program(copy.deepcopy(program), target, source)
+    refuse_addresses(program if lowered is None else lowered, target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
     elif misread is not None:

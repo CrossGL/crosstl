@@ -23,6 +23,7 @@ from .memory_places import (
 )
 from .memory_pointer_views import ViewWriter, _PointerFormError, slots_in
 from .memory_views import spelling
+from .pointer_addresses import AddressWriter
 from .rewrite import SKIPPED_FIELDS, is_pure
 
 __all__ = ["InstanceWriter", "_PointerFormError"]
@@ -50,7 +51,7 @@ def _reads_value(node, field):
     )
 
 
-class InstanceWriter(ViewWriter):
+class InstanceWriter(AddressWriter, ViewWriter):
     """Writes one function instance; ``names`` are the names the program uses."""
 
     def __init__(self, lowering, instance, names):
@@ -456,6 +457,9 @@ class InstanceWriter(ViewWriter):
         return isinstance(parent, A.BinaryOpNode) and operator in ("&&", "||")
 
     def _write_VariableNode(self, node):
+        address = self.address_variable(node)
+        if address is not None:
+            return address
         if node.name not in self.renames:
             return None
         written = self._copied(node)
@@ -546,6 +550,8 @@ class InstanceWriter(ViewWriter):
         return None
 
     def _write_BinaryOpNode(self, node):
+        if node.operator in ("&", "%"):
+            return self.low_bits(node)
         if node.operator not in _COMPARISONS and node.operator != "-":
             return None
         if is_null_pointer(node.left) or is_null_pointer(node.right):

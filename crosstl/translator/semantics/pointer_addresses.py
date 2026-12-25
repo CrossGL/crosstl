@@ -1,0 +1,287 @@
+"""The low bits of a pointer's address, for targets whose memory has no addresses.
+
+A copy loop picks its widest vector from the alignment of its pointers, and an atomic on half a word finds the word
+around it, as PyTorch's Metal headers do::
+
+    const uint align = (reinterpret_cast<ulong>(dst) | reinterpret_cast<ulong>(src)) & 15;
+
+No shading language gives a buffer an address, but the program does not read one: it reads the last bits. A buffer
+binding starts at a multiple of 16 bytes for this translation, as constant buffers do everywhere, so those bits are the
+ones of the byte offset that :mod:`.memory_views` already keeps for the pointer. ``low_bits`` writes them as a ``uint``.
+
+The offset stands for the address only under ``& mask`` or ``% size`` with a constant that keeps at most the last four
+bits. A variable that holds an address (``auto addr = reinterpret_cast<ulong>(p);``) is written as the offset when each of
+its uses is such an expression. :func:`refuse_addresses` refuses every other use of an address.
+"""
+
+from __future__ import annotations
+
+from .. import ast as A
+from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
+from ..codegen.pointer_reinterpret import PointerReinterpretationError
+from .hub_types import call_name, type_from_node
+from .memory_places import INDEX, NULL, literal_int, storage_buffer
+from .rewrite import call
+
+__all__ = ["AddressWriter", "address_conversion", "byte_terms", "refuse_addresses"]
+
+# The outputs without addresses, by the name a refusal gives them.
+_LANGUAGES = {
+    "directx": "HLSL",
+    "hlsl": "HLSL",
+    "slang": "Slang",
+    "vulkan": "SPIR-V",
+    "spirv": "SPIR-V",
+    "wgsl": "WGSL",
+}
+_ALIGNMENT = 16
+_INTEGER_TYPES = frozenset(
+    {"int", "uint", "int64", "uint64", "int64_t", "uint64_t", "long", "ulong"}
+)
+_KEEPS_LOW_BITS = frozenset({"|", "&", "^", "+", "-"})
+
+
+def _uint(expression):
+    if isinstance(expression, A.LiteralNode) and isinstance(expression.value, int):
+        return A.LiteralNode(expression.value, A.PrimitiveType("uint"))
+    return call("uint", [expression])
+
+
+def _is_integer(value_type, sizes=(32, 64)):
+    scalar = type_from_node(value_type)
+    return scalar is not None and scalar.kind in "iu" and scalar.bits in sizes
+
+
+def _conversion(node):
+    """``(value, type)`` of a conversion to an integer of 32 or 64 bits, or ``(None, None)``."""
+    value = kind = None
+    if isinstance(node, A.CastNode):
+        value, kind = node.expression, node.target_type
+    elif isinstance(node, A.FunctionCallNode) and len(node.arguments) == 1:
+        name = call_name(node)
+        if isinstance(name, str) and name in _INTEGER_TYPES:
+            value, kind = node.arguments[0], A.PrimitiveType(name)
+    return (value, kind) if value is not None and _is_integer(kind) else (None, None)
+
+
+def _constant(node):
+    """The value of an integer literal, which another pass may have converted to 64 bits."""
+    value, _ = _conversion(node)
+    return literal_int(node if value is None else value)
+
+
+def _selected(node):
+    """The operand of ``node`` whose low bits it reads and nothing else, or ``None``."""
+    if not isinstance(node, A.BinaryOpNode):
+        return None
+    if node.operator == "%":
+        size = _constant(node.right)
+        return node.left if size in (1, 2, 4, 8, _ALIGNMENT) else None
+    if node.operator == "&":
+        for value, mask in ((node.left, node.right), (node.right, node.left)):
+            bits = _constant(mask)
+            if bits is not None and 0 <= bits < _ALIGNMENT:
+                return value
+    return None
+
+
+class AddressWriter:
+    """The part of the function writer that writes the low bits of addresses."""
+
+    def low_bits(self, node):
+        """``address & mask`` in the type of ``node``, or ``None`` when ``node`` reads no address."""
+        selected = _selected(node)
+        if selected is None or not self._reads_address(selected):
+            return None
+        mask = node.right if selected is node.left else node.left
+        bits = A.BinaryOpNode(
+            self._low(selected), node.operator, _uint(self.node(mask))
+        )
+        wide = self._address_type(selected)
+        return bits if self._takes_uint(node) else call(wide.name, [bits])
+
+    def address_variable(self, node):
+        """The declaration ``node`` of a variable that holds an address, as its low bits, or ``None``."""
+        value = getattr(node, "initial_value", None)
+        if value is None or not self._reads_address(value):
+            return None
+        if not self._only_low_bits(node.name):
+            return None
+        written = A.VariableNode(node.name, A.PrimitiveType("uint"), self._low(value))
+        written.annotations = dict(node.annotations or {})
+        return written
+
+    def _place_of(self, node):
+        """The memory whose address the cast ``node`` takes, or ``None``."""
+        value, _ = _conversion(node)
+        return None if value is None else self.lowering.pointer(self.instance, value)
+
+    def _reads_address(self, node):
+        if isinstance(node, A.BinaryOpNode) and node.operator in _KEEPS_LOW_BITS:
+            return self._reads_address(node.left) or self._reads_address(node.right)
+        if isinstance(node, A.IdentifierNode):
+            return self._holds_address(node.name)
+        value, _ = _conversion(node)
+        return value is not None and (
+            self._place_of(node) is not None or self._reads_address(value)
+        )
+
+    def _holds_address(self, name):
+        """Whether ``name`` is a variable that :meth:`address_variable` writes."""
+        declared = [
+            node
+            for node in self.info.nodes
+            if isinstance(node, A.VariableNode) and node.name == name
+        ]
+        if len(declared) != 1 or name in self.info.pointers:
+            return False
+        value = getattr(declared[0], "initial_value", None)
+        return (
+            value is not None
+            and not isinstance(value, A.IdentifierNode)
+            and self._reads_address(value)
+            and self._only_low_bits(name)
+        )
+
+    def _only_low_bits(self, name):
+        """Whether each use of the variable ``name`` reads low bits, and none changes it."""
+        return all(
+            self._under_low_bits(node)
+            for node in self.info.nodes
+            if isinstance(node, A.IdentifierNode) and node.name == name
+        )
+
+    def _under_low_bits(self, node):
+        part, parent = node, self.info.parents.get(id(node))
+        while parent is not None:
+            if _selected(parent) is part:
+                return True
+            kept = isinstance(parent, A.BinaryOpNode) and (
+                parent.operator in _KEEPS_LOW_BITS
+            )
+            if not kept and _conversion(parent)[0] is not part:
+                return False
+            part, parent = parent, self.info.parents.get(id(parent))
+        return False
+
+    def _low(self, node):
+        """A ``uint`` with the low bits of the integer expression ``node``."""
+        place = self._place_of(node)
+        if place is not None:
+            return _uint(self.integer(self.lowering.byte_terms(self.instance, place)))
+        if isinstance(node, A.BinaryOpNode) and node.operator in _KEEPS_LOW_BITS:
+            return A.BinaryOpNode(
+                self._low(node.left), node.operator, self._low(node.right)
+            )
+        value, _ = _conversion(node)
+        if value is not None:
+            return self._low(value)
+        return _uint(self.node(node))
+
+    def _address_type(self, node):
+        """The type C gives ``node``: the one of the widest address in it."""
+        value, kind = _conversion(node)
+        if value is not None:
+            return kind
+        if isinstance(node, A.BinaryOpNode):
+            sides = [self._address_type(side) for side in (node.left, node.right)]
+            known = [side for side in sides if side is not None]
+            return max(known, key=lambda t: type_from_node(t).bits, default=None)
+        if isinstance(node, A.IdentifierNode) and self._holds_address(node.name):
+            declared = next(
+                item
+                for item in self.info.nodes
+                if isinstance(item, A.VariableNode) and item.name == node.name
+            )
+            return self._address_type(declared.initial_value)
+        return None
+
+    def _takes_uint(self, node):
+        """Whether a ``uint`` does for the value of ``node``, which is below 16."""
+        parent = self.info.parents.get(id(node))
+        if isinstance(parent, A.VariableNode):
+            return _is_integer(parent.var_type, (32,))
+        if _conversion(parent)[0] is node:
+            return True
+        if isinstance(parent, A.BinaryOpNode) and parent.operator in ("==", "!="):
+            other = parent.right if parent.left is node else parent.left
+            return _constant(other) is not None
+        return False
+
+
+def byte_terms(place):
+    """The terms whose sum is the byte that the viewed pointer ``place`` starts at."""
+    if place.space == NULL:
+        return ()
+    return next(value for kind, value in place.path if kind == INDEX)
+
+
+def address_conversion(program, target, source):
+    """The first conversion of a pointer to an integer in ``program``, for a target without addresses, or ``None``.
+
+    A Slang pointer is an address already, which Slang output keeps.
+    """
+    if _language(target) is None or str(source).lower() == "slang":
+        return None
+    for function in program_function_nodes(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        conversions = [
+            (node, value)
+            for node in function_body_nodes(function)
+            for value, _ in (_conversion(node),)
+            if value is not None
+        ]
+        if not conversions:
+            continue
+        pointers = _pointer_names(function)
+        for node, value in conversions:
+            if _is_pointer(value, pointers):
+                return node
+    return None
+
+
+def refuse_addresses(program, target, source) -> None:
+    """Raise for a pointer converted to an integer that :class:`AddressWriter` did not write."""
+    node = address_conversion(program, target, source)
+    if node is not None:
+        raise PointerReinterpretationError(
+            f"{_language(target)} output cannot write the address of a pointer: shader memory has no addresses, "
+            f"and only the last bits of one, as in 'address & 3' or 'address % {_ALIGNMENT}', are known",
+            target_backend=target,
+            reason="pointer-address",
+            source_location=getattr(node, "source_location", None),
+        )
+
+
+def _language(target):
+    name = str(target or "").lower()
+    if name.startswith(("opengl", "glsl", "webgl", "gles")):
+        return "GLSL"
+    return _LANGUAGES.get(name)
+
+
+def _pointer_names(function):
+    names, others = set(), set()
+    for parameter in function.parameters or []:
+        is_pointer = isinstance(parameter.param_type, A.PointerType) or (
+            storage_buffer(parameter, "param_type") is not None
+        )
+        (names if is_pointer else others).add(parameter.name)
+    for node in function_body_nodes(function):
+        if isinstance(node, A.VariableNode):
+            is_pointer = isinstance(node.var_type, A.PointerType)
+            (names if is_pointer else others).add(node.name)
+    return names - others
+
+
+def _is_pointer(node, pointers):
+    if isinstance(node, A.IdentifierNode):
+        return node.name in pointers
+    if isinstance(node, A.PointerReinterpretNode):
+        return True
+    if isinstance(node, A.UnaryOpNode):
+        return node.operator == "&"
+    if isinstance(node, A.BinaryOpNode) and node.operator in ("+", "-"):
+        return _is_pointer(node.left, pointers) != _is_pointer(node.right, pointers)
+    return False

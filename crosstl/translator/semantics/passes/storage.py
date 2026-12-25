@@ -19,6 +19,7 @@ from ..constant_reference_buffers import declare_constant_references_as_buffers
 from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
 from ..glsl_buffer_array_parameters import bind_buffer_array_parameters
+from ..member_array_arguments import pass_member_arrays_by_value
 from ..member_placements import refuse_unplaced_member_offsets
 from ..memory_pointers import has_struct_pointers, index_struct_pointers
 from ..narrow_storage import legalize_narrow_storage
@@ -78,6 +79,7 @@ def run(program, report, entry_point=None) -> None:
     read_buffers_from_textures(program, report.source, report.target)
     legalize_narrow_storage(program, report.source, report.target)
     mark_default_buffer_layouts(program, report.target)
+    pass_member_arrays_by_value(program, report.target)
     declare_constant_references_as_buffers(program, report.target)
     _lay_out_structures(program, report.source, report.target)
     materialize_buffer_strides(program, report.target)
