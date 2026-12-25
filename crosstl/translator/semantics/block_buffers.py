@@ -1,10 +1,10 @@
-"""Storage blocks in Rust and Mojo output: structured buffers, the storage buffer form their generators carry.
+"""Storage blocks in OpenCL C, Rust and Mojo output: structured buffers, the storage buffer form their generators carry.
 
 rust-gpu binds a storage buffer as a slice or a reference to its element type, and a Mojo kernel receives one as an
 ``UnsafePointer``. CrossGL also has GLSL's storage block (GLSL 4.60 section 4.3.9), a variable of a structure type
 marked ``@glsl_buffer_block``, which GLSL and SPIR-V sources give. The generators bind such a block when it is one runtime
 array of a GLSL source. Rust output refused any other, and Mojo output wrote it as a local of the kernel, whose stores
-no buffer received.
+no buffer received. An OpenCL C kernel receives a buffer as a ``__global`` pointer to its elements.
 
 :func:`declare_blocks_as_buffers` declares such a std430 block as the structured buffer with the same bytes:
 
@@ -40,7 +40,7 @@ from .storage_blocks import (
 
 __all__ = ["TARGETS", "declare_blocks_as_buffers"]
 
-TARGETS = frozenset({"mojo", "rust"})
+TARGETS = frozenset({"mojo", "opencl", "rust"})
 _FLOAT_ATOMIC_TARGETS = frozenset({"opengl", "glsl", "directx", "hlsl"})
 _ATOMICS = frozenset(
     {"atomicAdd", "atomicMin", "atomicMax", "atomicExchange", "atomicCompSwap"}

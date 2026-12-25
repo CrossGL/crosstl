@@ -6,6 +6,7 @@ from heapq import (
     heappop,
     heappush,
 )
+from operator import attrgetter
 from typing import (
     Callable,
     Dict,
@@ -38,6 +39,8 @@ from .support import (
     _MetalStructMethod,
     _MetalTypeAliasBinding,
 )
+
+_declaration_position = attrgetter("declaration_position")
 
 
 class MetalReferenceAliasMixin:
@@ -1402,12 +1405,19 @@ class MetalReferenceAliasMixin:
         name: str,
         position: int,
     ) -> Optional[_MetalTypeAliasBinding]:
+        # The bindings are in declaration order, so the innermost one is the last whose scope holds the position. Of
+        # several at one declaration the first counts.
+        bindings = type_aliases.get(name, [])
         best: Optional[_MetalTypeAliasBinding] = None
-        for binding in type_aliases.get(name, []):
-            if binding.declaration_position > position:
+        for index in range(
+            bisect_right(bindings, position, key=_declaration_position) - 1, -1, -1
+        ):
+            binding = bindings[index]
+            if (
+                best is not None
+                and binding.declaration_position != best.declaration_position
+            ):
                 break
-            if not (binding.scope_start <= position < binding.scope_end):
-                continue
-            if best is None or binding.declaration_position > best.declaration_position:
+            if binding.scope_start <= position < binding.scope_end:
                 best = binding
         return best

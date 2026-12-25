@@ -91,14 +91,13 @@ RUST_EXAMPLE_REFUSALS = (
         "'__shfl_down_sync' has no rust-gpu lowering",
     ),
 )
-# OpenCL C output refuses, by construct, what it has no faithful spelling for yet: a 3-lane vector inside a buffer
-# structure, whose OpenCL C float3 takes 16 bytes where the std430 vec3 leaves its last 4 to the next member
-# (OpenCL C 3.0 section 6.3.5), and warp shuffles.
+# OpenCL C output refuses, by construct, what it has no faithful spelling for yet: a buffer of one structure whose last
+# member is a runtime array, and warp shuffles.
 OPENCL_EXAMPLE_REFUSALS = (
     (
         "compute/ParticleSimulation.cgl",
         "opencl",
-        "holds the 3-lane vector member",
+        "the buffer 'particle_buffer' is not a runtime-sized array",
     ),
     (
         "gpu_computing/MatrixMultiplication.cgl",
