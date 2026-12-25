@@ -22,8 +22,10 @@ import struct
 
 from .. import ast as A
 from ..codegen.bfloat_constants import bfloat16_constant_float, scalar_constant_value
+from ..standard_constants import standard_math_constant
 from .bfloat16 import bfloat16_type
 from .builtin_definitions import parsed_function
+from .double_constants import ARITHMETIC
 from .hub_types import HubType, call_name, type_from_name, type_from_node
 from .rewrite import call, clone, is_pure
 from .scoped_walk import ScopedWalker, parameter_type
@@ -109,6 +111,7 @@ class _Conversions(ScopedWalker):
         self.doubles = doubles  # WGSL refuses them.
         self.widths = set()
         self.return_type = None
+        self.type_parameters = frozenset()
         self.structs = {
             item.name: item
             for item in getattr(program, "structs", None) or []
@@ -136,6 +139,10 @@ class _Conversions(ScopedWalker):
 
     def run(self, function, stage):
         self.return_type = getattr(function, "return_type", None)
+        self.type_parameters = {
+            str(getattr(parameter, "name", parameter))
+            for parameter in getattr(function, "generic_params", None) or []
+        }
         super().run(function, stage)
 
     # The places of a conversion ----------------------------------------------------------------------------------
@@ -181,6 +188,12 @@ class _Conversions(ScopedWalker):
         arguments = node.arguments or []
         if name in self.structs:
             self.arguments(node, A.NamedType(name))
+            return
+        if name in self.type_parameters and len(arguments) == 1:
+            # ``T(M_PI * 0.5)`` converts the constant once ``T`` is known, which takes a literal.
+            value = self.double_constant(arguments[0])
+            if value is not None and not isinstance(arguments[0], A.LiteralNode):
+                arguments[0] = self.literal(value, arguments[0])
             return
         candidates = [
             function
@@ -259,11 +272,29 @@ class _Conversions(ScopedWalker):
             return None
         if rounded == value and isinstance(expr, A.LiteralNode):
             return expr
-        literal = A.LiteralNode(rounded, A.PrimitiveType("float"))
-        literal.source_location = getattr(expr, "source_location", None)
+        return self.literal(rounded, expr)
+
+    @staticmethod
+    def literal(value, like):
+        literal = A.LiteralNode(value, A.PrimitiveType("float"))
+        literal.source_location = getattr(like, "source_location", None)
         return literal
 
     def double_constant(self, expr):
+        """The value of ``expr``, a number or arithmetic on constants such as ``M_PI``, or ``None``."""
+        if isinstance(expr, A.IdentifierNode) and self.is_double(expr):
+            named = standard_math_constant(expr.name)
+            if named is None or self.scope.is_declared(expr.name):
+                return None
+            return float(named.decimal)
+        if isinstance(expr, A.BinaryOpNode) and expr.op in ARITHMETIC:
+            left, right = map(self.double_constant, (expr.left, expr.right))
+            if None in (left, right) or not self.is_double(expr):
+                return None
+            try:
+                return ARITHMETIC[expr.op](float(left), float(right))
+            except (OverflowError, ZeroDivisionError):
+                return None
         if isinstance(expr, A.LiteralNode):
             return expr.value if isinstance(expr.value, (int, float)) else None
         if isinstance(expr, A.UnaryOpNode) and expr.op in ("+", "-"):
