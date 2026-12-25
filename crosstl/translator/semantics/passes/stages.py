@@ -6,7 +6,6 @@ from ..aliased_buffers import share_aliased_buffers
 from ..aliased_references import point_aliased_references
 from ..atomic_counters import lower_atomic_counters
 from ..blend_sources import place_blend_sources
-from ..buffer_identity import ask_host_for_buffer_identity
 from ..builtin_definitions import define_builtin_functions
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
@@ -135,7 +134,6 @@ def run(program, report, entry_point=None) -> None:
         place_threadgroup_memory(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_buffer_objects(program, report.target)
-    ask_host_for_buffer_identity(program, report.target)
     join_group_arrays(program, report.target)
     share_aliased_buffers(program, report.target, report.source)
     lower_byte_address_wide_atomics(program, report.target)
