@@ -409,7 +409,14 @@ class MetalConstexprMixin:
         integer = re.fullmatch(r"([-+]?\d+)(?:[uUlL]+)?", normalized)
         if integer is not None:
             return integer.group(1)
+        enumerator = re.sub(r"\s*::\s*", "::", normalized).removeprefix("::")
+        if enumerator in self.scoped_enumerator_constants:
+            # Every spelling of an enumerator names one specialization.
+            return "::".join(enumerator.split("::")[-2:])
+
         value = self.evaluate_value_template_constant_expression(normalized)
+        if value is None:
+            value = self.evaluate_named_integral_constants(normalized)
         if value is None:
             value = self.fold_constexpr_helper_calls_in_constant_text(normalized)
         if value is not None:
@@ -704,7 +711,14 @@ class MetalConstexprMixin:
         if integer is not None:
             return integer.group(1)
 
+        enumerator = re.sub(r"\s*::\s*", "::", normalized).removeprefix("::")
+        if enumerator in self.scoped_enumerator_constants:
+            # Every spelling of an enumerator names one specialization.
+            return "::".join(enumerator.split("::")[-2:])
+
         value = self.evaluate_value_template_constant_expression(normalized)
+        if value is None:
+            value = self.evaluate_named_integral_constants(normalized)
         if value is None:
             value = self.fold_constexpr_helper_calls_in_constant_text(normalized)
         if value is not None:
@@ -725,6 +739,15 @@ class MetalConstexprMixin:
             "default" if is_default else "explicit",
             getattr(function, "template_source_location", None)
             or getattr(function, "source_location", None),
+        )
+
+    def evaluate_named_integral_constants(self, text):
+        """Evaluate a template argument that names program-scope constants."""
+        constants = self.visible_global_integral_constant_bindings()
+        if not constants:
+            return None
+        return self.evaluate_value_template_constant_expression(
+            text, constants=constants
         )
 
     def fold_constexpr_helper_calls_in_constant_text(self, text):

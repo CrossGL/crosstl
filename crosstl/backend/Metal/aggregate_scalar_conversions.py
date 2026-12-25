@@ -190,6 +190,55 @@ _BUILTIN_BINARY_OPERATORS = {
 }
 
 
+def _aggregate_conversions(codegen, expression):
+    """The scalar conversion helper of each operand, or ``None`` unless both operands are convertible aggregates."""
+    conversions = []
+    for operand in (expression.left, expression.right):
+        metal_type = codegen.metal_source_overload_value_type(
+            codegen.expression_metal_type(operand)
+        )
+        if (
+            metal_type is None
+            or codegen.normalized_metal_type(codegen.resolve_type_alias(metal_type))
+            not in codegen.struct_member_types
+        ):
+            return None
+        conversion = codegen.metal_lowered_readonly_scalar_conversion(metal_type)
+        if conversion is None:
+            return None
+        conversions.append(conversion)
+    return conversions
+
+
+def render_converted_aggregate_comparison(codegen, expression, is_main) -> str | None:
+    """``a == b`` for two aggregates that convert to scalars, in a program without a ``==`` of its own.
+
+    With no source operator, the built-in comparison of the converted values is the only candidate
+    ([over.match.oper]/3, [over.built]). ``None`` when the program declares the operator for any type.
+    """
+    label = codegen.metal_free_operator_helper_labels.get(expression.op)
+    if (
+        expression.op not in {"==", "!=", "<", "<=", ">", ">="}
+        or expression.op in codegen.unread_operators
+        or any(
+            name.startswith(f"{codegen.metal_free_operator_helper_prefix}{label}__")
+            for name in codegen.user_function_overloads_by_name
+        )
+    ):
+        return None
+    conversions = _aggregate_conversions(codegen, expression)
+    if conversions is None:
+        return None
+    left, right = (
+        f"{codegen.sanitize_identifier(codegen.function_output_name(helper))}"
+        f"({codegen.generate_expression(operand, is_main)})"
+        for operand, (helper, _type) in zip(
+            (expression.left, expression.right), conversions
+        )
+    )
+    return f"{left} {expression.op} {right}"
+
+
 def refuse_aggregate_builtin_operation(codegen, expression, source_location=None):
     """Raise when a built-in operator would be emitted for two convertible aggregates.
 
@@ -201,19 +250,12 @@ def refuse_aggregate_builtin_operation(codegen, expression, source_location=None
     """
     if expression.op not in _BUILTIN_BINARY_OPERATORS:
         return
+    if _aggregate_conversions(codegen, expression) is None:
+        return
     types = [
         codegen.metal_source_overload_value_type(codegen.expression_metal_type(operand))
         for operand in (expression.left, expression.right)
     ]
-    if any(metal_type is None for metal_type in types):
-        return
-    if not all(
-        codegen.normalized_metal_type(codegen.resolve_type_alias(metal_type))
-        in codegen.struct_member_types
-        and codegen.metal_lowered_readonly_scalar_conversion(metal_type) is not None
-        for metal_type in types
-    ):
-        return
     from .MetalCrossGLCodeGen import MetalSourceOverloadResolutionError
 
     raise MetalSourceOverloadResolutionError(
