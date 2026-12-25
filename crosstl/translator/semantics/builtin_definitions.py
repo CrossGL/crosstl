@@ -69,7 +69,8 @@ _RELATIONS = "lessThan lessThanEqual greaterThan greaterThanEqual equal notEqual
 # Metal has these alone, and Metal and Slang the three-operand functions.
 _METAL = f"distance_squared length_squared signbit {' '.join(METAL_PACKS)}"
 _THREE = "min3 max3 median3 fmin3 fmax3 fmedian3 divide"
-_SPECIAL = "cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder"
+_PARTS = "remquo remquof sincospi sincospif"
+_SPECIAL = f"cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder {_PARTS}"
 _LONG_BITS = "doubleBitsToLong longBitsToDouble"
 _WORD_PAIRS = "packDouble2x32 unpackDouble2x32"
 _ARC = "asinpi acospi atanpi atan2pi"
@@ -87,7 +88,7 @@ MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
     "opencl": _names(
-        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos select"
+        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos select {_PARTS}"
     ),
     "rust": _names(
         f"{_THREE} {_LONG_BITS_VECTORS} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
@@ -105,7 +106,7 @@ MISSING = {
     "metal": _names(f"rcp mad {_ARC} {_SPECIAL}"),
     "mojo": _names(
         f"{_THREE} sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
-        f"sincos smoothstep.v mix.b select tanpi {_ARC} {_WORD_PAIRS}"
+        f"sincos smoothstep.v mix.b select tanpi {_ARC} {_WORD_PAIRS} {_PARTS}"
     ),
 }
 

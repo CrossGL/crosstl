@@ -20,6 +20,8 @@ provides ``metal::enable_if`` and ``metal::enable_if_t`` with the same meaning (
 import re
 from typing import Any, List, Optional, Tuple
 
+from .constraint_variables import ConstraintVariables, variable_template_condition
+
 # ``[typename] [::][metal::]enable_if_t<`` or ``[typename] [::][metal::]enable_if<``, not part of a longer
 # qualified name.
 _ENABLER_START_RE = re.compile(
@@ -76,6 +78,7 @@ def fold_concrete_enablers(preprocessor: Any, code: str) -> str:
             *preprocessor._find_comment_and_literal_spans(code),
         ]
     )
+    variables = ConstraintVariables(code)
     replacements: List[Tuple[int, int, str]] = []
     for match in _ENABLER_START_RE.finditer(code):
         if preprocessor._containing_span(match.start(), ignored) is not None:
@@ -100,6 +103,10 @@ def fold_concrete_enablers(preprocessor: Any, code: str) -> str:
         try:
             enabled = _evaluate_condition(arguments[0])
         except _NotConstant:
+            enabled = variable_template_condition(
+                preprocessor, variables, arguments[0], match.start()
+            )
+        if enabled is None:
             _refuse(preprocessor, code, match.start(), end, expression, "unresolved")
         if not enabled:
             _refuse(preprocessor, code, match.start(), end, expression, "false")

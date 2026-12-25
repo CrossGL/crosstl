@@ -30,6 +30,7 @@ from ..no_contraction import (
     function_requires_no_contraction,
 )
 from ..thread_hierarchy import kernel_workgroup_size_attribute
+from .address_spaces import resolve_address_space_functions
 from .array_extents import format_opencl_array_extent
 from .buffer_layouts import OpenCLBufferLayoutMixin, vector_bytes
 from .builtin_functions import format_opencl_library_call
@@ -37,6 +38,7 @@ from .compare_exchange import OpenCLCompareExchangeMixin, is_compare_exchange
 from .conversions import format_conversion, is_conversion_name
 from .data_functions import OpenCLDataFunctionMixin
 from .enumerations import OpenCLEnumerationMixin
+from .event_copies import expand_event_copies
 from .global_variables import (
     is_read_only_global_variable,
     refuse_writable_global_variable,
@@ -203,6 +205,7 @@ class OpenCLToCrossGLConverter(
     """Serialize OpenCL backend AST nodes into CrossGL source."""
 
     SOURCE_LANGUAGE_NAME = "OpenCL"
+    CONSTANT_QUALIFIERS = ("const", "__constant__")
     IMPORT_REFUSAL_TYPE = OpenCLImportRefused
     ERASE_CONCRETE_TYPE_ALIASES = False
     # An OpenCL C vector is one value, not a structure: a scalar in a brace list initializes all of it.
@@ -308,7 +311,7 @@ class OpenCLToCrossGLConverter(
         "real": "f32",
         "real_arg": "f32",
         "sampler_t": "sampler",
-        "event_t": "u64",
+        "event_t": "i32",
         "clk_event_t": "u64",
         "image1d_t": "image1D",
         "image1d_array_t": "image1DArray",
@@ -476,7 +479,6 @@ class OpenCLToCrossGLConverter(
         self.opencl_printf_statements = set()
         self.opencl_sizeof_symbols = {}
         self.opencl_current_function_name = None
-        self.opencl_event_tokens = set()
         self.opencl_workgroup_pointer_helper_params = {}
         self.opencl_sdk_reduce_materialize_op = False
         self.opencl_image_access = {}
@@ -540,11 +542,9 @@ class OpenCLToCrossGLConverter(
 
     def visit_OpenCLProgramNode(self, node):
         """Render an OpenCL program AST as a CrossGL shader block."""
+        resolve_address_space_functions(node)
+        expand_event_copies(node)
         self.opencl_sdk_reduce_materialize_op = self.is_opencl_sdk_reduce_shape(node)
-        if self.opencl_sdk_reduce_materialize_op:
-            self.opencl_event_tokens = self.collect_opencl_event_tokens(node)
-        else:
-            self.opencl_event_tokens = set()
         if self.normalize_target_safe_cgl and self.opencl_sdk_reduce_materialize_op:
             self.opencl_workgroup_pointer_helper_params = (
                 self.collect_opencl_workgroup_pointer_helper_params(node)
@@ -652,28 +652,6 @@ class OpenCLToCrossGLConverter(
         if isinstance(parameter, dict):
             return parameter.get("type", "int")
         return getattr(parameter, "vtype", "int")
-
-    def collect_opencl_event_tokens(self, node):
-        names = set()
-        for call in self.iter_opencl_function_calls(node):
-            raw_args = getattr(call, "args", []) or []
-            if call.name == "async_work_group_copy" and len(raw_args) >= 4:
-                token_name = self.opencl_event_token_name(raw_args[3])
-                if token_name:
-                    names.add(token_name)
-            elif call.name == "wait_group_events":
-                for arg in raw_args[1:]:
-                    token_name = self.opencl_event_token_name(arg)
-                    if token_name:
-                        names.add(token_name)
-        return names
-
-    def opencl_event_token_name(self, argument):
-        if isinstance(argument, str):
-            return argument
-        if isinstance(argument, UnaryOpNode):
-            return self.opencl_event_token_name(argument.operand)
-        return getattr(argument, "name", None)
 
     def collect_opencl_workgroup_pointer_helper_params(self, node):
         functions = self.opencl_program_functions(node)
@@ -934,12 +912,6 @@ class OpenCLToCrossGLConverter(
             super().visit_SyncNode(node)
 
     def visit_VariableNode(self, node):
-        if (
-            self.can_lower_opencl_event_local_memory()
-            and node.name in self.opencl_event_tokens
-            and self.is_opencl_event_type(getattr(node, "vtype", ""))
-        ):
-            return
         if self.is_opencl_block_declaration(node):
             # Dropping the declaration would leave every use of the block naming nothing.
             raise OpenCLBlockUnsupportedError(
@@ -1411,20 +1383,6 @@ class OpenCLToCrossGLConverter(
             for arg in stmt.args:
                 self.emit_opencl_discarded_expression_effects(arg)
             return
-        can_lower_event_local = self.can_lower_opencl_event_local_memory()
-        if (
-            can_lower_event_local
-            and isinstance(stmt, VariableNode)
-            and stmt.name in self.opencl_event_tokens
-        ):
-            if self.is_opencl_event_type(getattr(stmt, "vtype", "")):
-                return
-        if can_lower_event_local and isinstance(stmt, FunctionCallNode):
-            if stmt.name == "wait_group_events":
-                return
-            if stmt.name == "async_work_group_copy":
-                if self.emit_opencl_async_work_group_copy(stmt):
-                    return
         return super().emit_statement(stmt)
 
     def is_opencl_prefetch_call(self, stmt):
@@ -1494,38 +1452,6 @@ class OpenCLToCrossGLConverter(
         if isinstance(expression, MemberAccessNode):
             return [expression.object]
         return None
-
-    def can_lower_opencl_event_local_memory(self):
-        return self.opencl_sdk_reduce_materialize_op
-
-    def is_opencl_event_type(self, type_name):
-        return str(type_name).strip() in {"event_t", "clk_event_t"}
-
-    def emit_opencl_async_work_group_copy(self, node):
-        raw_args = getattr(node, "args", []) or []
-        if len(raw_args) < 3:
-            return False
-
-        local_index = "lid"
-        destination = self.format_opencl_local_copy_access(raw_args[0], local_index)
-        source = self.format_opencl_local_copy_access(raw_args[1], local_index)
-        count = self.visit(raw_args[2])
-        self.emit(f"if (({local_index} < {count})) {{")
-        self.indent_level += 1
-        self.emit(f"{destination} = {source};")
-        self.indent_level -= 1
-        self.emit("}")
-        return True
-
-    def format_opencl_local_copy_access(self, expression, local_index):
-        if (
-            isinstance(expression, BinaryOpNode)
-            and getattr(expression, "op", None) == "+"
-        ):
-            array = self.visit(expression.left)
-            offset = self.visit(expression.right)
-            return f"{array}[({offset} + {local_index})]"
-        return f"{self.visit(expression)}[{local_index}]"
 
     def visit_BinaryOpNode(self, node):
         relation = self.opencl_relation_value(node)

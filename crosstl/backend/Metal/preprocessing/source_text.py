@@ -167,7 +167,9 @@ class MetalSourceTextMixin:
         *,
         strip_specialization_arguments: bool = False,
     ) -> str:
-        pattern = re.compile(rf"\b(struct|class|union)\s+{re.escape(old_name)}\b")
+        pattern = re.compile(
+            rf"\b((?:struct|class|union)(?:\s+|\s*alignas\s*\([^{{}};]*?\)\s*)){re.escape(old_name)}\b"
+        )
         match = pattern.search(source)
         if match is None:
             return source
@@ -183,7 +185,7 @@ class MetalSourceTextMixin:
                 declaration_end = angle_end + 1
         return (
             source[: match.start()]
-            + f"{match.group(1)} {new_name}"
+            + f"{match.group(1).rstrip()} {new_name}"
             + source[declaration_end:]
         )
 

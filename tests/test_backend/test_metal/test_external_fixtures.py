@@ -1518,11 +1518,10 @@ EXTERNAL_FIXTURES = [
         "source_path": "c10/metal/atomic.h",
         "roundtrip": True,
         "contains": [
-            "void atomic_binary_op_helper(device AT* data",
-            "T* op)",
-            "val = op(value, value);",
+            "(device float* data, int64 offset, float value)",
+            "val = add_values(value, value);",
         ],
-        "not_contains": ["(*op)", "atomic<"],
+        "not_contains": ["(*op)", "atomic<", "* op"],
         "source": (
             """
             #include <metal_atomic>
@@ -1535,6 +1534,16 @@ EXTERNAL_FIXTURES = [
                 T (*op)(T, T)) {
                 T val;
                 val = op(value, value);
+            }
+
+            float add_values(float a, float b) {
+                return a + b;
+            }
+
+            kernel void accumulate(
+                device ::metal::atomic<float>* data [[buffer(0)]],
+                uint index [[thread_position_in_grid]]) {
+                atomic_binary_op_helper<float, float>(data, index, 1.0f, add_values);
             }
         """
         ),
