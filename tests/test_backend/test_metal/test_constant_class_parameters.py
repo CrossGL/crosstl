@@ -1,5 +1,7 @@
 """Parameters whose type is a constant, `Int<4> stride`, are read as the value that the type names."""
 
+import re
+
 import pytest
 
 import crosstl
@@ -48,8 +50,10 @@ def translate(tmp_path, source, backend="metal"):
 def test_offsets_subscripts_and_casts_read_the_value(tmp_path, head, name, suffix):
     prelude = PRELUDE.format(head=head, name=name, suffix=suffix)
     code = translate(tmp_path, prelude + LOAD)
-    assert "src += 2 * step_x + 3 * 1;" in code
-    assert "src += 2 * 4 + 3 * -3;" in code
+    # The sum of two products of integers may name its type.
+    offsets = re.sub(r"\bint\(([^()]*)\)", r"\1", code)
+    assert "src += 2 * step_x + 3 * 1;" in offsets
+    assert "src += 2 * 4 + 3 * -3;" in offsets
     assert "src += -3;" in code
     assert "src[4]" in code
     assert "float(-3)" in code
