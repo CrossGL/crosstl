@@ -43,6 +43,14 @@ def test_the_operations_change_the_64_bit_words(tmp_path, target):
     assert seen == [20, 21, 22, 23]
 
 
+@pytest.mark.parametrize("target", ["vulkan", "opengl"])
+def test_buffers_without_a_register_share_the_binding_they_get(tmp_path, target):
+    source = SOURCE.replace(" : register(u0)", "").replace(" : register(u1)", "")
+    words, _seen = _results(tmp_path, target, source, ".hlsl", [WORDS, [0] * 4])
+
+    assert words[:4] == [15, 1, 7, 3]
+
+
 def test_both_views_have_the_binding_of_the_buffer(tmp_path):
     glsl = _translate(tmp_path, SOURCE, "opengl")
 

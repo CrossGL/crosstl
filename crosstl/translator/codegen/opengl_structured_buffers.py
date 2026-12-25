@@ -8,7 +8,7 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal
 from ..resource_identity import resource_identity_marker
-from ..semantics.aliased_buffers import is_aliased_buffer
+from ..semantics.aliased_buffers import aliased_memory, is_aliased_buffer
 from ..semantics.member_placements import block_array_member_offsets
 from ..semantics.shader_records import (
     is_shader_record_buffer,
@@ -1046,6 +1046,7 @@ class OpenGLStructuredBufferMixin:
         self.glsl_hlsl_register_by_id = {}
         used_source_bindings = {}
         deferred_registers = []
+        self.aliased_bindings = {}
         # Buffers that share one memory (semantics/aliased_buffers.py) take the same binding.
         self.aliased_buffer_names = {
             self.resource_node_name(node)
@@ -1201,9 +1202,15 @@ class OpenGLStructuredBufferMixin:
     ):
         explicit_binding = self.explicit_resource_binding_index(node)
         if explicit_binding is None:
-            return self.next_available_resource_binding(
+            memory = aliased_memory(node)
+            if memory in self.aliased_bindings:
+                return self.aliased_bindings[memory]
+            binding = self.next_available_resource_binding(
                 used_bindings, binding_cursors, namespace, count
             )
+            if memory is not None:
+                self.aliased_bindings[memory] = binding
+            return binding
         node_name = self.resource_node_name(node)
         should_remap_overlap = self.should_remap_stage_entry_resource_binding_conflict(
             used_bindings,

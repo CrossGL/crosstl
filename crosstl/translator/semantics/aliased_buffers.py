@@ -52,7 +52,9 @@ from .storage_blocks import (
 __all__ = [
     "ALIASED",
     "AliasedBuffersUnsupportedError",
+    "aliased_memory",
     "is_aliased_buffer",
+    "mark_aliased",
     "share_aliased_buffers",
 ]
 
@@ -93,10 +95,7 @@ def share_aliased_buffers(program, target, source=None) -> int:
         changed += 1
         if target in _NATIVE and not any(_is_narrow(program, v) for v in together):
             for variable in together:
-                variable.attributes = [
-                    *(variable.attributes or []),
-                    A.AttributeNode(ALIASED, []),
-                ]
+                mark_aliased(variable, together[0].name)
             continue
         _Views(program, target, slot, together).write()
         # HLSL and GLSL output write these pointers on the buffer's 32-bit words at once, instead of after a refusal.
@@ -106,16 +105,44 @@ def share_aliased_buffers(program, target, source=None) -> int:
 
 def is_aliased_buffer(node) -> bool:
     """Whether the storage buffer ``node`` shares its binding, and so its memory, with another buffer."""
-    return any(
-        getattr(attribute, "name", None) == ALIASED
-        for attribute in getattr(node, "attributes", None) or []
-    )
+    return aliased_memory(node) is not None
+
+
+def aliased_memory(node):
+    """The name of the memory that the aliased buffer ``node`` shows, or ``None`` for another buffer."""
+    for attribute in getattr(node, "attributes", None) or []:
+        if getattr(attribute, "name", None) == ALIASED:
+            return attribute.arguments[0].name
+    return None
+
+
+def mark_aliased(node, memory):
+    """Mark the buffer ``node`` as a view of ``memory``, the name of its first buffer."""
+    argument = A.IdentifierNode(memory)
+    node.attributes = [
+        *(node.attributes or []),
+        A.AttributeNode(ALIASED, [argument]),
+    ]
 
 
 def _attribute_integer(variable, name):
     for attribute in getattr(variable, "attributes", None) or []:
         if attribute.name == name and len(attribute.arguments or []) == 1:
             return _literal_int(attribute.arguments[0])
+    return None
+
+
+def _slot(variable):
+    """The descriptor set and binding that the source gives ``variable``, or ``None``."""
+    binding = _attribute_integer(variable, "binding")
+    if binding is not None:
+        return _attribute_integer(variable, "set") or 0, binding
+    for attribute in getattr(variable, "attributes", None) or []:
+        # HLSL's ``[[vk::binding(binding, set)]]``.
+        if attribute.name == "vk_binding" and attribute.arguments:
+            numbers = [_literal_int(argument) for argument in attribute.arguments]
+            if None not in numbers:
+                return (numbers[1] if len(numbers) > 1 else 0), numbers[0]
     return None
 
 
@@ -134,9 +161,8 @@ def _groups(program):
     for variable in getattr(program, "global_variables", None) or []:
         if not isinstance(variable, A.VariableNode) or not _is_storage_buffer(variable):
             continue
-        binding = _attribute_integer(variable, "binding")
-        if binding is not None:
-            slot = (_attribute_integer(variable, "set") or 0, binding)
+        slot = _slot(variable)
+        if slot is not None:
             slots.setdefault(slot, []).append(variable)
     return {slot: group for slot, group in slots.items() if len(group) > 1}
 

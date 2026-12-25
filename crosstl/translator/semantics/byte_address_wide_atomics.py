@@ -22,7 +22,7 @@ from __future__ import annotations
 import copy
 
 from .. import ast as A
-from .aliased_buffers import ALIASED, is_aliased_buffer
+from .aliased_buffers import is_aliased_buffer, mark_aliased
 from .declaration_scopes import FreshNames
 from .hub_types import INT32, UINT32, HubType, call_name
 from .rewrite import call, child_slots, get_child, set_child
@@ -185,10 +185,7 @@ class _Lowering(ScopedWalker):
         if self.names is None:
             self.names = FreshNames(self.program)
         if not is_aliased_buffer(buffer):
-            buffer.attributes = [
-                *(buffer.attributes or []),
-                A.AttributeNode(ALIASED, []),
-            ]
+            mark_aliased(buffer, buffer.name)
         view = copy.copy(buffer)
         view.name = self.names.fresh(f"{buffer.name}_{_NAMES[kind]}")
         view.attributes = copy.deepcopy(buffer.attributes)

@@ -12,6 +12,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import VulkanRefusal
+from ..semantics.aliased_buffers import aliased_memory
 from .enum_utils import generic_type_parts
 from .precise_dataflow import declaration_is_precise
 from .spirv_conservative_depth import record_depth_layout
@@ -326,8 +327,15 @@ class SpirvGlobalDeclarationMixin:
             self.used_resource_bindings.add(key)
             return descriptor_set, explicit_binding
 
+        memory = aliased_memory(node)
+        if memory in self.aliased_slots:
+            self.aliased_buffer_names.add(node.name)
+            return self.aliased_slots[memory]
         binding = self.next_available_resource_binding(descriptor_set)
         self.used_resource_bindings.add((descriptor_set, binding))
+        if memory is not None:
+            self.aliased_buffer_names.add(node.name)
+            self.aliased_slots[memory] = (descriptor_set, binding)
         return descriptor_set, binding
 
     def resource_descriptor_set(self, node: VariableNode) -> int:

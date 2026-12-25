@@ -179,3 +179,20 @@ def test_spirv_modules_with_aliased_buffers(tmp_path, target):
     code = crosstl.translate(str(assembly), backend=target, format_output=False)
 
     assert "asfloat(" in code or "bitcast<f32>(" in code
+
+
+@pytest.mark.parametrize("target", ["vulkan", "slang"])
+def test_vk_binding_attributes_of_hlsl(tmp_path, target):
+    source = """[[vk::binding(1)]] RWStructuredBuffer<uint> a;
+[[vk::binding(1)]] RWStructuredBuffer<float4> b;
+[[vk::binding(0)]] RWStructuredBuffer<uint> outp;
+[numthreads(4, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    outp[id.x] = asuint(b[id.x].y) + a[id.x];
+}
+"""
+    words = [i * 77 for i in range(16)]
+
+    outp, _ = views._results(tmp_path, target, source, ".hlsl", [[0] * 4, words])
+
+    assert outp == [words[4 * i + 1] + words[i] for i in range(4)]

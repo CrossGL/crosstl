@@ -271,7 +271,7 @@ class SpirvTypeConstantMixin:
         self.binding_occupants = {}
         self.shared_binding_nodes = set()
         self.aliased_buffer_names = set()
-        self.aliased_slots = set()
+        self.aliased_slots = {}
         # Descriptor slots of resources bound by HLSL register or vk::binding, by node id.
         self.hlsl_descriptor_slots = {}
         # Descriptor slots of the current entry point's buffer/texture/sampler parameters, by parameter name.

@@ -27,7 +27,7 @@ Resource and Descriptor Type Correspondence"), and DXC emits that layout for thi
 from __future__ import annotations
 
 from ..refusals import VulkanRefusal
-from ..semantics.aliased_buffers import is_aliased_buffer
+from ..semantics.aliased_buffers import aliased_memory, is_aliased_buffer
 from ..semantics.descriptor_heaps import HEAP_ATTRIBUTE
 from .glsl_hlsl_resources import HlslRegisterOverlapError
 from .spirv_argument_tables import argument_table_index, place_argument_table_slots
@@ -165,9 +165,10 @@ def reserve_exact_binding(codegen, key, node, name):
         # Buffers that share one memory (semantics/aliased_buffers.py) all take its slot.
         shared.add(id(node))
         codegen.aliased_buffer_names.add(name)
-        if key in codegen.reserved_resource_bindings and key in codegen.aliased_slots:
+        memory = aliased_memory(node)
+        if codegen.aliased_slots.get(memory) == key:
             return
-        codegen.aliased_slots.add(key)
+        codegen.aliased_slots[memory] = key
     if key in codegen.reserved_resource_bindings:
         claim = occupants.get(key)
         rivals = (
