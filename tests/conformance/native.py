@@ -144,6 +144,17 @@ def execute_metal(job):
         if buffer is None:
             raise RuntimeError("Metal buffer allocation failed")
         buffers.append((binding, buffer, filename))
+    sizes = []
+    for record in job.get("sizes", ()):
+        # The number of units the bound buffer holds, as the artifact's size buffer declares them.
+        measured = next(b for slot, b, _ in buffers if slot == record["of"])
+        data = struct.pack("<I", measured.length() // record["unit"])
+        buffer = device.newBufferWithBytes_length_options_(
+            data, len(data), Metal.MTLResourceStorageModeShared
+        )
+        if buffer is None:
+            raise RuntimeError("Metal size buffer allocation failed")
+        sizes.append((record["slot"], buffer))
     block, data = _constants(job, "uniform")
     constants = None
     if block is not None:
@@ -157,6 +168,8 @@ def execute_metal(job):
     encoder.setComputePipelineState_(pipeline)
     for binding, buffer, _ in buffers:
         encoder.setBuffer_offset_atIndex_(buffer, 0, binding)
+    for slot, buffer in sizes:
+        encoder.setBuffer_offset_atIndex_(buffer, 0, slot)
     if constants is not None:
         encoder.setBuffer_offset_atIndex_(constants, 0, block["slot"])
     # Held until the command buffer completes.

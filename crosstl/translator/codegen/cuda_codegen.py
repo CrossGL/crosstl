@@ -6,6 +6,7 @@ from ..ast import (
     IdentifierNode,
     MemberAccessNode,
     PointerAccessNode,
+    PointerReinterpretNode,
     RayQueryOpNode,
     RayTracingOpNode,
     StructNode,
@@ -1486,6 +1487,8 @@ class CudaCodeGen(
             member_type = self.member_access_member_type(node)
             if member_type is not None:
                 return member_type
+        if isinstance(node, PointerReinterpretNode):
+            return f"ptr<{self.type_name_string(node.target_type.pointee_type)}>"
         if isinstance(node, PointerAccessNode):
             member_type = self.pointer_access_member_type(node)
             if member_type is not None:
