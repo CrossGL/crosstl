@@ -198,10 +198,8 @@ class _Layouts(ViewWords):
     def _merged(self, scalar, written):
         """The new value of ``scalar``, whose bytes the scalars ``written`` cover in whole or in part."""
         if scalar.bits == 64:
-            if {w.bits for w in written} != {32}:
-                raise _ViewError("a part of a 64-bit value")
             words = [
-                self._word_of([scalar, *written][::-1], scalar.offset + step)
+                self._written_word(scalar, written, scalar.offset + step)
                 for step in (0, 4)
             ]
             if scalar.kind == "f":
@@ -209,8 +207,9 @@ class _Layouts(ViewWords):
             joined = f"(uint64({words[0]}) | (uint64({words[1]}) << 32))"
             return joined if scalar.kind == "u" else f"int64({joined})"
         word = scalar.offset // 4 * 4
-        if len(written) == 1 and written[0].offset <= scalar.offset:
-            part = written[0]
+        part = written[0]
+        beginning = part.offset == scalar.offset and part.end < scalar.end
+        if len(written) == 1 and part.offset <= scalar.offset and not beginning:
             if part.bits == 64 or part.end < scalar.end:
                 text = self._word_of(written, scalar.offset)
                 if part.bits != 64:
@@ -222,13 +221,23 @@ class _Layouts(ViewWords):
             return _narrow(scalar, text, 8 * (scalar.offset - word))
         if scalar.bits != 32:
             raise _ViewError("a value across two others")
-        mask = sum(
-            ((1 << w.bits) - 1) << (8 * (w.offset - scalar.offset)) for w in written
+        return _from_bits(
+            scalar.kind, self._written_word(scalar, written, scalar.offset)
         )
-        text = self._word_of(written, scalar.offset)
-        if mask != 0xFFFFFFFF:
-            text = f"(({_bits_text(scalar)} & {0xFFFFFFFF ^ mask}u) | {text})"
-        return _from_bits(scalar.kind, text)
+
+    def _written_word(self, scalar, written, start):
+        """The ``uint`` text of the four bytes of ``scalar`` at ``start`` after the store of ``written``."""
+        parts = [w for w in written if w.end > start and w.offset < start + 4]
+        if not parts:
+            return self._word_of([scalar], start)
+        text = self._word_of(parts, start)
+        if any(w.bits == 64 for w in parts):
+            return text
+        mask = sum(((1 << w.bits) - 1) << (8 * (w.offset - start)) for w in parts)
+        if mask == 0xFFFFFFFF:
+            return text
+        kept = self._word_of([scalar], start)
+        return f"(({kept} & {0xFFFFFFFF ^ mask}u) | {text})"
 
     def _name(self, action, shape, joint, memory_shape, offset):
         at = f"_at_{offset}" if offset else ""
@@ -274,6 +283,8 @@ def _bits_text(scalar):
         return {"f": "asuint({})", "i": "uint({})", "u": "{}"}[kind].format(text)
     if kind == "f":
         return f"(packHalf2x16(vec2(float({text}), 0.0)) & 65535u)"
+    if kind == "bf":
+        return f"uint(as_type<ushort>({text}))"
     return f"(uint({text}) & {(1 << bits) - 1}u)"
 
 
@@ -294,6 +305,8 @@ def _narrow(scalar, word, shift):
         return f"({part} != 0u)"
     if kind == "f":
         return f"float16(unpackHalf2x16({part}).x)"
+    if kind == "bf":
+        return f"as_type<bfloat>(uint16({part}))"
     return f"{name}({part})"
 
 
@@ -344,7 +357,9 @@ class _Views(ScopedWalker):
             self.scope.push()
         for field, key in child_slot_list(node):
             child = get_child(node, field, key)
-            replacement = self._lowered(child)
+            # An assignment that has no form keeps its target: a value read there cannot be assigned to.
+            assigned = isinstance(node, A.AssignmentNode) and field == "target"
+            replacement = None if assigned else self._lowered(child)
             if replacement is not None:
                 replacement.source_location = getattr(child, "source_location", None)
                 set_child(node, field, key, replacement)

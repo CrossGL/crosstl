@@ -1,0 +1,6 @@
+- An optional Metal buffer argument without a number of its own (`[[function_constant(has_mask)]]` alone) gets the next buffer index, as in Metal. GLSL output of candle's attention kernels did not declare such arguments, and WGSL output gave them no binding.
+- Metal `threadgroup` arrays with the initializer `{0}` are plain shared memory in every target. GLSL and Slang compilers rejected the output, and CUDA and HIP output gave each thread its own array.
+- Another initial value of a `threadgroup` or `workgroup` variable is refused with `project.translate.workgroup-initializer-unsupported`. HLSL, GLSL and SPIR-V output left the value out, and CUDA, HIP and Rust output made the variable private. The ignored initializer of an HLSL `groupshared` variable is left out for every target.
+- Stores through a pointer to a narrower type, such as `((thread uchar*)&word)[0] = 1`, write only their bytes of a local variable in HLSL and SPIR-V output.
+- Loops that declare several variables no longer stop the translation of kernels with pointers in structures or CUDA warp functions.
+- HLSL output of a kernel whose own shared arrays take all 32,768 bytes that Direct3D allows can use `simdgroup_index_in_threadgroup`.

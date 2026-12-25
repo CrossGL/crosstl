@@ -497,7 +497,12 @@ class WarpLegalizer:
         tainted = self.tainted
         uniform = not self.divergent_exit(node.body)
         self.scope.push()
-        if isinstance(node, A.ForNode) and node.init is not None:
+        if isinstance(node, A.ForNode) and isinstance(node.init, list):
+            for part in node.init:
+                self.forbid(part, "one of several loop variables")
+                self.statement(part)
+                uniform = uniform and self.is_uniform_statement(part)
+        elif isinstance(node, A.ForNode) and node.init is not None:
             init = self.statement(node.init)
             prelude, node.init = init[:-1], init[-1]
             uniform = uniform and self.is_uniform_statement(node.init)

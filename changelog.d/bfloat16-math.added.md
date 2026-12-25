@@ -1,0 +1,1 @@
+- Math functions of bfloat16 values that HLSL, GLSL, SPIR-V, WGSL or Slang lack, such as `clamp`, `mix`, `rint` or `copysign`, are computed in `float` and rounded. MLX's `gemv` and `dot` kernels for bfloat16 translate to HLSL and SPIR-V.

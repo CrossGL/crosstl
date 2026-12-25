@@ -40,6 +40,7 @@ from ..MetalAst import (
 from ..ordered_atomics import fenced_atomic_statement
 from ..pointer_return_handles import returns_whole_buffer_parameters
 from ..sparse_color import import_sparse_color_assignment
+from ..threadgroup_initializers import without_threadgroup_zero
 from ..vote_masks import vote_mask_default_initializer
 
 # Attributes of a kernel, mesh or object function whose argument is an integral constant expression.
@@ -505,7 +506,7 @@ class MetalFunctionMixin:
 
     def generate_function_body(self, body, indent=0, is_main=False):
         code = ""
-        for stmt in body:
+        for stmt in map(without_threadgroup_zero, body):
             code += "    " * indent
             fenced_atomic = fenced_atomic_statement(self, stmt, indent, is_main)
             if fenced_atomic is not None:

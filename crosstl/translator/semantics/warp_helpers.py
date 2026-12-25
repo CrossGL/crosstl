@@ -335,7 +335,12 @@ class HelperInliner:
         if isinstance(node, (A.ForNode, A.WhileNode, A.DoWhileNode)):
             prelude = []
             self.scope.push()
-            if isinstance(node, A.ForNode) and node.init is not None:
+            if isinstance(node, A.ForNode) and isinstance(node.init, list):
+                for part in node.init:
+                    self.forbid(part, "one of several loop variables")
+                    if isinstance(part, A.VariableNode):
+                        self.scope.declare(part.name, part.var_type)
+            elif isinstance(node, A.ForNode) and node.init is not None:
                 init = self.statement(node.init, stack)
                 prelude, node.init = init[:-1], init[-1]
             for field in ("condition", "update"):
