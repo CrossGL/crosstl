@@ -40,11 +40,16 @@ from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .cuda_componentwise_math import componentwise_math_result_type
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
+from .cuda_hip_array_returns import array_call_declaration, returned_array_type
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
 from .cuda_matrix_types import matrix_expression_type
 from .cuda_reserved_names import rename_reserved_program_names
-from .cuda_subscripts import matrix_column_type
+from .cuda_storage_texel_buffers import (
+    CudaStorageTexelBufferMixin,
+    storage_texel_buffer_type,
+)
+from .cuda_subscripts import matrix_column_type, matrix_product_assignment
 from .cuda_surface_texels import CudaSurfaceTexelMixin
 from .cuda_texel_buffers import (
     TEXEL_BUFFER_QUERY_SPEC,
@@ -172,6 +177,7 @@ class HipCodeGen(
     HipVectorTypeMixin,
     HipTextureMixin,
     CudaTexelBufferMixin,
+    CudaStorageTexelBufferMixin,
     CudaSurfaceTexelMixin,
     HipBufferCallMixin,
     HipBufferMetadataMixin,
@@ -481,7 +487,9 @@ class HipCodeGen(
 
         if hasattr(node, "return_type"):
             self.current_function_return_type = node.return_type
-            return_type = self.map_type(node.return_type)
+            return_type = returned_array_type(self, node.return_type) or self.map_type(
+                node.return_type
+            )
         else:
             self.current_function_return_type = "void"
             return_type = "void"
@@ -617,6 +625,11 @@ class HipCodeGen(
             declaration = f"{' '.join(qualifiers)} {declaration}"
 
         if initial_value is not None:
+            array_call = array_call_declaration(
+                self, node.name, declaration, initial_value
+            )
+            if array_call is not None:
+                return array_call
             array_initializer = generate_cpp_array_initializer(
                 self, initial_value, var_type
             )
@@ -646,6 +659,9 @@ class HipCodeGen(
             )
         if diagnostic is not None:
             return diagnostic
+        product = matrix_product_assignment(self, node.left, node.right, operator)
+        if product is not None:
+            return self.format_assignment_expression(product)
         # C++ has no floating %=; x = x % y lowers the remainder through fmodf.
         remainder = float_remainder_assignment(
             node.left,
@@ -765,6 +781,9 @@ class HipCodeGen(
 
     def generate_resource_call(self, func_name, raw_args, args):
         handled = self.texel_buffer_call(func_name, raw_args, args)
+        if handled is not UNHANDLED:
+            return handled
+        handled = self.storage_texel_buffer_call(func_name, raw_args, args)
         if handled is not UNHANDLED:
             return handled
 
@@ -1034,6 +1053,9 @@ class HipCodeGen(
         base_type = self.resource_base_type(type_name)
         if sampled_texel_buffer_type(base_type) is not None:
             return dict(TEXEL_BUFFER_QUERY_SPEC)
+        if storage_texel_buffer_type(base_type) is not None:
+            # The descriptor of a storage texel buffer holds its size.
+            return None
         if isinstance(base_type, str) and base_type.startswith(
             ("isampler", "usampler")
         ):

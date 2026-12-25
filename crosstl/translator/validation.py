@@ -330,6 +330,7 @@ STORAGE_IMAGE_TYPE_NAMES = frozenset(
         "imagecubearray",
         "image2darray",
         "image2dms",
+        "image2drect",
         "image2dmsarray",
         "imagebuffer",
         "iimage1d",
@@ -340,6 +341,7 @@ STORAGE_IMAGE_TYPE_NAMES = frozenset(
         "iimagecubearray",
         "iimage2darray",
         "iimage2dms",
+        "iimage2drect",
         "iimage2dmsarray",
         "iimagebuffer",
         "uimage1d",
@@ -350,6 +352,7 @@ STORAGE_IMAGE_TYPE_NAMES = frozenset(
         "uimagecubearray",
         "uimage2darray",
         "uimage2dms",
+        "uimage2drect",
         "uimage2dmsarray",
         "uimagebuffer",
     }

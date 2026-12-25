@@ -5920,7 +5920,7 @@ class TestCudaCodeGen:
         assert "uint a = min(x, 32u);" in cuda_code
         assert "int b = max(y, 3);" in cuda_code
         assert "uint mixed = min(static_cast<unsigned int>(y), 32u);" in cuda_code
-        assert "double wide = fmax(d, 2.0f);" in cuda_code
+        assert "double wide = fmax(d, static_cast<double>(2.0f));" in cuda_code
         assert "float narrow = fminf(f, 1.0f);" in cuda_code
         # int64_t is long on LP64 Linux, so both operands are cast to one type.
         assert (
@@ -20919,7 +20919,8 @@ class TestCudaCodeGen:
         assert "__constant__" in cuda_code
         assert "__constant__ float4x4 viewProjection;" in cuda_code
         assert "__constant__ float3 cameraPosition;" in cuda_code
-        assert "__constant__ float time;" in cuda_code
+        # <time.h> declares a function time.
+        assert "__constant__ float global_time;" in cuda_code
         assert "__constant__ int frameCount;" in cuda_code
         assert (
             "// CrossGL resource metadata: name=SceneParams kind=cbuffer set=0 "

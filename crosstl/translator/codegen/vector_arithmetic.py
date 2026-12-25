@@ -1742,7 +1742,15 @@ class VectorArithmeticMixin:
         if "bool" in scalar_types:
             return None
         if "double" in scalar_types:
-            return self.format_scalar_min_max(func_name, "double", *args)
+            # NVCC's mixed overloads of fmin and fmax are host functions only.
+            return self.format_scalar_min_max(
+                func_name,
+                "double",
+                *(
+                    arg if spelling == "double" else f"static_cast<double>({arg})"
+                    for spelling, arg in zip((left_spelling, right_spelling), args)
+                ),
+            )
         if "float" in scalar_types:
             return self.format_scalar_min_max(func_name, "float", *args)
         if None in scalar_types:

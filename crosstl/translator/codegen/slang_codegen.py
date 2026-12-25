@@ -165,6 +165,10 @@ from .slang_resource_memory import (
 from .slang_scalar_buffers import slang_scalar_buffer_type
 from .slang_semantics import SlangSemanticsMixin
 from .slang_shader_records import slang_shader_record_declaration
+from .slang_signed_constants import (
+    mark_signed_specialization_reads,
+    signed_specialization_read,
+)
 from .slang_stage_attributes import SlangStageAttributesMixin
 from .slang_stage_interface import SlangStageInterfaceMixin
 from .slang_stage_parameters import SlangStageParametersMixin
@@ -487,6 +491,8 @@ class SlangCodeGen(
             # HLSL 6.9's MaybeReorderThread is Slang's ReorderThread; Slang declares the HLSL name for HLSL only.
             "MaybeReorderThread": "ReorderThread",
             "dx::MaybeReorderThread": "ReorderThread",
+            # HLSL 6.10's break point is Slang's debugBreak.
+            "DebugBreak": "debugBreak",
         }
 
     def indent(self):
@@ -526,6 +532,7 @@ class SlangCodeGen(
         # Slang declares RWStructuredBuffer.IncrementCounter for its HLSL target only (hlsl.meta.slang
         # [require(hlsl)]), so the counter is an explicit buffer, as DXC binds it for SPIR-V.
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
+        mark_signed_specialization_reads(ast)
         self.slang_foreign_type_names = set()
         try:
             code = self.generate_program(ast)
@@ -956,8 +963,11 @@ class SlangCodeGen(
             if str(getattr(attr, "name", "")).lower() in (
                 "ray_payload_read",
                 "ray_payload_write",
+                "max_total_threads_per_threadgroup",
+                "max_total_threadgroups_per_mesh_grid",
             ):
                 # HLSL shader model 6.7 payload access qualifiers; Slang declares a ray payload as a plain struct.
+                # Metal's limits only bound the sizes that numthreads and DispatchMesh fix.
                 continue
             if (
                 self.is_resource_format_attribute(attr)
@@ -1744,7 +1754,7 @@ class SlangCodeGen(
                 refusal = slang_unbound_builtin_refusal(self, name)
                 if refusal is not None:
                     return refusal
-            return name
+            return signed_specialization_read(node, name)
         elif isinstance(node, LiteralNode):
             return self.generate_literal(node)
         elif isinstance(node, ExpressionStatementNode):
@@ -1805,6 +1815,13 @@ class SlangCodeGen(
             "memoryBarrierImage": "DeviceMemoryBarrier",
             "memoryBarrier": "AllMemoryBarrier",
             "allMemoryBarrier": "AllMemoryBarrier",
+            "subgroupBarrier": "AllMemoryBarrierWithWaveSync",
+            "subgroupExecutionBarrier": "GroupMemoryBarrierWithWaveSync",
+            # Slang has no fence of subgroup scope alone. A fence of a wider scope orders at least as much.
+            "subgroupMemoryBarrier": "AllMemoryBarrier",
+            "subgroupMemoryBarrierShared": "GroupMemoryBarrier",
+            "subgroupMemoryBarrierBuffer": "DeviceMemoryBarrier",
+            "subgroupMemoryBarrierImage": "DeviceMemoryBarrier",
         }.get(callee)
 
     def generate_slang_wave_op_expression(self, node):

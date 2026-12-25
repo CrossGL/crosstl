@@ -77,9 +77,8 @@ def _expected(x):
     )
 
 
-@pytest.mark.parametrize("backend", list(RUNS))
-def test_a_pointer_to_one_object_reaches_it(tmp_path, backend):
-    code = _translate(tmp_path, backend, BODY)
+def _run(tmp_path, backend, body, values):
+    code = _translate(tmp_path, backend, body)
     command = RUNS[backend]
     if shutil.which(command[0]) is None:
         pytest.skip(f"{command[0]} is not installed")
@@ -91,9 +90,22 @@ def test_a_pointer_to_one_object_reaches_it(tmp_path, backend):
     else:
         command = [*command, str(shader), "-o"]
     run_tool([*command, str(binary)])
+    return run_compute(tmp_path, binary, [("f", values), ("f", [0.0] * 3)])[1]
+
+
+@pytest.mark.parametrize("backend", list(RUNS))
+def test_a_pointer_to_one_object_reaches_it(tmp_path, backend):
     values = [1.0, 2.0, 5.0]
-    result = run_compute(tmp_path, binary, [("f", values), ("f", [0.0] * 3)])
-    assert result[1] == [_expected(x) for x in values]
+    result = _run(tmp_path, backend, BODY, values)
+    assert result == [_expected(x) for x in values]
+
+
+@pytest.mark.parametrize("backend", list(RUNS))
+def test_two_pointers_to_one_object_write_it(tmp_path, backend):
+    body = "    both(&item, &item); o[t] = float(item.count);"
+    values = [1.0, 2.0, 5.0]
+    result = _run(tmp_path, backend, body, values)
+    assert result == [(x + 1) * 2 for x in values]
 
 
 def test_the_object_is_written_in_place_of_the_pointer(tmp_path):
@@ -111,9 +123,8 @@ def test_the_object_is_written_in_place_of_the_pointer(tmp_path):
     [
         "    thread Item* p = &item; if (t > 1) { p = &items[1]; } o[t] = float(p->count);",
         "    thread Item* p = &item; p += 1; o[t] = float(p->count);",
-        "    both(&item, &item); o[t] = float(item.count);",
     ],
-    ids=["reassigned", "moved", "one-object-twice"],
+    ids=["reassigned", "moved"],
 )
 def test_a_pointer_that_is_no_name_of_one_object_is_refused(tmp_path, backend, body):
     with pytest.raises(ValueError):

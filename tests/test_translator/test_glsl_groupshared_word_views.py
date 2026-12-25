@@ -16,9 +16,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.pointer_reinterpret import (
-    PointerReinterpretationError,
-)
 
 HALF_TILE = """
 shader main {
@@ -182,12 +179,14 @@ def test_views_of_another_width_compile(tmp_path, element, view):
     "element, view",
     [("uint", "float"), ("int", "float"), ("float", "int")],
 )
-def test_same_width_views_of_another_type_still_refuse(tmp_path, element, view):
+def test_same_width_views_of_another_type_compile(tmp_path, element, view):
     source = VIEW_TEMPLATE.replace("ELEMENT", element).replace("VIEW", view)
-    with pytest.raises(PointerReinterpretationError) as raised:
-        _translate(tmp_path, source)
+    glsl = _translate(tmp_path, source)
 
-    assert raised.value.reason == "workgroup-view-type-change"
+    # A lane is a whole word, so the array keeps its length.
+    assert re.search(r"shared (u?int|float) tile\[128\];", glsl)
+    assert "atomicAnd(" not in glsl
+    _glslang(tmp_path, glsl)
 
 
 METAL_REPRODUCER = """#include <metal_stdlib>
@@ -252,7 +251,7 @@ ESCAPES = {
 
 
 @pytest.mark.parametrize("helper, use", ESCAPES.values(), ids=list(ESCAPES))
-def test_unsupported_uses_still_refuse(tmp_path, helper, use):
+def test_views_that_leave_the_kernel_or_move_compile(tmp_path, helper, use):
     source = f"""
 shader main {{
     {helper}
@@ -268,7 +267,9 @@ shader main {{
     }}
 }}
 """
-    with pytest.raises(PointerReinterpretationError) as raised:
-        _translate(tmp_path, source)
+    glsl = _translate(tmp_path, source)
 
-    assert raised.value.reason == "workgroup-view-type-change"
+    assert "shared uint tile[64];" in glsl
+    assert "atomicAnd(" in glsl and "atomicOr(" in glsl
+    assert "output_[" in glsl and " view" not in glsl
+    _glslang(tmp_path, glsl)

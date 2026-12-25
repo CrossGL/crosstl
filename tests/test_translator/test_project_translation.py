@@ -724,6 +724,10 @@ def test_project_package_exposes_public_api_surface():
         "RuntimeVerificationError",
         "VulkanComputeRuntime",
         "VulkanRuntimeParityAdapter",
+        "CudaComputeRuntime",
+        "CudaRuntimeParityAdapter",
+        "HipComputeRuntime",
+        "HipRuntimeParityAdapter",
         "WebGPUComputeRuntime",
         "WebGPURuntimeParityAdapter",
         "build_runtime_artifact_manifest",
@@ -7752,7 +7756,7 @@ def test_translate_project_lowers_hlsl_texture_sampling_pair_to_graphics_targets
     assert "OpImageSampleImplicitLod" in vulkan
     assert "WARNING: SPIR-V builtin gl_Position" not in vulkan
 
-    assert "# CrossGL resource bindings" in mojo
+    assert "# CrossGL resources" in mojo
     assert "# CrossGL resource placeholders" not in mojo
     assert (
         "# CrossGL resource metadata: name=g_texture kind=texture set=0 "
@@ -7762,8 +7766,9 @@ def test_translate_project_lowers_hlsl_texture_sampling_pair_to_graphics_targets
         "# CrossGL resource metadata: name=g_sampler kind=sampler set=0 "
         "binding=0 binding_source=explicit register=s0"
     ) in mojo
-    assert "var g_texture: Texture2D = Texture2D(0, 0)" in mojo
-    assert "var g_sampler: Sampler = Sampler(0, 0)" in mojo
+    assert (
+        "def PSMain(input: PSInput, g_texture: Texture2D, g_sampler: Sampler)" in mojo
+    )
     assert "return sample_sampler(g_texture, g_sampler, input.uv)" in mojo
     assert not [
         diagnostic
@@ -9449,21 +9454,21 @@ def test_translate_project_reports_directx_resource_pointer_array_contract(tmp_p
             using namespace metal;
 
             void select_row(
-                const device float* input,
-                device float* output,
+                device atomic_uint* input,
+                device atomic_uint* other,
                 int selected) {
-              const device float* rows[2];
+              device atomic_uint* rows[2];
               for (int i = 0; i < 2; ++i) {
-                rows[i] = input + i * 4;
+                rows[i] = i == 0 ? input : other;
               }
-              output[0] = rows[selected][0];
+              atomic_fetch_add_explicit(rows[selected], 1, memory_order_relaxed);
             }
 
             kernel void pointer_array(
-                const device float* input [[buffer(0)]],
-                device float* output [[buffer(1)]],
-                constant int& selected [[buffer(2)]]) {
-              select_row(input, output, selected);
+                device atomic_uint* input [[buffer(0)]],
+                constant int& selected [[buffer(2)]],
+                device atomic_uint* other [[buffer(3)]]) {
+              select_row(input, other, selected);
             }
             """).strip(),
         encoding="utf-8",
@@ -9498,9 +9503,8 @@ def test_translate_project_reports_directx_resource_pointer_array_contract(tmp_p
         "resourcePointerArray": {
             "addressSpace": "device",
             "array": "rows",
-            "backingRoot": "input",
             "function": "select_row",
-            "reason": "index-unproven",
+            "reason": "backing-contract-unproven",
         },
         "sourcePath": "pointer_array.metal",
         "targetArtifact": "translated/directx/pointer_array.hlsl",
@@ -9646,10 +9650,10 @@ def test_translate_project_reports_directx_dynamic_workgroup_pointer_backing(tmp
                     layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
 
                     void main(uint lid @ gl_LocalInvocationIndex) {
-                        threadgroup float left[8];
-                        threadgroup float right[8];
-                        threadgroup float* selected = (lid == 0u) ? left : right;
-                        selected[0] = 1.0;
+                        threadgroup atomic_uint left[8];
+                        threadgroup atomic_uint right[8];
+                        threadgroup atomic_uint* selected = (lid == 0u) ? left : right;
+                        atomicAdd(selected[0], 1u);
                     }
                 }
             }
@@ -16828,7 +16832,7 @@ def test_translate_project_reports_unsupported_concrete_metal_sizeof(tmp_path):
     (repo / "aggregate_size.metal").write_text(
         textwrap.dedent("""
             struct Payload {
-                alignas(16) float value;
+                device float* value;
             };
 
             kernel void payload_size(device int* output [[buffer(0)]]) {
@@ -17507,10 +17511,8 @@ def test_metal_project_materialization_propagates_local_constexpr_extents(
     assert "load_vector_float_16(source, values);" in materialized.text
     assert "load_vector_float_values_per_thread" not in materialized.text
     assert not re.search(r"values\s*\[\s*values_per_thread\s*\]", materialized.text)
-    grouped_stride = "i += (128 /(32 /((32*32)/(128))))"
-    ungrouped_stride = "i += 128 / 32 /(32*32)/(128)"
-    assert grouped_stride in materialized.text
-    assert ungrouped_stride not in materialized.text
+    # 128 / (32 / ((32 * 32) / 128)), each argument grouped before it is divided.
+    assert "i += 32)" in materialized.text
 
 
 def test_translate_project_materializes_helper_arguments_from_local_type_aliases(
@@ -21190,10 +21192,10 @@ def test_translate_project_rust_option_helpers_lower_to_opengl_compute(tmp_path)
     )
 
     assert payload["summary"]["translatedCount"] == 1
-    assert "struct Option_u32" in opengl_output
-    assert "Option_u32 collatz(uint n)" in opengl_output
-    assert "uint value = unwrap_Some_u32(item);" in opengl_output
-    assert "(item.variant == Option_None)" in opengl_output
+    assert "struct Option_uint" in opengl_output
+    assert "Option_uint collatz(uint n)" in opengl_output
+    assert "uint value = item.value;" in opengl_output
+    assert "&& item.is_some)" in opengl_output
     assert "Option<" not in opengl_output
     assert "Option::" not in opengl_output
     assert re.search(r"\bSome\s*\(", opengl_output) is None
@@ -21269,7 +21271,7 @@ def test_translate_project_rust_gpu_storage_buffer_declares_opengl_ssbo(tmp_path
     assert "void main()" in opengl_output
     assert (
         "prime_indices[index] = "
-        "collatz_unwrap_or(prime_indices[index], 4294967295u);"
+        "Option_uint_unwrap_or(collatz(prime_indices[index]), 4294967295u);"
     ) in opengl_output
     assert "prime_indices[" in opengl_output
     assert "uint prime_indices[]" not in opengl_output.split("void main()", 1)[1]
@@ -21342,7 +21344,7 @@ def test_translate_project_rust_gpu_storage_buffer_declares_directx_resource(
     assert "void CSMain(uint3 id : SV_DispatchThreadID)" in directx_output
     assert (
         "prime_indices[index] = "
-        "collatz_unwrap_or(prime_indices[index], 4294967295u);"
+        "Option_uint_unwrap_or(collatz(prime_indices[index]), 4294967295u);"
     ) in directx_output
     assert "uint prime_indices[]" not in directx_output
     assert re.search(r"void CSMain\([^)]*prime_indices", directx_output) is None
@@ -21395,17 +21397,14 @@ def test_translate_project_rust_option_helpers_lower_to_directx_compute(tmp_path
 
     assert payload["summary"]["translatedCount"] == 1
     assert payload["diagnostics"] == []
-    assert "struct Option_u32" in directx_output
-    assert "Option_u32 Option_u32_Some_make(uint payload0)" in directx_output
-    assert "Option_u32 Option_u32_Absent_make()" in directx_output
-    assert "bool is_Some_u32(Option_u32 item)" in directx_output
-    assert "uint unwrap_Some_u32(Option_u32 item)" in directx_output
-    assert "Option_u32 collatz(uint n)" in directx_output
-    assert "uint read_option(Option_u32 item)" in directx_output
-    assert "return Option_u32_Absent_make();" in directx_output
-    assert "return Option_u32_Some_make(n);" in directx_output
-    assert "uint value = unwrap_Some_u32(item);" in directx_output
-    assert "(item.variant == Option_Absent)" in directx_output
+    assert "struct Option_uint" in directx_output
+    assert "Option_uint collatz(uint n)" in directx_output
+    assert "uint read_option(Option_uint item)" in directx_output
+    assert ".is_some = false;" in directx_output
+    assert ".is_some = true;" in directx_output
+    assert ".value = n;" in directx_output
+    assert "uint value = item.value;" in directx_output
+    assert "&& item.is_some)" in directx_output
     assert "Option<" not in directx_output
     assert "Option::" not in directx_output
     assert re.search(r"\bSome\s*\(", directx_output) is None
@@ -21464,16 +21463,14 @@ def test_translate_project_rust_option_helpers_lower_to_wgsl_compute(tmp_path):
     if shutil.which("naga"):
         assert validation["validation"]["toolchainRuns"][0]["status"] == "ok"
     assert payload["summary"]["translatedCount"] == 1
-    assert "struct Option_u32" in wgsl_output
-    assert "fn Option_u32_Some_make(payload0: u32) -> Option_u32" in wgsl_output
-    assert "fn Option_u32_None_make() -> Option_u32" in wgsl_output
-    assert "fn collatz(n: u32) -> Option_u32" in wgsl_output
-    assert "fn read_option(item: Option_u32) -> u32" in wgsl_output
-    assert "return Option_u32_None_make();" in wgsl_output
-    assert "return Option_u32_Some_make(n);" in wgsl_output
-    assert "var value: u32 = item.Some_0;" in wgsl_output
-    assert "(item.variant == Option_None)" in wgsl_output
-    assert "return u32(0);" in wgsl_output
+    assert "struct Option_uint" in wgsl_output
+    assert "fn collatz(n: u32) -> Option_uint" in wgsl_output
+    assert "fn read_option(item: Option_uint) -> u32" in wgsl_output
+    assert "return Option_uint(false, 0u);" in wgsl_output
+    assert "return Option_uint(true, n);" in wgsl_output
+    assert "var value: u32 = item.value;" in wgsl_output
+    assert "&& item.is_some)" in wgsl_output
+    assert "return 0u;" in wgsl_output
     assert "Option<" not in wgsl_output
     assert "Option::" not in wgsl_output
     assert re.search(r"\bSome\s*\(", wgsl_output) is None
@@ -53209,7 +53206,7 @@ def test_translate_project_parses_generic_metal_pointer_reinterpretation(tmp_pat
     }
 
 
-def test_translate_project_reports_reinterpreted_pointer_writes(tmp_path):
+def test_translate_project_writes_reinterpreted_pointers_by_word(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "reinterpret_write.metal").write_text(
@@ -53234,31 +53231,12 @@ def test_translate_project_reports_reinterpreted_pointer_writes(tmp_path):
         format_output=False,
     ).to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 2
-    assert all(artifact["status"] == "failed" for artifact in payload["artifacts"])
-    diagnostics = [
-        diagnostic
-        for diagnostic in payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.pointer-reinterpret-unsupported"
-    ]
-    assert {diagnostic["target"] for diagnostic in diagnostics} == {
-        "directx",
-        "opengl",
-    }
-    for diagnostic in diagnostics:
-        assert diagnostic["missingCapabilities"] == ["pointer.reinterpretation"]
-        details = diagnostic["details"]
-        assert details["sourcePath"] == "reinterpret_write.metal"
-        assert details["targetArtifact"]
-        assert details["pointerReinterpretation"] == {
-            "access": "write",
-            "addressSpace": "storage",
-            "alignment": 1,
-            "reason": "write-requires-byte-address-storage",
-            "sourceType": "uint",
-            "targetType": "uint8",
-        }
+    assert payload["summary"]["translatedCount"] == 2, payload["diagnostics"]
+    assert payload["summary"]["failedCount"] == 0
+    exchange = {"directx": "InterlockedOr(words[", "opengl": "atomicOr(words["}
+    for artifact in payload["artifacts"]:
+        code = (repo / artifact["path"]).read_text(encoding="utf-8")
+        assert exchange[artifact["target"]] in code
 
 
 def test_translate_project_preserves_qualified_metal_storage_pointer_view(tmp_path):
@@ -53304,8 +53282,8 @@ def test_translate_project_preserves_qualified_metal_storage_pointer_view(tmp_pa
 
 # WebGL refuses this compute kernel for its stage before the pointer is reached
 # (tests/test_translator/test_webgl_stage_precheck.py). CUDA and HIP cast the pointer, and
-# the other targets read the words of a view of one buffer
-# (tests/test_translator/test_memory_views.py), but this view may be of either of two.
+# the other targets read the words of a buffer or of a local variable
+# (test_memory_views.py, test_pointer_casts.py), but this one may point into two variables.
 @pytest.mark.parametrize("target", ["mojo", "rust"])
 def test_translate_project_rejects_pointer_reinterpretation_without_target_lowering(
     tmp_path, target
@@ -53321,8 +53299,10 @@ def test_translate_project_rejects_pointer_reinterpretation_without_target_lower
                 const device uint32_t* words [[buffer(0)]],
                 device uint8_t* out_values [[buffer(1)]],
                 uint gid [[thread_position_in_grid]]) {
-                const device uint8_t* bytes = (const device uint8_t*)words;
-                if (gid > 2) bytes = (const device uint8_t*)out_values;
+                uint16_t halves[4] = {1, 2, 3, ushort(words[0])};
+                uint8_t other[8] = {1, 2, 3, 4, 5, 6, 7, uint8_t(gid)};
+                const thread uint8_t* bytes = (const thread uint8_t*)halves;
+                if (gid > 2) bytes = (const thread uint8_t*)other;
                 out_values[gid] = bytes[gid];
             }
             """).strip(),

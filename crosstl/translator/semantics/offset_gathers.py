@@ -8,9 +8,12 @@ footprint at ``offsets[i]`` (GLSL 4.60 section 8.9.4), which a plain gather retu
 and ``textureGatherCompareOffsets``, the same gather on a shadow sampler, is written with
 ``textureGatherCompareOffset``. Only SPIR-V has the operation itself (``ConstOffsets``, constant offsets of a gather
 without a comparison in CrossTL's output); the GLSL generators write both forms out themselves, because the offsets of
-an old version need their own spelling, and the Metal, HLSL and Slang generators the one without a comparison.
+an old version need their own spelling, except for WebGL (:mod:`.webgl_gathers`), and the Metal, HLSL and Slang generators the one without a comparison.
 :func:`legalize_offset_gathers` writes out the rest. It repeats the texture, the coordinate, the reference and the
 component, so an operand that may have a side effect is refused.
+
+An array written in the call, ``ivec2[4](a, b, c, d)``, has no declared type for a generator to read, so its four
+offsets become operands of their own for every target.
 
 The HLSL methods with four offsets are another operation, which their importers write out: component ``i`` of
 ``Gather(s, P, o0, o1, o2, o3)`` is component ``i`` of the gather at offset ``i``.
@@ -20,16 +23,17 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
+from .array_values import array_constructor_shape
 from .hub_types import call_name, element_type_node, iter_functions
 from .rewrite import clone, is_pure, pure_user_function_names
 from .scoped_walk import ScopedWalker
 
 __all__ = ["OffsetGatherUnsupportedError", "legalize_offset_gathers"]
 
-_GLSL_TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl"})
-_UNCHANGED_TARGETS = _GLSL_TARGETS | {"", "cgl", "crossgl"}
+_GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl"})
+_UNCHANGED_TARGETS = frozenset({"", "cgl", "crossgl"})
 # Targets whose generators have no gather with four offsets, with or without a comparison.
-_WITHOUT_OFFSET_ARRAYS = frozenset({"wgsl"})
+_WITHOUT_OFFSET_ARRAYS = frozenset({"wgsl", "webgl"})
 # CrossGL operation -> the operation at one offset, and the operands between the coordinate and the offsets.
 _COMPARED = {"textureGatherCompareOffsets": ("textureGatherCompareOffset", 1)}
 _PLAIN = {"textureGatherOffsets": ("textureGatherOffset", 0)}
@@ -67,12 +71,26 @@ def legalize_offset_gathers(program, target) -> int:
     target = str(target or "").lower()
     if target in _UNCHANGED_TARGETS or not isinstance(program, A.ShaderNode):
         return 0
-    forms = dict(_COMPARED)
+    forms = {} if target in _GLSL_TARGETS else dict(_COMPARED)
     if target in _WITHOUT_OFFSET_ARRAYS:
         forms.update(_PLAIN)
     walker = _OffsetGathers(program, target, forms)
     walker.run_program()
     return walker.rewritten
+
+
+def _spread_offsets(node):
+    """``textureGatherOffsets(s, P, {a, b, c, d})`` as ``textureGatherOffsets(s, P, a, b, c, d)``."""
+    arguments = node.arguments
+    for index, argument in enumerate(arguments):
+        elements = None
+        if isinstance(argument, A.ArrayLiteralNode):
+            elements = argument.elements
+        elif (array_constructor_shape(argument) or ("", 0))[1] == 4:
+            elements = argument.arguments
+        if elements is not None and len(elements) == 4:
+            arguments[index : index + 1] = elements
+            return
 
 
 class _OffsetGathers(ScopedWalker):
@@ -93,6 +111,8 @@ class _OffsetGathers(ScopedWalker):
         if not isinstance(node, A.FunctionCallNode):
             return
         operation = call_name(node)
+        if operation in _COMPARED or operation in _PLAIN:
+            _spread_offsets(node)
         form = self.forms.get(operation)
         arguments = list(node.arguments or [])
         if form is None or len(arguments) < 3:

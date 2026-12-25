@@ -17,10 +17,8 @@ import crosstl
 import crosstl.translator
 from crosstl.translator.codegen.cuda_codegen import CudaCodeGen
 from crosstl.translator.codegen.hip_codegen import HipCodeGen
-from crosstl.translator.codegen.lowering_refusals import LoweringRefused
 
 GENERATORS = {"cuda": CudaCodeGen, "hip": HipCodeGen}
-BACKEND_NAMES = {"cuda": "CUDA", "hip": "HIP"}
 
 ISSUE = """
 shader main {
@@ -205,16 +203,28 @@ def test_lvalue_arguments_bind_to_references(backend):
 
 @pytest.mark.parametrize("backend", sorted(GENERATORS))
 @pytest.mark.parametrize(
-    "call, swizzle, index, function, qualifier",
+    "call, lines",
     [
-        ("set2(v.xy);", "xy", 1, "set2", "inout"),
-        ("put2(1.0, p.b.yx);", "yx", 2, "put2", "out"),
-        ("setx(v.zw.x);", "zw", 1, "setx", "inout"),
+        (
+            "set2(v.xy);",
+            [
+                "float2 cgl_out_0 = make_float2(v.x, v.y); set2(cgl_out_0);",
+                "v.x = __crossgl_swizzle_value_0.x; v.y = __crossgl_swizzle_value_0.y;",
+            ],
+        ),
+        (
+            "put2(1.0, p.b.yx);",
+            [
+                "float2 cgl_out_0; put2(1.0f, cgl_out_0);",
+                "p.b.y = __crossgl_swizzle_value_0.x; p.b.x = __crossgl_swizzle_value_0.y;",
+            ],
+        ),
+        # One component of a swizzle is a component of the variable, which a reference binds to.
+        ("setx(v.zw.x);", ["    setx(v.z);"]),
     ],
 )
-def test_swizzle_of_several_components_is_refused(
-    backend, call, swizzle, index, function, qualifier
-):
+def test_swizzle_of_several_components_is_copied_out_and_back(backend, call, lines):
+    """A reference cannot bind to a swizzle of several components, which is a new vector."""
     source = f"""
     shader main {{
         struct P {{ float a; vec2 b; }};
@@ -234,14 +244,9 @@ def test_swizzle_of_several_components_is_refused(
         }}
     }}
     """
-    name = BACKEND_NAMES[backend]
-    with pytest.raises(LoweringRefused) as excinfo:
-        _generate(source, backend)
-    message = str(excinfo.value)
-    assert f"{function}" in message
-    assert f"'.{swizzle}' as argument {index}" in message
-    assert f"{name} builds a swizzle of several components as a new vector" in message
-    assert "a reference cannot bind to" in message
+    code = _generate(source, backend)
+    for line in lines:
+        assert line in code, code
 
 
 @pytest.mark.parametrize("backend", sorted(GENERATORS))

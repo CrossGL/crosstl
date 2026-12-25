@@ -519,7 +519,7 @@ def test_preprocessor_materializes_struct_constructor_before_member_lowering():
 
     output = MetalPreprocessor().preprocess(source)
 
-    concrete_name = "BlockLoader_32_2_2_32"
+    concrete_name = "BlockLoader_32_128"
     concrete_body = output.split(f"struct {concrete_name} {{", 1)[1].split("};", 1)[0]
     assert f"{concrete_name}(int source_stride)" in concrete_body
     assert "BlockLoader(int source_stride)" not in concrete_body

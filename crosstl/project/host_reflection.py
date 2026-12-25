@@ -14,6 +14,11 @@ from crosstl.project.buffer_requirements import (
     MAX_BINDING_SIZE,
     source_buffer_minimum_elements,
 )
+from crosstl.project.entry_ownership import (
+    source_users,
+    spirv_users,
+    with_entry_points,
+)
 from crosstl.project.hlsl_record_layout import hlsl_record_layout
 from crosstl.project.integral_literals import (
     CFamilyIntegralLiteralError,
@@ -33,6 +38,10 @@ from crosstl.project.workgroup_size_reflection import (
     hlsl_host_chosen_execution_config,
     spirv_entry_execution_config,
     spirv_workgroup_size_builtin,
+)
+from crosstl.translator.buffer_sizes import (
+    apply_buffer_sizes,
+    parse_buffer_size_header,
 )
 from crosstl.translator.codegen.glsl_vulkan_descriptor_sets import (
     DESCRIPTOR_BINDING_MACRO,
@@ -311,6 +320,11 @@ def _reflect_resource_identities(artifact_path, record):
             for other in live
         ):
             raise ValueError("A frozen specialization remains runtime-specializable.")
+        if frozen:
+            names = [entry["name"] for entry in record["entryPoints"]]
+            frozen = with_entry_points(
+                frozen, source_users(_strip_comments(source), names)
+            )
         record["specializationConstants"] = [*live, *frozen]
         record["specializationConstantCount"] = len(live) + len(frozen)
     except ValueError as exc:
@@ -359,6 +373,22 @@ def _reflect_resource_identities(artifact_path, record):
                     f"Immutable storage reflection failed: {exc}",
                     severity="error",
                     details={"contract": "immutable-storage"},
+                ),
+            ),
+        )
+    try:
+        apply_buffer_sizes(record["resources"], parse_buffer_size_header(source))
+    except ValueError as exc:
+        return empty_host_interface_record(
+            "failed",
+            parser=record["parser"],
+            artifact_format=record["artifactFormat"],
+            diagnostics=(
+                ReflectionDiagnostic(
+                    REFLECTION_PARSE_FAILED,
+                    f"Buffer size reflection failed: {exc}",
+                    severity="error",
+                    details={"contract": "buffer-sizes"},
                 ),
             ),
         )
@@ -451,7 +481,12 @@ def _finalize_reflection(
     constants: Sequence[Mapping[str, Any]],
     specialization_constants: Sequence[Mapping[str, Any]] = (),
     diagnostics: Sequence[ReflectionDiagnostic] = (),
+    users: Mapping[str, frozenset[str]] | None = None,
 ) -> dict[str, Any]:
+    """The reflection of an artifact, in which ``users`` has the names that each entry point reaches."""
+    resources = with_entry_points(resources, users)
+    constants = with_entry_points(constants, users)
+    specialization_constants = with_entry_points(specialization_constants, users)
     current_diagnostics = list(diagnostics)
     if (
         not entry_points
@@ -830,6 +865,7 @@ def _reflect_metal_source(
         constants=[],
         specialization_constants=specialization_constants,
         diagnostics=[],
+        users=source_users(source, [entry["name"] for entry in entry_points]),
     )
 
 
@@ -937,7 +973,7 @@ HLSL_RESOURCE_RE = re.compile(
 )
 HLSL_CONSTANT_RE = re.compile(
     r"\b(?:static\s+)?const\s+"
-    r"(?P<type>bool|int|uint|float|double|half)\s+"
+    r"(?P<type>bool|int|uint|float|double|half|(?:float|int|uint)16_t|u?int64_t)\s+"
     r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>[^;]+);",
     re.IGNORECASE,
 )
@@ -1406,6 +1442,7 @@ def _reflect_hlsl_source(
         constants=constants,
         specialization_constants=specialization_constants,
         diagnostics=[],
+        users=source_users(source, [entry["name"] for entry in entry_points]),
     )
 
 
@@ -2542,7 +2579,9 @@ def _reflect_spirv_assembly(source: str, *, artifact_format: str) -> dict[str, A
                 },
             }
         )
-    resources = _annotate_spirv_resource_entry_points(resources, entry_points)
+    users = spirv_users(source)
+    if users is None:
+        resources = _annotate_spirv_resource_entry_points(resources, entry_points)
 
     constants = []
     specialization_constants = []
@@ -2589,6 +2628,7 @@ def _reflect_spirv_assembly(source: str, *, artifact_format: str) -> dict[str, A
         constants=constants,
         specialization_constants=specialization_constants,
         diagnostics=diagnostics,
+        users=users,
     )
 
 

@@ -208,14 +208,8 @@ def test_imported_slang_pointers_into_structured_buffers(tmp_path):
 @pytest.mark.parametrize(
     "body, names",
     [
-        # A pointer into two buffers.
-        ("float* p = a; p = b; *p = 1.0;", ["main.p"]),
-        # A pointer set to one of two buffers.
-        ("float* p = a[0] > 1.0 ? a : b; *p = 1.0;", ["main.p"]),
-        # A pointer passed to a function that returns one of two.
+        # A pointer passed to a function that returns it.
         ("float* p = pick(a); *p = 1.0;", ["main.p", "pick.p"]),
-        # A pointer tested as a condition.
-        ("float* p = a; if (p) { *p = 1.0; }", ["main.p"]),
     ],
 )
 def test_other_pointers_are_still_refused(tmp_path, body, names):
@@ -536,13 +530,13 @@ def test_slices_a_rust_helper_takes_are_the_buffers(tmp_path):
 @pytest.mark.parametrize(
     "helper, call",
     [
-        # A pointer into two buffers.
+        # A pointer into a buffer or a local variable.
         (
-            "void f(__global float* p) { *p = 1.0f; }",
-            "__global float* r = a; if (i > 2) r = b; f(r);",
+            "void f(float* p) { *p = 1.0f; }",
+            "float x[2]; float y[2]; float* r = x; if (i > 2) r = y; f(r);",
         ),
-        # A pointer tested for null.
-        ("void f(__global float* p) { if (p != 0) *p = 1.0f; }", "f(a);"),
+        # An atomic operation on memory of another type.
+        ("void f(__global int* p) { atomic_inc(p); }", "f((__global int*)a);"),
         # A pointer that moves over a scalar.
         ("void f(float* p) { p[1] = 1.0f; }", "float x; f(&x); a[0] = x;"),
     ],

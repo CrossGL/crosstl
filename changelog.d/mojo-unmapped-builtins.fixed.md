@@ -1,1 +1,0 @@
-Mojo output refuses a CrossGL built-in that no `max.gpu` value computes, such as `gl_VertexIndex` or `gl_WarpIDNV`, instead of writing its name as an undeclared Mojo value. `gl_SMIDNV` is written as `sm_id()`.

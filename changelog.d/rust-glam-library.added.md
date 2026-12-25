@@ -1,1 +1,0 @@
-Rust input reads glam's quaternions and about 340 more of its vector, matrix and quaternion functions, such as `slerp`, `from_euler`, `from_scale_rotation_translation`, `rotate_towards` and `clamp_length`. They become CrossGL functions with glam 0.34's own operations. `signum` of a float is now 1.0 or -1.0 at zero, as in Rust, where the import gave 0.0.

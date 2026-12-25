@@ -1,7 +1,7 @@
 """bfloat16 values on targets without the type: 16-bit words that hold the value, computed on in binary32.
 
 A bfloat16 is the upper half of a binary32 value: a sign, eight exponent and seven fraction bits. CUDA, HIP, OpenCL C,
-Rust, Mojo, WGSL and Slang have no such type that every compiler of theirs takes, so :func:`lower_bfloat16_values`
+Rust and Mojo have no such type that every compiler of theirs takes, so :func:`lower_bfloat16_values`
 gives each bfloat16 variable, member, parameter and buffer element an unsigned 16-bit integer, which keeps the layout
 of the program's memory, and writes each operation on the values it stands for:
 
@@ -59,9 +59,7 @@ __all__ = [
     "mentions_bfloat16",
 ]
 
-BFLOAT16_WORD_TARGETS = frozenset(
-    {"cuda", "hip", "opencl", "rust", "mojo", "wgsl", "slang"}
-)
+BFLOAT16_WORD_TARGETS = frozenset({"cuda", "hip", "opencl", "rust", "mojo"})
 _MARK = "cgl_bfloat16"
 _NUMBER = "cgl_bfloat16_number"
 _WORD = HubType("u", 16)

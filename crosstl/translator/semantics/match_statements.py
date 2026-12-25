@@ -52,10 +52,14 @@ NATIVE_MATCHES = frozenset({"cuda", "hip", "mojo", "rust"})
 TARGETS = NATIVE_MATCHES | {"opencl", "wgsl", "slang", "vulkan", "spirv"}
 # The targets whose generator makes the concrete structures and functions of generic ones.
 GENERIC_TARGETS = frozenset({"wgsl"})
+# The targets without generic functions or structures, whose generator does not make the concrete ones either.
+CONCRETE_TARGETS = frozenset({"opencl"})
 # The targets whose generator does not find every structure that a generic function or a buffer names.
-CONCRETE_STRUCTURE_TARGETS = frozenset({"cuda", "hip", "opencl", "rust"})
+CONCRETE_STRUCTURE_TARGETS = frozenset({"cuda", "hip", "rust"})
 # The targets that take no array size computed from the value parameters of a generic function.
-NUMBER_EXTENT_TARGETS = CONCRETE_STRUCTURE_TARGETS | {"vulkan", "spirv"}
+NUMBER_EXTENT_TARGETS = (
+    CONCRETE_TARGETS | CONCRETE_STRUCTURE_TARGETS | {"vulkan", "spirv"}
+)
 _OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
@@ -1018,17 +1022,6 @@ def lower_match_statements(program, target) -> None:
                 structs[index] = enum.structure(node)
             elif isinstance(node, A.EnumNode):
                 plain[node.name] = {variant.name for variant in node.variants or []}
-    generic = target in CONCRETE_STRUCTURE_TARGETS and any(
-        isinstance(node, A.StructNode) and getattr(node, "generic_params", None)
-        for structs in declared
-        for node in structs
-    )
-    generic = generic or (
-        target == "opencl"
-        and any(
-            getattr(item, "generic_params", None) for item in iter_functions(program)
-        )
-    )
     # Words of bfloat16 values take no type argument: ``x * y`` of a ``T`` would multiply integers.
     words = (
         target in BFLOAT16_WORD_TARGETS
@@ -1038,9 +1031,21 @@ def lower_match_statements(program, target) -> None:
         and mentions_bfloat16(program)
     )
     generic = (
-        generic
-        or words
+        words
         or (target in NUMBER_EXTENT_TARGETS and _sizes_generic_arrays(program, target))
+        or target in CONCRETE_STRUCTURE_TARGETS
+        and any(
+            getattr(node, "generic_params", None)
+            for structs in declared
+            for node in structs
+            if isinstance(node, A.StructNode)
+        )
+    ) or (
+        target in CONCRETE_TARGETS
+        and any(
+            getattr(node, "generic_params", None)
+            for node in (*iter_functions(program), *(program.structs or []))
+        )
     )
     if not enums and not generic and target in NATIVE_MATCHES:
         return

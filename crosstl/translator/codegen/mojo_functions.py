@@ -132,6 +132,9 @@ class MojoFunctionMixin:
         mutated_params = self.collect_mutated_parameters(
             getattr(func, "body", []), param_names
         )
+        if shader_type is not None:
+            images = self.mojo_formatted_images(param_infos, extra_param_infos)
+            mutated_params = mutated_params | {name for name, _ in images}
         params = []
         local_alias_declarations = []
         emitted_param_names = set()
@@ -271,6 +274,7 @@ class MojoFunctionMixin:
                 stage_node, indent + 1
             )
         if shader_type is not None:
+            code += self.mojo_image_format_statements(images, indent + 1)
             code += self.mojo_private_global_declarations(indent + 1)
         if fragment_output_info is not None:
             output_param, output_type, _semantic = fragment_output_info

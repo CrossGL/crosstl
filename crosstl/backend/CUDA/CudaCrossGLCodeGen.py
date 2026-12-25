@@ -11,6 +11,7 @@ from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
     function_requires_no_contraction,
 )
+from ..switch_scope_declarations import share_switch_declarations
 from ..thread_hierarchy import (
     kernel_workgroup_size_attribute,
     normalize_threadgroup_size_option,
@@ -338,6 +339,7 @@ class CudaToCrossGLConverter(
             ast_node, TypeReader(ast_node).type_of, self.parsed_functions
         )
         self.host_functions = host_functions(ast_node)
+        share_switch_declarations(ast_node)
         lower_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals(
             ast_node,
@@ -478,12 +480,16 @@ class CudaToCrossGLConverter(
     def collect_global_resource_object_type_hints_from_function(
         self, node, global_names, hints
     ):
+        if not global_names:
+            return
         local_names = self.collect_declared_variable_names(node)
+        surface_names = set(global_names) - set(local_names)
+        if not surface_names:
+            return
         variable_types = {
             **self.global_surface_variable_types,
             **declared_variable_types(node),
         }
-        surface_names = set(global_names) - set(local_names)
 
         def collect(current):
             if current is None:

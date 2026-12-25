@@ -1,0 +1,1 @@
+GLSL atomic counters translate to the other targets as `RWStructuredBuffer<uint>` buffers named `atomicCounters<binding>`, and rectangle textures (`sampler2DRect`, `image2DRect`) as two-dimensional textures with the coordinates divided by their size.

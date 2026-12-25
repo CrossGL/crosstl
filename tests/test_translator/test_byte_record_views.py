@@ -21,6 +21,7 @@ import pytest
 from crosstl.project import build_native_loader_dispatch_request
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
+from tests.test_translator.test_memory_views import _results
 from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_software_subgroup_product import _package
 
@@ -190,25 +191,7 @@ def _diagnostics(tmp_path, source):
     ]
 
 
-@pytest.mark.parametrize(
-    ("record", "view", "reason"),
-    [
-        pytest.param(
-            "uint8_t bytes[12]; uint tag;",
-            "results[0] = weigh((const thread uint8_t*)&record);",
-            "heterogeneous-private-view-layout",
-            id="bytes-beside-words",
-        ),
-        pytest.param(
-            "uint words[3];",
-            "record = *((const device Record*)cursor); results[0] = record.words[0];",
-            "unsupported-storage-view-target-layout",
-            id="bytes-into-words",
-        ),
-    ],
-)
-def test_byte_record_views_reject_mixed_layouts(tmp_path, record, view, reason):
-    source = f"""#include <metal_stdlib>
+RECORD_KERNEL = """#include <metal_stdlib>
 using namespace metal;
 
 inline uint weigh(const thread uint8_t* bytes) {{
@@ -223,14 +206,32 @@ kernel void records(
     {record}
   }} Record;
   const device uint8_t* cursor = (const device uint8_t*)words;
-  cursor += tid;
+  cursor += tid + 4;
   thread Record record;
   {view}
 }}
 """
+
+
+def test_byte_record_views_reject_mixed_layouts(tmp_path):
+    source = RECORD_KERNEL.format(
+        record="uint8_t bytes[12]; uint tag;",
+        view="results[0] = weigh((const thread uint8_t*)&record);",
+    )
     (diagnostic,) = _diagnostics(tmp_path, source)
-    assert diagnostic["reason"] == reason
+    assert diagnostic["reason"] == "heterogeneous-private-view-layout"
     assert diagnostic["targetBackend"] == "directx"
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_records_of_words_load_from_a_byte_cursor(tmp_path, target):
+    source = RECORD_KERNEL.format(
+        record="uint words[3];",
+        view="record = *((const device Record*)cursor); results[0] = record.words[0] ^ record.words[2];",
+    )
+    words = [0x04030201, 0xF4F3F2F1, 0x11223344, 0xDEADBEEF]
+    _words, results = _results(tmp_path, target, source, ".metal", [words, [0]])
+    assert results == [words[1] ^ words[3]]
 
 
 def test_byte_record_views_are_required_on_every_native_target():

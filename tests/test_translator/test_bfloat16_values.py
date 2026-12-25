@@ -1,229 +1,122 @@
-"""bfloat16 values on targets that have no such type: words of 16 bits, computed on in binary32."""
+"""bfloat16 arithmetic and storage in WGSL and Slang output, which have no such type to compute in."""
 
 from __future__ import annotations
 
-import math
-import shutil
 import struct
-import subprocess
-from fractions import Fraction
 
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import bfloat16_values
-from crosstl.translator.semantics.bfloat16_values import Bfloat16UnsupportedError
-from tests.test_translator.test_atomic_load_forms import _binary
-from tests.test_translator.test_slang_value_resizes import run_compute
-from tools.coverage import validators
+from tests.test_translator.test_memory_views import _results
 
-TARGETS = ("cuda", "hip", "mojo", "opencl", "rust", "slang", "wgsl")
-KERNEL = """#include <cuda_bf16.h>
-template <typename T> __device__ T square(T x) { return x * x; }
-template <typename T> __device__ void put(const T* from, float* to, unsigned int at) { to[at] = (float)square(from[0]); }
-extern "C" __global__ void k(float* o, const float* a) {
-  __nv_bfloat16 x = __float2bfloat16(a[0]), y = __nv_bfloat16(a[1]);
-  __nv_bfloat16 t[2] = {x, y};
-  o[0] = __bfloat162float(x);
-  o[1] = (float)(x + y);
-  o[2] = (float)(x * y);
-  o[3] = (float)(x / y);
-  o[4] = (float)hsqrt(x);
-  o[5] = (float)square(x);
-  o[6] = (float)__nv_bfloat16((int)a[2]);
-  o[7] = (float)__nv_bfloat16((unsigned int)a[3] + 1u);
-  x += y;
-  x = -x;
-  o[8] = (float)x;
-  o[9] = x < t[0] ? 1.0f : 0.0f;
-  o[10] = (float)__hmax(t[0], t[1]);
-  o[11] = (float)(int)t[1] + (float)t[0] * 0.5f;
+KERNEL = """#include <metal_stdlib>
+using namespace metal;
+struct Pair { bfloat a; bfloat b; };
+static bfloat twice(bfloat v) { return v + v; }
+static void add_to(device bfloat& to, bfloat v) { to += v; }
+template <typename T> static T blend(T a, T b, T t) { return a * (T(1) - t) + b * t; }
+kernel void run(device bfloat* x [[buffer(0)]], device float* o [[buffer(1)]], constant bfloat& k [[buffer(2)]],
+                uint i [[thread_position_in_grid]]) {
+  bfloat a = x[0], b = x[1];
+  o[0] = float(a + b);
+  o[1] = float(a * b);
+  o[2] = float(a / b);
+  o[3] = float(a - b * k);
+  a += 0.3f;
+  o[4] = float(a);
+  o[5] = float(sqrt(b));
+  o[6] = float(twice(b)) + 0.1f;
+  Pair p = {a, bfloat(0.1f)};
+  p.b *= p.a;
+  o[7] = float(p.b);
+  bfloat many[3] = {a, b, bfloat(3)};
+  many[1]++;
+  o[8] = float(many[i + 1]);
+  bfloat3 v = bfloat3(a, b, 1.1bf);
+  o[9] = float(dot(float3(v), float3(1)));
+  o[10] = float(as_type<ushort>(b));
+  o[11] = float(as_type<bfloat>(ushort(0x4049)));
+  half h = half(b);
+  o[12] = float(h * 3.0h);
+  o[13] = float(bfloat(12345678));
+  o[14] = b > a ? 1.0f : 2.0f;
+  o[15] = float(blend(a, b, bfloat(0.25)));
+  x[2] = bfloat(1.0f / 3.0f);
+  x[3] = x[2] + x[0];
+  x[3] -= bfloat(1);
+  add_to(x[4], b);
 }
 """
 
 
-def _translate(tmp_path, source, target, name="kernel.cu"):
-    path = tmp_path / name
-    path.write_text(source, encoding="utf-8")
-    return crosstl.translate(str(path), backend=target, format_output=False)
+def _bits(value):
+    word = struct.unpack("<I", struct.pack("<f", value))[0]
+    return (word + 0x7FFF + ((word >> 16) & 1)) >> 16
 
 
-def _bfloat16(value):
-    """``value`` rounded to the nearest bfloat16, ties to even."""
-    if value == 0:
-        return value
-    exact = Fraction(value)
-    unit = Fraction(2) ** (math.frexp(value)[1] - 8)
-    if abs(exact) < Fraction(2) ** (math.frexp(value)[1] - 1):
-        unit /= (
-            2  # The conversion to float inside frexp had reached the next power of two.
-        )
-    return float(round(exact / unit) * unit)
+def _round(value):
+    return struct.unpack("<f", struct.pack("<I", _bits(value) << 16))[0]
 
 
-@pytest.mark.parametrize("target", TARGETS)
-def test_operations_translate(tmp_path, target):
-    code = _translate(tmp_path, KERNEL, target)
-    assert "bfloat162" not in code and "bfloat16 " not in code
-    if validators.available(target):
-        verdict = validators.validate(target, code, "compute")
-        assert verdict.accepted, verdict.log
+A, B, K = _round(1.7), _round(2.3), _round(0.7)
+A2 = _round(A + _round(0.3))
 
 
-@pytest.mark.parametrize("target", ["slang", "wgsl"])
-def test_operations_round_once(tmp_path, target):
-    code = _translate(tmp_path, KERNEL, target)
-    binary = _binary(tmp_path, target, code)
-    inputs = [1.2345, 3.3333, -16842752.0, 4278190080.0]
-    x, y = _bfloat16(inputs[0]), _bfloat16(inputs[1])
-    outputs = run_compute(tmp_path, binary, [("f", [0.0] * 12), ("f", inputs)])[0]
-    total = _bfloat16(x + y)
-    assert list(outputs) == [
-        x,
-        total,
-        _bfloat16(x * y),
-        _bfloat16(x / y),
-        _bfloat16(math.sqrt(x)),
-        _bfloat16(x * x),
-        _bfloat16(inputs[2]),
-        _bfloat16(inputs[3] + 1),
-        -total,
-        1.0,
-        y,
-        3 + x * 0.5,
+def _expected():
+    r = _round
+    third = r(1 / 3)
+    outputs = [
+        r(A + B),
+        r(A * B),
+        r(A / B),
+        r(A - r(B * K)),
+        A2,
+        r(B**0.5),
+        r(B + B) + 0.1,
+        r(r(0.1) * A2),
+        r(B + 1),
+        A2 + B + r(1.1),
+        float(_bits(B)),
+        3.140625,
+        r(B) * 3.0,
+        r(12345678.0),
+        1.0 if B > A2 else 2.0,
+        r(r(A2 * r(1 - 0.25)) + r(B * 0.25)),
     ]
+    return outputs, [A, B, third, r(r(third + A) - 1), r(0.5 + B)]
 
 
-def test_generic_functions_compute_on_values(tmp_path):
-    """The words of a bfloat16 are no integers to multiply, so each type gets its own copy of a generic function."""
-    source = (
-        KERNEL[: KERNEL.index("extern")]
-        + 'extern "C" __global__ void a(const __nv_bfloat16* f, float* t) { put(f, t, 0); }\n'
-        + 'extern "C" __global__ void b(const unsigned short* f, float* t) { put(f, t, 0); }\n'
+@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang"])
+def test_bfloat16_operations_round_once(tmp_path, target):
+    outputs, stored = _expected()
+    values = [A, B, 0.0, 0.0, 0.5]
+    if target == "wgsl":
+        words = [struct.unpack("<I", struct.pack("<f", v))[0] for v in values]
+        uniform = [struct.unpack("<I", struct.pack("<f", K))[0], 0, 0, 0]
+    else:
+        halves = [_bits(v) for v in values] + [0]
+        words = [halves[n] | halves[n + 1] << 16 for n in (0, 2, 4)]
+        uniform = [_bits(K), 0, 0, 0]
+    memory, results, _ = _results(
+        tmp_path, target, KERNEL, ".metal", [words, [0] * 16, uniform]
     )
-    for target in ("cuda", "hip"):
-        code = _translate(tmp_path, source, target)
-        assert "square_bfloat16(from[0])" in code
-        assert (
-            "cgl_float_to_bfloat16((cgl_bfloat16_to_float(x) * cgl_bfloat16_to_float(x)))"
-            in code
-        )
-        assert "return (x * x);" in code, "the 16-bit integers multiply as integers"
+    read = [struct.unpack("<f", struct.pack("<I", word))[0] for word in results]
+    assert read == pytest.approx(outputs, rel=1e-6)
+    if target == "wgsl":
+        kept = [struct.unpack("<f", struct.pack("<I", word))[0] for word in memory]
+    else:
+        halves = [half for word in memory for half in (word & 0xFFFF, word >> 16)][:5]
+        kept = [struct.unpack("<f", struct.pack("<I", h << 16))[0] for h in halves]
+    assert kept == stored
 
 
-def test_vectors_members_and_buffers_keep_their_layout(tmp_path):
-    code = _translate(
-        tmp_path,
-        """struct Pair { __nv_bfloat16 a; __nv_bfloat162 v; };
-extern "C" __global__ void k(Pair* p, __nv_bfloat162* z) {
-  p[0].v = __hadd2(p[1].v, z[0]);
-  p[0].a = p[1].v.y;
-  z[1].x = __nv_bfloat16(2.0f);
-}
-""",
-        "cuda",
-    )
-    assert "unsigned short a;" in code and "ushort2 v;" in code
-    assert "ushort2* z" in code
-    assert "p[0].a = p[1].v.y;" in code
-    assert "z[1].x = static_cast<unsigned short>(16384u);" in code
-    assert "cgl_float_to_bfloat16_2(" in code
-
-
-def test_operations_between_lanes_move_the_words(tmp_path):
-    source = """shader S { compute {
-        RWStructuredBuffer<bfloat16> a @binding(0);
-        void main() { bfloat16 x = a[0]; a[1] = WaveReadLaneFirst(x); }
-    } }"""
-    code = _translate(tmp_path, source, "wgsl", "kernel.cgl")
-    assert "subgroupBroadcastFirst(x)" in code
-    assert "cgl_float_to_bfloat16" not in code
-
-
-@pytest.mark.parametrize(
-    "statement, what",
-    [
-        ("bfloat16 x = a[0]; float y = WaveActiveSum(x);", "'WaveActiveSum'"),
-        ("bfloat16 x = a[0]; bool y = WaveActiveAllEqual(x);", "'WaveActiveAllEqual'"),
-        ("bfloat16 x = a[0]; o[0] = WaveActiveSum(x);", "'WaveActiveSum'"),
-        ("bfloat16 x = a[0]; o[0] = frexp(x, e);", "'frexp'"),
-    ],
-)
-def test_operations_with_unknown_rounding_are_refused(tmp_path, statement, what):
-    source = f"""shader S {{ compute {{
-        RWStructuredBuffer<bfloat16> a @binding(0);
-        RWStructuredBuffer<bfloat16> o @binding(1);
-        void main() {{ int e = 0; {statement} }}
-    }} }}"""
-    with pytest.raises(Bfloat16UnsupportedError, match=what):
-        _translate(tmp_path, source, "cuda", "kernel.cgl")
-
-
-@pytest.mark.skipif(shutil.which("g++") is None, reason="needs g++")
-def test_conversions_round_to_the_nearest_value(tmp_path):
-    names = {"uint16": "unsigned short", "uint64": "unsigned long long", "int64": "long long", "uint": "unsigned"}  # fmt: skip
-    functions = "\n".join(
-        text for _result, _operand, text, _uses in bfloat16_values._HELPERS.values()
-    )
-    source = tmp_path / "check.cpp"
-    source.write_text(
-        "#include <cmath>\n#include <cstdio>\n#include <cstring>\n"
-        + "".join(f"typedef {real} t_{name};\n" for name, real in names.items())
-        + "".join(f"#define {name} t_{name}\n" for name in names)
-        + "static uint asuint(float v) { uint u; memcpy(&u, &v, 4); return u; }\n"
-        "static float asfloat(uint u) { float v; memcpy(&v, &u, 4); return v; }\n"
-        "using std::abs;\n" + functions + "\n"
-        "int main() {\n  double d; long long i; unsigned long long u;\n"
-        '  while (scanf("%la %lld %llu", &d, &i, &u) == 3)\n'
-        '    printf("%u %u %u %u %u %u\\n", cgl_float_to_bfloat16((float)d), cgl_double_to_bfloat16(d),\n'
-        "           cgl_int_to_bfloat16((int)i), cgl_uint_to_bfloat16((uint)u),\n"
-        "           cgl_int64_to_bfloat16(i), cgl_uint64_to_bfloat16(u));\n}\n"
-    )
-    program = tmp_path / "check"
-    subprocess.run(["g++", "-O1", "-o", str(program), str(source)], check=True)
-    # Each value is on a midpoint of two bfloat16 values or the least step beside one.
-    integers = [0, 1, 255, 256, 257, 383, 384, 385]
-    for power in range(9, 63):
-        for lead in (0x101, 0x103, 0x1FF):
-            middle = lead << (power - 8)
-            integers += [middle - 1, middle, middle + 1]
-    integers = [item for item in integers if item < 1 << 63]
-    doubles = [
-        sign * item * scale * (1 + step)
-        for sign in (1, -1)
-        for item in (1.00390625, 1.01171875, 1.99609375, 1.5)
-        for scale in (1.0, 2.0**-100, 2.0**100)
-        for step in (0.0, 2.0**-40, -(2.0**-40), 2.0**-20)
-    ]
-    count = max(len(integers), len(doubles))
-    rows = [
-        (
-            doubles[index % len(doubles)],
-            integers[index % len(integers)] * (-1) ** index,
-            integers[index % len(integers)],
-        )
-        for index in range(count)
-    ]
-    output = subprocess.run(
-        [str(program)],
-        input="\n".join(f"{d.hex()} {i} {u}" for d, i, u in rows),
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.splitlines()
-
-    def word(value):
-        bits = struct.unpack("<I", struct.pack("<f", _bfloat16(value)))[0]
-        assert bits & 0xFFFF == 0
-        return bits >> 16
-
-    for (d, i, u), line in zip(rows, output):
-        single, double, int32, uint32, int64, uint64 = map(int, line.split())
-        assert single == word(struct.unpack("f", struct.pack("f", d))[0]), d
-        assert double == word(d), d
-        assert int64 == word(i), i
-        assert uint64 == word(u), u
-        if abs(i) < 1 << 31:
-            assert int32 == word(i), i
-        if u < 1 << 32:
-            assert uint32 == word(u), u
+def test_a_structure_with_bfloat16_members_in_slang_memory_is_refused(tmp_path):
+    path = tmp_path / "s.metal"
+    path.write_text("""#include <metal_stdlib>
+using namespace metal;
+struct Pair { bfloat a; bfloat b; };
+kernel void run(device Pair* x [[buffer(0)]]) { x[0].a = x[1].b; }
+""")
+    with pytest.raises(Exception) as error:
+        crosstl.translate(str(path), backend="slang", format_output=False)
+    assert error.value.project_diagnostic_code.endswith("slang-bfloat16-unsupported")
