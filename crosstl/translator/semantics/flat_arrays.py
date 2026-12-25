@@ -9,6 +9,10 @@ pointer here. A target without pointers indexes the array the pointer is into, a
 as ``m[i * 3 + j]``. The arrays it is copied to, and the parameters that take it as a whole, follow. A pointer that
 only reads the first row by literal indices leaves the array as it is, and one that may go on is refused where the
 array is used in a way this cannot write.
+
+A pointer that is given rows of ``m`` and something else, as in ``p = c ? m[1] : z``, needs the array too: the variables
+that such a pointer may point into become one array (:mod:`.chosen_locals`). A pointer to rows of ``m`` alone is an
+index of the row, and leaves the array as it is.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_structs
-from .memory_places import literal_int
+from .memory_places import literal_int, pointee_type
 from .returned_pointers import TARGETS
 from .rewrite import call, child_slots, get_child, set_child
 from .scoped_walk import program_stages
@@ -28,6 +32,7 @@ from .static_locals import zero_value
 __all__ = ["WalkedArrayError", "flatten_walked_arrays"]
 
 _TYPE_FIELDS = ("var_type", "param_type", "const_type", "member_type")
+_STEPS = frozenset({"&", "++", "--"})
 _VALUE_FIELDS = ("initial_value", "value", "default_value")
 # A shared variable with another qualifier is declared for the host.
 _OWN_MEMORY = frozenset(
@@ -195,6 +200,22 @@ def _stays_in_row(function, name, length):
     return within == len(mentions)
 
 
+def _pointers(function):
+    """The local pointers of ``function``, each with the values it is given."""
+    given = {}
+    nodes = list(function_body_nodes(function))
+    for node in nodes:
+        if isinstance(node, A.VariableNode) and pointee_type(node, "var_type"):
+            value = node.initial_value
+            given.setdefault(node.name, []).extend([] if value is None else [value])
+    for node in nodes:
+        if isinstance(node, A.AssignmentNode) and node.operator == "=":
+            name = getattr(node.target, "name", None)
+            if name in given:
+                given[name].append(node.value)
+    return given
+
+
 class _Arrays:
     """The arrays of arrays of a program, with what is done with each."""
 
@@ -217,6 +238,7 @@ class _Arrays:
         for function, names in zip(functions, scopes):
             if isinstance(getattr(function, "body", None), A.BlockNode):
                 self.function, self.names = function, names
+                self.pointers = _pointers(function)
                 self._read(function.body, None)
 
     def _members(self, program):
@@ -359,7 +381,12 @@ class _Arrays:
         if isinstance(holder, A.FunctionCallNode) and field in ("arguments", "args"):
             self._pass(array, holder, field, key, indices)
         elif indices:
-            array.kept = True
+            pointer = self._pointer_given(holder, parent)
+            if pointer is None:
+                array.kept = True
+            else:
+                array.uses.append((holder, field, key))
+                array.walked |= len(self._roots(pointer)) > 1
         elif isinstance(holder, A.VariableNode):
             array.link(self.names.get(holder.name))
         elif isinstance(holder, A.AssignmentNode) and holder.operator == "=":
@@ -368,6 +395,41 @@ class _Arrays:
                 array.link(None if brackets else self._array_of(root))
         else:
             array.kept = True
+
+    def _pointer_given(self, holder, parent):
+        """What the pointer that gets a row, a child of ``holder``, may be given: its name or a choice."""
+        choice = holder if isinstance(holder, A.TernaryOpNode) else None
+        if choice is not None:
+            holder = parent
+        if isinstance(holder, A.VariableNode):
+            named = holder
+        elif isinstance(holder, A.AssignmentNode) and holder.operator == "=":
+            named = holder.target
+        else:
+            return choice if isinstance(holder, A.FunctionCallNode) else None
+        name = getattr(named, "name", None)
+        return A.IdentifierNode(name) if name in self.pointers else None
+
+    def _roots(self, pointer):
+        """The names of what ``pointer`` may point into, with others for null and what has no name."""
+        found, met, open_ = set(), set(), [pointer]
+        while open_:
+            node = open_.pop()
+            if isinstance(node, A.TernaryOpNode):
+                open_ += [node.true_expr, node.false_expr]
+            elif isinstance(node, A.UnaryOpNode) and node.operator in _STEPS:
+                open_.append(node.operand)
+            elif isinstance(node, A.BinaryOpNode):
+                open_.append(node.left)
+            else:
+                root, _indices = _indexed(node)
+                name = getattr(root, "name", None)
+                if name not in self.pointers:
+                    found.add(name)
+                elif name not in met:
+                    met.add(name)
+                    open_ += self.pointers[name]
+        return found
 
     def _walks(self, address, parent, length):
         """Whether the pointer ``address``, a child of ``parent``, may reach more than ``length`` elements."""

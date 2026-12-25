@@ -13,9 +13,6 @@ import struct
 import pytest
 
 from crosstl._crosstl import translate
-from crosstl.translator.codegen.directx_codegen import (
-    DirectXPrivatePointerParameterError,
-)
 from crosstl.translator.codegen.private_pointer_alias_views import (
     hlsl_aliased_writable_view,
 )
@@ -95,17 +92,23 @@ def test_aliased_writable_views_share_one_array(
     assert struct.unpack("<2f", struct.pack("<2I", *out)) == expected
 
 
-def test_a_view_of_either_of_two_arrays_is_refused(tmp_path):
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    (
+        ("pick(x, x + 1, tid == 0);", (1.0, 2.0)),
+        ("pick(x, y, tid == 0);", (3.0, 0.0)),
+        ("pick(x, y, tid > 0);", (2.0, 0.0)),
+    ),
+    ids=("one-array", "first-of-two", "second-of-two"),
+)
+def test_a_view_of_either_argument(tmp_path, target, call, expected):
     helper = (
         "void pick(thread float* a, thread float* b, bool c) "
         "{ thread float* p = c ? a : b; p[0] = 1.0f; b[0] = 2.0f; }\n"
     )
-    # Pointers into one array select one of its indices.
-    assert "a[uint(p)] = 1.0;" in _translate(
-        tmp_path, "pick(x, x + 1, tid > 0);", helper
-    )
-    with pytest.raises(DirectXPrivatePointerParameterError):
-        _translate(tmp_path, "pick(x, y, tid > 0);", helper)
+    [out] = _results(tmp_path, target, _kernel(call, helper), ".metal", [[0, 0]])
+    assert struct.unpack("<2f", struct.pack("<2I", *out)) == expected
 
 
 @pytest.mark.parametrize(

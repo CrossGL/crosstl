@@ -3858,7 +3858,7 @@ class TestHipCodeGen:
         assert (
             result.count(
                 "// HIP driver launch kernel ex: config: driverConfig, "
-                "function: function, params: args, extra: NULL"
+                "function: function, params: args, extra: nullptr"
             )
             == 2
         )
@@ -3887,7 +3887,7 @@ class TestHipCodeGen:
         assert (
             "// HIP extended module launch kernel: function: function, "
             "global work size: (512, 1, 1), local work size: (64, 1, 1), "
-            "shared memory: 0, stream: stream, params: args, extra: NULL, "
+            "shared memory: 0, stream: stream, params: args, extra: nullptr, "
             "start event: startEvent, stop event: stopEvent, "
             "flags: hipExtAnyOrderLaunch"
         ) in result
@@ -8555,7 +8555,7 @@ class TestHipCodeGen:
         assert (
             "var driverLaunched: bool = ((/* HIP driver launch kernel ex: "
             "config: driverConfig, function: function, params: args, extra: "
-            "NULL */ hipSuccess) == hipSuccess);"
+            "nullptr */ hipSuccess) == hipSuccess);"
         ) in result
         assert (
             "var extendedLaunched: bool = ((/* HIP extended kernel launch: "
@@ -8607,14 +8607,14 @@ class TestHipCodeGen:
         assert (
             "if (((/* HIP extended module launch kernel: function: function, "
             "global work size: (512, 1, 1), local work size: (64, 1, 1), "
-            "shared memory: 0, stream: stream, params: args, extra: NULL, "
+            "shared memory: 0, stream: stream, params: args, extra: nullptr, "
             "start event: startEvent, stop event: stopEvent, flags: "
             "hipExtAnyOrderLaunch */ hipSuccess) == hipSuccess))"
         ) in result
         assert (
             "return (/* HIP HCC module launch kernel: function: function, "
             "global work size: (512, 1, 1), local work size: (64, 1, 1), "
-            "shared memory: 0, stream: stream, params: args, extra: NULL, "
+            "shared memory: 0, stream: stream, params: args, extra: nullptr, "
             "start event: startEvent, stop event: stopEvent, flags: "
             "hipExtAnyOrderLaunch */ hipSuccess);"
         ) in result
@@ -18160,7 +18160,7 @@ class TestHipCodeGen:
         assert "var hex: i8 = '\\x7f';" in result
         assert "var oct: i8 = '\\377';" in result
         assert "var p: ptr<i32> = nullptr;" in result
-        assert "var q: ptr<i32> = NULL;" in result
+        assert "var q: ptr<i32> = nullptr;" in result
         assert "return (yes && (!no));" in result
 
     def test_control_flow_and_cast_expression_conversion(self):

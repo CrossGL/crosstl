@@ -10,8 +10,8 @@ storage itself, so for ::
 an array of ``uint`` puts three zero bytes between the elements and ``bits[1]`` reads 0 instead of 2. A variable whose
 address is used therefore keeps the element type it was declared with:
 
-* :func:`pointer_viewed_names` finds the variables of a body that a pointer cast views, or that initialize a pointer.
-  An array of narrow scalars and a narrow scalar whose address is taken are declared with their own type.
+* :func:`pointer_viewed_names` finds the variables of a body that a pointer cast views, or that a pointer is set to,
+  also as one of the choices of ``?:`` or with a distance added.  An array of narrow scalars and a narrow scalar whose address is taken are declared with their own type.
 * :func:`pointer_used_global_names` finds the program-scope arrays that are used other than by subscripting them,
   because a ``constant uchar*`` parameter or local keeps its declared width.
 * :func:`storage_is_widened` tells the cast lowering that a variable is still in the widened form (a value parameter
@@ -22,10 +22,15 @@ from __future__ import annotations
 
 from ..ast import (
     ArrayAccessNode,
+    ArrayLiteralNode,
+    ArrayType,
+    AssignmentNode,
+    BinaryOpNode,
     IdentifierNode,
     MemberAccessNode,
     PointerReinterpretNode,
     PointerType,
+    TernaryOpNode,
     UnaryOpNode,
     VariableNode,
 )
@@ -36,6 +41,7 @@ __all__ = [
     "narrow_vector_storage_type",
     "native_width_global_type",
     "native_width_local_declaration_ids",
+    "pointed_names",
     "pointer_used_global_names",
     "pointer_viewed_names",
     "storage_is_widened",
@@ -51,6 +57,35 @@ def narrow_scalar_storage_type(codegen, declared_type):
     )
     native = codegen.metal_native_narrow_bitcast_storage_type(base)
     return f"{native}{suffix}" if native in _NARROW_SCALARS else None
+
+
+def pointed_names(codegen, source):
+    """The names of the variables that the pointer value ``source`` may point into."""
+    if isinstance(source, TernaryOpNode):
+        return pointed_names(codegen, source.true_expr) | pointed_names(
+            codegen, source.false_expr
+        )
+    if isinstance(source, BinaryOpNode) and source.op in ("+", "-"):
+        return pointed_names(codegen, source.left) | pointed_names(
+            codegen, source.right
+        )
+    if isinstance(source, ArrayLiteralNode):
+        return set().union(*(pointed_names(codegen, item) for item in source.elements))
+    name = codegen.assignment_target_root_name(source) if source is not None else None
+    return set() if name is None else {name}
+
+
+def _is_pointer(type_node):
+    while isinstance(type_node, ArrayType):
+        type_node = type_node.element_type
+    return isinstance(type_node, PointerType)
+
+
+def _array_rank(type_node):
+    rank = 0
+    while isinstance(type_node, ArrayType):
+        type_node, rank = type_node.element_type, rank + 1
+    return rank
 
 
 def narrow_vector_storage_type(codegen, target):
@@ -77,19 +112,27 @@ def narrow_vector_storage_type(codegen, target):
     return native
 
 
-def pointer_viewed_names(codegen, nodes):
+def pointer_viewed_names(codegen, nodes, parameters=()):
     """Names of the variables whose storage a pointer cast or a pointer local in ``nodes`` views."""
-    names = set()
+    names, pointers = set(), {}
+    for parameter in parameters:
+        if _is_pointer(getattr(parameter, "param_type", None)):
+            pointers[parameter.name] = 0
     for node in nodes:
         if isinstance(node, PointerReinterpretNode):
-            source = node.expression
-        elif isinstance(node, VariableNode) and isinstance(node.var_type, PointerType):
-            source = node.initial_value
-        else:
+            names |= pointed_names(codegen, node.expression)
+        elif isinstance(node, VariableNode) and _is_pointer(node.var_type):
+            pointers[node.name] = _array_rank(node.var_type)
+            names |= pointed_names(codegen, node.initial_value)
+    for node in nodes:
+        if not isinstance(node, AssignmentNode) or node.operator != "=":
             continue
-        if source is not None:
-            names.add(codegen.assignment_target_root_name(source))
-    names.discard(None)
+        target, rank = node.target, 0
+        while isinstance(target, ArrayAccessNode):
+            target, rank = target.array_expr, rank + 1
+        # A store through a pointer has one subscript more than the pointer's own.
+        if isinstance(target, IdentifierNode) and pointers.get(target.name) == rank:
+            names |= pointed_names(codegen, node.value)
     return names
 
 
@@ -135,9 +178,10 @@ def native_width_global_type(codegen, name, declared_type, is_array):
 def native_width_local_declaration_ids(codegen, func):
     """Identities of the narrow locals of ``func`` that a pointer cast or a pointer local views."""
     nodes = codegen.metal_render_walks.body_nodes_of_type(
-        func, (PointerReinterpretNode, VariableNode)
+        func, (AssignmentNode, PointerReinterpretNode, VariableNode)
     )
-    viewed = pointer_viewed_names(codegen, nodes)
+    parameters = getattr(func, "parameters", None) or ()
+    viewed = pointer_viewed_names(codegen, nodes, parameters)
     if not viewed:
         return set()
     return {
