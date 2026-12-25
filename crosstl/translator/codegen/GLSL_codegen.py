@@ -118,8 +118,12 @@ from .glsl_atomic_counters import counter_placements
 from .glsl_call_helpers import emit_glsl_call_helpers
 from .glsl_compute_derivative_groups import compute_derivative_group_layouts
 from .glsl_descriptor_sets import GLSLDescriptorSetBindingsMixin
+from .glsl_device_memory import glsl_device_memory_type
 from .glsl_entry_resource_names import glsl_entry_resource_parameter_names
-from .glsl_exact_lookups import glsl_call_names_resolving_to
+from .glsl_exact_lookups import (
+    GLSL_BITCAST_CANONICAL_NAMES,
+    glsl_call_names_resolving_to,
+)
 from .glsl_float_atomic_storage import FloatAtomicStorage
 from .glsl_fragment_depth_layout import entry_depth_redeclarations
 from .glsl_fragment_interlock import plan_fragment_interlock, wrap_fragment_interlock
@@ -10188,6 +10192,8 @@ class GLSLCodeGen(
                 return "bool"
             left_type = self.expression_result_type(expr.left)
             right_type = self.expression_result_type(expr.right)
+            if operator in ("+", "-") and self.is_glsl_reference_type(left_type):
+                return left_type  # a stepped buffer reference
             if self.is_glsl_complex64_type(left_type) or self.is_glsl_complex64_type(
                 right_type
             ):
@@ -10360,6 +10366,9 @@ class GLSLCodeGen(
             unified_type = self.glsl_unified_builtin_result_type(func_name, args)
             if unified_type is not None:
                 return unified_type
+            memory_type = glsl_device_memory_type(func_name)
+            if memory_type is not None:
+                return memory_type
             buffer_result_type = self.glsl_buffer_call_result_type(func_name, args)
             if buffer_result_type is not None:
                 return buffer_result_type
@@ -10471,12 +10480,9 @@ class GLSLCodeGen(
             )
             if componentwise_boolean_type is not None:
                 return componentwise_boolean_type
-            if (
-                func_name in self.GLSL_BITCAST_FUNCTIONS
-                and args
-                and func_name not in self.function_return_types
-            ):
-                return self.glsl_bitcast_result_type(func_name, args[0])
+            bit_cast = GLSL_BITCAST_CANONICAL_NAMES.get(func_name)
+            if bit_cast and args and func_name not in self.function_return_types:
+                return self.glsl_bitcast_result_type(bit_cast, args[0])
             metal_as_type_target = self.metal_as_type_target(func_name)
             if self.glsl_bfloat_width(metal_as_type_target) == 1:
                 return "bfloat16_t"

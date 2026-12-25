@@ -26,6 +26,7 @@ from ..storage_image_texels import (
     storage_image_element_type,
     texel_attribute_arguments,
 )
+from .subpass_inputs import SUBPASS_INPUT_TYPES
 
 
 class HLSLTexelAccessMixin:
@@ -46,6 +47,7 @@ class HLSLTexelAccessMixin:
     TEXEL_VALUE_FUNCTIONS = frozenset(
         {
             "imageLoad",
+            "subpassLoad",
             "texelFetch",
             "texelFetchOffset",
             "texture",
@@ -69,7 +71,10 @@ class HLSLTexelAccessMixin:
 
     def texel_component_count(self, resource_type):
         """Component count of a texture's declared element type, if known."""
-        if not self.is_texture_resource_type(resource_type):
+        if (
+            not self.is_texture_resource_type(resource_type)
+            and self.raw_type_base(resource_type) not in SUBPASS_INPUT_TYPES
+        ):
             return None
         element = self.first_template_argument(resource_type)
         if element is None:

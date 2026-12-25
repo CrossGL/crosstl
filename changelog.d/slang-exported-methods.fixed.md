@@ -1,0 +1,1 @@
+- Methods of an `export`ed Slang structure are no longer dropped, and `sizeof` no longer counts properties.

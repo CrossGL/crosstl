@@ -128,6 +128,12 @@ def lower_enum_values(program, target) -> int:
     enums = {enum.name: enum for enum in _enums(program) if enum.name}
     if not enums:
         return 0
+    for enum in enums.values():
+        for variant in enum.variants:
+            value = getattr(variant.value, "value", None)
+            if isinstance(value, bool):
+                # ``enum Flag : bool { Off = false }``: the constants are integers.
+                variant.value = A.LiteralNode(int(value), A.PrimitiveType("int"))
     values = enum_values(program)
     changed = 0
 

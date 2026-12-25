@@ -285,6 +285,8 @@ class SlangImageResourcesMixin:
             "usamplerCubeArray": "TextureCubeArray<uint4>",
             "usampler2DMS": "Texture2DMS<uint4>",
             "usampler2DMSArray": "Texture2DMSArray<uint4>",
+            "sampler1DShadow": "Texture1D<float>",
+            "sampler1DArrayShadow": "Texture1DArray<float>",
             "sampler2DShadow": "Texture2D<float>",
             "sampler2DArrayShadow": "Texture2DArray<float>",
             "samplerCubeShadow": "TextureCube<float>",
