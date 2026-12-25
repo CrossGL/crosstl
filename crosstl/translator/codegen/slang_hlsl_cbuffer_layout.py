@@ -12,6 +12,9 @@ members. A buffer whose members cannot be placed that way is read from registers
 member that std140 lays out differently from HLSL (its inside stays std140), or a member that HLSL packs into the
 padding std140 reserves after an array, matrix or struct. ``float a[2]; float b;`` puts ``b`` at byte 20, inside the
 32 bytes a std140 ``float[2]`` takes, and Vulkan's layout rules forbid that overlap (Vulkan 1.3 section 15.6.4).
+
+A buffer of no declared layout, or of std140, whose members name their bytes with ``@ offset(N)`` gets a ``packoffset``
+for each member too (:func:`slang_placed_packoffsets`).
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ __all__ = [
     "slang_block_layout_type",
     "slang_hlsl_cbuffer_packoffsets",
     "slang_packoffset_places",
+    "slang_placed_packoffsets",
 ]
 
 _COMPONENTS = "xyzw"
@@ -123,13 +127,47 @@ def slang_packoffset_places(codegen, node):
     return True
 
 
+def slang_placed_packoffsets(layout_type):
+    """``{member name: " : packoffset(...)"}`` for a std140 block with explicit offsets.
+
+    Raises :class:`HlslLayoutError` where the inside of a member differs between std140, which slangc uses for SPIR-V,
+    and HLSL's packing, which it uses for Direct3D.
+    """
+    placements, _size = block_struct_placements(layout_type, STD140_LAYOUT, root=True)
+    for placement in placements:
+        check_block_interior_matches_hlsl(
+            placement.name, placement.layout_type, STD140_LAYOUT
+        )
+    return {
+        placement.name: f" : packoffset({_packoffset(placement.offset)})"
+        for placement in placements
+    }
+
+
+def _explicit_packoffsets(codegen, node):
+    """The ``packoffset`` of each member of a buffer whose ``@ offset`` members std140 alone places elsewhere."""
+    if _names_registers(node) or not any(
+        member_explicit_offset(member) is not None
+        or member_explicit_alignment(member) is not None
+        for member in node.members
+        if hasattr(member, "member_type")
+    ):
+        return None
+    placed = slang_placed_packoffsets(slang_block_layout_type(codegen, node))
+    plain = slang_placed_packoffsets(slang_block_layout_type(codegen, node, False))
+    return None if placed == plain else placed
+
+
 def slang_hlsl_cbuffer_packoffsets(codegen, node):
     """``{member name: " : packoffset(...)"}`` for an HLSL-packed constant buffer, or ``None`` when none is needed.
 
-    ``None`` stands for a buffer without ``@ buffer_layout(hlsl_cbuffer)``, one whose members name their own
+    ``None`` stands for a buffer without ``@ buffer_layout(hlsl_cbuffer)`` and without explicit offsets, one whose members name their own
     ``packoffset``, and one whose HLSL offsets are its std140 offsets.
     """
-    if declared_buffer_layout(getattr(node, "attributes", None)) != HLSL_CBUFFER_LAYOUT:
+    layout = declared_buffer_layout(getattr(node, "attributes", None))
+    if layout in {None, STD140_LAYOUT}:
+        return _explicit_packoffsets(codegen, node)
+    if layout != HLSL_CBUFFER_LAYOUT:
         return None
     if _names_registers(node):
         return None

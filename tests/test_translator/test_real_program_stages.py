@@ -325,3 +325,67 @@ void main() {
 """
     code = _translate(tmp_path, source, "l.comp", "wgsl", "compute")
     assert "still_running" in code
+
+
+def test_members_with_byte_offsets_in_a_slang_constant_buffer(tmp_path):
+    source = """#version 450
+layout(std140, binding = 0) uniform U {
+    layout(offset = 16) vec2 a; layout(offset = 48) mat4 m; layout(offset = 128) float l[2]; vec3 z;
+} u;
+layout(location = 0) out vec4 o;
+void main() { o = u.m[1] + u.l[1] + u.a.y + u.z.z; }
+"""
+    code = _translate(tmp_path, source, "o.frag", "slang", "fragment")
+    placed = dict(re.findall(r"(\w+)(?:\[2\])? : packoffset\((c[\d.xyzw]+)\)", code))
+    assert placed == {"a": "c1", "m": "c3", "l": "c8", "z": "c10"}
+
+
+def test_vk_offsets_of_an_hlsl_constant_buffer(tmp_path):
+    source = """
+cbuffer U : register(b0) { [[vk::offset(16)]] float2 a; [[vk::offset(48)]] float b; };
+struct Tail { [[vk::offset(272)]] float alpha; };
+cbuffer T : register(b1) { Tail tail; };
+float4 main() : SV_Target { return a.y + b + tail.alpha; }
+"""
+    code = _translate(tmp_path, source, "o.hlsl", "slang", "fragment")
+    assert "a : packoffset(c1);" in code and "b : packoffset(c3);" in code
+    assert "tail.alpha = asfloat(__crossgl_T_registers[17].x);" in code
+    code = _translate(tmp_path, source, "o.hlsl", "directx", "fragment")
+    assert "b : packoffset(c3);" in code
+
+
+def test_a_constant_of_a_function_labels_a_case_in_slang(tmp_path):
+    source = """
+float4 main(nointerpolation uint n : A) : SV_Target {
+    const uint quarter = 8;
+    switch (n) { case quarter: return 1.0; default: return 0.0; }
+}
+"""
+    code = _translate(tmp_path, source, "l.hlsl", "slang", "fragment")
+    assert "case 8:" in code
+
+
+def test_a_block_array_with_a_specialized_size_is_refused_in_slang(tmp_path):
+    source = """#version 450
+layout(constant_id = 0) const int SIZE = 64;
+layout(binding = 0) uniform U { vec4 samples[SIZE]; } u;
+layout(location = 0) out vec4 o;
+void main() { o = u.samples[3]; }
+"""
+    with pytest.raises(TranslationDiagnostic, match="sized by 'SIZE'"):
+        _translate(tmp_path, source, "s.frag", "slang", "fragment")
+
+
+@pytest.mark.parametrize("stage", ["vertex", "fragment"])
+def test_the_view_index_in_wgsl(tmp_path, stage):
+    output = "gl_Position" if stage == "vertex" else "o"
+    declared = "" if stage == "vertex" else "layout(location = 0) out vec4 o;"
+    source = f"""#version 450
+#extension GL_EXT_multiview : enable
+layout(binding = 0) uniform U {{ vec4 v[2]; }} u;
+{declared}
+void main() {{ {output} = u.v[gl_ViewIndex]; }}
+"""
+    name = "v.vert" if stage == "vertex" else "v.frag"
+    code = _translate(tmp_path, source, name, "wgsl", stage)
+    assert "@builtin(view_index)" in code

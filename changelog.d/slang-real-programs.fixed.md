@@ -2,3 +2,5 @@
 - Slang output: std140 push constants whose offsets agree with std430, task stages without a payload, per-vertex fragment inputs, the corners of a hit triangle, and the arithmetic on ballots are written instead of refused.
 - Slang output: an array of textures no longer collides with later bindings, a point size among the inputs of a fragment stage and an unread primitive id of a patch-constant function are left out, as slangc refuses both.
 - HLSL, Slang and Metal output: `SetMeshOutputsEXT` that only the first invocation calls is called by every one.
+- Slang output: members of a constant buffer that name their byte offsets keep them through `packoffset`, a constant of a function may label a `case`, and a constant buffer array sized by a specialization constant is refused, since slangc drops the buffer's binding.
+- HLSL input: `[[vk::offset(N)]]` of a `cbuffer` member places the member. It was ignored.

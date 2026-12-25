@@ -1,4 +1,4 @@
-"""Stage inputs that WGSL has only in extensions of wgpu: barycentric weights, per-vertex values and the draw index.
+"""Stage inputs that WGSL has only in extensions of wgpu: barycentric weights, per-vertex values, draw and view index.
 
 WGSL's specification has none of them (section 13.3.1.1). naga, the compiler of wgpu, takes
 
@@ -6,6 +6,7 @@ WGSL's specification has none of them (section 13.3.1.1). naga, the compiler of 
   ``@location(0) @interpolate(per_vertex) c: array<vec3<f32>, 3>``, the values the three vertices wrote, after
   ``enable wgpu_per_vertex;`` (wgpu feature ``SHADER_BARYCENTRICS``);
 - ``@builtin(draw_index)``, a ``u32`` vertex input, after ``enable draw_index;`` (wgpu feature ``SHADER_DRAW_INDEX``);
+- ``@builtin(view_index)``, a ``u32`` vertex and fragment input, without a directive (wgpu feature ``MULTIVIEW``);
 - mesh and task stages (:mod:`..semantics.wgsl_mesh_stages`) after ``enable wgpu_mesh_shader;``;
 - ray tracing stages (:mod:`..semantics.wgsl_ray_stages`) after ``enable wgpu_ray_tracing_pipeline;``.
 
@@ -32,6 +33,7 @@ WGPU_INPUT_IDENTIFIERS = {
     "gl_BaryCoordNoPerspNV": "barycentric_no_perspective",
     "gl_DrawID": "draw_index",
     "gl_DrawIDARB": "draw_index",
+    "gl_ViewIndex": "view_index",
     **RAY_INPUT_IDENTIFIERS,
 }
 WGPU_INPUT_SEMANTICS = {
@@ -40,12 +42,14 @@ WGPU_INPUT_SEMANTICS = {
     "sv_barycentrics": "barycentric",
     "barycentric_no_perspective": "barycentric_no_perspective",
     "draw_index": "draw_index",
+    "view_index": "view_index",
     **{name.lower(): builtin for name, builtin in WGPU_INPUT_IDENTIFIERS.items()},
 }
 WGPU_INPUT_TYPES = {
     "barycentric": "vec3<f32>",
     "barycentric_no_perspective": "vec3<f32>",
     "draw_index": "u32",
+    "view_index": "u32",
     **RAY_INPUT_TYPES,
 }
 RAY_PIPELINE_ENABLE_DIRECTIVE = "enable wgpu_ray_tracing_pipeline;"

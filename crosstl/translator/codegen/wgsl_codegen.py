@@ -380,6 +380,7 @@ class WGSLCodeGen(
             "gl_PrimitiveID",
             "gl_DrawID",
             "gl_DrawIDARB",
+            "gl_ViewIndex",
             *RAY_SIGNED_IDENTIFIERS,
         }
     )
@@ -466,12 +467,13 @@ class WGSLCodeGen(
         "fwidth_coarse": "fwidthCoarse",
     }
     STAGE_INPUT_BUILTINS = {
-        "vertex": {"draw_index", "instance_index", "vertex_index"},
+        "vertex": {"draw_index", "instance_index", "vertex_index", "view_index"},
         "fragment": {
             "front_facing",
             "position",
             "primitive_index",
             "sample_index",
+            "view_index",
             "barycentric",
             "barycentric_no_perspective",
             "subgroup_invocation_id",

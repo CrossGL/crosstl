@@ -37,7 +37,12 @@ from crosstl.translator.codegen.hlsl_buffer_layout import HlslLayoutError, align
 
 from ..bit_field_members import declares_bit_fields
 
-__all__ = ["HLSLPushConstantLayoutError", "member_offsets", "vk_offset"]
+__all__ = [
+    "HLSLPushConstantLayoutError",
+    "cbuffer_member_offset",
+    "member_offsets",
+    "vk_offset",
+]
 
 PUSH_CONSTANT_ATTRIBUTE = "vk::push_constant"
 VK_OFFSET_ATTRIBUTE = "vk::offset"
@@ -223,6 +228,16 @@ def _laid_out_elsewhere(ast, struct_name, push_constants):
             if pattern.search(str(getattr(member, "vtype", "") or "")):
                 return f"member '{member.name}' of struct '{struct.name}'"
     return None
+
+
+def cbuffer_member_offset(member):
+    """The `` @offset(N)`` of a ``cbuffer`` member with ``[[vk::offset(N)]]``, or ``""``, and its other attributes."""
+    offset = vk_offset(member)
+    attributes = getattr(member, "attributes", None) or []
+    if offset is None:
+        return "", attributes
+    placement = _attribute(member, VK_OFFSET_ATTRIBUTE)
+    return f" @offset({offset})", [a for a in attributes if a is not placement]
 
 
 def _struct_offsets(planner, ast, struct_name, block, push_constants):

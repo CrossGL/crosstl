@@ -62,6 +62,7 @@ from ..private_views import lower_private_views
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
+from ..slang_case_labels import write_local_case_labels
 from ..slang_patch_constants import drop_unread_patch_primitive_ids
 from ..slang_point_size import drop_fragment_point_sizes
 from ..slang_vertex_indices import spell_slang_vertex_indices
@@ -145,6 +146,7 @@ def run(program, report, entry_point=None) -> None:
     drop_unit_point_size(program, report.target)
     drop_fragment_point_sizes(program, report.target)
     drop_unread_patch_primitive_ids(program, report.target)
+    write_local_case_labels(program, report.target)
     mark_unwritten_blocks(program, report.target)
     place_blend_sources(program, report.target)
     fit_tess_factors_to_domain(program, report.target)
