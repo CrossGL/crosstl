@@ -148,16 +148,14 @@ def test_transitively_discovered_specializations_consume_the_budget():
     assert error.value.requested_signature == "inner<int>"
 
 
-def test_recursive_constrained_specialization_is_diagnosed():
+def test_a_recursive_constrained_specialization_calls_itself():
     source = f"""{CONSTRAINT}
     T recurse(T value) {{ return value > T(0) ? recurse(value - T(1)) : value; }}
     kernel void run(device int* results [[buffer(0)]]) {{ results[0] = recurse(3); }}
     """
-    with pytest.raises(
-        MetalTemplateSpecializationError, match="recursive constrained helper"
-    ) as error:
-        MetalPreprocessor().preprocess(source)
-    assert error.value.callee_template == "recurse"
+    output = MetalPreprocessor().preprocess(source)
+    assert "recurse_int(value - int(1))" in output
+    assert "results[0] = recurse_int(3);" in output
 
 
 def _late_source(*, namespace=False, policy=False):

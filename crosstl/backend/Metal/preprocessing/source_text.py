@@ -22,6 +22,7 @@ from .support import (
     METAL_ENTRY_FUNCTION_RE,
     METAL_STATEMENT_DELIMITER_RE,
     METAL_TEMPLATE_DELIMITER_RE,
+    METAL_TEMPLATE_ID_RE,
     MetalMacroExpansionError,
 )
 
@@ -478,13 +479,14 @@ class MetalSourceTextMixin:
         # Operator names still need their own angle-bracket handling below.
         delimiters = re.compile(
             "["
-            + re.escape("()[]\"'/" + target + stop_at + ("<>" if track_angles else ""))
+            + re.escape("()[]\"'/" + target + stop_at + ("<>;" if track_angles else ""))
             + "]"
             + (r"|\boperator" if track_angles else "")
         )
         paren_depth = 0
         bracket_depth = 0
         angle_depth = 0
+        enclosing_angle_depths: List[int] = []
         i = start
         while i < len(code):
             match = delimiters.search(code, i)
@@ -525,8 +527,15 @@ class MetalSourceTextMixin:
                     continue
             if ch == "(":
                 paren_depth += 1
+                enclosing_angle_depths.append(angle_depth)
             elif ch == ")":
                 paren_depth = max(0, paren_depth - 1)
+                # A `<` that a parenthesis leaves open is a comparison.
+                if enclosing_angle_depths:
+                    angle_depth = enclosing_angle_depths.pop()
+            elif ch == ";" and paren_depth == 0:
+                # No template argument list goes past the end of a statement.
+                angle_depth = 0
             elif ch == "[":
                 bracket_depth += 1
             elif ch == "]":
@@ -583,9 +592,9 @@ class MetalSourceTextMixin:
                 bracket_depth += 1
             elif ch == "]":
                 bracket_depth = max(0, bracket_depth - 1)
-            elif ch == "<":
+            elif ch == "<" and paren_depth == 0 and METAL_TEMPLATE_ID_RE.match(code, i):
                 angle_depth += 1
-            elif ch == ">":
+            elif ch == ">" and paren_depth == 0:
                 angle_depth = max(0, angle_depth - 1)
             elif ch == "{":
                 brace_depth += 1
