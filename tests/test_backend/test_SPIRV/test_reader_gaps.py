@@ -118,9 +118,9 @@ def test_values(tmp_path, target, source, expected):
 
 def test_an_unknown_instruction_with_a_result_is_refused(tmp_path):
     path = tmp_path / "unknown.spvasm"
-    unknown = "        %a = OpSubgroupReadInvocationKHR %float %float_2 %uint_3\n"
+    unknown = "        %a = OpFragmentMaskFetchAMD %float %float_2 %uint_3\n"
     path.write_text(f"{HEADER}{MAIN}{unknown}{_stores('%a')}{END}", encoding="utf-8")
-    with pytest.raises(SpirvInstructionUnsupportedError, match="ReadInvocationKHR"):
+    with pytest.raises(SpirvInstructionUnsupportedError, match="FragmentMaskFetchAMD"):
         translate(str(path), backend="vulkan", format_output=False)
 
 

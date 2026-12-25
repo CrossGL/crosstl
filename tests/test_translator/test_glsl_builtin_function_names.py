@@ -242,8 +242,8 @@ def test_user_overload_that_differs_by_qualifiers_is_renamed(tmp_path):
 
 def test_rendering_again_reserves_only_called_names():
     from crosstl.translator.codegen.glsl_builtin_functions import (
-        called_builtin_spellings,
         glsl_builtin_name_reserved,
+        reserve_called_builtins,
         reset_builtin_spellings,
     )
 
@@ -253,11 +253,11 @@ def test_rendering_again_reserves_only_called_names():
     assert not glsl_builtin_name_reserved(codegen, "length")
     assert not glsl_builtin_name_reserved(codegen, "values")
     code = "vec4 c = texture (texture, uv); int n = values.length();"
-    assert called_builtin_spellings(codegen, code) == {"texture"}
-    codegen.glsl_shadowed_builtin_names = frozenset({"texture"})
+    assert reserve_called_builtins(codegen, code)
+    assert codegen.glsl_shadowed_builtin_names == {"texture"}
     assert glsl_builtin_name_reserved(codegen, "texture")
     assert not glsl_builtin_name_reserved(codegen, "length")
-    assert called_builtin_spellings(codegen, code) == frozenset()
+    assert not reserve_called_builtins(codegen, code)
 
 
 def test_core_names_cover_the_pinned_specification():
@@ -285,11 +285,9 @@ def test_core_names_cover_the_pinned_specification():
     assert subgroup <= GLSL_BUILTIN_FUNCTION_NAMES
 
 
-@pytest.mark.parametrize("name, renderings", [("low", 1), ("min", 2)])
-def test_a_compute_shader_is_rendered_once_and_again_for_a_reserved_name(
-    tmp_path, monkeypatch, name, renderings
-):
-    """Neither the version of GLSL that compute shaders need nor a name found before starts another rendering."""
+@pytest.mark.parametrize("name", ["low", "min"])
+def test_a_compute_shader_is_rendered_once(tmp_path, monkeypatch, name):
+    """Neither the version of GLSL that compute shaders need nor a called built-in's name starts another rendering."""
     count = []
     attempt = GLSLCodeGen._generate_program_attempt
 
@@ -302,5 +300,33 @@ def test_a_compute_shader_is_rendered_once_and_again_for_a_reserved_name(
     path.write_text(NAMED_VARIABLE.replace("NAME", name))
     code = crosstl.translate(str(path), backend="opengl", format_output=False)
     assert code.startswith("#version 430 core")
-    assert len(count) == renderings
+    assert len(count) == 1
     assert f"float {'min_' if name == 'min' else name} = " in code
+
+
+@pytest.mark.parametrize(
+    ("value", "renamed", "renderings"),
+    [("max(max, values[1])", True, 1), ("max * values[1]", False, 2)],
+)
+def test_a_builtin_the_program_calls_is_reserved_at_once(
+    monkeypatch, value, renamed, renderings
+):
+    """A compute shader is written once, and again only when the output leaves such a call out."""
+    render, written = GLSLCodeGen._generate_program_attempt, []
+    monkeypatch.setattr(
+        GLSLCodeGen,
+        "_generate_program_attempt",
+        lambda self, *args: written.append(render(self, *args)) or written[-1],
+    )
+    glsl = GLSLCodeGen().generate(crosstl.translator.parse(f"""shader S {{
+        generic<T> T unused(T a) {{ return max(a, a); }}
+        compute {{
+            layout(local_size_x = 1) in;
+            void main(RWStructuredBuffer<float> values @buffer(0)) {{
+                float max = values[0];
+                values[2] = {value};
+            }}
+        }}
+    }}"""))
+    assert ("float max_ =" in glsl) == renamed, glsl
+    assert len(written) == renderings

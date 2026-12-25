@@ -140,6 +140,7 @@ def value(kind: str, bits: int, lanes: int = 1) -> CLType:
 
 
 BOOL = value("b", 1)
+FLOAT = value("f", 32)
 INT = value("i", 32)
 UINT = value("u", 32)
 SAMPLER = CLType("sampler")

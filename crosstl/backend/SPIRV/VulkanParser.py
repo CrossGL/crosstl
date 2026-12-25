@@ -18,8 +18,14 @@ from .block_arrays import block_array_element  # noqa: F401
 from .block_element_chains import join_block_element_chains
 from .block_layout_import import spirv_block_layout  # noqa: F401
 from .buffer_memory_qualifiers import storage_block_memory_qualifiers  # noqa: F401
+from .cooperative_matrix_import import (
+    cooperative_matrix_statement,
+    cooperative_matrix_value,
+    indexed,
+)
 from .device_pointer_import import import_device_pointers, name_device_references
 from .function_structure import SpirvFunctionStructure
+from .hint_import import HINT_STATEMENTS
 from .image_formats import crossgl_image_format  # noqa: F401
 from .import_exact_lookups import builtin_variable_name  # noqa: F401
 from .import_exact_lookups import constant_or_literal  # noqa: F401
@@ -48,15 +54,14 @@ from .ray_tracing_import import (
     ray_variable_locations,
     refuse_untranslated_statement,
 )
+from .replicated_composites import expand_replicated_composites
 from .sampled_images import sampled_image_arguments  # noqa: F401
-from .struct_result_import import (
-    constructed_element,
-    spirv_struct_result_member,
-)
+from .struct_result_import import constructed_element, spirv_struct_result_member
 from .VulkanAst import *
 from .VulkanLexer import *
 from .workgroup_size_import import workgroup_size_component  # noqa: F401
 from .workgroup_size_import import SpirvWorkgroupSizes
+from .written_parameters import written_pointer_parameters
 
 
 class VulkanParser(
@@ -334,7 +339,6 @@ class VulkanParser(
         "BitFieldUExtract": "bitfieldExtract",
         "BitReverse": "bitfieldReverse",
         "OuterProduct": "outerProduct",
-        "QuantizeToF16": "spirvQuantizeToF16",
         "SatConvertSToU": "spirvSatConvertSToU",
         "SDot": "spirvSDot",
         "SDotKHR": "spirvSDot",
@@ -478,6 +482,9 @@ class VulkanParser(
         "InclusiveScan": "subgroupInclusive",
         "ExclusiveScan": "subgroupExclusive",
         "ClusteredReduce": "subgroupClustered",
+        "PartitionedReduce": "subgroupPartitioned",
+        "PartitionedInclusiveScan": "subgroupPartitionedInclusive",
+        "PartitionedExclusiveScan": "subgroupPartitionedExclusive",
     }
     LEGACY_GLSLANG_SPIRV_ID_OPERANDS = {
         "AccessChain": "all",
@@ -1008,7 +1015,11 @@ class VulkanParser(
 
     def parse_spirv_assembly_module(self, code):
         instructions = join_block_element_chains(
-            import_per_vertex_arrays(self.parse_spirv_assembly_instructions(code))
+            import_per_vertex_arrays(
+                expand_replicated_composites(
+                    self.parse_spirv_assembly_instructions(code)
+                )
+            )
         )
         instructions, self.spirv_device_alignments = import_device_pointers(
             instructions
@@ -1214,6 +1225,7 @@ class VulkanParser(
             for result_id, opcode, _operands, _line in instructions
             if opcode == "OpFunction"
         ) | module_scope_names(instructions, names, member_names)
+        written_pointer_parameter_ids = written_pointer_parameters(instructions, types)
         entry_instruction = None
         raw_instructions = []
         for result_id, opcode, operands, line_number in instructions:
@@ -1255,9 +1267,6 @@ class VulkanParser(
                     (None, parameter_type_id)
                     for parameter_type_id in function_type.get("parameter_types", [])
                 ]
-            written_pointer_parameter_ids = self.spirv_written_pointer_parameter_ids(
-                parameter_records, raw_instructions, types
-            )
             params = []
             for index, (parameter_id, parameter_type_id) in enumerate(
                 parameter_records
@@ -1411,6 +1420,19 @@ class VulkanParser(
                 previous_result_id, expressions, expression_type_ids, statements
             )
             previous_result_id = result_id
+            matrix = cooperative_matrix_value(
+                self, result_id, opcode, operands, instruction_state
+            )
+            if matrix is not None:
+                expressions[result_id] = matrix
+                expression_type_ids[result_id] = operands[0]
+                continue
+            store = cooperative_matrix_statement(
+                self, opcode, operands, instruction_state
+            )
+            if store is not None:
+                statements.append(store)
+                continue
             if any(
                 translate(result_id, opcode, operands, **instruction_state)
                 for translate in (
@@ -1453,7 +1475,8 @@ class VulkanParser(
             if ray_call is not None:
                 statements.append(ray_call)
                 continue
-            refuse_untranslated_statement(result_id, opcode)
+            if opcode not in HINT_STATEMENTS:
+                refuse_untranslated_statement(result_id, opcode)
 
         structure.settle(
             previous_result_id, expressions, expression_type_ids, statements
@@ -1514,7 +1537,7 @@ class VulkanParser(
             if element is not None:
                 expression = element
             else:
-                expression = ArrayAccessNode(expression, index_operand)
+                expression = indexed(expression, type_info, index_operand)
             current_type_id = self.spirv_composite_index_type_id(
                 current_type_id, index_operand, types
             )

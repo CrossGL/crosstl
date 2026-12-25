@@ -31,7 +31,9 @@ def spirv_signed_operation_expression(
         if shape is None or shape[0] == "f":
             return None
         value = arguments[index]
-        if shape[0] == kind:
+        # CrossGL reads a literal without a suffix as ``int``.
+        literal = kind == "u" and isinstance(value, str) and value.isdigit()
+        if shape[0] == kind and not literal:
             return value
         return FunctionCallNode(spirv_integer_name(kind, *shape[1:]), [value])
 

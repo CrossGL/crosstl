@@ -110,6 +110,21 @@ FIELD_KINDS = {
 }
 
 
+class NodeFacts(dict):
+    """What an analysis found out about a node, such as the range of each variable there, kept in one of its fields.
+
+    It holds names and numbers and no nodes, so the walks over a program pass it by.
+    """
+
+    __slots__ = ()
+
+    def __deepcopy__(self, memo):
+        return NodeFacts(self)
+
+
+FIELD_KINDS[NodeFacts] = FIELD_LEAF
+
+
 def field_kind(value):
     """The structural kind (``FIELD_*``) of a field value, cached per type in :data:`FIELD_KINDS`.
 
@@ -1848,7 +1863,12 @@ class CooperativeMatrixOpNode(ExpressionNode):
             "elementwise_add",
             "elementwise_subtract",
             "elementwise_multiply",
+            "elementwise_divide",
             "negate",
+            "scale",
+            "convert",
+            "lane_element",
+            "lane_length",
         }
     )
 

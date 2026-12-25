@@ -18,6 +18,7 @@ from ..ray_tracing_import import (
     SpirvInstructionUnsupportedError,
     ray_variable_locations,
 )
+from ..special_floats import special_float_literal
 from ..type_declaration_names import declarable_struct_name
 from ..VulkanAst import (
     ArrayAccessNode,
@@ -634,6 +635,8 @@ class VulkanGlobalMixin:
             for constituent_id in constituent_ids
         ]
         kind = types.get(type_id, {}).get("kind")
+        if kind == "cooperative_matrix":
+            return FunctionCallNode(f"cooperative_matrix_fill<{type_name}>", args)
         if kind in {"array", "runtime_array"}:
             # CrossGL writes array values as initializer lists, as OpCompositeConstruct does.
             return InitializerListNode(args)
@@ -772,6 +775,11 @@ class VulkanGlobalMixin:
         if type_info.get("name") == "uint" and str(literal).isdigit():
             # CrossGL reads an unsuffixed literal as int; one above INT_MAX would widen to a 64-bit integer.
             return f"{literal}u" if int(str(literal)) > 0x7FFFFFFF else literal
+        if type_info.get("name") == "u64" and str(literal).isdigit():
+            # Nor does int64_t hold one above its largest value.
+            return f"{literal}uL" if int(str(literal)) > 0x7FFFFFFFFFFFFFFF else literal
+        if type_info.get("name") == "i64" and str(literal) == "-9223372036854775808":
+            return "(-9223372036854775807 - 1)"
         if type_info.get("name") not in {"half", "float", "double"}:
             return literal
 
@@ -783,13 +791,7 @@ class VulkanGlobalMixin:
         if not stripped.lower().startswith("0x") or "p" not in stripped.lower():
             return literal
 
-        try:
-            float.fromhex(text)
-        except OverflowError:
-            return "-1e+309" if text.startswith("-") else "1e+309"
-        except ValueError:
-            return literal
-        return literal
+        return special_float_literal(type_info["name"], text) or literal
 
     def spirv_integer_constant_operand(self, operand, constants):
         value = constant_or_literal(constants, operand)

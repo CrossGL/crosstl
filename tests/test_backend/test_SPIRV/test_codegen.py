@@ -8084,7 +8084,7 @@ def test_spirv_tools_quantize_to_f16_codegen_reparse():
     parse_crossgl(generated_code)
     assert "float inputValue @input @location(0);" in generated_code
     assert "float color @output @location(0);" in generated_code
-    assert "color = spirvQuantizeToF16(inputValue);" in generated_code
+    assert "color = float(half(inputValue));" in generated_code
     assert "color = quantized;" not in generated_code
     assert "OpQuantizeToF16" not in generated_code
     assert "Unhandled statement type" not in generated_code
@@ -10587,9 +10587,7 @@ def test_glslang_cooperative_matrix_length_codegen_reparse():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "spirvCoopMat_nv_half_scope_value_3_rows_value_16_cols_value_8" in (
-        generated_code
-    )
+    assert "CooperativeMatrix<half,16,8,subgroup>" in (generated_code)
     assert "spirv_CooperativeMatrixLengthNV" not in generated_code
     parse_crossgl(generated_code)
 
