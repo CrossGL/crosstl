@@ -50,7 +50,8 @@ def _translate(tmp_path, source, suffix):
 @pytest.mark.parametrize("source, suffix", [(CUDA, "cu"), (METAL, "metal")])
 def test_functions_take_pointers_to_every_memory(tmp_path, source, suffix):
     code = _translate(tmp_path, source, suffix)
-    assert "(&a[" in code
+    # Metal's pointer into one buffer becomes the index of its first element.
+    assert ("(&a[" if suffix == "cu" else "total(1, 2, a)") in code
     if validators.available("opencl"):
         verdict = validators.validate("opencl", code, "compute")
         assert verdict.accepted, verdict.log

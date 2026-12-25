@@ -76,7 +76,7 @@ def test_each_overload_has_its_own_name(tmp_path):
         "o[i] = f(1.0) + f(1);",
         "float f(float x) { return x; }\nfloat f(int x) { return 2.0; }",
     )
-    assert "f_float(1.0f) + f_int(1)" in code
+    assert "f(1.0f) + f_2(1)" in code
 
 
 def test_vector_lanes_are_passed_to_written_parameters_through_temporaries(tmp_path):

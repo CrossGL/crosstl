@@ -1,4 +1,4 @@
-"""Arrays as values, enumerations and overloaded functions of the OpenCL C emitter.
+"""Arrays as values and enumerations of the OpenCL C emitter.
 
 C arrays are not values: they cannot be assigned, initialized from another array, or returned, and an array parameter
 is the caller's array (OpenCL C 3.0 keeps C99 sections 6.5.16, 6.7.5.3 and 6.7.8). CrossGL arrays are values, so
@@ -7,9 +7,7 @@ is the caller's array (OpenCL C 3.0 keeps C99 sections 6.5.16, 6.7.5.3 and 6.7.8
 - a function that returns an array writes it through a last parameter, and its call stands where the array is stored;
 - a function that writes its own array parameter works on a copy.
 
-OpenCL C functions have no overloads, so each overload is written under a name with its parameter types, and a call
-names the one GLSL picks: the exact match, or the only one the arguments convert to. An enumeration is ``int`` (or
-its underlying type), and each enumerator is its value.
+An enumeration is ``int`` (or its underlying type), and each enumerator is its value.
 """
 
 from __future__ import annotations
@@ -44,17 +42,8 @@ def copy_lines(target, source, t, pad, depth=0):
     ]
 
 
-def type_suffix(t):
-    """The part of an overload's name that stands for a parameter of type ``t``."""
-    if t.kind == "array":
-        return f"{type_suffix(t.element)}x{t.size}"
-    if t.kind == "pointer":
-        return f"{t.space.strip('_')}_{type_suffix(t.element)}_ptr".lstrip("_")
-    return spell(t)
-
-
 class OpenCLAggregateMixin:
-    """Lowers array values, enumerations and overloads."""
+    """Lowers array values and enumerations."""
 
     # Enumerations -------------------------------------------------------------------------------------------------
     def collect_enumeration(self, node):
@@ -95,74 +84,6 @@ class OpenCLAggregateMixin:
             return (f"({number})" if number < 0 else str(number)), t
         return f"(({spell(t)}){number})", t
 
-    # Overloads ----------------------------------------------------------------------------------------------------
-    def name_overloads(self, nodes):
-        """Give each function its own name; ``self.overloads`` maps an overloaded name to its functions' names."""
-        by_name = {}
-        for node in nodes:
-            by_name.setdefault(node.name, []).append(node)
-        named = {}
-        for name, group in by_name.items():
-            defined = [node for node in group if node.body is not None] or group[:1]
-            if len(defined) == 1:
-                named[name] = defined[0]
-                continue
-            self.overloads[name] = []
-            for node in defined:
-                suffix = "_".join(
-                    type_suffix(
-                        convert_type(p.param_type, self.structs, self.constant_values)
-                    )
-                    for p in node.parameters or []
-                )
-                unique = f"{name}_{suffix or 'void'}"
-                if unique in named or unique in by_name:
-                    refuse(f"function: two overloads of '{name}' take the same types")
-                named[unique] = node
-                self.overloads[name].append(unique)
-        return named
-
-    def choose_overload(self, name, arguments):
-        """The function that a call of the overloaded ``name`` means."""
-        candidates = [
-            unique
-            for unique in self.overloads[name]
-            if len(self.signatures[unique][1]) == len(arguments)
-        ]
-        types = [self.expression(argument)[1] for argument in arguments]
-
-        def parameters(unique):
-            return [t for _, _, t, _ in self.signatures[unique][1]]
-
-        def same(source, target):
-            if target.kind == "pointer" and source.kind in ("array", "pointer"):
-                return source.element == target.element
-            return source == target
-
-        def converts(source, target):
-            return same(source, target) or (
-                source.is_value and target.is_value and source.lanes == target.lanes
-            )
-
-        for accepts in (same, converts):
-            found = [u for u in candidates if all(map(accepts, types, parameters(u)))]
-            if len(found) == 1:
-                return found[0]
-            if found:
-                # Between conversions, GLSL and C++ prefer the parameter kind of the argument.
-                closest = [
-                    u
-                    for u in found
-                    if all(
-                        not s.is_value or s.value.kind == t.value.kind
-                        for s, t in zip(types, parameters(u))
-                    )
-                ]
-                if len(closest) == 1:
-                    return closest[0]
-                break
-        refuse(f"function: no single overload of '{name}' takes the arguments' types")
-
     # Arrays -------------------------------------------------------------------------------------------------------
     def is_array_constructor(self, node):
         name = getattr(getattr(node, "function", None), "name", None)
@@ -177,8 +98,6 @@ class OpenCLAggregateMixin:
         name = getattr(getattr(node, "function", None), "name", None)
         if not isinstance(node, A.FunctionCallNode) or not isinstance(name, str):
             return None
-        if name in self.overloads:
-            name = self.choose_overload(name, list(node.arguments or []))
         if name in self.signatures and self.signatures[name][0].kind == "array":
             return name
         return None

@@ -586,7 +586,7 @@ class OpenCLExpressionMixin:
         arguments = list(node.arguments or [])
         if getattr(node, "generic_args", None):
             refuse(f"function: the generic call {name} has no OpenCL C lowering")
-        if name in self.functions or name in self.overloads:
+        if name in self.functions:
             return self.user_call(name, arguments, node)
         if name in self.structs:
             return self._struct_constructor(name, arguments)

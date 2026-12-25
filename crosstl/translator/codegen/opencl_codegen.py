@@ -14,7 +14,7 @@ passes it on. ``out`` and ``inout`` parameters are pointers to the caller's vari
 called ``main``, so the entry ``main`` is written ``compute_main``.
 
 Every construct the emitter has no faithful spelling for raises :class:`~.opencl_refusals.OpenCLLoweringRefused`:
-other stages, textures and samplers, matrices, bool vectors, function overloads, recursion, and the layouts OpenCL C
+other stages, textures and samplers, matrices, bool vectors, recursion, and the layouts OpenCL C
 gives otherwise than CrossGL's buffers (a 3-lane vector or a ``bool`` inside a buffer structure).
 """
 
@@ -258,7 +258,6 @@ class OpenCLCodeGen(
         self.resource_order = []
         self.enums = {}
         self.enumerators = {}
-        self.overloads = {}
         # Structures whose members a buffer packs or a constant block places, and their fields before that.
         self.packed_structs = set()
         self.placed_structs = {}
@@ -785,7 +784,12 @@ class OpenCLCodeGen(
         written = {
             resource.cl for resource in self.resources.values()
         } | self.entry_names
-        for name, node in self.name_overloads(nodes).items():
+        functions = {}
+        for node in nodes:
+            # A prototype declares the function that a later node defines.
+            if node.body is not None or node.name not in functions:
+                functions[node.name] = node
+        for name, node in functions.items():
             if node.body is None:
                 refuse(f"function: '{node.name}' has no body")
             if getattr(node, "generic_params", None):
@@ -946,12 +950,8 @@ class OpenCLCodeGen(
             self.captures[name] = [r for r in self.resource_order if r in needed]
 
     def _callees(self, body):
-        """The program functions that ``body`` calls, every overload of a name included."""
-        called = called_names(body)
-        found = called & set(self.functions)
-        for name in called & set(self.overloads):
-            found |= set(self.overloads[name])
-        return found
+        """The program functions that ``body`` calls."""
+        return called_names(body) & set(self.functions)
 
     def _refuse_recursion(self, calls):
         state = {}

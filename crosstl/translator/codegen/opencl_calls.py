@@ -38,8 +38,6 @@ class OpenCLCallMixin:
 
     def user_call(self, name, arguments, node=None):
         """The text and type of a call of the program function ``name``."""
-        if name in self.overloads:
-            name = self.choose_overload(name, arguments)
         return_type = self.signatures[name][0]
         if return_type.kind == "array":
             result = self.temporary(node, "array", return_type)
