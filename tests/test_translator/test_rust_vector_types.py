@@ -65,3 +65,21 @@ def test_half_vectors_of_hlsl_and_glsl(tmp_path):
         layout(std430, binding = 0) buffer B { i16vec2 v[]; } b;
         void main() { b.v[0] = min(b.v[1], i16vec2(int16_t(4))); }"""
     assert "I16Vec2::new(" in _translate(tmp_path, glsl, ".comp")
+
+
+def test_vector_shifts_take_counts_of_another_integer_type(tmp_path):
+    source = (
+        HEADER
+        + """kernel void k(device int4* q [[buffer(0)]], device uint4* o [[buffer(1)]]) {
+    int c = q[1].x; uint d = o[1].y;
+    o[0] = o[2] >> c; q[0] = q[2] >> d; q[3] = q[2] << o[1]; o[3] = o[2] << uint4(q[1]); }"""
+    )
+    buffers = [
+        ("i", [0] * 4 + [2, 1, 0, 3] + [-8, -9, 10, 11] + [0] * 4),
+        ("I", [0] * 4 + [1, 2, 3, 4] + [8, 2**32 - 1, 10, 11] + [0] * 4),
+    ]
+    signed, unsigned = kernel_values(tmp_path, source, "rust", buffers, 1, ".metal")
+    assert signed[:4] == [-2, -3, 2, 2]
+    assert signed[12:] == [-16, -36, 80, 176]
+    assert unsigned[:4] == [2, 2**30 - 1, 2, 2]
+    assert unsigned[12:] == [32, 2**32 - 2, 10, 88]

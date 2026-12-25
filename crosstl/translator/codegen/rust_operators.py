@@ -141,10 +141,29 @@ class RustOperatorMixin:
                 left_expr, left, left_type, promoted_operand_type(scalar, operator)
             )
         right = self.generate_expression(right_expr)
-        if self.vector_type_info(left_type) is not None and right.isdigit():
+        vector = self.vector_type_info(left_type)
+        if vector is not None and right.isdigit():
             # glam implements the shift of a vector for every integer type, so nothing else types the literal.
             right = f"{right}i32"
+        elif vector is not None:
+            right = self.lane_typed_shift_count(right_expr, right, vector)
         return f"({left} {operator} {right})"
+
+    def lane_typed_shift_count(self, right_expr, right, vector):
+        """The count ``right`` in the lane type of ``vector``; rust-gpu 0.10 builds an invalid vector from another."""
+        lane = self.normalize_scalar_type(vector["component_type"])
+        count_type = self.expression_result_type(right_expr)
+        count = self.normalize_scalar_type(count_type)
+        if count is not None:
+            return right if count == lane else f"({right} as {lane})"
+        counts = self.vector_type_info(count_type)
+        method = {"i32": "as_ivec", "u32": "as_uvec"}.get(lane)
+        if counts is None or method is None:
+            return right
+        count = self.normalize_scalar_type(counts["component_type"])
+        if count == lane or count not in {"i32", "u32"}:
+            return right
+        return f"{right}.{method}{counts['size']}()"
 
     def generate_scalar_mul_add_call(self, func_name, args):
         if func_name != "fma" or len(args or []) != 3:
