@@ -274,7 +274,9 @@ class RustValueTypeMixin:
             target_type = getattr(expression, "target_type", None)
             return target_type if isinstance(target_type, str) else None
         if isinstance(expression, FunctionCallNode):
-            return self.infer_function_call_return_type(expression)
+            return self.byte_load_type(
+                expression
+            ) or self.infer_function_call_return_type(expression)
         if isinstance(expression, TernaryOpNode):
             return self.common_inferred_value_type(
                 [

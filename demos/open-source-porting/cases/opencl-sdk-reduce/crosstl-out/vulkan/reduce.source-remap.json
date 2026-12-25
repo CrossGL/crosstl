@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 13567,
-        "endOffset": 399447,
+        "endLine": 13589,
+        "endOffset": 400131,
         "file": "crosstl-out/vulkan/reduce.spvasm",
-        "length": 399447,
+        "length": 400131,
         "line": 1,
         "offset": 0
       },

@@ -11,8 +11,8 @@
 - ``mulwide(a, b)`` is the 64-bit product of two 32-bit integers.
 - ``recip(x)`` is ``1 / x``, of which the GPU instructions MAX uses are approximations.
 
-CrossGL has no gamma function, and ``scalb`` takes a floating-point exponent that may be fractional or infinite, which
-no CrossGL function does, so both are refused.
+``gamma(x)`` is C's ``tgamma``. ``scalb`` takes a floating-point exponent that may be fractional or infinite, which
+no CrossGL function does, so it is refused.
 """
 
 from __future__ import annotations
@@ -268,7 +268,12 @@ MATH_RULES = {
     "align_up": _rule(("value", "alignment"), _align_up, _INTEGERS),
     "ceildiv": _rule(("numerator", "denominator"), _ceiling_quotient, _NUMBERS),
     "divmod": _divmod,
-    "gamma": _no_form("CrossGL has no gamma function"),
+    "gamma": _rule(
+        ("x",),
+        lambda texts, scalar, width: f"tgamma({texts[0]})",
+        {"float"},
+        repeats=False,
+    ),
     "inf": _constant("0x7F800000u", "an infinity"),
     "iota": _iota,
     "isclose": _is_close,

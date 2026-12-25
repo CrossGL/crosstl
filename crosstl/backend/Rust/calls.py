@@ -66,6 +66,9 @@ class RustCallMixin:
             return ray_query_call
 
         if method_name == "len" and not args:
+            size = self._static_length(receiver_type)
+            if size is not None and re.fullmatch(r"[\w.]+", str(obj)):
+                return size
             return f"{obj}.length()"
 
         library_call = self.format_glam_library_method(
@@ -1240,6 +1243,9 @@ class RustCallMixin:
         if not isinstance(expr.name, MemberAccessNode):
             return None
 
+        words = self.format_byte_slice_access(expr)
+        if words is not None:
+            return words
         method_name = expr.name.member
         element = self.indexed_element(expr)
         if element is not None:
