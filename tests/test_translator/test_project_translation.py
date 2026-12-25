@@ -55928,7 +55928,7 @@ def test_translate_project_khronos_opencl_reduce_lowers_all_target_artifacts(
     assert "i32 op(i32 lhs, i32 rhs)" in cgl_source
     assert "return min(lhs, rhs);" in cgl_source
     assert "i32 read_local(array<i32, 1024> shared_" in cgl_source
-    assert "shared_[lid] = front[((wid * wg_stride) + lid)];" in cgl_source
+    assert "shared_[cgl_k] = front[((wid * wg_stride) + cgl_k)];" in cgl_source
     assert "async_work_group_copy" not in cgl_source
     assert "wait_group_events" not in cgl_source
     assert "var read:" not in cgl_source
@@ -56056,7 +56056,7 @@ def test_translate_project_khronos_opencl_reduce_lowers_supported_target_artifac
     assert "i32 op(i32 lhs, i32 rhs)" in cgl_source
     assert "return (lhs + rhs);" in cgl_source
     assert "i32 read_local(array<i32, 1024> shared_" in cgl_source
-    assert "shared_[lid] = front[((wid * wg_stride) + lid)];" in cgl_source
+    assert "shared_[cgl_k] = front[((wid * wg_stride) + cgl_k)];" in cgl_source
     assert "async_work_group_copy" not in cgl_source
     assert "wait_group_events" not in cgl_source
     assert "var read:" not in cgl_source
@@ -56068,7 +56068,7 @@ def test_translate_project_khronos_opencl_reduce_lowers_supported_target_artifac
         "int read_local(int shared_[1024], uint count, int zero, uint i)"
         in opengl_source
     )
-    assert "shared_[lid] = front[((wid * wg_stride) + lid)];" in opengl_source
+    assert "shared_[cgl_k] = front[((wid * wg_stride) + cgl_k)];" in opengl_source
     assert "async_work_group_copy" not in opengl_source
     assert "wait_group_events" not in opengl_source
     assert "uint read;" not in opengl_source
@@ -56159,7 +56159,7 @@ def test_translate_project_opencl_global_pointer_helper_reads_the_buffer(
     assert payload["summary"]["diagnosticsByCode"] == {}
 
 
-def test_translate_project_opencl_non_reduce_event_copy_reports_cgl_contract(
+def test_translate_project_opencl_event_copy_with_side_effects_reports_cgl_contract(
     tmp_path,
 ):
     repo = tmp_path / "repo"
@@ -56173,7 +56173,7 @@ def test_translate_project_opencl_non_reduce_event_copy_reports_cgl_contract(
             ) {
                 size_t lid = get_local_id(0);
                 event_t read;
-                async_work_group_copy(shared, front, 1, read);
+                async_work_group_copy(shared, front, lid++, read);
                 wait_group_events(1, &read);
                 barrier(CLK_LOCAL_MEM_FENCE);
                 back[lid] = shared[lid];
@@ -56187,16 +56187,15 @@ def test_translate_project_opencl_non_reduce_event_copy_reports_cgl_contract(
     artifact = payload["artifacts"][0]
     assert artifact["status"] == "failed"
     assert not (repo / artifact["path"]).exists()
-    assert "async_work_group_copy, wait_group_events" in artifact["error"]
-    assert payload["diagnosticCounts"] == {"note": 0, "warning": 0, "error": 2}
+    assert "async_work_group_copy" in artifact["error"]
+    assert payload["diagnosticCounts"] == {"note": 0, "warning": 0, "error": 1}
     assert payload["summary"]["diagnosticsByCode"] == {
-        "opencl.target.unsupported-builtin": 2
+        "opencl.target.unsupported-builtin": 1
     }
-    assert payload["summary"]["diagnosticsByTarget"] == {"cgl": 2}
+    assert payload["summary"]["diagnosticsByTarget"] == {"cgl": 1}
 
     messages = [diagnostic["message"] for diagnostic in payload["diagnostics"]]
     assert any("async_work_group_copy(...)" in message for message in messages)
-    assert any("wait_group_events(...)" in message for message in messages)
     for diagnostic in payload["diagnostics"]:
         assert diagnostic["sourceBackend"] == "opencl"
         assert diagnostic["target"] == "cgl"

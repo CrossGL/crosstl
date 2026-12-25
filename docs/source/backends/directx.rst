@@ -58,12 +58,14 @@ their vertex index, as DXC's ``-fvk-support-nonzero-base-vertex`` does. Vulkan
 and Metal report the first vertex of a non-indexed draw as its base vertex, so
 their output matches Direct3D for every draw. OpenGL's ``gl_BaseVertex`` is zero
 for ``glDrawArrays``, so OpenGL output matches it for indexed draws and for
-non-indexed draws that start at vertex 0. WebGL and WGSL output, which cannot
-read the base vertex, refuse it.
+non-indexed draws that start at vertex 0. The same holds for WebGL output, which
+reads ``gl_VertexID`` alone because WebGL 2 draws take no base vertex. OpenGL ES
+and WGSL draws can have one that their shaders cannot read, so output for them
+refuses it.
 
 A shader whose draws all have a zero base vertex can declare so with
 ``source_options={"zero_base_vertex": True}``. ``SV_VertexID`` then imports as
-``gl_VertexID``, which every target, WebGL and WGSL included, can express.
+``gl_VertexID``, which every target, OpenGL ES and WGSL included, can express.
 
 In the other direction, ``gl_VertexID``, ``gl_VertexIndex``,
 ``gl_InstanceIndex`` and Metal's ``[[vertex_id]]`` and ``[[instance_id]]``

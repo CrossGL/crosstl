@@ -30,17 +30,17 @@ uint zmin(uint a, uint b) {
 
 // Compute Shader
 [numthreads(64, 1, 1)]
-void CSMain(uint3 groupThreadID : SV_GroupThreadID, uint3 groupID : SV_GroupID) {
+void CSMain(uint3 groupThreadID : SV_GroupThreadID, uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex) {
     uint lid = groupThreadID.x;
     uint lsi = uint3(64, 1, 1).x;
     uint wid = groupID.x;
     uint wsi = crossglNumWorkGroups.x;
     uint wg_stride = (lsi * 2);
     uint valid_count = zmin(wg_stride, (uint(length) - (wid * wg_stride)));
-    if (lid < valid_count) {
-        shared_[lid] = front[((wid * wg_stride) + lid)];
+    for (uint cgl_k = groupIndex; (cgl_k < valid_count); cgl_k += ((uint3(64, 1, 1).x * uint3(64, 1, 1).y) * uint3(64, 1, 1).z)) {
+        shared_[cgl_k] = front[((wid * wg_stride) + cgl_k)];
     }
-    GroupMemoryBarrierWithGroupSync();
+    AllMemoryBarrierWithGroupSync();
     for (uint i = lsi; (i != 0); i /= 2) {
         if (lid < i) {
             shared_[lid] = op(read_local(shared_, valid_count, zero_elem, lid), read_local(shared_, valid_count, zero_elem, (lid + i)));

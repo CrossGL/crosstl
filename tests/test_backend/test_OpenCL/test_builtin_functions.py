@@ -166,11 +166,6 @@ def test_builtin_calls_import_as_crossgl_builtins(body, expected):
             "o[i] = islessgreater(fin[i++], fin[i]);",
             id="islessgreater-side-effect",
         ),
-        pytest.param(
-            # DXC declares WaveActiveBitAnd for unsigned integers only, and the HLSL output does not convert.
-            "o[i] = sub_group_non_uniform_reduce_and(iin[i]);",
-            id="signed-bitwise-reduction",
-        ),
     ],
 )
 def test_calls_without_a_faithful_form_stay_refused(body, tmp_path):

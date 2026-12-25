@@ -152,14 +152,29 @@ class MojoSharedMemoryMixin:
 
     def mark_mojo_shared_array_values(self, program):
         """Note on each use of a shared array as one value the CrossGL array type it has."""
-        for stage in (getattr(program, "stages", None) or {}).values():
-            functions = [
-                *(getattr(program, "functions", None) or []),
-                *(getattr(stage, "local_functions", None) or []),
-                getattr(stage, "entry_point", None),
-            ]
+        self.mojo_module_shared_variables = {}
+        stages = list((getattr(program, "stages", None) or {}).values())
+        module_functions = list(getattr(program, "functions", None) or [])
+        scopes = [
+            (
+                [
+                    *module_functions,
+                    *(getattr(stage, "local_functions", None) or []),
+                    getattr(stage, "entry_point", None),
+                ],
+                getattr(stage, "local_variables", None) or [],
+            )
+            for stage in stages
+        ]
+        scopes.append(
+            (
+                [*module_functions, *(f for scope in scopes for f in scope[0])],
+                getattr(program, "global_variables", None) or [],
+            )
+        )
+        for functions, variables in scopes:
             pointers = _pointer_positions(functions)
-            for node in getattr(stage, "local_variables", None) or []:
+            for node in variables:
                 declared = self.mojo_shared_declared_type(node)
                 if not self.is_mojo_shared_variable(node) or not declared:
                     continue
@@ -186,9 +201,51 @@ class MojoSharedMemoryMixin:
         return arguments
 
     def mojo_program_shared_arguments(self, program):
-        """The shared arrays of every stage; a function outside the stages takes the ones it reads as arguments."""
-        arguments = {}
+        """The shared arrays of the program and its stages; a function outside the stages takes the ones it reads."""
+        arguments = {
+            name: self.mojo_shared_pointer_type_name(node)[0]
+            for name, node in self.mojo_module_shared_variables.items()
+        }
         for stage in (getattr(program, "stages", None) or {}).values():
             for name, pointer_type in self.mojo_stage_shared_arguments(stage).items():
                 arguments.setdefault(name, pointer_type)
         return arguments
+
+    def declare_mojo_module_shared_variable(self, node):
+        """Note workgroup memory declared outside every function, which each kernel that reaches it allocates."""
+        if not self.is_mojo_shared_variable(node):
+            return False
+        self.mojo_module_shared_variables[node.name] = node
+        self.register_variable_type(
+            node.name, self.mojo_shared_pointer_type_name(node)[0]
+        )
+        return True
+
+    def is_mojo_kernel_local(self, name):
+        """Whether a kernel declares the module's variable ``name`` as its own local."""
+        return (
+            self.is_mojo_private_global_name(name)
+            or name in self.mojo_module_shared_variables
+        )
+
+    def mojo_kernel_shared_declarations(self, entry, stage, indent):
+        """The allocations of the workgroup memory of a kernel: its stage's and what it uses of the module's."""
+        return self.generate_function_local_shared_declarations(
+            stage, indent
+        ) + self.mojo_module_shared_declarations(entry, indent)
+
+    def mojo_module_shared_declarations(self, entry, indent):
+        """The allocations of the module's workgroup memory that ``entry`` or a function it calls names."""
+        captured = self.stage_local_function_extra_params
+        used = {name for name, _type_name in captured.get(entry.name, [])}
+        for node in entry.body.walk() if entry.body is not None else ():
+            if isinstance(node, IdentifierNode):
+                used.add(node.name)
+            elif isinstance(node, FunctionCallNode):
+                callee = getattr(node.function, "name", node.function)
+                used |= {name for name, _type_name in captured.get(callee, [])}
+        return "".join(
+            self.generate_mojo_shared_declaration(node, indent)
+            for name, node in self.mojo_module_shared_variables.items()
+            if name in used
+        )

@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 
 from .. import ast as A
 from ..semantics.double_literals import type_double_literals
-from ..semantics.helpers import is_helper
+from ..semantics.helpers import helper_resource_names, is_helper
 from .host_workgroup_size_ids import is_host_sized_workgroup
 from .opencl_aggregates import RESULT, OpenCLAggregateMixin, copy_lines
 from .opencl_builtins import WORK_ITEM_VALUES as _BUILTIN_VALUES
@@ -917,12 +917,13 @@ class OpenCLCodeGen(
     def _compute_captures(self):
         direct, calls = {}, {}
         for name in self.function_order:
-            # A parameter hides a resource in the whole function, and a helper a semantic pass added reads none.
+            # A parameter hides a resource in the whole function, and a helper a semantic pass added reads
+            # only the workgroup memory a pass added for it.
             names = identifier_names(self.functions[name].body) - {
                 parameter[0] for parameter in self.signatures[name][1]
             }
             if is_helper(self.functions[name]):
-                names = set()
+                names = helper_resource_names(names)
             own = declared_names(self.functions[name].body)
             used = [r for r in self.resource_order if self.resources[r].names & names]
             shadowed = (
@@ -1151,6 +1152,8 @@ class OpenCLCodeGen(
                 parameter.qualifiers or []
             )
             kinds = {RESOURCE_KINDS[q] for q in qualifiers if q in RESOURCE_KINDS}
+            if structured_buffer(parameter.param_type) is not None:
+                kinds = {"buffer"}
             if kinds and "shared" not in kinds and len(kinds) == 1:
                 node = A.VariableNode(
                     parameter.name,
@@ -1162,8 +1165,11 @@ class OpenCLCodeGen(
 
     def _entry_parameter(self, entry, parameter):
         """The kernel argument and prelude line of one parameter of a function-form compute entry."""
-        t = convert_type(parameter.param_type, self.structs, self.constant_values)
-        self.note_declared(t)
+        structured = structured_buffer(parameter.param_type) is not None
+        t = None
+        if not structured:
+            t = convert_type(parameter.param_type, self.structs, self.constant_values)
+            self.note_declared(t)
         cl = cl_name(parameter.name)
         builtin = None
         for attribute in parameter.attributes or []:
@@ -1207,6 +1213,8 @@ class OpenCLCodeGen(
         kind = next(iter(kinds), None)
         if kind is None and image_kind(parameter.param_type):
             kind = "image"
+        if structured:
+            kind = "buffer"
         if kind == "shared":
             kind = "local"
         if kind is not None:
