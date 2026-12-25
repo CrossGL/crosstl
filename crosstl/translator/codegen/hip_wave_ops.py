@@ -17,6 +17,7 @@ from .hip_tables import (
 )
 from .warp_wave_helpers import (
     HIP_WAVEFRONT,
+    WAVE_SCANS,
     wave_first_lane_test,
     wave_helper_body,
 )
@@ -175,6 +176,7 @@ class HipWaveOpMixin:
             "WavePrefixProduct",
             "WaveMultiPrefixSum",
             "WaveMultiPrefixProduct",
+            *WAVE_SCANS,
         }:
             value_type = self.wave_diagnostic_type_name(raw_args[0])
             if not self.wave_has_scalar_or_vector_component(
@@ -189,7 +191,7 @@ class HipWaveOpMixin:
             "WaveMultiPrefixBitAnd",
             "WaveMultiPrefixBitOr",
             "WaveMultiPrefixBitXor",
-        }:
+        } or WAVE_SCANS.get(operation) in {"and", "or", "xor"}:
             value_type = self.wave_diagnostic_type_name(raw_args[0])
             if not self.wave_has_scalar_or_vector_component(
                 value_type, {"int", "uint"}

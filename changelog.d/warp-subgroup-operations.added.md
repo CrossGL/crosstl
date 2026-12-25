@@ -1,0 +1,1 @@
+CUDA and HIP output has the subgroup operations of GLSL, Metal and OpenCL C that it refused before: inclusive scans and scans with `min`, `max` and bitwise operators, clustered and partitioned operations, ballot arithmetic, lane masks, relative shuffles, and operations on `bool`, vectors and 16-bit values.
