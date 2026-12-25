@@ -432,6 +432,9 @@ class RustCallableMixin:
         return f"{self.rust_constructor_path(self.map_type(type_name))}::default()"
 
     def generate_struct_new_call_with_typed_args(self, func_name, args):
+        zero = self.generate_zero_structure(func_name, args)
+        if zero is not None:
+            return zero
         type_name = self.struct_constructor_call_type_name(func_name)
         if type_name is None:
             return None
