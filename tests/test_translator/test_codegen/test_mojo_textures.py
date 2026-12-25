@@ -1,6 +1,5 @@
 """Textures, samplers and storage images in Mojo output."""
 
-import shutil
 import subprocess
 
 import pytest
@@ -14,6 +13,7 @@ from crosstl.translator.codegen.mojo_texture_runtime import (
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.refusals import MojoRefusal
+from tests.test_translator.test_codegen.test_mojo_codegen import find_mojo_compiler
 
 
 def mojo(source):
@@ -224,7 +224,7 @@ def main():
 
 
 def test_texture_reads_give_the_filtered_values(tmp_path):
-    compiler = shutil.which("mojo")
+    compiler = find_mojo_compiler()
     if compiler is None:
         pytest.skip("Mojo is not installed")
     path = tmp_path / "sampling.mojo"
