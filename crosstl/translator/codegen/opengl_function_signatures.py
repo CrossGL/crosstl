@@ -625,12 +625,13 @@ class OpenGLFunctionSignatureMixin:
             if (
                 starts_the_buffer
                 and source_range is not None
+                and source_range.status == "asserted"
                 and 0 <= source_range.minimum
                 and source_range.maximum < 1 << 32
                 and decision.reason == "index-range-out-of-target-range"
             ):
-                # The buffer itself takes this index as a uint. Added to an offset of zero, its bits name the same
-                # element.
+                # The project says that the buffer's own subscript, which is a uint, holds this index. Its sum with
+                # an offset of zero is right modulo 2^32 as well.
                 return f"int({rendered})"
             if base_range is not None:
                 asserted = asserted_rebased_subscript()
