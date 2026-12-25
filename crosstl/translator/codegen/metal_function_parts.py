@@ -182,9 +182,10 @@ class MetalFunctionPartsMixin:
             else:
                 raw_param_type = "float"
             self.local_variable_types[p.name] = self.type_name_string(raw_param_type)
+            # `in constant Params p` is written as `constant Params& p`, so its members are there too.
             address_space = self.parameter_variable_address_space(
                 raw_param_type, p, shader_type
-            )
+            ) or self.normalized_address_space(self.parameter_address_space(p))
             if address_space is not None:
                 self.current_address_space_variables[p.name] = address_space
             value_array_dimensions = None

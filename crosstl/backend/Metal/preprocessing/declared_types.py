@@ -861,11 +861,12 @@ class MetalDeclaredTypeMixin:
         struct_spans: List[Tuple[int, int]],
         type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
         struct_type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
+        structs: Sequence[_MetalStructDefinition] = (),
     ) -> _MetalPositionedBufferTypes:
         # ``type_aliases`` are the aliases of ``code`` itself; without them those of
         # the struct-lowering pass are used, whose positions only fit its own text.
         # ``struct_type_aliases`` also resolve a name through a struct's member alias
-        # (`using pair_t = typename Op::pair_t;`).
+        # (`using pair_t = typename Op::pair_t;`), and ``structs`` declare them.
         # Map each subscriptable name to the POSITION-ORDERED list of declarations
         # that give it an ELEMENT type, so `name[expr]` can be element-typed. Three
         # declaration shapes contribute:
@@ -878,6 +879,25 @@ class MetalDeclaredTypeMixin:
         # Struct bodies are excluded so member declarations do not pollute the map
         # (struct fields are typed separately via `data_member_types`).
         element_types: _MetalPositionedBufferTypes = {}
+        aliases = (
+            getattr(self, "_source_type_alias_bindings", {})
+            if type_aliases is None
+            else type_aliases
+        )
+
+        def aliased_element(name: str, position: int) -> str:
+            resolved = self._canonicalize_type_aliases_at(name, aliases, position)
+            if structs and "::" in (resolved or ""):
+                resolved = self._canonicalize_qualified_struct_type_aliases(
+                    resolved, list(structs)
+                )
+            resolved = (
+                self._resolve_struct_type_alias_at(
+                    struct_type_aliases or {}, name, position
+                )
+                or resolved
+            )
+            return self._normalize_inferred_type(resolved or "")
 
         def record(
             name: str,
@@ -950,22 +970,7 @@ class MetalDeclaredTypeMixin:
                 # cycle-detecting alias contract used for overload matching. A
                 # forward, shadowed, cyclic, or still-unrecognized target stays
                 # untyped rather than being guessed from the call site.
-                resolved = self._canonicalize_type_aliases_at(
-                    normalized,
-                    (
-                        getattr(self, "_source_type_alias_bindings", {})
-                        if type_aliases is None
-                        else type_aliases
-                    ),
-                    match.start(),
-                )
-                resolved = (
-                    self._resolve_struct_type_alias_at(
-                        struct_type_aliases or {}, normalized, match.start()
-                    )
-                    or resolved
-                )
-                normalized = self._normalize_inferred_type(resolved or "")
+                normalized = aliased_element(normalized, match.start())
                 if (
                     normalized not in self._METAL_SCALAR_VECTOR_TYPES
                     and normalized not in recognized_aggregates
@@ -987,7 +992,7 @@ class MetalDeclaredTypeMixin:
             )
 
         for name, element, position in library_array_declarations(
-            self, code, recognized_aggregates
+            self, code, recognized_aggregates, aliased_element
         ):
             if self._containing_span(position, struct_spans) is None:
                 record(name, element, position)

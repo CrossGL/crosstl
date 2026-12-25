@@ -16,6 +16,7 @@ from ..category_traits import (
     CATEGORY_TRAITS,
     evaluate_category_trait,
 )
+from ..enumerator_values import with_enumerator_values
 from ..trait_alias_templates import (
     expand_trait_alias_templates,
     find_trait_alias_templates,
@@ -1020,6 +1021,7 @@ class MetalTypeTraitMixin:
         operands are not known here, and a negative operand compares differently as an unsigned one, so both are left
         unrecognized.
         """
+        concrete = with_enumerator_values(concrete, self._enumerator_values)
         valid, value = self._evaluate_static_integral_expression(concrete)
         if not valid or value not in (0, 1):
             raise self._UnrecognizedConstraint(expression)
@@ -1040,7 +1042,6 @@ class MetalTypeTraitMixin:
     ) -> Optional[List[str]]:
         parts: List[str] = []
         depth = 0
-        angle_depth = 0
         start = 0
         i = 0
         while i < len(expression):
@@ -1053,15 +1054,12 @@ class MetalTypeTraitMixin:
                 depth = max(0, depth - 1)
                 i += 1
                 continue
-            if ch == "<":
-                angle_depth += 1
-                i += 1
+            if ch == "<" and self._template_param_angle_is_open(expression, i):
+                # Any other `<` compares, as in `sizeof(T) < 4 && is_integral_v<T>`.
+                angle_end = self._find_matching_template_param_angle(expression, i)
+                i = (i if angle_end is None else angle_end) + 1
                 continue
-            if ch == ">":
-                angle_depth = max(0, angle_depth - 1)
-                i += 1
-                continue
-            if depth == 0 and angle_depth == 0:
+            if depth == 0:
                 for operator_text in operators:
                     if expression.startswith(operator_text, i):
                         parts.append(expression[start:i].strip())

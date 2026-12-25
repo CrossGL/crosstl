@@ -8,7 +8,7 @@ is a class object: its name does not decay to a pointer. Argument inference need
 from __future__ import annotations
 
 import re
-from typing import Any, Collection, Iterator
+from typing import Any, Callable, Collection, Iterator
 
 __all__ = ["library_array_declarations"]
 
@@ -32,11 +32,15 @@ def _array_arguments(
 
 
 def library_array_declarations(
-    preprocessor: Any, code: str, aggregates: Collection[str]
+    preprocessor: Any,
+    code: str,
+    aggregates: Collection[str],
+    aliased_element: Callable[[str, int], str],
 ) -> Iterator[tuple[str, str, int]]:
     """``(name, element type, position)`` of each variable or parameter of an array type in ``code``.
 
     Only an element that is a scalar, a vector, one of ``aggregates`` or an array of those is reported.
+    ``aliased_element`` gives the type that an alias names at a position.
     """
     if "array" in aggregates:
         # The source declares its own.
@@ -56,6 +60,10 @@ def library_array_declarations(
                 break
             innermost = inner[0]
         innermost = preprocessor._normalize_inferred_type(innermost)
+        if innermost.isidentifier() and innermost not in aggregates:
+            aliased = aliased_element(innermost, match.start())
+            if aliased != innermost and element.strip() == innermost:
+                element = innermost = aliased
         if (
             preprocessor._is_metal_scalar_or_vector_type(innermost)
             or innermost in aggregates

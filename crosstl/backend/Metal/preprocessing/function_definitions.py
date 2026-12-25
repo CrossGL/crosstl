@@ -160,11 +160,13 @@ class MetalFunctionDefinitionMixin:
             scan_skip_spans,
             source_type_aliases,
             struct_type_aliases,
+            structs,
         )
         local_variable_types = self._collect_local_variable_types(
             code,
             scan_skip_spans,
             source_type_aliases,
+            structs,
         )
         merge_receiver_variable_types(
             code, local_variable_types, receiver_variable_types

@@ -25,6 +25,9 @@ body needs a choice that only the constraint decides, such as the partial specia
   specializations spell a removed name, since their generic bodies would call an overload whose contract the
   importer cannot express. Explicit specializations of a removed name go with it ([temp.expl.spec]/1).
 
+A concrete function with the name of a constrained template, and a call of it, do not keep the template live. The call
+pass gives each instantiation that it binds a name of its own, so a call that kept the name selects that function.
+
 A template whose body calls through a qualifier that names one of its template parameters, as
 ``CTile::Frag_t::mma(...)``, is removed in the same way when nothing live names it: the call's owner is known only once
 the template is instantiated ([temp.dep.type]), a CrossGL generic function has no such call, and the importer refuses
@@ -89,14 +92,73 @@ def _names_library(masked: str, position: int) -> bool:
 
 
 def _referenced_names(
-    masked: str, spans: Iterable[Span], pattern: re.Pattern, names: set[str]
+    masked: str,
+    spans: Iterable[Span],
+    pattern: re.Pattern,
+    names: set[str],
+    others: Iterable[int] = (),
 ) -> set[str]:
     found: set[str] = set()
     for start, end in spans:
         for match in pattern.finditer(masked, start, end):
-            if match.group(0) in names and not _names_library(masked, match.start()):
+            if (
+                match.group(0) in names
+                and match.start() not in others
+                and not _names_library(masked, match.start())
+            ):
                 found.add(match.group(0))
     return found
+
+
+def _concrete_overload_mentions(
+    preprocessor: Any, code: str, templates: list[Any]
+) -> set[int]:
+    """Where concrete code names a function that has the name of a constrained template.
+
+    The constrained call pass has given the instantiations that reached functions call names of their own. A call that
+    kept the name selects a concrete function of that name.
+    """
+    names = {template.name for template in templates if template.template_constraints}
+    spans = sorted(tuple(template.span) for template in templates)
+    overloads: dict[str, set[int]] = {}
+    found: set[int] = set()
+    functions = preprocessor._find_non_template_function_definitions(code, spans)
+    for function in functions:
+        if function.name not in names:
+            continue
+        header_end = function.body_span[0] - 1
+        opening = re.compile(rf"(?<![\w$]){re.escape(function.name)}\s*\(").search(
+            code, function.span[0], header_end
+        )
+        close = opening and preprocessor._find_matching_delimiter(
+            code, opening.end() - 1, "(", ")"
+        )
+        if close:
+            found.add(opening.start())
+            overloads.setdefault(function.name, set()).add(
+                _argument_count(preprocessor, code[opening.end() : close])
+            )
+    if not overloads:
+        return found
+    call = re.compile(
+        rf"(?<![\w$.])(?P<name>{'|'.join(map(re.escape, sorted(overloads)))})\s*\("
+    )
+    reached = set(preprocessor._reachable_function_spans(code, spans) or ())
+    for function in functions:
+        if function.span not in reached:
+            continue
+        for match in call.finditer(code, *function.body_span):
+            close = preprocessor._find_matching_delimiter(
+                code, match.end() - 1, "(", ")"
+            )
+            count = close and _argument_count(preprocessor, code[match.end() : close])
+            if count in overloads[match.group("name")]:
+                found.add(match.start())
+    return found
+
+
+def _argument_count(preprocessor: Any, text: str) -> int:
+    return len(preprocessor._split_top_level_commas(text)) if text.strip() else 0
 
 
 def _closure(seeds: set[str], edges: dict[str, set[str]]) -> set[str]:
@@ -284,13 +346,15 @@ def prune_unreferenced_constrained_templates(preprocessor: Any, code: str) -> st
     all_spans = sorted({span for spans in spans_by_name.values() for span in spans})
     pattern = re.compile(r"(?<![\w$])[A-Za-z_]\w*")
 
+    concrete = _concrete_overload_mentions(preprocessor, code, templates)
     outside: set[str] = set()
     position = 0
-    for start, end in all_spans:
+    for start, end in [*all_spans, (len(masked), len(masked))]:
         if start > position:
-            outside |= _referenced_names(masked, [(position, start)], pattern, names)
+            outside |= _referenced_names(
+                masked, [(position, start)], pattern, names, concrete
+            )
         position = max(position, end)
-    outside |= _referenced_names(masked, [(position, len(masked))], pattern, names)
 
     edges = {
         name: _referenced_names(masked, spans, pattern, names) - {name}

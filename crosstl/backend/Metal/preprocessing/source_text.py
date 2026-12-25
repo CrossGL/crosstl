@@ -478,13 +478,14 @@ class MetalSourceTextMixin:
         # Operator names still need their own angle-bracket handling below.
         delimiters = re.compile(
             "["
-            + re.escape("()[]\"'/" + target + stop_at + ("<>" if track_angles else ""))
+            + re.escape("()[]\"'/" + target + stop_at + ("<>;" if track_angles else ""))
             + "]"
             + (r"|\boperator" if track_angles else "")
         )
         paren_depth = 0
         bracket_depth = 0
         angle_depth = 0
+        enclosing_angle_depths: List[int] = []
         i = start
         while i < len(code):
             match = delimiters.search(code, i)
@@ -525,8 +526,15 @@ class MetalSourceTextMixin:
                     continue
             if ch == "(":
                 paren_depth += 1
+                enclosing_angle_depths.append(angle_depth)
             elif ch == ")":
                 paren_depth = max(0, paren_depth - 1)
+                # A `<` that a parenthesis leaves open is a comparison.
+                if enclosing_angle_depths:
+                    angle_depth = enclosing_angle_depths.pop()
+            elif ch == ";" and paren_depth == 0:
+                # No template argument list goes past the end of a statement.
+                angle_depth = 0
             elif ch == "[":
                 bracket_depth += 1
             elif ch == "]":
@@ -541,7 +549,6 @@ class MetalSourceTextMixin:
     def _statement_end(self, code: str, start: int) -> Optional[int]:
         paren_depth = 0
         bracket_depth = 0
-        angle_depth = 0
         brace_depth = 0
         i = start
         while i < len(code):
@@ -571,7 +578,6 @@ class MetalSourceTextMixin:
                 ch == ";"
                 and paren_depth == 0
                 and bracket_depth == 0
-                and angle_depth == 0
                 and brace_depth == 0
             ):
                 return i + 1
@@ -583,10 +589,6 @@ class MetalSourceTextMixin:
                 bracket_depth += 1
             elif ch == "]":
                 bracket_depth = max(0, bracket_depth - 1)
-            elif ch == "<":
-                angle_depth += 1
-            elif ch == ">":
-                angle_depth = max(0, angle_depth - 1)
             elif ch == "{":
                 brace_depth += 1
             elif ch == "}":

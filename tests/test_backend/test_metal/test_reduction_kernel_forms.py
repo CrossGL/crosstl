@@ -317,7 +317,7 @@ def test_instantiations_that_only_an_unused_member_calls_are_left_out(tmp_path):
         tmp_path,
         "template <typename T> struct Keep { T operator()(T a, T b) thread { return a; } };\n"
         "template <typename T, typename Op> void update(device T* o, T v) { Op op; o[0] = op(v, o[0]); }\n"
-        "template <typename T, enable_if_t<!is_same_v<T, uint>, bool> = true>\n"
+        "template <typename T = float, enable_if_t<!is_same_v<T, uint>, bool> = true>\n"
         "void store(device T* o, T v) { update<T, Keep<T>>(o, v); }\n"
         "template <typename U> struct Sum { static constexpr constant U init = 3;\n"
         "  void atomic_update(device U* o, U v) thread { store(o, v); } };\n"
@@ -447,3 +447,256 @@ def test_overloads_with_written_arguments_are_told_apart_by_their_argument_count
         "totals[j] = Sum_float__operator_call(op, float(inputs[j][i]), totals[j]);"
         in code
     )
+
+
+def test_a_comparison_in_a_static_assert_hides_no_function(tmp_path):
+    code = translate(
+        tmp_path,
+        """
+        constant constexpr uint GROUP = 256;
+        static_assert(GROUP <= static_cast<uint>(1024), "too large");
+        constant bool small = GROUP < 300;
+
+        template <bool sqrt_result>
+        struct Spread {
+            template <typename T = float, enable_if_t<!is_same_v<T, float3>, bool> = true>
+            static T finish(float3 v, float correction) {
+                return T(sqrt_result ? sqrt(v.y / correction) : v.y / correction);
+            }
+            template <typename T = float, enable_if_t<is_same_v<T, float3>, bool> = true>
+            static T finish(float3 v, float) { return v; }
+        };
+
+        kernel void main0(device float* out [[buffer(0)]],
+                          constant float& param [[buffer(1)]],
+                          uint i [[thread_position_in_grid]]) {
+            out[i] = small ? Spread<true>::finish(float3(i), param) : 0.0;
+        }
+        """,
+    )
+    assert "param)" in code
+    assert "sqrt(" in code
+
+
+@pytest.mark.parametrize(
+    "scalar, body",
+    [
+        ("float", "simd_shuffle_down(val, "),
+        ("float2", "as_type<float2>(simd_shuffle_down(as_type<int2>(val), "),
+        ("uchar", "simd_shuffle_down(int(val), "),
+        ("half", "half(simd_shuffle_down(float(val), "),
+    ],
+)
+def test_constraints_compare_a_size_and_test_a_trait(tmp_path, scalar, body):
+    code = translate(
+        tmp_path,
+        """
+        template <typename T, ::metal::enable_if_t<sizeof(T) == 8, bool> = true>
+        inline T down(T val, ushort delta) {
+            return as_type<T>(::metal::simd_shuffle_down(as_type<int2>(val), delta));
+        }
+        template <typename T,
+                  ::metal::enable_if_t<sizeof(T) == 4 || sizeof(T) == 16, bool> = true>
+        inline T down(T val, ushort delta) {
+            return ::metal::simd_shuffle_down(val, delta);
+        }
+        template <typename T,
+                  ::metal::enable_if_t<sizeof(T) < 4 && ::metal::is_integral_v<T>, bool> = true>
+        inline T down(T val, ushort delta) {
+            return static_cast<T>(::metal::simd_shuffle_down(static_cast<int>(val), delta));
+        }
+        template <typename T,
+                  ::metal::enable_if_t<sizeof(T) < 4 && !::metal::is_integral_v<T>, bool> = true>
+        inline T down(T val, ushort delta) {
+            return static_cast<T>(::metal::simd_shuffle_down(static_cast<float>(val), delta));
+        }
+        template <typename T>
+        kernel void shift(device T* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+            T val = out[i];
+            out[i] = down(val, static_cast<ushort>(1));
+        }
+        template [[host_name("shift")]] kernel void shift<SCALAR>(device SCALAR*, uint);
+        """.replace("SCALAR", scalar),
+    )
+    assert body in code
+
+
+def test_functions_return_types_named_from_the_global_scope(tmp_path):
+    code = translate(
+        tmp_path,
+        """
+        inline ::metal::float2 pair(float a, float b) { return float2(a, b); }
+        static ::metal::array<float, 2> both(threadgroup float* a, uint i) {
+            return {a[0], a[i]};
+        }
+        kernel void main0(device float2* out [[buffer(0)]],
+                          threadgroup float* scratch [[threadgroup(0)]],
+                          uint i [[thread_position_in_threadgroup]]) {
+            auto r = both(scratch, i);
+            out[i] = pair(r[0], r[1]);
+        }
+        """,
+    )
+    assert "float2 pair(float a, float b) {" in code
+    assert "both(threadgroup float* a, uint i) {" in code
+
+
+RANGES = """
+    template <bool Listed, typename T> struct Range;
+    template <typename T>
+    struct Range<true, T> {
+        T count = 0;
+        T listed[2];
+        Range(T first, T n) {
+            if (first > 0) listed[count++] = first;
+            if (n > first) listed[count++] = n - first;
+        }
+        T operator[](T i) const { return listed[i]; }
+        T twice(T i) const { return 2 * (*this)[i]; }
+    };
+    template <typename T>
+    struct Range<false, T> {
+        T first = 0;
+        T count = 0;
+        Range(T x, T n) { first = x; count = n; }
+        T operator[](T i) const { return first + i; }
+    };
+    struct Ranges { Range<true, int> x; };
+"""
+
+
+@pytest.mark.parametrize("target", ["metal", "directx", "opengl"])
+def test_structures_with_a_subscript_operator(tmp_path, target):
+    code = translate(
+        tmp_path,
+        RANGES + kernel("""
+            const Range<true, int> xs(int(t), 9);
+            const Range<false, int> ys(int(t), 9);
+            Ranges ranges = {xs};
+            int sum = 0;
+            for (int j = 0; j < xs.count; ++j) {
+                sum += ys[xs[j]] + xs.operator[](j) + xs.twice(j) + ranges.x[0];
+            }
+            dst[t] = float(sum);
+            """),
+        target,
+    )
+    # GLSL reserves names with two underscores in a row.
+    code = code.replace("int_crosstl", "int__crosstl")
+    listed = "Range_true_int__crosstl_subscript("
+    assert f"Range_false_int__crosstl_subscript(ys, {listed}xs, j))" in code
+    assert f"{listed}ranges.x, 0)" in code
+    assert f"return (2 * {listed}self, i))" in code or f"2 * {listed}self, i)" in code
+
+
+def test_a_subscript_operator_that_returns_a_reference_names_the_element(tmp_path):
+    code = translate(
+        tmp_path,
+        """
+        struct Row {
+            float v[4];
+            thread float& operator[](int i) { return v[i]; }
+        };
+        """
+        + kernel("Row row = {{1, 2, 3, 4}}; row[1] = 5; row[2] += 1; dst[t] = row[2];"),
+    )
+    assert "row.v[1] = 5; row.v[2] += 1; dst[t] = row.v[2];" in code
+
+
+@pytest.mark.parametrize(
+    "declaration, scope",
+    [
+        ("enum Mode : uint { SAME = 0, SIZE = 3, COUNT };", ""),
+        ("enum class Mode { SAME, SIZE = 1 << 2, COUNT };", "Mode::"),
+    ],
+)
+def test_constraints_compare_enumerators(tmp_path, declaration, scope):
+    code = translate(
+        tmp_path,
+        declaration
+        + """
+        template <Mode MODE, typename T, enable_if_t<MODE == SCOPE SAME, bool> = true>
+        inline T load(T v) { return v; }
+        template <Mode MODE, typename T, enable_if_t<MODE == SCOPE SIZE, bool> = true>
+        inline T load(T v) { return abs(v); }
+        template <Mode MODE, typename T, enable_if_t<MODE == SCOPE COUNT, bool> = true>
+        inline uint load(T v) { return v != 0; }
+        """.replace("SCOPE ", scope)
+        + kernel(f"dst[t] = load<{scope}SIZE>(dst[t]) + load<{scope}COUNT>(dst[t]);"),
+    )
+    assert "return abs(v);" in code
+    assert "return v != 0;" in code
+    assert "return v; }" not in code
+
+
+def test_members_of_a_constant_parameter_are_constant(tmp_path):
+    code = translate(
+        tmp_path,
+        """
+        struct Params { uint strides[2]; uint n; };
+        void put(device float* out, constant uint* s, uint i) { out[i * s[0] + s[1]] = 1; }
+        void both(device float* o, constant Params& params, uint i) {
+            put(o, params.strides, i);
+        }
+        """
+        + kernel("both(dst, params, t);", ", constant Params& params [[buffer(1)]]"),
+    )
+    assert "put(o, params.strides, i);" in code
+    assert "constant uint* s" in code
+
+
+def test_a_concrete_overload_keeps_no_constrained_template(tmp_path):
+    code = translate(
+        tmp_path,
+        """
+        template <typename T>
+        inline ::metal::enable_if_t<!::metal::is_same_v<T, long>, T> total(T v) {
+            return T(::metal::simd_sum(v));
+        }
+        inline float2 total(float2 v) { return float2(::metal::simd_sum(v.x), 0); }
+        template <typename T>
+        inline ::metal::enable_if_t<::metal::is_same_v<T, long>, T> total(T v) { return v; }
+        template <typename T>
+        T twice(T v) { auto r = total(static_cast<T>(v)); return r + r; }
+        """
+        + kernel(
+            "pairs[t] = total(pairs[t]); dst[t] = twice(dst[t]);",
+            ", device float2* pairs [[buffer(1)]]",
+        ),
+    )
+    assert "pairs[t] = total(pairs[t]);" in code
+    assert "inline float2 total(float2 v)" in code
+    assert "enable_if" not in code
+    assert "generic" not in code
+
+
+@pytest.mark.parametrize(
+    "declaration, argument",
+    [
+        ("metal::array<acc_t, 4> acc;", "acc[0]"),
+        ("acc_t acc[4];", "acc[0]"),
+        ("acc_t acc = 0;", "acc"),
+    ],
+)
+def test_arguments_with_the_type_of_a_member_alias(tmp_path, declaration, argument):
+    code = translate(
+        tmp_path,
+        """
+        struct Sum { using acc_t = float; static float load(half v) { return v; } };
+        template <typename Op, typename A, typename I, enable_if_t<sizeof(I) == 2, bool> = true>
+        inline uint load(device const I* in, thread A& acc) { acc = Op::load(in[0]); return 1; }
+        template <typename Op, typename A, typename I, enable_if_t<sizeof(I) != 2, bool> = true>
+        inline uint load(device const I*, thread A&) { return 0; }
+        template <typename Op>
+        kernel void reduce(device const half* in [[buffer(0)]], device float* out [[buffer(1)]],
+                           uint i [[thread_position_in_grid]]) {
+            using acc_t = typename Op::acc_t;
+            DECLARATION
+            uint n = load<Op>(in, ARGUMENT);
+            out[i] = ARGUMENT + n;
+        }
+        template [[host_name("reduce")]]
+        kernel void reduce<Sum>(device const half*, device float*, uint);
+        """.replace("DECLARATION", declaration).replace("ARGUMENT", argument),
+    )
+    assert re.search(rf"load_Sum_float_half\w*\(\w+, {re.escape(argument)}\)", code)

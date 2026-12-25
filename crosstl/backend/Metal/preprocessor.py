@@ -61,6 +61,7 @@ from .elided_static_members import (
     name_elided_static_members,
     record_elided_static_member,
 )
+from .enumerator_values import enumerator_values
 from .explicit_operator_calls import shorten_explicit_operator_calls
 from .explicit_specialization_aliases import (
     resolve_explicit_specialization_aliases,
@@ -411,6 +412,7 @@ class MetalPreprocessor(
         # constant initializers evaluated without a position-aware resolver,
         # and the structs, file-scope aliases and templates parsed from it.
         self._active_sizeof_source = ""
+        self._enumerator_values: Dict[str, int] = {}
         self._sizeof_context_cache: Dict[str, Tuple[object, ...]] = {}
         self._integral_constant_binary_operators: Set[str] = set()
         self._integral_constant_contract_verified = False
@@ -503,6 +505,7 @@ class MetalPreprocessor(
         self._active_static_constexpr_functions.clear()
         self._source_type_alias_bindings.clear()
         self._active_sizeof_source = ""
+        self._enumerator_values = {}
         self._sizeof_context_cache = {}
         self._integral_constant_binary_operators.clear()
         self._integral_constant_contract_verified = False
@@ -518,6 +521,7 @@ class MetalPreprocessor(
         processed = super().preprocess(code, file_path=file_path)
         processed = self.lower_library_spellings(processed)
         processed = self.lower_template_spellings(processed)
+        self._enumerator_values = enumerator_values(self, processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.

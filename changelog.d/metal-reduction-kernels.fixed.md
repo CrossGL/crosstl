@@ -6,3 +6,7 @@
 - Functions that only a member function of a structure calls can build and call functors, also after an earlier step has moved that member function out. The calls stayed as `next(i)` and were refused.
 - A generic function that passes a member of type `T` on to an overload of its own name is no longer refused as recursive, and an unused function template no longer counts as used because a local variable has its name.
 - A Metal function template called with all its template arguments written is chosen by the number of arguments among overloads, also when the type of an argument is not known.
+- Metal input reads `operator[]` of a program's own structures, functions that return `::metal::array` or another type named from the global scope, overloads whose conditions compare enumerators or join a size with a trait (`sizeof(T) < 4 && is_integral_v<T>`), and arguments whose type is an alias from a structure.
+- A `static_assert` or constant with `<` or `<=` no longer hides the functions after it from Metal input's call resolution.
+- An unused constrained Metal template with the name of a concrete function is left out. It reached CrossGL as text that does not parse.
+- Metal output passes an array member of a `constant` parameter on to another function (`put(params.strides)`).
