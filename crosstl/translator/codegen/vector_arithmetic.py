@@ -228,6 +228,9 @@ class VectorArithmeticMixin:
             func_name = getattr(func_expr, "name", func_expr)
             if isinstance(func_name, str) and self.vector_type_info(func_name):
                 return func_name
+            struct = self.structs_by_name.get(func_name)
+            if struct is not None and not getattr(struct, "generic_params", None):
+                return func_name
             resource_result_type = self.resource_call_result_type(
                 func_name, getattr(node, "arguments", getattr(node, "args", []))
             )

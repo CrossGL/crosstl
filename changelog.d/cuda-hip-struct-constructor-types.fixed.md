@@ -1,0 +1,1 @@
+CUDA and HIP output now know the type of a structure constructor. After `var p = P(vec2(1.0, 2.0), 3.0);`, vector arithmetic and swizzles of `p.a` were written as C++ that `float2` does not support, and CUDA refused `p` as an `inout` argument.
