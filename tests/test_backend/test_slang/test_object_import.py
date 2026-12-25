@@ -458,8 +458,8 @@ void f(inout S s) { s[2] += 1; }"""
             "would run twice",
         ),
         (
-            "groupshared Atomic<int> c; void f() { c.add(1, MemoryOrder.SeqCst); }",
-            "a memory order other than MemoryOrder.Relaxed",
+            "groupshared Atomic<int> c; void f() { c.add(1, c); }",
+            "that is not a member of MemoryOrder",
         ),
         (
             "groupshared Atomic<int> c; int f() { return c++; }",

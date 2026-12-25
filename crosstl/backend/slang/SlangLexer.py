@@ -180,6 +180,8 @@ _TYPE_ALIASES = {
     "float64_t": "double",
     "intptr_t": "int64_t",
     "uintptr_t": "uint64_t",
+    # A vector of one component converts to and from its scalar everywhere.
+    **{f"{name}1": name for name in ("bool", "double", "float", "half", "int", "uint")},
 }
 _ALIASED_TYPE = re.compile(rf"({'|'.join(_TYPE_ALIASES)})([1-4](?:x[1-4])?)?")
 

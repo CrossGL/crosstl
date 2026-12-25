@@ -30,6 +30,7 @@ from .slang_type_names import (
     unify,
     vector_parts,
 )
+from .slang_type_queries import TYPE_QUERIES
 from .SlangAst import (
     AssignmentNode,
     BlockNode,
@@ -284,7 +285,7 @@ class GenericCopies:
                 split_generic(getattr(item, "constraint_type", ""))[0]
                 for item in getattr(function, "generic_constraints", None) or []
             ]
-            wanted = {*self.generic_structs, OPTIONAL, "Tuple"}
+            wanted = {*self.generic_structs, OPTIONAL, "Tuple", "sizeof", *TYPE_QUERIES}
             if generic_parameters_of(function):
                 # A generic argument decides the assertion.
                 wanted.add("static_assert")

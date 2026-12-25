@@ -59,6 +59,7 @@ from .slang_type_names import (
     type_identifier,
     vector_parts,
 )
+from .slang_type_queries import TYPE_QUERIES, type_query
 from .SlangAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -109,11 +110,11 @@ _SCALAR = re.compile(
 _POINTER = re.compile(r"\w>?\s*\*+$|\bPtr<")
 
 
-def import_objects(ast) -> None:
+def import_objects(ast, target=None) -> None:
     """Rewrite the structures of ``ast`` in place; leaves a module alone that uses none of the forms above."""
     name_interface_copies(ast)
     if _uses_objects(ast):
-        _Importer(ast).run()
+        _Importer(ast, target).run()
 
 
 def _items(ast, kind, field):
@@ -163,7 +164,8 @@ def _uses_objects(ast) -> bool:
     ):
         return True
     wanted = re.compile(
-        r"\bA(?:tomic|rray)<|\bOptional<|\bTuple<|^makeTuple$|^lambda$|^getCount$"
+        r"\bA(?:tomic|rray)<|\bOptional<|\bTuple<|^makeTuple$|^lambda$|^getCount$|^\w+DataLayout$|"
+        rf"^(?:{'|'.join(TYPE_QUERIES)})(?:<|$)"
     )
     typed_access = re.compile(r"(?:Load|Store)(?:Aligned)?(?:<|$)")
     declarations = [
@@ -203,8 +205,9 @@ class _Importer(
     ValueImport,
     ExpressionTypes,
 ):
-    def __init__(self, ast):
+    def __init__(self, ast, target=None):
         self.ast = ast
+        self.target = target
         self.structs = {}
         self.generic_structs = {}
         self.instances = {}  # concrete name -> (generic name, arguments)
@@ -233,6 +236,7 @@ class _Importer(
         self.return_type = None
         self.lowered = set()
         self.before = None
+        self.after = None
         self.temporaries = 0
         self.names = set()
         self.replaced_functions = set()
@@ -781,6 +785,9 @@ class _Importer(
             node.args = [self.expression(item) for item in node.args]
             return node
         name = str(node.name)
+        known = type_query(self, node)
+        if known is not None:
+            return known
         if name == "makeTuple" and name not in self.functions:
             return self.tuple_value(node, expected)
         variable = self.lookup(name)

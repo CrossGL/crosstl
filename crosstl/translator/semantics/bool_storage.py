@@ -120,7 +120,12 @@ class _Plan:
     """The declarations and structures whose ``bool`` values become words."""
 
     def __init__(self, program, holds_blocks=False):
-        self.structs = {struct.name: struct for struct in iter_structs(program)}
+        # An enumeration is among them and has no members.
+        self.structs = {
+            struct.name: struct
+            for struct in iter_structs(program)
+            if hasattr(struct, "members")
+        }
         self.shared = {}
         self.buffers, self.flags, self.members = [], [], []
         self.holds_blocks = holds_blocks

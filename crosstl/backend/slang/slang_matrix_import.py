@@ -688,6 +688,9 @@ class SlangMatrixImportMixin:
         return f"{{{', '.join(matrices)}}}"
 
     def _matrix_from_leaves(self, shape, leaves, is_main):
+        if not leaves:
+            # ``{}`` is zero.
+            leaves = ["0.0"] * (shape[1] * shape[2])
         counts = [self.matrix_component_count(leaf) for leaf in leaves]
         if None in counts or sum(counts) != shape[1] * shape[2]:
             _refuse(

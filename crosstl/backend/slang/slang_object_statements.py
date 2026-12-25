@@ -41,6 +41,14 @@ from .SlangAst import (
 __all__ = ["StatementImport"]
 
 
+# Statements that end where they stand, so that code can follow them.
+_SIMPLE = (AssignmentNode, FunctionCallNode, MethodCallNode, VariableNode)
+
+
+# Targets whose memory barriers every invocation of the workgroup must reach.
+_NO_FENCES = frozenset({"metal", "webgpu", "wgsl"})
+
+
 def is_lambda(node):
     return isinstance(node, FunctionCallNode) and node.name == "lambda" and node.args
 
@@ -59,13 +67,33 @@ class StatementImport:
         written = []
         for item in items:
             previous, self.before = self.before, []
+            fences, self.after = self.after, []
             made = self.statement(item)
+            if self.after and not isinstance(item, _SIMPLE):
+                raise ObjectProblem(
+                    "an atomic operation that acquires, in a condition or a returned value"
+                )
             written.extend(self.before)
             written.extend(made)
-            self.before = previous
+            written.extend(self.after)
+            self.before, self.after = previous, fences
         items[:] = written
         # The list is walked again when another field holds it too.
         self.scopes.pop()
+
+    def fence(self, before, after):
+        """Put a memory barrier in front of and behind the statement being written."""
+        if before or after:
+            if self.target in _NO_FENCES:
+                raise ObjectProblem(
+                    f"a memory order other than MemoryOrder.Relaxed on {self.target}, whose barriers also wait for "
+                    "the other invocations, and that"
+                )
+            if self.before is None:
+                raise ObjectProblem("a memory order outside a function")
+            for wanted, items in ((before, self.before), (after, self.after)):
+                if wanted and not items:
+                    items.append(FunctionCallNode("memoryBarrier", []))
 
     def block(self, body):
         if isinstance(body, list):

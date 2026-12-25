@@ -6,6 +6,7 @@ from crosstl.translator.loop_controls import hinted_loop, source_loop_attribute
 from crosstl.translator.refusals import SlangSyntaxError
 
 from ..import_refusals import SlangImportRefused
+from .slang_stage_switch import StageSwitchNode
 from .slang_target_switch import TargetSwitchNode
 from .SlangAst import *
 from .SlangLexer import *
@@ -47,6 +48,8 @@ class SlangParser:
         "pervertex",
         "row_major",
         "column_major",
+        "snorm",
+        "unorm",
         "dyn",
         "MATRIX_LAYOUT",
         "__prefix",
@@ -1144,6 +1147,9 @@ class SlangParser:
         self.eat(self.current_token[0])
         if self.current_token[0] == "LESS_THAN":
             type_name += self.parse_generic_type_suffix()
+            if "norm " in type_name and "StructuredBuffer" in type_name:
+                # Only a texture or typed buffer stores normalized values; elsewhere the word says nothing.
+                type_name = re.sub(r"\b[su]norm (?=\w)", "", type_name)
         type_name += self.parse_qualified_type_suffix()
         if allow_array_suffix and self.current_token[0] == "LBRACKET":
             type_name += self.parse_type_array_suffixes()
@@ -2966,6 +2972,8 @@ class SlangParser:
             return self.parse_defer_statement()
         if self.current_token == ("IDENTIFIER", "__target_switch"):
             return self.parse_target_switch_statement()
+        if self.current_token == ("IDENTIFIER", "__stage_switch"):
+            return StageSwitchNode(self.parse_target_switch_statement().arms)
         if self.is_variable_declaration_start():
             return self.parse_variable_declaration_or_assignment()
         if self.current_token[0] == "IDENTIFIER" and self.tokens[self.pos + 1][0] in {

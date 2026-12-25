@@ -30,6 +30,7 @@ from ..common_ast import (
 )
 from ..import_refusals import SlangImportRefused
 from .slang_pointers import converted_value, pointee
+from .slang_type_names import split_arguments
 
 __all__ = [
     "SLANG_MARKER_FUNCTIONS",
@@ -138,10 +139,12 @@ def crossgl_slang_cast_call(codegen, function_name, args, rendered_args):
     if match is None or len(args) != 1:
         return None
     kind, target_text = match.groups()
+    # ``reinterpret<uint, float>(value)`` may name the type of the value as well.
+    target_text, *given = split_arguments(target_text)
     if pointee(target_text) or pointee(operand_type(codegen, args[0])):
         return converted_value(codegen.map_type(target_text), rendered_args[0])
     target = slang_value_shape(target_text)
-    source = slang_value_shape(operand_type(codegen, args[0]))
+    source = slang_value_shape(operand_type(codegen, args[0]) or (given or [None])[0])
     value = rendered_args[0]
     construct = f"Slang {kind}<{target_text}>"
     if target is None or source is None:

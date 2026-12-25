@@ -73,6 +73,7 @@ from .slang_stage_roles import (
     slang_primitive_stage_attributes,
     slang_ray_parameter_role,
 )
+from .slang_stage_switch import resolve_stage_switches
 from .slang_static_locals import is_static_local
 from .slang_storage_image_access import (
     SlangStorageImageAccessMixin,
@@ -822,6 +823,7 @@ class SlangToCrossGLConverter(
 
     def generate(self, ast):
         resolve_target_switches(ast, self.target)
+        resolve_stage_switches(ast)
         lower_errors(ast)
         # slangc gives a block without members no binding.
         ast.cbuffers[:] = [block for block in ast.cbuffers if block.members]
@@ -829,7 +831,7 @@ class SlangToCrossGLConverter(
         convert_number_methods(ast)
         split_resource_structures(ast)
         gather_loose_uniforms(ast, self.has_explicit_stage_attribute)
-        import_objects(ast)
+        import_objects(ast, self.target)
         self.raise_for_unsupported_conformance_constructs(ast)
         refuse_bit_field_initializer_lists(ast)
         bind_parameters_in_order(ast)
