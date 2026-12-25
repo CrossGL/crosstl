@@ -288,6 +288,19 @@ class DirectXEntryFunctionMixin:
                 functions.append(node)
         return functions
 
+    def hlsl_function_calls(self, function):
+        """The calls in ``function``'s body, in walk order."""
+        body = getattr(function, "body", [])
+        kept = getattr(self, "hlsl_program_functions", None)
+        if kept is None:
+            return self._hlsl_body_calls(body)
+        return kept.calls(body, self._hlsl_body_calls)
+
+    def _hlsl_body_calls(self, body):
+        return [
+            node for node in self.walk_ast(body) if isinstance(node, FunctionCallNode)
+        ]
+
     def collect_hlsl_function_name_aliases(self, functions):
         names = {
             getattr(func, "name", None)

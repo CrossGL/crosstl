@@ -73,7 +73,6 @@ from .hlsl_buffer_layout import (
     HLSL_CBUFFER_LAYOUT,
     HlslLayoutError,
     cbuffer_placement,
-    with_byte_booleans,
 )
 from .hlsl_glsl_block_registers import (
     HlslRegisterBlockPlan,
