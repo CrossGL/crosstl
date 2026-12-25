@@ -4,6 +4,7 @@ from ..barrier_import import (
     spirv_barrier_statements,
 )
 from ..fragment_interlock_import import SPIRV_INTERLOCK_FUNCTIONS
+from ..hint_import import VALUE_HINTS, spirv_hint_value
 from ..image_texel_atomics import (
     fold_image_texel_atomic,
 )
@@ -321,6 +322,19 @@ class VulkanFunctionBodyOperationMixin:
                 )
                 expression_type_ids[result_id] = operands[0]
                 return True
+
+        if result_id and opcode in VALUE_HINTS:
+            expressions[result_id] = spirv_hint_value(
+                opcode,
+                operands,
+                types,
+                lambda operand: self.spirv_assembly_operand_expression(
+                    operand, expressions, names, decorations, constants
+                ),
+                lambda operand: self.spirv_integer_constant_operand(operand, constants),
+            )
+            expression_type_ids[result_id] = operands[0]
+            return True
 
         if result_id and opcode in SPIRV_SUBGROUP_CALL_OPCODES:
             call = spirv_subgroup_call(

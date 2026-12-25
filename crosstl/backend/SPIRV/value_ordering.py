@@ -52,6 +52,7 @@ _EFFECT_OPCODES = frozenset(
         "OpFunctionCall",
         "OpReportIntersectionKHR",
         "OpRayQueryProceedKHR",
+        "OpReadClockKHR",
         "OpCooperativeMatrixLoadKHR",
         "OpCooperativeMatrixLoadNV",
     }

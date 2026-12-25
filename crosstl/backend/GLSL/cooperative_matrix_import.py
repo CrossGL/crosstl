@@ -219,10 +219,13 @@ class _Import:
         if tokens[:1] != ["?"]:
             return value, tokens
         first, tokens = self.conditional(tokens[1:])
-        if tokens[0] != ":":
-            raise ValueError(tokens[0])
-        second, tokens = self.conditional(tokens[1:])
+        second, tokens = self.conditional(self.after(":", tokens))
         return (first if value else second), tokens
+
+    @staticmethod
+    def after(token, tokens):
+        """What follows ``token``, which ``tokens`` start with; a ``KeyError`` otherwise."""
+        return {token: tokens[1:]}[tokens[0]]
 
     def constant_operation(self, tokens, level):
         if level == len(_CONSTANT_OPERATORS):
@@ -238,9 +241,7 @@ class _Import:
         token, rest = tokens[0], tokens[1:]
         if token == "(":
             value, rest = self.conditional(rest)
-            if rest[0] != ")":
-                raise ValueError(rest[0])
-            return value, rest[1:]
+            return value, self.after(")", rest)
         if token in ("-", "+", "~", "!"):
             value, rest = self.primary(rest)
             return {"-": -value, "+": value, "~": ~value, "!": not value}[token], rest

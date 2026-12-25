@@ -17,6 +17,7 @@ from ..switch_clauses import ordered_switch_clauses
 from ..switch_scope_declarations import share_switch_declarations
 from . import atomic_counter_offsets
 from .aggregate_equality import lower_aggregate_equality
+from .assumption_import import import_assumption
 from .block_member_names import (
     function_variable_names,
     instance_block_member_names,
@@ -2588,6 +2589,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
     def generate_statement(self, node):
         """Render a GLSL statement node as CrossGL source."""
+        hint = import_assumption(self, node)
+        if hint is not None:
+            return hint
         if isinstance(node, AssignmentNode):
             return self.generate_assignment(node) + ";"
         elif isinstance(node, IfNode):
@@ -3030,6 +3034,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         ray_query_call = self.generate_ray_query_method_call(name, node.args)
         if ray_query_call is not None:
             return ray_query_call
+
+        if name == "expectEXT" and len(node.args) == 2:
+            return self.generate_expression(node.args[0])
 
         if name == "helperInvocationEXT" and not node.args:
             return "gl_HelperInvocation"

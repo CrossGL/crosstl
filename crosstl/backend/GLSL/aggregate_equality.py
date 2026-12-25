@@ -337,7 +337,7 @@ def lower_aggregate_equality(importer, node, left, right):
         return f"{reduction}({left} {operator} {right})"
     if "matrix" in kinds:
         columns = next(count for kind, count in shapes if kind == "matrix")
-        if not (_is_pure(node.left) and _is_pure(node.right)):
+        if not (is_pure(node.left) and is_pure(node.right)):
             raise GlslMatrixEqualityOperandError(
                 f"GLSL matrix '{operator}' compares every column, so its operands are repeated; they must be free of "
                 "side effects",
@@ -465,31 +465,31 @@ def _matrix_type(scalar, columns, rows):
     )
 
 
-def _is_pure(expr):
+def is_pure(expr):
     """Whether evaluating ``expr`` more than once is equivalent to evaluating it once."""
     if expr is None or isinstance(expr, (bool, int, float, str, NumberNode)):
         return True
     if isinstance(expr, VariableNode):
         return True
     if isinstance(expr, MemberAccessNode):
-        return _is_pure(expr.object)
+        return is_pure(expr.object)
     if isinstance(expr, ArrayAccessNode):
-        return _is_pure(expr.array) and _is_pure(expr.index)
+        return is_pure(expr.array) and is_pure(expr.index)
     if isinstance(expr, VectorConstructorNode):
-        return all(_is_pure(argument) for argument in expr.args or [])
+        return all(is_pure(argument) for argument in expr.args or [])
     if isinstance(expr, FunctionCallNode):
         name = expr.name.name if isinstance(expr.name, VariableNode) else expr.name
         return (
             isinstance(name, str)
             and _is_type_name(name)
-            and all(_is_pure(argument) for argument in expr.args or [])
+            and all(is_pure(argument) for argument in expr.args or [])
         )
     if isinstance(expr, BinaryOpNode):
-        return _is_pure(expr.left) and _is_pure(expr.right)
+        return is_pure(expr.left) and is_pure(expr.right)
     if isinstance(expr, UnaryOpNode):
-        return expr.op not in ("++", "--") and _is_pure(expr.operand)
+        return expr.op not in ("++", "--") and is_pure(expr.operand)
     if isinstance(expr, TernaryOpNode):
         return all(
-            _is_pure(part) for part in (expr.condition, expr.true_expr, expr.false_expr)
+            is_pure(part) for part in (expr.condition, expr.true_expr, expr.false_expr)
         )
     return False

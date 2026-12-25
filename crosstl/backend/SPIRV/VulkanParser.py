@@ -25,6 +25,7 @@ from .cooperative_matrix_import import (
 )
 from .device_pointer_import import import_device_pointers, name_device_references
 from .function_structure import SpirvFunctionStructure
+from .hint_import import HINT_STATEMENTS
 from .image_formats import crossgl_image_format  # noqa: F401
 from .import_exact_lookups import builtin_variable_name  # noqa: F401
 from .import_exact_lookups import constant_or_literal  # noqa: F401
@@ -484,6 +485,9 @@ class VulkanParser(
         "InclusiveScan": "subgroupInclusive",
         "ExclusiveScan": "subgroupExclusive",
         "ClusteredReduce": "subgroupClustered",
+        "PartitionedReduce": "subgroupPartitioned",
+        "PartitionedInclusiveScan": "subgroupPartitionedInclusive",
+        "PartitionedExclusiveScan": "subgroupPartitionedExclusive",
     }
     LEGACY_GLSLANG_SPIRV_ID_OPERANDS = {
         "AccessChain": "all",
@@ -1476,7 +1480,8 @@ class VulkanParser(
             if ray_call is not None:
                 statements.append(ray_call)
                 continue
-            refuse_untranslated_statement(result_id, opcode)
+            if opcode not in HINT_STATEMENTS:
+                refuse_untranslated_statement(result_id, opcode)
 
         structure.settle(
             previous_result_id, expressions, expression_type_ids, statements

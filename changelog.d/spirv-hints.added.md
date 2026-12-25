@@ -1,0 +1,1 @@
+- SPIR-V input takes the shader clock, the helper state, SPV_KHR_shader_ballot, partitioned subgroup operations, OpFmaKHR and SPV_KHR_expect_assume, and GLSL input takes GL_EXT_expect_assume.
