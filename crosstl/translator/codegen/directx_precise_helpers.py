@@ -35,7 +35,10 @@ from .generic_struct_utils import (
     build_generic_struct_specialization,
     generic_struct_specialized_fields,
 )
-from .hlsl_bfloat16_vectors import hlsl_bfloat16_vector_helper_sources
+from .hlsl_bfloat16_vectors import (
+    HLSL_BFLOAT16_FMA,
+    hlsl_bfloat16_vector_helper_sources,
+)
 from .hlsl_vk_locations import hlsl_vk_location_prefix
 from .union_lanes import hlsl_lane_helper_definitions
 from .union_layout import UnionLayoutCollector
@@ -518,6 +521,7 @@ class DirectXPreciseHelperMixin:
             )
 
         helper_sources = {
+            "fma": HLSL_BFLOAT16_FMA,
             "from_uint": (
                 """
 uint __crossgl_bfloat16_from_uint(uint value) {
