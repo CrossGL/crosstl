@@ -1,1 +1,0 @@
-Enumerators that are computed from others, such as `Large = Small << 2`, have their values in every target. SPIR-V output gave them the number behind the previous one, and GLSL output counted on from 0 behind them.

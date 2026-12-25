@@ -1,1 +1,0 @@
-WebGL output writes clip and cull distances, sample variables, `interpolateAt` functions, `sample` inputs and `noperspective` through the WebGL extensions that provide them, and enables those extensions in the shader, instead of refusing the program.

@@ -1,2 +1,0 @@
-- Slang and WGSL output bind the samplers that a shader fixes itself, such as Metal's `constexpr sampler`, and list their state in the `crosstl-fixed-samplers` header. They were refused.
-- WGSL helpers that read a texture through another sampler, or only fetch texels, no longer take a sampler that the host would have to bind for nothing.

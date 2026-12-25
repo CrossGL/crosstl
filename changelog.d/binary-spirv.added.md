@@ -1,1 +1,0 @@
-- Binary SPIR-V modules (`.spv`, `.spirv`) translate like their assembly, without spirv-dis.

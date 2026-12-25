@@ -1,1 +1,0 @@
-Metal input accepts a program-scope constant or an enumerator of a scoped enum as an explicit template argument, reads `make_signed_t` and `make_unsigned_t`, deduces template arguments of calls that also pass program-scope constants, and selects `template <> struct S<float2>` for `S<vec<float, 2>>`.

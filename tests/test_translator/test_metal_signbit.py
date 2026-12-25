@@ -82,7 +82,7 @@ kernel void shadow(device uint* results [[buffer(0)]]) {{
 }}
 """)
     generated = translate(str(path), backend="metal", format_output=False)
-    assert "metal::signbit(" in generated
+    assert "signbit_1 = signbit(" in generated
     if shutil.which("xcrun"):
         _compile(generated, "metal", tmp_path)
 

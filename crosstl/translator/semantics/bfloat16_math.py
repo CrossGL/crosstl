@@ -1,6 +1,6 @@
 """Math functions of bfloat16 operands on the targets whose generators hold the type.
 
-HLSL, GLSL, SPIR-V, WGSL and Slang output keep a bfloat16 value as such and know how to compute some functions on it.
+HLSL, GLSL, SPIR-V and WGSL output keep a bfloat16 value as such and know how to compute some functions on it.
 :func:`compute_bfloat16_math` writes the others on the binary32 values: ``clamp(x, y, z)`` becomes
 ``bfloat16(clamp(float(x), float(y), float(z)))``. The operands convert without a loss and the result rounds once, to
 the nearest bfloat16, as in :mod:`.bfloat16_values`, whose types this pass uses.
@@ -14,6 +14,7 @@ from .bfloat16_values import (
     _MATH,
     _MOVES,
     _OPERATIONS,
+    _PORTABLE,
     _TO_VALUE,
     BFLOAT16_WORD_TARGETS,
     _lanes_of,
@@ -28,8 +29,6 @@ from .rewrite import call, set_child
 
 __all__ = ["compute_bfloat16_math"]
 
-# The functions that no generator writes for bfloat16 operands: :mod:`.portable_math` needs a type it knows.
-_EVERYWHERE = frozenset({"copysign", "fdim", "sinpi", "cospi", "tanpi"})
 # What the HLSL generator computes itself, for scalars and vectors, and for scalars alone.
 _HLSL = frozenset(
     "abs acos asin atan ceil cos cosh exp fabs floor fma fmod log log10 log2 max min round rsqrt sin sinh sqrt tan "
@@ -37,7 +36,7 @@ _HLSL = frozenset(
 )
 _HLSL_SCALAR = frozenset("acosh asinh atanh atan2 pow".split())
 
-_FUNCTIONS = _MATH | _EVERYWHERE | {"select"}
+_FUNCTIONS = _MATH | _PORTABLE | {"select"}
 
 
 def compute_bfloat16_math(program, target) -> None:
@@ -128,7 +127,7 @@ class _FloatMath(_Lowering):
         return _marked(call(_vector("bfloat16", result), [node]), result)
 
     def computed_in_float(self, name, lanes):
-        if name in _EVERYWHERE:
+        if name in _PORTABLE:
             return True
         if self.target == "directx":
             return name not in _HLSL and (lanes > 1 or name not in _HLSL_SCALAR)

@@ -1,1 +1,0 @@
-HLSL's `min16float`, `min16int` and the other minimum-precision types take 32 bits in constant, structured and byte-address buffers, as DXC lays them out. Translations took the members after them from wrong offsets.

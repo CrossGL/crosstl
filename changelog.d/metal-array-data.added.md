@@ -1,1 +1,0 @@
-- `metal::array`'s `data()` translates as the pointer to the first element, and `int index[3]` parameters of Metal functions can be compared with `nullptr` and receive it. PyTorch's pooling kernels need both.

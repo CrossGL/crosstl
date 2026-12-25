@@ -1,1 +1,0 @@
-Metal fragment functions that read colour attachments (programmable blending) now translate to HLSL, SPIR-V and Slang. SPIR-V and Slang output read input attachments. HLSL output reads textures, and rasterizer-ordered views where the shader also writes the attachment.

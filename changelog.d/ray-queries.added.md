@@ -1,1 +1,0 @@
-- WGSL output writes ray queries with `enable wgpu_ray_query;`, the extension of naga and wgpu.
