@@ -65,6 +65,7 @@ from ..triangle_corners import read_triangle_corners
 from ..union_word_views import split_unions_after_pointers
 from ..vertex_input_positions import attribute_vertex_input_positions
 from ..wave_operation_helpers import lower_missing_wave_operations
+from ..webgl_interface_blocks import split_webgl_interface_blocks
 
 __all__ = ["run"]
 
@@ -72,6 +73,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_static_members(program, report.target)
+    split_webgl_interface_blocks(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)

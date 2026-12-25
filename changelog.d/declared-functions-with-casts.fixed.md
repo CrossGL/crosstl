@@ -1,0 +1,1 @@
+A program that casts a pointer to a local and also declares a function without a body, such as a template before its specialisations, translates again. It stopped with an internal error on every target.

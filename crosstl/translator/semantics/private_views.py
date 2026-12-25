@@ -312,6 +312,9 @@ class _Views(ScopedWalker):
         self.pointers = {}
 
     def run(self, function, stage):
+        if function.body is None:
+            # A declaration without a definition, such as a kernel that only instantiates a template.
+            return
         self.locals = _private_names(function)
         self.pointers = {}
         self.function = function
