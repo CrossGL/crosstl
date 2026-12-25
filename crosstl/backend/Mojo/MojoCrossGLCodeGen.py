@@ -25,6 +25,7 @@ from .mojo_floor_division import (
 )
 from .mojo_generic_functions import generic_types
 from .mojo_group_functions import GROUP_RULES, GROUP_VALUES
+from .mojo_layout_tensors import lower_layout_tensors
 from .mojo_library_calls import MojoLibraryCalls
 from .mojo_math_functions import MATH_RULES
 from .mojo_simd_methods import SIMD_RULES, bool_vector_not, whole_vector_comparison
@@ -387,6 +388,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):
+        lower_layout_tensors(ast, self.refuse_import)
         self.user_function_arities = self.collect_user_function_arities(ast)
         self.user_function_names = set(self.user_function_arities)
         self.imported_module_aliases = self.collect_imported_module_aliases(ast)
