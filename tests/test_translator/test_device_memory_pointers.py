@@ -4,10 +4,12 @@ The OpenCL C kernel runs on the host: clang compiles it for this machine, where 
 """
 
 import ctypes
+import platform
 import re
 import shutil
 import struct
 import subprocess
+import sys
 
 import pytest
 
@@ -57,6 +59,8 @@ def test_a_reference_becomes_a_pointer(tmp_path, name, target):
     pointer = r"\*\(__global const " if target == "opencl" else r"\*reinterpret_cast<"
     assert re.search(pointer, code)
     assert not re.search(r"\bdevice_(?:load|store|atomic)", code)
+    if "cgl_result = bump(" in code:
+        assert code.index("float bump(") < code.index("cgl_result = bump(")
     if validators.available(target):
         verdict = validators.validate(target, code, "compute")
         assert verdict.accepted, verdict.log
@@ -76,6 +80,8 @@ def _memory():
 
 def _run_on_host(tmp_path, code):
     """The output of the OpenCL C kernel ``code`` and the memory it leaves."""
+    if (sys.platform, platform.machine()) != ("linux", "x86_64"):
+        pytest.skip("clang compiles OpenCL C for the host on x86-64 Linux")
     source, library = tmp_path / "kernel.cl", tmp_path / "kernel.so"
     source.write_text(HOST + code)
     built = subprocess.run(
