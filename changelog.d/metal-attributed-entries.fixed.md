@@ -1,0 +1,1 @@
+Host reflection of Metal output finds entry points with attributes before the stage keyword and stages written as attributes, such as `[[max_total_threads_per_threadgroup(64)]] kernel void f` and `[[mesh]] void f`. Projects refused to translate a kernel with a thread limit from Metal to Metal when they set a workgroup size.
