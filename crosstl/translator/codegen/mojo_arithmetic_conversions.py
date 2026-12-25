@@ -36,7 +36,7 @@ __all__ = [
 _COMMON_TYPE_FUNCTIONS = frozenset({"atan2", "copysign", "fma", "hypot", "pow"})
 # Functions with an overload per type, which take a call of literals alone, ``sqrt(2.0)``, for one of ``Float64``.
 _OVERLOADED_FUNCTIONS = _COMMON_TYPE_FUNCTIONS | frozenset("""
-    abs acos acosh asin asinh atan atanh cbrt ceil cos cosh exp exp2 expm1 fabs floor fract inversesqrt lerp log log10
+    abs acos acosh asin asinh atan atanh cbrt ceil cos cosh exp exp2 expm1 fabs floor inversesqrt lerp log log10
     log1p log2 mix round roundEven rsqrt sin sinh smoothstep sqrt step tan tanh trunc
     """.split())
 _SHIFT_OPERATORS = frozenset({"<<", ">>"})
