@@ -11,10 +11,13 @@ these scans treat strings exactly as the scans they replaced did.
 """
 
 import re
+from bisect import bisect_left
+from functools import lru_cache
 from typing import Callable, List, Optional, Tuple
 
 ReadString = Callable[[str, int], Tuple[str, int]]
 
+_TEMPLATE_HEAD = re.compile(r"template\s*<")
 _COMMA_STOPS = re.compile(r"[\"'/<>()\[\]{},]")
 _DEFAULT_VALUE_STOPS = re.compile(r"[\"'/<>()\[\]{}=]")
 _PARAMETER_STOPS = re.compile(r"[\"'/<>()\[\]]")
@@ -431,3 +434,23 @@ def declares_function(code: str, name_end: int) -> bool:
         return True
     parameter = _FIRST_PARAMETER.match(code, opening.end())
     return parameter is not None and "*" not in parameter.group(0).strip()
+
+
+@lru_cache(maxsize=16)
+def _template_heads(code):
+    heads = [match.start() for match in _TEMPLATE_HEAD.finditer(code)]
+    return [
+        start
+        for start in heads
+        if start == 0 or not (code[start - 1].isalnum() or code[start - 1] == "_")
+    ]
+
+
+def next_template_head(code, position):
+    """The first ``template <`` of ``code`` from ``position`` on, or ``None``.
+
+    A dozen passes look for templates in the same unit, so its positions are found once.
+    """
+    heads = _template_heads(code)
+    index = bisect_left(heads, position)
+    return heads[index] if index < len(heads) else None

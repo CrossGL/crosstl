@@ -421,8 +421,9 @@ class MetalProgramEntryMixin:
         ast = lower_metal_fragment_interlocks(ast)
         ast = rename_metal_keyword_members(ast)
         ast = self.rename_metal_reserved_program_identifiers(ast)
+        original = ast
         ast = rename_msl_library_functions(ast)
-        ast = rename_metal_namespace_names(ast)
+        ast = rename_metal_namespace_names(ast, in_place=ast is not original)
         ast = rename_metal_keyword_parameters(ast)
         ast = lower_metal_post_tessellation(ast, self)
         ast = assign_metal_argument_tables(ast, self)
