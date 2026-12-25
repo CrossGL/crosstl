@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..aliased_references import point_aliased_references
 from ..atomic_counters import lower_atomic_counters
+from ..blend_sources import place_blend_sources
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
     convert_signed_builtin_outputs,
@@ -108,6 +109,7 @@ def run(program, report, entry_point=None) -> None:
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
+    place_blend_sources(program, report.target)
     fit_tess_factors_to_domain(program, report.target)
     expand_struct_scalar_splats(program, report.source, report.target)
     convert_metal_vector_scalar_operands(program, report.source)

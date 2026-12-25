@@ -2137,17 +2137,14 @@ class WGSLCodeGen(
             loaded = self.structured_buffer_load_access(expr, function_name)
             if loaded is not None:
                 return self.expression_type(loaded)
+            packed_key = self.semantic_key(function_name)
             packed_8bit = self.PACKED_8BIT_FUNCTIONS.get(
-                self.semantic_key(function_name)
+                packed_key, self.PACKED_DOT4ADD_FUNCTIONS.get(packed_key)
             )
             if packed_8bit is not None and not self.is_user_function_name(
                 function_name
             ):
-                return packed_8bit[2]
-            if function_name in self.PACKED_DOT4ADD_FUNCTIONS and not (
-                self.is_user_function_name(function_name)
-            ):
-                return "int" if function_name == "dot4add_i8packed" else "uint"
+                return packed_8bit[-1]
             if (
                 function_name in {"bitCount", "findLSB", "findMSB"}
                 and len(expr.arguments) == 1
