@@ -450,11 +450,23 @@ class RustTypeMappingMixin:
             return None
 
         element_type = self.rust_gpu_storage_buffer_element_type(rust_type)
+        if element_type is None and self.is_sized_storage_value(rust_type):
+            element_type = rust_type
         if element_type is None:
             return None
 
         buffer_kind = "RWStructuredBuffer" if writable else "StructuredBuffer"
         return self.format_typed_buffer_resource_type(element_type, buffer_kind)
+
+    def is_sized_storage_value(self, rust_type):
+        """Whether ``rust_type``, the target of a storage buffer reference, is one structure of a known size."""
+        members = self.struct_member_types.get(rust_type)
+        if not members or self.struct_generics.get(rust_type):
+            return False
+        return not any(
+            "[]" in str(member) or "RuntimeArray" in str(member)
+            for member in members.values()
+        )
 
     def has_rust_gpu_storage_buffer_attribute(self, attributes):
         for attr in self.effective_attributes(attributes):
@@ -469,6 +481,9 @@ class RustTypeMappingMixin:
         if stripped.endswith("[]"):
             element_type = stripped[:-2].strip()
             return element_type or None
+        runtime_array = re.match(r"^([\w:<>, ]+)\[\]((?:\[[^\[\]]+\])+)$", stripped)
+        if runtime_array is not None:
+            return runtime_array.group(1).strip() + runtime_array.group(2)
         if "[" in stripped and stripped.endswith("]"):
             base_type, _array_size = stripped.rsplit("[", 1)
             if _array_size[:-1].strip():

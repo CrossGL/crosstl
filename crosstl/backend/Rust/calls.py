@@ -1,5 +1,7 @@
 """Rust method, associated-function, constructor, resource and builtin calls as CrossGL calls."""
 
+import re
+
 from .exact_methods import EXACT_METHODS
 from .glam_api import is_glam_method_name
 from .ray_queries import is_ray_query_method
@@ -470,6 +472,18 @@ class RustCallMixin:
         if fetch_with_call is not None:
             return fetch_with_call
 
+        if method_name == "read_subpass" and len(args) == 1:
+            # The coordinate is an offset from the fragment, which GLSL's subpassLoad does not take.
+            if re.sub(r"\s|\(\)", "", args[0]) not in (
+                "ivec2(0)",
+                "ivec2(0,0)",
+            ):
+                self.refuse_import(
+                    "'read_subpass' at another coordinate than IVec2::ZERO: CrossGL reads the fragment's own texel",
+                    placeholder="0",
+                )
+            return f"subpassLoad({obj})"
+
         mapped = self.function_map.get(method_name)
         if mapped is None:
             mapped = self.map_rust_gpu_resource_method(
@@ -537,12 +551,20 @@ class RustCallMixin:
         args,
         mapped_resource_type,
     ):
-        if method_name != "fetch_with" or len(args) != 2:
-            return None
         if not mapped_resource_type.startswith("sampler"):
             return None
+        if method_name == "fetch" and len(args) == 1:
+            # OpImageFetch without an operand reads level 0, which a multisampled image and a texel buffer lack.
+            levels = "MS" not in mapped_resource_type and not (
+                mapped_resource_type.startswith("samplerBuffer")
+            )
+            return (
+                f"texelFetch({', '.join([obj, args[0], *(['0'] if levels else [])])})"
+            )
+        if method_name != "fetch_with" or len(args) != 2:
+            return None
 
-        parsed_operand = self.parse_rust_gpu_sample_index_operand(args[-1])
+        parsed_operand = self.parse_rust_gpu_fetch_operand(args[-1])
         if parsed_operand is None:
             return None
 
@@ -566,7 +588,7 @@ class RustCallMixin:
 
         return operand_name, args
 
-    def parse_rust_gpu_sample_index_operand(self, operand):
+    def parse_rust_gpu_fetch_operand(self, operand):
         parsed = self.parse_generated_call_expression(operand.strip())
         if parsed is None:
             return None
@@ -574,7 +596,7 @@ class RustCallMixin:
         function_name, args = parsed
         function_name, _ = self.split_function_type_arguments(function_name)
         operand_name = function_name.rsplit("::", 1)[-1]
-        if operand_name != "sample_index" or len(args) != 1:
+        if operand_name not in {"sample_index", "lod"} or len(args) != 1:
             return None
 
         return args[0]
@@ -1219,6 +1241,12 @@ class RustCallMixin:
             return None
 
         method_name = expr.name.member
+        element = self.indexed_element(expr)
+        if element is not None:
+            return self.generate_expression(element)
+        mapped = self.format_vector_map(expr)
+        if mapped is not None:
+            return mapped
         if (
             self._variant_receiver(expr) is None
             and not self.method_call_may_need_special_format(method_name, expr.args)
