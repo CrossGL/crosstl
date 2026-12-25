@@ -464,7 +464,11 @@ class SlangRayTracingMixin:
             )
 
     def validate_slang_call_shader_callable_data_type(self, argument, shader_type):
-        if not self.slang_callable_data_parameter_types:
+        # A callable shader may call another one with data of its own.
+        if (
+            not self.slang_callable_data_parameter_types
+            or shader_type == "ray_callable"
+        ):
             return
 
         base_type, array_suffix = self.slang_expression_mapped_base_and_array_suffix(
@@ -482,7 +486,11 @@ class SlangRayTracingMixin:
         )
 
     def validate_slang_trace_ray_payload_type(self, argument, shader_type):
-        if not self.slang_ray_payload_parameter_types:
+        # A hit or miss shader may trace another ray, whose payload is not its own.
+        if (
+            not self.slang_ray_payload_parameter_types
+            or shader_type != "ray_generation"
+        ):
             return
 
         base_type, array_suffix = self.slang_expression_mapped_base_and_array_suffix(

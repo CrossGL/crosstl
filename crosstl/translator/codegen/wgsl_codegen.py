@@ -36,6 +36,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import WGSLRefusal
+from ..semantics.storage_buffer_objects import assign_buffer_dimensions
 from .array_utils import evaluate_literal_int_expression
 from .c_family_operands import prefix_unary_operand
 from .call_graph import validate_recursion_free
@@ -67,6 +68,7 @@ from .wgsl_clip_distances import (
     is_scalar_clip_distance_access,
     scalar_clip_distance_value,
 )
+from .wgsl_comparison_samplers import declare_comparison_samplers
 from .wgsl_composite_conditionals import WGSLCompositeConditionalMixin
 from .wgsl_conditional_effects import WGSLConditionalEffectsMixin
 from .wgsl_conditional_temporaries import WGSLConditionalTemporariesMixin
@@ -142,6 +144,7 @@ from .wgsl_narrow_storage import narrow_storage_word_type
 from .wgsl_parameter_lowering import WGSLParameterLoweringMixin
 from .wgsl_program_collection import WGSLProgramCollectionMixin
 from .wgsl_program_sections import WGSLProgramSectionMixin
+from .wgsl_projective_textures import divide_projective_coordinates
 from .wgsl_rasterizer_ordered import refuse_rasterizer_ordered_resources
 from .wgsl_reference_argument_copies import WGSLReferenceArgumentCopiesMixin
 from .wgsl_resource_arrays import WGSLResourceArrayMixin
@@ -1004,6 +1007,7 @@ class WGSLCodeGen(
         self._builtin_option_specializations = {}
         self._generic_function_specializer = None
         self._uses_primitive_index = False
+        self._blends_two_sources = False
         self._uses_clip_distances = False
         self._clip_distance_members = set()
         self._scalar_clip_distance_members = set()
@@ -1027,6 +1031,9 @@ class WGSLCodeGen(
         ast = canonicalize_separate_textures(ast, "wgsl", depth_for_compares=True)
         lower_relational_builtins(ast)
         lower_workgroup_size_inputs(ast)
+        assign_buffer_dimensions(ast)
+        divide_projective_coordinates(ast)
+        declare_comparison_samplers(ast)
         hoist_workgroup_locals(ast, self._function_stage_name)
         # Core WGSL has no storage pointer parameters: a helper taking a buffer is written once per buffer it gets.
         ast = specialize_buffer_parameters(ast, self._function_stage_name)

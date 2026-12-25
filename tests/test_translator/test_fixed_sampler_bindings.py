@@ -377,3 +377,26 @@ def test_hlsl_keeps_the_record_of_a_sampler_renamed_from_a_keyword(tmp_path):
     assert re.search(r"SamplerState linear_ : register\(s0\);", hlsl), hlsl
     assert records["linear_"]["register"] == "s0"
     assert records["linear_"]["state"]["mag_filter"] == "linear"
+
+
+UNUSED = """#include <metal_stdlib>
+using namespace metal;
+static float shadow(depth2d<float> map, float2 uv, float z) {
+    constexpr sampler less(filter::linear, compare_func::less);
+    return map.sample_compare(less, uv, z);
+}
+fragment float4 shade(float4 position [[position]], texture2d<float> tex [[texture(0)]]) {
+    constexpr sampler s(filter::linear);
+    return tex.sample(s, position.xy);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["opengl", "gles"])
+def test_glsl_needs_no_state_for_a_sampler_of_an_unused_function(tmp_path, target):
+    path = tmp_path / "unused.metal"
+    path.write_text(UNUSED, encoding="utf-8")
+    code = crosstl.translate(str(path), target, format_output=False)
+    (record,) = parse_fixed_sampler_contract(code)
+    assert record["name"] == "s"
+    assert [uniform["uniform"] for uniform in record["uniforms"]] == ["tex"]

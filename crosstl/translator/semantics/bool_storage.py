@@ -1,4 +1,4 @@
-"""``bool`` values of storage buffers and single uniforms, which WGSL cannot share with the host.
+"""``bool`` values of storage buffers and uniforms, which WGSL and SPIR-V cannot share with the host.
 
 A ``bool`` is not host-shareable in WGSL (section 6.4.1, "Host-shareable Types"), so ``var<storage> a: array<bool>`` is
 an error. GLSL, SPIR-V and Slang give a ``bool`` in a buffer 32 bits, and so does this pass: each one becomes a
@@ -11,8 +11,11 @@ an error. GLSL, SPIR-V and Slang give a ``bool`` in a buffer 32 bits, and so doe
 A structure that a buffer holds is changed everywhere, so its locals keep matching. Metal passes a single flag as
 ``constant bool&``, of which the host fills one byte, so only that byte is compared.
 
-HLSL's structured buffers are words before this pass (:mod:`.structured_layouts`), and constant blocks take their
-declared layout in the generator.
+SPIR-V's ``OpTypeBool`` has no size either. Its generator declares such a member as ``uint``, but it compared and
+converted the word itself, so a flag the host set to 2 differed from one set to 1.
+
+HLSL's structured buffers are words before this pass (:mod:`.structured_layouts`). The constant blocks of WGSL output
+take their declared layout in the generator, which converts their members; those of SPIR-V output are converted here.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .constant_buffers import constant_buffer_element
 from .hub_types import (
     BOOL,
     call_name,
@@ -34,7 +38,8 @@ from .scoped_walk import ScopedWalker, program_stages
 
 __all__ = ["BoolStorageError", "legalize_bool_storage"]
 
-_TARGETS = frozenset({"wgsl", "webgpu"})
+_SPIRV = frozenset({"spirv", "vulkan"})
+_TARGETS = frozenset({"wgsl", "webgpu"}) | _SPIRV
 # Languages whose ``bool`` takes one byte in memory.
 _BYTE_BOOL_SOURCES = frozenset({"metal", "cuda", "hip", "opencl", "mojo"})
 _BUFFERS = frozenset(
@@ -56,6 +61,8 @@ class BoolStorageError(TranslationDiagnostic):
 
 
 def _slot(declaration):
+    if isinstance(declaration, A.StructMemberNode):
+        return "member_type"
     return "param_type" if isinstance(declaration, A.ParameterNode) else "var_type"
 
 
@@ -112,10 +119,11 @@ def _words(node):
 class _Plan:
     """The declarations and structures whose ``bool`` values become words."""
 
-    def __init__(self, program):
+    def __init__(self, program, holds_blocks=False):
         self.structs = {struct.name: struct for struct in iter_structs(program)}
         self.shared = {}
-        self.buffers, self.flags = [], []
+        self.buffers, self.flags, self.members = [], [], []
+        self.holds_blocks = holds_blocks
         declarations = [
             *(getattr(program, "global_variables", None) or []),
             *(
@@ -129,6 +137,23 @@ class _Plan:
         for function in iter_functions(program):
             for parameter in function.parameters or []:
                 self._add(parameter)
+        if holds_blocks:
+            for block in (
+                *(getattr(program, "cbuffers", None) or []),
+                *(
+                    block
+                    for stage in program_stages(program)
+                    for block in getattr(stage, "local_cbuffers", None) or []
+                ),
+            ):
+                for member in block.members or []:
+                    if isinstance(member, A.StructMemberNode):
+                        self._add_member(member)
+
+    def _add_member(self, member):
+        if _bool_lanes(_innermost(member.member_type)):
+            self.members.append(member)
+        self._reach(_innermost(member.member_type))
 
     def _add(self, declaration):
         declared = getattr(declaration, _slot(declaration), None)
@@ -140,6 +165,11 @@ class _Plan:
         ):
             if _bool_lanes(declared.referenced_type):
                 self.flags.append(declaration)
+            return
+        held = constant_buffer_element(_innermost(declared))
+        if held is not None:
+            if self.holds_blocks:
+                self._reach(_innermost(held))
             return
         if _is_storage(declaration, declared):
             self.buffers.append(declaration)
@@ -157,6 +187,7 @@ class _Plan:
         """Whether a planned declaration holds a ``bool``."""
         return bool(
             self.flags
+            or self.members
             or any(
                 _bool_lanes(_innermost(member.member_type))
                 for struct in self.shared.values()
@@ -176,7 +207,10 @@ class _Accesses(ScopedWalker):
         super().__init__(program)
         self.plan, self.target = plan, target
         self.memory = {id(getattr(item, _slot(item))) for item in plan.buffers}
-        self.flag_types = {id(getattr(item, _slot(item))) for item in plan.flags}
+        self.flag_types = {
+            id(getattr(item, _slot(item))) for item in (*plan.flags, *plan.members)
+        }
+        self.bytes = {id(getattr(item, _slot(item))) for item in plan.flags}
         self.reads, self.writes, self.targets = [], [], set()
 
     # What an expression designates ------------------------------------------------------------------------------
@@ -275,7 +309,10 @@ class _Accesses(ScopedWalker):
                 continue
             lanes = self._lanes(child)
             if lanes:
-                flag = isinstance(child, A.IdentifierNode)
+                flag = (
+                    isinstance(child, A.IdentifierNode)
+                    and id(self.scope.lookup(child.name)) in self.bytes
+                )
                 self.reads.append((node, field, key, lanes, flag))
             elif (
                 self._stored(child)
@@ -285,7 +322,7 @@ class _Accesses(ScopedWalker):
                 and not isinstance(node, A.MemberAccessNode)
             ):
                 raise BoolStorageError(
-                    "WGSL cannot share a bool with the host, and this program uses an array of them in a buffer as a "
+                    f"{'SPIR-V' if self.target in _SPIRV else 'WGSL'} cannot share a bool with the host, and this program uses an array of them in a buffer as a "
                     "whole; read or write its elements one by one",
                     target=self.target,
                 )
@@ -306,12 +343,11 @@ class _Accesses(ScopedWalker):
 
 
 def legalize_bool_storage(program, source, target) -> None:
-    """Store the ``bool`` values of ``program``'s buffers and single uniforms as ``uint`` in WGSL output."""
-    if str(target or "").lower() not in _TARGETS or not isinstance(
-        program, A.ShaderNode
-    ):
+    """Store the ``bool`` values of ``program``'s buffers and single uniforms as ``uint`` in WGSL and SPIR-V output."""
+    target = str(target or "").lower()
+    if target not in _TARGETS or not isinstance(program, A.ShaderNode):
         return
-    plan = _Plan(program)
+    plan = _Plan(program, target in _SPIRV)
     if not plan.holds_bool():
         return
     accesses = _Accesses(program, plan, target)
@@ -334,7 +370,7 @@ def legalize_bool_storage(program, source, target) -> None:
         value = get_child(parent, field, key)
         name = "uint" if lanes == 1 else f"uvec{lanes}"
         set_child(parent, field, key, call(name, [value]))
-    for item in (*plan.buffers, *plan.flags):
+    for item in (*plan.buffers, *plan.flags, *plan.members):
         slot = _slot(item)
         changed = _words(getattr(item, slot))
         setattr(item, slot, changed)

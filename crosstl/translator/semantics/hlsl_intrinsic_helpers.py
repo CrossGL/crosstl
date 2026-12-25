@@ -45,7 +45,6 @@ _NATIVE = {
     "crossgl": _EVERYTHING,
     "directx": _EVERYTHING,
     "hlsl": _EVERYTHING,
-    "slang": _EVERYTHING,
     "opengl": _BYTES | _HALVES | {"asdouble"},
     "metal": _BYTES | {"asdouble"},
     "wgsl": _BYTES | _HALVES | {"asdouble"},
@@ -68,6 +67,7 @@ _SPELLINGS = {"i": ("int", "ivec"), "u": ("uint", "uvec"), "f": ("float", "vec")
 # Intrinsic -> its parameter types. ``None`` stands for a scalar or vector whose lanes the call fixes.
 _PARAMETERS = {
     "lit": (_FLOAT, _FLOAT, _FLOAT),
+    "dst": (_FLOAT.with_lanes(4), _FLOAT.with_lanes(4)),
     "dot2add": (_FLOAT.with_lanes(2), _FLOAT.with_lanes(2), _FLOAT),
     "msad4": (_UINT, _UINT.with_lanes(2), _UINT.with_lanes(4)),
     "D3DCOLORtoUBYTE4": (_FLOAT.with_lanes(4),),
@@ -80,8 +80,23 @@ _PARAMETERS = {
     "dot4add_u8packed": (_UINT, _UINT, _UINT),
     "dot4add_i8packed": (_UINT, _UINT, _INT),
 }
-_BY_LANES = {"f16tof32": _UINT, "f32tof16": _FLOAT, "asdouble": _UINT}
-_RESULTS = {"f16tof32": _FLOAT, "f32tof16": _UINT, "asdouble": HubType("f", 64)}
+_BY_LANES = {
+    "f16tof32": _UINT,
+    "f32tof16": _FLOAT,
+    "asdouble": _UINT,
+    "AddUint64": _UINT,
+}
+_RESULTS = {
+    "f16tof32": _FLOAT,
+    "f32tof16": _UINT,
+    "asdouble": HubType("f", 64),
+    "AddUint64": _UINT,
+}
+# Slang has no ``AddUint64``, and slangc fails on a call of its own ``dst`` outside HLSL output.
+_NATIVE["slang"] = (frozenset(_PARAMETERS) | frozenset(_BY_LANES)) - {
+    "AddUint64",
+    "dst",
+}
 
 # Helper -> the helpers its body calls, and its CrossGL source. ``@`` stands for the reserved prefix.
 _SOURCES = {
@@ -90,6 +105,25 @@ _SOURCES = {
         (),
         """vec4 @lit(float l, float h, float m) {
     return vec4(1.0, max(l, 0.0), (l < 0.0 || h < 0.0) ? 0.0 : pow(h, m), 1.0);
+}""",
+    ),
+    # The distance attenuation vector (1, d, d * d, 1 / d) from (_, d * d, d * d, _) and (_, 1 / d, _, 1 / d).
+    "dst": (
+        (),
+        "vec4 @dst(vec4 a, vec4 b) { return vec4(1.0, a.y * b.y, a.z, b.w); }",
+    ),
+    # Sums of 64-bit integers in pairs of words, the low word first.
+    "AddUint642": (
+        (),
+        """uvec2 @AddUint642(uvec2 a, uvec2 b) {
+    uint low = a.x + b.x;
+    return uvec2(low, a.y + b.y + (low < a.x ? 1u : 0u));
+}""",
+    ),
+    "AddUint644": (
+        ("AddUint642",),
+        """uvec4 @AddUint644(uvec4 a, uvec4 b) {
+    return uvec4(@AddUint642(a.xy, b.xy), @AddUint642(a.zw, b.zw));
 }""",
     ),
     "dot2add": (
@@ -401,10 +435,12 @@ class _Intrinsics(ScopedWalker):
     def _parameters(name, types):
         if name in _PARAMETERS:
             return _PARAMETERS[name], 1
-        count = 2 if name == "asdouble" else 1
+        count = 2 if name in {"asdouble", "AddUint64"} else 1
         if len(types) != count or None in types:
             return None, 1
         lanes = max(value.lanes for value in types)
         if lanes > (2 if name == "asdouble" else 4):
+            return None, 1
+        if name == "AddUint64" and lanes % 2:
             return None, 1
         return (_BY_LANES[name].with_lanes(lanes),) * count, lanes

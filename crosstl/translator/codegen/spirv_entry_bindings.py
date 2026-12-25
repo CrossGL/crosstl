@@ -19,6 +19,7 @@ from __future__ import annotations
 from .spirv_argument_tables import argument_table_index
 
 __all__ = [
+    "entry_buffer_table_bindings",
     "reserve_entry_buffer_bindings",
     "restore_shadowed_globals",
     "shadowed_global_state",
@@ -64,6 +65,22 @@ def restore_shadowed_globals(codegen, state) -> None:
                 table[name] = entries[name]
             else:
                 table.pop(name, None)
+
+
+def entry_buffer_table_bindings(codegen, ast) -> frozenset:
+    """The ``(set, n)`` of every entry point parameter ``@ buffer(n)`` of the program.
+
+    Module resources are declared before any entry point. One without a binding, such as the textures of a Metal
+    argument buffer, goes around these, so that the buffers keep the numbers the host binds them to.
+    """
+    bindings = set()
+    for stage in (getattr(ast, "stages", None) or {}).values():
+        entry = getattr(stage, "entry_point", None)
+        for parameter in getattr(entry, "parameters", None) or []:
+            index = argument_table_index(codegen, parameter, ("buffer",))
+            if index is not None:
+                bindings.add((codegen.resource_descriptor_set(parameter), index[1]))
+    return frozenset(bindings)
 
 
 def reserve_entry_buffer_bindings(codegen, parameters) -> int:

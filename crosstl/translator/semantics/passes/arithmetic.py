@@ -12,6 +12,7 @@ from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
 from ..bool_storage import legalize_bool_storage
 from ..compound_conversions import write_compound_conversions
+from ..converted_reference_arguments import convert_reference_arguments
 from ..double_literals import round_suffixed_double_literals
 from ..double_narrowing import narrow_double_arithmetic
 from ..half import legalize_half_floats
@@ -24,7 +25,6 @@ from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..rule_table import source_families
 from ..spirv_instructions import refuse_spirv_instructions
-from ..subgroup_fills import lower_subgroup_fills
 from ..subgroup_rotations import lower_wave_rotations
 from ..unsigned_promotion import promote_unsigned_operands
 from ..warp import legalize_cuda_warp_intrinsics
@@ -37,10 +37,10 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    convert_reference_arguments(program, report.target)
     legalize_cuda_warp_intrinsics(program, report.target, entry_point)
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
-    lower_subgroup_fills(program, report.target)
     write_compound_conversions(program, report.source, report.target)
     promote_unsigned_operands(program, report.source, report.target)
     narrow_double_arithmetic(program, report.target)

@@ -6,6 +6,10 @@ from ...translator.precise_power import binary32_power_support
 from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBUTE
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
 from ..switch_scope_declarations import share_switch_declarations
+from .aggregate_scalar_conversions import (
+    drop_unused_conversions,
+    mark_conversion_operators,
+)
 from .alignment_specifiers import MetalAlignmentSpecifiers
 from .array_pointers import lower_array_pointers
 from .buffer_layout_import import MetalBufferLayoutImport
@@ -516,6 +520,7 @@ class MetalToCrossGLConverter(
             "    // __crossgl_metal_function_local_aggregates__\n"
         )
         self.reset_program_render_state()
+        mark_conversion_operators(ast.functions)
         self.plan_metal_post_tessellation_functions(ast)
         typedefs, functions = self.prepare_program_declarations(ast)
         code = self.render_program_header(ast, wide_vector_support_marker)
@@ -534,6 +539,7 @@ class MetalToCrossGLConverter(
         )
 
         code = self.render_program_functions(code, functions)
+        code = drop_unused_conversions(code, self.deduced_conversion_text)
 
         return self.finish_program_render(
             code,

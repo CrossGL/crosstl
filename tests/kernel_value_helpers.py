@@ -1,0 +1,35 @@
+"""The values that a compute kernel leaves in its buffers, run from a target's code on lavapipe."""
+
+import shutil
+
+import pytest
+
+import crosstl
+
+# Each target's language for the tools that compile it to SPIR-V, which SPIR-V output is already.
+VALUE_TARGETS = {
+    "vulkan": None,
+    "directx": "hlsl",
+    "opengl": "glsl",
+    "wgsl": "wgsl",
+    "slang": "slang",
+}
+
+
+def kernel_values(tmp_path, source, target, buffers, groups, suffix=".metal"):
+    """The contents of ``buffers``, ``(struct format, values)`` each, after ``groups`` workgroups of ``source``."""
+    from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
+    from tools.coverage import execution
+
+    path = tmp_path / f"kernel{suffix}"
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    tools = ("spirv-as", "dxc", "glslangValidator")
+    env = _vulkan_runtime() if all(map(shutil.which, tools)) else None
+    if env is None:
+        pytest.skip(
+            "needs lavapipe and vkrun (CROSSTL_CONFORMANCE_VKRUN), DXC and Tint"
+        )
+    language = VALUE_TARGETS[target]
+    assembly = execution.as_spirv(language, code) if language else code
+    return _run(tmp_path, env, assembly, buffers, groups)

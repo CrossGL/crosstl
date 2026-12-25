@@ -37,10 +37,12 @@ from ..host_workgroup_size import is_compute_function_entry
 from .hub_types import TypeScope, call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
 
-__all__ = ["inline_warp_helpers"]
+__all__ = ["HelperInliner", "inline_warp_helpers"]
 
 _REFERENCE_QUALIFIERS = frozenset({"inout", "out"})
 _POINTER_TYPE_NAMES = frozenset({"ptr", "array"})
+# What a pointer parameter says of the memory it points into, which a local pointer says the same way.
+_MEMORY_QUALIFIERS = frozenset({"const", "constant", "device", "threadgroup"})
 
 
 def _split_generic_call(name):
@@ -189,7 +191,12 @@ def _assigned_names(body):
     return names
 
 
-class _Inliner:
+class HelperInliner:
+    """Writes the calls of selected functions out where they stand (module docstring).
+
+    :mod:`.pointer_members` selects the functions that return a structure with pointers.
+    """
+
     def __init__(self, program, is_intrinsic, refuse, names):
         self.program = program
         self.is_intrinsic = is_intrinsic
@@ -380,7 +387,7 @@ class _Inliner:
         if id(node) in ids:
             return True
         if not any(id(item) in ids for item in _walk(node)):
-            return is_pure(node)
+            return self.is_repeatable(node)
         return all(
             self.off_path_pure(get_child(node, field, key), ids)
             for field, key in child_slots(node)
@@ -423,6 +430,14 @@ class _Inliner:
         return before, arguments
 
     # One call --------------------------------------------------------------------------------------------------
+    def names_storage(self, parameter):
+        """Whether ``parameter`` stands for its argument's name in the body, rather than for a local copy."""
+        return _is_reference(parameter)
+
+    def is_repeatable(self, node):
+        """Whether evaluating ``node`` before or after the body of a call makes no difference."""
+        return is_pure(node)
+
     def fresh(self, stem):
         index = 0
         while f"{stem}_{index}" in self.names:
@@ -550,7 +565,7 @@ class _Inliner:
         for parameter, argument in zip(function.parameters or [], arguments):
             kind = self.substituted(clone(parameter.param_type), bound)
             qualifiers = set(getattr(parameter, "qualifiers", None) or [])
-            if _is_reference(parameter):
+            if self.names_storage(parameter):
                 if (
                     not isinstance(argument, A.IdentifierNode)
                     or parameter.name in assigned
@@ -578,7 +593,8 @@ class _Inliner:
                     )
                 )
             initial = None if "out" in qualifiers else argument
-            statements.append(A.VariableNode(local, kind, initial))
+            kept = [q for q in parameter.qualifiers or [] if q in _MEMORY_QUALIFIERS]
+            statements.append(A.VariableNode(local, kind, initial, qualifiers=kept))
         for statement in body:
             self.substituted(statement, bound)
         body = self.renamed(body, renames)
@@ -740,7 +756,7 @@ def inline_warp_helpers(program, is_intrinsic, refuse, names, selected=None) -> 
     says whether an entry is translated (all are by default); the others are left as they are.
     """
     selected = selected or (lambda function: True)
-    inliner = _Inliner(program, is_intrinsic, refuse, names)
+    inliner = HelperInliner(program, is_intrinsic, refuse, names)
     module = getattr(program, "functions", None) or []
     stages = getattr(program, "stages", None) or {}
     stage_list = list(stages.values()) if isinstance(stages, dict) else list(stages)

@@ -599,6 +599,9 @@ class SpirvGroupOperationMixin:
 
     def can_emit_workgroup_synchronization(self) -> bool:
         execution_models = self.current_synchronization_execution_models()
+        if not execution_models and self.current_stage is None:
+            # No entry point calls the function, so it may hold what every entry point of the module may.
+            execution_models = set().union(*self.function_execution_models.values())
         workgroup_execution_models = {
             "GLCompute",
             "MeshEXT",
@@ -1291,11 +1294,10 @@ class SpirvGroupOperationMixin:
         self.value_types[shuffled_id] = result_type
 
         invocation_variable = self.ensure_compute_builtin("gl_SubgroupInvocationID")
-        size_variable = self.ensure_compute_builtin("gl_SubgroupSize")
-        if invocation_variable is None or size_variable is None:
+        if invocation_variable is None:
             raise UnsupportedSPIRVFeatureError(
                 "spirv.wave_shuffle_and_fill_up",
-                f"{operation} requires the SubgroupLocalInvocationId and SubgroupSize built-ins",
+                f"{operation} requires the SubgroupLocalInvocationId built-in",
                 missing_capabilities=(
                     "GroupNonUniform",
                     "GroupNonUniformShuffleRelative",
@@ -1307,20 +1309,30 @@ class SpirvGroupOperationMixin:
         if result_vector is not None:
             selector_type = self.register_vector_type(bool_type, result_vector[1])
             in_range = self.splat_scalar_to_vector(in_range, selector_type)
+        filling = self.shuffled_filling(fill, invocation_id, delta)
+        return self.select_operation(result_type, in_range, shuffled, filling)
 
-        # The lowest ``delta`` lanes take the fill values of the highest ``delta`` lanes, ``size - delta`` above them.
-        distance = self.binary_operation(
-            "-", uint_type, self.get_variable_value(size_variable), delta
+    def shuffled_filling(self, fill, lane, delta):
+        """The filling value of lane ``lane + size - delta``, which the lanes below ``delta`` take."""
+        uint_type = self.register_primitive_type("uint")
+        size = self.get_variable_value(self.ensure_compute_builtin("gl_SubgroupSize"))
+        distance = self.binary_operation("-", uint_type, size, delta)
+        source = self.binary_operation("+", uint_type, lane, distance)
+        # The size is a power of two. The mask keeps the lanes that take no filling inside the subgroup.
+        one = self.register_constant(1, uint_type)
+        last = self.binary_operation("-", uint_type, size, one)
+        source = self.binary_operation("&", uint_type, source, last)
+        self.require_group_non_uniform("GroupNonUniformShuffle")
+        fill_type = self.registered_value_type(fill) or self.ensure_registered_type(
+            fill.type
         )
-        filled_id = self.get_id()
+        filling_id = self.get_id()
         self.emit(
-            f"%{filled_id} = OpGroupNonUniformShuffleDown %{result_type.id} "
-            f"%{scope.id} %{fill.id} %{distance.id}"
+            f"%{filling_id} = OpGroupNonUniformShuffle %{fill_type.id} "
+            f"%{self.subgroup_scope_id().id} %{fill.id} %{source.id}"
         )
-        self.value_types[filled_id] = result_type
-        filled = SpirvId(filled_id, result_type.type)
-
-        return self.select_operation(result_type, in_range, shuffled, filled)
+        self.value_types[filling_id] = fill_type
+        return SpirvId(filling_id, fill_type.type)
 
     def call_group_non_uniform_partition(self, args: List[SpirvId]) -> SpirvId:
         if len(args) != 1:

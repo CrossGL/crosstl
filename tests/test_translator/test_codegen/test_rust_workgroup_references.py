@@ -12,6 +12,8 @@ import re
 import tempfile
 from pathlib import Path
 
+import pytest
+
 import crosstl
 
 from .test_rust_codegen import assert_generated_rust_smoke_compiles
@@ -129,3 +131,40 @@ def test_workgroup_references_compile_with_rust_gpu(tmp_path):
         directory = tmp_path / str(index)
         directory.mkdir()
         assert_generated_rust_smoke_compiles(rust(source), directory)
+
+
+@pytest.mark.parametrize(
+    "name, source",
+    [
+        (
+            "kernel.cu",
+            """
+struct S { float a; int b; };
+__device__ float shared_sum(const float* in, int i) {
+  __shared__ float c[2]; c[threadIdx.x & 1] = in[i]; __syncthreads(); return c[0] + c[1]; }
+__global__ void run(const float* in, float* out) {
+  __shared__ S c[2]; c[threadIdx.x & 1].a = shared_sum(in, blockIdx.x);
+  __syncthreads(); out[blockIdx.x] = c[0].a; }""",
+        ),
+        (
+            "kernel.cl",
+            """
+typedef struct { float a; int b; } S;
+__kernel void run(__global const float* in, __global float* out) {
+  __local S c[2]; __local float d[2]; int i = get_group_id(0);
+  d[get_local_id(0) & 1] = in[i]; c[get_local_id(0) & 1].a = in[i]; barrier(CLK_LOCAL_MEM_FENCE);
+  out[i] = c[0].a + d[1]; }""",
+        ),
+    ],
+    ids=["cuda", "opencl"],
+)
+def test_workgroup_memory_that_functions_declare_is_shared(tmp_path, name, source):
+    """It used to become a variable of each invocation."""
+    path = tmp_path / name
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend="rust", format_output=False)
+    entry = next(line for line in code.splitlines() if "pub fn run(" in line)
+    assert re.search(r"#\[spirv\(workgroup\)\] \w+: &mut \[S; 2\]", entry)
+    assert re.search(r"#\[spirv\(workgroup\)\] \w+: &mut \[f32; 2\]", entry)
+    assert not re.search(r"let mut \w+: \[(f32|S); 2\]", code)
+    assert_generated_rust_smoke_compiles(code, tmp_path)

@@ -31,8 +31,8 @@ from ..unscoped_enums import (
 )
 from ..unused_generic_definitions import (
     STAGE_QUALIFIERS,
-    raise_referenced_deferred_definitions,
     render_generic_definition,
+    without_deferred_definitions,
 )
 from ..vote_masks import generate_vote_mask_support_code
 
@@ -44,6 +44,7 @@ class MetalProgramRenderingMixin:
         self,
     ):
         """Clear the helper, alias-template and wide-vector state a previous program left behind."""
+        self.deduced_conversion_text = {}
         self.small_vector_index_types = {}
         self.small_vector_index_operations = set()
         self.metal_enum_arithmetic_types = {}
@@ -167,6 +168,11 @@ class MetalProgramRenderingMixin:
                 self.user_function_overloads_by_name.setdefault(
                     function.name, []
                 ).append(function)
+        # Whether a class may have a conversion operator to a scalar (..aggregate_scalar_conversions).
+        self.converts_classes = any(
+            "__operator_" in name and not name.endswith("__operator_call")
+            for name in self.user_function_overloads_by_name
+        )
         self.prepare_value_template_materializations(ast, effective_functions)
         self.prepare_alias_template_resolution(ast, typedefs)
         self.prepare_metal_source_overload_transport(ast)
@@ -584,6 +590,7 @@ class MetalProgramRenderingMixin:
         ordinary_function_code = []
         deferred_template_functions = []
         self.deferred_generic_definition_errors = []
+        self.rendered_generic_definitions = []
         for f in functions:
             if id(f) in self.suppressed_out_of_line_call_operator_ids:
                 continue
@@ -708,7 +715,6 @@ class MetalProgramRenderingMixin:
             1,
         )
         code = self.propagate_cooperative_matrix_fragment_type_contracts(code)
-        raise_referenced_deferred_definitions(
+        return without_deferred_definitions(
             self, code, self.metal_program_has_entry_point
         )
-        return code

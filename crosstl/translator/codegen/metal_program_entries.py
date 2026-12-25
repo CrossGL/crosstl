@@ -371,7 +371,9 @@ class MetalProgramEntryMixin:
 
     def render_checked_program(self, ast, target_stage=None):
         """Render the program and refuse the types the Metal language does not have."""
-        ast = assign_generic_pointer_spaces(ast, self.refuse_lowering)
+        ast = assign_generic_pointer_spaces(
+            ast, self.refuse_lowering, pointer_arrays=True
+        )
         self.program_type_names = declared_type_names(ast)
         self.written_foreign_type_names = set()
         self.metal_safe_math = metal_safe_math_requested(ast)

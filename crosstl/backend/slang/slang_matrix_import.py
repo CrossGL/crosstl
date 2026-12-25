@@ -43,9 +43,12 @@ from ..DirectX.hlsl_matrix_import import (
 from ..import_refusals import SlangImportRefused
 from ..matrix_component_writes import identifier_names, matrix_component_write
 
-_MATRIX_SCALARS = ("float", "double", "int", "uint", "bool")
-_MATRIX_TYPE = re.compile(r"(float|double|int|uint|bool)([1-4])x([1-4])")
-_VECTOR_TYPE = re.compile(r"(float|half|double|int|uint|bool)([1-4])")
+_MATRIX_SCALARS = ("float", "half", "float16_t", "double", "int", "uint", "bool")
+_MATRIX_TYPE = re.compile(r"(float16_t|float|half|double|int|uint|bool)([1-4])x([1-4])")
+_MATRIX_BUFFER = re.compile(
+    r"(\w*(?:Buffer|ParameterBlock)<)((?:float16_t|float|half|double|int|uint|bool)([1-4])x([1-4]))((?:\[\d+\])*>)"
+)
+_VECTOR_TYPE = re.compile(r"(float16_t|float|half|double|int|uint|bool)([1-4])")
 _ZERO_BASED_ELEMENTS = re.compile(r"(?:_m[0-3][0-3])+")
 _ONE_BASED_ELEMENTS = re.compile(r"(?:_[1-4][1-4])+")
 _BOOL_LITERALS = frozenset({"true", "false"})
@@ -251,6 +254,20 @@ class SlangMatrixImportMixin:
         if scalar not in _MATRIX_SCALARS or not (2 <= rows <= 4 and 2 <= cols <= 4):
             return None
         return scalar, rows, cols
+
+    def map_matrix_elements(self, type_name):
+        """``type_name`` with the matrix a buffer holds spelled as CrossGL's ``matCxR``.
+
+        ``RWStructuredBuffer<float3x4>`` holds 3 rows of 4 columns, a name CrossGL refuses because Metal reads it as
+        3 columns. Square matrices have one shape under either name; a square half matrix has CrossGL's name too.
+        """
+        match = _MATRIX_BUFFER.fullmatch(str(type_name))
+        if match is None:
+            return type_name
+        square = match.group(3) == match.group(4)
+        if square and not match.group(2).startswith(("half", "float16_t")):
+            return type_name
+        return f"{match.group(1)}{self.map_slang_matrix_type(match.group(2))}{match.group(5)}"
 
     def map_slang_matrix_type(self, type_name):
         """CrossGL spelling of a Slang matrix type, ``None`` for other types."""
@@ -695,15 +712,34 @@ class SlangMatrixImportMixin:
             self._refuse_struct_matrix_initializer(member_type, seen)
 
     def matrix_product_expression(self, expr, left, right):
-        """Slang ``*`` of two matrices is componentwise."""
+        """Slang ``*`` of two matrices is componentwise, unless the module imports ``glsl``."""
         if expr.op != "*":
             return None
+        if self.is_glsl_product(expr.left, expr.right):
+            return f"({right}) * ({left})"
         if (
             self.matrix_shape(expr.left) is None
             or self.matrix_shape(expr.right) is None
         ):
             return None
         return f"matrixCompMult({left}, {right})"
+
+    def is_glsl_product(self, left, right):
+        """Whether ``left * right`` is the linear-algebra product that Slang's ``glsl`` module declares.
+
+        It reads a matrix's rows as GLSL's columns, so ``left * right`` is Slang's ``mul(right, left)``.
+        """
+        if not self.imports_glsl_module:
+            return False
+        matrices = [self.matrix_shape(side) is not None for side in (left, right)]
+        if all(matrices) or not any(matrices):
+            return all(matrices)
+        typed = self.matrix_value_type(right if matrices[0] else left)
+        return (
+            typed is not None
+            and not typed[1]
+            and _VECTOR_TYPE.fullmatch(str(typed[0]).strip()) is not None
+        )
 
     # ------------------------------------------------------------ assignment
 
@@ -736,6 +772,15 @@ class SlangMatrixImportMixin:
             if initializer is None:
                 return None
             return f"{self.generate_expression(target, is_main)} = {initializer}"
+        if operator == "*=" and self.is_glsl_product(target, node.right):
+            if not self.matrix_operand_is_pure(target):
+                _refuse("GLSL matrix *= on a target with side effects")
+            product = self.matrix_product_expression(
+                BinaryOpNode(target, "*", node.right),
+                self.generate_expression(target, is_main),
+                self.generate_expression(node.right, is_main),
+            )
+            return f"{self.generate_expression(target, is_main)} = {product}"
         if operator == "*=" and self.matrix_shape(target) is not None:
             if self.matrix_shape(node.right) is None:
                 return None

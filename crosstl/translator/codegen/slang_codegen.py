@@ -58,6 +58,7 @@ from .comma_expressions import (
 )
 from .constant_ordering import partition_constants_by_struct_dependency
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .dual_source_outputs import blend_source
 from .enum_utils import (
     add_specialized_function_enums,
     collect_enum_struct_variant_fields,
@@ -121,6 +122,7 @@ from .slang_declaration_modifiers import (
     slang_member_modifier_prefix,
 )
 from .slang_declarations import SlangDeclarationsMixin
+from .slang_device_memory import slang_device_memory_type
 from .slang_entry_bindings import SlangEntryBindings
 from .slang_expression_nodes import (
     HIT_TRIANGLE_VERTEX_POSITIONS,
@@ -192,6 +194,7 @@ from .slang_varying_locations import (
 from .slang_wave_extensions import (
     SLANG_EXTENDED_WAVE_OPERATIONS,
     generate_slang_extended_wave_operation,
+    mark_whole_value_votes,
 )
 from .slang_wave_mesh_ops import SlangWaveMeshOpsMixin
 from .slang_wave_shuffles import (
@@ -533,6 +536,7 @@ class SlangCodeGen(
         # [require(hlsl)]), so the counter is an explicit buffer, as DXC binds it for SPIR-V.
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
         mark_signed_specialization_reads(ast)
+        mark_whole_value_votes(ast)
         self.slang_foreign_type_names = set()
         try:
             code = self.generate_program(ast)
@@ -1001,12 +1005,14 @@ class SlangCodeGen(
                 if attr.name == "gl_FragData":
                     index = frag_data_attachment_index(node)
                     if index is not None:
-                        return f"gl_FragData[{index}]"
+                        # The second source of dual-source blending is SV_Target1.
+                        return f"gl_FragData[{index + blend_source(node.attributes)}]"
                 location = location_attribute_index(attr)
                 if location is not None:
                     # slang_varying_locations.py: SV_Target<N> for a fragment colour output, else TEXCOORD<N>.
                     return varying_location_semantic(
-                        location, id(node) in self.slang_fragment_output_location_ids
+                        location + blend_source(node.attributes),
+                        id(node) in self.slang_fragment_output_location_ids,
                     )
                 return attr.name
         return None
@@ -1565,6 +1571,9 @@ class SlangCodeGen(
             numeric_result_type = numeric_trait_method_result_type(self, expr)
             if numeric_result_type is not None:
                 return numeric_result_type
+            device_type = slang_device_memory_type(func_name)
+            if device_type is not None:
+                return device_type
             raw_args = getattr(expr, "arguments", getattr(expr, "args", [])) or []
             specialized_func_name = generic_function_call_name(
                 self,

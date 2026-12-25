@@ -770,8 +770,6 @@ class SpirvBufferMethodMixin:
             component = self.spirv_buffer_element_call(
                 "buffer_load", [buffer_pointer, index], counts_words=True
             )
-            if component is None:
-                component = self.default_value_for_type(uint_type)
             components.append(self.convert_value_to_type(component, uint_type))
 
         if component_count == 1:

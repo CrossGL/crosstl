@@ -37,7 +37,6 @@ from .rewrite import call, child_slots, get_child, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = [
-    "WaveRotationLowering",
     "WaveRotationUnsupportedError",
     "lower_wave_rotations",
     "native_wave_rotations",
@@ -96,14 +95,7 @@ def _helper_source(name, operation, value: HubType, spelling):
     )
 
 
-class WaveRotationLowering(ScopedWalker):
-    """Replaces calls of ``operations`` (name: allowed argument counts) by calls of helpers that read lanes."""
-
-    operations = {name: (count,) for name, count in WAVE_ROTATE_OPERATIONS.items()}
-
-    # The first argument that is a lane number rather than a value.
-    first_number = 1
-
+class _WaveRotationLowering(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
         self.target = target
@@ -111,7 +103,7 @@ class WaveRotationLowering(ScopedWalker):
         self.replacements: dict[int, A.FunctionCallNode] = {}
         # The replaced calls, kept alive so that their ids are not reused before :meth:`finish`.
         self.originals: list[A.WaveOpNode] = []
-        self.helpers: dict[tuple[str, int, HubType], str] = {}
+        self.helpers: dict[tuple[str, HubType], str] = {}
         self.functions: list[A.FunctionNode] = []
         self.taken = {
             getattr(node, "name", None)
@@ -122,7 +114,7 @@ class WaveRotationLowering(ScopedWalker):
     def lowered(self, node) -> bool:
         return (
             isinstance(node, A.WaveOpNode)
-            and node.operation in self.operations
+            and node.operation in WAVE_ROTATE_OPERATIONS
             and node.operation not in self.native
         )
 
@@ -138,8 +130,11 @@ class WaveRotationLowering(ScopedWalker):
         if not self.lowered(node):
             return
         arguments = list(node.arguments or [])
-        if len(arguments) not in self.operations[node.operation]:
-            self.refuse(node, self.signature(node.operation), "arity")
+        if len(arguments) != WAVE_ROTATE_OPERATIONS[node.operation]:
+            what = "takes a value and a uint delta"
+            if node.operation == "WaveClusteredRotate":
+                what += " and a constant cluster size"
+            self.refuse(node, what, "arity")
         value = wave_operand_type(self.scope, arguments[0])
         if value is None:
             self.refuse(node, "the operand type cannot be inferred", "operand-type")
@@ -150,27 +145,16 @@ class WaveRotationLowering(ScopedWalker):
                 f"has no lane-read lowering for a {value.kind}{value.bits}x{value.lanes} operand",
                 "operand-type",
             )
-        for index in range(self.first_number, len(arguments)):
+        for index in range(1, len(arguments)):
             if wave_operand_type(self.scope, arguments[index]) != _UINT:
                 arguments[index] = call("uint", [arguments[index]])
-        replacement = call(
-            self.helper(node.operation, len(arguments), value, spelling), arguments
-        )
+        replacement = call(self.helper(node.operation, value, spelling), arguments)
         replacement.source_location = getattr(node, "source_location", None)
         self.replacements[id(node)] = replacement
         self.originals.append(node)
 
-    def signature(self, operation):
-        what = "takes a value and a uint delta"
-        if operation == "WaveClusteredRotate":
-            what += " and a constant cluster size"
-        return what
-
-    def helper_source(self, name, operation, count, value, spelling):
-        return _helper_source(name, operation, value, spelling)
-
-    def helper(self, operation, count, value, spelling):
-        key = (operation, count, value)
+    def helper(self, operation, value, spelling):
+        key = (operation, value)
         if key in self.helpers:
             return self.helpers[key]
         stem = f"crossgl_{operation}_{spelling}"
@@ -181,9 +165,7 @@ class WaveRotationLowering(ScopedWalker):
         self.taken.add(name)
         self.helpers[key] = name
         self.functions.append(
-            parse_helper_function(
-                self.helper_source(name, operation, count, value, spelling)
-            )
+            parse_helper_function(_helper_source(name, operation, value, spelling))
         )
         return name
 
@@ -220,7 +202,7 @@ def lower_wave_rotations(program, target) -> int:
         for node in program.walk()
     ):
         return 0
-    lowering = WaveRotationLowering(program, str(target or ""))
+    lowering = _WaveRotationLowering(program, str(target or ""))
     lowering.run_program()
     lowering.finish()
     return len(lowering.replacements)

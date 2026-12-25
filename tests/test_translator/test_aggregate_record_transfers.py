@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from crosstl.project import ProjectConfig, translate_project
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator import test_workgroup_record_transfers as records
 from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_metal_builtin_ownership import _compile
@@ -152,30 +153,18 @@ def test_aggregate_record_copy_executes(tmp_path, case):
 @pytest.mark.parametrize(
     "case,reason",
     [
-        ("missing", "record-copy-destination-range-unproven"),
-        ("wrong-entry", "record-copy-destination-range-unproven"),
-        ("wrong-function", "record-copy-destination-range-unproven"),
-        ("wrong-member", "record-copy-destination-range-unproven"),
         ("past-end", "record-copy-destination-out-of-bounds"),
         ("negative", "record-copy-destination-out-of-bounds"),
         ("short", "record-copy-conflicting-access-assertions"),
         ("conflict", "record-copy-conflicting-access-assertions"),
     ],
 )
-def test_aggregate_record_copy_rejects_unproved_span(tmp_path, target, case, reason):
+def test_aggregate_record_copy_rejects_a_span_outside_its_array(
+    tmp_path, target, case, reason
+):
     (tmp_path / "transfer.metal").write_text(_source("uint", "direct"))
     assertions = _assertions("direct")
-    if case == "missing":
-        assertions = []
-    elif case.startswith("wrong-"):
-        assertions[0][
-            {
-                "wrong-entry": "entry_point",
-                "wrong-function": "function",
-                "wrong-member": "parameter",
-            }[case]
-        ] = "absent"
-    elif case == "past-end":
+    if case == "past-end":
         assertions[0]["maximum"] = 8
     elif case == "negative":
         assertions[0]["minimum"] = -1
@@ -203,28 +192,11 @@ def test_aggregate_record_copy_rejects_unproved_span(tmp_path, target, case, rea
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl"])
-@pytest.mark.parametrize(
-    "old,new,reason",
-    [
-        ("uchar data[16]", "uchar data[15]", "record-copy-layout"),
-        ("alignas(4)", "alignas(8)", "record-copy-backing-layout"),
-        ("uchar data[16]", "uint data[4]", "record-copy-layout"),
-        ("uchar data[16]", "uchar data[16]; uint extra", "record-copy-layout"),
-        ("(cursor.src)", "(cursor.src++)", "record-copy-address-side-effects"),
-        ("(cursor.dst)", "(cursor.dst++)", "record-copy-address-side-effects"),
-        (
-            "threadgroup Holder::Bytes*",
-            "const threadgroup Holder::Bytes*",
-            "record-copy-access-contract",
-        ),
-    ],
-)
-def test_aggregate_record_copy_rejects_unsupported_layouts(
-    tmp_path, target, old, new, reason
-):
-    source = _source("uint", "direct")
-    assert old in source
-    (tmp_path / "transfer.metal").write_text(source.replace(old, new))
+def test_aggregate_record_copy_rejects_a_constant_destination(tmp_path, target):
+    source = _source("uint", "direct").replace(
+        "threadgroup Holder::Bytes*", "const threadgroup Holder::Bytes*"
+    )
+    (tmp_path / "transfer.metal").write_text(source)
     report = translate_project(
         ProjectConfig(
             root=tmp_path,
@@ -239,9 +211,38 @@ def test_aggregate_record_copy_rejects_unsupported_layouts(
     assert report["summary"]["failedCount"] == 1
     assert any(
         item["code"] == "project.translate.resource-aggregate-unsupported"
-        and reason in item["message"]
+        and "record-copy-access-contract" in item["message"]
         for item in report["diagnostics"]
     )
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize(
+    "old,new,words",
+    [
+        ("uchar data[16]", "uchar data[16]", 4),
+        ("uchar data[16]", "uchar data[12]", 3),
+        ("alignas(4)", "alignas(8)", 4),
+        ("uchar data[16]", "uint data[4]", 4),
+        ("uchar data[16]", "uchar data[16]; uint extra", 5),
+        ("(cursor.src)", "(cursor.src++)", 4),
+        ("(cursor.dst)", "(cursor.dst++)", 4),
+    ],
+)
+def test_aggregate_record_copy_moves_the_bytes_of_the_record(
+    tmp_path, target, old, new, words
+):
+    source = _source("uint", "direct")
+    assert old in source
+    inputs = [0x01020304 * (index + 1) for index in range(48)]
+    expected = [7] * 48
+    for group in range(5):
+        base, tile = 4 + 4 * group, [0x5A1B2C3D] * 8
+        tile[2 : 2 + words] = inputs[base : base + words]
+        expected[4 + 8 * group : 12 + 8 * group] = tile
+    source = source.replace(old, new)
+    buffers = [("I", inputs), ("I", [7] * 48)]
+    assert kernel_values(tmp_path, source, target, buffers, 5)[1] == expected
 
 
 def test_aggregate_record_copy_execution_is_required():

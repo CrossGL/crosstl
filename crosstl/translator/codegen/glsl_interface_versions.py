@@ -31,6 +31,7 @@ from .glsl_version_requirements import GLSLRequirement
 __all__ = [
     "INITIALIZER_LIST",
     "PER_VERTEX_REDECLARATION",
+    "block_array_names",
     "interface_line_requirements",
     "integer_constant_names",
     "sampler_array_names",
@@ -188,6 +189,17 @@ DYNAMIC_SAMPLER_INDEX = GLSLRequirement(
 _SAMPLER_ARRAY_DECLARATION = re.compile(
     r"\buniform\s+(?:(?:highp|mediump|lowp)\s+)?[iu]?(?:sampler|image)\w*\s+([A-Za-z_]\w*)\s*\["
 )
+# GLSL 3.30 and GLSL ES 3.10 index an array of blocks with constants alone (section 4.3.9).
+DYNAMIC_BLOCK_INDEX = GLSLRequirement(
+    "a block array indexed by a non-constant expression",
+    400,
+    320,
+    _GPU_SHADER5,
+    _ES_GPU_SHADER5,
+)
+_BLOCK_ARRAY_DECLARATION = re.compile(
+    r"\b(?:uniform|buffer)\s+[A-Za-z_]\w*\s*\{[^{}]*\}\s*([A-Za-z_]\w*)\s*\["
+)
 _INTEGER_LITERAL = re.compile(r"\b(?:0[xX][0-9a-fA-F]+|[0-9]+)[uU]?\b")
 _INTEGER_CONSTANT = re.compile(r"^const\s+u?int\s+([A-Za-z_]\w*)\s*=", re.MULTILINE)
 # Redeclaring the built-in ``gl_PerVertex`` input or output block came with separate shader objects (GLSL 4.10
@@ -210,6 +222,11 @@ def sampler_array_names(body):
     return frozenset(_SAMPLER_ARRAY_DECLARATION.findall(body))
 
 
+def block_array_names(body):
+    """The names of the uniform and storage block arrays a rendered program declares."""
+    return frozenset(_BLOCK_ARRAY_DECLARATION.findall(body))
+
+
 def integer_constant_names(body):
     """The names of the integer constants a rendered program declares at module scope."""
     return frozenset(_INTEGER_CONSTANT.findall(body))
@@ -222,10 +239,10 @@ def _is_constant_index(index, constants):
     return names <= constants and not re.search(r"[^\w\s()+*/%-]", rest)
 
 
-def _indexes_sampler_array_dynamically(stripped, sampler_arrays, constants=frozenset()):
-    if not sampler_arrays or _SAMPLER_ARRAY_DECLARATION.search(stripped):
+def _indexes_dynamically(stripped, arrays, constants=frozenset()):
+    if not arrays or _SAMPLER_ARRAY_DECLARATION.search(stripped):
         return False
-    for name in sampler_arrays:
+    for name in arrays:
         for match in re.finditer(rf"\b{re.escape(name)}\s*\[", stripped):
             start = match.end()
             depth = 1
@@ -243,13 +260,19 @@ def _indexes_sampler_array_dynamically(stripped, sampler_arrays, constants=froze
 
 
 def interface_line_requirements(
-    stripped, stage, layout_ids=None, sampler_arrays=(), constants=frozenset()
+    stripped,
+    stage,
+    layout_ids=None,
+    sampler_arrays=(),
+    constants=frozenset(),
+    block_arrays=(),
 ):
     """The requirements of one rendered, comment-free line of ``stage`` that the resource tables do not cover.
 
     ``layout_ids`` are the line's layout qualifier ids when it starts with ``layout(...)``, and
     ``sampler_arrays`` the program's sampler array names (:func:`sampler_array_names`); ``constants`` are its
-    integer constants (:func:`integer_constant_names`).
+    integer constants (:func:`integer_constant_names`), and ``block_arrays`` its block arrays
+    (:func:`block_array_names`).
     """
     requirements = []
     for match in _VARIABLE_USE.finditer(stripped):
@@ -264,8 +287,10 @@ def interface_line_requirements(
                 requirements.append(requirement)
     if _INITIALIZER_LIST.search(stripped):
         requirements.append(INITIALIZER_LIST)
-    if _indexes_sampler_array_dynamically(stripped, sampler_arrays, constants):
+    if _indexes_dynamically(stripped, sampler_arrays, constants):
         requirements.append(DYNAMIC_SAMPLER_INDEX)
+    if _indexes_dynamically(stripped, block_arrays, constants):
+        requirements.append(DYNAMIC_BLOCK_INDEX)
     if _PER_VERTEX_REDECLARATION.match(stripped):
         requirements.append(PER_VERTEX_REDECLARATION)
     return requirements

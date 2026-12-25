@@ -327,6 +327,9 @@ class WGSLValueTypeMixin:
     def vector_component_type(self, vtype):
         if isinstance(vtype, VectorType):
             return self.type_name_string(vtype.element_type)
+        if isinstance(vtype, NamedType) and not vtype.generic_args:
+            shape = self.vector_shape(vtype)
+            return shape[0] if shape is not None else None
         if isinstance(vtype, str):
             match = re.fullmatch(r"vec[234]<([^>]+)>", self.map_type_name(vtype))
             if match:

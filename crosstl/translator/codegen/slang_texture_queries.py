@@ -319,9 +319,9 @@ class SlangTextureQueriesMixin:
             "iimage2DMSArray": (("width", "height", "elements"), False, True),
             "uimage2DMSArray": (("width", "height", "elements"), False, True),
         }
-        spec = specs.get(type_name)
-        if spec is None and str(type_name).startswith(("isampler", "usampler")):
-            spec = specs.get(type_name[1:])
+        spec = specs.get(type_name) or specs.get(
+            self.sampled_texture_shape_type(type_name)
+        )
         if spec is None:
             return None
         dimensions, mip, samples, *rest = spec
