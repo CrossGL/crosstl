@@ -41,6 +41,7 @@ from .array_utils import (
     format_c_style_array_declaration,
     split_array_type_suffix,
 )
+from .call_graph import end_guarded_recursion
 from .counter_loops import (
     any_start_counter_loop_terminates,
     any_start_counter_loops,
@@ -1188,6 +1189,7 @@ class OpenGLProgramStructureMixin:
 
         Raises the emitter's ``LOWERING_REFUSAL_TYPE`` listing every construct that has no faithful lowering.
         """
+        end_guarded_recursion(ast)
         self.glsl_tessellation_control_sources = program_control_sources(self, ast)
         with self.opengl_descriptor_set_plan_for(ast):
             return self.refusals.run(

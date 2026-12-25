@@ -39,7 +39,11 @@ from .alias_template_types import (
     find_alias_templates,
     fold_expression_decltypes,
 )
-from .deduced_call_results import deduced_call_result, returns_dependent_value
+from .deduced_call_results import (
+    deduced_call_result,
+    known_value_type,
+    returns_dependent_value,
+)
 from .first_argument_results import returns_first_argument_type
 from .library_call_result_types import (
     LIBRARY_TYPED_FUNCTIONS,
@@ -429,12 +433,7 @@ def _spelled_result_argument(
     if position >= len(arguments):
         return None
     argument = preprocessor._normalize_inferred_expression_type(arguments[position])
-    if argument and (
-        preprocessor._is_metal_scalar_or_vector_type(argument)
-        or argument in (structs_by_name or {})
-    ):
-        return argument
-    return None
+    return known_value_type(preprocessor, argument, structs_by_name)
 
 
 def _first_argument_type(
@@ -452,12 +451,7 @@ def _first_argument_type(
     inferred = preprocessor._normalize_inferred_expression_type(
         infer_operand(arguments[0]) or ""
     )
-    if inferred and (
-        preprocessor._is_metal_scalar_or_vector_type(inferred)
-        or inferred in (structs_by_name or {})
-    ):
-        return inferred
-    return None
+    return known_value_type(preprocessor, inferred, structs_by_name)
 
 
 def infer_call_result_type(
