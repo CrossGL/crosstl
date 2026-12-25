@@ -553,7 +553,7 @@ class SlangSemanticsMixin:
         if kind in {"tess_factor", "inside_tess_factor"}:
             return
 
-        if kind == "color" and str(semantic).lower() != "gl_fragcolor":
+        if kind == "color":
             # A render target SV_Target<N> takes a float, half, int or uint scalar or vector, as in HLSL; GLSL
             # declares an integer colour output for an integer attachment.
             if self.is_slang_render_target_type(type_name):
@@ -562,15 +562,8 @@ class SlangSemanticsMixin:
                 f"Unsupported {semantic} {context} for Slang codegen; "
                 "expected a scalar or vector of float, half, int or uint"
             )
-        if kind in {"position", "color"}:
+        if kind == "position":
             if self.is_slang_float_vector_width(type_name, 4):
-                return
-            # The first render target may hold halves or integers, as the others.
-            if (
-                kind == "color"
-                and self.is_slang_render_target_type(type_name)
-                and str(self.convert_type(type_name)).endswith("4")
-            ):
                 return
             raise SlangRefusal(
                 f"Unsupported {semantic} {context} for Slang codegen; "

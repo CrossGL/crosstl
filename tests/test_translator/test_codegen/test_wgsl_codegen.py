@@ -4516,7 +4516,10 @@ def test_wgsl_codegen_lowers_texture_helper_parameters_and_lod_size_calls():
         "fn sampleEnv(tex: texture_cube<f32>, tex_sampler: sampler, "
         "direction: vec3<f32>) -> vec4<f32>"
     ) in generated
-    assert "var size: vec2<u32> = textureDimensions(tex, 0);" in generated
+    assert (
+        "var size: vec2<u32> = vec2<u32>(vec2<i32>(textureDimensions(tex, 0)));"
+        in generated
+    )
     assert "textureSampleLevel(tex, tex_sampler, direction, 1.0)" in generated
     assert "return sampleEnv(envMap, envMap_sampler, normal);" in generated
 

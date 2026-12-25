@@ -209,6 +209,8 @@ def _pass_compute_builtins(program, stage, target):
     used = (_identifier_names(body) - declared) & (
         set(_COMPUTE_BUILTINS) | {_WORKGROUP_SIZE}
     )
+    if target == "slang":
+        used.discard("gl_NumWorkGroups")  # WorkgroupCount(), which is no parameter.
     if not used:
         return 0
     names = {_WORKGROUP_SIZE} | set(_COMPUTE_BUILTINS)

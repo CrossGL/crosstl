@@ -6022,11 +6022,11 @@ def test_struct_semantics_validate_builtin_types_and_stage_context_for_slang():
     invalid_type = """
     shader BadStructSemanticType {
         struct FSOutput {
-            vec3 color @ gl_FragColor;
+            mat4 color @ gl_FragColor;
         };
     }
     """
-    with pytest.raises(ValueError, match="gl_FragColor.*vec4-compatible"):
+    with pytest.raises(ValueError, match="gl_FragColor.*scalar or vector"):
         generate_code(parse_code(tokenize_code(invalid_type)))
 
     invalid_stage = """
@@ -13316,8 +13316,8 @@ def test_byte_address_interlocked_member_calls_reject_value_contexts():
     [
         (
             """
-            sampler2d textures[2] @binding(0);
-            sampler2d overlap @binding(1);
+            sampler2d textures[2] @register(t0);
+            sampler2d overlap @register(t1);
             """,
             "t1 overlaps 'textures' t0-t1",
         ),

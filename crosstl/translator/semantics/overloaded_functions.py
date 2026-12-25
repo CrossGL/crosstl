@@ -1,5 +1,8 @@
 """Overloaded functions given names of their own, for Rust and OpenCL C, which have no overloading.
 
+SPIR-V and WGSL output hold ``half`` values in ``float`` registers (:mod:`.half`), so ``f(half)`` and ``f(float)`` would
+become one function. :func:`rename_half_overloads` names the overloads with ``half`` parameters apart for them.
+
 CrossGL, like GLSL, HLSL, MSL and C++, lets several functions share a name and chooses among them by the types of a
 call's arguments. Rust allows one function of a name in a scope, and C one in a program (C17 6.9 paragraph 5).
 :func:`rename_overloaded_functions` keeps the name of the first overload, numbers the others (``f_2``), and gives each
@@ -20,6 +23,7 @@ from .scoped_walk import ScopedWalker, parameter_type, program_stages
 __all__ = [
     "OverloadedCallAmbiguousError",
     "fitting_overloads",
+    "rename_half_overloads",
     "rename_overloaded_functions",
 ]
 
@@ -48,6 +52,28 @@ def rename_overloaded_functions(program, target) -> int:
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in TARGETS:
         return 0
+    return _rename_overloads(program, target)
+
+
+def rename_half_overloads(program, target) -> int:
+    """Give overloads their own names where one of them takes a ``half`` value; returns how many were renamed."""
+    return _rename_overloads(program, target, wanted=_takes_half)
+
+
+def _takes_half(group):
+    """Whether a parameter is a binary16 number, vector or matrix."""
+    return any(
+        (
+            (type_.kind, type_.bits) == ("f", 16)
+            if isinstance(type_, HubType)
+            else re.match(r"half|f16mat|HubType\(kind='f', bits=16", type_)
+        )
+        for function in group
+        for type_ in _signature(function)
+    )
+
+
+def _rename_overloads(program, target, wanted=None):
     renames = 0
     names = None
     for stage in [None, *program_stages(program)]:
@@ -72,6 +98,7 @@ def rename_overloaded_functions(program, target) -> int:
             for name, group in groups.items()
             if len({_signature(function) for function in group}) > 1
             and not any(getattr(f, "generic_params", None) for f in group)
+            and (wanted is None or wanted(group))
         }
         if not groups:
             continue

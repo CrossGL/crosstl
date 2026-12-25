@@ -15,12 +15,14 @@ from ..compound_conversions import write_compound_conversions
 from ..converted_reference_arguments import convert_reference_arguments
 from ..double_literals import round_suffixed_double_literals
 from ..double_narrowing import narrow_double_arithmetic
-from ..half import legalize_half_floats
+from ..half import HALF_TARGETS, legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..lower import Lowerer
+from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
+from ..overloaded_functions import rename_half_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..rule_table import source_families
@@ -42,10 +44,13 @@ def run(program, report, entry_point=None) -> None:
     legalize_cuda_warp_intrinsics(program, report.target, entry_point)
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
+    widen_mixed_operands(program)
     write_compound_conversions(program, report.source, report.target)
     promote_unsigned_operands(program, report.source, report.target)
     narrow_double_arithmetic(program, report.target)
     legalize_bfloat16(program, report.source, report.target)
+    if report.target in HALF_TARGETS:
+        rename_half_overloads(program, report.target)
     legalize_half_floats(program, report.source, report.target)
     round_half_matrices(program, report.target)
     legalize_bit_functions(program, report.source, report.target)
