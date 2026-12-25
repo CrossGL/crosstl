@@ -20,6 +20,7 @@ from crosstl.translator.semantics.metal_argument_buffers import (
     ArgumentBufferUnsupportedError,
     legalize_metal_argument_buffers,
 )
+from tests.spirv_friendly_names import translate_spirv
 
 SLOT_ARRAY = textwrap.dedent("""
     #include <metal_stdlib>
@@ -139,6 +140,8 @@ TARGETS = ("directx", "opengl", "vulkan")
 def _translate(tmp_path, source, backend, name="probe.metal"):
     path = tmp_path / name
     path.write_text(source)
+    if backend == "vulkan":
+        return translate_spirv(path)
     return crosstl.translate(str(path), backend=backend)
 
 

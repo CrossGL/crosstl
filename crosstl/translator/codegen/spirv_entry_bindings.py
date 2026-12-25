@@ -65,6 +65,8 @@ def restore_shadowed_globals(codegen, state) -> None:
                 table[name] = entries[name]
             else:
                 table.pop(name, None)
+
+
 def entry_buffer_table_bindings(codegen, ast) -> frozenset:
     """The ``(set, n)`` of every entry point parameter ``@ buffer(n)`` of the program.
 

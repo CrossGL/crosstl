@@ -164,9 +164,9 @@ def status_read(codegen, expr, resource_type, is_main=False):
     texel = f"crosstl_status_texel_{len(texels)}"
     element = _element(codegen, resource_type)
     scalar = callee.startswith("textureCompare")
-    texels.append(
-        f"{'float' if scalar else f'{element[0] if element else ''}vec4'} {texel};"
-    )
+    prefix = element[0] if element else ""
+    declared = "float" if scalar else f"{prefix}vec4"
+    texels.append(f"{declared} {texel};")
     status = codegen.generate_expression(expr.args[-1], is_main)
     value = texel + _narrowing(codegen, resource_type, callee)
     return f"({status} = uint({TEXTURE_RESIDENCY_OPERATION}({text}, {texel})), {value})"

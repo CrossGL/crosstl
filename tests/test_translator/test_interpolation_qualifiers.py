@@ -3,6 +3,7 @@
 import pytest
 
 import crosstl
+from tests.spirv_friendly_names import translate_spirv
 
 PARAMETERS = """[shader("fragment")]
 float4 main(centroid float2 uv : TEXCOORD0, nointerpolation float2 a : TEXCOORD1, sample float b : TEXCOORD2,
@@ -61,7 +62,10 @@ float4 main(Input i) : SV_Target { return float4(i.uv, i.a.x + i.b, i.c); }
 def test_slang_interpolation_reaches_every_target(tmp_path, source, target, expected):
     path = tmp_path / "input.slang"
     path.write_text(source, encoding="utf-8")
-    output = crosstl.translate(str(path), backend=target)
+    if target == "vulkan":
+        output = translate_spirv(path)
+    else:
+        output = crosstl.translate(str(path), backend=target, format_output=False)
     for text in expected:
         assert text in output
 

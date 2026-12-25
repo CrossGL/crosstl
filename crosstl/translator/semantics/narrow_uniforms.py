@@ -554,6 +554,12 @@ def read_narrow_uniforms(program, target, source="") -> int:
             _spells_relaxed(member.member_type, structs) for member in block.members
         ):
             continue
+        if (
+            target == "slang"
+            and is_push_constant(block)
+            and _rules(block) == STD430_LAYOUT
+        ):
+            continue  # slangc's own layout of a push constant
         places = _read_block(block, reader, taken)
         if places is not None:
             members.update(places)

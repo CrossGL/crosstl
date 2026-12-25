@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.semantics.device_addresses import DeviceAddressError
 from tests.conformance.runtimes import provision
 from tools.coverage import execution, lowering
@@ -301,7 +302,7 @@ def test_transform_matrices_become_the_dxr_functions(tmp_path, target):
         "void main() { p = gl_ObjectToWorldEXT * vec4(p, 1.0) + gl_WorldToObject3x4EXT[0].xyz; }\n"
     )
     code = crosstl.translate(str(path), backend=target, format_output=False)
-    assert "mul(ObjectToWorld3x4(), float4(p.value, 1.0))" in code
+    assert "mul(float3x4(ObjectToWorld3x4()), float4(p.value, 1.0))" in code
     assert "WorldToObject4x3()" in code
 
 
@@ -318,3 +319,25 @@ def test_a_slang_hit_shader_traces_with_another_payload(tmp_path):
     )
     code = crosstl.translate(str(path), backend="slang", format_output=False)
     assert re.search(r"TraceRay\(.*, shadowed\);", code)
+
+
+@pytest.mark.parametrize(
+    ("target", "version"), [("gles", "#version 320 es"), ("opengl", "#version 450")]
+)
+def test_an_array_of_blocks_indexed_by_a_variable_needs_its_glsl_version(
+    tmp_path, target, version
+):
+    path = tmp_path / "kernel.vert"
+    path.write_text(
+        "#version 450\nlayout(binding = 0) uniform U { vec4 v; } u[2];\n"
+        "layout(location = 0) flat in int i;\nvoid main() { gl_Position = u[i].v; }\n"
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert code.lstrip().startswith(version)
+    constant = path.read_text().replace("u[i]", "u[1]")
+    path.write_text(constant)
+    code = crosstl.translate(str(path), backend="webgl", format_output=False)
+    assert code.lstrip().startswith("#version 300 es")
+    path.write_text(constant.replace("u[1]", "u[i]"))
+    with pytest.raises(TranslationDiagnostic, match="a block array indexed"):
+        crosstl.translate(str(path), backend="webgl", format_output=False)

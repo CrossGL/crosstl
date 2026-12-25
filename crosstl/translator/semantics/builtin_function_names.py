@@ -60,8 +60,7 @@ imageAtomicXor imageLoad imageSamples imageSize imageStore imulExtended intBitsT
 interpolateAtOffset interpolateAtSample inverse inversesqrt isinf isnan ldexp length lessThan lessThanEqual log
 log2 matrixCompMult max memoryBarrier memoryBarrierAtomicCounter memoryBarrierBuffer memoryBarrierImage
 memoryBarrierShared min mix mod modf noise1 noise2 noise3 noise4 normalize not notEqual outerProduct
-packDouble2x32 packHalf2x16 packInt2x32 packUint2x32 unpackInt2x32 unpackUint2x32 doubleBitsToInt64
-doubleBitsToUint64 int64BitsToDouble uint64BitsToDouble packSnorm2x16 packSnorm4x8 packUnorm2x16 packUnorm4x8 pow radians reflect refract
+packDouble2x32 packHalf2x16 packSnorm2x16 packSnorm4x8 packUnorm2x16 packUnorm4x8 pow radians reflect refract
 round roundEven shadow1D shadow1DLod shadow1DProj shadow1DProjLod shadow2D shadow2DLod shadow2DProj
 shadow2DProjLod sign sin sinh smoothstep sqrt step subpassLoad tan tanh texelFetch texelFetchOffset texture
 texture1D texture1DLod texture1DProj texture1DProjLod texture2D texture2DLod texture2DProj texture2DProjLod
@@ -294,6 +293,8 @@ unpack_unorm4x8_to_half unpack_unorm565_to_float unpack_unorm565_to_half
 # GL_EXT_ray_tracing_position_fetch, GL_EXT_mesh_shader, GL_ARB_sparse_texture2, GL_ARB_sparse_texture_clamp,
 # GL_ARB_fragment_shader_interlock, GL_ARB_shader_clock and GL_EXT_shader_realtime_clock.
 GLSL_EXTENSION_FUNCTION_NAMES = _names("""
+doubleBitsToInt64 doubleBitsToUint64 int64BitsToDouble packInt2x32 packUint2x32 uint64BitsToDouble
+unpackInt2x32 unpackUint2x32
 subgroupBarrier subgroupMemoryBarrier subgroupMemoryBarrierBuffer subgroupMemoryBarrierShared
 subgroupMemoryBarrierImage subgroupElect nonuniformEXT debugPrintfEXT traceRayEXT reportIntersectionEXT
 executeCallableEXT ignoreIntersectionEXT terminateRayEXT rayQueryInitializeEXT rayQueryProceedEXT
