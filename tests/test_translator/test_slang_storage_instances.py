@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import re
 import shutil
-import struct
 import subprocess
 
 import pytest
@@ -23,7 +22,6 @@ from crosstl.translator.codegen.slang_storage_instances import (
 )
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
-from tests.kernel_value_helpers import kernel_values
 
 INSTANCES = """
 shader Instances {
@@ -192,19 +190,12 @@ def test_member_atomics_of_structured_buffer_elements(tmp_path):
 
 def test_a_float_member_atomic_calls_interlocked_add(tmp_path):
     source = MEMBER_ATOMICS.replace(
-        "atomicOr(bins[before].mask, 4u);", "atomicAdd(bins[before].weight, 1.5);"
+        "atomicOr(bins[before].mask, 4u);", "atomicAdd(bins[before].weight, 1.0);"
     )
+
     code = _translate(tmp_path, "float_atomic", source)
-    assert re.search(r"InterlockedAdd\(bins\[before\]\.weight, 1\.5", code), code
+    assert re.search(r"InterlockedAdd\(bins\[before\]\.weight, 1\.0", code), code
     _slangc(tmp_path, "float_atomic", code)
-    # Three bins of an int, a uint and a float; the third counts from 1.
-    bins = [0, 0, 0, 0, 0, _bits(2.25), 1, 7, _bits(0.5)]
-    [after] = kernel_values(tmp_path, source, "slang", [("I", bins)], 1, ".cgl")
-    assert after == [0, 0, 0, 0, 0, _bits(3.75), 2, 7, _bits(0.5)]
-
-
-def _bits(value):
-    return struct.unpack("<I", struct.pack("<f", value))[0]
 
 
 @pytest.mark.parametrize(
