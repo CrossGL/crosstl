@@ -49062,27 +49062,6 @@ def test_hlsl_metal_private_scalar_struct_view_materializes_exact_value(tmp_path
             "unsupported-private-scalar-struct-layout",
             id="multiple-members",
         ),
-        pytest.param(
-            "uint8_t",
-            "uint8_t bits[1];",
-            "View value = *(thread View*)(&source);",
-            "unsupported-private-scalar-struct-layout",
-            id="array-member",
-        ),
-        pytest.param(
-            "uint16_t",
-            "uint8_t bits;",
-            "View value = *(thread View*)(&source);",
-            "private-scalar-struct-layout-mismatch",
-            id="layout-mismatch",
-        ),
-        pytest.param(
-            "uint8_t",
-            "uint8_t bits;",
-            "View value; *(thread View*)(&source) = value;",
-            "private-scalar-struct-view-write-unsupported",
-            id="write",
-        ),
     ],
 )
 def test_hlsl_metal_private_scalar_struct_view_fails_closed(

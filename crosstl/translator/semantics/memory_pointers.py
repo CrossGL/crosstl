@@ -22,9 +22,10 @@ has no pointer arithmetic, so those outputs refused such kernels or wrote types 
   memory passed by reference (``inout threadgroup int c``), which atomics need.
 
 - A pointer to another element type than the memory's (``(ushort*)words``) is the byte it starts at and an index, and
-  its accesses are written on the memory's 32-bit words (:mod:`.memory_views`). SPIR-V output, which writes the other
-  pointers itself, takes this form for the programs that have such a pointer. HLSL and GLSL output also write some
-  of these pointers themselves, and take this form for the programs they refuse (:mod:`.word_view_fallback`).
+  its accesses are written on the memory's 32-bit words (:mod:`.memory_views`). SPIR-V, OpenCL C and Mojo output, which
+  write the other pointers themselves, take this form for the programs that have such a pointer. HLSL and GLSL output
+  also write some of these pointers themselves, and take this form for the programs they refuse
+  (:mod:`.word_view_fallback`).
 
 A pointer that may point into two memories, or that is returned, stored or tested for null, has no such form. The
 program is then left as it is, for the generators to refuse.
@@ -111,8 +112,9 @@ _NATIVE_POINTERS = frozenset({"wgsl"})
 # when the program asks for it or has one that the generator would read at other bytes (:func:`_misread`).
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
 _ON_REQUEST = frozenset({"directx"}) | _GLSL_TARGETS
-_VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _ON_REQUEST
-_VIEW_TARGETS = frozenset({"slang", "wgsl"}) | _VIEWS_ONLY
+_OWN_REFUSALS = frozenset({"mojo", "opencl"})
+_VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _OWN_REFUSALS | _ON_REQUEST
+_VIEW_TARGETS = frozenset({"rust", "slang", "wgsl"}) | _VIEWS_ONLY
 _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 # The program annotation that asks for it. The pass sets it to ``False`` on a program that could have asked.
 WORD_VIEWS = "word_views"
@@ -1940,7 +1942,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         _refuse_view(misread, _LANGUAGES.get(target, "GLSL"), target)
     elif lost is not None:
         _refuse_reference(lost, target)
-    elif views_only:
+    elif views_only and target not in _OWN_REFUSALS:
         _refuse_views(program, target)
     elif target == "slang":
         _refuse_pointer_arrays(program, target)
