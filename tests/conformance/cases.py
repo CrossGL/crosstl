@@ -1136,6 +1136,42 @@ def _partition_check(inp, out, group=64):
     return bad == 0, {"width": int(w), "mismatches": bad, "n": len(x)}
 
 
+def _fill_check(inp, out, group=64):
+    """Oracle for Metal's filling shifts in SIMD-groups of the reported width w within each threadgroup.
+
+    Within its segment (the group, or four lanes) the thread at position ``p`` reads ``p + d`` or ``p - d`` of the
+    value, and where that leaves the segment the fill value, 1000 more, from the other end.
+    """
+    out = out.astype(np.int64).reshape(-1, 8)
+    widths = set(out[:, 7].tolist())
+    if len(widths) != 1:
+        return False, {"reason": f"non-uniform reported width {sorted(widths)[:5]}"}
+    w = widths.pop()
+    if w < 4 or w > group or w & (w - 1):
+        return False, {"reason": f"reported width {w}"}
+    x = inp.astype(np.int64)
+
+    def shifted(i, delta, segment):
+        position = i % segment + delta
+        return x[i - i % segment + position % segment] + (
+            0 if 0 <= position < segment else 1000
+        )
+
+    bad = 0
+    for i in range(len(x)):
+        want = (
+            shifted(i, 3, w),
+            shifted(i, -3, w),
+            shifted(i, 1, 4),
+            shifted(i, -1, 4),
+            shifted(i, 2, w) + 1,
+            shifted(i, 0, w),
+            shifted(i, 4, 4),
+        )
+        bad += int(any(out[i, k] != value for k, value in enumerate(want)))
+    return bad == 0, {"width": int(w), "mismatches": bad, "n": len(x)}
+
+
 def _rotation_check(inp, out, group=64):
     """Oracle for GL_KHR_shader_subgroup_rotate in subgroups of the reported width w within each workgroup.
 
@@ -2403,6 +2439,18 @@ CASES = [
         threads=128,
         out_count=256,
         check=lambda i, o: _width_check(i, o),
+    ),
+    Case(
+        "m_shuffle_fills",
+        "H13",
+        "simd_shuffle_and_fill_down and simd_shuffle_and_fill_up, over the SIMD-group and in segments of four lanes",
+        "MSL 4.1 section 6.10.2: lanes the shift leaves vacant take the filling data of the other end",
+        SMALL,
+        np.int32,
+        None,
+        threads=128,
+        out_count=1024,
+        check=lambda i, o: _fill_check(i, o),
     ),
     Case(
         "h_wave_sum",

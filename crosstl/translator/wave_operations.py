@@ -126,6 +126,12 @@ WAVE_PARTITIONED_OPERATIONS = {
     "WaveMultiPrefixExclusiveMax": ("max", "exclusive"),
 }
 
+# Shifts by ``delta`` lanes whose vacant lanes take ``fill``'s values: (value, fill, delta[, modulo]).
+WAVE_FILL_OPERATIONS = {
+    "WaveShuffleAndFillDown": (3, 4),
+    "WaveShuffleAndFillUp": (3, 4),
+}
+
 # Rotations: name -> argument count.
 WAVE_ROTATE_OPERATIONS = {
     "WaveRotate": 2,

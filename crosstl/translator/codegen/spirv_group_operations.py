@@ -1291,10 +1291,11 @@ class SpirvGroupOperationMixin:
         self.value_types[shuffled_id] = result_type
 
         invocation_variable = self.ensure_compute_builtin("gl_SubgroupInvocationID")
-        if invocation_variable is None:
+        size_variable = self.ensure_compute_builtin("gl_SubgroupSize")
+        if invocation_variable is None or size_variable is None:
             raise UnsupportedSPIRVFeatureError(
                 "spirv.wave_shuffle_and_fill_up",
-                f"{operation} requires the SubgroupLocalInvocationId built-in",
+                f"{operation} requires the SubgroupLocalInvocationId and SubgroupSize built-ins",
                 missing_capabilities=(
                     "GroupNonUniform",
                     "GroupNonUniformShuffleRelative",
@@ -1307,7 +1308,19 @@ class SpirvGroupOperationMixin:
             selector_type = self.register_vector_type(bool_type, result_vector[1])
             in_range = self.splat_scalar_to_vector(in_range, selector_type)
 
-        return self.select_operation(result_type, in_range, shuffled, fill)
+        # The lowest ``delta`` lanes take the fill values of the highest ``delta`` lanes, ``size - delta`` above them.
+        distance = self.binary_operation(
+            "-", uint_type, self.get_variable_value(size_variable), delta
+        )
+        filled_id = self.get_id()
+        self.emit(
+            f"%{filled_id} = OpGroupNonUniformShuffleDown %{result_type.id} "
+            f"%{scope.id} %{fill.id} %{distance.id}"
+        )
+        self.value_types[filled_id] = result_type
+        filled = SpirvId(filled_id, result_type.type)
+
+        return self.select_operation(result_type, in_range, shuffled, filled)
 
     def call_group_non_uniform_partition(self, args: List[SpirvId]) -> SpirvId:
         if len(args) != 1:

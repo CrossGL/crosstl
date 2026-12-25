@@ -22,6 +22,7 @@ from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..rule_table import source_families
 from ..spirv_instructions import refuse_spirv_instructions
+from ..subgroup_fills import lower_subgroup_fills
 from ..subgroup_rotations import lower_wave_rotations
 from ..warp import legalize_cuda_warp_intrinsics
 from ..webgl_bit_functions import lower_webgl_bit_functions
@@ -36,6 +37,7 @@ def run(program, report, entry_point=None) -> None:
     legalize_cuda_warp_intrinsics(program, report.target, entry_point)
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
+    lower_subgroup_fills(program, report.target)
     write_compound_conversions(program, report.source, report.target)
     legalize_bfloat16(program, report.source, report.target)
     legalize_half_floats(program, report.source, report.target)

@@ -20,6 +20,10 @@ from .scalar_type_identity import canonical_scalar_type_spelling
 __all__ = ["without_worse_conversions"]
 
 _QUALIFIERS = re.compile(r"\b(?:device|constant|threadgroup|thread|const|volatile)\b")
+# The types a conversion of another argument type can make: a class argument of a template takes its class as it is.
+_NUMBERS = re.compile(
+    r"(?:bool|u?char|u?short|u?int|u?long|size_t|ptrdiff_t|half|b?float|u?int(?:8|16|32|64)_t|unsigned\b.*)[234]?"
+)
 
 
 def _value_type(spelling: str) -> str:
@@ -44,6 +48,8 @@ def without_worse_conversions(
         )
         matches = set()
         for position, (parameter, argument) in enumerate(zip(parameters, given)):
+            if not _NUMBERS.fullmatch(argument):
+                continue
             declared = _metal_declared_type_and_name(parameter)
             if declared is None:
                 continue

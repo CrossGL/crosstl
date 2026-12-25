@@ -6,7 +6,6 @@ import pytest
 
 import crosstl
 from crosstl.backend.Metal.MetalCrossGLCodeGen import (
-    MetalStaticConstantResolutionError,
     MetalToCrossGLConverter,
 )
 from crosstl.backend.Metal.MetalLexer import MetalLexer
@@ -110,11 +109,14 @@ def test_out_of_class_table_stays_a_constant_on_opengl(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "initializer",
-    ["{float(SIZE), 0.5f}", "{SIZE * 1.0f, 0.5f}"],
+    ("initializer", "values"),
+    [
+        ("{float(SIZE), 0.5f}", "{float(2), 0.5f}"),
+        ("{SIZE * 1.0f, 0.5f}", "{2 * 1.0f, 0.5f}"),
+    ],
 )
-def test_out_of_class_redeclaration_without_literal_initializer_fails_closed(
-    initializer,
+def test_out_of_class_redeclaration_reads_the_siblings_its_initializer_names(
+    initializer, values
 ):
     source = f"""
 #include <metal_stdlib>
@@ -132,8 +134,7 @@ kernel void read_table(device float* out [[buffer(0)]],
   out[lane] = Table::values[lane % 2];
 }}
 """
-    with pytest.raises(MetalStaticConstantResolutionError, match="literal"):
-        _crossgl(source)
+    assert f"constant float[2] Table_u3a_u3avalues = {values};" in _crossgl(source)
 
 
 def test_library_template_receivers_bypass_struct_method_lowering():

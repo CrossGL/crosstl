@@ -9,7 +9,9 @@
     acc += Transforms<6, 3>::in[c][lane] * x[c];
 
 A static scalar becomes its value where it is read. An array is one object ([class.static.data]) that a loop indexes,
-so it becomes a constant of the program, ``Transforms_in``, and each name of the member names that constant.
+so it becomes a constant of the program, ``Transforms_in``, and each name of the member names that constant. It
+takes the place of the declaration that a program may repeat outside the structure, ``constant const float
+Transforms<6, 3>::in[8][8];``.
 """
 
 from __future__ import annotations
@@ -26,6 +28,11 @@ def hoist_static_array_members(codegen: Any, ast: Any, structs: Sequence[Any]) -
     """Move the static constant arrays of the concrete ``structs`` to the constants of ``ast``."""
     codegen.static_array_constants = {}
     hoisted = []
+    redeclared = {
+        item.name: codegen.sanitize_identifier(item.name)
+        for item in ast.global_variables
+        if isinstance(item, VariableNode) and "::" in str(item.name)
+    }
     for struct in structs:
         if getattr(struct, "template_parameters", None):
             continue
@@ -41,7 +48,9 @@ def hoist_static_array_members(codegen: Any, ast: Any, structs: Sequence[Any]) -
             and codegen.is_compile_time_static_member(member)
         }
         for member in arrays:
-            name = f"{owner}_{member.name}"
+            name = redeclared.get(
+                f"{struct.name}::{member.name}", f"{owner}_{member.name}"
+            )
             while name in codegen.struct_name_map.values() or any(
                 name == getattr(item, "name", None) for item in ast.functions
             ):

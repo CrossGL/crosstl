@@ -1138,10 +1138,7 @@ class MetalExpressionTypeMixin:
                     getattr(arity_candidates[0], "return_type", None),
                     expr,
                 )
-            if (
-                unscoped_name in self.metal_wave_intrinsics
-                or unscoped_name == "simd_shuffle_and_fill_up"
-            ) and expr.args:
+            if unscoped_name in self.metal_wave_intrinsics and expr.args:
                 return self.expression_metal_type(expr.args[0])
         return None
 

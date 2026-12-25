@@ -602,6 +602,9 @@ class TypeScope:
             return carried
         name = call_name(expr)
         arguments = expr.arguments or []
+        reinterpreted = _reinterpreted_type(name, expr)
+        if reinterpreted is not None:
+            return reinterpreted
         converted = _CONVERSION_RESULTS.get(name)
         if converted is not None:
             # A rule conversion's result has its own scalar type and the operand's lanes.
@@ -714,6 +717,18 @@ def is_pure_callee(name: str) -> bool:
         or name in _SAME_AS_ARGUMENTS
         or name in ("ldexp", "ilogb")
     )
+
+
+_REINTERPRETATION = re.compile(r"(?:as_type|bitcast)<(.+)>")
+
+
+def _reinterpreted_type(name, expr):
+    """The type ``as_type<T>(x)`` or ``bitcast<T>(x)`` gives, however the call was parsed."""
+    generic = getattr(expr, "generic_args", None) or []
+    if name in ("as_type", "bitcast"):
+        return type_from_node(generic[0]) if len(generic) == 1 else None
+    match = None if generic else _REINTERPRETATION.fullmatch(name)
+    return type_from_name(match.group(1)) if match else None
 
 
 def call_name(expr) -> str:

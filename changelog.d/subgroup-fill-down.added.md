@@ -1,0 +1,1 @@
+- Metal's `simd_shuffle_and_fill_down` translates to every target with subgroups, as CrossGL's new `WaveShuffleAndFillDown(value, fill, delta[, modulo])`. `simd_shuffle_and_fill_up` now also reaches WGSL, CUDA, HIP and Mojo, and SPIR-V takes its segment width.

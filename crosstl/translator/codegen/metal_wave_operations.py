@@ -374,7 +374,9 @@ class MetalWaveOperationMixin:
 
         actual_arity = len(arguments)
         accepted_arities = (
-            (3, 4) if operation == "WaveShuffleAndFillUp" else (expected_arity,)
+            (3, 4)
+            if operation in self.METAL_WAVE_SHUFFLE_AND_FILL_INTRINSICS
+            else (expected_arity,)
         )
         if actual_arity not in accepted_arities:
             expected = " or ".join(str(arity) for arity in accepted_arities)
@@ -488,6 +490,7 @@ class MetalWaveOperationMixin:
             value = self.generate_expression(arguments[0])
             fill = self.generate_expression(arguments[1])
             delta = self.generate_expression(arguments[2])
+            intrinsic = self.METAL_WAVE_DIRECT_MAPPINGS[operation]
             modulo = (
                 f", ushort({self.generate_expression(arguments[3])})"
                 if len(arguments) == 4
@@ -511,12 +514,10 @@ class MetalWaveOperationMixin:
                 )
                 zero = "0u" if component_count == 1 else f"{payload_type}(0u)"
                 return (
-                    f"(simd_shuffle_and_fill_up({payload_type}({value}), "
+                    f"({intrinsic}({payload_type}({value}), "
                     f"{payload_type}({fill}), ushort({delta}){modulo}) != {zero})"
                 )
-            result = (
-                f"simd_shuffle_and_fill_up({value}, {fill}, ushort({delta}){modulo})"
-            )
+            result = f"{intrinsic}({value}, {fill}, ushort({delta}){modulo})"
             expected_type = self.map_type(self.current_expression_expected_type)
             if expected_type == "bool":
                 return (
@@ -564,6 +565,7 @@ class MetalWaveOperationMixin:
         "WaveShuffleDown",
         "WaveShuffleUp",
         "WaveShuffleXor",
+        "WaveShuffleAndFillDown",
         "WaveShuffleAndFillUp",
         "QuadReadAcrossX",
         "QuadReadAcrossY",
@@ -596,7 +598,7 @@ class MetalWaveOperationMixin:
         def bits(argument):
             return f"as_type<{bits_type}>({self.generate_expression(argument)})"
 
-        if operation == "WaveShuffleAndFillUp":
+        if operation in self.METAL_WAVE_SHUFFLE_AND_FILL_INTRINSICS:
             fill_type, _fill_component, _fill_suffix = (
                 self.metal_wave_argument_mapped_type(arguments[1])
             )
@@ -614,13 +616,14 @@ class MetalWaveOperationMixin:
                 if diagnostic is not None:
                     return diagnostic
             delta = self.generate_expression(arguments[2])
+            intrinsic = self.METAL_WAVE_DIRECT_MAPPINGS[operation]
             modulo = (
                 f", ushort({self.generate_expression(arguments[3])})"
                 if len(arguments) == 4
                 else ""
             )
             inner = (
-                f"simd_shuffle_and_fill_up({bits(arguments[0])}, "
+                f"{intrinsic}({bits(arguments[0])}, "
                 f"{bits(arguments[1])}, ushort({delta}){modulo})"
             )
         elif operation in {"WaveReadLaneAt", "QuadReadLaneAt"}:

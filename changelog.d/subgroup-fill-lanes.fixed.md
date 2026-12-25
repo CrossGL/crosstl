@@ -1,0 +1,2 @@
+- SPIR-V output of `WaveShuffleAndFillUp` (Metal's `simd_shuffle_and_fill_up`) gave the lowest lanes their own fill value. They now take the fill values of the highest lanes, as in Metal.
+- `WaveRotate` of a value written with `as_type<T>(x)` was refused because its type was unknown.
