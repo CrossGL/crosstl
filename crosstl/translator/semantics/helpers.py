@@ -131,6 +131,14 @@ def is_helper(function) -> bool:
     return bool(annotations.get(HELPER_MARK))
 
 
+def helper_resource_names(names) -> set:
+    """The ``names`` in a helper function that can be variables outside it: those with the reserved prefix.
+
+    A pass that gives its helpers workgroup memory names it with the prefix; every other name is the helper's local.
+    """
+    return {name for name in names if name.startswith("cgl_rule_")}
+
+
 def float_to_integer_helper_names() -> frozenset:
     """The helpers that convert binary32 to a 32-bit integer (``cgl_rule_sat_ftoi``, ``cgl_rule_sat_ftou2``, ...).
 

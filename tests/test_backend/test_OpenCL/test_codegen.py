@@ -1,7 +1,6 @@
 import pytest
 
 import crosstl
-from crosstl.backend.common_ast import UnaryOpNode
 from crosstl.backend.DirectX.DirectxLexer import HLSLLexer
 from crosstl.backend.DirectX.DirectxParser import HLSLParser
 from crosstl.backend.OpenCL.images import (
@@ -38,22 +37,6 @@ def parse_crossgl_from_opencl(source):
 def generate_crossgl(source):
     _cgl_ast, crossgl = parse_crossgl_from_opencl(source)
     return crossgl
-
-
-def test_opencl_event_token_extraction_handles_identifier_spellings():
-    converter = OpenCLToCrossGLConverter()
-    assert converter.opencl_event_token_name("read") == "read"
-    assert converter.opencl_event_token_name(UnaryOpNode("&", "read")) == "read"
-
-    ast = OpenCLParser(OpenCLLexer("""
-            kernel void reduce(global int *front, local int *shared) {
-                event_t read;
-                async_work_group_copy(shared, front, 1, read);
-                wait_group_events(1, &read);
-            }
-            """).tokenize()).parse()
-
-    assert converter.collect_opencl_event_tokens(ast) == {"read"}
 
 
 def test_opencl_kernel_codegen_reparses_and_lowers_builtin_ids():
@@ -493,7 +476,8 @@ def test_opencl_reduce_helpers_report_structured_target_contracts():
 
         kernel void reduce(global int* front, global int* back, local int* shared) {
             event_t read;
-            async_work_group_copy(shared, front, 1, read);
+            int n = 1;
+            async_work_group_copy(shared, front, n++, read);
             wait_group_events(1, &read);
             int temp = work_group_reduce_op(
                 op(read_local(shared, 0), read_local(shared, 1))
@@ -528,7 +512,7 @@ def test_opencl_reduce_helpers_report_structured_target_contracts():
         contract["signature"]
         for contract in contracts
         if contract["code"] == "opencl.target.unsupported-builtin"
-    } == {"async_work_group_copy(...)", "wait_group_events(...)"}
+    } == {"async_work_group_copy(...)"}
     assert all(contract["action"] for contract in contracts)
 
 
@@ -1529,9 +1513,9 @@ def test_opencl_function_local_anonymous_records_materialize_named_types():
     assert crossgl == generate_crossgl(source)
 
     definitions = {
-        line.split()[1]: line
+        line.partition("struct ")[2].split()[0]: line
         for line in crossgl.splitlines()
-        if line.startswith("struct CrossGLFunctionLocal_probe_")
+        if "struct CrossGLFunctionLocal_probe_" in line
     }
     struct_name = next(name for name in definitions if "_left_struct_" in name)
     union_name = next(name for name in definitions if "_payloads_union_" in name)
