@@ -67,6 +67,9 @@ def walk_nodes(value, inside_loop=False):
 class RustValueTypeMixin:
     """Value, call-result and member types of ``RustToCrossGLConverter``."""
 
+    # The types of the operators in the expression whose type is asked for: ``{id(node): type}``.
+    _operator_types = None
+
     def collect_function_type_signatures(self, ast):
         signatures = {}
         for func in getattr(ast, "functions", []):
@@ -242,6 +245,26 @@ class RustValueTypeMixin:
         return self.normalize_receiver_type(type_name, struct_name)
 
     def infer_value_type(self, expression):
+        """The type of ``expression``, or ``None``.
+
+        An operator with implementations asks for the types of its operands several times, so the types of the
+        operators inside the expression are kept until the outermost question is answered.
+        """
+        if not isinstance(expression, BinaryOpNode):
+            return self._infer_value_type(expression)
+        outermost = self._operator_types is None
+        if outermost:
+            self._operator_types = {}
+        try:
+            known = self._operator_types
+            if id(expression) not in known:
+                known[id(expression)] = self._infer_value_type(expression)
+            return known[id(expression)]
+        finally:
+            if outermost:
+                self._operator_types = None
+
+    def _infer_value_type(self, expression):
         glam_type = self.infer_glam_value_type(expression)
         if glam_type is not None:
             return glam_type

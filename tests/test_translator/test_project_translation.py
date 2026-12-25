@@ -53178,14 +53178,9 @@ def test_translate_project_parses_generic_metal_pointer_reinterpretation(tmp_pat
     assert "project.translate.crossgl-function-body-parse-failed" not in (
         diagnostic_codes
     )
-    assert payload["summary"]["translatedCount"] == 1
-    assert payload["summary"]["failedCount"] == 1
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.pointer-reinterpret-unsupported": 1
-    }
-    assert payload["summary"]["missingCapabilityCounts"] == {
-        "pointer.reinterpretation": 1
-    }
+    assert payload["summary"]["translatedCount"] == 2
+    assert payload["summary"]["failedCount"] == 0
+    assert payload["summary"]["diagnosticsByCode"] == {}
 
     artifacts = {artifact["target"]: artifact for artifact in payload["artifacts"]}
     assert set(artifacts) == {"directx", "opengl"}
@@ -53199,46 +53194,14 @@ def test_translate_project_parses_generic_metal_pointer_reinterpretation(tmp_pat
     assert "floatBitsToUint(base" not in opengl
     assert_compute_glsl_validates_if_available(opengl, tmp_path)
 
-    # DirectX has no bfloat16 vector arithmetic, so a view that is not
-    # immediately converted to a float vector stays rejected.
-    message = (
-        "DirectX bfloat16 vector storage views must be converted to a float "
-        "vector immediately"
-    )
-    assert artifacts["directx"]["status"] == "failed"
-    assert artifacts["directx"]["error"] == message
-    assert not (repo / artifacts["directx"]["path"]).exists()
-
-    (diagnostic,) = payload["diagnostics"]
-    assert diagnostic["target"] == "directx"
-    assert diagnostic["code"] == "project.translate.pointer-reinterpret-unsupported"
-    assert diagnostic["severity"] == "error"
-    assert diagnostic["sourceBackend"] == "metal"
-    assert diagnostic["missingCapabilities"] == ["pointer.reinterpretation"]
-    assert diagnostic["message"] == message
-    assert diagnostic["location"] == {
-        "file": "generic_vector_pointer.metal",
-        "line": 1,
-        "column": 1,
-        "offset": 0,
-        "length": 0,
-        "endLine": 1,
-        "endColumn": 1,
-        "endOffset": 0,
-    }
-    assert diagnostic["details"] == {
-        "pointerReinterpretation": {
-            "access": "read",
-            "addressSpace": "storage",
-            "alignment": 2,
-            "reason": "bfloat16-vector-view-requires-float-conversion",
-            "sourceType": "bfloat16",
-            "targetBackend": "directx",
-            "targetType": "vec<bfloat16, 4>",
-        },
-        "sourcePath": "generic_vector_pointer.metal",
-        "targetArtifact": "out/directx/generic_vector_pointer.hlsl",
-    }
+    # HLSL holds the vector in the low halves of a uint4 and converts the
+    # element that the kernel reads.
+    assert artifacts["directx"]["status"] == "translated"
+    hlsl = (repo / artifacts["directx"]["path"]).read_text(encoding="utf-8")
+    assert "StructuredBuffer<uint16_t> base : register(t0);" in hlsl
+    assert "return uint4(base[" in hlsl
+    assert "__crossgl_bfloat16_to_float(" in hlsl
+    assert_directx_compute_validates_if_available(hlsl, tmp_path)
 
 
 def test_translate_project_writes_reinterpreted_pointers_by_word(tmp_path):

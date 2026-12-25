@@ -152,15 +152,28 @@ def field_kind(value):
     return kind
 
 
+# The fields a node with a given attribute layout (its attribute names, in order) may hold children in. The nodes of
+# a program have a few dozen layouts, so one lookup of the layout replaces a test of every attribute's name.
+_CHILD_FIELDS = {}
+
+
 def _child_node_list(node):
     """A new list of ``node``'s direct structural children, in :meth:`ASTNode.child_nodes` order."""
     children = []
     append = children.append
-    yielded = set()
+    attributes = node.__dict__
+    layout = tuple(attributes)
+    fields = _CHILD_FIELDS.get(layout)
+    if fields is None:
+        fields = _CHILD_FIELDS[layout] = tuple(
+            name for name in layout if name not in AST_CHILD_FIELD_EXCLUSIONS
+        )
+    yielded = ()
     kinds = FIELD_KINDS
-    exclusions = AST_CHILD_FIELD_EXCLUSIONS
-    for field_name, value in vars(node).items():
-        if field_name in exclusions:
+    for field_name in fields:
+        value = attributes[field_name]
+        if not value:
+            # Most attributes are unset, or are empty lists, and a node is always true.
             continue
         kind = kinds.get(type(value))
         if kind is None:
@@ -170,7 +183,7 @@ def _child_node_list(node):
         value_id = id(value)
         if value_id in yielded:
             continue
-        yielded.add(value_id)
+        yielded += (value_id,)
         if kind == FIELD_NODE:
             append(value)
         elif kind == FIELD_LIST or kind == FIELD_TUPLE:
