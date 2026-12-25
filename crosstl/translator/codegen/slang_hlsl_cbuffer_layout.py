@@ -145,7 +145,7 @@ def slang_placed_packoffsets(layout_type):
 
 
 def _explicit_packoffsets(codegen, node):
-    """The ``packoffset`` of each member of a buffer whose ``@ offset`` members std140 alone places elsewhere."""
+    """The ``packoffset`` of each member of a buffer whose ``@ offset`` members std140 or HLSL place elsewhere."""
     if _names_registers(node) or not any(
         member_explicit_offset(member) is not None
         or member_explicit_alignment(member) is not None
@@ -153,9 +153,17 @@ def _explicit_packoffsets(codegen, node):
         if hasattr(member, "member_type")
     ):
         return None
-    placed = slang_placed_packoffsets(slang_block_layout_type(codegen, node))
-    plain = slang_placed_packoffsets(slang_block_layout_type(codegen, node, False))
-    return None if placed == plain else placed
+    layout_type = slang_block_layout_type(codegen, node)
+    plain = slang_block_layout_type(codegen, node, placed=False)
+    placed, _size = block_struct_placements(layout_type, STD140_LAYOUT, root=True)
+    rules = (
+        block_struct_placements(plain, STD140_LAYOUT, root=True)[0],
+        cbuffer_struct_placements(plain)[0],
+    )
+    offsets = [placement.offset for placement in placed]
+    if all([member.offset for member in found] == offsets for found in rules):
+        return None
+    return slang_placed_packoffsets(layout_type)
 
 
 def slang_hlsl_cbuffer_packoffsets(codegen, node):
