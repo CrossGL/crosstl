@@ -46,6 +46,7 @@ __all__ = ["lower_es_level_clamps"]
 
 _MARK = "glsl_es_level_clamps"
 _NAME = "cgl_clamp_level"
+_RESIDENCY = "textureResidency"
 # Shape of a texture -> the coordinates of a place in it, and those of them that have derivatives.
 _LANES = {"2D": (2, 2), "2DArray": (3, 2), "3D": (3, 3), "Cube": (3, 3)}
 _ES_LANES = {**_LANES, "CubeArray": (4, 3)}
@@ -175,8 +176,17 @@ class _LevelClamps(ScopedWalker):
         super().__init__(program)
         self.target = target
         self.shapes = _LANES if target == "webgl" else _ES_LANES
-        self.taken = {str(getattr(node, "name", None)) for node in _nodes(program)}
+        nodes = list(_nodes(program))
+        self.taken = {str(getattr(node, "name", None)) for node in nodes}
         self.names = {}
+        # Samples whose residency is asked for, which the generator refuses together with the question.
+        self.kept = {
+            id(node.arguments[0])
+            for node in nodes
+            if isinstance(node, A.FunctionCallNode)
+            and node.arguments
+            and call_name(node) == _RESIDENCY
+        }
         self.sources = []
 
     def _type_name(self, expr):
@@ -187,7 +197,7 @@ class _LevelClamps(ScopedWalker):
             return
         name = call_name(node)
         form = TEXTURE_LOD_CLAMP_FORMS.get(name)
-        if form is None or name in self.scope.functions:
+        if form is None or name in self.scope.functions or id(node) in self.kept:
             return
         arguments = list(node.arguments or [])
         sampler = self._type_name(arguments[1]) if len(arguments) > 1 else None
