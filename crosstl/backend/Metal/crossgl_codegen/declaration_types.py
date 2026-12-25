@@ -105,6 +105,20 @@ class MetalDeclarationTypeMixin:
         text = str(metal_type or "").strip()
         return text.count("*") if re.fullmatch(r"auto(?:\s*\*)+", text) else 0
 
+    def deduce_auto_reference(self, declaration, initializer):
+        """Write ``constant auto& sizes = params.sizes;`` with the type of the object it refers to.
+
+        A reference has the type of its initializer ([dcl.type.auto.deduct]). One whose type is not known, or is an
+        array with C declarators, stays as written.
+        """
+        if not re.fullmatch(r"auto\s*&", str(declaration.vtype or "").strip()):
+            return
+        inferred = self.metal_source_overload_value_type(
+            self.expression_metal_type(initializer)
+        )
+        if inferred and not re.search(r"\bauto\b|[*&\[]", str(inferred)):
+            declaration.vtype = f"{inferred}&"
+
     def validate_auto_pointer_initializer(self, declaration, inferred_type):
         depth = self.metal_auto_pointer_depth(declaration.vtype)
         if not depth:

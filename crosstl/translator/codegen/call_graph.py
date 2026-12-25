@@ -15,8 +15,9 @@ matrices, arrays, structures) keep the overloads whose parameters declare the ar
 do. Overloads that cannot be told apart all receive an edge.
 Calls through member access, function values and built-ins have no user-declared callee and no edge.
 
-Before refusing, a function whose self calls are all tail calls is rewritten as a loop (:mod:`.tail_calls`); only the
-cycles that remain afterwards are refused.
+Before refusing, a function whose self calls are all tail calls is rewritten as a loop (:mod:`.tail_calls`), and a call
+whose guard rules out the branch that calls back gets a copy of its callee without that branch
+(:mod:`.guarded_recursion`); only the cycles that remain afterwards are refused.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
 from ..semantics.hub_types import TypeScope, call_name, type_from_node
 from ..semantics.rewrite import child_slots, get_child
+from .guarded_recursion import unroll_guarded_calls
 from .tail_calls import lower_self_tail_calls
 
 __all__ = [
@@ -52,6 +54,9 @@ RECURSION_FREE_TARGETS = {
         "(error E55201, 'recursion not allowed')"
     ),
 }
+
+# Each round removes at least one branch from a copy of a function on a cycle.
+_MAX_GUARDED_ROUNDS = 16
 
 
 class RecursionUnsupportedError(TranslationDiagnostic):
@@ -370,6 +375,11 @@ def validate_recursion_free(program, target):
     graph = CallGraph(program)
     found = graph.find_cycle()
     if found is not None and lower_self_tail_calls(graph):
+        graph = CallGraph(program)
+        found = graph.find_cycle()
+    for _ in range(_MAX_GUARDED_ROUNDS):
+        if found is None or not unroll_guarded_calls(graph, found[0]):
+            break
         graph = CallGraph(program)
         found = graph.find_cycle()
     if found is None:

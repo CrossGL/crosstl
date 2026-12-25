@@ -109,6 +109,7 @@ from .crossgl_codegen.value_templates import MetalValueTemplateMixin
 from .crossgl_codegen.vector_types import MetalVectorTypeMixin
 from .explicit_specialization_annotations import explicit_specialization_annotation
 from .external_functions import declare_external_functions
+from .function_arguments import bind_function_arguments
 from .function_constants import import_function_constant_defaults
 from .intersection_import import MetalIntersectionImport
 from .library_structs import declare_referenced_library_structs
@@ -122,6 +123,7 @@ from .simd_aliases import SIMD_TYPE_ALIASES
 from .sparse_color import (
     refuse_sparse_color_reference,
 )
+from .unreachable_recursion import drop_unused_recursive_functions
 
 __all__ = [
     "MetalAtomicCompareExchangeLoweringError",
@@ -495,6 +497,8 @@ class MetalToCrossGLConverter(
         :class:`.array_pointers.MetalArrayPointerError` for a use of a pointer to an array CrossGL has no form for.
         """
         resolve_namespace_scope_variables(ast)
+        bind_function_arguments(ast)
+        drop_unused_recursive_functions(ast)
         share_switch_declarations(ast)
         declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)

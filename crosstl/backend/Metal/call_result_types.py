@@ -260,7 +260,11 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         for name, return_types in declared.items()
         if None not in return_types
         and len(set(return_types)) == 1
-        and not _is_library_name(name)
+        and (
+            not _is_library_name(name)
+            # `simd_scan_float` instantiates a template of the source.
+            or name in preprocessor._materialized_function_names
+        )
     )
     # Library names the source may declare too: a source overload competes with the library's.
     library_names = set(LIBRARY_TYPED_FUNCTIONS) & set(

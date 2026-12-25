@@ -458,7 +458,7 @@ class KernelBufferLayouts:
         )
         if not members:
             raise _Unknown(text)
-        return _Type(
+        made = _Type(
             "struct",
             name=text,
             members=members,
@@ -467,6 +467,21 @@ class KernelBufferLayouts:
             pack=struct.pack,
             placements=tuple(_placement(member) for member in struct.members),
         )
+        return self._union_words(made) if struct.union else made
+
+    def _union_words(self, node):
+        """A union as the 32-bit words the targets store it in: one word, or a vector of two or four.
+
+        Such a vector is aligned to its bytes, as a union is whose size is its alignment. Any other union has no
+        form that the element of a buffer can hold, and stays a union, which :meth:`_check_modelled` refuses.
+        """
+        if self.structs[node.name].unmodelled:
+            return node
+        size, alignment, _leaves = _place(node, self.rules, frozenset())
+        if size != alignment or size not in (4, 8, 16):
+            return node
+        lanes = size // 4
+        return _Type("vector" if lanes > 1 else "scalar", size=4, lanes=lanes)
 
     def cuda_layout(self, text):
         """``((size, alignment), "")`` of CrossGL type ``text`` in the source's layout, or ``(None, reason)``.
@@ -501,7 +516,9 @@ class KernelBufferLayouts:
     def _check_modelled(self, context, node):
         for name in _struct_names(node):
             struct = self.structs[name]
-            reason = "it is a union" if struct.union else struct.unmodelled
+            reason = struct.unmodelled
+            if struct.union:
+                reason = reason or "it is a union whose size is not its alignment"
             if reason:
                 self._refuse(context, f"its element holds struct {name}, and {reason}")
         source = _layout(node, self.rules)

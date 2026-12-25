@@ -158,10 +158,13 @@ class MetalFunctionDefinitionMixin:
         buffer_element_types = self._collect_buffer_element_types(
             code,
             scan_skip_spans,
+            source_type_aliases,
+            struct_type_aliases,
         )
         local_variable_types = self._collect_local_variable_types(
             code,
             scan_skip_spans,
+            source_type_aliases,
         )
         merge_receiver_variable_types(
             code, local_variable_types, receiver_variable_types
@@ -186,6 +189,7 @@ class MetalFunctionDefinitionMixin:
                 self._active_static_constexpr_functions,
                 include_file_scope=True,
             ),
+            receiver_variable_types=receiver_variable_types,
         )
         return _MetalReachabilityTypeContext(
             buffer_element_types=buffer_element_types,
