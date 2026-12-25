@@ -83,6 +83,7 @@ from .slang_storage_image_access import (
     SlangStorageImageAccessMixin,
     texel_element_shape,
 )
+from .slang_subpass_inputs import subpass_input_type, subpass_load_call
 from .slang_target_switch import resolve_target_switches
 from .slang_texture_import import (
     clamped_sample_parts,
@@ -2541,6 +2542,10 @@ class SlangToCrossGLConverter(
                 append_metadata("location", f"@location({arguments[0]})")
             elif name == "vk::index" and arguments:
                 append_metadata("index", f"@index({arguments[0]})")
+            elif name == "vk::input_attachment_index" and arguments:
+                append_metadata(
+                    "input_attachment_index", f"@input_attachment_index({arguments[0]})"
+                )
             elif name == "vk::push_constant":
                 append_metadata("push_constant", "@push_constant")
 
@@ -3176,7 +3181,9 @@ class SlangToCrossGLConverter(
             )
             if storage_image_type:
                 return storage_image_type
-            texture_type = sampled_texture_type(self, slang_type, base_type)
+            texture_type = subpass_input_type(slang_type) or sampled_texture_type(
+                self, slang_type, base_type
+            )
             if texture_type:
                 return texture_type
             mapped_type = self.type_map.get(
@@ -3958,7 +3965,7 @@ class SlangToCrossGLConverter(
 
     def generate_storage_image_method_call(self, expr, obj, is_main=False):
         if not self.is_storage_image_resource_expression(expr.object):
-            return None
+            return subpass_load_call(self, expr, obj, is_main)
 
         resource_type = self.storage_image_resource_expression_type(expr.object)
         resource_base = self.resource_type_base(resource_type)

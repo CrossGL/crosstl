@@ -3,7 +3,7 @@
 A Vulkan input attachment is declared in GLSL as ``subpassInput`` (GL_KHR_vulkan_glsl) and in SPIR-V as an
 ``OpTypeImage`` with ``Dim SubpassData``. It is read with ``subpassLoad(x)``, which returns the attachment's value
 at the fragment's own framebuffer coordinates; the multisampled form ``subpassLoad(x, sample)`` reads one sample
-there. OpenGL, GLSL ES, Direct3D and Metal shaders have no input attachments. The attachment written by an earlier
+there. OpenGL, GLSL ES, Direct3D, Metal and WebGPU shaders have no input attachments. The attachment written by an earlier
 pass is bound as a texture there instead, and the value comes from a texel fetch at the fragment's integer pixel
 coordinates. SPIRV-Cross ports subpass inputs to GLSL and HLSL the same way.
 
@@ -38,6 +38,8 @@ TARGETS = frozenset(
         "glsl",
         "webgl",
         "metal",
+        "wgsl",
+        "webgpu",
         "directx",
         "hlsl",
         "dx11",

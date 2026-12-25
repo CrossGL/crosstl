@@ -553,6 +553,10 @@ class SlangResourceCallsMixin:
         if func_name in {"textureSize", "imageSize"}:
             return self.generate_dimension_query(func_name, args)
 
+        if func_name == "subpassLoad" and args:
+            attachment, *sample = (self.generate_expression(item) for item in args)
+            return f"{attachment}.SubpassLoad({', '.join(sample)})"
+
         if func_name in {"textureSamples", "imageSamples"}:
             return self.generate_sample_count_query(func_name, args)
 
