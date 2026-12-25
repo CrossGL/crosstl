@@ -1850,7 +1850,12 @@ class CooperativeMatrixOpNode(ExpressionNode):
             "elementwise_add",
             "elementwise_subtract",
             "elementwise_multiply",
+            "elementwise_divide",
             "negate",
+            "scale",
+            "convert",
+            "lane_element",
+            "lane_length",
         }
     )
 
