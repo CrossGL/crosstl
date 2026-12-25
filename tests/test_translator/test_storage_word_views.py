@@ -262,14 +262,10 @@ kernel void views(device uint* out [[buffer(0)]],
         if shutil.which(TOOLS[target]):
             _compile(generated, target, tmp_path)
         return
-    if case == "two_members":
-        with pytest.raises(PointerReinterpretationError) as error:
-            _translate(tmp_path, source, target)
-        assert error.value.reason == "unsupported-scalar-layout"
-        return
     words = [0x3F800000, 0x40000000, 0x40400000]
     (after,) = _results(tmp_path, target, source, ".metal", [words])
     expected = {
+        "two_members": [0x40000000, 0x40000000, 0x40400000],
         "narrow_member": [0x3F803C00, 0x40000000, 0x40400000],
         "whole_record": [0x3F800000, 0x3F800000, 0x40400000],
     }
@@ -417,16 +413,12 @@ def test_wrapper_views_forwarded_to_helpers_translate(tmp_path, target):
         _compile(generated, target, tmp_path)
 
 
-def test_directx_refuses_word_views_passed_to_helpers(tmp_path):
-    # Helper resource parameters take their element type from the declaration
-    # until call sites solve the physical layout (#4025).
-    from crosstl.translator.codegen.directx_codegen import (
-        DirectXResourcePointerParameterError,
-    )
-
-    with pytest.raises(DirectXResourcePointerParameterError) as error:
-        _translate(tmp_path, _HELPER_SOURCE, "directx")
-    assert error.value.reason == "element-type-mismatch"
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+def test_helpers_add_floats_and_words_to_one_buffer(tmp_path, target):
+    words = [0] * 8
+    updates = struct.unpack("<2I", struct.pack("<2f", 1.5, -2.0))
+    after = _results(tmp_path, target, _HELPER_SOURCE, ".metal", [words, updates])
+    assert after[0] == [*updates, 0, 0, 0, 0, 1, 3]
 
 
 def _source_file(source):

@@ -1309,9 +1309,7 @@ class MetalParameterAddressSpaceMixin:
             return None
         if self.stores_through_member_pointer(target):
             return None
-        if self.current_address_space_variables.get(
-            root_name
-        ) == "constant" and self.mutable_const_pointee_pointer_assignment(
+        if self.mutable_const_pointee_pointer_assignment(
             target, root_name, "constant address space"
         ):
             return None

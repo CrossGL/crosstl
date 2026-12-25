@@ -15,17 +15,26 @@ section 3.52.13) return the same kind of two-member struct and import the same w
 ``usubBorrow``, ``umulExtended`` and ``imulExtended`` (GLSL 4.60 section 8.8). The multiplications return nothing
 and write the high word (struct member 1) and then the low word (member 0) to out operands; their struct value is
 the two-operand call, which every emitter refuses.
+
+The ``OpImageSparse*`` reads return a residency code and a texel (section 3.52.10), CrossGL's ``textureResidency``.
 """
 
 from __future__ import annotations
 
+from crosstl.translator.codegen.texture_residency import (
+    TEXTURE_RESIDENCY_OPERATION,
+    TEXTURE_RESIDENCY_READS,
+)
+
 from .integer_signedness_import import spirv_integer_type_name
+from .ray_tracing_import import SpirvInstructionUnsupportedError
 from .VulkanAst import AssignmentNode, FunctionCallNode, VariableNode
 
 __all__ = [
     "EXTENDED_ARITHMETIC_INSTRUCTIONS",
     "spirv_extended_arithmetic_call",
     "spirv_struct_result_call",
+    "spirv_sparse_read",
     "spirv_struct_result_member",
 ]
 
@@ -120,6 +129,51 @@ def spirv_struct_result_call(
     struct_value.spirv_struct_members = (
         VariableNode("", result_name),
         VariableNode("", out_name),
+    )
+    return struct_value
+
+
+def spirv_sparse_read(
+    parser,
+    result_id,
+    result_type_id,
+    opcode,
+    read,
+    statements,
+    names,
+    decorations,
+    types,
+    constants,
+):
+    """The struct value of an ``OpImageSparse*`` instruction whose ordinary read is ``read``.
+
+    Its members are a residency code and the texel. CrossGL's ``textureResidency(read, texel)`` returns the code and
+    writes the texel, so the two locals and that call are appended to ``statements``.
+    """
+    member_types = types.get(result_type_id, {}).get("member_types", [])
+    name = getattr(read, "name", None)
+    if len(member_types) != 2 or name not in TEXTURE_RESIDENCY_READS:
+        raise SpirvInstructionUnsupportedError(
+            opcode, f"has no CrossGL form: no residency is reported for '{name}'"
+        )
+    base = parser.spirv_assembly_value_name(
+        result_id, names, decorations, prefix="value"
+    )
+    code = _unique_name(f"{base}_code", names, set())
+    texel = _unique_name(f"{base}_texel", names, {code})
+    code_type, texel_type = (
+        parser.spirv_type_name_and_suffix(type_id, types, constants, names=names)[0]
+        for type_id in member_types
+    )
+    reported = FunctionCallNode(
+        TEXTURE_RESIDENCY_OPERATION, [read, VariableNode("", texel)]
+    )
+    statements.append(VariableNode(texel_type, texel, spirv_type_id=member_types[1]))
+    statements.append(AssignmentNode(VariableNode("int", code), reported))
+    struct_value = FunctionCallNode(TEXTURE_RESIDENCY_OPERATION, [read])
+    struct_value.spirv_struct_members = (
+        _reinterpreted(VariableNode("", code), "int", code_type),
+        VariableNode("", texel),
     )
     return struct_value
 

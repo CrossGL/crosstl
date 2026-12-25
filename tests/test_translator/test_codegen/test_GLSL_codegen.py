@@ -892,14 +892,19 @@ def test_glsl_floating_remainder_rejects_unrepresentable_operands(left, right, r
 
 
 @pytest.mark.parametrize(
-    "value_type", ["half", "float16_t", "half2", "bfloat", "bfloat3"]
+    "value_type,helper",
+    [
+        ("half", "float"),
+        ("float16_t", "float"),
+        ("half2", "vec2"),
+        ("bfloat", "float"),
+        ("bfloat3", "vec3"),
+    ],
 )
-def test_glsl_floating_remainder_rejects_unproven_narrow_profiles(value_type):
+def test_glsl_floating_remainder_widens_narrow_operands(value_type, helper):
     source = f"shader NarrowRemainder {{ {value_type} apply({value_type} a, {value_type} b) {{ return fmod(a, b); }} }}"
-    with pytest.raises(OpenGLFloatingRemainderError) as caught:
-        GLSLCodeGen().generate(crosstl.translator.parse(source))
-    assert caught.value.reason == "unsupported-narrow-remainder-profile"
-    assert caught.value.operand_types == (value_type, value_type)
+    generated = GLSLCodeGen().generate(crosstl.translator.parse(source))
+    assert f"crossgl_fmod_{helper}(a, b)" in generated
 
 
 def test_glsl_floating_remainder_nested_calls_evaluate_operands_once(tmp_path):

@@ -3,7 +3,7 @@
 - ``EvaluateAttributeSnapped(value, int2 offset)`` arrives as ``interpolateAtOffset`` with an integer offset, which
   counts sixteenths of a pixel (HLSL intrinsic reference, 4-bit signed fixed point). The offset of GLSL's
   ``interpolateAtOffset`` and of SPIR-V's ``InterpolateAtOffset`` is a ``vec2`` in pixels, so it is divided by 16 for
-  every target but HLSL.
+  every target but HLSL and Slang, which has the same function.
 - ``WaveMultiPrefixCountBits(bit, mask)`` counts the lanes with a set bit in one partition. SPIR-V counts bits only
   over the whole subgroup, but its partitioned addition gives the count when each lane adds 0 or 1.
 """
@@ -18,7 +18,7 @@ from .scoped_walk import ScopedWalker
 __all__ = ["rewrite_hlsl_call_forms"]
 
 _OFFSETS = frozenset({"interpolateAtOffset", "interpolate_at_offset"})
-_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "directx", "hlsl"})
+_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "directx", "hlsl", "slang"})
 _SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 
 
