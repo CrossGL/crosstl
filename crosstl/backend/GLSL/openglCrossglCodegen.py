@@ -21,6 +21,7 @@ from .block_member_names import (
     instance_block_member_names,
 )
 from .buffer_reference_blocks import buffer_reference_attributes
+from .hit_objects import import_hit_object_call
 from .import_exact_lookups import crossgl_operator, declared_name, folded_operator
 from .import_tables import (
     GLSL_FUNCTION_MAP,
@@ -106,6 +107,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         "raypayloadext": "rayPayloadEXT",
         "raypayloadinext": "rayPayloadInEXT",
         "hitattributeext": "hitAttributeEXT",
+        "hitobjectattributeext": "hitObjectAttributeEXT",
         "callabledataext": "callableDataEXT",
         "callabledatainext": "callableDataInEXT",
     }
@@ -3093,6 +3095,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         subgroup_call = import_subgroup_call(self, name, node.args)
         if subgroup_call is not None:
             return subgroup_call
+
+        hit_object_call = import_hit_object_call(self, name, node.args)
+        if hit_object_call is not None:
+            return hit_object_call
 
         sparse_call = import_sparse_texture_call(self, name, node.args)
         if sparse_call is not None:

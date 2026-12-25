@@ -24,6 +24,7 @@ from .DirectxAst import (
     CaseNode,
     DoWhileNode,
     EnumNode,
+    FloatLiteral,
     ForNode,
     FunctionCallNode,
     FunctionNode,
@@ -572,6 +573,9 @@ class HLSLParser:
             typedefs=typedefs,
         )
         shader.hlsl_using_directives = list(self.hlsl_using_directives)
+        shader.names_doubles = any(
+            str(token[1]).startswith("double") for token in self.tokens
+        )
         return shader
 
     def is_effect_metadata_block(self):
@@ -4232,7 +4236,8 @@ class HLSLParser:
             return self.unsuffixed_nondecimal_literal(token_type, value)
         stripped = re.sub(r"[fFhHuUlL]+$", "", value)
         if "." in stripped or "e" in stripped or "E" in stripped:
-            return float(stripped)
+            suffix = value[len(stripped) :]
+            return FloatLiteral(stripped, suffix) if suffix else float(stripped)
         return int(stripped)
 
     # Suffixes that spell the C type of an unsuffixed non-decimal literal.

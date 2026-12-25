@@ -9,6 +9,7 @@ from ..constant_buffers import declare_uniform_constant_buffers
 from ..debug_printf import refuse_debug_printf, refuse_debug_printf_values
 from ..descriptor_arrays import flatten_descriptor_arrays
 from ..feedback_textures import refuse_feedback_textures
+from ..fixed_sampler_reads import write_fixed_sampler_reads
 from ..fixed_samplers import bind_fixed_samplers
 from ..hlsl_ray_payloads import annotate_hlsl_ray_payloads
 from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
@@ -34,6 +35,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    write_fixed_sampler_reads(program, report.target)
     bind_fixed_samplers(program, report.target)
     refuse_imageblocks(program, report.target, entry_point)
     refuse_colour_attachment_inputs(program, report.target)
