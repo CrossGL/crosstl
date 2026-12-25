@@ -9,9 +9,13 @@ spelling yields ``None`` so callers keep failing closed.
 """
 
 import re
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
+
+from .alias_template_types import AliasTemplateTypes
+from .enumerator_values import with_enumerator_values
 
 __all__ = [
+    "fold_concrete_conditional_types",
     "select_conditional_type",
     "select_nested_conditional_types",
     "split_template_arguments",
@@ -192,3 +196,45 @@ def select_nested_conditional_types(
         position = end
     result.append(text[position:])
     return "".join(result)
+
+
+def fold_concrete_conditional_types(preprocessor: Any, code: str) -> str:
+    """``code`` with the selections outside templates whose condition is a number, as ``conditional_t<0 == 2, uint, T>``.
+
+    The members of a class template instance spell the selection that the template declares. The parameters and results
+    of its functions have to name the type for overload resolution. Enumerators in the condition are read as numbers.
+    """
+    if "conditional" not in code:
+        return code
+    kept = preprocessor._find_template_declaration_spans(code)
+    ignored = preprocessor._find_comment_and_literal_spans(code)
+
+    def evaluate(condition: str) -> Tuple[bool, Optional[int]]:
+        return preprocessor._evaluate_static_integral_expression(
+            with_enumerator_values(condition, preprocessor._enumerator_values)
+        )
+
+    aliases = AliasTemplateTypes(preprocessor, code)
+    edits = []
+    position = 0
+    for match in _NESTED_CONDITIONAL_RE.finditer(code):
+        start = match.start()
+        if start < position or any(
+            preprocessor._containing_span(start, spans) is not None
+            for spans in (kept, ignored)
+        ):
+            continue
+        statement = code[start : code.find(";", start) + 1 or len(code)]
+        closing = _closing_angle(statement, match.end() - 1 - start)
+        if closing is None:
+            continue
+        position = start + closing + 1
+        if match.group("name") == "conditional":
+            member = _TYPE_MEMBER_RE.match(code, position)
+            position = member.end() if member is not None else position
+        spelled = code[start:position]
+        selected = select_nested_conditional_types(spelled, evaluate)
+        if selected != spelled:
+            # `opmath_t<half>` in a branch names `float` ([temp.alias]).
+            edits.append((start, position, aliases.expand(selected)))
+    return preprocessor._apply_text_replacements(code, edits) if edits else code

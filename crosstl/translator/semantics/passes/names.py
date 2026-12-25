@@ -14,15 +14,18 @@ from ..block_parameters import specialize_block_parameters
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
+from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
 from ..inferred_locals import type_inferred_locals
+from ..lane_bit_casts import lower_lane_bit_casts
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
 from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..overloaded_functions import rename_overloaded_functions
 from ..rectangle_textures import lower_rectangle_textures
+from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
@@ -47,9 +50,11 @@ def run(program, report, entry_point=None) -> None:
     drop_host_functions(program, report.target)
     refuse_returning_cuda_warp_helpers(program, report.target, entry_point)
     lower_metal_half_unpacks(program, report.target)
+    lower_render_target_samples(program, report.target)
     hoist_local_structs(program, report.target)
     refuse_conflicting_structs(program, report.target)
     fill_generic_struct_defaults(program, report.target)
+    refuse_endless_generic_structs(program)
     lower_workgroup_collectives(program, report.target)
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
@@ -66,6 +71,7 @@ def run(program, report, entry_point=None) -> None:
     check_work_graph_nodes(program, report.target)
     name_leading_type_arguments(program)
     lower_bit_reinterpretations(program, report.target)
+    lower_lane_bit_casts(program, report.target)
     # These passes do not change what is reachable in the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
         with declared_types.shared_child_lists():

@@ -1,0 +1,2 @@
+- Metal input and output support references to arrays declared in a function (`thread T (&row)[N] = m[i];`): a function template can take one, and Metal output writes the declarator that Apple's compiler accepts.
+- Metal input reads arrays of structures declared `struct alignas(4) Name`, and no longer confuses a call of a library function or `numeric_limits<T>::min()` with a function template of the same name in another namespace. PyTorch's `Copy` and `LinearAlgebra` kernels translate.
