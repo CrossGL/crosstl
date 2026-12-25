@@ -205,6 +205,9 @@ class ViewWriter:
         """The declared type of the memory ``place`` is in."""
         if place.space == "global":
             return self.lowering.globals[place.root]
+        if place.root not in self.info.storage:
+            # A parameter that takes an array of the caller, which keeps the caller's type.
+            raise _PointerFormError(place.root)
         declared = self.info.storage[place.root][1]
         if place.space != "local" or word_kind(declared) is not None:
             return declared

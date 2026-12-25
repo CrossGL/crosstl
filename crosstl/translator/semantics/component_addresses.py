@@ -3,27 +3,39 @@
 Their vectors have no subscript, so C++ programs count on from the address of the first component. No other target has
 the address of a component, and CrossGL has the subscript: :func:`write_component_subscripts` writes ``v[i]``, and
 ``v[i + 1]`` for ``(&v.y)[i]``.
+
+OpenCL C and Mojo have pointers, and there a component's address that is kept is written as one into the vector,
+``(float*)(&v) + 1`` for ``&v.y``.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
 from .memory_places import literal_int
-from .rewrite import child_slots, get_child, set_child
+from .rewrite import child_slots, clone, get_child, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["write_component_subscripts"]
 
 _KEEPS = frozenset({"", "cgl", "crossgl", "cuda", "hip"})
+_WITH_POINTERS = frozenset({"opencl", "mojo"})
 _LANES = {"x": 0, "y": 1, "z": 2, "w": 3}
 
 
 class _Addresses(ScopedWalker):
-    def __init__(self, program):
+    def __init__(self, program, keeps_pointers):
         super().__init__(program)
+        self.keeps_pointers = keeps_pointers
         self.found = {}
 
     def visit(self, node):
+        if (
+            self.keeps_pointers
+            and isinstance(node, A.UnaryOpNode)
+            and node.operator == "&"
+        ):
+            self.address(node)
+            return
         if isinstance(node, A.ArrayAccessNode):
             base, index = node.array_expr, node.index_expr
         elif isinstance(node, A.UnaryOpNode) and node.operator == "*":
@@ -34,15 +46,41 @@ class _Addresses(ScopedWalker):
             return
         if not (isinstance(base, A.UnaryOpNode) and base.operator == "&"):
             return
-        place = base.operand
+        lane = self.lane(base.operand)
+        if lane is not None:
+            self.found[id(node)] = A.ArrayAccessNode(
+                base.operand.object_expr, _moved(index, lane)
+            )
+
+    def lane(self, place):
+        """The number of the vector's component that ``place`` names, or ``None``."""
         if not isinstance(place, A.MemberAccessNode) or place.member not in _LANES:
+            return None
+        lane, vector = _LANES[place.member], self.scope.infer(place.object_expr)
+        if vector is None or vector.lanes <= lane or vector.lanes < 2:
+            return None
+        return lane
+
+    def address(self, node):
+        """Take the address of the component ``&v.y`` from that of the vector."""
+        lane = self.lane(node.operand)
+        if lane is None:
             return
-        vector = self.scope.infer(place.object_expr)
-        if vector is None or vector.lanes <= _LANES[place.member] or vector.lanes < 2:
+        vector = node.operand.object_expr
+        kind = self.scope.node_type(vector)
+        element = getattr(kind, "element_type", None)
+        if not isinstance(kind, A.VectorType) or element is None:
             return
-        self.found[id(node)] = A.ArrayAccessNode(
-            place.object_expr, _moved(index, _LANES[place.member])
+        first = A.PointerReinterpretNode(
+            A.UnaryOpNode("&", vector), A.PointerType(clone(element))
         )
+        self.found[id(node)] = _moved_pointer(first, lane)
+
+
+def _moved_pointer(pointer, lane):
+    if not lane:
+        return pointer
+    return A.BinaryOpNode(pointer, "+", A.LiteralNode(lane, A.PrimitiveType("int")))
 
 
 def _moved(index, lane):
@@ -65,7 +103,7 @@ def write_component_subscripts(program, target) -> None:
         for node in program.walk()
     ):
         return
-    walker = _Addresses(program)
+    walker = _Addresses(program, str(target).lower() in _WITH_POINTERS)
     walker.run_program()
 
     def replace(node):
