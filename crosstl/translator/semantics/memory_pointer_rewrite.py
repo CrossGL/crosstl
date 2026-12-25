@@ -111,6 +111,7 @@ class InstanceWriter(ViewWriter):
             for node in info.nodes
         )
         changes = changes or self.lowering.viewed or info.reinterprets
+        changes = changes or self.lowering.float_words
         if not changes and instance.name == info.function.name:
             return info.function
         written = copy.copy(info.function)

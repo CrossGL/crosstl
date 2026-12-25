@@ -41,6 +41,7 @@ __all__ = [
     "_ViewError",
     "ViewLeaf",
     "ViewWords",
+    "_NeedsView",
     "_WordsNeeded",
     "converted",
     "declare_block_words",
@@ -83,10 +84,25 @@ _VECTORS = {
 _TO_WORD = {"f": "asuint", "i": "uint", "u": "uint"}
 _FROM_UINT = {"f": "asfloat", "i": "int", "u": "uint"}
 _KIND_NAMES = {"f": "float", "i": "int", "u": "uint"}
+# What each float atomic writes, from the bits ``old`` it read.
+_FLOAT_ATOMICS = {
+    "atomicAdd": "asfloat(old) + value",
+    "atomicSub": "asfloat(old) - value",
+    "atomicMin": "min(asfloat(old), value)",
+    "atomicMax": "max(asfloat(old), value)",
+}
 
 
 class _ViewError(Exception):
     """A view whose type or use has no form on words."""
+
+
+class _NeedsView(Exception):
+    """A pointer to another type reaches the memory ``key``, whose accesses all have to be views."""
+
+    def __init__(self, key):
+        super().__init__(key)
+        self.key = key
 
 
 class _WordsNeeded(Exception):
@@ -358,6 +374,36 @@ class ViewWords:
             self.names.add(name)
             write = self._load_text if action == "load" else self._store_text
             self.helpers[key] = (name, write(name, root, kind, shape))
+        return self.helpers[key][0]
+
+    def atomic_helper(self, operation, root):
+        """The name of the function for the float atomic ``operation`` on a word of ``root``, a buffer of ``uint``.
+
+        The word is exchanged until no other invocation changed it since it was read. Both comparisons are of bits, as
+        C's compare-exchange compares memory.
+        """
+        key = (root, operation, "float")
+        if key not in self.helpers:
+            base = f"cgl_{operation}_float_{root}"
+            name, suffix = base, 1
+            while name in self.names:
+                name, suffix = f"{base}_{suffix}", suffix + 1
+            self.names.add(name)
+            word = f"{root}[at >> 2u]"
+            if operation == "atomicCompareExchangeWeak":
+                text = (
+                    f"bool {name}(uint at, inout float expected, float value) {{ "
+                    f"uint old = asuint(expected); uint seen = atomicCompSwap({word}, old, asuint(value)); "
+                    "if (seen != old) { expected = asfloat(seen); } return seen == old; }"
+                )
+            else:
+                text = (
+                    f"float {name}(uint at, float value) {{ uint old = 0u; uint seen = {word}; "
+                    "bool done = false; while (!done) { old = seen; "
+                    f"seen = atomicCompSwap({word}, old, asuint({_FLOAT_ATOMICS[operation]})); "
+                    "done = seen == old; } return asfloat(old); }"
+                )
+            self.helpers[key] = (name, text)
         return self.helpers[key][0]
 
     def part_helper(self, action, shape):

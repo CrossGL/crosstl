@@ -21,6 +21,7 @@ from .memory_places import (
 from .memory_views import (
     ViewLeaf,
     ViewWords,
+    _NeedsView,
     _ViewError,
     _WordsNeeded,
     converted,
@@ -670,6 +671,7 @@ class ViewWriter:
         if place is None:
             place = self.lowering.pointer(self.instance, node.arguments[0])
             if place is None or not place.viewed:
+                self._need_float_words(node)
                 return None
         if place.members:
             raise _PointerFormError(name)
@@ -678,13 +680,46 @@ class ViewWriter:
             raise _PointerFormError(name)
         mine, arguments = leaf.shape.kind, [self.node(a) for a in node.arguments[1:]]
         word = self._word(place, leaf)
-        if mine == kind:
+        if mine == kind and not (mine == "f" and self.lowering.float_words):
             return call(name, [word, *arguments])
+        if mine == "f" and kind == "u" and place.space == "global":
+            return self._float_atomic(node, name, place, leaf, word)
         if "f" in (mine, kind) or name not in _SIGNLESS_ATOMICS:
-            if mine == "u" and place.space == "global":
+            if mine in "uf" and place.space == "global":
                 raise _WordsNeeded(place.root)
             raise _PointerFormError(name)
         names = {"i": "int", "u": "uint"}
         arguments = [call(names[kind], [call(names[mine], [a])]) for a in arguments]
         result = call(name, [word, *arguments])
         return result if name == "atomicStore" else call(names[mine], [result])
+
+    def _need_float_words(self, node):
+        """Ask for ``uint`` words where the atomic built-in ``node`` changes a ``float`` of a buffer, if need be."""
+        if not self.lowering.float_words:
+            return
+        place = self.lowering.place(self.instance, node.arguments[0])
+        if place is None or place.space not in ("entry", "global"):
+            return
+        value = type_from_node(place.type)
+        if value is not None and (value.kind, value.bits, value.lanes) == ("f", 32, 1):
+            if place.space == "entry":
+                raise _NeedsGlobal(self.info, place.root)
+            raise _NeedsView((None, place.root))
+
+    def _float_atomic(self, node, name, place, leaf, word):
+        """The atomic built-in ``name`` on a ``float`` that is a ``uint`` word of a buffer."""
+        arguments = [self.node(argument) for argument in node.arguments[1:]]
+        if name == "atomicLoad":
+            return call("asfloat", [call(name, [word])])
+        if name in ("atomicStore", "atomicExchange") and len(arguments) == 1:
+            result = call(name, [word, call("asuint", arguments)])
+            parent = self.info.parents.get(id(node))
+            unread = isinstance(parent, A.ExpressionStatementNode)
+            return result if unread else call("asfloat", [result])
+        if len(arguments) != (2 if name == "atomicCompareExchangeWeak" else 1):
+            raise _PointerFormError(name)
+        try:
+            helper = self.lowering.views.atomic_helper(name, place.root)
+        except KeyError as error:
+            raise _PointerFormError(name) from error
+        return call(helper, [self._address(leaf), *arguments])

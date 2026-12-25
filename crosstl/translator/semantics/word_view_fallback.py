@@ -26,6 +26,7 @@ from ..codegen.directx_values import (
     DirectXUnionLayoutError,
     DirectXWorkgroupPointerError,
 )
+from ..codegen.glsl_float_atomic_storage import OpenGLFloatAtomicStorageError
 from ..codegen.glsl_refusals import OpenGLLoweringRefused
 from ..codegen.glsl_union_storage import OpenGLUnionLayoutError
 from ..codegen.hlsl_refusals import DirectXLoweringRefused
@@ -52,6 +53,7 @@ _POINTER_REFUSALS = (
     DirectXResourcePointerParameterError,
     DirectXUnionLayoutError,
     DirectXWorkgroupPointerError,
+    OpenGLFloatAtomicStorageError,
     OpenGLPrivatePointerParameterError,
     OpenGLStoragePointerError,
     OpenGLUnionLayoutError,
