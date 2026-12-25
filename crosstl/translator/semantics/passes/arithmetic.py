@@ -12,6 +12,8 @@ from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
 from ..bool_storage import legalize_bool_storage
 from ..compound_conversions import write_compound_conversions
+from ..double_literals import round_suffixed_double_literals
+from ..double_narrowing import narrow_double_arithmetic
 from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
@@ -37,6 +39,7 @@ def run(program, report, entry_point=None) -> None:
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
     write_compound_conversions(program, report.source, report.target)
+    narrow_double_arithmetic(program, report.target)
     legalize_bfloat16(program, report.source, report.target)
     legalize_half_floats(program, report.source, report.target)
     round_half_matrices(program, report.target)
@@ -53,4 +56,5 @@ def run(program, report, entry_point=None) -> None:
     )
     legalize_wide_integers(program, report.target)
     legalize_bool_storage(program, report.source, report.target)
+    round_suffixed_double_literals(program, report.target)
     wrap_nested_arrays(program, report.target)
