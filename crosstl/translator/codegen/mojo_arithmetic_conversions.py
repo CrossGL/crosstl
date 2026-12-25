@@ -15,7 +15,13 @@ needs two values of one type, and gives a literal ``Int`` or ``Float64``, so the
 
 from functools import reduce
 
-from ..ast import FunctionCallNode, IdentifierNode, LiteralNode, UnaryOpNode
+from ..ast import (
+    BinaryOpNode,
+    FunctionCallNode,
+    IdentifierNode,
+    LiteralNode,
+    UnaryOpNode,
+)
 from .mojo_tables import MOJO_SCALAR_DTYPES
 
 __all__ = [
@@ -28,6 +34,11 @@ __all__ = [
 
 # Functions of ``std.math`` whose parameters have one type, as the overload that C chooses for mixed arguments has.
 _COMMON_TYPE_FUNCTIONS = frozenset({"atan2", "copysign", "fma", "hypot", "pow"})
+# Functions with an overload per type, which take a call of literals alone, ``sqrt(2.0)``, for one of ``Float64``.
+_OVERLOADED_FUNCTIONS = _COMMON_TYPE_FUNCTIONS | frozenset("""
+    abs acos acosh asin asinh atan atanh cbrt ceil cos cosh exp exp2 expm1 fabs floor fract inversesqrt lerp log log10
+    log1p log2 mix round roundEven rsqrt sin sinh smoothstep sqrt step tan tanh trunc
+    """.split())
 _SHIFT_OPERATORS = frozenset({"<<", ">>"})
 _FLOAT_BITS = {"DType.float16": 16, "DType.float32": 32, "DType.float64": 64}
 _INTEGER_BITS = {
@@ -53,6 +64,15 @@ _DTYPE_TYPE_NAMES = {
     "DType.uint32": "uint",
     "DType.uint64": "uint64_t",
 }
+
+
+def _is_untyped(node):
+    """Whether Mojo writes ``node`` as a literal, whose type its use decides: ``2.0``, ``-1.0`` or ``2.0 * 0.5``."""
+    if isinstance(node, BinaryOpNode):
+        return _is_untyped(node.left) and _is_untyped(node.right)
+    if isinstance(node, UnaryOpNode):
+        return node.operator in ("-", "+") and _is_untyped(node.operand)
+    return is_literal(node)
 
 
 def mojo_scalar_kind(codegen, type_name):
@@ -136,6 +156,17 @@ class MojoArithmeticConversionMixin:
 
     def mojo_common_type_call(self, func_name, expr):
         """``expr`` with its floating-point scalar arguments converted to their common type, which Mojo's take."""
+        if (
+            func_name in _OVERLOADED_FUNCTIONS
+            and expr.arguments
+            and all(_is_untyped(argument) for argument in expr.arguments)
+            and not self.is_user_defined_function(func_name)
+        ):
+            dtype = mojo_scalar_kind(self, self.expression_result_type(expr))
+            if dtype in _FLOAT_BITS:
+                name = IdentifierNode(mojo_dtype_type_name(dtype))
+                typed = [FunctionCallNode(name, [a]) for a in expr.arguments]
+                return FunctionCallNode(expr.function, typed)
         if func_name not in _COMMON_TYPE_FUNCTIONS:
             return expr
         dtypes = [

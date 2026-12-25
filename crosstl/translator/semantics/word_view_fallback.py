@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 
+from ..codegen.ast_text_leaks import GeneratedAstTextError
 from ..codegen.directx_pointer_alias_errors import DirectXResourcePointerAliasError
 from ..codegen.directx_values import (
     DirectXContextualConversionError,
@@ -95,6 +96,8 @@ def _refuses_a_pointer(error):
         return any(reason.startswith(BLOCK_ADDRESS) for reason in error.reasons)
     if isinstance(error, (DirectXLoweringRefused, OpenGLLoweringRefused)):
         return all(reason.startswith("generic pointer:") for reason in error.reasons)
+    if isinstance(error, GeneratedAstTextError):
+        return error.node_text.startswith("PointerAccessNode(")
     return isinstance(error, _POINTER_REFUSALS) and not _PROGRAM_FAULT.search(
         str(getattr(error, "reason", ""))
     )
