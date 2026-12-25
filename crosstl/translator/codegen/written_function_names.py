@@ -44,6 +44,7 @@ from .lowering_refusals import refuse_unsupported
 
 __all__ = [
     "CUDA_CALLABLE_FUNCTION_NAMES",
+    "CUDA_TEMPLATED_CALLABLE_FUNCTION_NAMES",
     "HLSL_CALLABLE_FUNCTION_NAMES",
     "HLSL_PAYLOAD_ACCESS_QUALIFIER",
     "METAL_CALLABLE_FUNCTION_NAMES",
@@ -56,8 +57,11 @@ __all__ = [
 HLSL_CALLABLE_FUNCTION_NAMES = HLSL_INTRINSIC_FUNCTION_NAMES | frozenset({"sizeof"})
 # CUDA and HIP: the device library and runtime functions ``cuda_runtime.h`` and ``hip/hip_runtime.h`` declare, with
 # the warp intrinsics (:data:`~crosstl.translator.semantics.builtin_function_names.CUDA_FUNCTION_NAMES`), and the C++
-# operators ``sizeof`` and ``alignof`` ([expr.sizeof], [expr.alignof]).
+# operators ``sizeof`` and ``alignof`` ([expr.sizeof], [expr.alignof]). ``tex1D<T>``, ``tex2D<T>`` and ``tex3D<T>``
+# are function templates in ``texture_indirect_functions.h`` whose bare names collide with HLSL's non-templated
+# sampler intrinsics ``tex1D(s, u)``, ``tex2D(s, uv)`` and ``tex3D(s, uvw)``.
 CUDA_CALLABLE_FUNCTION_NAMES = CUDA_FUNCTION_NAMES | frozenset({"sizeof", "alignof"})
+CUDA_TEMPLATED_CALLABLE_FUNCTION_NAMES = frozenset({"tex1D", "tex2D", "tex3D"})
 METAL_CALLABLE_FUNCTION_NAMES = (
     METAL_LIBRARY_FUNCTION_NAMES
     | frozenset(SAMPLER_STATE_CALL_ARGUMENTS)
@@ -112,7 +116,7 @@ _TYPE_DECLARATIONS = (
 # followed by an argument list.
 _TEMPLATE_ARGS = r"<(?:[^<>()=;{}&|]|<(?:[^<>()=;{}&|]|<[^<>()=;{}&|]*>)*>)*>"
 _CALL = re.compile(
-    rf"(?<![\w.:])(?<!->)([A-Za-z_]\w*)(?:[ \t]*{_TEMPLATE_ARGS})?[ \t]*\("
+    rf"(?<![\w.:])(?<!->)([A-Za-z_]\w*)([ \t]*{_TEMPLATE_ARGS})?[ \t]*\("
 )
 # Words that may stand before a call at the start of a statement without making it a declaration.
 _STATEMENT_WORDS = frozenset(
@@ -164,13 +168,16 @@ def _declared_names(text, names):
     return declared
 
 
-def written_foreign_call_names(code, callable_names, non_calls=()):
+def written_foreign_call_names(
+    code, callable_names, non_calls=(), templated_callable_names=()
+):
     """The built-in functions ``code`` calls unqualified that neither the target nor the program defines, sorted.
 
-    ``callable_names`` is the set of built-in functions the target defines, and ``non_calls`` the patterns of the
-    target's syntax that read as a call but are not one. A call in a comment, a string literal, a preprocessor
-    line or an attribute, a method or qualified call (``tex.Sample(...)``, ``metal::fast::sin(...)``) and a call to
-    a function, macro or type the output declares is not a call to a foreign built-in function.
+    ``callable_names`` is the set of built-in functions the target defines, ``templated_callable_names`` the additional
+    built-in function templates the target defines only with explicit template arguments, and ``non_calls`` the
+    patterns of the target's syntax that read as a call but are not one. A call in a comment, a string literal, a
+    preprocessor line or an attribute, a method or qualified call (``tex.Sample(...)``, ``metal::fast::sin(...)``) and
+    a call to a function, macro or type the output declares is not a call to a foreign built-in function.
     """
     if not isinstance(code, str):
         return []
@@ -185,15 +192,26 @@ def written_foreign_call_names(code, callable_names, non_calls=()):
         for match in _CALL.finditer(body)
         if match.group(1) in BUILTIN_FUNCTION_NAMES
         and match.group(1) not in callable_names
+        and not (
+            match.group(2) is not None and match.group(1) in templated_callable_names
+        )
     }
     if not called:
         return []
     return sorted(called - _declared_names(text, frozenset(called)))
 
 
-def refuse_written_foreign_calls(code, callable_names, target_label, non_calls=()):
+def refuse_written_foreign_calls(
+    code,
+    callable_names,
+    target_label,
+    non_calls=(),
+    templated_callable_names=(),
+):
     """Refuse, in the rendering in progress, each foreign built-in function the rendered ``code`` still calls."""
-    for name in written_foreign_call_names(code, callable_names, non_calls):
+    for name in written_foreign_call_names(
+        code, callable_names, non_calls, templated_callable_names
+    ):
         refuse_unsupported(
             target_label,
             "function",
