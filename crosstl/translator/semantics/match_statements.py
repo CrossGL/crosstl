@@ -1058,9 +1058,10 @@ def lower_match_statements(program, target) -> None:
                 structs[index] = enum.structure(node)
             elif isinstance(node, A.EnumNode):
                 plain[node.name] = {variant.name for variant in node.variants or []}
-    # Words of bfloat16 values take no type argument: ``x * y`` of a ``T`` would multiply integers.
+    # Words of bfloat16 values take no type argument: ``x * y`` of a ``T`` would multiply integers. WGSL and Slang
+    # output, which holds them in a ``float``, would not round the product.
     words = (
-        target in BFLOAT16_WORD_TARGETS
+        target in BFLOAT16_WORD_TARGETS | {"slang", "wgsl"}
         and any(
             getattr(item, "generic_params", None) for item in iter_functions(program)
         )
