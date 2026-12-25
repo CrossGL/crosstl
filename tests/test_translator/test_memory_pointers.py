@@ -17,6 +17,7 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from crosstl.translator.diagnostics import TranslationDiagnostic
+from tests.conformance import vulkan_resources
 from tests.conformance.runtimes import provision
 from tools.coverage import execution, lowering
 
@@ -376,13 +377,23 @@ def _run(tmp_path, env, assembly, buffers, groups=1):
     for path, (kind, values) in zip(files, buffers):
         path.write_bytes(struct.pack(f"<{len(values)}{kind}", *values))
     entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly).group(1)
+    images, slots = [], range(len(files))
+    if "OpTypeImage" in assembly:
+        # Every resource of WGSL output has a binding of its own, so that images move the buffers.
+        records = vulkan_resources.declarations(assembly)
+        images = [f"res:{vulkan_resources.manifest(records, tmp_path)}"]
+        bindings = {
+            int(b) for b in re.findall(r"OpDecorate %\S+ Binding (\d+)", assembly)
+        }
+        slots = sorted(bindings - {record["binding"] for record in records})
     ran = subprocess.run(
         [
             env["CROSSTL_CONFORMANCE_VKRUN"],
             str(binary),
             entry,
             *(str(groups), "1", "1"),
-            *(f"{index}:inout:{path}" for index, path in enumerate(files)),
+            *(f"{slot}:inout:{path}" for slot, path in zip(slots, files)),
+            *images,
         ],
         capture_output=True,
         text=True,

@@ -245,8 +245,12 @@ def hlsl_function(hlsl, name):
 
 
 @pytest.mark.parametrize("backend", ["directx", "vulkan"])
-def test_a_gather_at_pixel_coordinates_is_refused(tmp_path, backend):
-    source = PIXEL.replace("tex.sample(", "tex.gather(")
+def test_pixel_coordinates_in_a_helper_are_refused(tmp_path, backend):
+    helper = "static float4 read(texture2d<float> t, sampler s, float2 p) { return t.sample(s, p); }\n"
+    source = PIXEL.replace(
+        "using namespace metal;", "using namespace metal;\n" + helper
+    )
+    source = source.replace("tex.sample(", "read(tex, ")
     with pytest.raises(FixedSamplerCoordinatesUnsupportedError) as raised:
         _translate(tmp_path, source, backend)
     assert (

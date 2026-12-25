@@ -25,6 +25,8 @@ program is printed:
   is ``N``. The rest of the stage-input structure stays the patch-constant parameter, its members keeping the
   ``@location`` of their ``[[attribute(n)]]``; a structure with no other member is no longer a parameter or a
   declaration;
+* the patch size ``N`` of a function that reads no control points becomes ``@patch_size(N)``, since Direct3D
+  needs it from the domain shader as well (:mod:`crosstl.translator.semantics.unread_control_points`);
 * ``[[position_in_patch]]`` becomes ``gl_TessCoord`` and ``[[patch_id]]`` ``gl_PrimitiveID``.
 
 A function whose patch size is not an integer literal while it reads the control points, a structure with more than
@@ -235,11 +237,13 @@ class MetalPostTessellationImport:
         return id(function) in getattr(self, "metal_post_tessellation_functions", {})
 
     def metal_post_tessellation_function_annotation(self, function, indent):
-        """The ``@domain("tri")`` line written before a post-tessellation function, else an empty string."""
+        """The line ``@domain("tri")`` and an unread patch size, before a post-tessellation function, else no text."""
         plan = getattr(self, "metal_post_tessellation_functions", {}).get(id(function))
         if plan is None:
             return ""
-        return "    " * indent + f'@domain("{plan.domain}")\n'
+        unread = plan.points is None and plan.count is not None
+        size = f" @patch_size({plan.count})" if unread else ""
+        return "    " * indent + f'@domain("{plan.domain}"){size}\n'
 
     def metal_post_tessellation_parameter_declaration(self, var):
         """``OutputPatch<T, N> name`` for the parameter that replaces a control-point member, else None."""

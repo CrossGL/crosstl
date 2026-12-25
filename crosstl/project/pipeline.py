@@ -150,6 +150,11 @@ from crosstl.project.metal_expression_types import (
     metal_expression_type,
     strip_parentheses,
 )
+from crosstl.project.metal_parameter_aliases import (
+    argument_type_forms,
+    resolved_parameter_type,
+    texture_arguments,
+)
 from crosstl.project.metal_source_scans import (
     next_identifier_scan_stop,
     read_metal_string,
@@ -16261,6 +16266,9 @@ def _collect_metal_template_type_bindings(
         actual_base
     ):
         return not actual_args
+    if len(expected_args) != len(actual_args):
+        expected_args = texture_arguments(expected_base, expected_args)
+        actual_args = texture_arguments(actual_base, actual_args)
     if len(expected_args) > len(actual_args):
         # `Tile<float, 1, 1>` names `Tile<float, 1, 1, Frag<float, 8, 8>>`, so a parameter that spells the
         # defaulted argument deduces it from the completed list ([temp.arg.general]/9).
@@ -18087,6 +18095,7 @@ def _infer_plain_template_helper_arguments(
     template_structs_by_name: Mapping[str, Any] | None = None,
     static_values: Mapping[str, str] | None = None,
     decay_local_array_arguments: bool = True,
+    alias_contexts: Sequence[tuple[Mapping[str, Sequence[Any]], int, str]] = (),
 ) -> list[str] | None:
     header = _metal_template_header(template)
     parameter_declarations = _metal_function_parameter_declarations(
@@ -18259,6 +18268,9 @@ def _infer_plain_template_helper_arguments(
         argument = inference_arguments[argument_index]
         actual_type = inferred_actual_type(argument)
         argument_index += 1
+        expected_type = resolved_parameter_type(
+            preprocessor, expected_type, template, template_parameters, alias_contexts
+        )
         expected_clean = _strip_metal_type_qualifiers(expected_type)
         explicit_expected_type = explicit_parameter_bindings.get(expected_clean)
         if not actual_type:
@@ -18294,13 +18306,18 @@ def _infer_plain_template_helper_arguments(
             ):
                 return None
             continue
-        if not _collect_metal_template_type_bindings(
-            preprocessor,
-            expected_type=expected_type,
-            actual_type=actual_type,
-            bindings=bindings,
-            template_parameters=template_parameters,
-            template_structs_by_name=template_structs_by_name,
+        if not any(
+            _collect_metal_template_type_bindings(
+                preprocessor,
+                expected_type=expected_type,
+                actual_type=candidate,
+                bindings=bindings,
+                template_parameters=template_parameters,
+                template_structs_by_name=template_structs_by_name,
+            )
+            for candidate in argument_type_forms(
+                preprocessor, actual_type, alias_contexts
+            )
         ):
             return None
 
@@ -18469,6 +18486,7 @@ def _infer_plain_template_helper_matches(
                 template_structs_by_name,
                 static_values,
                 decay_local_array_arguments=decay_local_array_arguments,
+                alias_contexts=template_argument_alias_contexts,
             )
 
         arguments = infer(preferred_explicit_arguments)
@@ -22317,6 +22335,7 @@ def _project_template_materialization_for_artifact(
         "template" not in source
         and "static_assert" not in source
         and "#include" not in source
+        and "#import" not in source
     ):
         return None
 

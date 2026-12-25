@@ -1,0 +1,1 @@
+Metal files that include headers with `#import` get their function templates instantiated. A template parameter written with a type alias takes arguments that convert to it, and `texture2d<T>` matches `texture2d<T, access::sample>`.
