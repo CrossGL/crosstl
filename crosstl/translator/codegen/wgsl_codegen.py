@@ -91,6 +91,11 @@ from .wgsl_entry_outputs import (
     lower_entry_output_parameters,
 )
 from .wgsl_expression_values import WGSLExpressionValueMixin
+from .wgsl_extension_inputs import (
+    WGPU_INPUT_IDENTIFIERS,
+    WGPU_INPUT_SEMANTICS,
+    WGPU_INPUT_TYPES,
+)
 from .wgsl_float_classification import (
     is_float_classification_call,
     wgsl_float_classification_call,
@@ -338,6 +343,7 @@ class WGSLCodeGen(
         "subgroup_id": "subgroup_id",
         "gl_subgroupid": "subgroup_id",
         **CLIP_DISTANCES_SEMANTICS,
+        **WGPU_INPUT_SEMANTICS,
     }
     BUILTIN_IDENTIFIER_ALIASES = {
         "gl_Position": "position",
@@ -366,6 +372,7 @@ class WGSLCodeGen(
         "gl_SubgroupInvocationID": "subgroup_invocation_id",
         "gl_NumSubgroups": "num_subgroups",
         "gl_SubgroupID": "subgroup_id",
+        **WGPU_INPUT_IDENTIFIERS,
     }
     # GLSL types these inputs ``int``; WGSL delivers them as ``u32`` and the read converts them once.
     SIGNED_BUILTIN_IDENTIFIERS = frozenset(
@@ -376,6 +383,8 @@ class WGSLCodeGen(
             "gl_InstanceIndex",
             "gl_SampleID",
             "gl_PrimitiveID",
+            "gl_DrawID",
+            "gl_DrawIDARB",
         }
     )
     WORKGROUP_SIZE_IDENTIFIER_ALIASES = {"gl_WorkGroupSize"}
@@ -395,6 +404,7 @@ class WGSLCodeGen(
         "subgroup_invocation_id": "u32",
         "num_subgroups": "u32",
         "subgroup_id": "u32",
+        **WGPU_INPUT_TYPES,
     }
     FUNCTION_NAME_MAP = {
         "atan2": "atan2",
@@ -460,12 +470,14 @@ class WGSLCodeGen(
         "fwidth_coarse": "fwidthCoarse",
     }
     STAGE_INPUT_BUILTINS = {
-        "vertex": {"instance_index", "vertex_index"},
+        "vertex": {"draw_index", "instance_index", "vertex_index"},
         "fragment": {
             "front_facing",
             "position",
             "primitive_index",
             "sample_index",
+            "barycentric",
+            "barycentric_no_perspective",
             "subgroup_invocation_id",
             "subgroup_size",
         },

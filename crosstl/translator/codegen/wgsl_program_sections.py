@@ -32,6 +32,7 @@ from .wgsl_enums import (
     generate_enum_constants,
     split_enums,
 )
+from .wgsl_extension_inputs import extension_input_directives
 from .wgsl_frexp_modf import (
     wgsl_frexp_modf_helpers,
 )
@@ -560,5 +561,6 @@ class WGSLProgramSectionMixin:
             )
             if used
         ]
+        enable_directives += extension_input_directives(lines)
         if enable_directives:
             lines[1:1] = ["", *enable_directives]

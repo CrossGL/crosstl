@@ -18,6 +18,9 @@ _COMPUTE_INPUT = frozenset({("compute", "input")})
 _FRAGMENT_INPUT = frozenset({("fragment", "input")})
 _VERTEX_INPUT = frozenset({("vertex", "input")})
 _PLACES = {
+    "barycentric": _FRAGMENT_INPUT,
+    "barycentric_no_perspective": _FRAGMENT_INPUT,
+    "draw_index": _VERTEX_INPUT,
     "frag_depth": frozenset({("fragment", "output")}),
     "front_facing": _FRAGMENT_INPUT,
     "global_invocation_id": _COMPUTE_INPUT,

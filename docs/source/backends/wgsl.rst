@@ -97,6 +97,15 @@ The initial WGSL target surface covers common portable shader output:
   for ``texelFetch`` and ``texelFetchOffset`` on cube and cube array textures,
   for which WGSL has no ``textureLoad``
 
+Extensions of wgpu
+------------------
+
+The WGSL specification has no ray queries, barycentric weights, per-vertex fragment
+inputs or draw index. For a program that uses them the output names the extension of
+wgpu (naga) that has them, such as ``enable wgpu_ray_query;``, ``enable
+wgpu_per_vertex;`` or ``enable draw_index;``. Such a module needs the matching wgpu
+feature and does not run in a browser.
+
 8- and 16-Bit Storage Buffers
 -----------------------------
 
