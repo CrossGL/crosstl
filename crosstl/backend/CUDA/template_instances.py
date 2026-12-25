@@ -1,6 +1,6 @@
 """Concrete functions for the CUDA and HIP templates that CrossGL's generic functions cannot stand for.
 
-An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Seven kinds
+An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Eight kinds
 of template have no such form, and a program that used one was refused:
 
 * a kernel template, ``template <typename T> __global__ void scale(T* d)``: CrossGL has no generic entry point. The
@@ -11,7 +11,8 @@ of template have no such form, and a program that used one was refused:
 * a template that names a limit of its parameter, ``std::numeric_limits<T>::max()``;
 * a template that sizes an array by a constant it computes from a value parameter, ``constexpr int n = rows(N);``;
 * a template that calls one of those with its own parameters, and one whose argument is an 8-bit floating-point type,
-  which :mod:`.minifloats` rewrites by its uses.
+  which :mod:`.minifloats` rewrites by its uses;
+* a template that is called with a pointer: SPIR-V, WGSL and HLSL output have to know the type of its elements.
 
 :func:`instantiate_templates` instantiates these as C++ does ([temp.inst]): from every function that is not a
 template it follows the calls and launches, binds the parameters from the explicit arguments, the types of the
@@ -351,8 +352,11 @@ class _Instances:
             match = _TEMPLATED.fullmatch(name)
             given = self.explicit(match) if match else []
             arguments = node.args or []
-            if base not in self.needed and not self.takes_minifloat(
-                [*given, *(self.types.type_of(item, function) for item in arguments)]
+            types = [self.types.type_of(item, function) for item in arguments]
+            if (
+                base not in self.needed
+                and not self.takes_minifloat([*given, *types])
+                and not any(_pointee(item) for item in types)
             ):
                 continue
             made = self.instance(base, given, arguments, function)

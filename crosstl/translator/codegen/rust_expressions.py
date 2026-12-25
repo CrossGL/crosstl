@@ -206,6 +206,8 @@ class RustExpressionMixin:
             debug_printf = generate_rust_debug_printf_call(self, func_name, args)
             if debug_printf is not None:
                 return debug_printf
+            if func_name == "assert" and len(args) == 1:
+                return f"assert!({self.generate_condition_expression(args[0])})"
             array_constructor = self.generate_rust_array_constructor_call(
                 func_name, args
             )

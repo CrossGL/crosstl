@@ -3,8 +3,11 @@
 import re
 
 from ..ast import (
+    BinaryOpNode,
     IdentifierNode,
+    LiteralNode,
     MemberAccessNode,
+    PrimitiveType,
 )
 from ..refusals import (
     MojoRefusal,
@@ -133,6 +136,14 @@ class MojoCallExpressionMixin:
                 self.mojo_identifier(func_name) if func_name is not None else callee
             )
             return f"{call_name}({args})"
+
+        if func_name == "assert" and len(expr.args) == 1:
+            condition = expr.args[0]
+            if self.expression_result_type(condition) != "bool":
+                condition = BinaryOpNode(
+                    condition, "!=", LiteralNode(0, PrimitiveType("int"))
+                )
+            return f'debug_assert[assert_mode="safe"]({self.generate_expression(condition)})'
 
         reduction = self.generate_boolean_vector_reduction(func_name, expr.args)
         if reduction is not None:

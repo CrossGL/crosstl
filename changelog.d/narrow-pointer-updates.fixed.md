@@ -1,0 +1,1 @@
+An 8- or 16-bit element that a function updates through a pointer (`p[i] += x`, `p[i]++`) now wraps at its width in GLSL output, and in SPIR-V output of CUDA and HIP programs. The buffer kept the unwrapped value before. GLSL output also accepts `p[i]++` and `x++` used as a value for 16-bit integers.

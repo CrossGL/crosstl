@@ -46,7 +46,7 @@ from .cuda_gather import CudaGatherMixin
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_hip_array_returns import array_call_declaration, returned_array_type
-from .cuda_library_functions import rename_cuda_library_functions
+from .cuda_library_functions import calls_assert, rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
 from .cuda_matrix_types import matrix_expression_type
@@ -541,6 +541,8 @@ class CudaCodeGen(
         # CrossGL's fixed-width integers lower to uint8_t, int64_t and friends, which none of the
         # CUDA headers above declares.
         self.emit("#include <cstdint>")
+        if calls_assert(node):
+            self.emit("#include <cassert>")
         self.emit("")
         self.emit(MATRIX_HELPERS_MARKER)
         self.emit("")
