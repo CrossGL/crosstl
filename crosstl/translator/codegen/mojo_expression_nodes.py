@@ -10,6 +10,8 @@ from .mojo_integer_promotion import (
     promoted_operand,
 )
 
+_ORDERINGS = frozenset({"<", "<=", ">", ">="})
+
 
 class MojoExpressionNodeMixin:
     """Per-node members of ``MojoCodeGen.generate_expression``."""
@@ -108,6 +110,9 @@ class MojoExpressionNodeMixin:
             left = promoted_operand(self, expr.left, left)
             right = promoted_operand(self, expr.right, right)
             left, right = self.mojo_converted_binary_operands(expr, op, left, right)
+        if op in _ORDERINGS and not isinstance(expr.right, LiteralNode):
+            # ``3 < n`` has no form in Mojo: a literal compares with literals only.
+            left = self.mojo_typed_literal_branch(expr.left, left)
         return f"({left} {op} {right})"
 
     def generate_mojo_member_access_expression(

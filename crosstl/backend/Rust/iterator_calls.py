@@ -91,6 +91,10 @@ _FROM_FUNCTION = frozenset(
 _VECTOR = re.compile(r"(?:\w+::)*(?:D|I|U|I16|U16|I64|U64)?Vec(?:[234]|3A)")
 
 
+# The longest array literal whose ``map`` is written for each element.
+_WRITTEN_OUT = 16
+
+
 def expand_iterator_calls(program) -> None:
     """Write the iterator calls in the functions of ``program`` as loops."""
     for function in function_bodies(program):
@@ -145,6 +149,15 @@ def _is_source(node):
         if call[1] in _SOURCES and _method(call[0]) is None:
             return True
         node = call[0]
+
+
+def _held_literal(node):
+    """The call ``x.iter()`` of the iterator ``node`` where ``x`` is an array literal or a block, else ``None``."""
+    while (call := _method(node)) is not None:
+        if call[1] in _SOURCES and isinstance(call[0], (ArrayNode, BlockNode)):
+            return node
+        node = call[0]
+    return None
 
 
 def _closure(node, count):
@@ -375,6 +388,18 @@ class _Expansion:
             return self.within(call[0], *call[3])
         if call is None or _CONSUMERS.get(call[1]) != len(call[3]):
             return None
+        held = _held_literal(call[0])
+        if held is not None:
+            # ``[a, b].iter().sum()`` goes over a variable with these elements.
+            array = self.name("array")
+            let = LetNode(array, held.name.object)
+            held.name.object = array
+            block = self.consumed(node)
+            if block is None:
+                held.name.object = let.value
+                return None
+            block.statements.insert(0, let)
+            return block
         iterator, name, type_name, arguments = call
         source, stages = self.stages(iterator)
         if source is None:
@@ -412,6 +437,21 @@ class _Expansion:
                 return self.filled(length, lambda index: self.value(closure, [index]))
             return None
         call = _method(node)
+        if call is not None and call[1] == "map" and isinstance(call[0], ArrayNode):
+            elements = call[0].elements
+            closure = _closure(call[3][0], 1)
+            if call[0].size or closure is None or len(elements) > _WRITTEN_OUT:
+                return None
+            names = [self.name("item") for _element in elements]
+            block = BlockNode(
+                [
+                    LetNode(name, self.value(closure, [element]))
+                    for name, element in zip(names, elements)
+                ],
+                ArrayNode(list(names)),
+            )
+            block.returns_value = block.expression
+            return block
         length = self.length(call[0]) if call is not None else None
         if length is None:
             return None

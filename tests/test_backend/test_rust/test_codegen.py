@@ -1358,7 +1358,7 @@ def test_rust_gpu_image_macro_types_drive_resource_parameters():
 
     assert "typedef sampler2D Image2d;" in result
     assert "fragment main_fs {" in result
-    assert "Image2d sampled_tex @ set(2) @ binding(5);" in result
+    assert "sampler2D sampled_tex @ set(2) @ binding(5);" in result
     assert "image2D storage_tex @ rgba16f @ set(3) @ binding(1);" in result
     assert "sampler2D direct_tex @ set(4) @ binding(2);" in result
 

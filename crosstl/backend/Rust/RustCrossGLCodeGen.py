@@ -56,6 +56,7 @@ from .RustAst import *
 from .RustLexer import *
 from .RustParser import *
 from .slice_byte_buffers import RustSliceByteBufferMixin
+from .slice_lookups import expand_slice_lookups
 from .spirv_arch_calls import RustSpirvArchCallMixin
 from .stage_interfaces import RustStageInterfaceMixin
 from .struct_updates import lower_struct_updates
@@ -440,6 +441,7 @@ class RustToCrossGLConverter(
         add_affine_types(ast, parse)
         provide_trait_items(ast)
         inline_closure_calls(ast)
+        expand_slice_lookups(ast)
         expand_iterator_calls(ast)
         separate_pattern_names(ast)
         lower_struct_updates(ast, parse, self.refuse_import)
