@@ -1,0 +1,1 @@
+A write that covers the first bytes of a local variable, or a part of a 16-bit value, through a pointer to a smaller type (`((thread ushort*)&word)[0] = x;`) no longer becomes a call on the left of an assignment, and `++` and `--` work on such a part, in every target without pointers.

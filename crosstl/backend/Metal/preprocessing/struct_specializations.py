@@ -519,6 +519,14 @@ class MetalStructSpecializationMixin:
                 replacements.append(
                     (header_span[0], header_span[1], f"{keyword} {concrete}")
                 )
+                body_end = self._find_matching_brace(
+                    code, code.index("{", header_span[1])
+                )
+                replacements.extend(
+                    self._injected_class_name_edits(
+                        code, name, concrete, header_span[1], body_end
+                    )
+                )
             replacements.append((span[0], span[1], renamed[key][0]))
         if not renamed:
             return None

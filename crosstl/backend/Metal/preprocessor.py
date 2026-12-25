@@ -42,6 +42,7 @@ from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
 from .class_scope_calls import definitions_with_calls, with_class_scope_spans
+from .concrete_free_operators import operator_helper_calls_members
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
 from .constant_class_parameters import read_constant_class_parameters
 from .constrained_call_arguments import constrained_call_argument_types
@@ -116,6 +117,11 @@ from .namespaced_specialization_bodies import (
 )
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
+from .nested_namespace_names import (
+    names_only_struct_template,
+    qualified_names,
+    with_plain_structure_names,
+)
 from .numeric_limits_constants import (
     fold_numeric_limits_constants,
     numeric_limits_constant_template_names,
@@ -243,6 +249,7 @@ from .unreferenced_constrained_templates import (
 )
 from .unused_specialization_members import prune_unreferenced_specialization_members
 from .value_argument_callers import value_argument_caller_names
+from .value_receiver_calls import functions_called_on_values
 from .variable_templates import (
     fold_boolean_variable_templates,
     materialize_value_variable_templates,
@@ -3294,6 +3301,7 @@ class MetalPreprocessor(
         concrete_structs = self._find_concrete_struct_definitions(code)
         namespace_spans = self._find_namespace_spans(code)
         concrete_structs_by_name = {struct.name: struct for struct in concrete_structs}
+        structure_names = qualified_names(self, concrete_structs, namespace_spans)
         owner_contexts: List[
             Tuple[
                 _MetalStructDefinition,
@@ -3393,10 +3401,17 @@ class MetalPreprocessor(
                     self._namespace_at(namespace_spans, i),
                     globally_qualified,
                 )
-                if expected_name not in visible_names:
+                if (
+                    expected_name not in visible_names
+                    and not names_only_struct_template(
+                        self, code, reference_name, expected_name
+                    )
+                ):
                     resume = angle_end + 1
                     continue
-            template_arguments = self._split_top_level_commas(code[j + 1 : angle_end])
+            template_arguments = with_plain_structure_names(
+                self._split_top_level_commas(code[j + 1 : angle_end]), structure_names
+            )
             if self._template_arguments_contain_qualified_struct_alias(
                 template_arguments,
                 set(struct_templates_by_name),
@@ -3840,7 +3855,9 @@ class MetalPreprocessor(
         roots = [
             function
             for function in functions
-            if function.is_entry or function.name in self._additional_reachability_roots
+            if function.is_entry
+            or function.name in self._additional_reachability_roots
+            or operator_helper_calls_members(code, function)
         ]
         if not roots:
             return None
@@ -3894,6 +3911,8 @@ class MetalPreprocessor(
             ):
                 pending.extend(by_name.get(referenced, ()))
             function_source = code[function.span[0] : function.span[1]]
+            for referenced in functions_called_on_values(function_source, known_names):
+                pending.extend(by_name[referenced])
             for referenced in functions_called_by_structures(
                 self, function_source, member_bodies, visited_structs
             ):
