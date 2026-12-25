@@ -5,6 +5,8 @@ elements are three halves apart, or for a structure with one. The kernels run on
 of the source language.
 """
 
+import re
+
 import numpy as np
 import pytest
 
@@ -203,3 +205,63 @@ def test_a_report_names_the_layout(tmp_path):
     }
     assert layouts.pop(("packed.metal", "opengl")) == "source"
     assert set(layouts.values()) == {None} and len(layouts) == 3
+
+
+BYTE_MEMBERS = """#version 450
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+layout(local_size_x = 1) in;
+struct V { u8vec3 c; int8_t s; f16vec2 h; u8vec4 k; float z; };
+layout(std140, binding = 0) uniform U { uint8_t e[3]; u8vec3 f; i8vec2 g[2]; f16vec3 j; uint8_t l; V v; } u;
+layout(std430, binding = 1) buffer O { float o[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    o[i] = float(u.e[i]) + float(u.f.z) + float(u.g[1].y) + float(u.j.z) + float(u.l) + float(u.v.s) + u.v.z;
+}
+"""
+
+
+def test_metal_places_the_bytes_of_a_block(tmp_path):
+    path = tmp_path / "kernel.comp"
+    path.write_text(BYTE_MEMBERS)
+    code = crosstl.translate(str(path), backend="metal", format_output=False)
+    declared = {
+        name: [line.strip() for line in body.strip().split("\n")]
+        for name, body in re.findall(r"struct (\w+) \{\n(.*?)\n\};", code, re.S)
+    }
+    # e at 0, f 48, g 64, j 96, l 102 and v at 112; c at 0 in V, s 3, h 4, k 8 and z 12.
+    assert declared == {
+        "V": ["packed_uchar3 c;", "char s;", "half2 h;", "uchar4 k;", "float z;"],
+        "U": [
+            "array<uchar4, 4> e[3];",
+            "packed_uchar3 f;",
+            "char _pad2[13];",
+            "array<char4, 4> g[2];",
+            "packed_half3 j;",
+            "uchar l;",
+            "char _pad5[9];",
+            "V v;",
+        ],
+    }
+    assert "u.e[i][0].x" in code and "u.g[1][0].xy" in code
+    if validators.available("metal"):
+        verdict = validators.validate("metal", code)
+        assert verdict.accepted, verdict.log + code
+
+
+def test_metal_buffers_of_byte_vectors_with_std430_strides(tmp_path):
+    path = tmp_path / "kernel.slang"
+    path.write_text("""struct V { uint8_t3 c; int8_t s; float16_t2 h; float z; };
+StructuredBuffer<V> b;
+RWStructuredBuffer<uint8_t3> q;
+RWStructuredBuffer<float> o;
+[shader("compute")] [numthreads(1, 1, 1)]
+void main(uint3 i : SV_DispatchThreadID) { q[i.x] = b[i.x].c; o[i.x] = b[i.x].s + b[i.x].z; }
+""")
+    code = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert "packed_uchar3 c;\n    char s;\n    half2 h;" in code
+    assert "device uchar3* q" in code
+    if validators.available("metal"):
+        verdict = validators.validate("metal", code)
+        assert verdict.accepted, verdict.log + code
