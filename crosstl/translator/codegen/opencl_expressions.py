@@ -712,6 +712,16 @@ class OpenCLExpressionMixin:
             "struct", name=name
         )
 
+    def _named_struct_constructor(self, name, named):
+        """A C99 compound literal with designators; members without a value are zero (section 6.7.8)."""
+        values = []
+        for source_name, value in named.items():
+            member, t = self.struct_member(name, source_name)
+            values.append(f".{member} = {self.typed(value, t)}")
+        return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
+            "struct", name=name
+        )
+
     def constant_int(self, node):
         from .opencl_types import literal_int
 

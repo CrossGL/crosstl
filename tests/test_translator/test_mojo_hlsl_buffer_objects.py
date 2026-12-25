@@ -12,7 +12,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.mojo_refusals import MojoLoweringRefused
 from crosstl.translator.refusals import MojoRefusal
 from tests.test_translator.test_codegen.test_mojo_codegen import find_mojo_compiler
 
@@ -179,18 +178,17 @@ def test_buffer_objects_mojo_cannot_hold_are_refused(tmp_path, source, message):
         _translate(tmp_path, source)
 
 
-def test_hlsl_typed_buffer_is_refused(tmp_path):
+def test_hlsl_typed_buffer_is_a_texel_buffer_argument(tmp_path):
     # HLSL Buffer<T> imports as a texel buffer, which reads through the format of its view.
     source = """
     Buffer<float> items : register(t0);
     RWStructuredBuffer<float> outv : register(u0);
     [numthreads(1, 1, 1)]
-    void main() { outv[0] = items[0]; }
+    void main() { outv[0] = items[3]; }
     """
-    with pytest.raises(
-        MojoLoweringRefused, match="samplerBuffer' has no Mojo spelling"
-    ):
-        _translate(tmp_path, source)
+    code = _translate(tmp_path, source)
+    assert "items: Texture1DBuffer" in code
+    assert "outv[0] = texel_fetch(items, 3, 0)[0]" in code
 
 
 METAL_BUFFER_PARAMETERS = """

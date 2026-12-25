@@ -640,6 +640,9 @@ class MetalLocalDeclarationMixin:
         fixed local array passed to a ``thread T*`` helper must retain the helper's
         ``char``/``uchar``/``short``/``ushort`` pointee width.
         """
+        packed_pointee = self.metal_packed_pointer_locals.get(id(node))
+        if packed_pointee is not None:
+            return f"{packed_pointee}*"
         pointee = self.local_variable_crossgl_pointer_pointee(node)
         if pointee is not None:
             # A CrossGL `ptr<T>` local is a pointer into the address space

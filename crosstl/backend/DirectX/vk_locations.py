@@ -11,11 +11,15 @@ DXC also ignores the attribute on a system value that becomes a SPIR-V built-in,
 importer drops it there. ``SV_Target<i>`` is the exception: DXC's SPIR-V output puts render target ``i`` at
 ``Location N``, so with ``N != i`` Direct3D and Vulkan write different attachments. CrossGL holds one render target
 per output, so the importer refuses that case; with ``N == i`` the attribute changes nothing and is dropped.
+
+``[[vk::location(0), vk::index(i)]]`` on ``SV_Target<i>`` names the two sources of dual-source blending, for which
+Direct3D reads the second from ``SV_Target1``. It is imported as ``@location(0) @index(i)``.
 """
 
 import re
 
 VK_LOCATION_ATTRIBUTE = "vk::location"
+VK_INDEX_ATTRIBUTE = "vk::index"
 
 _RENDER_TARGET = re.compile(r"sv_target(\d*)", re.IGNORECASE)
 
@@ -77,6 +81,36 @@ def _render_target_conflict(index, semantic, owner):
         f"writes render target {target} at Location {index}, so Direct3D and Vulkan write "
         "different attachments, and a CrossGL output names one render target"
     )
+
+
+def blend_source_attributes(codegen, node, semantic, owner):
+    """``@location(0) @index(i)`` for an output with ``[[vk::location(0), vk::index(i)]]``, else ``None``."""
+    attribute = next(
+        (
+            attribute
+            for attribute in getattr(node, "attributes", None) or []
+            if str(getattr(attribute, "name", "")) == VK_INDEX_ATTRIBUTE
+        ),
+        None,
+    )
+    if attribute is None:
+        return None
+    arguments = _attribute_arguments(attribute)
+    source = _literal_index(arguments[0]) if len(arguments) == 1 else None
+    match = _RENDER_TARGET.fullmatch(str(semantic or "").strip())
+    target = None if match is None else int(match.group(1) or 0)
+    if (
+        source not in {0, 1}
+        or target != source
+        or vk_location_index(codegen, node, owner) != 0
+    ):
+        codegen.refuse_import(
+            f"[[vk::index]] on {owner} with semantic {semantic or '(none)'}: Direct3D blends two sources only from "
+            "SV_Target0 and SV_Target1, which take [[vk::location(0), vk::index(0)]] and "
+            "[[vk::location(0), vk::index(1)]]"
+        )
+        return None
+    return f"@location(0) @index({source})"
 
 
 def vk_location_suffix(codegen, node, semantic, owner):
