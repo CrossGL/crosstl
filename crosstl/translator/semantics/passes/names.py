@@ -87,6 +87,8 @@ def _refuse_kernel_libraries(program, report, entry_point) -> None:
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_host_functions(program, report.target)
+    write_character_literals(program, report.target)
+    write_text_arguments(program, report.target)
     respell_sized_types(program, report.target)
     write_character_literals(program, report.target)
     write_text_arguments(program, report.target)
