@@ -1,1 +1,0 @@
-Mojo input supports `LayoutTensor`: tensors over a kernel's buffers and shared `stack_allocation` tensors, their elements, sizes and pointers. Helper functions that take a buffer pointer reach SPIR-V.

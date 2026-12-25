@@ -1,1 +1,0 @@
-Metal input keeps `__attribute__((aligned(16)))` on a structure. It was dropped, so a buffer of such structures was read with the stride of the unaligned one. `alignas` and `aligned` on a member translate when they move no member, and are refused with a diagnostic when they do; both were parser errors.

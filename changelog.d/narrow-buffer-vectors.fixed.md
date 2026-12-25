@@ -1,1 +1,0 @@
-A Metal kernel that moves a `half` or `uchar` buffer argument and then reads it as vectors, such as MLX's `gemv_wide`, keeps the buffer's elements in HLSL, GLSL, SPIR-V, WGSL, Slang and Rust output. The buffer became 32-bit words, or the kernel was refused.

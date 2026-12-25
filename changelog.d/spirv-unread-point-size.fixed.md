@@ -1,1 +1,0 @@
-- SPIR-V output accepts a point size in a structure that a vertex and a fragment stage share when another structure, such as the uniforms, has a member of the same name.
