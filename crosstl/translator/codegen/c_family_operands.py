@@ -12,6 +12,9 @@ that is not recognised as a primary or postfix chain is parenthesized, which
 never changes the meaning of a well-formed expression.
 """
 
+import re
+
+_TYPE_ARGUMENTS = re.compile(r"\b([A-Za-z_]\w*)<[\w:]+(?:, ?[\w:]+)*>(?=\()")
 _IDENTIFIER_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 )
@@ -48,7 +51,8 @@ def is_postfix_chain(text):
     ``f(x)[i].y`` or ``(a + b).x``. Anything with a top-level operator, space,
     comma, ``?`` or template angle bracket is rejected.
     """
-    text = text.strip()
+    # ``tex1Dfetch<float4>(...)``: comparisons are written with spaces, so this is a call with type arguments.
+    text = _TYPE_ARGUMENTS.sub(r"\1", text.strip())
     if not text:
         return False
     stack = []

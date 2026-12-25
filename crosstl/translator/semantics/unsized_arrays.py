@@ -154,7 +154,7 @@ def is_launch_sized(variable) -> bool:
     if isinstance(var_type, A.ArrayType):
         unsized = var_type.size is None
     else:  # A generator spells the types of a generic function's copy as text.
-        unsized = re.match(r"[^\[]+\[\]", str(var_type or "")) is not None
+        unsized = isinstance(var_type, str) and "[]" in var_type
     return (
         unsized
         and getattr(variable, "initial_value", None) is None
