@@ -29,6 +29,11 @@ program is printed:
   needs it from the domain shader as well (:mod:`crosstl.translator.semantics.unread_control_points`);
 * ``[[position_in_patch]]`` becomes ``gl_TessCoord`` and ``[[patch_id]]`` ``gl_PrimitiveID``.
 
+Metal takes the spacing and the winding of the tessellated patch from the render pipeline
+(``MTLRenderPipelineDescriptor.tessellationPartitionMode`` and ``tessellationOutputWindingOrder``), GLSL from the
+evaluation shader. The converter options ``domain_partitioning`` and ``domain_output_topology`` name them, with the
+values of HLSL's hull attributes, and become ``@partitioning`` and ``@outputtopology`` beside ``@domain``.
+
 A function whose patch size is not an integer literal while it reads the control points, a structure with more than
 one control-point member, and a stage-input structure that another declaration also uses are refused through
 :meth:`refuse_import`, as is any other use of the control-point member.
@@ -39,10 +44,22 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from ...translator.refusals import MetalSourceRefusal
 from .MetalAst import AttributeNode, MemberAccessNode, MethodCallNode, VariableNode
 
 __all__ = ["MetalPostTessellationImport"]
 
+# Converter option -> the CrossGL attribute it becomes and the values that attribute has.
+_DOMAIN_MODES = {
+    "domain_partitioning": (
+        "partitioning",
+        ("integer", "fractional_even", "fractional_odd", "pow2"),
+    ),
+    "domain_output_topology": (
+        "outputtopology",
+        ("point", "triangle_cw", "triangle_ccw"),
+    ),
+}
 _PATCH_TYPES = {"triangle": "tri", "quad": "quad"}
 _CONTROL_POINTS = re.compile(r"(?:metal\s*::\s*)?patch_control_point\s*<\s*(.+?)\s*>")
 
@@ -106,6 +123,22 @@ def _uses_type(node, type_name, skip, seen):
 
 class MetalPostTessellationImport:
     """Rewrites ``[[patch]]`` vertex functions into the CrossGL tessellation evaluation form."""
+
+    def configure_domain_modes(self, domain_partitioning, domain_output_topology):
+        """Check and store the options that name the pipeline's spacing and winding (module docstring)."""
+        self.domain_modes = {}
+        for option, value in (
+            ("domain_partitioning", domain_partitioning),
+            ("domain_output_topology", domain_output_topology),
+        ):
+            attribute, values = _DOMAIN_MODES[option]
+            if value is None:
+                continue
+            if value not in values:
+                raise MetalSourceRefusal(
+                    f"{option} must be one of {', '.join(values)}, got {value!r}"
+                )
+            self.domain_modes[attribute] = value
 
     def plan_metal_post_tessellation_functions(self, ast):
         """Rewrite every ``[[patch]]`` vertex function of ``ast`` in place (module docstring)."""
@@ -237,13 +270,18 @@ class MetalPostTessellationImport:
         return id(function) in getattr(self, "metal_post_tessellation_functions", {})
 
     def metal_post_tessellation_function_annotation(self, function, indent):
-        """The line ``@domain("tri")`` and an unread patch size, before a post-tessellation function, else no text."""
+        """The ``@domain("tri")`` line of a post-tessellation function, else an empty string.
+
+        It holds the attributes of the options and the patch size of a function that reads no control points.
+        """
         plan = getattr(self, "metal_post_tessellation_functions", {}).get(id(function))
         if plan is None:
             return ""
-        unread = plan.points is None and plan.count is not None
-        size = f" @patch_size({plan.count})" if unread else ""
-        return "    " * indent + f'@domain("{plan.domain}"){size}\n'
+        modes = {"domain": plan.domain, **self.domain_modes}
+        attributes = " ".join(f'@{name}("{value}")' for name, value in modes.items())
+        if plan.points is None and plan.count is not None:
+            attributes += f" @patch_size({plan.count})"
+        return "    " * indent + attributes + "\n"
 
     def metal_post_tessellation_parameter_declaration(self, var):
         """``OutputPatch<T, N> name`` for the parameter that replaces a control-point member, else None."""
