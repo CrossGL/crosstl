@@ -402,6 +402,9 @@ class MetalIdentifierMixin:
         if layout is not None:
             self.record_elided_parameter_uses(operand)
             return str(layout[0 if operator == "sizeof" else 1])
+        if operator == "alignof":
+            # Metal output keeps the operator, whose value only Metal knows here.
+            return None
 
         normalized_type = self.normalized_metal_type(resolved_type)
         if normalized_type in self.struct_name_map:
