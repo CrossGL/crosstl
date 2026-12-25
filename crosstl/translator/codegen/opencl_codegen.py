@@ -27,6 +27,7 @@ from ..semantics.builtin_values import glsl_builtin_name
 from ..semantics.double_literals import type_double_literals
 from ..semantics.helpers import helper_resource_names, is_helper
 from .buffer_length_arguments import lower_buffer_lengths
+from .generic_pointer_spaces import assign_generic_pointer_spaces
 from .host_workgroup_size_ids import is_host_sized_workgroup
 from .opencl_aggregates import RESULT, OpenCLAggregateMixin, copy_lines
 from .opencl_builtins import WORK_ITEM_VALUES as _BUILTIN_VALUES
@@ -135,6 +136,17 @@ class _Unit:
     double: bool
 
 
+def _with_pointer_spaces(ast):
+    """``ast`` with the address space of each pointer named, or as it is where one has none that the program fixes.
+
+    A pointer without a name is in OpenCL C 3.0's generic address space, which is optional and has no atomics of
+    OpenCL C 1.2 (``atomic_add`` takes a ``__global`` or a ``__local`` pointer).
+    """
+    unknown = []
+    placed = assign_generic_pointer_spaces(ast, unknown.append)
+    return ast if unknown else placed
+
+
 class OpenCLCodeGen(
     OpenCLExpressionMixin,
     OpenCLStatementMixin,
@@ -155,6 +167,7 @@ class OpenCLCodeGen(
         """
         type_double_literals(ast)
         lower_buffer_lengths(ast)
+        ast = _with_pointer_spaces(ast)
         stages, entries = self._entries(ast)
         if len(stages) <= 1:
             return self._assemble(

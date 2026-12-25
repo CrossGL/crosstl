@@ -58,8 +58,8 @@ def test_the_length_of_a_buffer_parameter_is_the_callers(tmp_path):
 }
 """
     code = translate(tmp_path, source, "probe.cgl")
-    assert "uint count(float* values, uint values_length)" in code
-    assert "count((float*)a, a_length)" in code
+    assert "uint count(__global float* values, uint values_length)" in code
+    assert "count((__global float*)a, a_length)" in code
 
 
 def test_sixteen_bit_kernel_arguments_are_passed_by_value(tmp_path):

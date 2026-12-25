@@ -69,6 +69,7 @@ from .partitioned_waves import PartitionedWaveUnsupportedError
 from .passes import GROUPS
 from .portable_math import PortableMathError
 from .powi_helpers import PowiUnsupportedError
+from .program_words import ProgramWords, program_words
 from .relative_vertex_ids import RelativeVertexIdUnsupportedError
 from .returned_pointers import WrittenCallError
 from .row_major_members import RowMajorMemberError
@@ -246,9 +247,18 @@ class RuleReport:
     unresolved: int = 0
     configurations: set = field(default_factory=set)
     declared_families: frozenset = frozenset()
+    words: ProgramWords = None
 
     def count(self, family):
         self.annotated[family] = self.annotated.get(family, 0) + 1
+
+    def may_use(self, names) -> bool:
+        """Whether the program held one of ``names`` before the first pass; true when its words were not read."""
+        return self.words is None or self.words.any_of(names)
+
+    def may_use_part(self, *parts) -> bool:
+        """Whether a word of the program contained one of the lower-case ``parts``, as :meth:`may_use`."""
+        return self.words is None or self.words.any_containing(*parts)
 
     def to_json(self) -> dict:
         return {
@@ -273,6 +283,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     """
     report = RuleReport(source=str(source or ""), target=str(target or ""))
     report.declared_families = take_declared_families(program, report.target)
+    report.words = program_words(program)
     for group in GROUPS:
         group.run(program, report, entry_point)
     annotations = getattr(program, "annotations", None)

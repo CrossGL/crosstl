@@ -1,0 +1,1 @@
+Rust input no longer takes exponential time for long expressions in programs that implement operators, and an operator implementation that calls another implementation of the same operator with a matrix column is no longer refused as recursion.
