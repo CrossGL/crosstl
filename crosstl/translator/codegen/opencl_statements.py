@@ -8,11 +8,16 @@ know, is refused.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .. import ast as A
+from ..semantics.hub_types import type_from_name
+from .opencl_aggregates import RESULT
 from .opencl_expressions import Symbol, call_name
+from .opencl_memory import ADDRESS_SPACES, WORKGROUP_QUALIFIERS
 from .opencl_names import cl_name
 from .opencl_refusals import refuse
-from .opencl_types import convert_type, declaration
+from .opencl_types import convert_type, declaration, spell
 
 __all__ = ["OpenCLStatementMixin", "strip_parentheses"]
 
@@ -32,6 +37,12 @@ def strip_parentheses(text: str) -> str:
             if depth == 0 and position != len(text) - 1:
                 return text
     return text[1:-1]
+
+
+def _is_pointer(type_node):
+    return isinstance(type_node, A.PointerType) or (
+        isinstance(type_node, A.NamedType) and type_node.name == "ptr"
+    )
 
 
 class OpenCLStatementMixin:
@@ -72,6 +83,10 @@ class OpenCLStatementMixin:
         return [f"{_INDENT * level}{strip_parentheses(text)};"]
 
     def _stmt_AssignmentNode(self, node, level):
+        if node.operator == "=":
+            target, t, _space = self.lvalue(node.target)
+            if t.kind == "array":
+                return self.array_value_lines(target, t, node.value, level)
         text, _t = self.assignment(node)
         return [f"{_INDENT * level}{strip_parentheses(text)};"]
 
@@ -84,11 +99,33 @@ class OpenCLStatementMixin:
         return [f"{_INDENT * level}{strip_parentheses(text)};"]
 
     def _stmt_VariableNode(self, node, level):
+        if WORKGROUP_QUALIFIERS & set(getattr(node, "qualifiers", None) or []) and (
+            not _is_pointer(node.var_type)
+        ):
+            self.workgroup_local(node)
+            return []
+        array = self._copied_array(node)
+        if array is not None:
+            return self.array_declaration_lines(node, array, level)
         return [f"{_INDENT * level}{self.local_declaration(node)};"]
+
+    def _copied_array(self, node):
+        """The array type of a local whose value is an array other than a list of elements, or None."""
+        initial = node.initial_value
+        if initial is None or self.is_array_constructor(initial):
+            return None
+        if node.var_type is not None:
+            t = convert_type(node.var_type, self.structs, self.constant_values)
+            return t if t.kind == "array" else None
+        called = self.returns_array(initial)
+        if called is not None:
+            return self.signatures[called][0]
+        t = self.expression(initial)[1]
+        return t if t.kind == "array" else None
 
     def local_declaration(self, node):
         qualifiers = set(getattr(node, "qualifiers", None) or [])
-        unknown = qualifiers - {"const"}
+        unknown = qualifiers - {"const", "mut", "thread"} - set(ADDRESS_SPACES)
         if unknown:
             refuse(
                 f"declaration: the local '{node.name}' is {' '.join(sorted(unknown))}, which OpenCL C has no "
@@ -96,8 +133,18 @@ class OpenCLStatementMixin:
             )
         if getattr(node, "attributes", None):
             refuse(f"declaration: the local '{node.name}' has attributes")
-        t = convert_type(node.var_type, self.structs, self.constant_values)
-        if t.kind in ("void", "pointer"):
+        if node.var_type is None and node.initial_value is not None:
+            # ``let x = ...`` has the type of its value.
+            t = self.expression(node.initial_value)[1]
+        else:
+            t = convert_type(node.var_type, self.structs, self.constant_values)
+        if t.kind == "pointer":
+            t = self.pointer_local(node, t)
+        elif qualifiers & set(ADDRESS_SPACES):
+            refuse(
+                f"declaration: the local '{node.name}' is in another address space, which only a pointer may name"
+            )
+        if t.kind == "void":
             refuse(f"declaration: the local '{node.name}' has type {t.kind}")
         self.note_declared(t)
         name = cl_name(node.name)
@@ -118,6 +165,8 @@ class OpenCLStatementMixin:
             and not node.elements
         ):
             return "{0}"
+        if t.packed:
+            return self._packed_initializer(node, t)
         if t.kind != "array":
             return self.typed(node, t)
         if isinstance(node, A.ArrayLiteralNode):
@@ -128,16 +177,37 @@ class OpenCLStatementMixin:
             refuse(
                 "declaration: an array is initialized from an array value, which C cannot copy"
             )
-        if len(elements) != t.size:
+        if not elements:
+            return "{0}"
+        if len(elements) > t.size:
             refuse(
                 f"declaration: {len(elements)} initializers for an array of {t.size}"
             )
         return "{" + ", ".join(self.initializer(e, t.element) for e in elements) + "}"
 
+    def _packed_initializer(self, node, t):
+        """The value of a packed member: its scalars in braces, which a program constant may hold too."""
+        plain = replace(t, packed=False)
+        arguments = None
+        if isinstance(node, A.FunctionCallNode):
+            if type_from_name(call_name(node)) == plain.value:
+                arguments = list(node.arguments or [])
+        elif isinstance(node, A.ArrayLiteralNode):
+            arguments = list(node.elements or [])
+        if arguments:
+            rendered = [self.expression(argument) for argument in arguments]
+            if all(source.is_scalar for _, source in rendered):
+                if len(arguments) == 1 and isinstance(arguments[0], A.LiteralNode):
+                    rendered *= t.lanes
+                if len(rendered) == t.lanes:
+                    scalars = [self.converted(x, s, t.scalar()) for x, s in rendered]
+                    return "{" + ", ".join(scalars) + "}"
+        return self.typed(node, t)
+
     def _stmt_IfNode(self, node, level):
         pad = _INDENT * level
-        condition, ct = self.expression(node.condition)
-        lines = [f"{pad}if ({strip_parentheses(self._truth(condition, ct))}) {{"]
+        condition = self.truth(node.condition)
+        lines = [f"{pad}if ({strip_parentheses(condition)}) {{"]
         lines.extend(self._body(node.then_branch, level + 1))
         else_branch = node.else_branch
         if else_branch is not None:
@@ -157,27 +227,51 @@ class OpenCLStatementMixin:
         init = ""
         if isinstance(node.init, A.VariableNode):
             init = self.local_declaration(node.init)
+        elif isinstance(node.init, list):
+            init = self._loop_declarations(node.init)
         elif node.init is not None:
             expression = getattr(node.init, "expression", node.init)
             init = strip_parentheses(self.expression(expression)[0])
         condition = ""
         if node.condition is not None:
-            text, ct = self.expression(node.condition)
-            condition = strip_parentheses(self._truth(text, ct))
+            text = self.truth(node.condition)
+            condition = strip_parentheses(text)
         update = ""
         if node.update is not None:
-            expression = getattr(node.update, "expression", node.update)
-            update = strip_parentheses(self.expression(expression)[0])
+            updates = node.update if isinstance(node.update, list) else [node.update]
+            update = ", ".join(
+                strip_parentheses(self.expression(getattr(item, "expression", item))[0])
+                for item in updates
+            )
         lines = [f"{pad}for ({init}; {condition}; {update}) {{"]
         lines.extend(self._body(node.body, level + 1))
         lines.append(f"{pad}}}")
         self.pop_scope()
         return lines
 
+    def _loop_declarations(self, nodes):
+        """``int a = 0, b = n``: the declarations of one loop, which share their base type in C."""
+        if all(isinstance(node, A.VariableNode) for node in nodes):
+            types = {
+                spell(convert_type(n.var_type, self.structs, self.constant_values))
+                for n in nodes
+            }
+            texts = [self.local_declaration(node) for node in nodes]
+            if len(types) == 1:
+                base = f"{types.pop()} "
+                return ", ".join(
+                    [texts[0], *(text.removeprefix(base) for text in texts[1:])]
+                )
+            refuse("statement: a loop that declares variables of different types")
+        return ", ".join(
+            strip_parentheses(self.expression(getattr(node, "expression", node))[0])
+            for node in nodes
+        )
+
     def _stmt_WhileNode(self, node, level):
         pad = _INDENT * level
-        text, ct = self.expression(node.condition)
-        lines = [f"{pad}while ({strip_parentheses(self._truth(text, ct))}) {{"]
+        text = self.truth(node.condition)
+        lines = [f"{pad}while ({strip_parentheses(text)}) {{"]
         lines.extend(self._body(node.body, level + 1))
         lines.append(f"{pad}}}")
         return lines
@@ -186,8 +280,8 @@ class OpenCLStatementMixin:
         pad = _INDENT * level
         lines = [f"{pad}do {{"]
         lines.extend(self._body(node.body, level + 1))
-        text, ct = self.expression(node.condition)
-        lines.append(f"{pad}}} while ({strip_parentheses(self._truth(text, ct))});")
+        text = self.truth(node.condition)
+        lines.append(f"{pad}}} while ({strip_parentheses(text)});")
         return lines
 
     def _stmt_SwitchNode(self, node, level):
@@ -234,6 +328,11 @@ class OpenCLStatementMixin:
                     "statement: return without a value from a function that returns one"
                 )
             return [f"{pad}return;"]
+        if self.return_type.kind == "array":
+            return [
+                *self.array_value_lines(RESULT, self.return_type, node.value, level),
+                f"{pad}return;",
+            ]
         if self.return_type.kind == "void":
             refuse("statement: return with a value from a void function")
         return [

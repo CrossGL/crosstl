@@ -93,6 +93,7 @@ class MetalDeclarationMixin:
         self.global_sampler_names = set()
         self.user_function_names = set()
         self.user_function_overloads_by_name = {}
+        self.runtime_names_by_function = {}
         self.out_of_line_call_operator_replacements = {}
         self.suppressed_out_of_line_call_operator_ids = set()
         self.identifier_maps = [{}]
