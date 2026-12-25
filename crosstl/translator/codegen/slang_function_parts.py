@@ -45,7 +45,9 @@ class SlangFunctionPartsMixin:
         """Choose the return type and semantic, collect the body statements and parameters, and pick the fragment, hull and built-in return rewrites the stage needs."""
         if hasattr(node, "return_type"):
             ret_type_name = self.convert_type_node_to_string(node.return_type)
-            ret_type = self.convert_type(ret_type_name)
+            ret_type = self.map_explicit_sampler_base_type(
+                ret_type_name, node
+            ) or self.convert_type(ret_type_name)
         else:
             ret_type_name = "void"
             ret_type = "void"

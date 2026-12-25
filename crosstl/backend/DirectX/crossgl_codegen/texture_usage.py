@@ -135,7 +135,7 @@ class TextureUsageMixin:
             return variable_types.get(expr.name)
         if isinstance(expr, str):
             return variable_types.get(expr)
-        return None
+        return self.returned_resource_raw_type(expr)
 
     def expression_struct_member_key(self, expr, variable_types):
         while isinstance(expr, ArrayAccessNode):

@@ -39,6 +39,7 @@ from ..refusals import supersedes_pending_refusals
 from ..standard_constants import standard_math_constant
 from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .declared_types import declared_type_names, entry_dropped_function_ids
+from .descriptor_heaps import DESCRIPTOR_HEAPS
 from .gl_identifiers import is_gl_identifier
 from .predefined_constants import predefined_integer
 from .rewrite import child_slots, get_child
@@ -118,6 +119,7 @@ def _is_builtin_value(name):
         or name in _FENCE_ARGUMENTS
         or name in RAY_FLAG_CONSTANTS
         or name in BARRIER_FLAGS
+        or name in DESCRIPTOR_HEAPS
         or (name.startswith("gl_") and is_gl_identifier(name))
         or standard_math_constant(name) is not None
         or float_limit_constant(name) is not None

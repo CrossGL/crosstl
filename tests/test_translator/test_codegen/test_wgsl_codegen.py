@@ -3198,7 +3198,7 @@ def test_hlsl_packed_dot4add_converts_its_operands(tmp_path):
         encoding="utf-8",
     )
     generated = crosstl.translate(str(source_path), backend="wgsl")
-    assert "(a[3] + dot4I8Packed(u32(a[1]), u32(5)))" in generated
+    assert "(a[3] + dot4I8Packed(u32(a[1]), 5))" in generated
     assert "(u32(a[3]) + dot4U8Packed(u32(a[1]), u32(a[2])))" in generated
     validate_wgsl_with_naga(tmp_path, generated)
 

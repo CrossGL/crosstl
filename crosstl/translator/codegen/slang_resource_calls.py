@@ -286,7 +286,7 @@ class SlangResourceCallsMixin:
             image_type = self.resource_base_type(self.image_resource_type(resource_arg))
             if image_type:
                 return image_type
-        resource_name = self.expression_root_identifier_name(resource_arg)
+        resource_name = self.texture_declaration_name(resource_arg)
         if resource_name in self.explicit_sampler_texture_names:
             separated_type = self.separated_slang_texture_type(
                 self.resource_base_type(resource_type)
@@ -856,7 +856,7 @@ class SlangResourceCallsMixin:
         return self.generate_expression(args[1])
 
     def explicit_sampler_call_uses_separated_texture(self, texture_arg):
-        texture_name = self.expression_root_identifier_name(texture_arg)
+        texture_name = self.texture_declaration_name(texture_arg)
         if texture_name in self.explicit_sampler_texture_names:
             return True
         mapped_type = self.convert_type(self.get_expression_type(texture_arg))

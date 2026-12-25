@@ -666,6 +666,7 @@ class SlangToCrossGLConverter(
         self.user_select_signatures = set()
         self.patch_constant_function_names = frozenset()
         self.narrow_function_returns = {}
+        self.function_return_types = {}
         self.function_name_map = {}
         self.sampleable_resource_scopes = [set()]
         self.sampleable_resource_type_scopes = [{}]
@@ -883,6 +884,9 @@ class SlangToCrossGLConverter(
             functions
         )
         self.collect_narrow_function_returns(functions)
+        self.function_return_types = {
+            function.name: function.return_type for function in functions
+        }
         self.function_name_map = self.collect_function_name_map(functions)
         self.user_select_signatures = user_select_signatures(functions)
         if self.user_select_signatures:
@@ -3835,7 +3839,23 @@ class SlangToCrossGLConverter(
                 if member_type:
                     return member_type
             return self.vector_swizzle_type(object_type, expr.member)
+        if isinstance(expr, (CastNode, FunctionCallNode, VectorConstructorNode)):
+            return self.returned_resource_type(expr)
         return None
+
+    def returned_resource_type(self, expr):
+        """The type of the resource that a cast or a function of the program gives, or ``None``."""
+        if isinstance(expr, CastNode):
+            returned = expr.target_type
+        elif isinstance(expr, VectorConstructorNode):
+            returned = expr.type_name
+        else:
+            returned = self.function_return_types.get(str(expr.name))
+        known = self.is_sampleable_resource_type(
+            returned
+        ) or self.is_buffer_resource_type(returned)
+        known = known or self.is_storage_image_resource_type(returned)
+        return returned if known else None
 
     def vector_swizzle_type(self, type_name, swizzle):
         scalar_type = self.vector_scalar_type(type_name)

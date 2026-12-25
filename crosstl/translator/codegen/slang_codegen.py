@@ -178,6 +178,7 @@ from .slang_statements import SlangStatementsMixin
 from .slang_storage_instances import lower_slang_storage_instances
 from .slang_structured_atomics import structured_buffer_atomic_location
 from .slang_structured_buffers import SlangStructuredBuffersMixin
+from .slang_texture_arguments import functions_returning_separate_textures
 from .slang_texture_queries import SlangTextureQueriesMixin
 from .slang_texture_sampling import SlangTextureSamplingMixin
 from .slang_unbound_builtins import (
@@ -396,6 +397,7 @@ class SlangCodeGen(
         self.slang_hit_attribute_parameter_types = set()
         self.stage_entry_name_overrides = {}
         self.explicit_sampler_texture_names = set()
+        self.separate_texture_functions = frozenset()
         self.explicit_comparison_sampler_names = set()
         self.identifier_aliases = {}
         self.slang_entry_bindings = SlangEntryBindings(self)
@@ -520,6 +522,7 @@ class SlangCodeGen(
         ast = lower_metal_fragment_interlocks(ast)
         ast = lower_slang_builtin_input_members(ast)
         # Slang textures are separate objects, as in HLSL: a separate CrossGL texture declares the same Texture2D.
+        self.separate_texture_functions = functions_returning_separate_textures(ast)
         ast = canonicalize_separate_textures(ast, plain_for_reads=True)
         ast = lower_slang_storage_instances(ast)
         lower_slang_glsl_ray_interfaces(ast, self)

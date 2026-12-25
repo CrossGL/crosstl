@@ -13,6 +13,7 @@ from ..block_parameters import specialize_block_parameters
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
+from ..descriptor_heaps import lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
@@ -52,6 +53,7 @@ def run(program, report, entry_point=None) -> None:
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
     lower_struct_methods(program, report.target)
+    lower_descriptor_heaps(program, report.target)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
     lower_subgroup_matrices(program, report.target)

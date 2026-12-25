@@ -27,6 +27,7 @@ Resource and Descriptor Type Correspondence"), and DXC emits that layout for thi
 from __future__ import annotations
 
 from ..refusals import VulkanRefusal
+from ..semantics.descriptor_heaps import HEAP_ATTRIBUTE
 from .glsl_hlsl_resources import HlslRegisterOverlapError
 from .spirv_argument_tables import argument_table_index, place_argument_table_slots
 from .spirv_entry_resources import spirv_entry_scope, spirv_entry_scopes_meet
@@ -190,6 +191,32 @@ def _next_free_binding(codegen, descriptor_set, start):
     return binding
 
 
+def _descriptor_heap(node):
+    """The heap (``resource`` or ``sampler``) whose descriptors an array of the program views, or ``None``."""
+    for attr in getattr(node, "attributes", None) or []:
+        if attr.name == HEAP_ATTRIBUTE:
+            return attr.arguments[0].name
+    return None
+
+
+def _place_descriptor_heaps(codegen, nodes):
+    """Give the arrays of each descriptor heap one binding, behind every binding the program states, as DXC does."""
+    slots = {}
+    for heap in ("resource", "sampler"):
+        views = [node for node in nodes if _descriptor_heap(node) == heap]
+        if not views:
+            continue
+        stated = [
+            binding
+            for descriptor_set, binding in codegen.reserved_resource_bindings
+            if descriptor_set == 0
+        ]
+        slot = (0, max(stated, default=-1) + 1)
+        codegen.reserved_resource_bindings.add(slot)
+        slots.update((id(node), slot) for node in views)
+    return slots
+
+
 def _claim_registers(claimed, register, count, name):
     register_class, index, space = register
     for number in range(index, index + count):
@@ -212,6 +239,7 @@ def reserve_hlsl_descriptor_slots(
     stage has its own MSL argument tables). Returns ``{id(node): (set, binding)}``; the bindings are added to
     ``codegen.reserved_resource_bindings``.
     """
+    nodes = list(nodes)
     slots = {}
     deferred = []
     indexed = []
@@ -257,4 +285,5 @@ def reserve_hlsl_descriptor_slots(
             lambda slot: slot in codegen.reserved_resource_bindings,
         )
     )
+    slots.update(_place_descriptor_heaps(codegen, nodes))
     return slots
