@@ -47,6 +47,8 @@ def _substituted(spelling, substitutions):
 def sizeof_call_bytes(generator, func_name, args, target):
     """The byte count of a ``sizeof(type)`` or ``metal_sizeof(type)`` call, ``None`` for any other call.
 
+    In MSL the size of a structure is written as ``sizeof(Name)``.
+
     Raises :class:`SizeofUnsupportedError` for an operand it cannot size.
     """
     layout = SIZEOF_LAYOUTS.get(func_name) if isinstance(func_name, str) else None
@@ -68,4 +70,7 @@ def sizeof_call_bytes(generator, func_name, args, target):
         getattr(generator, "current_generic_function_substitutions", None) or {}
     )
     concrete = _substituted(spelling, substitutions) if substitutions else spelling
+    structures = getattr(generator, "struct_member_types", None) or {}
+    if target == "metal" and layout == "metal" and concrete in structures:
+        return f"sizeof({concrete})"  # MSL's own size of the structure as it is declared here.
     return sizeof_type_bytes(concrete, target=target, layout=layout)
