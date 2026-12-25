@@ -3,6 +3,8 @@
 The expected values are those of the same code compiled as C++.
 """
 
+import re
+
 import pytest
 
 import crosstl
@@ -106,6 +108,23 @@ kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]
 }
 """,
         [1062.875, 11063.375, 1062.0, 11062.5],
+    ),
+    "bytes and shorts that pointers reach": (
+        """
+static int total(thread const uchar* v, int n) { int s = 0; for (int i = 0; i < n; ++i) s += v[i]; return s; }
+static int moved(thread short* v, thread short* w, int n) { if (n > 2) v = w + 1; return v[0]; }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  uchar a[4] = {1, 2, 3, 4}, b[4] = {250, 251, 252, 253}, c[2] = {9, 8};
+  short e[3] = {-1, -2, -3}, f[3] = {7, 8, 9};
+  thread uchar* now = a;
+  if (i > 1) now = b;
+  thread uchar* both[2] = {a, c};
+  both[1] = i & 1 ? b + 1 : c;
+  now[1] += 7;
+  out[i] = total(i & 2 ? a : b, 3) + both[1][0] + now[1] + moved(e, f, int(i));
+}
+""",
+        [770.0, 1012.0, 16.0, 18.0],
     ),
     "a structure tested and kept": (
         """
@@ -313,6 +332,16 @@ def test_other_languages_accept_the_pointers(tmp_path, program, target):
     if validators.available(target):
         verdict = validators.validate(target, code)
         assert verdict.accepted, verdict.log + code
+
+
+def test_metal_keeps_the_width_of_what_a_pointer_reaches(tmp_path):
+    path = tmp_path / "kernel.metal"
+    path.write_text(PROGRAMS["bytes and shorts that pointers reach"][0])
+    code = crosstl.translate(str(path), backend="metal")
+    assert re.findall(r"^ *(\w+) (\w)\[\d\] =", code, re.M) == [
+        *(("uchar", "a"), ("uchar", "b"), ("uchar", "c")),
+        *(("short", "e"), ("short", "f")),
+    ]
 
 
 CUDA = """
