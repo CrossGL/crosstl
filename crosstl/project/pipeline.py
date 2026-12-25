@@ -30428,14 +30428,12 @@ def _translate_project_impl(
                         )
                         keeps_source_bytes = kept_source_bytes(crossgl_ast)
                     else:
-                        with (
-                            recording_helper_specializations() as copies,
-                            recording_kept_source_bytes() as kept,
-                            deferring_undeclared_identifier_refusals() as deferred,
-                        ):
-                            generated_source = translate(
-                                str(translation_input_path), **translate_kwargs
-                            )
+                        with recording_helper_specializations() as copies:
+                            with recording_kept_source_bytes() as kept:
+                                with deferring_undeclared_identifier_refusals() as deferred:
+                                    generated_source = translate(
+                                        str(translation_input_path), **translate_kwargs
+                                    )
                         helper_specializations = copies
                         keeps_source_bytes = bool(kept)
                         undeclared_identifier_refusal = next(iter(deferred), None)
