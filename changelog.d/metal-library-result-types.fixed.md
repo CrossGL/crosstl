@@ -1,0 +1,1 @@
+- Metal: `exp10`, `powr`, `acospi`, `asinpi`, `atanpi`, `atan2pi`, `tanpi` and about twenty other library functions have a type inside other calls, so `rint(exp10(digits) * x)` translates.
