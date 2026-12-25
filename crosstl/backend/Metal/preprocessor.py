@@ -117,6 +117,11 @@ from .namespaced_specialization_bodies import (
 )
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
+from .nested_namespace_names import (
+    names_only_struct_template,
+    qualified_names,
+    with_plain_structure_names,
+)
 from .numeric_limits_constants import (
     fold_numeric_limits_constants,
     numeric_limits_constant_template_names,
@@ -3296,6 +3301,7 @@ class MetalPreprocessor(
         concrete_structs = self._find_concrete_struct_definitions(code)
         namespace_spans = self._find_namespace_spans(code)
         concrete_structs_by_name = {struct.name: struct for struct in concrete_structs}
+        structure_names = qualified_names(self, concrete_structs, namespace_spans)
         owner_contexts: List[
             Tuple[
                 _MetalStructDefinition,
@@ -3395,10 +3401,17 @@ class MetalPreprocessor(
                     self._namespace_at(namespace_spans, i),
                     globally_qualified,
                 )
-                if expected_name not in visible_names:
+                if (
+                    expected_name not in visible_names
+                    and not names_only_struct_template(
+                        self, code, reference_name, expected_name
+                    )
+                ):
                     resume = angle_end + 1
                     continue
-            template_arguments = self._split_top_level_commas(code[j + 1 : angle_end])
+            template_arguments = with_plain_structure_names(
+                self._split_top_level_commas(code[j + 1 : angle_end]), structure_names
+            )
             if self._template_arguments_contain_qualified_struct_alias(
                 template_arguments,
                 set(struct_templates_by_name),
