@@ -549,6 +549,16 @@ class VulkanFunctionBodyOperationMixin:
                 expression_type_ids[result_id] = operands[0]
                 return True
 
+        if result_id and operation == "QuantizeToF16" and len(operands) >= 2:
+            # The value of the nearest binary16 number, which is what a conversion there and back gives.
+            value = self.spirv_assembly_operand_expression(
+                operands[1], expressions, names, decorations, constants
+            )
+            name = self.spirv_type_name(operands[0], types)
+            half = FunctionCallNode(name.replace("float", "half", 1), [value])
+            record_expression(result_id, operands[0], FunctionCallNode(name, [half]))
+            return True
+
         if result_id and operation in self.SPIRV_CORE_FUNCTIONS and len(operands) >= 2:
             arguments = [
                 self.spirv_assembly_operand_expression(

@@ -119,6 +119,8 @@ class SlangStructuredBuffersMixin:
         suffix = 1
         used_names = set(self.user_symbol_names) | set(self.expression_temp_names)
         used_names.update(name for name in self.variable_types if name)
+        # Also those the function declares later.
+        used_names |= self.slang_variable_names
         while candidate in used_names:
             candidate = f"{base_name}_{suffix}"
             suffix += 1

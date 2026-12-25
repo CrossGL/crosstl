@@ -343,6 +343,7 @@ class SlangCodeGen(
         self.hlsl_matrix_orientation = HLSLMatrixOrientation(self)
         self.helper_name_aliases = {}
         self.user_symbol_names = set()
+        self.slang_variable_names = set()
         self.current_function_return_type = None
         self.current_shader_type = None
         self.current_expression_expected_type = None
@@ -593,6 +594,11 @@ class SlangCodeGen(
             self.workgroup_size_constants = SlangWorkgroupSizeConstants(ast)
             self.helper_name_aliases = {}
             self.user_symbol_names = self.collect_user_symbol_names(ast)
+            self.slang_variable_names = {
+                node.name
+                for node in self.walk_ast(ast)
+                if isinstance(node, VariableNode)
+            }
             self.slang_declared_builtin_names = declared_builtin_names(ast)
             self.slang_written_global_names = written_global_names(ast)
             bind_uniform_structures(ast)

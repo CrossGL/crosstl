@@ -33,6 +33,8 @@ HEAD = """; SPIR-V
      %uint_1 = OpConstant %uint 1
      %uint_2 = OpConstant %uint 2
      %uint_3 = OpConstant %uint 3
+     %uint_4 = OpConstant %uint 4
+     %uint_5 = OpConstant %uint 5
      %uint_7 = OpConstant %uint 7
   %minus_two = OpConstant %uint 4294967294
 """
@@ -173,3 +175,104 @@ def test_a_negative_literal_keeps_its_sign_in_a_shift(tmp_path):
 """
     [words] = _results(tmp_path, "vulkan", source, ".cgl", [[1, 0, 0]])
     assert words == [1, 0xFFFFFFFC, 0xFFFFFFFC]
+
+
+@pytest.mark.parametrize(
+    "opcode,expected", [("OpBitFieldUExtract", 255), ("OpBitFieldSExtract", 4294967295)]
+)
+def test_a_field_of_a_constant_is_read_as_the_opcode_says(tmp_path, opcode, expected):
+    body = (
+        MAIN
+        + _element("p", 0)
+        + _element("q", 1)
+        + "%width = OpLoad %uint %p\n"
+        + f"%field = {opcode} %uint %low_byte %uint_0 %width\n"
+        + "OpStore %q %field\n"
+        + END
+    )
+    words = _run(tmp_path, body, [8, 0], types="%low_byte = OpConstant %uint 255")
+    assert words == [8, expected]
+
+
+def test_a_quantized_value_is_the_nearest_half(tmp_path):
+    body = (
+        MAIN
+        + _element("p", 0)
+        + _element("q", 1)
+        + "%bits = OpLoad %uint %p\n"
+        + "%value = OpBitcast %float %bits\n"
+        + "%rounded = OpQuantizeToF16 %float %value\n"
+        + "%back = OpBitcast %uint %rounded\n"
+        + "OpStore %q %back\n"
+        + END
+    )
+    words = _run(tmp_path, body, [0x3F800100, 0], types="%float = OpTypeFloat 32")
+    assert words == [0x3F800100, 0x3F800000]
+
+
+@pytest.mark.parametrize("target", ["vulkan", "directx"])
+def test_a_cast_of_128_bits_keeps_the_order_of_the_words(tmp_path, target):
+    body = (
+        MAIN
+        + "".join(
+            _element(f"p{i}", i) + f"%w{i} = OpLoad %uint %p{i}\n" for i in range(4)
+        )
+        + _element("q", 4)
+        + _element("r", 5)
+        + "%words4 = OpCompositeConstruct %v4uint %w0 %w1 %w2 %w3\n"
+        + "%longs = OpBitcast %v2ulong %words4\n"
+        + "%second = OpCompositeExtract %ulong %longs 1\n"
+        + "%shifted = OpShiftRightLogical %ulong %second %uint_1\n"
+        + "%low = OpUConvert %uint %shifted\n"
+        + "OpStore %q %low\n"
+        + "%again = OpBitcast %v4uint %longs\n"
+        + "%third = OpCompositeExtract %uint %again 2\n"
+        + "OpStore %r %third\n"
+        + END
+    )
+    words = _run(
+        tmp_path,
+        body,
+        [1, 2, 4, 5, 0, 0],
+        target,
+        types="%ulong = OpTypeInt 64 0\n%v2ulong = OpTypeVector %ulong 2\n"
+        "%v4uint = OpTypeVector %uint 4",
+        capabilities="OpCapability Int64",
+    )
+    assert words == [1, 2, 4, 5, 0x80000002, 4]
+
+
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "wgsl"])
+def test_the_bits_of_a_call_are_not_converted(tmp_path, target):
+    source = """shader S {
+    layout(set = 0, binding = 0) buffer B { uint d[]; };
+    compute {
+        layout(local_size_x = 1) in;
+        void main() {
+            uint value = d[0];
+            d[1] = asuint(findMSB(value));
+            d[2] = uint(asint(atomicAdd(d[3], 1u)) + 1);
+            d[4] = asuint(bitCount(value) - 40);
+        }
+    }
+}
+"""
+    [words] = _results(tmp_path, target, source, ".cgl", [[256, 0, 0, 4, 0]])
+    assert words == [256, 8, 5, 5, 0xFFFFFFFF - 38]
+
+
+def test_the_result_of_an_atomic_takes_no_later_name(tmp_path):
+    source = """shader S {
+    layout(set = 0, binding = 0) buffer B { uint d[]; };
+    compute {
+        layout(local_size_x = 1) in;
+        void main() {
+            uint first = atomicAdd(d[0], 1u) + 1u;
+            uint cgl_atomicAdd_original = first + 2u;
+            d[1] = cgl_atomicAdd_original;
+        }
+    }
+}
+"""
+    [words] = _results(tmp_path, "slang", source, ".cgl", [[4, 0]])
+    assert words == [5, 7]

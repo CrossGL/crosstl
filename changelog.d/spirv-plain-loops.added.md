@@ -1,0 +1,1 @@
+- SPIR-V modules from slangc and glslang come out with plain loops and `if`/`else`: a `switch` that has nothing but a `default`, which these compilers wrap around bodies with early exits, is written as the statements in it. `OpQuantizeToF16` and `OpBitcast` between four 32-bit and two 64-bit components are read.

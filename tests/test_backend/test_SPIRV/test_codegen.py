@@ -8084,7 +8084,7 @@ def test_spirv_tools_quantize_to_f16_codegen_reparse():
     parse_crossgl(generated_code)
     assert "float inputValue @input @location(0);" in generated_code
     assert "float color @output @location(0);" in generated_code
-    assert "color = spirvQuantizeToF16(inputValue);" in generated_code
+    assert "color = float(half(inputValue));" in generated_code
     assert "color = quantized;" not in generated_code
     assert "OpQuantizeToF16" not in generated_code
     assert "Unhandled statement type" not in generated_code
