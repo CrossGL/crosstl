@@ -183,14 +183,14 @@ def check_type_declaration_order(instructions):
 
 # The literal operands of each scalar, vector and matrix type declaration (SPIR-V specification, type-declaration
 # instructions), after the <id> operand that comes first: (count of leading <id> operands, then the values each
-# literal may take). Integer widths beyond 8, 16, 32 and 64 need SPV_INTEL_arbitrary_precision_integers, vectors of
-# 8 or 16 components need the Vector16 capability, and a matrix has 2, 3 or 4 columns. OpTypeFloat takes a width of
+# literal may take). Integer widths beyond 8, 16, 32 and 64 need SPV_INTEL_arbitrary_precision_integers, a vector of
+# more than 4 components needs the LongVectorEXT or Vector16 capability, and a matrix has 2, 3 or 4 columns. OpTypeFloat takes a width of
 # 16, 32 or 64, and one with a floating-point encoding operand, such as Float8E4M3EXT, may also be 8 bits wide.
 _TYPE_LITERALS = {
     "OpTypeVoid": (0, ()),
     "OpTypeBool": (0, ()),
     "OpTypeInt": (0, ({8, 16, 32, 64}, {0, 1})),
-    "OpTypeVector": (1, ({2, 3, 4, 8, 16},)),
+    "OpTypeVector": (1, (range(2, 1025),)),
     "OpTypeMatrix": (1, ({2, 3, 4},)),
 }
 _FLOAT_WIDTHS = {1: {16, 32, 64}, 2: {8, 16, 32, 64}}

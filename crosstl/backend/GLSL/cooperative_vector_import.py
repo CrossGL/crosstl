@@ -1,4 +1,4 @@
-"""GLSL's cooperative vectors (GL_NV_cooperative_vector) as CrossGL's.
+"""GLSL's cooperative vectors (GL_NV_cooperative_vector) and long vectors (GL_EXT_long_vector) as CrossGL's.
 
 ``coopvecNV<T, N>`` becomes ``CoopVec<T, N>``, whose operators, constructors and functions of the elements are GLSL's.
 The functions of the extension write their result through their first argument; CrossGL's return it::
@@ -7,7 +7,7 @@ The functions of the extension write their result through their first argument; 
     coopVecMatMulNV(r, v, type, matrix, ...); r = coopVecMatMulPacked<T, M>(v, type, K, &matrix[0], ...);
     v.length()                                N
 
-Constants of the extension become the enumeration members they stand for.
+``vector<T, N>`` with more than four elements becomes the same type. Constants of the extension become the enumeration members they stand for.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from .OpenglAst import (
 
 __all__ = ["GlslCooperativeVectorError", "import_cooperative_vectors"]
 
-_SOURCE_TYPE = re.compile(r"^coopvecNV<(.*)>$")
+_SOURCE_TYPE = re.compile(r"^(coopvecNV|vector)<(.*)>$")
 _VECTOR = "CoopVec<"
 _CONSTANTS = {
     **{f"gl_ComponentType{name}NV": number for number, name in COMPONENT_TYPES.items()},
@@ -71,10 +71,13 @@ class _VectorImport(_Import):
         match = _SOURCE_TYPE.match(text.strip())
         if match is None:
             return None
-        element, _, count = match.group(1).partition(",")
+        element, _, count = match.group(2).partition(",")
         if not count:
             raise GlslCooperativeVectorError(f"the type '{text}' has no length")
-        return f"{_VECTOR}{element.strip()},{self.integer(count, text)}>"
+        length = int(self.integer(count, text))
+        if match.group(1) == "vector" and length <= 4:
+            return f"vector<{element.strip()},{length}>"
+        return f"{_VECTOR}{element.strip()},{length}>"
 
     def refuse_size(self, text, owner):
         raise GlslCooperativeVectorError(

@@ -1055,12 +1055,7 @@ def keep_barriers_in_step(program, target) -> int:
         for function in overloads
     ):
         return 0
-    functions = {
-        id(entry): (entry, _uniform_parameters(entry)) for _, entry, _, _ in kernels
-    }
-    for _, _, helpers, _ in kernels:
-        for function in helpers:
-            functions.setdefault(id(function), (function, ()))
+    functions = workgroup_parameters(facts, kernels)
     changed = 0
     for function, uniform in functions.values():
         if (
@@ -1092,6 +1087,60 @@ def _uniform_parameters(entry):
             attribute.name in _UNIFORM_INPUTS
             for attribute in parameter.attributes or []
         )
+    }
+
+
+def workgroup_parameters(facts, kernels):
+    """Each function of ``kernels``, by its id, with the parameters that hold one value in the workgroup.
+
+    Such a parameter of a helper gets an argument with one value in every call.
+    """
+    found = {
+        id(entry): (entry, _uniform_parameters(entry)) for _, entry, _, _ in kernels
+    }
+    for _, _, helpers, _ in kernels:
+        for function in helpers:
+            known = _unwritten_parameters(facts, function)
+            found.setdefault(id(function), (function, known))
+    changed = True
+    while changed:
+        changed = False
+        for caller, uniform in found.values():
+            if caller is None or not facts.synchronizes(caller.body):
+                continue
+            values = _Uniformity(facts, caller, uniform)
+            for node in _nodes(caller.body):
+                if not isinstance(node, A.FunctionCallNode):
+                    continue
+                for function in facts.functions.get(call_name(node), ()):
+                    known = found.get(id(function), (None, ()))[1]
+                    for parameter, argument in zip(function.parameters, node.arguments):
+                        if parameter.name in known and not values.value(argument):
+                            known.discard(parameter.name)
+                            changed = True
+    return found
+
+
+def _unwritten_parameters(facts, function):
+    """The parameters of ``function`` that are plain values it never changes, where it reaches a barrier."""
+    if (
+        len(facts.functions.get(function.name, ())) != 1
+        or function.body is None
+        or not facts.synchronizes(function.body)
+    ):
+        return set()
+    changed = {_root(_written(node)) for node in _nodes(function.body)}
+    for node in _nodes(function.body):
+        if isinstance(node, A.FunctionCallNode):
+            changed.update(map(_root, facts.written_arguments(node)))
+        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            changed.add(_root(node.operand))
+    return {
+        parameter.name
+        for parameter in function.parameters or []
+        if isinstance(parameter.param_type, (A.PrimitiveType, A.VectorType))
+        and "out" not in "".join(_qualifiers(parameter))
+        and parameter.name not in changed
     }
 
 

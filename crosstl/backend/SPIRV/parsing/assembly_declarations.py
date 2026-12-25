@@ -96,12 +96,17 @@ class VulkanAssemblyDeclarationMixin:
             }
         elif result_id and opcode == "OpTypeVector" and len(operands) >= 2:
             component_type = self.spirv_type_name(operands[0], types)
-            types[result_id] = {
-                "kind": "vector",
-                "name": self.spirv_vector_type_name(component_type, operands[1]),
-                "component_type": operands[0],
-                "component_count": operands[1],
-            }
+            if int(operands[1], 0) > 4:
+                types[result_id] = cooperative_vector_type(
+                    opcode, component_type, int(operands[1], 0), operands
+                )
+            else:
+                types[result_id] = {
+                    "kind": "vector",
+                    "name": self.spirv_vector_type_name(component_type, operands[1]),
+                    "component_type": operands[0],
+                    "component_count": operands[1],
+                }
         elif result_id and opcode in VECTOR_TYPES and len(operands) >= 2:
             types[result_id] = cooperative_vector_type(
                 opcode,

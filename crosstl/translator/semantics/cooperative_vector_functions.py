@@ -6,6 +6,7 @@ A form names the parameters and gives the value of one element, where ``T`` is t
 from __future__ import annotations
 
 __all__ = [
+    "COMPARING_FUNCTIONS",
     "COMPARISONS",
     "ELEMENTWISE",
     "OPERATORS",
@@ -53,6 +54,15 @@ ELEMENTWISE = {
     "mod": ("ab", "a - b * floor(a / b)"),
     "rcp": ("a", "T(1.0) / a"),
     "smoothstep": ("abc", "smoothstep(a, b, c)"),
+}
+# GLSL's names for them.
+COMPARING_FUNCTIONS = {
+    "equal": "==",
+    "greaterThan": ">",
+    "greaterThanEqual": ">=",
+    "lessThan": "<",
+    "lessThanEqual": "<=",
+    "notEqual": "!=",
 }
 # The functions whose value is a vector of ``bool``.
 PREDICATES = {name: ("a", f"{name}(a)") for name in ("isnan", "isinf", "isfinite")}

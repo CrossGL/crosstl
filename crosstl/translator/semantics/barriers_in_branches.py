@@ -18,25 +18,30 @@ the barrier and opens it again behind it::
     workgroupBarrier();
     if (taken) { sum += shared[at + 1]; }
 
-The invocations outside the branch only wait. A branch stays as it is if its condition has one value in the workgroup,
-if a barrier is deeper inside it than another branch of the same kind, or if a statement leaves the branch.
+A loop around a barrier runs as often for every invocation, so its header must have one value in the workgroup and must
+not depend on what the branch computes. The invocations outside the branch only wait. A branch stays as it is if its
+condition has one value in the workgroup, if a function it calls holds the barrier, or if a statement leaves it.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from .builtin_input_reads import stage_entries
 from .exits_before_barriers import TARGETS as _WITHOUT_EXITS
 from .exits_before_barriers import (
     _branches,
     _jumps,
     _names,
+    _nodes,
     _Program,
     _returns,
+    _root,
     _statements,
-    _uniform_parameters,
     _Uniformity,
+    _written,
+    workgroup_parameters,
 )
-from .hub_types import iter_functions
+from .rewrite import clone
 from .static_locals import zero_value
 
 __all__ = ["share_barriers_in_branches"]
@@ -49,92 +54,156 @@ def share_barriers_in_branches(program, target) -> int:
     """Close and reopen the branches of ``program`` around the barriers in them; returns how many changed."""
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
+    kernels = [entry for entry in stage_entries(program) if entry[0] == "compute"]
     facts = _Program(program)
+    if not kernels or not facts.synchronizing:
+        return 0
     changed = 0
-    for function in iter_functions(program):
-        if not isinstance(function.body, A.BlockNode) or not facts.synchronizes(
-            function.body
+    for function, uniform in workgroup_parameters(facts, kernels).values():
+        if (
+            isinstance(function, A.FunctionNode)
+            and isinstance(function.body, A.BlockNode)
+            and facts.synchronizes(function.body)
         ):
-            continue
-        values = _Uniformity(facts, function, _uniform_parameters(function))
-        changed += _Branches(facts, values, function).block(function.body)
+            changed += _Branches(facts, function, uniform).block(function.body)
     return changed
 
 
+class _Unreachable(Exception):
+    """A barrier that the invocations outside the branch cannot reach."""
+
+
 class _Branches:
-    def __init__(self, facts, values, function):
-        self.facts, self.values = facts, values
-        self.names = _names(function.body) | values.locals | values.varying
+    def __init__(self, facts, function, uniform):
+        self.facts, self.function, self.uniform = facts, function, uniform
+        self.values = _Uniformity(facts, function, uniform)
+        self.names = _names(function.body) | self.values.locals | self.values.varying
         self.names |= {parameter.name for parameter in function.parameters or []}
 
     def block(self, block):
-        """Rewrite the statements of ``block``, inner branches first; returns how many branches changed."""
+        """Rewrite the statements of ``block``, outer branches first; returns how many branches changed."""
         changed, result = 0, []
         statements = _statements(block)
-        for statement in statements:
-            for inner in _branches(statement):
-                if inner and self.facts.synchronizes(inner):
-                    changed += self.block(inner)
-            made = self.opened(statement)
+        for position, statement in enumerate(statements):
+            made = self.opened(statement, statements, position)
+            if made is None:
+                for inner in _branches(statement):
+                    if inner and self.facts.synchronizes(inner):
+                        changed += self.block(inner)
             changed += made is not None
-            result += [statement] if made is None else made
+            result.append(statement if made is None else made)
         statements[:] = result
         return changed
 
-    def opened(self, statement):
-        """The statements in place of the branch ``statement``, or ``None`` where it stays."""
+    def opened(self, statement, statements, position):
+        """The block in place of the branch ``statement``, or ``None`` where it stays."""
         if (
             not isinstance(statement, A.IfNode)
             or statement.else_if_bodies
+            or not self.facts.synchronizes(_statements(statement.then_branch))
+            or self.facts.synchronizes(_statements(statement.else_branch))
             or self.values.value(statement.condition)
         ):
             return None
-        body = _statements(statement.then_branch)
-        barriers = [item for item in body if self.facts.is_barrier(item)]
-        others = [item for item in body if not self.facts.is_barrier(item)]
-        if (
-            not self.facts.synchronizes(barriers)
-            or self.facts.synchronizes([*others, *_statements(statement.else_branch)])
-            or any(_returns(item) or _jumps(item) for item in body)
-        ):
+        names, outside = set(self.names), self.values
+        body = clone(statement.then_branch)
+        # Which values the branch has in common, if every invocation takes it.
+        statements[position] = body
+        self.values = _Uniformity(self.facts, self.function, self.uniform)
+        self.computed = _computed(body)
+        try:
+            taken = self.unique("taken")
+            made = self.guarded(_statements(body), taken, statement.else_branch)
+            flag = A.VariableNode(
+                taken, A.PrimitiveType("bool"), initial_value=statement.condition
+            )
+            return A.BlockNode([flag, *made])
+        except _Unreachable:
+            self.names = names
             return None
-        taken = self.unique("taken")
-        declared, segments = [], [[]]
+        finally:
+            statements[position], self.values = statement, outside
+
+    def guarded(self, body, taken, otherwise=None):
+        """The statements of ``body`` for the invocations that ``taken`` names, and its barriers for all."""
+        declared, result, segment = [], [], []
+        elsewhere = _names(_statements(otherwise))
+
+        def close():
+            nonlocal otherwise, segment
+            if segment or otherwise is not None:
+                condition = A.IdentifierNode(taken)
+                result.append(A.IfNode(condition, A.BlockNode(segment), otherwise))
+            segment, otherwise = [], None
+
         for item in body:
-            if self.facts.is_barrier(item):
-                segments += [item, []]
+            if self.facts.synchronizes([item]):
+                close()
+                result += self.shared(item, taken)
+            elif _returns(item) or _jumps(item):
+                raise _Unreachable
             elif isinstance(item, A.VariableNode):
-                moved = self.moved(item)
-                if moved is None:
-                    return None
+                segment += self.moved(item)
                 declared.append(item)
-                segments[-1] += moved
             else:
-                segments[-1].append(item)
-        if {item.name for item in declared} & _names(
-            _statements(statement.else_branch)
-        ):
-            return None  # The other branch means another variable of that name.
+                segment.append(item)
+        if {item.name for item in declared} & elsewhere:
+            raise _Unreachable  # The other branch means another variable of that name.
+        close()
         for item in declared:
             item.initial_value = zero_value(item.var_type)
             item.qualifiers = [
                 q for q in item.qualifiers or [] if str(q) not in _CONSTANT
             ]
             item.is_mutable = True
-        boolean = A.PrimitiveType("bool")
-        result = [
-            A.VariableNode(taken, boolean, initial_value=statement.condition),
-            *declared,
-        ]
-        otherwise = statement.else_branch
-        for segment in segments:
-            if not isinstance(segment, list):
-                result.append(segment)
-            elif segment or otherwise is not None:
-                condition = A.IdentifierNode(taken)
-                result.append(A.IfNode(condition, A.BlockNode(segment), otherwise))
-                otherwise = None
-        return [A.BlockNode(result)]
+        return [*declared, *result]
+
+    def shared(self, item, taken):
+        """The statements in place of ``item``, which holds a barrier."""
+        if self.facts.is_barrier(item):
+            return [item]
+        if isinstance(item, A.BlockNode):
+            return [A.BlockNode(self.guarded(item.statements, taken))]
+        if isinstance(item, A.IfNode) and not item.else_if_bodies:
+            if self.facts.synchronizes(_statements(item.else_branch)):
+                raise _Unreachable
+            inner = self.unique("taken")
+            both = A.BinaryOpNode(A.IdentifierNode(taken), "&&", item.condition)
+            flag = A.VariableNode(inner, A.PrimitiveType("bool"), initial_value=both)
+            otherwise = item.else_branch
+            if otherwise is not None:
+                otherwise = A.BlockNode(
+                    [A.IfNode(A.IdentifierNode(taken), otherwise, None)]
+                )
+            made = self.guarded(_statements(item.then_branch), inner, otherwise)
+            return [A.BlockNode([flag, *made])]
+        if isinstance(item, A.ForNode) and self.counts(item):
+            made = self.guarded(_statements(item.body), taken)
+            item.body = A.BlockNode(made)
+            return [item]
+        raise _Unreachable
+
+    def counts(self, loop):
+        """Whether every invocation can run the header of ``loop`` and finds the same number of rounds."""
+        counter = loop.init
+        if (
+            not isinstance(counter, A.VariableNode)
+            or counter.name in _computed(loop.body)
+            or not self.values.value(counter.initial_value)
+            or not self.values.value(loop.condition)
+            or counter.name not in _names(loop.condition)
+        ):
+            return False
+        update = getattr(loop.update, "expression", loop.update)
+        written = _written(update)
+        step = getattr(update, "value", None)
+        read = _names([counter.initial_value, loop.condition, step])
+        return (
+            isinstance(written, A.IdentifierNode)
+            and written.name == counter.name
+            and self.values.value(step)
+            and not (read - {counter.name}) & self.computed
+        )
 
     def moved(self, declaration):
         """The assignments that ``declaration`` leaves behind when its variable is declared before the branch."""
@@ -144,7 +213,7 @@ class _Branches:
             or getattr(declared, "name", None) == "auto"
             or isinstance(declared, (A.PointerType, A.ReferenceType, A.ArrayType))
         ):
-            return None
+            raise _Unreachable
         if value is None:
             return []
         place = A.IdentifierNode(declaration.name)
@@ -157,3 +226,18 @@ class _Branches:
             name = f"{base}_{count}"
         self.names.add(name)
         return name
+
+
+def _computed(body):
+    """The names that ``body`` declares, writes or hands to a function by reference."""
+    found = set()
+    for node in _nodes(body):
+        if isinstance(node, A.VariableNode):
+            found.add(node.name)
+        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            found.add(_root(node.operand))
+        elif isinstance(node, A.FunctionCallNode):
+            found.update(map(_root, node.arguments))
+        else:
+            found.add(_root(_written(node)))
+    return found - {None}

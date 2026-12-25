@@ -30,6 +30,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from . import cooperative_vector_helpers as helpers
 from .cooperative_vector_functions import (
+    COMPARING_FUNCTIONS,
     COMPARISONS,
     ELEMENTWISE,
     OPERATORS,
@@ -512,6 +513,9 @@ class _Lowering:
             mask = self.kind(arguments[2])
             if mask is not None and mask.element == "bool":
                 return self.chosen(arguments[2], arguments[1], arguments[0], node)
+        if name in COMPARING_FUNCTIONS and len(arguments) == 2:
+            left, right = arguments
+            return self.binary(A.BinaryOpNode(left, COMPARING_FUNCTIONS[name], right))
         if name in REINTERPRETATIONS and len(arguments) == 1:
             result = self.vector_of(REINTERPRETATIONS[name], vector.count)
             if vector.component not in ("Float32", "SignedInt32", "UnsignedInt32"):
@@ -560,6 +564,11 @@ class _Lowering:
         stages = list(program_stages(self.program))
         return f"stage{next(i for i, s in enumerate(stages) if s is self.stage)}"
 
+    def names(self):
+        """The names of the variables that functions made here would hide."""
+        own = getattr(self.stage, "local_variables", None) or []
+        return {*self.globals, *(getattr(variable, "name", None) for variable in own)}
+
     def helper(self, name, source, *arguments, own=False):
         """The name of the function that ``source`` writes; ``name`` says what it does.
 
@@ -567,7 +576,7 @@ class _Lowering:
         """
         name = PREFIX + name
         if name not in self.helpers:
-            text = _with_buffers(source(name, *arguments))
+            text = _with_buffers(source(name, *arguments), self.names())
             function = parse_helper_function(text)
             self.helpers[name] = (function, self.stage if own else None)
         return name
@@ -1102,12 +1111,11 @@ def _with_element(value, letter):
     return _replace_word(value, letter, f"{letter}.values[i]")
 
 
-def _with_buffers(text):
-    """``text`` with the names of its buffers; a parameter or variable of such a name gets another one."""
-    for name in sorted(set(re.findall(rf"\b{_BUFFER}(\w+)", text))):
+def _with_buffers(text, taken):
+    """``text`` with the names of its buffers; a parameter or variable with a name in ``taken`` gets another one."""
+    for name in taken.intersection(re.findall(r"(?<!\.)\b\w+", text)):
         text = re.sub(rf"(?<![.\w]){name}\b", f"{name}_1", text)
-        text = _replace_word(text, _BUFFER + name, name)
-    return text
+    return re.sub(rf"\b{_BUFFER}(\w+)", r"\1", text)
 
 
 def _with_type(value, element):
