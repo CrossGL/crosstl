@@ -158,6 +158,7 @@ class MetalProgramRenderingMixin:
             if isinstance(function, FunctionNode) and function.name
         }
         self.user_function_overloads_by_name = {}
+        self.runtime_names_by_function = {}
         for function in effective_functions:
             if isinstance(function, FunctionNode) and function.name:
                 self.user_function_overloads_by_name.setdefault(
