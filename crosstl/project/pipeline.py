@@ -21512,7 +21512,8 @@ def _unresolved_metal_template_placeholders_in_type(
             return token.split("_")[1:]
         parts: list[str] = []
         for argument in specialization[1]:
-            for part in re.findall(identifier_pattern, str(argument)):
+            # ``Mode::Max`` names an enumerator, not a template parameter ``Max``.
+            for part in re.findall(rf"(?<!::)\b{identifier_pattern}", str(argument)):
                 if part in concrete_names and part in registry:
                     parts.extend(embedded_parts(part, depth + 1))
                 else:

@@ -91,3 +91,40 @@ kernel void run(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]
 }
 """
     assert "WaveActiveMax" in _translate(tmp_path, source, "directx")
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_an_overload_without_a_pack_is_chosen_for_one_argument(tmp_path, target):
+    source = """
+template <typename T>
+inline int total(T value) { return int(value); }
+template <typename T, typename... Rest>
+inline int total(T value, Rest... rest) { return int(value) + total(rest...); }
+template <typename... Values>
+inline int all(Values... values) { return total(values...); }
+kernel void run(device int* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  o[i] = all(1.5f) + all(2, 3u, 4.0f);
+}
+"""
+    _translate(tmp_path, source, target)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_short_enumerator_names_are_template_arguments(tmp_path, target):
+    source = """
+enum class Mode { SUM = 0, MAX };
+template <Mode M, typename T>
+struct Init { inline T operator()() { return 0; } };
+template <typename T>
+struct Init<Mode::MAX, T> { inline T operator()() { return T(-7); } };
+template <Mode M, typename T>
+void store(device T* o, uint i) { Init<M, T> init; o[i] = init(); }
+kernel void run(device float* o [[buffer(0)]], constant Mode& mode [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+  switch (mode) {
+    case Mode::SUM: store<Mode::SUM>(o, i); break;
+    case Mode::MAX: store<Mode::MAX>(o, i); break;
+  }
+}
+"""
+    assert "7" in _translate(tmp_path, source, target)
