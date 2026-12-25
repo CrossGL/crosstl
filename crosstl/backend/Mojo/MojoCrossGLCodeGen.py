@@ -9,6 +9,11 @@ from ..import_refusals import ImportRefusalMixin, MojoImportRefused
 from .mojo_arrays import is_array_type_text, materialized_value, mojo_array_type
 from .mojo_atomics import ATOMIC_RULES, pointed_memory
 from .mojo_bit_functions import BIT_RULES
+from .mojo_floor_division import (
+    floor_division,
+    floor_division_assignment,
+    non_negative_names,
+)
 from .mojo_generic_functions import generic_types
 from .mojo_group_functions import GROUP_RULES, GROUP_VALUES
 from .mojo_library_calls import MojoLibraryCalls
@@ -219,6 +224,8 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         self.force_typed_declarations = False
         # The CrossGL type parameters of the function being rendered, by the Mojo type text each stands for.
         self.generic_type_names = {}
+        # The locals of that function that never hold a negative value (mojo_floor_division.py).
+        self.non_negative_locals = frozenset()
         self.scoped_value_names = []
         self.reset_value_types(None)
         self.reset_library_calls(None)
@@ -955,6 +962,8 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         previous_function_name = self.current_function_name
         previous_force_typed_declarations = self.force_typed_declarations
         previous_generic_types = self.generic_type_names
+        previous_non_negative = self.non_negative_locals
+        self.non_negative_locals = non_negative_names(self, func)
         self.current_function_is_mojo_gpu_kernel = is_selected_gpu_kernel
         self.current_function_is_stage_entry = stage_entry and func.name != "main"
         self.current_function_name = func.name
@@ -1053,6 +1062,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             self.current_function_is_stage_entry = previous_stage_entry
             self.current_function_name = previous_function_name
             self.generic_type_names = previous_generic_types
+            self.non_negative_locals = previous_non_negative
             self.force_typed_declarations = previous_force_typed_declarations
 
         code += f"{indent_str}}}\n\n"
@@ -1367,6 +1377,9 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         self.add_scoped_value_name(name)
 
     def generate_assignment(self, node):
+        divided = floor_division_assignment(self, node)
+        if divided is not None:
+            return divided
         left = self.generate_expression(node.left)
         right = self.generate_expression(node.right)
         op = self.map_operator(node.operator if hasattr(node, "operator") else "=")
@@ -1714,6 +1727,9 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         elif isinstance(expr, AssignmentNode):
             return self.generate_assignment(expr)
         elif isinstance(expr, BinaryOpNode):
+            divided = floor_division(self, expr)
+            if divided is not None:
+                return divided
             comparison = whole_vector_comparison(self, expr)
             if comparison is not None:
                 return comparison

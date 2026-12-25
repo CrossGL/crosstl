@@ -27,15 +27,24 @@ def fresh_memo():
         ("((4))", "4"),
         ("( 0x10u )", "0x10u"),
         ("(true)", "true"),
-        # Grouping stays when the parenthesized argument is not a literal.
-        ("(2 > 2)", "(2>2)"),
+        # An expression over literals is its value, as in C++.
+        ("(2 > 2)", "false"),
+        ("(3 - 1) * 4", "8"),
+        ("-7 / 2", "-3"),
+        ("1 ? 2 : 3", "2"),
+        # Nothing an int does not hold exactly, and no unsigned wrap.
+        ("1 << 31", "1<<31"),
+        ("0u - 1", "0u - 1"),
+        ("4 / 0", "4 / 0"),
+        # Grouping stays when the parenthesized argument names something.
+        ("(N > 2)", "(N>2)"),
         ("(a) + (b)", "(a)+(b)"),
         ("()", "()"),
         ("T /* element */ , 4 // count", "T,4"),
         ("", ""),
     ],
 )
-def test_spellings_normalize_as_before(spelling, normalized):
+def test_spellings_normalize(spelling, normalized):
     preprocessor = MetalPreprocessor()
     assert preprocessor._normalize_template_argument_text(spelling) == normalized
     # The memoized answer is the computed one, for any preprocessor.

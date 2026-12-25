@@ -201,3 +201,31 @@ def test_wgsl_members_of_a_glsl_block_take_the_locations_of_the_block(tmp_path):
         if shutil.which(command[0]):
             ran = subprocess.run(command, capture_output=True, text=True, timeout=120)
             assert ran.returncode == 0, ran.stderr + wgsl
+
+
+def test_shared_functions_are_read_once(tmp_path, monkeypatch):
+    """Each entry point sees every function of the program: reading them per entry point is quadratic."""
+    from crosstl.translator.semantics import nested_stage_interfaces as module
+
+    helpers = "".join(f"float h{i}(float a) {{ return a; }}\n" for i in range(8))
+    kernels = "".join(
+        f"kernel void k{i}(device float* o [[buffer(0)]]) {{ o[0] = h{i}(o[1]); }}\n"
+        for i in range(8)
+    )
+    source = tmp_path / "many.metal"
+    source.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct In { float2 uv; }; struct V { float4 p [[position]]; In in; };\n"
+        "vertex V vs(uint i [[vertex_id]]) { V v; v.p = float4(i); v.in.uv = float2(i); return v; }\n"
+        + helpers
+        + kernels,
+        encoding="utf-8",
+    )
+    walked = []
+    walk = module._walk
+    monkeypatch.setattr(
+        module, "_walk", lambda node: (walked.append(id(node)), walk(node))[1]
+    )
+    crosstl.translate(str(source), "vulkan", format_output=False)
+    assert 0 < len(walked) <= 2 * len(set(walked))
+    assert len(walked) < 40
