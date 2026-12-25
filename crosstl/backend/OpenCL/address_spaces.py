@@ -143,7 +143,9 @@ def resolve_address_space_functions(program) -> int:
     def resolved(value, spaces, in_fence=False):
         nonlocal count
         if isinstance(value, str):
-            return value if in_fence else _FLAGS.get(value, value)
+            if in_fence or value not in _FLAGS:
+                return value
+            return _FLAGS[value]
         if isinstance(value, list):
             value[:] = [resolved(item, spaces, in_fence) for item in value]
         elif isinstance(value, tuple):
