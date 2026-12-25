@@ -267,6 +267,14 @@ def test_function_scope_workgroup_variables_move_to_module_scope(tmp_path):
     _validate(tmp_path, output)
 
 
+def test_shared_floats_with_atomics_are_words_that_a_loop_exchanges(tmp_path):
+    output = _translate(tmp_path, "gf = 0.5; atomicAdd(gf, 1.0); b.head = uint(gf);")
+    assert "var<workgroup> gf: atomic<u32>;" in output
+    assert "atomicCompareExchangeWeak" in output
+    assert "atomicStore(&gf, bitcast<u32>(" in output
+    _validate(tmp_path, output)
+
+
 @pytest.mark.parametrize(
     "body, helpers, reason",
     [
