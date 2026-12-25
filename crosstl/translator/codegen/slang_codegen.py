@@ -187,7 +187,7 @@ from .slang_texture_queries import SlangTextureQueriesMixin
 from .slang_texture_sampling import SlangTextureSamplingMixin
 from .slang_unbound_builtins import (
     declared_builtin_names,
-    slang_unbound_builtin_refusal,
+    slang_unbound_builtin,
 )
 from .slang_value_types import SlangValueTypesMixin
 from .slang_varying_locations import (
@@ -1799,7 +1799,7 @@ class SlangCodeGen(
             # ``identifier_aliases`` holds the stage system values an entry renames; other names keep theirs.
             name = renamed(self.identifier_aliases, node.name)
             if name == node.name:
-                refusal = slang_unbound_builtin_refusal(self, name)
+                refusal = slang_unbound_builtin(self, name)
                 if refusal is not None:
                     return refusal
             return signed_specialization_read(node, name)

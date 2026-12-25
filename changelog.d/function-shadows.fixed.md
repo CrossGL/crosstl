@@ -1,1 +1,1 @@
-- A variable or argument named like a function that is called beside it, as `float max` beside `metal::max(max, 1.0f)`, gets another name in every target. Compilers read the call as one of the variable.
+- A variable or argument named like a function that is called beside it, as `float max` beside `metal::max(max, 1.0f)`, gets another name in every target; GLSL output did so before. Compilers read the call as one of the variable.

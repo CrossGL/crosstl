@@ -19,11 +19,14 @@ from .scoped_walk import program_stages
 
 __all__ = ["rename_function_shadows"]
 
-# CrossGL keeps the names of its source, and SPIR-V refers to variables and functions by number.
-_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "vulkan", "spirv"})
-_MODULE_ARGUMENTS = frozenset({"opengl", "slang", "webgl", "wgsl"})
+# CrossGL keeps the names of its source, SPIR-V refers to variables and functions by number, and the GLSL generator
+# renames such variables itself (:mod:`..codegen.glsl_builtin_function_names`).
+_KEEPING_TARGETS = frozenset(
+    {"", "cgl", "crossgl", "opengl", "spirv", "vulkan", "webgl"}
+)
+_MODULE_ARGUMENTS = frozenset({"slang", "wgsl"})
 # Targets in which a variable is not visible in its own initializer.
-_LATE_NAMES = frozenset({"opengl", "webgl", "wgsl"})
+_LATE_NAMES = frozenset({"wgsl"})
 # Functions that a generator may write under another name.
 _SPELLED = {
     "fmax": ("max",),

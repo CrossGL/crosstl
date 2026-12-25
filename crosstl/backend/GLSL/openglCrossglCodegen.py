@@ -282,6 +282,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         "gl_PointSize": "float",
         "gl_ClipDistance": "float",
         "gl_CullDistance": "float",
+        "gl_Layer": "int",
+        "gl_ViewportIndex": "int",
+        "gl_PrimitiveShadingRateEXT": "int",
     }
     VERTEX_BUILTIN_ARRAY_OUTPUTS = {"gl_ClipDistance", "gl_CullDistance"}
     BUILTIN_INTERFACE_BLOCK_NAMES = {"gl_PerVertex"}
