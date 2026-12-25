@@ -416,6 +416,10 @@ class _Program:
                 found.append(reached - {_NULL})
         for node in function.calls:
             callee = self.called(node)
+            for name, argument in callee.pointer_arguments(node) if callee else ():
+                reached = function.reached(argument)
+                if len(reached) > 1 and self.is_private(callee, name):
+                    found.append(reached - {_NULL})
             for linked in self.classes_of(callee) if callee else ():
                 if linked & callee.parameters.keys():
                     passed = set()

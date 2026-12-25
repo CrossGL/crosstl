@@ -250,6 +250,32 @@ kernel void k(device float* out [[buffer(0)]], uint i [[threadgroup_position_in_
 """,
         [503.0, 808.0, 1620.0, 3644.0],
     ),
+    "a row or another array": (
+        """
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float m[2][3] = {{1, 2, 3}, {4, 5, 6}}, z[3] = {0, 0, 7};
+  thread float* p = i < 2 ? m[i] : z;
+  if (i == 3) p = nullptr;
+  if (p) p[1] = 50;
+  out[i] = p != nullptr ? p[2] + m[1][1] : -5;
+}
+""",
+        [8.0, 56.0, 12.0, -5.0],
+    ),
+    "a choice passed to a helper": (
+        """
+void put(thread float* p, int n) { for (int j = 0; j < n; ++j) p[j] += n; }
+float both(thread const float* a, thread const float* b) { return a[1] * 100 + (b ? b[0] : 0.5f); }
+float deep(thread const float* p, thread const float* q) { return both(p + 1, q); }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float m[3] = {1, 2, 3}, z[4] = {9, 8, 7, 6}, o[2] = {5, 4};
+  put(i > 1 ? m : z, 3);
+  put(i & 1 ? o : z + 2, 2);
+  out[i] = deep(i > 0 ? m : z, i > 1 ? o : nullptr) * 1000 + z[3] * 10 + o[1];
+}
+""",
+        [1200584.0, 300566.0, 605084.0, 607066.0],
+    ),
 }
 
 
