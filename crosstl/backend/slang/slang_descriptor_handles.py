@@ -35,6 +35,7 @@ __all__ = ["DescriptorHandles", "handle_element", "handle_type", "uses_handles"]
 HANDLE = "DescriptorHandle"
 _SHORT = ".Handle"
 _COMBINED = re.compile(r"Sampler\dD|Sampler\dDArray|SamplerCube")
+_WRITTEN = re.compile(rf"\b{HANDLE}<")
 _HEAPS = {"SamplerDescriptorHeap", "ResourceDescriptorHeap"}
 
 
@@ -61,8 +62,8 @@ def handle_type(text):
 
 def _stored(text):
     """``text`` with every handle type replaced by the ``uint2`` that holds one."""
-    start = text.find(f"{HANDLE}<")
-    while start >= 0:
+    while (found := _WRITTEN.search(text)) is not None:
+        start = found.start()
         depth, end = 0, start + len(HANDLE)
         while end < len(text):
             depth += (text[end] == "<") - (text[end] == ">")
@@ -70,13 +71,12 @@ def _stored(text):
             if depth == 0:
                 break
         text = f"{text[:start]}uint2{text[end:]}"
-        start = text.find(f"{HANDLE}<")
     return text
 
 
 def uses_handles(ast):
     """Whether a type of the module is a handle."""
-    return any(f"{HANDLE}<" in text for text in texts([vars(ast)], set()))
+    return any(_WRITTEN.search(text) for text in texts([vars(ast)], set()))
 
 
 class DescriptorHandles:

@@ -1,7 +1,8 @@
 """Core-module functions that only tell the compiler more about a value: its alignment, or that it is uniform.
 
 ``loadAligned<16>(p)`` reads ``*p`` and ``storeAligned<16>(p, v)`` writes it, with a promise about the address, and
-``asDynamicUniform(x)`` is ``x`` (``core.meta.slang``, Slang v2026.20).
+``asDynamicUniform(x)`` is ``x`` (``core.meta.slang``, Slang v2026.20). ``usesNativeSpirvDescriptorHandle<T>()`` is
+``false`` there without SPIR-V's descriptor heap extension, which CrossTL does not write.
 """
 
 from __future__ import annotations
@@ -12,7 +13,14 @@ from .SlangAst import AssignmentNode, ASTNode, FunctionCallNode, UnaryOpNode
 
 __all__ = ["lower_marked_access"]
 
-_NAMES = frozenset({"asDynamicUniform", "loadAligned", "storeAligned"})
+_NAMES = frozenset(
+    {
+        "asDynamicUniform",
+        "loadAligned",
+        "storeAligned",
+        "usesNativeSpirvDescriptorHandle",
+    }
+)
 
 
 def _plain(node):
@@ -26,6 +34,8 @@ def _plain(node):
         return UnaryOpNode("*", node.args[0])
     if name == "storeAligned" and len(node.args) == 2:
         return AssignmentNode(UnaryOpNode("*", node.args[0]), node.args[1], "=")
+    if name == "usesNativeSpirvDescriptorHandle":
+        return "false"
     return node
 
 

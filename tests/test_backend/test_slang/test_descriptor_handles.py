@@ -90,3 +90,9 @@ def test_a_uniform_named_like_a_crossgl_keyword(tmp_path):
     source = """uniform float4 buffer; RWStructuredBuffer<float4> o;
     [numthreads(1, 1, 1)] [shader("compute")] void main() { o[0] = buffer; }"""
     assert "o[0] = buffer_;" in _translate(tmp_path, source, "cgl")
+
+
+def test_the_query_for_native_handles_is_false(tmp_path):
+    source = """RWStructuredBuffer<uint> o; [numthreads(1, 1, 1)] [shader("compute")]
+    void main() { o[0] = usesNativeSpirvDescriptorHandle<Texture2D>() ? 1 : 2; }"""
+    assert "o[0] = false ? 1 : 2;" in _translate(tmp_path, source, "cgl")
