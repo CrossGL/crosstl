@@ -16,6 +16,7 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from crosstl.translator.refusals import RustRefusal
+from crosstl.translator.semantics.geometry_streams import GeometryStreamUnsupportedError
 
 from .test_rust_codegen import assert_generated_rust_smoke_compiles
 
@@ -203,9 +204,10 @@ def test_fragment_inputs_rust_gpu_cannot_declare_are_refused(member, reason):
 
 
 def test_geometry_stage_in_hlsl_parameter_form_is_refused():
-    """rust-gpu output writes GLSL's geometry form; an entry point taking its primitive as a parameter is refused."""
+    """A parameter that is neither a primitive with its topology nor an output stream has no geometry interface."""
     with pytest.raises(
-        RustLoweringRefused, match="takes parameters or returns a value"
+        GeometryStreamUnsupportedError,
+        match="'input' .* is neither the input primitive",
     ):
         rust("""
             shader G {
