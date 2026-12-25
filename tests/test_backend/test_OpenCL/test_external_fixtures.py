@@ -3,7 +3,6 @@ import pytest
 from crosstl.backend.OpenCL.OpenCLAst import OpenCLBlockLiteralNode
 from crosstl.backend.OpenCL.OpenCLCrossGLCodeGen import (
     OpenCLBlockUnsupportedError,
-    OpenCLRecordSemanticError,
     OpenCLSizeofUnsupportedError,
     OpenCLToCrossGLConverter,
 )
@@ -964,17 +963,9 @@ def test_external_pocl_core_math_typedef_union_designated_initializer_codegen_re
     assert union_node.name == "b32u32_u"
     assert union_node.is_union is True
     assert init.designators == [("field", "f")]
-    with pytest.raises(
-        OpenCLRecordSemanticError, match="union overlapping storage access"
-    ) as error:
-        OpenCLToCrossGLConverter().generate(ast)
-    assert (
-        error.value.project_diagnostic_code
-        == "project.translate.opencl-record-semantics-unsupported"
-    )
-    assert error.value.missing_capabilities == (
-        "opencl.record-lifecycle-layout-lowering",
-    )
+    _ast, crossgl = assert_crossgl_reparses(source)
+    assert "@union_layout(4, 4, little_endian, opencl) struct b32u32_u" in crossgl
+    assert "var v: b32u32_u = cgl_b32u32_u_from_f(x);" in crossgl
 
 
 def test_external_pocl_core_math_nested_designated_array_codegen_reparse():
@@ -1004,9 +995,12 @@ def test_external_pocl_core_math_nested_designated_array_codegen_reparse():
 
     _ast, crossgl = assert_crossgl_reparses(source)
 
-    assert "var<uniform> C1: array<b32u32_u, 3>" in crossgl
-    assert "{.u =" not in crossgl
-    assert "{{0x1p+0}, {0x7fc00000}, {0x7f800001}}" in crossgl
+    # Each list fills the member it names, so the table cannot be written as values of the first member.
+    values = (
+        "f(0x1p+0), cgl_b32u32_u_from_u(0x7fc00000), cgl_b32u32_u_from_u(0x7f800001)"
+    )
+    assert "var<uniform>" not in crossgl
+    assert f"C1: array<b32u32_u, 3> = {{cgl_b32u32_u_from_{values}}};" in crossgl
 
 
 def test_external_pocl_core_math_global_designated_initializer_codegen_reparse():
@@ -1032,7 +1026,7 @@ def test_external_pocl_core_math_global_designated_initializer_codegen_reparse()
 
     _ast, crossgl = assert_crossgl_reparses(source)
 
-    assert "var<uniform> poszero: b16u16_u = {0x0000};" in crossgl
+    assert "var poszero: b16u16_u = cgl_b16u16_u_from_u(0x0000);" in crossgl
     assert "{.u =" not in crossgl
 
 

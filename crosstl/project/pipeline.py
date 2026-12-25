@@ -96,6 +96,11 @@ from crosstl.backend.Metal.variable_templates import (
     materialize_value_variable_templates,
 )
 from crosstl.glsl_builtins import GLSL_BUILTIN_INT_LIMITS
+from crosstl.integral_literals import (
+    CFamilyIntegralLiteralError,
+    parse_c_family_integral_expression,
+    parse_c_family_integral_literal,
+)
 from crosstl.project import preprocessed_locations
 from crosstl.project.directx_toolchain import (
     directx_target_profiles_for_source,
@@ -132,10 +137,6 @@ from crosstl.project.host_reflection import (
     empty_host_interface_record,
     host_interface_record,
     reflect_target_host_interface,
-)
-from crosstl.project.integral_literals import (
-    CFamilyIntegralLiteralError,
-    parse_c_family_integral_literal,
 )
 from crosstl.project.metal_declaration_scopes import (
     DeclarationScan,
@@ -26012,7 +26013,7 @@ def _specialization_id_value(
             parsed_value = value
         else:
             try:
-                parsed_value = parse_c_family_integral_literal(spelling)
+                parsed_value = parse_c_family_integral_expression(spelling)
             except CFamilyIntegralLiteralError as exc:
                 signed_value = None
                 if exc.reason == "negative":
@@ -26028,7 +26029,7 @@ def _specialization_id_value(
             else str(value).strip()
         )
         try:
-            parsed_value = parse_c_family_integral_literal(spelling)
+            parsed_value = parse_c_family_integral_expression(spelling)
         except CFamilyIntegralLiteralError as exc:
             signed_value = None
             if exc.reason == "negative":
@@ -26156,7 +26157,7 @@ def _specialization_source_attributes(
     attributes: list[tuple[int, int, str, str]] = []
     attribute_pattern = re.compile(
         r"\b(?P<name>function_constant|constant_id)\s*\(\s*"
-        r"(?P<spelling>[^)]*?)\s*\)",
+        r"(?P<spelling>(?:[^()]|\((?:[^()]|\([^()]*\))*\))*?)\s*\)",
         re.IGNORECASE,
     )
     for match in attribute_pattern.finditer(statement):
@@ -26169,7 +26170,9 @@ def _specialization_source_attributes(
             )
         )
 
-    layout_pattern = re.compile(r"\blayout\s*\((?P<body>[^)]*)\)", re.IGNORECASE)
+    layout_pattern = re.compile(
+        r"\blayout\s*\((?P<body>(?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)", re.IGNORECASE
+    )
     assignment_pattern = re.compile(
         r"\bconstant_id\s*=\s*(?P<spelling>[^,]*?)(?=\s*(?:,|$))",
         re.IGNORECASE,
@@ -26243,6 +26246,17 @@ def _specialization_attributes_with_source_spelling(
             source_spelling=source_spelling,
             maximum_id=attribute.maximum_id,
         )
+        if (
+            parsed.reason in ("unsupported-expression", "invalid-literal")
+            and attribute.constant_id is not None
+        ):
+            # The source names a macro, whose value the parsed program has.
+            parsed = replace(
+                parsed,
+                constant_id=attribute.constant_id,
+                reason=None,
+                parsed_value=attribute.parsed_value,
+            )
         values.append(
             _ProjectSpecializationAttribute(
                 name=attribute.name,
@@ -26295,8 +26309,8 @@ def _specialization_invalid_id_message(
         )
     if reason == "unsupported-expression":
         return (
-            f"Specialization constant '{name}' id {rendered} must be one C-family "
-            "integral literal; constant expressions are not supported."
+            f"Specialization constant '{name}' id {rendered} must be an integer constant "
+            "expression of literals and macros."
         )
     if reason == "conflicting-ids":
         return f"Specialization constant '{name}' carries conflicting numeric ids."

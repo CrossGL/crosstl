@@ -12,6 +12,8 @@ CrossGL spells the Direct3D value ``gl_RelativeVertexID``, an ``int`` like ``gl_
 spells it for the target, in place:
 
 * Direct3D and Slang targets read it as ``gl_VertexID``, which their generators write as ``SV_VertexID``;
+* WebGL 2 reads it as ``gl_VertexID``: its draw commands (``drawArrays``, ``drawElements``, ``drawRangeElements`` and
+  their instanced forms) take no base vertex, so an indexed draw delivers the index buffer value;
 * every other target reads the base-inclusive index ``gl_VertexIndex`` and the base vertex ``gl_BaseVertex``
   (GLSL 4.60 section 7.1.1; SPIR-V ``BuiltIn BaseVertex``, capability ``DrawParameters``; MSL ``[[base_vertex]]``)
   and takes their difference. A vertex entry point's parameter ``T v @ gl_RelativeVertexID`` becomes a
@@ -23,12 +25,11 @@ spells it for the target, in place:
 
 Vulkan's ``BaseVertex`` and MSL's ``[[base_vertex]]`` hold the first vertex of a non-indexed draw, so the difference is
 Direct3D's value for every draw. OpenGL's ``gl_BaseVertex`` is zero for a command without a ``basevertex`` parameter
-(GLSL 4.60 section 7.1.1), so OpenGL output matches Direct3D for indexed draws and for non-indexed draws from vertex
-0; ``glDrawArrays`` from vertex ``first`` still reads ``first`` more.
+(GLSL 4.60 section 7.1.1), so OpenGL and WebGL output match Direct3D for indexed draws and for non-indexed draws from
+vertex 0; ``glDrawArrays`` from vertex ``first`` still reads ``first`` more.
 
-Refused with :class:`RelativeVertexIdUnsupportedError`: the value on WebGL and WGSL, which cannot read the base vertex
-(GLSL ES 3.00 declares no ``gl_BaseVertex``, WGSL has no built-in value for it), and a member of a nested structure
-carrying it. A shader whose draws all have a zero base vertex can say so to the HLSL and Slang importers
+Refused with :class:`RelativeVertexIdUnsupportedError`: the value on WGSL, whose draws have a base vertex and whose
+shaders have no built-in value for it, and a member of a nested structure carrying it. A shader whose draws all have a zero base vertex can say so to the HLSL and Slang importers
 (``source_options={"zero_base_vertex": True}``); they then read ``SV_VertexID`` as ``gl_VertexID``, which every
 target expresses.
 """
@@ -52,17 +53,15 @@ __all__ = [
 RELATIVE_VERTEX_ID = "gl_RelativeVertexID"
 _VERTEX_INDEX = "gl_VertexIndex"
 _BASE_VERTEX = "gl_BaseVertex"
-_DIRECT3D_SPELLING = "gl_VertexID"
+_VERTEX_ID = "gl_VertexID"
 _DIRECT3D_TARGETS = frozenset(
     {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "slang"}
 )
 _CROSSGL_TARGETS = frozenset({"cgl", "crossgl"})
-# Targets that cannot read the base vertex: GLSL ES 3.00 declares no gl_BaseVertex, and WGSL has no built-in
-# value for it.
-_NO_BASE_VERTEX = {
-    "webgl": "GLSL ES 3.00 has no base vertex",
-    "wgsl": "WGSL has no base vertex built-in value",
-}
+# Targets whose draw commands take no base vertex, so an indexed draw's vertex index includes none.
+_DRAWS_WITHOUT_BASE_VERTEX = frozenset({"webgl"})
+# Targets whose draws have a base vertex that a shader cannot read.
+_NO_BASE_VERTEX = {"wgsl": "WGSL has no base vertex built-in value"}
 
 
 class RelativeVertexIdUnsupportedError(TranslationDiagnostic):
@@ -270,14 +269,14 @@ def _stages(program):
     return list(stages.values() if isinstance(stages, dict) else stages)
 
 
-def _respell_direct3d(program):
+def _respell_as_vertex_id(program):
     for function in iter_functions(program):
         for parameter in function.parameters or []:
-            _respell(parameter, RELATIVE_VERTEX_ID, _DIRECT3D_SPELLING)
-        _respell_reads(function, lambda: A.IdentifierNode(_DIRECT3D_SPELLING))
+            _respell(parameter, RELATIVE_VERTEX_ID, _VERTEX_ID)
+        _respell_reads(function, lambda: A.IdentifierNode(_VERTEX_ID))
     for struct in iter_structs(program):
         for member in getattr(struct, "members", None) or []:
-            _respell(member, RELATIVE_VERTEX_ID, _DIRECT3D_SPELLING)
+            _respell(member, RELATIVE_VERTEX_ID, _VERTEX_ID)
 
 
 def lower_relative_vertex_ids(program, target) -> None:
@@ -285,7 +284,7 @@ def lower_relative_vertex_ids(program, target) -> None:
     target = str(target or "").lower()
     if target in _CROSSGL_TARGETS or not isinstance(program, A.ShaderNode):
         return
-    if target in _DIRECT3D_TARGETS:
-        _respell_direct3d(program)
+    if target in _DIRECT3D_TARGETS or target in _DRAWS_WITHOUT_BASE_VERTEX:
+        _respell_as_vertex_id(program)
         return
     _Lowering(program, target).run()
