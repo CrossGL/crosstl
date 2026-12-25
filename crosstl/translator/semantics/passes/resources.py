@@ -11,6 +11,7 @@ from ..descriptor_arrays import flatten_descriptor_arrays
 from ..feedback_textures import refuse_feedback_textures
 from ..fixed_sampler_reads import write_fixed_sampler_reads
 from ..fixed_samplers import bind_fixed_samplers
+from ..glsl_es_block_arrays import select_block_array_elements
 from ..hlsl_ray_payloads import annotate_hlsl_ray_payloads
 from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
 from ..image_parameter_formats import format_image_parameters
@@ -23,6 +24,7 @@ from ..runtime_array_lengths import declare_runtime_array_lengths
 from ..sampler_states import legalize_sampler_states
 from ..shader_records import refuse_shader_record_buffers
 from ..shadow_samples import legalize_shadow_samples
+from ..texel_offset_forms import write_texel_offset_forms
 from ..texel_offsets import legalize_texel_offsets
 from ..texture_float_operands import convert_texture_operands
 from ..texture_lod_clamp import refuse_texture_lod_clamp
@@ -44,6 +46,7 @@ def run(program, report, entry_point=None) -> None:
     refuse_shader_record_buffers(program, report.target)
     refuse_debug_printf(program, report.target)
     refuse_debug_printf_values(program, report.source, report.target)
+    write_texel_offset_forms(program, report.target)
     convert_texture_operands(program, report.target)
     check_texture_operands(program, report.target)
     add_multisample_offsets(program, report.target)
@@ -66,3 +69,4 @@ def run(program, report, entry_point=None) -> None:
     legalize_implicit_lod(program, report.target)
     lower_webgl_gathers(program, report.target)
     select_sampler_array_elements(program, report.target)
+    select_block_array_elements(program, report.target)
