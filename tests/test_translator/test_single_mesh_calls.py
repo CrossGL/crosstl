@@ -225,6 +225,8 @@ def test_a_task_shader_reads_the_workgroup_count_from_the_host(tmp_path):
     assert "cbuffer CrossGLDispatchInfo : register(b1) {" in code
     launch = "DispatchMesh(crossglNumWorkGroups.x, crossglNumWorkGroups.y, 1, payload);"
     assert launch in code
+    wgsl = _translate(tmp_path, _task(body), "wgsl", "task")
+    assert "@builtin(num_workgroups) numWorkGroups: vec3<u32>" in wgsl
     # A mesh shader's groups may be launched by a task shader, whose counts the host does not know.
     mesh = MESH.replace("BODY", "SetMeshOutputsEXT(gl_NumWorkGroups.x, 1);")
     with pytest.raises(ValueError, match="gl_NumWorkGroups"):

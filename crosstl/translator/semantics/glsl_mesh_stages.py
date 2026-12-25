@@ -225,7 +225,7 @@ def _pass_compute_builtins(program, stage, target):
                 "a parameter",
                 "helper-builtin",
             )
-    if "gl_NumWorkGroups" in used and target != "metal":
+    if "gl_NumWorkGroups" in used and target not in {"metal", "wgsl"}:
         _refuse(
             target,
             f"the {_stage_name(stage)} stage reads gl_NumWorkGroups, for which {_label(target)} has no "

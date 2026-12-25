@@ -342,10 +342,9 @@ def _mesh(body, layouts=None, declarations=""):
             "output-layout",
         ),
         (
-            "#version 460\n#extension GL_EXT_mesh_shader : require\n"
-            "layout(local_size_x = 1) in;\n"
-            "void main() { EmitMeshTasksEXT(gl_NumWorkGroups.x, 1, 1); }\n",
-            "shader.task",
+            # A task shader may launch the groups, and the host does not know their count then.
+            _mesh("color[0] = vec3(gl_NumWorkGroups);"),
+            "shader.mesh",
             "num-work-groups",
         ),
     ],
