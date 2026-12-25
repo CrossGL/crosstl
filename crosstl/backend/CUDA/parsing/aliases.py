@@ -388,6 +388,10 @@ class CudaAliasMixin:
             self.skip_until_semicolon()
             return None
 
+        if self.current_token[0] == "SCOPE":  # ``using ::name;``
+            self.skip_until_semicolon()
+            return None
+
         name = self.eat("IDENTIFIER")[1]
         if self.current_token[0] == "SCOPE":
             self.skip_until_semicolon()

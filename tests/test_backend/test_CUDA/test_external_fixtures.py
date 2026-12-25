@@ -723,10 +723,10 @@ def test_cuda_samples_interval_template_specializations_codegen_reparse():
 
     crossgl = cuda_to_crossgl(source)
 
-    assert "struct rounded_arith_f32 {" in crossgl
-    assert "struct rounded_arith_f64 {" in crossgl
-    assert "ptr<rounded_arith_f32> f" in crossgl
-    assert "ptr<rounded_arith_f64> d" in crossgl
+    assert "struct rounded_arith_float {" in crossgl
+    assert "struct rounded_arith_double {" in crossgl
+    assert "ptr<rounded_arith_float> f" in crossgl
+    assert "ptr<rounded_arith_double> d" in crossgl
     assert "rounded_arith<float>" not in crossgl
     assert "rounded_arith<double>" not in crossgl
     assert_crossgl_reparse(crossgl)
@@ -766,7 +766,7 @@ def test_cuda_native_saxpy_round_trip_regenerates_native_cuda(tmp_path):
     compile_cuda_if_nvcc_available(regenerated_cuda, tmp_path)
 
 
-def test_cupy_carray_post_return_device_struct_methods_are_skipped():
+def test_cupy_carray_post_return_device_struct_methods_are_translated():
     # Upstream source:
     # repo: https://github.com/cupy/cupy
     # commit: ba594a4aebbfda022ba20575a161b88d9d54665a
@@ -788,7 +788,8 @@ def test_cupy_carray_post_return_device_struct_methods_are_skipped():
     assert ast.structs[0].name == "CIndexer"
     assert ast.structs[0].members == []
     assert "struct CIndexer" in crossgl
-    assert "_log2" not in crossgl
+    assert "u32 CIndexer__log2(u32 x)" in crossgl
+    assert "CIndexer__log2(u64 x)" in crossgl
     assert_crossgl_reparse(crossgl)
 
 

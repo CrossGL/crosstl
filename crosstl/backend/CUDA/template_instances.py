@@ -374,7 +374,7 @@ class _Instances:
                 if (
                     isinstance(item, FunctionNode)
                     or is_record_template(item)
-                    or (isinstance(item, TypeAliasNode) and template_parameters(item))
+                    or template_parameters(item)
                 ):
                     continue
                 if isinstance(item, StructNode):
