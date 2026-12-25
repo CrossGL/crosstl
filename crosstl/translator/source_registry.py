@@ -352,8 +352,13 @@ class SourceRegistry:
 SOURCE_REGISTRY = SourceRegistry()
 
 BINARY_SPIRV_UNSUPPORTED_MESSAGE = (
-    "Binary SPIR-V input files (.spv) are not supported; provide SPIR-V "
-    "assembly (.spvasm) or disassemble the binary with spirv-dis first."
+    "Binary SPIR-V input files (.spv, .spirv) of a project are taken for compiled "
+    "output, not for sources; translate one by itself with crosstl.translate, or "
+    "provide SPIR-V assembly (.spvasm)."
+)
+SPIRV_JSON_UNSUPPORTED_MESSAGE = (
+    "SPIR-V JSON files (.spv.json, .spirv.json) are not supported; provide the "
+    "binary module (.spv) or SPIR-V assembly (.spvasm)."
 )
 METAL_BINARY_UNSUPPORTED_MESSAGE = (
     "Compiled Metal artifacts (.air, .metallib) are not supported; provide "
@@ -382,8 +387,8 @@ WEBGL_SOURCE_UNSUPPORTED_MESSAGE = (
 )
 
 _COMPOUND_UNSUPPORTED_EXTENSION_MESSAGES = {
-    ".spv.json": BINARY_SPIRV_UNSUPPORTED_MESSAGE,
-    ".spirv.json": BINARY_SPIRV_UNSUPPORTED_MESSAGE,
+    ".spv.json": SPIRV_JSON_UNSUPPORTED_MESSAGE,
+    ".spirv.json": SPIRV_JSON_UNSUPPORTED_MESSAGE,
     ".air.json": METAL_BINARY_UNSUPPORTED_MESSAGE,
     ".metallib.json": METAL_BINARY_UNSUPPORTED_MESSAGE,
     ".cso.json": DIRECTX_BINARY_UNSUPPORTED_MESSAGE,
