@@ -262,6 +262,21 @@ kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]
 """,
         [8.0, 56.0, 12.0, -5.0],
     ),
+    "a group array passed as a whole": (
+        """
+void add(threadgroup const float (&m)[8], thread float& t) { t += m[7]; }
+kernel void k(device float* out [[buffer(0)]], uint i [[threadgroup_position_in_grid]]) {
+  threadgroup float m[8], z[4];
+  for (int j = 0; j < 4; ++j) { m[j] = j + 1; m[j + 4] = 10 * j; z[j] = 7 + j; }
+  threadgroup float* p = i > 1 ? m + (i & 1) : z;
+  p[1] += 100;
+  float t = 0;
+  add(m, t);
+  out[i] = p[1] + m[1] + z[1] + t;
+}
+""",
+        [248.0, 248.0, 242.0, 143.0],
+    ),
     "a choice passed to a helper": (
         """
 void put(thread float* p, int n) { for (int j = 0; j < n; ++j) p[j] += n; }
