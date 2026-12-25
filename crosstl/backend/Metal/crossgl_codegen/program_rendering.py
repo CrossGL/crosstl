@@ -23,6 +23,7 @@ from ..MetalParser import (
     VariableNode,
 )
 from ..portable_builtins import generate_portable_builtin_support_code
+from ..static_array_members import hoist_static_array_members
 from ..struct_packing import lower_struct_packing
 from ..unscoped_enums import (
     unscoped_enumerator_owners,
@@ -244,6 +245,7 @@ class MetalProgramRenderingMixin:
             if (paths := anonymous_member_paths(struct_node, self.struct_declarations))
         }
         self.struct_member_types = self.collect_struct_member_types(structs)
+        hoist_static_array_members(self, ast, structs)
         # Static constants resolve eagerly; constructor calls in their
         # initializers need the constructor contracts.
         self.prepare_metal_constructor_contracts(structs)

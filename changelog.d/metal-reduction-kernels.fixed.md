@@ -16,3 +16,7 @@
 - `conditional_t<MODE == LOAD_NONZERO, uint, T>` with an enumerator in its condition names its type wherever Metal overloads depend on it.
 - Metal output keeps `(device T*)((device char*)buffer + offset)` over a read-only buffer when the program only reads through it, and accepts a local `const` view of a writable buffer that is cast back to a writable pointer.
 - Metal templates can take templates as arguments, `template <template <typename> class Op, typename T> struct Reduce`.
+- Among overloaded Metal function templates, one that takes an argument unconverted is chosen over one that would convert it, such as `uint` over `uint3` for `tid.z`.
+- A static member function that only a deduced call of a Metal function template needs, `using Op = OpFn<T>; Op::reduce(x)`, is translated with it.
+- Static constant arrays of Metal structures, `static constant constexpr const float table[8][8] = {...}`, become constants of the program in every target. Reading one was refused.
+- A member template that calls a functor given as its template argument keeps finding the functor's functions when it is only instantiated late.

@@ -31,6 +31,7 @@ from .alias_template_types import (
     expand_concrete_alias_template_references,
     fold_expression_decltypes,
 )
+from .argument_conversion_ranks import without_worse_conversions
 from .array_element_receivers import array_element_receiver_end, array_rank_at
 from .atomic_call_results import atomic_call_result_type
 from .atomic_handle_parameters import atomic_handle_template_names
@@ -1146,7 +1147,11 @@ class MetalPreprocessor(
             if len(enabled) > 1:
                 enabled = most_specialized_templates(
                     self,
-                    without_void_pointer_conversions(self, enabled, argument_types),
+                    without_worse_conversions(
+                        self,
+                        without_void_pointer_conversions(self, enabled, argument_types),
+                        argument_types,
+                    ),
                 )
             if len(enabled) > 1:
                 enabled = binding_references(
@@ -1507,6 +1512,7 @@ class MetalPreprocessor(
                 qualifiers = set(IDENTIFIER_RE.findall(member.type_text))
                 if (
                     initializer is None
+                    or initializer == f"{qualified_name}::{member.name}"
                     or member.span is None
                     or "static" not in qualifiers
                     or not qualifiers.intersection({"const", "constexpr"})
