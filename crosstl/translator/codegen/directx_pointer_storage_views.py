@@ -415,8 +415,7 @@ class DirectXPointerStorageViewMixin:
         """Refuse a conditional whose value would be a pointer into a buffer."""
         for arm in (expression.true_expr, expression.false_expr):
             if self.hlsl_resource_pointer_alias_expression(arm) or (
-                isinstance(arm, BinaryOpNode)
-                and self.hlsl_resource_pointer_binding(arm) is not None
+                isinstance(arm, BinaryOpNode) and self.hlsl_moved_pointer(arm)
             ):
                 raise DirectXResourcePointerAliasError(
                     "DirectX cannot select between pointers to different objects",
@@ -424,6 +423,24 @@ class DirectXPointerStorageViewMixin:
                     reason="conditional-backing-unresolved",
                     source_location=getattr(expression, "source_location", None),
                 )
+
+    def hlsl_moved_pointer(self, expression):
+        """Whether ``expression`` is a pointer, such as ``buffer + n``.
+
+        An element of a buffer, as in ``5.0 + buffer[n]``, is a value, and so is the distance
+        between two pointers.
+        """
+        if isinstance(expression, BinaryOpNode):
+            left, right = map(
+                self.hlsl_moved_pointer, (expression.left, expression.right)
+            )
+            return (expression.op == "+" and (left or right)) or (
+                expression.op == "-" and left and not right
+            )
+        return (
+            isinstance(expression, (IdentifierNode, VariableNode, TernaryOpNode))
+            and self.hlsl_resource_pointer_binding(expression) is not None
+        )
 
     def hlsl_resource_pointer_alias_expression(self, expression):
         if isinstance(expression, str):
