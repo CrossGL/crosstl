@@ -28,7 +28,7 @@ def kernel_values(tmp_path, source, target, buffers, groups, suffix=".metal"):
 def run_code(tmp_path, language, code, buffers, groups):
     """The contents of ``buffers`` after ``groups`` workgroups of ``code``, in ``language`` or, without one, SPIR-V."""
     from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
-    from tools.coverage import execution
+    from tools.coverage import execution, validators
 
     tools = ("spirv-as", "dxc", "glslangValidator")
     env = _vulkan_runtime() if all(map(shutil.which, tools)) else None
@@ -36,5 +36,7 @@ def run_code(tmp_path, language, code, buffers, groups):
         pytest.skip(
             "needs lavapipe and vkrun (CROSSTL_CONFORMANCE_VKRUN), DXC and Tint"
         )
+    if language and not validators.available(language):
+        pytest.skip(f"needs the {language} compiler")
     assembly = execution.as_spirv(language, code) if language else code
     return _run(tmp_path, env, assembly, buffers, groups)
