@@ -140,17 +140,34 @@ def parameter_receiver_template_names(
 
 
 _OBJECT_DECLARATION_RE = re.compile(
-    r"(?<![\w.])([A-Za-z_]\w*)\s*(?:<[^;{}()]*>)?\s*&?\s+([A-Za-z_]\w*)(?=\s*[;={,)])"
+    r"(?<![\w.])([A-Za-z_]\w*)\s*(?:<[^;{}()]*>)?\s*&?\s+([A-Za-z_]\w*)(?=\s*[;={(,)])"
+)
+_TYPE_ALIAS_RE = re.compile(
+    r"\busing\s+([A-Za-z_]\w*)\s*=\s*(?:typename\s+)?(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*([A-Za-z_]\w*)"
 )
 
 
 def _object_declarations(masked: str) -> dict[str, list[tuple[int, str]]]:
-    """Where each variable is declared, in source order, and the name of the type it is declared with."""
+    """Where each variable and type alias is declared, in source order, and the name of the type it stands for."""
 
     found: dict[str, list[tuple[int, str]]] = {}
+    for match in _TYPE_ALIAS_RE.finditer(masked):
+        found.setdefault(match.group(1), []).append((match.end(), match.group(2)))
     for match in _OBJECT_DECLARATION_RE.finditer(masked):
         found.setdefault(match.group(2), []).append((match.end(), match.group(1)))
+    for declarations in found.values():
+        declarations.sort()
     return found
+
+
+def _declared_type(
+    declarations: dict[str, list[tuple[int, str]]], name: str, position: int
+) -> str | None:
+    """The type name of the nearest declaration of ``name`` before ``position``."""
+
+    declared = declarations.get(name, [])
+    index = bisect_left(declared, (position, ""))
+    return declared[index - 1][1] if index else None
 
 
 def _passed_struct_names(
@@ -178,10 +195,12 @@ def _passed_struct_names(
         if identifier in names:
             found.add(identifier)
             continue
-        declared = declarations.get(identifier, [])
-        index = bisect_left(declared, (open_paren, ""))
-        if index and declared[index - 1][1] in names:
-            found.add(declared[index - 1][1])
+        declared = _declared_type(declarations, identifier, open_paren)
+        if declared is not None and declared not in names:
+            # `using loader_t = Loader_float_4; loader_t loader(x);`
+            declared = _declared_type(declarations, declared, open_paren)
+        if declared in names:
+            found.add(declared)
     return found
 
 
@@ -200,6 +219,13 @@ def _template_argument_names(masked: str, open_angle: int) -> set[str]:
         elif character in ";{}":
             break
     return set()
+
+
+def _argument_list_start(masked: str, position: int) -> int | None:
+    """Where the arguments of the call whose name ends at ``position`` open, behind any template arguments."""
+
+    match = re.compile(r"\s*(?:<[^;{}()]*>\s*)?\(").match(masked, position)
+    return None if match is None else match.end() - 1
 
 
 def pending_receiver_struct_names(
@@ -290,11 +316,8 @@ def pending_receiver_struct_names(
         ):
             pending.add(name)
             # `combine<T, Add<T>>(a, b)`: the instantiation calls members of the structs its arguments name.
-            open_paren = masked.find("(", position + len(name))
-            if (
-                open_paren != -1
-                and not masked[position + len(name) : open_paren].strip()
-            ):
+            open_paren = _argument_list_start(masked, position + len(name))
+            if open_paren is not None:
                 # `scan(op, x)`: it calls members of the structs its arguments are objects of.
                 call_arguments.setdefault(name, set()).update(
                     _passed_struct_names(
@@ -431,3 +454,23 @@ def final_member_lowering(preprocessor: Any) -> Iterator[None]:
         yield
     finally:
         setattr(preprocessor, _DEFERRAL_ATTRIBUTE, previous)
+
+
+@contextmanager
+def restarted_member_deferral(preprocessor: Any) -> Iterator[None]:
+    """Decide anew which structs member lowering keeps whole; afterwards the earlier ones count as deferred again.
+
+    ``tile_add(P, Q)`` in a member of ``Block`` is instantiated only once ``Block`` is lowered. When a pending call kept
+    both ``Block`` and ``Tile`` whole until now, ``Tile`` has to stay so for one pass longer.
+    """
+
+    earlier = deferred_receiver_structs(preprocessor)
+    setattr(preprocessor, _DEFERRED_ATTRIBUTE, set())
+    try:
+        yield
+    finally:
+        setattr(
+            preprocessor,
+            _DEFERRED_ATTRIBUTE,
+            earlier | deferred_receiver_structs(preprocessor),
+        )

@@ -370,7 +370,10 @@ class MetalTypeInferenceMixin:
             return None
         split = self._split_top_level_binary_arithmetic(expression)
         if split is None:
-            return None
+            # `loader.dst + 4`: a pointer member keeps its declared type.
+            return self._normalize_known_address_space_pointer_type(
+                self._struct_member_field_type(expression, struct_field_types) or ""
+            )
         left_expr, operator, right_expr = split
         if operator not in {"+", "-"}:
             return None
