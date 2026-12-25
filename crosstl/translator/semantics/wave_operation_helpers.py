@@ -222,25 +222,27 @@ def _match_source(name, value, spelling):
 _TYPED = {"WaveActiveAllEqual": _all_equal_source, "WaveMatch": _match_source}
 
 
-# Operations that treat each component of a vector alone -> the parameter after the value.
+# Operations that treat each component of a vector alone -> the parameters after the value.
 _BY_COMPONENT = {
-    **{f"WaveActive{operator}": None for operator in _OPERATORS.values()},
-    **{f"WavePrefix{operator}": None for operator in ("Sum", "Product")},
-    **{f"QuadReadAcross{axis}": None for axis in ("X", "Y", "Diagonal")},
+    **{f"WaveActive{operator}": () for operator in _OPERATORS.values()},
+    **{f"WavePrefix{operator}": () for operator in ("Sum", "Product")},
+    **{f"QuadReadAcross{axis}": () for axis in ("X", "Y", "Diagonal")},
     **{
-        f"WaveMultiPrefix{operator}": "uvec4 mask"
+        f"WaveMultiPrefix{operator}": ("uvec4 mask",)
         for operator in ("Sum", "Product", "BitAnd", "BitOr", "BitXor")
     },
-    "WaveReadLaneFirst": None,
-    "WaveReadLaneAt": "uint lane",
-    "QuadReadLaneAt": "uint lane",
+    "WaveReadLaneFirst": (),
+    "WaveReadLaneAt": ("uint lane",),
+    "QuadReadLaneAt": ("uint lane",),
+    "WaveRotate": ("uint delta",),
+    "WaveClusteredRotate": ("uint delta", "uint size"),
 }
 
 
 def _by_component_source(operation, name, value, spelling):
-    parameter = _BY_COMPONENT[operation]
-    declared = f", {parameter}" if parameter else ""
-    passed = f", {parameter.split()[-1]}" if parameter else ""
+    parameters = _BY_COMPONENT[operation]
+    declared = "".join(f", {parameter}" for parameter in parameters)
+    passed = "".join(f", {parameter.split()[-1]}" for parameter in parameters)
     results = ", ".join(
         f"{operation}(value.{component}{passed})" for component in "xyzw"[: value.lanes]
     )
@@ -348,7 +350,8 @@ class _MissingWaveOperations(ScopedWalker):
         return self._call(operation, arguments, value, spelling, _TYPED[operation])
 
     def _by_component(self, operation, arguments):
-        if len(arguments) != 1 + bool(_BY_COMPONENT.get(operation, "refused")):
+        parameters = _BY_COMPONENT.get(operation)
+        if parameters is None or len(arguments) != 1 + len(parameters):
             return None
         value = wave_operand_type(self.scope, arguments[0])
         spelling = type_spelling(value) if value is not None else None
