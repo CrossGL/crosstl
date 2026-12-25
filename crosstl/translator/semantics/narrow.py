@@ -691,18 +691,34 @@ class NarrowLegalizer:
             )
 
     def _normalize_declaration(self, node, type_field, value_field):
-        narrow = narrow_of(getattr(node, type_field, None))
         value = getattr(node, value_field, None)
         if value is None:
             return
-        if narrow is not None:
-            set_child(node, value_field, None, self.coerce(value, narrow))
-        elif isinstance(value, A.ArrayLiteralNode):
-            element = narrow_of(
-                getattr(getattr(node, type_field, None), "element_type", None)
-            )
-            if element is not None:
-                value.elements = [self.coerce(item, element) for item in value.elements]
+        initializer = self._initial_value(value, getattr(node, type_field, None))
+        if initializer is not value:
+            set_child(node, value_field, None, initializer)
+
+    def _initial_value(self, value, declared):
+        """``value`` as an initializer of ``declared``, whose brace lists have the shape of the type."""
+        narrow = narrow_of(declared)
+        if not isinstance(value, A.ArrayLiteralNode):
+            return value if narrow is None else self.coerce(value, narrow)
+        if narrow is None:
+            if isinstance(declared, A.ArrayType):
+                value.elements = [
+                    self._initial_value(item, declared.element_type)
+                    for item in value.elements
+                ]
+            return value
+        components = []
+        for item in value.elements or [_literal(0, 1)]:
+            lanes = getattr(self.scope.infer(item), "lanes", 1)
+            components.append(self.coerce(item, narrow.with_lanes(lanes)))
+        if narrow.lanes == 1 and len(components) == 1:
+            return components[0]
+        vector = call(f"ivec{narrow.lanes}", components)
+        vector.annotations["cgl_narrow"] = narrow
+        return vector
 
     # Narrow typing of source expressions ------------------------------------------------------------------------
     def coerce(self, expr, narrow):
