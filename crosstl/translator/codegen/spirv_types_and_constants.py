@@ -1271,7 +1271,7 @@ class SpirvTypeConstantMixin:
                 return None
             operator = getattr(expr, "operator", getattr(expr, "op", None))
             return self.emit_specialization_constant_unary_operation(operator, operand)
-        return specialization_conversion_expression(self, expr)
+        return specialization_conversion_expression(self, expr, target_type)
 
     def register_vector_constant(
         self, vector_type: SpirvId, components: List[SpirvId]
