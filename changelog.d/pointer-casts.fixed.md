@@ -1,0 +1,1 @@
+CUDA and HIP input: `(T*)p`, `reinterpret_cast<T*>(p)` and `reinterpret_cast<T&>(x)` import as CrossGL pointer casts instead of a call to an undeclared `ptr` function. Every target now reads and writes local variables as another type (`*(int*)&f`, `((float*)&v)[1]`, `*(Pair*)&words`), and CUDA, HIP, OpenCL C, Rust and Mojo output support buffers viewed as another type.

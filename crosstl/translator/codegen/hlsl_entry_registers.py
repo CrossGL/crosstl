@@ -77,6 +77,7 @@ class HlslEntryResources:
         self.sharing = set()
         self._uses = {}
         self._names = None
+        self._used_by = {}
         self._owners = {
             declaration.name: owner
             for field in ("global_variables", "cbuffers")
@@ -168,21 +169,24 @@ class HlslEntryResources:
         """Whether ``function`` or something it calls refers to ``resource``."""
         return bool(self._declared_names(resource) & self.uses(function))
 
-    def may_share_register(self, first, second):
-        """Whether each of two declarations is used by some entry point, and no compilation uses both."""
-        used = [
-            tuple(
-                any(
-                    self.reads(entry, name) or self._owners.get(name) == entry.name
+    def _users(self, resource):
+        """The positions in :meth:`_separately_bound` of the compilations that use ``resource``."""
+        if resource not in self._used_by:
+            self._used_by[resource] = frozenset(
+                position
+                for position, group in enumerate(self._separately_bound())
+                if any(
+                    self.reads(entry, resource)
+                    or self._owners.get(resource) == entry.name
                     for entry in group
                 )
-                for name in (first, second)
             )
-            for group in self._separately_bound()
-        ]
-        shared = (
-            (True, True) not in used and (True, False) in used and (False, True) in used
-        )
+        return self._used_by[resource]
+
+    def may_share_register(self, first, second):
+        """Whether each of two declarations is used by some entry point, and no compilation uses both."""
+        users = self._users(first), self._users(second)
+        shared = all(users) and users[0].isdisjoint(users[1])
         if shared:
             self.sharing.update((first, second))
         return shared
