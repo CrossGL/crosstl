@@ -72,7 +72,7 @@ def test_targets_without_the_functions_call_helpers(tmp_path, backend):
     assert f"{P.PREFIX}ilogb_v3" in code
 
 
-def test_slang_lowers_ilogb_and_refuses_its_differently_defined_pi_functions(tmp_path):
+def test_slang_lowers_ilogb_and_the_pi_functions_it_defines_differently(tmp_path):
     body = """
             outp[i] = fdim(x, y) + nextafter(x, y) + copysign(x, y);
             vec3 c = fdim(a, b) + nextafter(a, b) + copysign(a, b);
@@ -83,11 +83,11 @@ def test_slang_lowers_ilogb_and_refuses_its_differently_defined_pi_functions(tmp
     code = _translate(tmp_path, body, "slang")
     for name in P.FUNCTIONS:
         assert (P.PREFIX + name in code) == (name == "ilogb"), name
-    # Slang computes its own sinpi and cospi as sin(pi * x) and cos(pi * x) outside Metal, so CrossGL's exact
-    # functions keep their refusal rather than a helper or the native call.
+    # Slang computes its own sinpi and cospi as sin(pi * x) and cos(pi * x) outside Metal, which is not exact at
+    # integers and half-integers, so its output defines them.
     for name in ("sinpi", "cospi"):
-        with pytest.raises(Exception, match="exact at integers and half-integers"):
-            _translate(tmp_path, f"outp[i] = {name}(x);", "slang")
+        code = _translate(tmp_path, f"outp[i] = {name}(x);", "slang")
+        assert f"cgl_rule_builtin_{name}_f32(x)" in code
 
 
 def test_metal_keeps_the_calls(tmp_path):

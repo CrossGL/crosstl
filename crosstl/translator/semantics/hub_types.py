@@ -660,6 +660,9 @@ class TypeScope:
         if name == "textureSamplePosition" and name not in self.functions:
             # A multisample texture's sample position relative to the pixel centre (:mod:`.texture_operands`).
             return FLOAT32.with_lanes(2)
+        if name.startswith("textureCompare") and name not in self.functions:
+            # CrossGL's depth comparisons (:mod:`.shadow_samples`) each return one filtered result.
+            return FLOAT32
         texel = self._infer_texel_call(name, arguments)
         if texel is not None:
             return texel

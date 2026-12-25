@@ -2,6 +2,7 @@
 
 from crosstl.translator.refusals import MetalSyntaxError
 
+from ..alignment_specifiers import take_gnu_alignments
 from ..local_aggregate_declarators import unnamed_aggregate_name
 from ..member_aggregates import (
     anonymous_member_declaration,
@@ -90,6 +91,7 @@ class MetalRecordParsingMixin:
             alias.owner_qualified_name = struct_node.qualified_name
         self.eat("RBRACE")
         struct_attributes.extend(self.parse_attributes())
+        alignas_specs.extend(take_gnu_alignments(struct_attributes))
         struct_node.trailing_declarations = self.parse_trailing_aggregate_declarations(
             name
         )
@@ -110,6 +112,7 @@ class MetalRecordParsingMixin:
         )
         self.eat("CLASS")
         class_attributes = self.parse_attributes()
+        alignas_specs.extend(take_gnu_alignments(class_attributes))
         alignas_specs.extend(self.parse_alignas_specifiers())
         if not self.is_current_name_token():
             raise MetalSyntaxError(f"Expected identifier, got {self.current_token[0]}")
@@ -164,6 +167,17 @@ class MetalRecordParsingMixin:
         )
         self.pop_declaration_context()
         return class_node
+
+    def parse_member_alignment(self):
+        """The alignments written before a member: ``alignas(16)`` and ``__attribute__((aligned(16)))``."""
+        specifiers = self.parse_alignas_specifiers()
+        while (
+            self.is_gnu_attribute_start()
+            and str(self.peek(3)[1]).strip("_") == "aligned"
+        ):
+            specifiers.extend(take_gnu_alignments(self.parse_attributes()))
+            specifiers.extend(self.parse_alignas_specifiers())
+        return specifiers
 
     def parse_struct_base_clause(self):
         self.eat("COLON")
@@ -246,6 +260,7 @@ class MetalRecordParsingMixin:
             alias.owner_qualified_name = union_node.qualified_name
         self.eat("RBRACE")
         union_attributes.extend(self.parse_attributes())
+        union_node.alignas = take_gnu_alignments(union_attributes)
         union_node.attributes = union_attributes
         union_node.trailing_declarations = self.parse_trailing_aggregate_declarations(
             name
@@ -390,7 +405,7 @@ class MetalRecordParsingMixin:
                 )
                 self.skip_template_declaration()
                 continue
-            member_alignas = self.parse_alignas_specifiers()
+            member_alignas = self.parse_member_alignment()
             if self.is_nested_aggregate_declaration_start():
                 nested = self.parse_nested_aggregate_declaration(member_alignas)
                 capture_nested_aggregate(nested)
@@ -461,7 +476,7 @@ class MetalRecordParsingMixin:
             var_node.indirection_qualifiers = list(qualifier_contract["indirection"])
             var_node.array_sizes = array_sizes
             self.apply_declarator_metadata(var_node, type_suffix, grouped_suffix)
-            var_node.alignas = member_alignas
+            var_node.alignas = [*member_alignas, *take_gnu_alignments(attributes)]
             var_node.default_value = default_value
             members.append(var_node)
             if self.current_token[0] == "COMMA":
@@ -776,7 +791,7 @@ class MetalRecordParsingMixin:
             )
             var_node.array_sizes = array_sizes
             self.apply_declarator_metadata(var_node, type_suffix, grouped_suffix)
-            var_node.alignas = list(alignas_specs)
+            var_node.alignas = [*alignas_specs, *take_gnu_alignments(attributes)]
             var_node.default_value = default_value
             members.append(var_node)
 
@@ -794,12 +809,12 @@ class MetalRecordParsingMixin:
             return False
 
         idx += 1
-        idx = self.skip_alignas_specifier_tokens_at(idx)
+        idx = self.skip_class_head_specifier_tokens_at(idx)
         if idx < len(self.tokens) and self.is_name_token_at(idx):
             idx += 1
             if idx < len(self.tokens) and self.tokens[idx][0] == "LESS_THAN":
                 idx = self.skip_template_argument_list_at(idx)
-            idx = self.skip_alignas_specifier_tokens_at(idx)
+            idx = self.skip_class_head_specifier_tokens_at(idx)
 
         if idx >= len(self.tokens):
             return False
@@ -820,6 +835,16 @@ class MetalRecordParsingMixin:
             and self.current_token[1] in GNU_EXTENSION_PREFIXES
         ):
             self.eat("IDENTIFIER")
+
+    def skip_class_head_specifier_tokens_at(self, idx):
+        """The index after the attributes and ``alignas`` specifiers between a class-key and the class name."""
+        while True:
+            after = self.skip_leading_attribute_tokens_at(
+                self.skip_alignas_specifier_tokens_at(idx)
+            )
+            if after == idx:
+                return idx
+            idx = after
 
     def skip_alignas_specifier_tokens_at(self, idx):
         while idx < len(self.tokens) and self.tokens[idx][0] == "ALIGNAS":
@@ -956,7 +981,7 @@ class MetalRecordParsingMixin:
 
         members = []
         while self.current_token[0] != "RBRACE":
-            member_alignas = self.parse_alignas_specifiers()
+            member_alignas = self.parse_member_alignment()
             vtype, qualifiers = self.parse_type_specifier()
             var_name, array_sizes, type_suffix, grouped_suffix = self.parse_declarator()
             member_type = self.apply_declarator_type_suffix(vtype, type_suffix)
