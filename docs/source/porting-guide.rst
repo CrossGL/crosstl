@@ -600,9 +600,10 @@ native inclusive range ``0`` through ``65535``; GLSL ``constant_id`` values use
 ``0`` through ``2147483647``. Consequently, ``1``, ``01``, and ``0x1`` all
 select the canonical configuration key ``"1"`` and collide if used by separate
 declarations. A non-canonical source form is retained as ``idSpelling`` beside
-the numeric ``id`` in artifact specialization records. Invalid digits, negative
-values, constant expressions, and values outside the applicable source range
-produce ``project.translate.specialization-constant-id-invalid`` with the source
+the numeric ``id`` in artifact specialization records. An ID may be a constant
+expression of literals and macros, such as ``FC_BASE + 1`` or ``(1 << 4) | 3``.
+Invalid digits, negative values, other expressions, and values outside the
+applicable source range produce ``project.translate.specialization-constant-id-invalid`` with the source
 span, original spelling, and a structured reason.
 
 ``[project.variants.<name>.specialization_constants]`` applies after the
@@ -749,6 +750,14 @@ when it creates the pipeline. By default the arguments of a kernel share 16,384
 bytes, which every Vulkan and WebGPU device has. HLSL output sizes the memory by a
 ``static const int`` of that name, whose value the host replaces when it compiles
 the shader, up to the 32,768 bytes of a Direct3D thread group.
+
+A Metal kernel can ask whether the host bound one buffer to two of its arguments,
+as ``src1 != src0`` does in llama.cpp to tell whether a mask was given. The
+languages without addresses read the answer from a boolean specialization
+constant, ``softmax_src1_is_src0`` for ``src1 != src0`` or ``src1 == src0`` of
+``softmax``, which the host sets to true when it binds the same memory to both.
+It has no default: HLSL output does not compile, and a WebGPU pipeline is not
+created, until the host gives it a value.
 
 DirectX can package several materialized compute entries in one HLSL artifact.
 Each exported entry receives its own ``numthreads`` declaration and retains its

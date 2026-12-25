@@ -24,7 +24,17 @@ def metal_fragment_output_color_semantic(codegen, member):
         location = _frag_data_index(codegen, member)
     if location is None:
         return None
-    return f"color({location})"
+    source = _blend_source_index(codegen, member)
+    return f"color({location})" + ("" if source is None else f", index({source})")
+
+
+def _blend_source_index(codegen, member):
+    """The ``N`` of ``@index(N)``, which tells the two sources of dual-source blending apart."""
+    for attribute in getattr(member, "attributes", None) or []:
+        arguments = getattr(attribute, "arguments", None) or []
+        if str(getattr(attribute, "name", "")) == "index" and len(arguments) == 1:
+            return codegen.binding_index_value(arguments[0])
+    return None
 
 
 def _frag_data_index(codegen, member):

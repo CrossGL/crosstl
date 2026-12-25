@@ -37,6 +37,7 @@ from crosstl.translator.codegen.resource_aggregates import (
 )
 from crosstl.translator.semantics import UndeclaredFunctionError
 from tests.ci_helpers import assert_paths_covered
+from tests.kernel_value_helpers import kernel_values
 from tests.metal_refusal_helpers import refused_metal
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
@@ -488,17 +489,12 @@ def test_resource_aggregate_executes_natively(tmp_path, case):
     "body,reason",
     [
         ("cursor.input[tid] = 4;", "write-through-readonly-pointer"),
-        # A discarded increment steps the handle; a used one is refused.
-        ("first[tid] = *cursor.input++;", "pointer-unary-operator"),
-        ("first[tid] = int(cursor.input - cursor.input);", "pointer-binary-operator"),
         ("cursor.output = cursor.input;", "pointer-contract-mismatch"),
-        ("cursor.input = 0;", "pointer-contract-mismatch"),
         ("first[tid] = sizeof(Cursor);", "resource-reference-escape"),
         ("first[tid] = sizeof(cursor);", "resource-reference-escape"),
         # A call to an undeclared function is refused before any aggregate analysis.
         ("first[tid] = unknown(cursor);", "undeclared-function"),
         ("first[tid] = unknown(cursor.input);", "undeclared-function"),
-        ("cursor.output[tid] += 4;", "compound-resource-write"),
     ],
 )
 @pytest.mark.parametrize("target", ("directx", "opengl"))
@@ -519,6 +515,28 @@ def test_resource_aggregate_rejects_unproven_operations(tmp_path, body, reason, 
     with pytest.raises(ResourceAggregateError) as error:
         translate(str(path), backend=target, format_output=False)
     assert error.value.reason == reason
+
+
+_FIRST = list(range(30, 42))
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        ("first[tid] = *cursor.input++;", [11, 11, 11, *_FIRST[3:]]),
+        ("first[tid] = int(&cursor.input[3] - cursor.input);", [3] * 3 + _FIRST[3:]),
+        ("cursor.input = 0; first[tid] = cursor.input == 0;", [1] * 3 + _FIRST[3:]),
+        ("cursor.output[tid] += 4;", [30, 31, 36, 37, 38, *_FIRST[5:]]),
+    ],
+)
+@pytest.mark.parametrize("target", ("directx", "opengl", "vulkan"))
+def test_aggregate_pointer_operations_have_the_values_of_metal(
+    tmp_path, body, expected, target
+):
+    source = _source("cursor").replace("cursor.output[tid] = cursor.input[tid];", body)
+    buffers = [("i", list(range(10, 22))), ("i", [0] * 12), ("i", _FIRST)]
+    buffers.append(("i", [0] * 12))
+    assert kernel_values(tmp_path, source, target, buffers, 3)[2] == expected
 
 
 def test_resource_aggregate_failure_is_reported_without_an_artifact(tmp_path):
@@ -720,30 +738,21 @@ def test_unused_pointer_elision_preserves_unresolved_call_and_function_escape(
     assert error.value.reason == "pointer-contract-mismatch"
 
 
-@pytest.mark.parametrize("target", ("directx", "opengl"))
-def test_used_null_pointer_is_reported_without_an_artifact(tmp_path, target):
+@pytest.mark.parametrize("target", ("directx", "opengl", "vulkan"))
+def test_a_read_through_a_pointer_that_is_always_null_is_zero(tmp_path, target):
     source = _source("unused-null").replace(
         "return value;", "return uint(unused[value]);", 1
     )
-    (tmp_path / "source.metal").write_text(source)
-    report = translate_project(
-        ProjectConfig(
-            root=tmp_path,
-            include_patterns=("source.metal",),
-            targets=(target,),
-            output_dir="out",
-            workgroup_size=(1, 1, 1),
-        ),
-        format_output=False,
-    ).to_json()
-    assert report["summary"]["failedCount"] == 1
-    assert report["summary"]["translatedCount"] == 0
-    assert [item["code"] for item in report["diagnostics"]] == [
-        "project.translate.resource-aggregate-unsupported"
+    buffers = [("i", list(range(10, 22))), ("i", [0] * 12), ("i", _FIRST)]
+    buffers.append(("i", [0] * 12))
+    assert kernel_values(tmp_path, source, target, buffers, 3)[2] == [
+        30,
+        31,
+        11,
+        11,
+        11,
+        *_FIRST[5:],
     ]
-    assert "pointer-contract-mismatch" in report["diagnostics"][0]["message"]
-    assert not list((tmp_path / "out").rglob("*.hlsl"))
-    assert not list((tmp_path / "out").rglob("*.glsl"))
 
 
 @pytest.mark.parametrize("stage_local", (False, True))
@@ -1093,20 +1102,7 @@ kernel void run(
     _validate_spirv_assembly(spv, tmp_path)
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "BufferCursor cursor; cursor.input = nullptr; output[0] = cursor.input[0];",
-        "BufferCursor cursor = { nullptr }; if (tid == 0u) { cursor.input = input; } output[0] = cursor.input[0];",
-        "BufferCursor cursor = { nullptr }; cursor.input = cursor.input + 1; output[0] = 0.0f;",
-        "BufferCursor cursor = { input }; for (uint i = 0; i < 4u; i++) { output[i] = cursor.input[i]; cursor.input = nullptr; }",
-        "BufferCursor cursor = { input }; uint i = 0; while (i < 4u) { output[i] = cursor.input[i]; cursor.input = nullptr; i++; }",
-        "BufferCursor cursor = { input }; switch (tid) { case 0: cursor.input = nullptr; case 1: output[0] = cursor.input[0]; break; default: break; }",
-    ],
-)
-@pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan"])
-def test_potentially_null_aggregate_dereference_is_rejected(tmp_path, body, backend):
-    source = f"""#include <metal_stdlib>
+_NULL_CURSOR = """#include <metal_stdlib>
 using namespace metal;
 struct BufferCursor {{ const device float* input; }};
 kernel void run(
@@ -1117,8 +1113,49 @@ kernel void run(
     {body}
 }}
 """
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        (
+            "BufferCursor cursor; cursor.input = nullptr; output[0] = cursor.input[0];",
+            [0, 9, 9, 9],
+        ),
+        (
+            "BufferCursor cursor = { nullptr }; if (tid == 0u) { cursor.input = input; } output[0] = cursor.input[0];",
+            [5, 9, 9, 9],
+        ),
+        (
+            "BufferCursor cursor = { input }; for (uint i = 0; i < 4u; i++) { if (cursor.input) output[i] = cursor.input[i]; cursor.input = nullptr; }",
+            [5, 9, 9, 9],
+        ),
+        (
+            "BufferCursor cursor = { input }; uint i = 0; while (cursor.input) { output[i] = cursor.input[i]; i++; if (i == 2u) cursor.input = nullptr; }",
+            [5, 6, 9, 9],
+        ),
+        (
+            "BufferCursor cursor = { input }; switch (tid) { case 0: cursor.input = nullptr; break; default: break; } output[0] = cursor.input ? cursor.input[0] : 3.0f;",
+            [3, 9, 9, 9],
+        ),
+        (
+            "BufferCursor cursor{}; if (!cursor.input) { cursor.input = input + 1; } output[0] = cursor.input[0];",
+            [6, 9, 9, 9],
+        ),
+    ],
+)
+@pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan"])
+def test_aggregate_pointers_may_be_null_for_a_while(tmp_path, body, expected, backend):
+    buffers = [("f", [5.0, 6.0, 7.0, 8.0]), ("f", [9.0] * 4)]
+    source = _NULL_CURSOR.format(body=body)
+    assert kernel_values(tmp_path, source, backend, buffers, 1)[1] == expected
+
+
+@pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan"])
+def test_arithmetic_on_a_null_aggregate_pointer_is_rejected(tmp_path, backend):
+    body = "BufferCursor cursor = { nullptr }; cursor.input = cursor.input + 1; output[0] = 0.0f;"
     shader = tmp_path / "bad_null.metal"
-    shader.write_text(source, encoding="utf-8")
+    shader.write_text(_NULL_CURSOR.format(body=body), encoding="utf-8")
     with pytest.raises(ResourceAggregateError, match="null-pointer-dereference"):
         translate(str(shader), backend=backend, format_output=False)
 
@@ -1213,39 +1250,24 @@ kernel void run_local(
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
-def test_project_report_refuses_selected_aggregate_resource(tmp_path, target):
+def test_an_aggregate_pointer_may_be_chosen_from_two_buffers(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
-
-struct BadCursor {
+struct ChosenCursor {
     const device float* value;
 };
-
 kernel void select_cursor(
     const device float* a [[buffer(0)]],
     const device float* b [[buffer(1)]],
     device float* output [[buffer(2)]],
     uint tid [[thread_position_in_grid]])
 {
-    BadCursor cursor = { (tid == 0u) ? a : b };
-    output[0] = cursor.value[0];
+    ChosenCursor cursor = { (tid == 0u) ? a : b };
+    output[tid] = cursor.value[tid];
 }
 """
-    (tmp_path / "bad_cursor.metal").write_text(source, encoding="utf-8")
-    report = translate_project(
-        ProjectConfig(
-            root=tmp_path,
-            include_patterns=("bad_cursor.metal",),
-            targets=(target,),
-            output_dir="out",
-            workgroup_size=(1, 1, 1),
-        ),
-        format_output=False,
-    ).to_json()
-    assert report["summary"]["failedCount"] == 1
-    diag = report["diagnostics"][0]
-    assert diag["code"] == "project.translate.resource-aggregate-unsupported"
-    assert "conditional-pointer-selection" in diag["message"]
+    buffers = [("f", [1.0, 2.0, 3.0]), ("f", [4.0, 5.0, 6.0]), ("f", [0.0] * 3)]
+    assert kernel_values(tmp_path, source, target, buffers, 3)[2] == [1, 5, 6]
 
 
 def test_spirv_codegen_refuses_unlowered_pointer_aggregate_member():

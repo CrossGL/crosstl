@@ -1,0 +1,1 @@
+Slang's typed byte-address accesses are read: `Load<T>` and `Store` of vectors, matrices, structures, arrays and 64-bit integers move the bytes Slang's layout gives them. Labeled `break`, functions held in variables, `is` tests on known types and buffers of matrices are read too, and integer literals keep their 64-bit suffix.

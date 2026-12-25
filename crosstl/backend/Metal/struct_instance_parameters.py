@@ -18,8 +18,10 @@ with member functions (method_struct_carriers.py): each reachable call whose arg
 ([temp.deduct.call]/4) gets a concrete instantiation over ``Tile<float, 2>``, which the struct-template pass
 materializes as the same ``Tile_float_2``. A call the pass cannot deduce stays with the generic path.
 
-The scan is textual over the template's function parameter list with comments and literals masked: a template is a
-carrier when a parameter names a struct template of the source with an argument list that mentions one of its
+A result such as ``Tile<T, N> load(device const T* data)`` needs the same: a target's struct has a concrete name.
+
+The scan is textual over the template's declaration with comments and literals masked: a template is a carrier when
+its result or a parameter names a struct template of the source with an argument list that mentions one of its
 template parameters, unless it calls a member through a dependent qualifier (``Tile<T>::Frag_type::add(...)``),
 which the generic path refuses (static_member_calls.py).
 """
@@ -65,7 +67,9 @@ def struct_instance_parameter_template_names(
         return set()
     masked = preprocessor._mask_comments_and_literals(code)
     use_re = re.compile(
-        r"(?<![\w:.])(" + "|".join(re.escape(name) for name in struct_names) + r")\s*<"
+        r"(?<![\w.])(?<!(?<!:)metal::)("
+        + "|".join(re.escape(name) for name in struct_names)
+        + r")\s*<"
     )
     names: set[str] = set()
     for template in templates:
@@ -78,14 +82,14 @@ def struct_instance_parameter_template_names(
         declaration_start = template.span[1] - len(template.source)
         header = masked[declaration_start : template.body_start]
         parameter_list = template_parameter_list(preprocessor, header, template.name)
-        if not parameter_list:
+        if parameter_list is None:
             continue
-        for use in use_re.finditer(parameter_list):
+        for use in use_re.finditer(header):
             opening = use.end() - 1
-            closing = preprocessor._find_matching_angle(parameter_list, opening)
+            closing = preprocessor._find_matching_angle(header, opening)
             if closing is None:
                 continue
-            if parameter_re.search(parameter_list, opening + 1, closing):
+            if parameter_re.search(header, opening + 1, closing):
                 text = masked[declaration_start : template.span[1]]
                 if not has_dependent_qualified_call(text, parameters):
                     names.add(template.name)

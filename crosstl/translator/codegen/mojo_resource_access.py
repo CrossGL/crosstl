@@ -13,16 +13,22 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MojoRefusal
+from ..semantics.block_tails import block_of_tail
 from .enum_utils import generic_enum_specialized_fields
 from .mojo_tables import (
     MOJO_BYTE_ADDRESS_BUFFER_TYPES,
-    MOJO_CONCRETE_RESOURCE_TYPES,
     MOJO_DTYPE_INFO,
 )
 
 
 class MojoResourceAccessMixin:
     """Resource-access members of ``MojoCodeGen``."""
+
+    def mojo_binding_of_block(self, node, namespace, set_index):
+        """The binding of the storage block whose runtime array ``node`` holds, or ``None`` for another resource."""
+        block = block_of_tail(node)
+        used = self.mojo_used_resource_bindings.get((namespace, set_index), [])
+        return next((start for start, _end, name in used if name == block), None)
 
     def generate_resource_metadata_comment(self, node, type_name, kind=None):
         name = getattr(node, "name", None)
@@ -36,7 +42,12 @@ class MojoResourceAccessMixin:
         set_index = self.explicit_resource_set_index(node)
         binding = self.explicit_resource_binding_index(node)
         source_binding = None
-        if binding is None:
+        shared = self.mojo_binding_of_block(node, namespace, set_index)
+        if shared is not None:
+            # The runtime array of a storage block is an argument of its own, at the binding of its block.
+            binding = shared
+            binding_source = "explicit"
+        elif binding is None:
             binding = self.next_available_resource_binding(namespace, set_index, count)
             binding_source = "automatic"
             self.reserve_resource_binding(namespace, set_index, binding, count, name)
@@ -104,22 +115,6 @@ class MojoResourceAccessMixin:
         access = self.normalized_resource_access_metadata(node)
         if access:
             self.resource_access_qualifiers[name] = access
-
-    def resource_binding_initial_value(self, name, mapped_type, fallback_type):
-        if mapped_type not in MOJO_CONCRETE_RESOURCE_TYPES:
-            return self.zero_value_for_type(fallback_type)
-
-        initializer = self.mojo_resource_binding_initializers.get(name)
-        if not isinstance(initializer, dict):
-            return self.zero_value_for_type(fallback_type)
-
-        set_index = initializer.get("set", 0)
-        binding = initializer.get("binding", 0)
-        if mapped_type == "Texture2D":
-            return f"Texture2D({set_index}, {binding})"
-        if mapped_type == "Sampler":
-            return f"Sampler({set_index}, {binding})"
-        return self.zero_value_for_type(fallback_type)
 
     def register_resource_access_alias_metadata(self, name, type_name, initializer):
         if not name or initializer is None:

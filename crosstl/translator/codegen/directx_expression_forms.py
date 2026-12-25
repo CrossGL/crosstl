@@ -6,6 +6,7 @@ from ..ast import (
     FunctionCallNode,
     LiteralNode,
     PointerReinterpretNode,
+    TernaryOpNode,
 )
 from .directx_values import (
     DirectXCooperativeMatrixUnsupportedError,
@@ -458,7 +459,7 @@ class DirectXExpressionFormMixin:
         pointer_access = None
         if (
             self.hlsl_resource_pointer_alias_expression(array_expr)
-            or isinstance(array_expr, PointerReinterpretNode)
+            or isinstance(array_expr, (PointerReinterpretNode, TernaryOpNode))
             or isinstance(array_expr, BinaryOpNode)
             and array_expr.op in {"+", "-"}
         ):
@@ -590,6 +591,7 @@ class DirectXExpressionFormMixin:
                     "statement control flow"
                 ),
             )
+        self.refuse_hlsl_pointer_conditional(expr)
         half_selection = self.generate_hlsl_half_selection(expr)
         if half_selection is not None:
             return half_selection

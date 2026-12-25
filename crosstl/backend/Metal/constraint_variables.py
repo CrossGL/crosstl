@@ -11,7 +11,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator
 
-__all__ = ["ConstraintVariables", "constraint_variables"]
+__all__ = [
+    "ConstraintVariables",
+    "constraint_variables",
+    "variable_template_condition",
+]
 
 
 @dataclass
@@ -31,11 +35,34 @@ class ConstraintVariables:
 
 
 @contextmanager
-def constraint_variables(preprocessor: Any, source: str) -> Iterator[None]:
+def constraint_variables(
+    preprocessor: Any, source: str | ConstraintVariables
+) -> Iterator[None]:
     """Let constrained member overloads name the variable templates of ``source``."""
     previous = preprocessor._constraint_variables
-    preprocessor._constraint_variables = ConstraintVariables(source)
+    preprocessor._constraint_variables = (
+        ConstraintVariables(source) if isinstance(source, str) else source
+    )
     try:
         yield
     finally:
         preprocessor._constraint_variables = previous
+
+
+def variable_template_condition(
+    preprocessor: Any, variables: ConstraintVariables, condition: str, position: int
+) -> bool | None:
+    """The value of a condition over the source's variable templates (``is_scalar_floating_point_v<half>``)."""
+    templates, visibility = variables.at(preprocessor)
+    if not templates:
+        return None
+    try:
+        return preprocessor._evaluate_template_constraint(
+            condition,
+            {},
+            boolean_templates=templates,
+            namespace_visibility=visibility,
+            lookup_position=position,
+        )
+    except preprocessor._UnrecognizedConstraint:
+        return None

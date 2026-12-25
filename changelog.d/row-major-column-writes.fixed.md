@@ -1,0 +1,1 @@
+Writes to a column of a row-major matrix in a buffer or structure translate to every target: `b.m[i] = v`, `b.m[1].zw = v`, compound assignments, `++` and `--`, and a matrix or a column passed to an `out` or `inout` parameter. They were refused before, also from GLSL to GLSL.

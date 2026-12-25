@@ -40,6 +40,7 @@ from ..semantics.declared_types import declared_type_names
 from ..semantics.narrowing_constructors import select_narrowing_constructor_components
 from .array_utils import evaluate_literal_int_expression
 from .barrier_peephole import merge_adjacent_hlsl_barriers
+from .call_graph import end_guarded_recursion
 from .directx_values import (
     DirectXEntryPointSelectionError,
     DirectXResourcePointerParameterError,
@@ -591,6 +592,7 @@ class DirectXProgramOptionMixin:
 
         Raises :class:`DirectXLoweringRefused` listing every construct that has no faithful HLSL lowering.
         """
+        end_guarded_recursion(ast)
         ast = separate_entry_argument_names(ast)
         pin_hlsl_node_names(ast)
         ast = legalize_hlsl_keyword_names(ast)
@@ -693,6 +695,7 @@ class DirectXProgramOptionMixin:
         widened = frozenset()
         hypotheses = set()
         attempts = 0
+        self.hlsl_narrow_layout_hypotheses = hypotheses
         try:
             while attempts < self.HLSL_NARROW_POINTER_LAYOUT_PASS_LIMIT + len(
                 hypotheses
@@ -700,6 +703,7 @@ class DirectXProgramOptionMixin:
                 attempts += 1
                 self.hlsl_widened_narrow_pointer_parameters = widened
                 self.hlsl_narrow_pointer_argument_layouts = {}
+                self.hlsl_narrow_write_origins = set()
                 try:
                     code = self._generate_program(
                         deepcopy(ast), target_stage, owned=True
@@ -711,6 +715,10 @@ class DirectXProgramOptionMixin:
                     solved = self.solve_hlsl_narrow_pointer_parameter_layouts(
                         self.hlsl_narrow_pointer_argument_layouts
                     )
+                    if self.hlsl_narrow_write_origins:
+                        widened = widened | solved | self.hlsl_narrow_write_origins
+                        hypotheses |= self.hlsl_narrow_write_origins
+                        continue
                     origin = getattr(error, "hlsl_narrow_storage_origin", None)
                     if (
                         origin is not None
@@ -732,16 +740,36 @@ class DirectXProgramOptionMixin:
                 solved = self.solve_hlsl_narrow_pointer_parameter_layouts(
                     self.hlsl_narrow_pointer_argument_layouts
                 )
+                if self.hlsl_narrow_write_origins:
+                    widened = widened | solved | self.hlsl_narrow_write_origins
+                    hypotheses |= self.hlsl_narrow_write_origins
+                    continue
                 if solved == widened:
                     return code
                 widened = solved
         finally:
             self.hlsl_narrow_pointer_argument_layouts = None
+            self.hlsl_narrow_layout_hypotheses = None
         raise DirectXResourcePointerParameterError(
             "DirectX narrow storage pointer layouts did not converge across "
             "helper call sites",
             reason="narrow-storage-layout-unresolved",
         )
+
+    def defer_hlsl_narrow_write(self, origin):
+        """Whether the pass may leave out a refused write through ``origin``, a parameter's default packed view.
+
+        The pass goes on to find the other such parameters, and its output is dropped: the next one assumes that
+        the callers of all of them pass widened storage. One pass for each of them would render a module with a
+        hundred kernels as often as it has such helpers.
+        """
+        hypotheses = getattr(self, "hlsl_narrow_layout_hypotheses", None)
+        if origin is None or hypotheses is None or origin in hypotheses:
+            return False
+        if origin in self.hlsl_widened_narrow_pointer_parameters:
+            return False
+        self.hlsl_narrow_write_origins.add(origin)
+        return True
 
     def hlsl_ast_has_narrow_storage_pointer_parameters(self, ast):
         functions = list(getattr(ast, "functions", []) or [])

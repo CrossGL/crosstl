@@ -71,13 +71,13 @@ def test_logical_operators_are_written_as_keywords():
 _RAY_PROGRAM = """
 shader S {
     struct RayPayload { vec3 color; };
-    accelerationStructureEXT scene @binding(3) @set(2);
     ray_generation {
-        void main() {
+        void trace(accelerationStructureEXT scene) {
             RayDesc ray;
             RayPayload payload;
             %s
         }
+        void main() {}
     }
 }
 """

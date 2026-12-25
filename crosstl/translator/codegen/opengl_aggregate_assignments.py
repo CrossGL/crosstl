@@ -19,6 +19,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.buffer_references import is_buffer_reference
 from ..semantics.rewrite import is_pure
 from ..validation import expression_debug_name
 from .array_utils import split_array_type_suffix
@@ -110,6 +111,8 @@ class OpenGLAggregateAssignmentMixin:
             return f"{constructor}({', '.join(elements)})"
 
         source_mapped_type = self.glsl_source_type_identifier_name(mapped_type)
+        if is_buffer_reference(self.structs_by_name.get(source_mapped_type)):
+            return f"{mapped_type}(uint64_t(0))"
         member_types = self.struct_member_types.get(source_mapped_type)
         if member_types is not None:
             elements = [
@@ -1165,6 +1168,12 @@ class OpenGLAggregateAssignmentMixin:
                 is not None
             )
         if isinstance(expression, MemberAccessNode):
+            if isinstance(expression.object, BinaryOpNode):  # a stepped reference
+                return is_pure(expression.object, {"buffer_load"})
+            if self.is_glsl_reference_type(
+                getattr(getattr(expression.object, "function", None), "name", None)
+            ):
+                return is_pure(expression.object.arguments[0], {"buffer_load"})
             return self.glsl_stable_update_target(expression.object)
         if isinstance(expression, ArrayAccessNode):
             return self.glsl_stable_update_target(expression.array) and (

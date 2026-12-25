@@ -1168,10 +1168,9 @@ def test_cutlass_empty_initializer_list_return_codegen_reparse():
     crossgl = cuda_to_crossgl(source)
 
     assert "C_t operator_add(C<t> _unused_param_0)" in crossgl
-    assert "return 0 /* CUDA initializer list return */;" in crossgl
+    assert "return {};" in crossgl
     assert "i32 zero()" in crossgl
-    assert "return {};" not in crossgl
-    assert "return {0};" not in crossgl
+    assert "return {0};" in crossgl
     assert_crossgl_reparse(crossgl)
 
 
@@ -2414,7 +2413,7 @@ def test_llama_cpp_dp4a_integer_dot_product_codegen_reparse():
 
     assert body[0].value.name == "__dp4a"
     assert_crossgl_reparse(crossgl)
-    assert "return (dot4I8Packed(a, b) + c);" in crossgl
+    assert "return dot4add_i8packed(u32(a), u32(b), c);" in crossgl
     assert "__dp4a" not in crossgl
 
 

@@ -220,9 +220,27 @@ def test_array_members_reach_glsl_as_valid_code(tmp_path):
     _run([validator, "-S", "comp", str(path)], tmp_path)
 
 
-def test_array_data_is_refused(tmp_path):
-    with pytest.raises(Exception, match=r"array data\(\)"):
-        _translate(tmp_path, ARRAY_DATA, "cgl")
+def test_array_data_is_the_pointer_to_the_first_element(tmp_path):
+    crossgl = _translate(tmp_path, ARRAY_DATA, "cgl")
+    assert "float* p = (&a[0]);" in crossgl
+    metal = _translate(tmp_path, ARRAY_DATA, "metal")
+    assert re.search(r"thread float ?\* ?p = &a\[0\];", metal)
+
+
+def test_array_data_keeps_the_address_space(tmp_path):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    struct Sizes { int count; array<int, 5> extent; };
+    kernel void probe(constant Sizes& sizes [[buffer(0)]], device int* out [[buffer(1)]],
+                      uint i [[thread_position_in_grid]]) {
+        auto extent = sizes.extent.data();
+        extent += sizes.count;
+        out[i] = extent[i];
+    }
+    """
+    metal = _translate(tmp_path, source, "metal")
+    assert re.search(r"constant int ?\* ?extent = &sizes\.extent\[0\];", metal)
 
 
 @pytest.mark.parametrize(

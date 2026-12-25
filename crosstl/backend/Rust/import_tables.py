@@ -371,6 +371,8 @@ RUST_FUNCTION_MAP = {
     "isinf": "isinf",
     "isfinite": "isfinite",
     "kill": "discard",
+    # As the GLSL reader does for `demote`: no write or output of the invocation is seen after it.
+    "demote_to_helper_invocation": "discard",
     "any": "any",
     "all": "all",
     "less_than": "lessThan",

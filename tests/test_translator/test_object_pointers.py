@@ -118,14 +118,18 @@ def test_the_object_is_written_in_place_of_the_pointer(tmp_path):
 
 
 @pytest.mark.parametrize("backend", ["directx", "opengl"])
-@pytest.mark.parametrize(
-    "body",
-    [
-        "    thread Item* p = &item; if (t > 1) { p = &items[1]; } o[t] = float(p->count);",
-        "    thread Item* p = &item; p += 1; o[t] = float(p->count);",
-    ],
-    ids=["reassigned", "moved"],
-)
-def test_a_pointer_that_is_no_name_of_one_object_is_refused(tmp_path, backend, body):
+def test_a_pointer_that_leaves_its_object_is_refused(tmp_path, backend):
+    body = "    thread Item* p = &item; p += 1; o[t] = float(p->count);"
     with pytest.raises(ValueError):
         _translate(tmp_path, backend, body)
+
+
+@pytest.mark.parametrize("backend", list(RUNS))
+def test_a_pointer_may_change_to_another_object(tmp_path, backend):
+    body = (
+        "    thread Item* p = &item; if (t > 1) { p = &items[1]; } p->count += 1;"
+        " o[t] = float(item.count * 100 + items[1].count);"
+    )
+    values = [1.0, 2.0, 5.0]
+    result = _run(tmp_path, backend, body, values)
+    assert result == [201.0, 302.0, 506.0]

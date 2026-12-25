@@ -1,0 +1,1 @@
+Atomic operations on floats, from Metal, CUDA and other sources, now translate to SPIR-V, WGSL and Slang, which have atomics on integers only. The buffer is declared as `uint` and its words are exchanged. Atomics through a pointer that views `uint` memory as `float` translate to every target too.

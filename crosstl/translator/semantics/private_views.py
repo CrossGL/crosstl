@@ -312,6 +312,9 @@ class _Views(ScopedWalker):
         self.pointers = {}
 
     def run(self, function, stage):
+        if function.body is None:
+            # A declaration without a definition, such as a kernel that only instantiates a template.
+            return
         self.locals = _private_names(function)
         self.pointers = {}
         self.function = function
@@ -622,7 +625,9 @@ def _nodes(root):
 
 
 def _has_casts(function):
-    return any(isinstance(n, A.PointerReinterpretNode) for n in _nodes(function.body))
+    return function.body is not None and any(
+        isinstance(n, A.PointerReinterpretNode) for n in _nodes(function.body)
+    )
 
 
 def _private_names(function):

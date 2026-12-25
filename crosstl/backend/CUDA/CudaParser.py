@@ -360,6 +360,8 @@ class CudaParser(
         "__half2",
         "__nv_bfloat16",
         "__nv_bfloat162",
+        "nv_bfloat16",
+        "nv_bfloat162",
         "int8_t",
         "uint8_t",
         "int16_t",
@@ -389,6 +391,8 @@ class CudaParser(
         self.block_depth = 0
         # Namespace-scope variables and constants parsed so far: ``const dim3 B(N, N);`` constructs B from N.
         self.namespace_value_names = set()
+        # ``scale<float>`` for each ``template __global__ void scale<float>(float*);``.
+        self.explicit_instantiations = []
 
     def parse(self):
         includes = []
@@ -495,6 +499,7 @@ class CudaParser(
         )
         shader.namespace_aliases = dict(self.namespace_aliases)
         shader.struct_method_names = sorted(self.struct_method_names)
+        shader.explicit_instantiations = list(self.explicit_instantiations)
         return shader
 
     def eat(self, expected_type):

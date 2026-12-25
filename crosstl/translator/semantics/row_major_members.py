@@ -17,12 +17,14 @@ struct keeps its bytes:
   ``--`` of the whole matrix are componentwise and stay as they are;
 * a struct constructor ``S(...)`` or brace initializer passes ``transpose(v)`` for the member.
 
-Uses the rewrite cannot keep exact raise :class:`RowMajorMemberError`: a write to a column or to components of one,
-a matrix or column passed to an ``out``, ``inout`` or reference parameter, an array member used without selecting
-one matrix, and a write through an object or index with side effects. Constant buffer members keep the row-major
+A statement that writes a column or components of one, or passes a matrix or a column to an ``out``, ``inout`` or
+reference parameter, is written out as several by :mod:`.row_major_writes`. Uses the rewrite cannot keep exact raise
+:class:`RowMajorMemberError`: such a write inside a larger expression, an array member used without selecting one
+matrix, and a write whose value and place both have side effects. Constant buffer members keep the row-major
 handling of each generator and are left alone, except on Metal, whose unmarked constant blocks
 :mod:`.row_major_constant_members` stores the same way. HLSL and Slang declare ``row_major`` themselves, so for them only the
-types of GLSL buffer blocks, which their generators lower to byte-address buffers read column by column, change.
+types of GLSL buffer blocks, which their generators lower to byte-address buffers read column by column, change. In
+Slang output integer matrices change too, since :mod:`.integer_matrices` writes them as arrays.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .constant_buffers import constant_buffer_element
 from .hub_types import call_name, element_type_node, iter_functions
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
+from .row_major_writes import split_row_major_writes
 from .scoped_walk import ScopedWalker, program_stages
 from .storage_blocks import storage_block_struct_names
 
@@ -42,6 +45,7 @@ __all__ = [
     "BLOCK_ONLY_TARGETS",
     "RowMajorMemberError",
     "TARGETS",
+    "is_integer_matrix",
     "store_row_major_members_transposed",
 ]
 
@@ -58,6 +62,7 @@ TARGETS = frozenset(
         "wgsl",
         "cuda",
         "hip",
+        "opencl",
         "rust",
         "mojo",
     }
@@ -70,6 +75,7 @@ BLOCK_ONLY_TARGETS = frozenset(
 )
 
 _SWIZZLE = re.compile(r"[xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4}")
+_INTEGER_MATRIX = re.compile(r"(int|uint|bool)([234])x([234])")
 _LAYOUT_ATTRIBUTES = frozenset({"row_major", "column_major"})
 
 
@@ -86,6 +92,18 @@ class _Member:
         self.struct = struct
         self.name = member.name
         self.dims = dims
+        # The matrix as the source declares it.
+        self.matrix_type = _transposed(_matrix_dims(_declared_type(member))[0])
+
+
+def _declared_type(member):
+    member_type = getattr(member, "member_type", None)
+    return member_type if member_type is not None else getattr(member, "var_type", None)
+
+
+def is_integer_matrix(node):
+    """Whether ``node`` is the type of an integer or boolean matrix, which CrossGL names as HLSL does."""
+    return isinstance(node, A.NamedType) and bool(_INTEGER_MATRIX.fullmatch(node.name))
 
 
 def _matrix_dims(member_type):
@@ -95,7 +113,7 @@ def _matrix_dims(member_type):
     while isinstance(node, A.ArrayType):
         node = node.element_type
         dims += 1
-    if isinstance(node, A.MatrixType):
+    if isinstance(node, A.MatrixType) or is_integer_matrix(node):
         return node, dims
     return None, 0
 
@@ -105,6 +123,9 @@ def _transposed(member_type):
         duplicate = clone(member_type)
         duplicate.element_type = _transposed(member_type.element_type)
         return duplicate
+    if is_integer_matrix(member_type):
+        scalar, rows, columns = _INTEGER_MATRIX.fullmatch(member_type.name).groups()
+        return A.NamedType(f"{scalar}{columns}x{rows}")
     return A.MatrixType(
         member_type.element_type, rows=member_type.cols, cols=member_type.rows
     )
@@ -169,19 +190,18 @@ def _block_type_names(program, source=""):
 def _collect_members(program, only=None):
     """Declare every row-major matrix member transposed; returns ``{struct: {member: _Member}}``.
 
-    ``only``, when given, limits the structs to those names.
+    ``only``, when given, limits the floating-point matrices to the structs of those names.
     """
     found = {}
     for struct in _program_structs(program):
-        if only is not None and struct.name not in only:
-            continue
+        changes = only is None or struct.name in only
         for member in getattr(struct, "members", None) or []:
             if not isinstance(member, A.StructMemberNode) or not member_is_row_major(
                 member
             ):
                 continue
             matrix, dims = _matrix_dims(member.member_type)
-            if matrix is None:
+            if matrix is None or not (changes or is_integer_matrix(matrix)):
                 continue
             member.member_type = _transposed(member.member_type)
             member.attributes = [
@@ -215,6 +235,7 @@ class _Sites(ScopedWalker):
         self.names = {name for table in members.values() for name in table}
         self.sites = {}
         self.literal_types = {}
+        self.index_types = {}
 
     def _object_type(self, expr):
         node = self.scope.node_type(expr)
@@ -231,6 +252,9 @@ class _Sites(ScopedWalker):
             node.value, A.ArrayLiteralNode
         ):
             self.literal_types[id(node.value)] = self.scope.node_type(node.target)
+            return
+        if isinstance(node, A.ArrayAccessNode):
+            self.index_types[id(node.index_expr)] = self.scope.infer(node.index_expr)
             return
         if isinstance(node, A.PointerAccessNode):
             pointee = element_type_node(self.scope.node_type(node.pointer_expr))
@@ -288,6 +312,12 @@ class _Rewriter:
         if indices < info.dims:
             self.refuse(f"using the array '{info.name}' without selecting one matrix")
         return base if indices == info.dims else None
+
+    def member(self, matrix):
+        """The :class:`_Member` that ``matrix``, a result of :meth:`matrix`, selects from."""
+        while isinstance(matrix, A.ArrayAccessNode):
+            matrix = matrix.array_expr
+        return self.sites[id(matrix)]
 
     def shape(self, node):
         """``("matrix", m)``, ``("column", m, i)`` or ``("element", m, i, j)`` when ``node`` reads into a member."""
@@ -515,7 +545,7 @@ def store_row_major_members_transposed(program, target, source="") -> int:
         only = None
     elif target in BLOCK_ONLY_TARGETS:
         only = _block_type_names(program, source)
-        if not only:
+        if not only and target != "slang":
             return 0
     else:
         return 0
@@ -523,14 +553,20 @@ def store_row_major_members_transposed(program, target, source="") -> int:
     members = _collect_members(program, only)
     if not members:
         return 0
-    walker = _Sites(program, members, target)
-    walker.run_program()
     functions = {}
     for function in iter_functions(program):
         functions.setdefault(function.name, function)
-    rewriter = _Rewriter(
-        walker.sites, members, structs, functions, walker.literal_types, target
-    )
+
+    def matcher():
+        walker = _Sites(program, members, target)
+        walker.run_program()
+        return walker, _Rewriter(
+            walker.sites, members, structs, functions, walker.literal_types, target
+        )
+
+    walker, rewriter = matcher()
+    if split_row_major_writes(program, rewriter, walker.index_types):
+        _, rewriter = matcher()
     for function in iter_functions(program):
         if getattr(function, "body", None) is not None:
             rewriter.children(function.body)

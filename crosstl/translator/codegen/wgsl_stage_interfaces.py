@@ -357,6 +357,7 @@ class WGSLStageInterfaceMixin:
         return None
 
     def member_stage_binding(self, member, direction="generic"):
+        implied = None  # by a semantic; an explicit location comes first
         for attr in getattr(member, "attributes", []) or []:
             semantic = str(getattr(attr, "name", attr))
             key = self.semantic_key(semantic)
@@ -366,10 +367,9 @@ class WGSLStageInterfaceMixin:
                 return "location", self.attribute_integer_argument(attr)
             if self.BUILTIN_SEMANTICS.get(key):
                 return "builtin", None
-            location = self.attribute_location(attr, semantic, direction)
-            if location is not None:
-                return "location", location
-        return None, None
+            if implied is None:
+                implied = self.attribute_location(attr, semantic, direction)
+        return (None, None) if implied is None else ("location", implied)
 
     def struct_member_direction(self, struct_name):
         """``"target"`` for the members of a structure a fragment entry point returns, else ``"generic"``."""

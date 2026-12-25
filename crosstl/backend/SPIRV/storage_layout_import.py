@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from .block_layout_import import SpirvBlockLayoutUnsupportedError
 
-__all__ = ["storage_block_member_offsets"]
+__all__ = ["device_block_layout", "storage_block_member_offsets"]
 
 # Bytes of each scalar the importer names (spirv_float_type_name and spirv_int_type_name).
 _SCALAR_BYTES = {
@@ -45,11 +45,11 @@ _SCALAR_BYTES = {
 }
 
 
-class _Unsized(Exception):
+class _Unsized(ValueError):
     """A type the std430 rules do not size."""
 
 
-class _Mismatch(Exception):
+class _Mismatch(ValueError):
     """A decoration std430 does not produce."""
 
 
@@ -140,7 +140,7 @@ class _Std430:
         if kind == "struct":
             size, alignment, _offsets = self.struct(type_id, path)
             return size, alignment
-        if kind == "pointer" and info.get("storage_class") == "PhysicalStorageBuffer":
+        if kind == "device_reference":
             return 8, 8
         raise _Unsized(kind or type_id)
 
@@ -166,6 +166,41 @@ class _Std430:
             cursor = offset + size
             alignment = max(alignment, member_alignment)
         return _align_to(cursor, alignment), alignment, tuple(explicit)
+
+
+class _Scalar(_Std430):
+    """GL_EXT_scalar_block_layout: every type is aligned as its scalar."""
+
+    def vector(self, scalar_size, count):
+        return scalar_size * count, scalar_size
+
+
+class _Std140(_Std430):
+    """GLSL 4.60 section 7.6.2.2: arrays, matrices and structures are aligned to 16 bytes."""
+
+    def shape(self, type_id, path, member=None):
+        size, alignment = super().shape(type_id, path, member)
+        kind = self.types.get(type_id, {}).get("kind")
+        if kind in {"matrix", "array", "runtime_array", "struct"}:
+            alignment = _align_to(alignment, 16)
+            size = _align_to(size, alignment)
+        return size, alignment
+
+
+_DEVICE_LAYOUTS = {"std430": _Std430, "scalar": _Scalar, "std140": _Std140}
+
+
+def device_block_layout(
+    layout, struct_id, types, decorations, member_decorations, array_length
+):
+    """The explicit offset of each member of a block in device memory under ``layout`` (``None`` where it follows).
+
+    Raises ``ValueError`` when the layout does not reproduce the decorations or cannot size a member.
+    """
+    module = _DEVICE_LAYOUTS[layout](
+        types, decorations, member_decorations, array_length
+    )
+    return module.struct(struct_id, "", root=True)[2]
 
 
 def storage_block_member_offsets(

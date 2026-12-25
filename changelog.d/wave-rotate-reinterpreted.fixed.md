@@ -1,0 +1,1 @@
+- `WaveRotate` of a value written with `as_type<T>(x)` was refused because its type was unknown.

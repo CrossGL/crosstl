@@ -4,6 +4,7 @@ import re
 
 from crosstl.translator.refusals import RustSyntaxError
 
+from .reserved_items import rename_reserved_items
 from .RustAst import (
     ArrayAccessNode,
     ArrayNode,
@@ -64,6 +65,7 @@ from .RustAst import (
     VectorConstructorNode,
     WhileNode,
 )
+from .unions import mark_unions
 
 
 class RustParser:
@@ -172,6 +174,7 @@ class RustParser:
     )
 
     def __init__(self, tokens):
+        tokens, self.union_positions = mark_unions(rename_reserved_items(tokens))
         self.tokens = tokens
         self.current_index = 0
         self.current_token = tokens[0] if tokens else None
@@ -330,6 +333,10 @@ class RustParser:
                         attributes=attrs,
                     )
                     functions.append(f)
+                elif self.current_token[0] == "CONST":
+                    global_variables.append(self.parse_const())
+                elif self.current_token[0] == "STATIC":
+                    global_variables.append(self.parse_static())
                 elif self.current_token[0] == "USE":
                     u = self.parse_use_statement(attributes=attrs)
                     use_statements.append(u)
@@ -382,6 +389,12 @@ class RustParser:
                             visibility=visibility,
                         )
                         functions.append(f)
+                    elif self.current_token[0] == "CONST":
+                        global_variables.append(self.parse_const(visibility=visibility))
+                    elif self.current_token[0] == "STATIC":
+                        global_variables.append(
+                            self.parse_static(visibility=visibility)
+                        )
                     elif self.current_token[0] == "USE":
                         u = self.parse_use_statement(
                             visibility=visibility,
@@ -1008,6 +1021,12 @@ class RustParser:
         return args
 
     def parse_struct(self, attributes=None, visibility=None):
+        is_union = self.current_index in self.union_positions
+        struct = self.parse_struct_item(attributes, visibility)
+        struct.is_union = is_union
+        return struct
+
+    def parse_struct_item(self, attributes, visibility):
         self.eat("STRUCT")
         name = self.parse_name_token("struct name")
 

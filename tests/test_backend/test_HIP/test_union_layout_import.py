@@ -195,9 +195,10 @@ def test_anonymous_union_in_a_struct_still_tracks_its_active_member(tmp_path):
         _translate(tmp_path, source, "cgl")
 
 
-def test_union_kernel_buffer_is_refused(tmp_path):
-    source = UNION + "__global__ void k(Bits* d, unsigned int* o) { o[0] = d[0].u; }\n"
-    with pytest.raises(Exception, match="it is a union"):
+def test_union_kernel_buffer_without_a_vector_of_its_bytes_is_refused(tmp_path):
+    source = "union Bits { float f[3]; unsigned int u; };\n"
+    source += "__global__ void k(Bits* d, unsigned int* o) { o[0] = d[0].u; }\n"
+    with pytest.raises(Exception, match="a union whose size is not its alignment"):
         _translate(tmp_path, source, "cgl")
 
 

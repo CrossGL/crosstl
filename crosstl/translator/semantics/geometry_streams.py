@@ -1,4 +1,4 @@
-"""HLSL-style geometry stages rewritten into GLSL's geometry interface for GLSL and SPIR-V targets.
+"""HLSL-style geometry stages rewritten into GLSL's geometry interface for GLSL, SPIR-V and Rust targets.
 
 An HLSL geometry shader, and the CrossGL the HLSL importer writes for it, receives its primitive as an entry-point
 array parameter qualified with its topology and writes vertices into a stream object::
@@ -53,6 +53,7 @@ from .. import ast as A
 from ..codegen.stage_io_semantic_locations import semantic_location
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name
+from .linked_varyings import locate_geometry_varyings, release_linked_names
 from .stage_varyings import GLSL_TARGETS as _GLSL_TARGETS
 from .stage_varyings import SPIRV_TARGETS as _SPIRV_TARGETS
 from .stage_varyings import FreshNames, allocated_locations
@@ -66,7 +67,7 @@ from .stage_varyings import literal_int as _literal_int
 from .stage_varyings import location_span as _location_span
 from .stage_varyings import member_type as _member_type
 from .stage_varyings import (
-    neighbour_location,
+    neighbour_varying,
     per_vertex_builtin,
     replace_statement,
     rewrite_array_reads,
@@ -125,10 +126,10 @@ class GeometryStreamUnsupportedError(TranslationDiagnostic):
 
 
 def lower_geometry_streams(program, target) -> int:
-    """Rewrite HLSL-style geometry stages of ``program`` for GLSL or SPIR-V; returns how many stages changed."""
+    """Rewrite HLSL-style geometry stages of ``program`` for GLSL, SPIR-V or Rust; returns how many stages changed."""
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in (
-        _GLSL_TARGETS | _SPIRV_TARGETS
+        _GLSL_TARGETS | _SPIRV_TARGETS | {"rust"}
     ):
         return 0
     changed = 0
@@ -173,6 +174,8 @@ class _GeometryLowering:
             )
         input_topology, vertex_count = self.input_topology(primitive)
         elements = [self.stream_element(stream) for stream in streams]
+        if self.target in _GLSL_TARGETS:
+            self.place_linked_varyings(primitive, elements)
         max_vertices = self.take_attribute(entry, "maxvertexcount", required=True)
         invocations = self.take_attribute(entry, "instance", required=False)
         in_entries = [A.AttributeNode(input_topology)]
@@ -221,6 +224,20 @@ class _GeometryLowering:
                 helper, {parameter.name: k}, elements, outputs, helpers
             )
             self.move_into_stage(helper)
+
+    def place_linked_varyings(self, primitive, elements):
+        """Make the varyings that link by name declarable next to each other and to this stage's functions."""
+        vertex = self.structs.get(_type_name(primitive.param_type.element_type))
+        received = [vertex] if vertex is not None else []
+        emitted = [self.structs[elements[0]]]
+        if not locate_geometry_varyings(self.program, self.structs, received, emitted):
+            self.refuse(
+                f"geometry entry point '{self.entry.name}' receives and emits a member of the same name whose "
+                "semantic has no GLSL location, so both would link by that name; translate it together with its "
+                "vertex and fragment stages, or give the members TEXCOORD semantics",
+                "unlocated-varying",
+            )
+        release_linked_names(self.program, self.stage, [*received, *emitted])
 
     # Parameters and stage layouts.
 
@@ -329,9 +346,15 @@ class _GeometryLowering:
 
     # Stage interface variables.
 
-    def varying_location(self, struct_name, member, allocated):
-        return neighbour_location(
-            self.target, struct_name, member, allocated, self.refuse
+    def neighbour(self, prefix, struct_name, member, allocated, var_type, direction):
+        return neighbour_varying(
+            self,
+            struct_name,
+            member,
+            allocated,
+            prefix,
+            var_type,
+            [direction],
         )
 
     def varying(self, prefix, member, var_type, location, direction):
@@ -367,14 +390,12 @@ class _GeometryLowering:
                     "input-aggregate",
                 )
             else:
-                location = self.varying_location(
-                    _type_name(element), member, allocated[member.name]
-                )
-                variable = self.varying(
+                variable = self.neighbour(
                     "in",
+                    _type_name(element),
                     member,
+                    allocated,
                     A.ArrayType(member_type, _int(vertex_count)),
-                    location,
                     "in",
                 )
                 declarations.append(variable)
@@ -422,13 +443,15 @@ class _GeometryLowering:
                 span = _location_span(member_type)
                 if k:
                     location = self.later_stream_location(member, span, taken)
-                else:
-                    location = self.varying_location(
-                        element_name, member, allocated[member.name]
+                    variable = self.varying(
+                        f"out{k}", member, member_type, location, "out"
                     )
+                else:
+                    variable = self.neighbour(
+                        "out", element_name, member, allocated, member_type, "out"
+                    )
+                    location = _literal_int(variable.attributes[0].arguments[0])
                 taken.update(range(location, location + span))
-                prefix = f"out{k}" if k else "out"
-                variable = self.varying(prefix, member, member_type, location, "out")
                 if self.multiple and k:
                     variable.attributes.append(A.AttributeNode("stream", [_int(k)]))
                 declarations.append(variable)
