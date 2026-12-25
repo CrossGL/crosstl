@@ -7153,7 +7153,7 @@ def test_wgsl_codegen_converts_int_conditional_branches_to_the_other_type(tmp_pa
     validate_wgsl_with_naga(tmp_path, generated)
 
 
-def test_wgsl_codegen_refuses_a_conditional_with_an_untyped_branch():
+def test_wgsl_codegen_types_a_conditional_with_a_determinant():
     shader = """
     shader WGSLUnresolvedConditionalBranch {
         compute {
@@ -7168,11 +7168,10 @@ def test_wgsl_codegen_refuses_a_conditional_with_an_untyped_branch():
     }
     """
 
-    # determinant(m) is not typed, so the branch types are unknown. Typing the
-    # declaration from the known branch alone would emit `var x: i32` around a
-    # select whose other operand is f32, which naga rejects.
-    with pytest.raises(ValueError, match="cannot infer a concrete type"):
-        WGSLCodeGen().generate(parse_shader(shader))
+    # Typing the declaration from the literal alone would emit `var x: i32` around
+    # a select whose other operand is f32, which naga rejects.
+    wgsl = WGSLCodeGen().generate(parse_shader(shader))
+    assert "var x: f32 = select(determinant(m), f32(1), (k > 0));" in wgsl
 
 
 def test_wgsl_codegen_types_logical_not_of_a_boolean_vector(tmp_path):
