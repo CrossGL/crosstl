@@ -16,8 +16,8 @@ from .rewrite import child_slots, get_child
 
 __all__ = ["drop_atomic_volatile", "is_only_indexed"]
 
-# CUDA and HIP output takes the qualifier away in each atomic call.
-_KEEPS = frozenset({"", "cgl", "crossgl", "cuda", "hip"})
+# CUDA and HIP output takes the qualifier away in each atomic call. The atomic functions of Metal and OpenCL C take it.
+_KEEPS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "metal", "opencl"})
 _VOLATILE = "volatile"
 
 

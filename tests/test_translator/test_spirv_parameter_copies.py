@@ -31,3 +31,24 @@ def test_both_branches_read_the_parameter(tmp_path, target, suffix):
     buffers = [("f", values), ("f", [0.0] * 12)]
     result = kernel_values(tmp_path, BRANCHES, target, buffers, 1, suffix)
     assert result[-1] == [*values, 12.0, 12.0, 3.0, 4.0]
+
+
+REPEATED = """
+[ForceInline] float halve(float left, StructuredBuffer<float> b, int i) {
+  float sum = b[i];
+  while (left > 1) { sum += left; left *= 0.5; }
+  return sum;
+}
+StructuredBuffer<float> values;
+RWStructuredBuffer<float> o;
+[shader("compute")][numthreads(1,1,1)] void main() {
+  for (int i = 0; i < 3; i++) { o[i] = halve(4.0, values, i); }
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_call_in_a_loop_starts_from_its_arguments(tmp_path, target):
+    buffers = [("f", [1.0, 2.0, 3.0]), ("f", [0.0] * 3)]
+    result = kernel_values(tmp_path, REPEATED, target, buffers, 1, ".slang")
+    assert result[-1] == [7.0, 8.0, 9.0]

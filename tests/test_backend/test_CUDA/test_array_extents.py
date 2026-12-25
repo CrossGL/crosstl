@@ -226,17 +226,17 @@ __global__ void k(float* out) { out[0] = spread<3>(1.0f); }
 
 
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])
-def test_a_template_value_extent_is_written_as_an_expression(tmp_path, suffix):
+def test_a_template_value_sizes_an_array(tmp_path, suffix):
     source = TEMPLATE_EXTENT_SOURCE
     if suffix == ".hip":
         source = "#include <hip/hip_runtime.h>\n" + source
     crossgl = _import(tmp_path, source, suffix)
-    assert "var s: array<f32, ((K * 2) + 1)>;" in crossgl
+    # ``spread`` is written once for K = 3.
+    assert "var s: array<f32, 7>;" in crossgl
     assert "_mul_" not in crossgl and "_plus_" not in crossgl
 
     path = tmp_path / "template_extent.cgl"
     path.write_text(crossgl)
-    # CrossGL substitutes K = 3 into the extent, so every target sizes the array with 7 elements.
     for target in TARGETS:
         code = crosstl.translate(str(path), backend=target, format_output=False)
         if target == "vulkan":

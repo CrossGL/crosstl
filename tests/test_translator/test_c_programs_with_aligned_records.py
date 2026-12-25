@@ -139,3 +139,20 @@ __global__ void k(const int* in, int* out) {
 }
 """)
     assert "!= stack" in crosstl.translate(str(path), backend="opencl")
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_aligned_structures_of_opencl_keep_their_gaps(tmp_path, target):
+    source = """
+typedef struct { float4 a; } __attribute__((aligned(64))) S;
+typedef struct { float a; float b __attribute__((aligned(16))); } T;
+kernel void k(global const S* s, global T* t, global float* o) {
+  size_t i = get_global_id(0); o[i] = s[i].a.y + t[i].b; t[i].b = 9;
+}
+"""
+    wide, spaced = [0.0] * 32, [0.0] * 16
+    wide[1], wide[17], spaced[4], spaced[12] = 5.0, 6.0, 1.0, 2.0
+    buffers = [("f", wide), ("f", spaced), ("f", [0.0] * 2)]
+    result = kernel_values(tmp_path, source, target, buffers, 2, ".cl")
+    assert result[2] == [6.0, 8.0]
+    assert [i for i, value in enumerate(result[1]) if value == 9.0] == [4, 12]
