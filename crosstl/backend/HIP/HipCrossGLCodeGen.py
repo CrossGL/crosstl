@@ -22,6 +22,7 @@ from ..CUDA.function_templates import (
     generic_prefix,
     template_parameters,
 )
+from ..CUDA.generated_matrix_functions import drop_generated_matrix_functions
 from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
@@ -689,6 +690,10 @@ class HipToCrossGLConverter(
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
+        self.generated_matrix_helper_types = self.collect_generated_matrix_helper_types(
+            ast_node
+        )
+        drop_generated_matrix_functions(self, ast_node.statements)
         instantiate_templates(ast_node)
         fold_record_sizes(ast_node, TypeReader(ast_node))
         drop_unreferenced_functions(ast_node)
