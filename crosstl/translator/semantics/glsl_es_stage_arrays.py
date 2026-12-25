@@ -25,7 +25,7 @@ from .flat_arrays import _element, _flat_index, _indexed, _integer
 from .hub_types import call_name, iter_structs
 from .memory_places import literal_int
 from .rewrite import call, child_slot_list, clone, get_child, is_pure, set_child
-from .scoped_walk import ScopedWalker
+from .scoped_walk import ScopedWalker, program_stages
 from .type_aliases import type_constructor_name
 
 __all__ = ["flatten_stage_arrays"]
@@ -38,11 +38,15 @@ def flatten_stage_arrays(program, target) -> None:
     target = str(target or "").lower()
     if target not in _TARGETS or not isinstance(program, A.ShaderNode):
         return
-    members = {}
+    members, interfaces = {}, _interfaces(program)
     for struct in iter_structs(program):
         for member in getattr(struct, "members", None) or []:
             sizes = _nested_sizes(getattr(member, "member_type", None))
-            if sizes and (member.attributes or getattr(member, "semantic", None)):
+            if sizes and (
+                struct.name in interfaces
+                or member.attributes
+                or getattr(member, "semantic", None)
+            ):
                 members[struct.name, member.name] = (member, sizes)
     if not members:
         return
@@ -64,6 +68,17 @@ def flatten_stage_arrays(program, target) -> None:
         member.member_type = A.ArrayType(
             _element(member.member_type), _integer(prod(sizes))
         )
+
+
+def _interfaces(program):
+    """The structures that the entry points take and return."""
+    kinds = []
+    for stage in program_stages(program):
+        entry = getattr(stage, "entry_point", None)
+        if entry is not None:
+            kinds.append(entry.return_type)
+            kinds += [parameter.param_type for parameter in entry.parameters or []]
+    return {getattr(kind, "name", None) for kind in kinds}
 
 
 def _nested_sizes(declared):
