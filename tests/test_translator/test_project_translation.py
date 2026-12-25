@@ -8774,24 +8774,11 @@ def test_translate_project_reports_ambiguous_opengl_mapped_overload(tmp_path):
     assert payload["summary"]["translatedCount"] == 0
     assert payload["summary"]["failedCount"] == 1
     assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.opengl-mapped-overload-ambiguous": 1
+        "project.translate.overloaded-call-ambiguous": 1
     }
     diagnostic = payload["diagnostics"][0]
     assert diagnostic["target"] == "opengl"
-    assert diagnostic["missingCapabilities"] == ["opengl.mapped-overload-resolution"]
-    assert diagnostic["details"] == {
-        "mappedOverload": {
-            "argumentTypes": ["int"],
-            "candidates": [
-                "select(float) -> float",
-                "select(bfloat16_t) -> bfloat16_t",
-            ],
-            "function": "select",
-            "reason": "call-binding-ambiguous",
-        },
-        "sourcePath": "shaders/mapped_overload.cgl",
-        "targetArtifact": "translated/opengl/shaders/mapped_overload.glsl",
-    }
+    assert "select(float), select(bfloat16_t)" in diagnostic["message"]
 
 
 def test_translate_project_reports_unrepresentable_boolean_min_shapes(tmp_path):

@@ -22,6 +22,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .bfloat16 import bfloat16_type
 from .function_name_collisions import _declared_names
 from .hub_types import FLOAT32, HubType, call_name, type_from_node
+from .match_statements import spelling
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = [
@@ -42,14 +43,20 @@ _EXACT, _CONVERTED, _UNKNOWN = 2, 1, 0
 class OverloadedCallAmbiguousError(TranslationDiagnostic):
     """A call that several overloads accept, for a target that needs to know which one it is."""
 
-    def __init__(self, target, name, source_location=None):
+    def __init__(self, target, name, overloads=(), source_location=None):
         self.source_location = source_location
+        fits = ", ".join(_declaration(function) for function in overloads)
         super().__init__(
-            f"call to overloaded function '{name}' fits several overloads, and {target} has no overloading to "
-            "choose among them; convert the arguments to the parameter types",
+            f"call to overloaded function '{name}' fits several overloads ({fits}), and {target} output cannot "
+            "leave the choice to its compiler; convert the arguments to the parameter types",
             target=target,
             code=f"{CODE_PREFIX}overloaded-call-ambiguous",
         )
+
+
+def _declaration(function):
+    types = (spelling(parameter.param_type) for parameter in function.parameters)
+    return f"{function.name}({', '.join(types)})"
 
 
 def rename_overloaded_functions(program, target) -> int:
@@ -225,7 +232,7 @@ class _OverloadResolver(ScopedWalker):
             return None
         if len({self.new_names[id(function)] for function in fits}) != 1:
             raise OverloadedCallAmbiguousError(
-                self.target, name, getattr(call, "source_location", None)
+                self.target, name, fits, getattr(call, "source_location", None)
             )
         return fits[0]
 
@@ -297,6 +304,16 @@ def _rank(argument, parameter):
         return _UNKNOWN
     if argument == parameter:
         return _EXACT
+    from_bfloat16, to_bfloat16 = _as_bfloat16(argument), _as_bfloat16(parameter)
+    if from_bfloat16 is not None:
+        is_float = isinstance(parameter, HubType) and parameter.kind == "f"
+        argument, parameter = from_bfloat16, parameter if is_float else None
+    elif to_bfloat16 is not None:
+        parameter = to_bfloat16
     if isinstance(argument, HubType) and isinstance(parameter, HubType):
         return _CONVERTED if argument.lanes == parameter.lanes else None
     return None
+
+
+def _as_bfloat16(type_):
+    return bfloat16_type(type_) if isinstance(type_, str) else None
