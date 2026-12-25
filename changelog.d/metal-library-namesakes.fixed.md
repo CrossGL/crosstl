@@ -1,1 +1,2 @@
 - Metal: a call such as `min(i, 7u)` calls the standard library where the program declares a `min` of its own only in a namespace that the kernel does not use. CrossTL took that namesake, which refused the program or changed its result.
+- Metal: a call of a library function such as `simd_shuffle_and_fill_up(x, 0.0f, 1)` is no longer refused where the program has an overload of that name for its own structures.

@@ -78,6 +78,7 @@ from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
 from crosstl.backend.Metal.library_call_visibility import LibraryCallVisibility
+from crosstl.backend.Metal.library_overload_choice import chooses_library_overload
 from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
 from crosstl.backend.Metal.matrix_template_types import spell_matrix_templates
 from crosstl.backend.Metal.member_lowering_layers import (
@@ -18681,6 +18682,38 @@ def _infer_plain_template_helper_matches(
     return matches
 
 
+def _metal_call_chooses_library_overload(
+    preprocessor: Any,
+    source: str,
+    name: str,
+    templates: Sequence[Any],
+    call_arguments: Sequence[str],
+    type_environment: Mapping[str, str],
+    return_types: Mapping[str, str],
+) -> bool:
+    return chooses_library_overload(
+        name,
+        [
+            _metal_expression_type(
+                preprocessor, argument, type_environment, return_types
+            )
+            for argument in call_arguments
+        ],
+        [
+            [
+                type_text
+                for type_text, _name, _variadic in (
+                    _metal_function_parameter_declarations(
+                        preprocessor, _metal_template_header(template)
+                    )
+                )
+            ]
+            for template in templates
+        ],
+        {structure.name for structure in preprocessor._find_template_structs(source)},
+    )
+
+
 def _metal_reachable_function_return_types(
     preprocessor: Any,
     source: str,
@@ -19185,7 +19218,23 @@ def _materialize_plain_template_helper_calls(
                     decay_local_array_arguments=decay_local_array_arguments,
                 )
                 if len(inferred_matches) != 1:
-                    if inferred_matches or function_name not in concrete_function_names:
+                    if (
+                        not inferred_matches
+                        and not template_arguments
+                        and _metal_call_chooses_library_overload(
+                            preprocessor,
+                            working,
+                            function_name,
+                            candidate_templates,
+                            call_arguments,
+                            call_type_environment,
+                            return_types,
+                        )
+                    ):
+                        materialized_template_names.add(function_name)
+                    elif (
+                        inferred_matches or function_name not in concrete_function_names
+                    ):
                         unresolved_template_names.add(function_name)
                     continue
                 template, arguments, parameter_declarations = inferred_matches[0]

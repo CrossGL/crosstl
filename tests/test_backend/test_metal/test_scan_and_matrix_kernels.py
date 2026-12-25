@@ -152,28 +152,31 @@ def test_a_longer_array_than_the_source_has_is_refused(tmp_path):
         _translate(tmp_path, source, "directx")
 
 
-# The size of the threadgroup array is a constant at file scope.
+# Two kernels declare an array of one name, whose size is a constant at file scope.
 NAMED_SIZE = HEADER + """
-constant uint DIM = 4;
-template <typename T>
-inline T turned(device const T* m, threadgroup T A[DIM][DIM], uint2 p) {
-    A[p.x][p.y] = m[p.x * DIM + p.y];
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    return A[p.y][p.x];
+constant constexpr auto lanes = 32u;
+inline void rotate(device float* o, threadgroup float* sums, float v, uint lane) {
+    sums[lane] = v;
+    o[lane] = sums[(lane + 1) % lanes];
 }
-template <typename T>
-kernel void turn(device const T* m [[buffer(0)]], device T* o [[buffer(1)]],
-                 uint2 p [[thread_position_in_threadgroup]]) {
-    threadgroup T A[DIM][DIM];
-    o[p.x * DIM + p.y] = turned<T>(m, A, p);
+kernel void first(device float* o [[buffer(0)]], uint i [[thread_index_in_simdgroup]]) {
+    threadgroup float sums[lanes];
+    rotate(o, sums, 1, i);
 }
-template [[host_name("turn_f")]] kernel void turn<float>(device const float*, device float*, uint2);
+kernel void second(device float* o [[buffer(0)]], uint i [[thread_index_in_simdgroup]]) {
+    threadgroup float sums[lanes];
+    rotate(o, sums, 2, i);
+}
 """
 
 
 def test_a_threadgroup_array_is_sized_by_a_named_constant(tmp_path):
     code = _translate(tmp_path, NAMED_SIZE, "directx")
-    assert re.search(r"groupshared float \w+\[(?:4|DIM)\]\[(?:4|DIM)\];", code)
+    # The arrays stand above the constant, so their size is written as a number.
+    assert re.findall(r"groupshared float (\w+)\[(\w+)\];", code) == [
+        ("first_sums", "32"),
+        ("second_sums", "32"),
+    ]
 
 
 # ``lib::min`` takes no part in a call of ``min`` in code that uses only the namespace ``metal``.
@@ -222,6 +225,44 @@ kernel void run(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]
 """
     code = _translate(tmp_path, source, target)
     assert re.search(r"= (?:metal::)?min\(\w+(?:\.\w)?, 7u\);", code), code
+
+
+# The program's own overloads take pairs and ``long``; the calls with ``T`` mean the library's function.
+OWN_OVERLOADS = HEADER + """
+inline long simd_shuffle_and_fill_up(long data, long filling, ushort delta) {
+    return as_type<long>(metal::simd_shuffle_and_fill_up(as_type<uint2>(data), as_type<uint2>(filling), delta));
+}
+template <typename T> struct Pair { T value; long index; };
+template <typename T>
+inline Pair<T> simd_shuffle_and_fill_up(Pair<T> data, Pair<T> filling, ushort delta) {
+    Pair<T> r;
+    r.value = simd_shuffle_and_fill_up(data.value, filling.value, delta);
+    r.index = simd_shuffle_and_fill_up(data.index, filling.index, delta);
+    return r;
+}
+template <typename T> struct Sum { static constexpr constant T init = T(3); };
+template <typename Op, typename A> inline A before(Op op, A x) {
+    return simd_shuffle_and_fill_up(x, Op::init, 1);
+}
+template <typename Op, typename T> inline Pair<T> before(Op op, Pair<T> x) {
+    return simd_shuffle_and_fill_up(x, op.get_init(), 1);
+}
+template <typename T, typename Op>
+kernel void run(device T* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    Op op;
+    o[i] = before(op, o[i]) * T(10) + o[i];
+}
+template [[host_name("run_f")]] kernel void run<float, Sum<float>>(device float*, uint);
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_library_call_beside_overloads_for_the_program_s_own_structures(
+    tmp_path, target
+):
+    values = kernel_values(tmp_path, OWN_OVERLOADS, target, [("f", [4])], 1)
+    # The only lane gets the filling value.
+    assert list(values[0]) == [34]
 
 
 # ``MaxOp`` keeps the template ``peak`` in the program after the kernel's own call of it has become concrete.
