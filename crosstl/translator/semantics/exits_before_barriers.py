@@ -22,8 +22,8 @@ Here a return that only some invocations take clears a flag instead::
 The invocations that left run the barriers, the loops and branches that hold them, and the statements that compute
 those loops' and branches' conditions, and nothing else. That needs the conditions to have one value in the whole
 workgroup (:class:`_Uniformity`) and the loops to end by themselves. A function that does not meet this keeps its
-returns, as does one with subgroup operations: the software subgroups of the HLSL and GLSL output converge its exits
-themselves (:mod:`..codegen.subgroup_control_flow`).
+returns. One with subgroup operations does too in HLSL and GLSL, whose software subgroups converge its exits themselves
+(:mod:`..codegen.subgroup_control_flow`). The other targets have them in hardware, for the invocations still running.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from .workgroup_uniform_load import PREFIX as UNIFORM_LOAD_HELPER
 __all__ = ["TARGETS", "keep_barriers_in_step"]
 
 TARGETS = frozenset({"directx", "opencl", "opengl", "rust", "slang", "vulkan", "wgsl"})
+_SOFTWARE_SUBGROUPS = frozenset({"directx", "opengl"})
 FLAG = "still_running"
 IN_STEP = "in_step"
 
@@ -420,6 +421,8 @@ class _Uniformity:
             return self.name(node.name)
         if isinstance(node, A.FunctionCallNode):
             name = call_name(node)
+            if name.lower().startswith(_SUBGROUP_PREFIXES):
+                return False
             if name in self.program.functions:
                 known = name in self.program.pure
             else:
@@ -1066,7 +1069,7 @@ def keep_barriers_in_step(program, target) -> int:
             or not _is_void(function)
             or not _returns(function.body)
             or not facts.synchronizes(function.body)
-            or _uses_subgroups(facts, function)
+            or (target in _SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
         ):
             continue
         statements = _Exits(facts, function, uniform).rewrite()

@@ -81,12 +81,17 @@ class Vector:
         return f"CooperativeVector_{self.element}_{self.count}"
 
     @property
+    def parts(self):
+        return self.element, self.count
+
+    @property
     def component(self):
+        """The component type of the elements; ``bool`` has none."""
         return component_of(self.element)
 
     @property
     def is_float(self):
-        return self.component.startswith("Float")
+        return str(self.component).startswith("Float")
 
     @property
     def sum_type(self):

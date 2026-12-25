@@ -29,6 +29,14 @@ import re
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from . import cooperative_vector_helpers as helpers
+from .cooperative_vector_functions import (
+    COMPARISONS,
+    ELEMENTWISE,
+    OPERATORS,
+    PREDICATES,
+    REDUCTIONS,
+    REINTERPRETATIONS,
+)
 from .cooperative_vector_helpers import PREFIX, Memory, Product, Vector
 from .hub_types import TypeScope, element_type_node
 from .implicit_lod import _span
@@ -56,32 +64,8 @@ __all__ = ["CooperativeVectorUnsupportedError", "lower_cooperative_vectors"]
 _TYPE = "CoopVec"
 _BYTE_BUFFERS = frozenset({"ByteAddressBuffer", "RWByteAddressBuffer"})
 _ENUMERATIONS = frozenset({"CoopVecComponentType", "CoopVecMatrixLayout"})
-_OPERATORS = {
-    "+": "add",
-    "-": "subtract",
-    "*": "multiply",
-    "/": "divide",
-    "%": "mod",
-    "&": "and",
-    "|": "or",
-    "^": "xor",
-    "<<": "shift_left",
-    ">>": "shift_right",
-}
-# The functions of the elements: the names of the parameters and the value, where ``T`` is the element type.
-_ELEMENTWISE = {
-    "min": ("ab", "min(a, b)"),
-    "max": ("ab", "max(a, b)"),
-    "clamp": ("abc", "clamp(a, b, c)"),
-    "step": ("ab", "step(a, b)"),
-    "fma": ("abc", "a * b + c"),
-    "mad": ("abc", "a * b + c"),
-    "exp10": ("a", "pow(T(10.0), a)"),
-    **{
-        name: ("a", f"{name}(a)")
-        for name in ("sin", "cos", "exp", "log", "log2", "exp2", "tanh", "atan")
-    },
-}
+# Stands in front of the name of a buffer in the source of a function until the function is parsed.
+_BUFFER = "cgl_buffer_named_"
 _LAYOUTS = {"RowMajor": False, "ColumnMajor": True}
 _PRODUCTS = {
     "coopVecMatMul": (False, False),
@@ -300,7 +284,11 @@ class _Lowering:
         return self.vector_of(_type_name(arguments[0]), self.count(arguments[1]))
 
     def vector_of(self, element, count):
-        if helpers.component_of(element) is None or not count or count < 1:
+        if (
+            (element != "bool" and helpers.component_of(element) is None)
+            or not count
+            or count < 1
+        ):
             self.refuse(f"'{_TYPE}<{element}, {count}>' is not a type of a known size")
         vector = Vector(element, count)
         if vector.struct not in self.structs:
@@ -396,9 +384,7 @@ class _Lowering:
         elif isinstance(node, A.UnaryOpNode):
             vector = self.kind(node.operand)
             if vector is not None:
-                if node.operator != "-":
-                    self.refuse(f"the operator '{node.operator}'", node)
-                return self.elementwise("negate", vector, [node.operand], ("a", "-a"))
+                return self.unary(node, vector)
         elif isinstance(node, A.ArrayAccessNode):
             vector = self.kind(node.array_expr)
             if vector is not None:
@@ -407,6 +393,11 @@ class _Lowering:
                 self.types[id(element)] = A.PrimitiveType(vector.element)
                 self.kept.append(element)
                 return element
+        elif isinstance(node, A.TernaryOpNode):
+            if self.kind(node.condition) is not None:
+                return self.chosen(
+                    node.condition, node.true_expr, node.false_expr, node
+                )
         elif isinstance(node, A.CastNode):
             vector = self.vector(node.target_type)
             if vector is not None:
@@ -450,12 +441,118 @@ class _Lowering:
         if vector is None:
             return node
         operator = node.operator
-        if operator not in _OPERATORS:
-            self.refuse(f"the operator '{operator}'", node)
         parts = [node.left, node.right]
+        if operator in COMPARISONS:
+            if operator in ("&&", "||"):
+                vector = Vector("bool", vector.count)
+                parts = [self.boolean(part) for part in parts]
+            form = ("ab", f"a {operator} b")
+            result = Vector("bool", vector.count)
+            return self.elementwise(COMPARISONS[operator], vector, parts, form, result)
+        if operator not in OPERATORS:
+            self.refuse(f"the operator '{operator}'", node)
         return self.elementwise(
-            _OPERATORS[operator], vector, parts, ("ab", f"a {operator} b")
+            OPERATORS[operator], vector, parts, ("ab", f"a {operator} b")
         )
+
+    def unary(self, node, vector):
+        operator, operands = node.operator, [node.operand]
+        if operator == "+":
+            return node.operand
+        if operator == "-":
+            return self.elementwise("negate", vector, operands, ("a", "-a"))
+        if operator == "~":
+            return self.elementwise("invert", vector, operands, ("a", "~a"))
+        if operator == "!":
+            operands = [self.boolean(node.operand)]
+            return self.elementwise(
+                "not", Vector("bool", vector.count), operands, PREDICATES["not"]
+            )
+        return self.refuse(f"the operator '{operator}'", node)
+
+    def boolean(self, node):
+        """``node`` with elements of ``bool``, where it is a vector."""
+        found = self.kind(node)
+        if found is None or found.element == "bool":
+            return node
+        return self.converted(node, self.vector_of("bool", found.count))
+
+    def chosen(self, mask, first, second, node):
+        """The elements of ``first`` where those of ``mask`` hold, and those of ``second`` elsewhere."""
+        vector = self.kind(first) or self.kind(second)
+        if vector is None or vector.count != self.kind(mask).count:
+            self.refuse(
+                "a choice between values that are no vectors of its length", node
+            )
+        mask, places = self.boolean(mask), [first, second]
+        parameters = [(self.kind(mask).struct, "m")]
+        values, suffix = [], ""
+        for letter, place in zip("ab", places):
+            other = self.kind(place)
+            if other is not None and other != vector:
+                self.refuse("a choice between vectors of two types", node)
+            parameters.append((vector.struct if other else vector.element, letter))
+            values.append(f"{letter}.values[i]" if other else letter)
+            suffix += "v" if other else "s"
+        made = self.helper(
+            f"select_{vector.element}_{vector.count}"
+            + ("" if suffix == "vv" else f"_{suffix}"),
+            helpers.elementwise,
+            vector,
+            parameters,
+            f"m.values[i] ? {values[0]} : {values[1]}",
+        )
+        return self.typed(call(made, [mask, *places]), vector)
+
+    def function_call(self, name, vector, arguments, node):
+        """The call of the built-in function ``name``, one of whose ``arguments`` is a ``vector``."""
+        if name == "select" and len(arguments) == 3 and self.kind(arguments[2]):
+            return self.chosen(arguments[2], arguments[1], arguments[0], node)
+        if name == "mix" and len(arguments) == 3:
+            mask = self.kind(arguments[2])
+            if mask is not None and mask.element == "bool":
+                return self.chosen(arguments[2], arguments[1], arguments[0], node)
+        if name in REINTERPRETATIONS and len(arguments) == 1:
+            result = self.vector_of(REINTERPRETATIONS[name], vector.count)
+            if vector.component not in ("Float32", "SignedInt32", "UnsignedInt32"):
+                self.refuse(f"'{name}' of elements of '{vector.element}'", node)
+            if vector.is_float == result.is_float:
+                return self.converted(arguments[0], result)
+            source = vector.element if result.is_float else "float"
+            other = "float" if result.is_float else result.element
+            bits = f"{source}BitsTo{other.capitalize()}(a)"
+            made = f"{name}_{source}"
+            return self.elementwise(made, vector, arguments, ("a", bits), result)
+        if name in REDUCTIONS and len(arguments) == len(REDUCTIONS[name][0]):
+            return self.reduction(name, vector, arguments, node)
+        forms = PREDICATES if name in PREDICATES else ELEMENTWISE
+        if name not in forms or len(forms[name][0]) != len(arguments):
+            self.refuse(f"the function '{name}'", node)
+        result = Vector("bool", vector.count) if forms is PREDICATES else None
+        return self.elementwise(name, vector, arguments, forms[name], result)
+
+    def reduction(self, name, vector, arguments, node):
+        """The call of ``name``, which joins the elements of its vectors into one value."""
+        letters, start, step = REDUCTIONS[name]
+        if any(self.kind(argument) != vector for argument in arguments):
+            self.refuse(f"'{name}' of values that are not vectors of one type", node)
+        element = vector.sum_type if name == "dot" else "bool"
+        for letter in letters:
+            step = _replace_word(step, letter, f"{element}({letter}.values[i])")
+        result = vector.element if name == "dot" else "bool"
+        made = self.helper(
+            f"{name}_{vector.element}_{vector.count}",
+            _reduction,
+            vector,
+            letters,
+            (element, result),
+            _with_type(start, element),
+            _with_type(step, element),
+        )
+        value = call(made, arguments)
+        self.types[id(value)] = A.PrimitiveType(result)
+        self.kept.append(value)
+        return value
 
     # The operations
 
@@ -470,12 +567,17 @@ class _Lowering:
         """
         name = PREFIX + name
         if name not in self.helpers:
-            function = parse_helper_function(source(name, *arguments))
+            text = _with_buffers(source(name, *arguments))
+            function = parse_helper_function(text)
             self.helpers[name] = (function, self.stage if own else None)
         return name
 
-    def elementwise(self, name, vector, arguments, form):
-        """A call that computes ``form`` for each element; an argument that is no vector stands for all elements."""
+    def elementwise(self, name, vector, arguments, form, result=None):
+        """A call that computes ``form`` for each element; an argument that is no vector stands for all elements.
+
+        ``result`` is the type of the value, where it is not ``vector``.
+        """
+        result = vector if result is None else self.vector_of(*result.parts)
         letters, value = form
         parameters, passed = [], ""
         for letter, argument in zip(letters, arguments):
@@ -494,11 +596,11 @@ class _Lowering:
         made = self.helper(
             f"{name}_{vector.element}_{vector.count}{suffix}",
             helpers.elementwise,
-            vector,
+            result,
             parameters,
-            f"{vector.element}({value})",
+            f"{result.element}({value})",
         )
-        return self.typed(call(made, list(arguments)), vector)
+        return self.typed(call(made, list(arguments)), result)
 
     def converted(self, node, vector):
         """``node`` as a value of the type ``vector``: a vector of other elements, a scalar for all, or a list."""
@@ -579,9 +681,7 @@ class _Lowering:
                 return self.sum_into(arguments, node)
             vectors = [found for found in map(self.kind, arguments) if found]
             if vectors:
-                if name not in _ELEMENTWISE:
-                    self.refuse(f"the function '{name}'", node)
-                return self.elementwise(name, vectors[0], arguments, _ELEMENTWISE[name])
+                return self.function_call(name, vectors[0], arguments, node)
             return node
         return self.generic_call(name, explicit, arguments, node)
 
@@ -635,7 +735,7 @@ class _Lowering:
             element = helpers.component_of(held)
             if element is None:
                 self.refuse(f"memory with elements of '{held or declared}'", node)
-        name = root.name + path
+        name = _BUFFER + root.name + path
         key = root.name + _word(path.replace("[0]", ""))
         own = {
             variable.name: variable.var_type
@@ -649,7 +749,8 @@ class _Lowering:
             return Memory(key, name, None, False, element)
         if element is not None:
             self.refuse(
-                f"'{name}', a parameter that is not a byte address buffer", node
+                f"'{root.name}{path}', a parameter that is not a byte address buffer",
+                node,
             )
         return Memory(kind, "memory", kind)
 
@@ -1001,12 +1102,29 @@ def _with_element(value, letter):
     return _replace_word(value, letter, f"{letter}.values[i]")
 
 
+def _with_buffers(text):
+    """``text`` with the names of its buffers; a parameter or variable of such a name gets another one."""
+    for name in sorted(set(re.findall(rf"\b{_BUFFER}(\w+)", text))):
+        text = re.sub(rf"(?<![.\w]){name}\b", f"{name}_1", text)
+        text = _replace_word(text, _BUFFER + name, name)
+    return text
+
+
 def _with_type(value, element):
     return _replace_word(value, "T", element)
 
 
 def _replace_word(text, word, new):
     return re.sub(rf"\b{word}\b", new, text)
+
+
+def _reduction(name, vector, letters, types, start, step):
+    element, result = types
+    parameters = ", ".join(f"{vector.struct} {letter}" for letter in letters)
+    return (
+        f"{result} {name}({parameters}) {{ {element} r = {start}; "
+        f"{helpers.loop(vector.count, f'r = {step};')} return {result}(r); }}"
+    )
 
 
 def _constructor(name, vector):
