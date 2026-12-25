@@ -437,6 +437,9 @@ class MetalExpressionTypeMixin:
                 return None
             left_element = left_vector[0] if left_vector is not None else left_type
             right_element = right_vector[0] if right_vector is not None else right_type
+            if left_element == right_element == "bool" and expr.op in {"&", "|", "^"}:
+                # Only a scalar ``bool`` is promoted to ``int``.
+                return f"bool{vector[1]}"
             result_element = self.metal_scalar_binary_result_type(
                 expr.op, left_element, right_element
             )

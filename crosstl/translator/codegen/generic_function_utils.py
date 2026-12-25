@@ -38,6 +38,7 @@ from .enum_utils import (
     sanitize_type_name,
     substitute_generic_type_name,
 )
+from .generic_argument_conflicts import is_conflicting_argument
 from .generic_body_types import substitute_body_types
 from .generic_call_collection_keys import (
     collected_generic_call_key,
@@ -92,6 +93,7 @@ from .image_access_contracts import (
     RESOURCE_QUERY_SIZE_INTRINSIC_NAMES,
     TEXTURE_RESOURCE_INTRINSIC_NAMES,
 )
+from .standard_constant_types import standard_constant_type
 
 BUFFER_RESOURCE_INTRINSIC_NAMES = frozenset(
     {
@@ -810,6 +812,21 @@ def _generic_function_candidate_call_match(
     matched_params = len(substitutions)
     exact_matches = 0
     compatible_params = 0
+    conflicts = 0
+
+    def conflicting(argument, expected_type, actual_type):
+        deduced = {}
+        _collect_type_parameter_bindings(
+            expected_type, actual_type, deduced, generic_param_set
+        )
+        return is_conflicting_argument(
+            argument,
+            substitute_generic_type_name(expected_type, substitutions),
+            actual_type,
+            substitutions,
+            deduced,
+            lambda name: _normalize_signature_type_name(generator, name),
+        )
 
     for param, arg in zip(param_list, value_args):
         expected_type = _raw_generic_signature_type_name(
@@ -825,6 +842,7 @@ def _generic_function_candidate_call_match(
                 {},
             ).get(expected_type)
         if not actual_type:
+            conflicts += conflicting(arg, expected_type, actual_type)
             continue
         if expected_type in generic_param_set:
             actual_type = _passed_value_type(actual_type)
@@ -839,6 +857,7 @@ def _generic_function_candidate_call_match(
         if substitutions != before:
             matched_params += 1
 
+        conflicts += conflicting(arg, expected_type, actual_type)
         concrete_expected = substitute_generic_type_name(
             expected_type,
             substitutions,
@@ -896,6 +915,7 @@ def _generic_function_candidate_call_match(
         ),
         "value_arguments": value_args,
         "rank": (
+            -conflicts,
             matched_params,
             exact_matches,
             compatible_params,
@@ -1483,9 +1503,12 @@ def _fallback_expression_result_type(generator, expr):
         name = getattr(expr, "name", None)
         if not name:
             return None
-        return (getattr(generator, "local_variable_types", {}) or {}).get(name) or (
+        declared = (getattr(generator, "local_variable_types", {}) or {}).get(name) or (
             getattr(generator, "variable_types", {}) or {}
         ).get(name)
+        if declared is None and standard_constant_type(name) == "float":
+            return "float"  # ``M_PI`` without a suffix has the type of the source language.
+        return declared
 
     if isinstance(expr, ConstructorNode):
         return _constructor_result_type(generator, expr)

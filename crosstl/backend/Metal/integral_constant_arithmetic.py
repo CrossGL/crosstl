@@ -21,6 +21,7 @@ integral-constant constructions such as ``Int<4>{}``, and the results of earlier
 folded only when it is a complete subexpression under C++ precedence and associativity, so ``x + a * b`` folds
 ``a * b`` and ``a * b * x`` folds ``a * b``, while ``x * a * b`` and ``-a * b`` stay unchanged. Every operand is
 free of side effects, so replacing the operator call by its constant result preserves the program's behaviour.
+A construction that is left beside another operand is written as its number.
 """
 
 from __future__ import annotations
@@ -98,6 +99,7 @@ _OPERATOR_TOKENS = (
     "?",
     ":",
 )
+_ARITHMETIC = frozenset({"+", "-", "*", "/", "%"})
 _BOUNDARY_CHARACTERS = "([{,;}?:"
 # Keywords that precede an expression, so an operator after them is unary.
 _OPERAND_KEYWORDS = {"return", "case", "else", "do", "throw", "co_return", "co_yield"}
@@ -185,9 +187,43 @@ def fold_integral_constant_parameter_arithmetic(
             materialized,
         )
         if folded is None:
-            return body
+            break
         body = folded
-    return body
+    return _constructions_as_numbers(preprocessor, body, materialized)
+
+
+def _constructions_as_numbers(
+    preprocessor: MetalPreprocessor, body: str, materialized: re.Pattern | None
+) -> str:
+    """``body`` with the number for each construction that is left as an operand of a built-in operator.
+
+    ``x + Int<0>{}`` converts the constant to its value type, because no other operand is an integral constant.
+    """
+    masked = preprocessor._mask_comments_and_literals(body)
+    replacements = []
+    for pattern in filter(None, (_CONSTRUCTION, materialized)):
+        for match in pattern.finditer(masked):
+            before = _operator_ending_at(masked, len(masked[: match.start()].rstrip()))
+            after = _operator_at(masked, _skip_space(masked, match.end()))
+            if after not in _ARITHMETIC and not (
+                before is not None
+                and before[0] in _ARITHMETIC
+                and _ends_operand(masked, before[1])
+            ):
+                continue
+            parts = _integral_constant_parts(preprocessor, match.group("type"))
+            if parts is None:
+                continue
+            base, value = parts
+            number = preprocessor._static_integral_literal_text(value)
+            if base != "int":
+                number = f"{base}({number})"
+            elif value < 0:
+                number = f"({number})"
+            replacements.append((match.start(), match.end(), number))
+    if not replacements:
+        return body
+    return preprocessor._apply_text_replacements(body, sorted(set(replacements)))
 
 
 def fold_integral_constant_function_arithmetic(
