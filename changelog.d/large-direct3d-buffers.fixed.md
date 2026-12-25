@@ -1,0 +1,1 @@
+HLSL output accepts buffer elements over 2,048 bytes and Metal `constant T&` arguments over 64 KB, which Direct3D cannot declare as they are. The elements are read as 32-bit words, and the arguments from a structured buffer, so the host binds them to a `t` register instead of a `b` register.

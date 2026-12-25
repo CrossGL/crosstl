@@ -9650,9 +9650,9 @@ def test_translate_project_reports_directx_dynamic_workgroup_pointer_backing(tmp
                     layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
 
                     void main(uint lid @ gl_LocalInvocationIndex) {
-                        threadgroup atomic_uint left[8];
+                        threadgroup atomic_uint left;
                         threadgroup atomic_uint right[8];
-                        threadgroup atomic_uint* selected = (lid == 0u) ? left : right;
+                        threadgroup atomic_uint* selected = (lid == 0u) ? &left : right;
                         atomicAdd(selected[0], 1u);
                     }
                 }
