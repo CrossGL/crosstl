@@ -226,7 +226,7 @@ TOKENS = OrderedDict(
         ("OCT_NUMBER", r"0[oO]_?[0-7]+(?:_[0-7]+)*[uUlL]*"),
         ("NUMBER", rf"{_DIGITS}[uUlL]*"),
         ("STRING_LITERAL", r'"(?:[^"\\]|\\.)*"'),
-        ("CHAR_LITERAL", r"'(?:[^'\\]|\\.)'"),
+        ("CHAR_LITERAL", r"'(?:[^'\\\n]|\\(?:[xX][0-9a-fA-F]+|[0-7]{1,3}|.))'"),
         ("ASSIGN_ADD", r"\+="),
         ("ASSIGN_SUB", r"-="),
         ("ASSIGN_MUL", r"\*="),
@@ -297,9 +297,11 @@ PREPROCESSOR_INCLUDE_RE = re.compile(
     r'^(?P<target>"(?:[^"\\]|\\.)*"|<[^>\n]+>|[^\s/][^\s]*)'
 )
 PREPROCESSOR_STRING_OR_COMMENT_RE = re.compile(
-    r'"(?:[^"\\]|\\.)*"|' r"'(?:[^'\\]|\\.)'|" r"//.*"
+    r'"(?:[^"\\]|\\.)*"|' r"'(?:[^'\\\n]|\\(?:[xX][0-9a-fA-F]+|[0-7]{1,3}|.))'|" r"//.*"
 )
-PREPROCESSOR_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"|' r"'(?:[^'\\]|\\.)'")
+PREPROCESSOR_STRING_RE = re.compile(
+    r'"(?:[^"\\]|\\.)*"|' r"'(?:[^'\\\n]|\\(?:[xX][0-9a-fA-F]+|[0-7]{1,3}|.))'"
+)
 SAFE_PREPROCESSOR_AST_NODES = (
     ast.Expression,
     ast.BoolOp,

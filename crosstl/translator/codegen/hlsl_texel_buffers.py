@@ -215,6 +215,13 @@ class HLSLTexelBuffers:
         value = self.codegen.generate_expression(args[2])
         return f"{buffer}[{coord}] = {self.narrow(value, hlsl_type)}"
 
+    def size_of(self, buffer):
+        """The number of elements of ``buffer``, or None for another resource."""
+        resource = self.resource_type(buffer)
+        if resource is None:
+            return None
+        return f"{self.size_helper(resource[1])}({self.codegen.generate_expression(buffer)})"
+
     def widen(self, value, hlsl_type):
         scalar, count = hlsl_texel_buffer_element(hlsl_type)
         if count == 4:

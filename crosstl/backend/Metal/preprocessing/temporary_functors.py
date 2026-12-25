@@ -12,7 +12,10 @@ from typing import (
 
 from ..address_space_overloads import as_void_pointer
 from ..deduction_arguments import deduction_argument_type
-from ..integral_constant_arithmetic import fold_integral_constant_parameter_arithmetic
+from ..integral_constant_arithmetic import (
+    fold_integral_constant_parameter_arithmetic,
+    integral_constants_as_numbers,
+)
 from ..library_alias_templates import without_library_template_qualifier
 from ..method_arity import with_every_parameter_named
 from ..overload_deduction import deduction_pattern_mismatch
@@ -1255,6 +1258,7 @@ class MetalTemporaryFunctorMixin:
         instantiated_body = fold_integral_constant_parameter_arithmetic(
             self, instantiated_parameters, instantiated_body
         )
+        instantiated_body = integral_constants_as_numbers(self, instantiated_body)
         concrete_parameters = self._strip_function_parameter_defaults(
             instantiated_parameters
         )

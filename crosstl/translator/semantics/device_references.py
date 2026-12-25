@@ -61,8 +61,11 @@ def _plain_struct(name, structs, seen=None):
     """Whether structure ``name`` holds only data: no resources, pointers or argument-buffer ``[[id(n)]]`` members."""
     struct = structs.get(name)
     seen = set() if seen is None else seen
-    if struct is None or name in seen:
+    if struct is None:
         return False
+    if name in seen:
+        # Another member has this type too: it is read there.
+        return True
     seen.add(name)
     for member in struct.members or []:
         if not isinstance(member, A.StructMemberNode):

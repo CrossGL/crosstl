@@ -64,6 +64,7 @@ class MetalGenericSignatureRefusal(MetalSourceRefusal):
 # CrossGL has no name that starts at the global scope.
 _GLOBAL_SCOPE_RE = re.compile(r"(?<![\w>])::\s*[A-Za-z_]")
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_STOPS = re.compile(r"[\[\](){}<>,]")
 _OPENING_RE = re.compile(r"\s*\(")
 _BODY_RE = re.compile(r"\s*(?:@\w+(?:\([^()]*\))?\s*)*\{")
 STAGE_QUALIFIERS = frozenset(
@@ -141,8 +142,20 @@ def render_generic_definition(
         deferred = converter.__dict__.setdefault(
             "deferred_generic_definition_errors", []
         )
-        deferred.append((name, error))
+        deferred.append((name, error, _argument_counts(function)))
         return ""
+
+
+def _argument_counts(function: Any) -> range:
+    """The numbers of arguments that a call of ``function`` can have ([over.match.viable])."""
+
+    parameters = list(getattr(function, "params", None) or ())
+    required = len(parameters)
+    for parameter in reversed(parameters):
+        if getattr(parameter, "default_value", None) is None:
+            break
+        required -= 1
+    return range(required, len(parameters) + 1)
 
 
 def _hidden_spans(name: str, code: str) -> list[tuple[int, int]]:
@@ -163,8 +176,33 @@ def _hidden_spans(name: str, code: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _uses(name: str, code: str) -> bool:
-    """Whether ``code`` names the function ``name`` other than to define an overload of it."""
+def _may_pass(arguments: str, counts: range) -> bool:
+    """Whether ``arguments`` can be a number of them in ``counts``, where ``a < b, c > d`` can be one or two."""
+
+    if not arguments.strip():
+        return 0 in counts
+    depth = angles = 0
+    separate = nested = 1
+    for symbol in _STOPS.findall(arguments):
+        if symbol in "([{":
+            depth += 1
+        elif symbol in ")]}":
+            depth -= 1
+        elif depth == 0 and symbol == "<":
+            angles += 1
+        elif depth == 0 and symbol == ">":
+            angles -= angles > 0
+        elif depth == 0 and symbol == ",":
+            separate += 1
+            nested += angles == 0
+    return any(nested <= count <= separate for count in counts)
+
+
+def _uses(name: str, code: str, counts: range | None = None) -> bool:
+    """Whether ``code`` names the function ``name`` other than to define an overload of it.
+
+    A call with a number of arguments outside ``counts`` calls another overload.
+    """
 
     hidden = _hidden_spans(name, code)
     for match in re.finditer(
@@ -181,7 +219,11 @@ def _uses(name: str, code: str) -> bool:
             if depth == 0:
                 break
         closing = opening.end() + parenthesis.start()
-        if depth or _BODY_RE.match(code, closing) is None:
+        if depth:
+            return True
+        if _BODY_RE.match(code, closing) is not None:
+            continue
+        if counts is None or _may_pass(code[opening.end() : closing - 1], counts):
             return True
     return False
 
@@ -199,16 +241,16 @@ def without_deferred_definitions(
     """
 
     deferred = getattr(converter, "deferred_generic_definition_errors", ())
-    for name, error in deferred:
+    for name, error, counts in deferred:
         if has_entry_point or isinstance(error, MetalLocalTypeAliasResolutionError):
-            if _uses(name, code):
+            if _uses(name, code, counts):
                 break
         else:
             raise error
     else:
         return code
 
-    dropped = {name for name, _error in deferred}
+    dropped = {name for name, _error, _counts in deferred}
     generics = list(getattr(converter, "rendered_generic_definitions", ()))
     changed = has_entry_point
     while changed:
@@ -222,7 +264,7 @@ def without_deferred_definitions(
                 code = code.replace(text, "")
                 dropped.add(name)
                 changed = True
-    for name, error in deferred:
-        if _uses(name, code):
+    for name, error, counts in deferred:
+        if _uses(name, code, counts):
             raise error
     return code
