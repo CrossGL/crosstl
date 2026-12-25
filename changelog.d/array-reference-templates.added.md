@@ -1,0 +1,1 @@
+CUDA and HIP functions that take an array by reference, `template <typename T, int N> T total(const T (&values)[N])`, are instantiated for the size of their argument, so they translate to Rust, OpenCL C and GLSL. The array may have no name.

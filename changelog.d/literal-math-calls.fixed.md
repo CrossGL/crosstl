@@ -1,0 +1,1 @@
+Mojo output gives constants of floating-point type and calls of mathematical functions on literals, `sqrt(2.0)`, their own type; Mojo took them for `Float64` and refused to mix them with `Float32`. OpenCL C output writes `powr`.

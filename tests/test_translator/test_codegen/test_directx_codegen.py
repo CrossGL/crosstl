@@ -12733,9 +12733,11 @@ def test_hlsl_hip_nested_record_trailing_declarators_are_preserved(
         source_backend="hip",
     )
 
-    assert "struct Inner {\n    int value;\n};" in generated
-    assert "struct Outer {\n    Inner item;\n    Inner other;\n};" in generated
-    assert generated.index("struct Inner {") < generated.index("struct Outer {")
+    assert "struct Outer_Inner {\n    int value;\n};" in generated
+    assert (
+        "struct Outer {\n    Outer_Inner item;\n    Outer_Inner other;\n};" in generated
+    )
+    assert generated.index("struct Outer_Inner {") < generated.index("struct Outer {")
     assert "struct Outer {\n};" not in generated
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
     assert_directx_compute_validates_if_available(generated, tmp_path)
@@ -12805,8 +12807,8 @@ def test_hlsl_hip_record_local_aliases_lower_to_native_member_types(tmp_path):
         source_backend="hip",
     )
 
-    assert "struct Inner {\n    int value;\n};" in generated
-    assert "struct Outer {\n    int values[2];\n    Inner item;\n};" in generated
+    assert "struct Outer_Inner {\n    int value;\n};" in generated
+    assert "struct Outer {\n    int values[2];\n    Outer_Inner item;\n};" in generated
     assert "Scalar values" not in generated
     assert "Value values" not in generated
     assert "Item value" not in generated
@@ -12842,8 +12844,8 @@ def test_hlsl_hip_nested_final_class_with_base_preserves_object_field(tmp_path):
         source_backend="hip",
     )
 
-    assert "struct Inner {\n    int ignored;\n    int value;\n};" in generated
-    assert "struct Outer {\n    Inner item;\n};" in generated
+    assert "struct Outer_Inner {\n    int ignored;\n    int value;\n};" in generated
+    assert "struct Outer {\n    Outer_Inner item;\n};" in generated
     assert "Inner final;" not in generated
     assert "state.item.value" in generated
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
@@ -52285,8 +52287,8 @@ def test_hlsl_hip_qualified_nested_record_type_and_alias_validate(tmp_path):
         source_backend="hip",
     )
 
-    assert "Inner pass_direct(Inner value)" in generated
-    assert "Inner pass_alias(Inner value)" in generated
+    assert "Outer_Inner pass_direct(Outer_Inner value)" in generated
+    assert "Outer_Inner pass_alias(Outer_Inner value)" in generated
     assert "Outer::Inner" not in generated
     assert "Qualified" not in generated
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
@@ -52338,7 +52340,7 @@ def test_hlsl_hip_inherited_fields_aliases_and_enums_validate(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("case_name", "records", "body"),
+    ("case_name", "records", "body", "expected"),
     [
         (
             "inherited-instance",
@@ -52346,6 +52348,7 @@ def test_hlsl_hip_inherited_fields_aliases_and_enums_validate(tmp_path):
             "class Derived : public Base { public: int own; };",
             "Derived state; state.value = input[0]; state.own = input[1]; "
             "output[0] = state.get() + state.own;",
+            "output[0] = (Derived_get(state) + state.own);",
         ),
         (
             "nested-instance",
@@ -52353,17 +52356,19 @@ def test_hlsl_hip_inherited_fields_aliases_and_enums_validate(tmp_path):
             "int get() { return value; } } item; };",
             "Outer state; state.item.value = input[0]; "
             "output[0] = state.item.get();",
+            "output[0] = Outer_Inner_get(state.item);",
         ),
         (
             "inherited-static",
             "class Base { public: static int twice(int value) { return value * 2; } }; "
             "class Derived : public Base {};",
             "output[0] = Derived::twice(input[0]);",
+            "output[0] = Base_twice(input[0]);",
         ),
     ],
 )
-def test_hlsl_hip_dropped_record_method_calls_fail_closed(
-    tmp_path, case_name, records, body
+def test_hlsl_hip_inherited_and_nested_member_functions_are_called(
+    tmp_path, case_name, records, body, expected
 ):
     shader = f"""
     {records}
@@ -52373,13 +52378,16 @@ def test_hlsl_hip_dropped_record_method_calls_fail_closed(
     shader_path.write_text(shader)
     assert_hip_cpp_warnings_clean_if_available(shader_path)
 
-    with pytest.raises(ValueError, match="HIP record method call"):
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="hip",
-        )
+    generated = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="hip",
+    )
+
+    assert expected in generated
+    HLSLParser(HLSLLexer(generated).tokenize()).parse()
+    assert_directx_compute_validates_if_available(generated, tmp_path)
 
 
 def test_hlsl_hip_inherited_nested_record_type_validates(tmp_path):
@@ -52406,7 +52414,7 @@ def test_hlsl_hip_inherited_nested_record_type_validates(tmp_path):
         source_backend="hip",
     )
 
-    assert "Item pass(Item value)" in generated
+    assert "Base_Item pass(Base_Item value)" in generated
     assert "Derived::Item" not in generated
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
     assert_directx_compute_validates_if_available(generated, tmp_path)
@@ -52474,15 +52482,6 @@ def test_hlsl_hip_unrepresentable_static_constant_use_fails_closed(tmp_path):
             "class Diamond : public Left, public Right { public: int own; };",
             "Diamond state; state.own = input[0]; output[0] = state.own;",
             "colliding storage member names",
-        ),
-        (
-            "sibling-nested-name",
-            "class Left { public: class Inner { public: int left; } item; }; "
-            "class Right { public: class Inner { public: int right; } item; };",
-            "Left left; Right right; left.item.left = input[0]; "
-            "right.item.right = input[1]; "
-            "output[0] = left.item.left + right.item.right;",
-            "Conflicting HIP nested record output name",
         ),
     ],
 )

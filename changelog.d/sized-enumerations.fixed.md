@@ -1,0 +1,1 @@
+An enumeration that names an 8-, 16- or 64-bit type, as in `enum class Kind : unsigned char`, keeps its size in structures and buffers. Most targets gave it 32 bits, which moved the members behind it.

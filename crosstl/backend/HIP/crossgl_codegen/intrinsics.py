@@ -43,6 +43,11 @@ class HipIntrinsicMixin:
 
         if func_name == "lambda":
             return self.format_lambda_call(getattr(node, "args", []))
+        if func_name == "cuda_fold_expression":
+            return self.refuse_import(
+                f"HIP fold expression {node.args[0]}: CrossGL has no parameter packs",
+                "0",
+            )
 
         raw_args = []
         if hasattr(node, "args") and node.args:

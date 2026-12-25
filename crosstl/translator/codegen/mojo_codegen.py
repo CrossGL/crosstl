@@ -17,6 +17,7 @@ from ..ast import (
     MemberAccessNode,
     MeshOpNode,
     PointerAccessNode,
+    PointerReinterpretNode,
     RayQueryOpNode,
     RayTracingOpNode,
     StructNode,
@@ -932,6 +933,7 @@ class MojoCodeGen(
         code = self.generate_expression_value(expr, target_type, target_context)
         if target_type is None or isinstance(expr, (str, int, float, bool)):
             return code
+        code = self.mojo_generic_pointer(expr, code, target_type)
         return self.mojo_converted_to_target(expr, code, target_type)
 
     def generate_expression_value(self, expr, target_type=None, target_context=None):
@@ -969,6 +971,8 @@ class MojoCodeGen(
             return self.generate_constructor_node(expr, target_type, target_context)
         elif isinstance(expr, CastNode):
             return self.generate_cast_node(expr)
+        elif isinstance(expr, PointerReinterpretNode):
+            return self.generate_mojo_pointer_view(expr)
         elif isinstance(expr, SwizzleNode):
             return self.generate_swizzle_node(expr)
         elif isinstance(expr, BuiltinVariableNode):

@@ -15,10 +15,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from ..ast import TernaryOpNode
+from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode, TernaryOpNode
 from .opencl_names import cl_name
 from .opencl_refusals import refuse
 from .opencl_types import CLType, convert_type, declaration, value
+from .pointer_reinterpret import PointerReinterpretationError
+
+BLOCK_ADDRESS = "pointer: the address of the constant block's"
 
 __all__ = ["ADDRESS_SPACES", "OpenCLMemoryMixin", "WORKGROUP_QUALIFIERS"]
 
@@ -47,6 +50,7 @@ class OpenCLMemoryMixin:
     # Pointers -----------------------------------------------------------------------------------------------------
     def address_of(self, node):
         """The pointer ``&node`` and its type."""
+        self.refuse_block_address(node)
         outer, self.read_only_places = self.read_only_places, []
         try:
             text, t, space = self.lvalue(node)
@@ -61,6 +65,18 @@ class OpenCLMemoryMixin:
             return text[2:-1], CLType("pointer", element=t, space=space, const=const)
         return f"(&{text})", CLType("pointer", element=t, space=space, const=const)
 
+    def refuse_block_address(self, node):
+        """Refuse a pointer into a constant block, which is a private copy that pads the elements of its arrays."""
+        while isinstance(node, (ArrayAccessNode, MemberAccessNode)):
+            node = (
+                node.array_expr
+                if isinstance(node, ArrayAccessNode)
+                else node.object_expr
+            )
+        symbol = self.lookup(node.name) if isinstance(node, IdentifierNode) else None
+        if symbol is not None and symbol.kind == "uniform":
+            refuse(f"{BLOCK_ADDRESS} '{node.name}'")
+
     def reach_read_only(self, reason):
         """Refuse a place in read-only memory, except where only its address is taken."""
         if self.read_only_places is None:
@@ -74,6 +90,24 @@ class OpenCLMemoryMixin:
             refuse("pointer: a dereference of a value that is not a pointer")
         return f"(*{text})", t.element, t.space
 
+    def _expr_PointerReinterpretNode(self, node):
+        """``(T*)p``, a pointer into the memory of ``p``, where both elements are numbers or vectors of two or four."""
+        text, source = self.pointer_value(node.expression)
+        target = convert_type(node.target_type, self.structs, self.constant_values)
+        plain = source is not None and source.kind == "pointer"
+        if not plain or not all(
+            t.kind == "value" and t.value.lanes != 3 and not t.is_bool
+            for t in (source.element, target.element)
+        ):
+            raise PointerReinterpretationError(
+                "opencl does not implement storage-backed pointer reinterpretation",
+                target_backend="opencl",
+                reason="target-lowering-unavailable",
+                source_location=getattr(node, "source_location", None),
+            )
+        view = replace(target, space=source.space, const=source.const or target.const)
+        return f"(({declaration(view, '').strip()})({text}))", view
+
     def pointer_value(self, node):
         """``node`` as a pointer, an array as the address of its first element; the type is None for a value."""
         text, t = self.expression(node)
@@ -82,6 +116,7 @@ class OpenCLMemoryMixin:
         if t.kind == "array":
             if isinstance(node, TernaryOpNode):
                 return self.either_pointer(self.truth(node.condition), node)
+            self.refuse_block_address(node)
             space = self.lvalue(node)[2]
             return text, CLType("pointer", element=t.element, space=space)
         return text, None

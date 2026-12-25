@@ -151,7 +151,16 @@ def image_accesses(functions, entries):
 
 
 _IMAGE_ATTRIBUTES = frozenset(
-    {"access", "coherent", "readonly", "readwrite", "restrict", "volatile", "writeonly"}
+    {
+        "access",
+        "coherent",
+        "format",
+        "readonly",
+        "readwrite",
+        "restrict",
+        "volatile",
+        "writeonly",
+    }
 )
 _TEXEL_FORMAT = re.compile(
     r"r(g(b(a)?)?)?\d+(f|i|ui|_snorm)?|r11f_g11f_b10f|rgb10_a2(ui)?"

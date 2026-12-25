@@ -84,8 +84,8 @@ _FLOAT_CONSTANTS = {
     "neg_infinity": "uintBitsToFloat(0xff800000u)",
     "neg_zero": "uintBitsToFloat(0x80000000u)",
     "epsilon": "1.1920929e-7",
-    "max_value": "3.40282347e+38",
-    "min_value": "-3.40282347e+38",
+    "max_value": "3.4028234663852886e+38",
+    "min_value": "-3.4028234663852886e+38",
     "min_positive_value": "1.17549435e-38",
 }
 _FLOAT_TYPE_PATHS = frozenset({"f32", "spirv_std::num_traits::Float", "Float"})
@@ -201,6 +201,14 @@ class RustGlamApiMixin:
             self.map_quaternion_type(receiver) or self.glam_mapped_type(receiver)
         )
         return None if vector is None else _SCALARS[vector[0]]
+
+    def swizzled_type(self, receiver_type, method_name):
+        """The CrossGL type of the components ``v.zyx()`` of a vector, or ``None``."""
+        vector = _vector_shape(self.glam_mapped_type(receiver_type))
+        if vector is None:
+            return None
+        width = len(method_name)
+        return _SCALARS[vector[0]] if width == 1 else f"{vector[0]}vec{width}"
 
     def infer_glam_method_return_type(self, method_name, receiver_type, args):
         """The CrossGL result type of glam method ``method_name`` on ``receiver_type``, else ``None``."""

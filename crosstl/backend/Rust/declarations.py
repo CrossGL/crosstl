@@ -96,6 +96,7 @@ class RustDeclarationMixin:
             self.register_grouped_use_aliases(path, items)
             return
 
+        self.register_imported_constants(path)
         alias = getattr(use_stmt, "alias", None)
         if not alias or not path or "*" in path or "{" in path:
             return
@@ -113,6 +114,7 @@ class RustDeclarationMixin:
         for item in items:
             alias = item.get("alias")
             item_path = item.get("path")
+            self.register_imported_constants(f"{base_path}::{item_path}")
             if not alias or not item_path or "*" in item_path or "{" in item_path:
                 continue
 

@@ -2,14 +2,15 @@
 
 NVIDIA's headers declare many small functions on packed integers and half-precision values. The importers write the
 common ones as CrossGL expressions. The definition of each other one is CUDA source (:mod:`.packed_integers`,
-:mod:`.half_functions`, :mod:`.math_functions`), and :func:`define_library_functions` reads it with the program: ``__vsubss4(a, b)`` calls the
-function ``cgl_vsubss4``, because GLSL and C++ reserve names with two underscores. A function that the program defines
-itself stays the one it calls.
+:mod:`.half_functions`, :mod:`.math_functions`, :mod:`.complex_functions`), and :func:`define_library_functions` reads
+it with the program: ``__vsubss4(a, b)`` calls the function ``cgl_vsubss4``, because GLSL and C++ reserve names
+with two underscores. A function that the program defines itself stays the one it calls.
 """
 
 from __future__ import annotations
 
 from ..common_ast import FunctionCallNode, FunctionNode
+from .complex_functions import complex_definition
 from .half_functions import half_definition
 from .math_functions import math_definition
 from .minifloats import _PROGRAM_LISTS, _walk
@@ -57,6 +58,7 @@ def define_library_functions(program, type_of, parse) -> None:
                     packed_integer_definition(name)
                     or half_definition(*key)
                     or math_definition(name)
+                    or complex_definition(name)
                 )
                 made[key] = source and _portable(name) + ("_bf16" if key[1] else "")
                 if source:
