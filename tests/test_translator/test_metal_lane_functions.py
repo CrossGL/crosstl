@@ -157,3 +157,21 @@ def test_metal_keeps_the_functions(tmp_path):
     path.write_text(_kernel("true", FUNCTIONS))
     code = crosstl.translate(str(path), backend="metal", format_output=False)
     assert "crossgl_quad" not in code and "quad_prefix_inclusive_sum(v)" in code
+
+
+def test_metal_casts_the_results_of_the_functions(tmp_path):
+    """PyTorch shifts 64-bit values as two integers: the shift returns the type of its first argument."""
+    path = tmp_path / "scan.metal"
+    path.write_text("""#include <metal_stdlib>
+using namespace metal;
+kernel void scan(device long* data [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    long value = data[i];
+    const auto fill = as_type<int2>(numeric_limits<long>::max());
+    value += as_type<long>(simd_shuffle_and_fill_down(as_type<int2>(value), fill, 1));
+    auto pair = quad_shuffle_and_fill_up(as_type<int2>(value), fill, 1);
+    data[i] = as_type<long>(pair);
+}
+""")
+    code = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert "as_type<int64_t>(simd_shuffle_and_fill_down(as_type<int2>(value)" in code
+    assert "int2 pair = quad_shuffle_and_fill_up(" in code

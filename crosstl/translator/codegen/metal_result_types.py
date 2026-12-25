@@ -9,6 +9,7 @@ from ..ast import (
     MemberAccessNode,
     PointerAccessNode,
 )
+from ..semantics.metal_lane_functions import RETURNS_FIRST_ARGUMENT_TYPE
 from ..unhandled import (
     UNHANDLED,
 )
@@ -260,4 +261,6 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
         handled = self.metal_function_and_constructor_call_result_type(args, func_name)
         if handled is not UNHANDLED:
             return handled
+        if func_name in RETURNS_FIRST_ARGUMENT_TYPE and args:
+            return self.expression_result_type(args[0])
         return UNHANDLED

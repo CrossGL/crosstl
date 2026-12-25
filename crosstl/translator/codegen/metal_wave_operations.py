@@ -689,6 +689,8 @@ class MetalWaveOperationMixin:
             return None, None, None
         mapped_type = self.map_type(argument_type)
         component_type = self.vector_component_type(mapped_type)
+        if mapped_type in self.METAL_WAVE_INTEGER_COMPONENT_TYPES:
+            component_type = mapped_type
         return mapped_type, component_type, split_array_type_suffix(mapped_type)[1]
 
     def metal_wave_validate_predicate_argument(self, operation, argument):
@@ -727,7 +729,7 @@ class MetalWaveOperationMixin:
         )
         if mapped_type is None:
             return None
-        if array_suffix or mapped_type not in {"int", "uint"}:
+        if array_suffix or mapped_type not in self.METAL_WAVE_INTEGER_COMPONENT_TYPES:
             return self.metal_wave_diagnostic_expression(
                 operation,
                 [argument],
