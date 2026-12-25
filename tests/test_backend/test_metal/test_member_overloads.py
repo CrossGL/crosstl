@@ -259,6 +259,9 @@ def test_receiver_declaration_index_preserves_alias_and_lexical_shadowing():
             declaration.declaration_position,
             len(source),
         )
+        if source[declaration.declaration_end] == ")":
+            # A parameter: its scope ends with the body of the function.
+            expected_scope = (expected_scope[0], source.rindex("}"))
         assert (declaration.scope_start, declaration.scope_end) == expected_scope
 
 

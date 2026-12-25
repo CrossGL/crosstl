@@ -1,0 +1,5 @@
+- Operators that a Metal structure defines itself, as in `V operator+(V o) const`, `friend V operator*(V, float)` and `device V& operator+=(V o) device`, translate as calls of their bodies. They were left out, so that HLSL added the members instead. Bitwise, shift, `!` and `~` operators work as members and as free functions, and an operator that has no function is refused.
+- A Metal structure template can name itself without its arguments: `Vec add(Vec o) const` in `template <typename T, int N> struct Vec`.
+- Members and subscripts of `auto` variables and of computed structures translate: `auto y = a + b; y.norm()`, `(a + b)[1]`.
+- `*this` as a value translates, references that members return may name elements of `metal::array` and columns of matrices, and a function that returns a value may return what such a member refers to.
+- A parameter of one Metal function no longer hides a buffer of the same name in the functions after it.

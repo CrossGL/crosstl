@@ -133,6 +133,7 @@ from .glsl_groupshared_word_views import lower_glsl_groupshared_word_views
 from .glsl_guarded_offsets import call_offset_relation
 from .glsl_helper_stage_guards import (
     glsl_helper_stage_macros,
+    guarded_global_declaration,
     wrap_glsl_helper_stage_guard,
 )
 from .glsl_hlsl_cbuffer import GLSLHlslConstantBuffers
@@ -4266,11 +4267,8 @@ class GLSLCodeGen(
                     resource_count,
                 )
             else:
-                code += self.generate_global_variable_declaration(
-                    node,
-                    declaration,
-                    vtype,
-                    mapped_type_for_layout=f"{mapped_type}{array_suffix}",
+                code += guarded_global_declaration(
+                    self, ast, node, declaration, vtype, f"{mapped_type}{array_suffix}"
                 )
 
         interface_var_stages = {

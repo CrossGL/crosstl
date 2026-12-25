@@ -19,6 +19,7 @@ from ..integral_constant_locals import (
     fold_concrete_function_integral_constant_arithmetic,
 )
 from ..leading_functor_temporaries import name_leading_functor_temporaries
+from ..member_operators import name_member_operators, return_nothing_when_discarded
 from ..pending_receiver_structs import pending_receiver_struct_names
 from ..qualified_member_types import resolve_qualified_struct_member_types
 from ..static_member_constants import resolve_retained_static_member_owners
@@ -151,6 +152,11 @@ class MetalStructMemberLoweringMixin:
         if split_code != code:
             # Every receiver of a declarator list now has its own declaration.
             return self._lower_struct_member_functions_impl(split_code)
+        named_code = name_member_operators(self, code, structs)
+        if named_code == code:
+            named_code = return_nothing_when_discarded(self, code, structs)
+        if named_code != code:
+            return self._lower_struct_member_functions_impl(named_code)
         named_code = name_subscript_operators(self, code, structs, alias_bindings)
         if named_code != code:
             return self._lower_struct_member_functions_impl(named_code)
