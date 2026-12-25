@@ -46,6 +46,7 @@ from .metal_argument_tables import (
 )
 from .metal_buffer_sizes import declare_metal_buffer_sizes
 from .metal_combined_samplers import bind_combined_samplers
+from .metal_const_views import widen_const_views
 from .metal_double_refusal import refuse_metal_double_values
 from .metal_draw_base_indices import offset_metal_draw_base_indices
 from .metal_fragment_interlock import (
@@ -354,6 +355,7 @@ class MetalProgramEntryMixin:
         Raises :class:`MetalLoweringRefused` listing every construct that has no faithful Metal lowering.
         """
         lower_relational_builtins(ast)
+        widen_const_views(ast)
         select_narrowing_constructor_components(ast)
         self.unbounded_resource_arrays = frozenset()
         while True:

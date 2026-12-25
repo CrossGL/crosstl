@@ -73,7 +73,7 @@ def test_fetched_members_resolve_their_enumerators(tmp_path):
     assert re.search(r"lighting @location\(RenderTargetLighting\);", code), code
 
 
-@pytest.mark.parametrize("backend", ["vulkan", "opengl", "directx"])
+@pytest.mark.parametrize("backend", ["vulkan", "webgl", "directx"])
 def test_targets_without_framebuffer_fetch_refuse_the_fetch(tmp_path, backend):
     with pytest.raises(ColourAttachmentInputUnsupportedError, match="gbuffer"):
         _translate(tmp_path, SINGLE_PASS, backend)

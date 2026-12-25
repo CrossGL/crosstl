@@ -23,14 +23,15 @@ from ..MetalParser import (
     VariableNode,
 )
 from ..portable_builtins import generate_portable_builtin_support_code
+from ..static_array_members import hoist_static_array_members
 from ..struct_packing import lower_struct_packing
 from ..unscoped_enums import (
     unscoped_enumerator_owners,
 )
 from ..unused_generic_definitions import (
     STAGE_QUALIFIERS,
-    raise_referenced_deferred_definitions,
     render_generic_definition,
+    without_deferred_definitions,
 )
 from ..vote_masks import generate_vote_mask_support_code
 
@@ -250,6 +251,7 @@ class MetalProgramRenderingMixin:
             if (paths := anonymous_member_paths(struct_node, self.struct_declarations))
         }
         self.struct_member_types = self.collect_struct_member_types(structs)
+        hoist_static_array_members(self, ast, structs)
         # Static constants resolve eagerly; constructor calls in their
         # initializers need the constructor contracts.
         self.prepare_metal_constructor_contracts(structs)
@@ -586,6 +588,7 @@ class MetalProgramRenderingMixin:
         ordinary_function_code = []
         deferred_template_functions = []
         self.deferred_generic_definition_errors = []
+        self.rendered_generic_definitions = []
         for f in functions:
             if id(f) in self.suppressed_out_of_line_call_operator_ids:
                 continue
@@ -710,7 +713,6 @@ class MetalProgramRenderingMixin:
             1,
         )
         code = self.propagate_cooperative_matrix_fragment_type_contracts(code)
-        raise_referenced_deferred_definitions(
+        return without_deferred_definitions(
             self, code, self.metal_program_has_entry_point
         )
-        return code
