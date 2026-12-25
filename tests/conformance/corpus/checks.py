@@ -15,6 +15,7 @@ from pathlib import Path
 from crosstl.translator.codegen.host_workgroup_size_ids import (
     HOST_WORKGROUP_SIZE_MACROS,
 )
+from tools.coverage.validators import webgl_checked_source
 
 from ..process import run
 from ..toolchains import tool
@@ -378,13 +379,20 @@ ESSL_VERSION = re.compile(r"\A#[ \t]*version[ \t]+300[ \t]+es\b")
 
 def check_essl(path, stages):
     """WebGL 2 compiles GLSL ES 3.00 only; glslang would judge a desktop ``#version`` by desktop rules instead."""
-    if not ESSL_VERSION.match(Path(path).read_text(errors="replace")):
+    text = Path(path).read_text(errors="replace")
+    if not ESSL_VERSION.match(text):
         return {
             "verdict": "rejected",
             "commands": [],
             "log": "the WebGL 2 artifact does not begin with #version 300 es",
         }
-    return check_glsl(path, stages)
+    checked = webgl_checked_source(text)
+    if checked == text:
+        return check_glsl(path, stages)
+    with tempfile.TemporaryDirectory(prefix="crosstl-webgl-") as scratch:
+        copy = Path(scratch) / Path(path).name
+        copy.write_text(checked)
+        return check_glsl(copy, stages)
 
 
 def check(path, target, stages):
