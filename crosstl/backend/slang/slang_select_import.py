@@ -18,6 +18,14 @@ _VECTOR = re.compile(rf"({_SCALAR_TYPES})([1-4])?")
 _GENERIC_VECTOR = re.compile(rf"vector\s*<\s*({_SCALAR_TYPES})\s*,\s*([1-4])\s*>")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+# The scalar a pair of types joins to is the later one of this list (Slang User's Guide, "Implicit conversions").
+_RANKS = {
+    name: rank
+    for rank, name in enumerate(
+        ("bool", "int", "uint", "int64_t", "uint64_t", "half", "float", "double")
+    )
+}
+
 
 class SlangSelectOverloadError(ValueError):
     """Reject a Slang select call whose argument types do not settle its overload."""
@@ -105,3 +113,27 @@ def select_call_is_builtin(converter, expr, call):
     ):
         return True
     raise SlangSelectOverloadError(call)
+
+
+def converted_select_arms(converter, arguments, rendered):
+    """The rendered ``cond, t, f`` of a built-in ``select``, with both values in the type Slang joins them to.
+
+    Slang gives ``select(c, 1, 2.5)`` the type ``float``; CrossGL's ``select`` takes two values of one type.
+    """
+    condition, *values = rendered
+    typed = [converter.matrix_value_type(argument) for argument in arguments[1:]]
+    if any(value is None or value[1] for value in typed):
+        return rendered
+    shapes = [_operand_shape(value[0]) for value in typed]
+    if shapes[0] == shapes[1] or any(scalar not in _RANKS for scalar, _ in shapes):
+        return rendered
+    scalar = max((scalar for scalar, _ in shapes), key=_RANKS.get)
+    width = max(width for _, width in shapes)
+    wanted = converter.map_type(scalar if width == 1 else f"{scalar}{width}")
+    return [
+        condition,
+        *(
+            value if shape == (scalar, width) else f"{wanted}({value})"
+            for shape, value in zip(shapes, values)
+        ),
+    ]
