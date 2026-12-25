@@ -25,7 +25,7 @@ from ..lower import Lowerer
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
-from ..overloaded_functions import rename_half_overloads
+from ..overloaded_functions import rename_half_overloads, rename_wide_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
@@ -75,6 +75,7 @@ def run(program, report, entry_point=None) -> None:
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
+    rename_wide_overloads(program, report.target)
     lower_wide_switches(program, report.target)
     legalize_wide_integers(program, report.target)
     lower_webgl_bit_functions(program, report.target)

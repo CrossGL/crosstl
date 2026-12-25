@@ -13,6 +13,7 @@ others match through a conversion. A call that fits several overloads equally we
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
@@ -25,6 +26,7 @@ __all__ = [
     "fitting_overloads",
     "rename_half_overloads",
     "rename_overloaded_functions",
+    "rename_wide_overloads",
 ]
 
 TARGETS = frozenset({"rust", "opencl"})
@@ -58,6 +60,29 @@ def rename_overloaded_functions(program, target) -> int:
 def rename_half_overloads(program, target) -> int:
     """Give overloads their own names where one of them takes a ``half`` value; returns how many were renamed."""
     return _rename_overloads(program, target, wanted=_takes_half)
+
+
+def rename_wide_overloads(program, target) -> int:
+    """Give overloads their own names where a 64-bit integer's sign tells them apart, which WGSL's pairs do not have."""
+    if target != "wgsl" or not isinstance(program, A.ShaderNode):
+        return 0
+    return _rename_overloads(program, target, wanted=_differs_in_wide_sign)
+
+
+def _differs_in_wide_sign(group):
+    signatures = {_signature(function) for function in group}
+    unsigned = {
+        tuple(
+            (
+                replace(type_, kind="u")
+                if isinstance(type_, HubType) and (type_.kind, type_.bits) == ("i", 64)
+                else type_
+            )
+            for type_ in signature
+        )
+        for signature in signatures
+    }
+    return len(unsigned) < len(signatures)
 
 
 def _takes_half(group):
