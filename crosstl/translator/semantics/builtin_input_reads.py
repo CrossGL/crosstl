@@ -39,8 +39,8 @@ read. The generators spell the draw
 parameters from the parameter's built-in and refuse the ones a target lacks: HLSL, MSL and WGSL have no draw index,
 WGSL has no base vertex or base instance, and HLSL has them only from Shader Model 6.8.
 
-HLSL also passes the workgroup size to helpers. Each compute entry supplies the full vector from its own
-``numthreads`` dimensions, including the macros used when the host picks the size.
+HLSL also passes the subgroup's number, the number of subgroups and the workgroup size to helpers. Each compute entry
+supplies the size from its own ``numthreads`` dimensions, including the macros used when the host picks the size.
 
 A fragment shader's ``gl_Layer``, ``gl_ViewportIndex``, ``gl_ViewIndex`` and ``gl_SampleMaskIn`` (GLSL 4.60 section
 7.1.5, ``GL_EXT_multiview``) are bound by no generator, so every read of them is passed. They arrive as ``uint``
@@ -161,6 +161,13 @@ _INPUT_TYPES = {
 # ``@workgroup_size`` (``codegen.wgsl_workgroup_size_inputs``), and passes that on. A helper's wave operations that read
 # the lane number or count read them by name first (:mod:`.wave_lane_inputs`).
 _WGSL_COMPUTE_INPUTS = dict(_METAL_COMPUTE_INPUTS)
+# HLSL reads the lane count and number with functions in every function. The generator computes the subgroup's number
+# and the number of subgroups at the start of the entry point.
+_HLSL_COMPUTE_INPUTS = {
+    _WORKGROUP_SIZE: "uvec3",
+    "gl_SubgroupID": "uint",
+    "gl_NumSubgroups": "uint",
+}
 # A WGSL fragment shader has these two as well, and no other subgroup value.
 _WGSL_FRAGMENT_INPUTS = {
     **_FRAGMENT_INPUTS,
@@ -176,7 +183,7 @@ def _stage_inputs(target, kind):
         if target == "wgsl":
             return {**_COMPUTE_INPUTS, **_WGSL_COMPUTE_INPUTS}
         if target in _HLSL_TARGETS:
-            return {**_COMPUTE_INPUTS, _WORKGROUP_SIZE: _INPUT_TYPES[_WORKGROUP_SIZE]}
+            return {**_COMPUTE_INPUTS, **_HLSL_COMPUTE_INPUTS}
     if kind == "vertex" and target in _VULKAN_VERTEX_TARGETS:
         return {**_VERTEX_INPUTS, **_VULKAN_VERTEX_INPUTS}
     if target == "wgsl" and kind in {"fragment", "pixel"}:

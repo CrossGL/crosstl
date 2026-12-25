@@ -87,6 +87,11 @@ def test_both_assignments_stay_in_their_branch(tmp_path, backend):
     _in_order(code, r"\bif\b", r"a = 7", r"b = 8", r"else", r"a = 9", r"b = 1")
 
 
-def test_an_indexed_place_is_not_written_after_the_operands(tmp_path):
-    with pytest.raises(Exception, match="comma"):
-        _translate(tmp_path, SHADER % "data[a] = (a++, 1.0);", "mojo")
+@pytest.mark.parametrize("backend", ["rust", "mojo"])
+def test_an_indexed_place_is_computed_after_the_operands(tmp_path, backend):
+    """C++17 [expr.ass]/1 orders the right operand of an assignment before the left one, and so does Rust."""
+    code = _translate(tmp_path, SHADER % "data[a] = (a++, 1.0);", backend)
+    if backend == "mojo":
+        _in_order(code, r"\ba \+= 1\n", r"data\[Int\(a\)\] = 1\.0")
+    else:
+        _in_order(code, r"data\[a as usize\] = \{", r"\ba \+= 1", r"1\.0")

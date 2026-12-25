@@ -15,6 +15,8 @@ import re
 from ..refusals import RustRefusal
 from .rust_vector_types import EXTRA_VECTOR_PREFIXES
 
+# A square matrix, before or after glam names it. Its default is the identity matrix, not zero.
+GLAM_MATRIX = re.compile(r"D?Mat([234])(?:x\1)?(?:<\w+>)?")
 # glam names a matrix's columns x_axis, y_axis, z_axis and w_axis.
 GLAM_AXES = ("x_axis", "y_axis", "z_axis", "w_axis")
 _VECTOR_PREFIXES = {

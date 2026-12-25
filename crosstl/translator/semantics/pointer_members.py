@@ -54,8 +54,9 @@ from .warp_helpers import HelperInliner
 
 __all__ = ["split_pointer_members"]
 
-# The targets whose output has no pointer that a structure could hold, whatever memory it points into.
-_NO_POINTERS = frozenset({"rust", "slang", "wgsl"})
+# The targets whose output has no pointer that a structure could hold, whatever memory it points into. OpenCL C has one,
+# whose type names an address space that the declaration of a member often does not tell.
+_NO_POINTERS = frozenset({"opencl", "rust", "slang", "wgsl"})
 # Their generators keep a pointer into device memory in a structure as the number of a buffer and an offset, or (Metal)
 # as it is, so only a pointer that names no address space needs this form.
 _KNOWN_SPACES = frozenset(
@@ -895,7 +896,8 @@ def split_pointer_members(program, target, source="") -> None:
     ):
         return
     held = _held_pointers(program)
-    if not held or source == target:
+    # The members of an OpenCL C structure name their address spaces, which CrossGL's ``ptr<T>`` does not keep.
+    if not held or (source == target and target != "opencl"):
         return
     if (
         target in _KNOWN_SPACES

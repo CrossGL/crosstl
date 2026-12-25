@@ -282,16 +282,16 @@ class CudaBufferCallMixin:
         # and atomicXor also take unsigned long long, and atomicMin and atomicMax long long and unsigned long long.
         integer_kinds = {"int", "uint"}
         word_kinds = {*integer_kinds, "uint64"}
-        min_max_kinds = {*word_kinds, "int64"}
+        min_max_kinds = {*word_kinds, "int64", "float"}
         # CrossGL's atomicCompSwap on a float compares bits (HLSL's InterlockedCompareExchangeFloatBitwise);
-        # float_compare_swap runs it on the int overload.
+        # float_compare_swap runs it on the int overload, and min, max and sub of a float through helpers.
         compare_kinds = {*word_kinds, "float"}
         add_kinds = {*word_kinds, "float"}
         operations = {
             "atomicAdd": ("atomicAdd", 2, add_kinds, "int/uint/u64/float"),
-            "atomicSub": ("atomicSub", 2, integer_kinds, "int/uint"),
-            "atomicMin": ("atomicMin", 2, min_max_kinds, "int/uint/i64/u64"),
-            "atomicMax": ("atomicMax", 2, min_max_kinds, "int/uint/i64/u64"),
+            "atomicSub": ("atomicSub", 2, {*integer_kinds, "float"}, "int/uint/float"),
+            "atomicMin": ("atomicMin", 2, min_max_kinds, "int/uint/i64/u64/float"),
+            "atomicMax": ("atomicMax", 2, min_max_kinds, "int/uint/i64/u64/float"),
             "atomicAnd": ("atomicAnd", 2, word_kinds, "int/uint/u64"),
             "atomicOr": ("atomicOr", 2, word_kinds, "int/uint/u64"),
             "atomicXor": ("atomicXor", 2, word_kinds, "int/uint/u64"),

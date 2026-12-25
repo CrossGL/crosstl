@@ -424,7 +424,7 @@ def _target_program(
                 cgl_ast, normalized_backend
             )
             validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
-        if source_spec.name == "cuda" and normalized_backend in {
+        if source_spec.name in {"cuda", "mojo"} and normalized_backend in {
             "directx",
             "metal",
             "vulkan",

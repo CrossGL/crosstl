@@ -136,7 +136,7 @@ def test_helpers_that_write_a_parameter_are_not_pure():
         helper, _ = builtin_definitions._component_definitions(
             name,
             builtin_definitions.HubType(
-                *{"f": ("f", 32), "b": ("b", 1), "n": ("u", 16)}.get(
+                *{"b": ("b", 1), "n": ("u", 16), "w": ("u", 64)}.get(
                     _kinds[0], (_kinds[0], 32)
                 )
             ),
