@@ -222,3 +222,18 @@ def test_metal_output_writes_buffer_handle_results_and_locals_as_pointers(tmp_pa
 def test_metal_output_refuses_a_counted_buffer_result(tmp_path):
     with pytest.raises(MetalRefusal, match="AppendStructuredBuffer"):
         _translate(tmp_path, APPEND_RESULT, "append.cgl", "metal")
+
+
+def test_constants_with_constructor_arguments_are_no_functions(tmp_path):
+    source = HEADER + """
+constant half3 weights(.25f, .5f, .25f);
+constant float table[2] = {1.0, 2.0};
+constant float* row(uint i) { return table + i; }
+kernel void probe(device float* results [[buffer(0)]], uint tid [[thread_position_in_grid]]) {
+    results[tid] = dot(weights, half3(4.0)) + *row(1);
+}
+"""
+    metal = _translate(tmp_path, source, "weights.metal", "metal")
+    assert re.search(r"constant half3 weights = half3\(0?\.25, 0?\.5, 0?\.25\);", metal)
+    values = kernel_values(tmp_path, source, "directx", [("f", [0.0])], 1)
+    assert values == [[6.0]]

@@ -215,6 +215,20 @@ class MetalDeclarationLookaheadParsingMixin:
             idx += 1
         return idx
 
+    def is_constant_pointer_function(self):
+        """Whether ``constant float* row(...)`` comes next, and not the variable ``constant half3 weights(1, 2, 3);``.
+
+        A value that a function returns is in no address space, so only a pointer or reference to one is.
+        """
+        if not self.is_function_definition():
+            return False
+        for kind, _ in self.tokens[self.pos :]:
+            if kind == "LPAREN":
+                return False
+            if kind in ("MULTIPLY", "BITWISE_AND"):
+                return True
+        return False
+
     def is_function_definition(self):
         idx = self.skip_leading_attribute_tokens_at(self.pos)
         while idx < len(self.tokens) and self.is_qualifier_token_at(idx):
