@@ -7,8 +7,6 @@ GLSL has functions that keep the bits of a value and change its type or how many
 - ``pack32``, ``unpack16``, ``halfBitsToUint16`` and the like (GL_EXT_shader_explicit_arithmetic_types), whose
   result depends on the type of the operand.
 
-``as_type<T>`` between types of different shapes is written the same way (:mod:`.shape_bit_casts`).
-
 CUDA, OpenCL C and Rust programs arrive with ``doubleBitsToLong`` and ``longBitsToDouble``. No other language has these
 names, and few have the operations, so :func:`lower_bit_reinterpretations` turns a call into a call of a helper that
 is written with conversions, shifts, and the packing functions of GLSL 4.60 section 8.4, which every generator
@@ -24,10 +22,9 @@ import re
 
 from .. import ast as A
 from .helpers import HELPER_MARK, _parse, is_helper
-from .hub_types import HubType, call_name, iter_functions, type_from_name
+from .hub_types import HubType, call_name, iter_functions
 from .rewrite import call, child_slots, clone, get_child, set_child
 from .scoped_walk import ScopedWalker, program_stages
-from .shape_bit_casts import SHAPE_CASTS, keeps_shape_cast, shape_cast_name
 
 __all__ = ["PREFIX", "helper_definitions", "lower_bit_reinterpretations"]
 
@@ -49,7 +46,6 @@ _SCALARS = {
     ("f", 16): ("float16_t", "f16vec"),
     ("i", 32): ("int", "ivec"),
     ("u", 32): ("uint", "uvec"),
-    ("f", 32): ("float", "vec"),
     ("i", 64): ("int64_t", "i64vec"),
     ("u", 64): ("uint64_t", "u64vec"),
     ("f", 64): ("double", "dvec"),
@@ -249,9 +245,6 @@ _FUNCTIONS = {
         "packDouble2x32(@unpackUint2x32(uint64_t(v)))",
     ),
 }
-# ``as_type<T>`` between types of different shapes.
-_FUNCTIONS.update(SHAPE_CASTS)
-_AS_TYPE = re.compile(r"as_type<\s*([^<>]+?)\s*>")
 # The functions that also take a vector and work on each lane.
 _LANEWISE = frozenset(name for name in _FUNCTIONS if "BitsTo" in name)
 _ALIASES = {
@@ -364,7 +357,7 @@ def lower_bit_reinterpretations(program, target) -> int:
     target = str(target or "").lower()
     if target in _KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
         return 0
-    walker = _Reinterpretations(program, target)
+    walker = _Reinterpretations(program, target in _WRITES_LONG_BITS)
     walker.run_program()
     if not walker.needed:
         return 0
@@ -380,11 +373,10 @@ def lower_bit_reinterpretations(program, target) -> int:
 
 
 class _Reinterpretations(ScopedWalker):
-    def __init__(self, program, target):
+    def __init__(self, program, writes_long_bits):
         super().__init__(program)
-        self.target = target
         names = set(_FUNCTIONS) | set(_ALIASES) | set(_GENERIC)
-        if target not in _WRITES_LONG_BITS:
+        if not writes_long_bits:
             names |= set(_LONG_BITS)
         self.names = names - set(self.scope.functions)
         self.needed: set[tuple[str, int]] = set()
@@ -407,13 +399,7 @@ class _Reinterpretations(ScopedWalker):
         if not isinstance(node, A.FunctionCallNode):
             return
         name = call_name(node)
-        if len(node.arguments or []) != 1:
-            return
-        shape = _AS_TYPE.fullmatch(name or "")
-        if shape is not None:
-            self.shape_cast(node, shape.group(1))
-            return
-        if name not in self.names:
+        if name not in self.names or len(node.arguments or []) != 1:
             return
         operand = self.scope.infer(node.arguments[0])
         if name in _ALIASES:
@@ -437,28 +423,6 @@ class _Reinterpretations(ScopedWalker):
                 return
             # ``arguments`` and its ``args`` alias share one list.
             node.arguments[0] = call(_spelling(parameter), [node.arguments[0]])
-        self.replace(node, name, lanes, result)
-
-    def shape_cast(self, node, spelled):
-        """Rewrite ``as_type<spelled>(v)`` unless the target's generator writes that pair of types."""
-        result = type_from_name(spelled)
-        operand = self.scope.infer(node.arguments[0])
-        if result is None or operand is None:
-            return
-        name = shape_cast_name(operand, result)
-        if name not in SHAPE_CASTS:
-            return
-        if not keeps_shape_cast(self.target, operand, result):
-            self.replace(node, name, 1, result)
-        elif self.target == "slang" and result.bits < 32:
-            # Slang has no name for MSL's short vectors.
-            node.function = node.name = A.IdentifierNode(
-                f"as_type<{_spelling(result)}>"
-            )
-            node.annotations["cgl_rule_type"] = result
-
-    def replace(self, node, name, lanes, result):
-        """Make ``node`` a call of the helper ``name`` for ``lanes`` lanes, whose result per lane is ``result``."""
         # An enclosing call reads the type of this one.
         node.annotations["cgl_rule_type"] = result.with_lanes(result.lanes * lanes)
         self.needed.add((name, lanes))

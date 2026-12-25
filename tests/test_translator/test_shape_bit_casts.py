@@ -5,8 +5,6 @@ import struct
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.hub_types import type_from_name
-from crosstl.translator.semantics.shape_bit_casts import SHAPE_CASTS, shape_cast_name
 from tests.test_translator.test_memory_views import _results
 
 TYPES = {
@@ -106,11 +104,3 @@ def test_casts_of_buffer_elements_translate(tmp_path, target):
     code = crosstl.translate(str(path), backend=target, format_output=False)
     if target != "vulkan":  # Its names may be numbers.
         assert ("cgl_rule_bits_" in code) == (target not in ("metal", "slang"))
-
-
-def test_the_table_has_every_pair_of_one_size():
-    for names in TYPES.values():
-        for source in map(type_from_name, names):
-            for target in map(type_from_name, names):
-                name = shape_cast_name(source, target)
-                assert (name in SHAPE_CASTS) == (source != target)

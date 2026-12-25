@@ -71,6 +71,12 @@ _CROSSGL_VECTORS = {
     "uvec": "uint",
     "bvec": "bool",
     "f16vec": "half",
+    "i8vec": "int8_t",
+    "u8vec": "uint8_t",
+    "i16vec": "int16_t",
+    "u16vec": "uint16_t",
+    "i64vec": "int64_t",
+    "u64vec": "uint64_t",
 }
 _GENERIC_VECTOR = re.compile(r"^vector\s*<\s*(\w+)\s*,\s*([1-4])\s*>$")
 _SIZED_VECTOR = re.compile(r"^([a-z]+(?:\d+_t)?)([1-4])$")
