@@ -5,6 +5,7 @@ import re
 import pytest
 
 import crosstl
+from tests.spirv_friendly_names import friendly_spirv
 from tools.coverage import validators
 
 OVERLOADS = """#include <metal_stdlib>
@@ -32,18 +33,25 @@ def _translate(tmp_path, source, target):
     path = tmp_path / "source.metal"
     path.write_text(source)
     code = crosstl.translate(str(path), backend=target, format_output=False)
-    if validators.available(target):
-        verdict = validators.validate(target, code, "compute")
+    checker = {"directx": "hlsl", "opengl": "glsl", "vulkan": "spirv"}.get(
+        target, target
+    )
+    if validators.available(checker):
+        verdict = validators.validate(checker, code, "compute")
         assert verdict.accepted, verdict.log
     return code
 
 
-@pytest.mark.parametrize("target", ["spirv", "wgsl"])
-def test_overloads_for_half_and_float_stay_apart(tmp_path, target):
-    code = _translate(tmp_path, OVERLOADS, "vulkan" if target == "spirv" else target)
-    declared = r'OpName %\S+ "(\w+)"' if target == "spirv" else r"\bfn (\w+)\("
-    names = set(re.findall(declared, code))
+def test_overloads_for_half_and_float_stay_apart(tmp_path):
+    code = _translate(tmp_path, OVERLOADS, "wgsl")
+    names = set(re.findall(r"\bfn (\w+)\(", code))
     assert {"tint", "tint_2", "square", "square_2"} <= names
+
+
+def test_spirv_output_calls_each_overload(tmp_path):
+    code = friendly_spirv(_translate(tmp_path, OVERLOADS, "vulkan"))
+    assert "OpFunction %v3float" in code and "OpFunction %v4float" in code
+    assert code.count("OpFunction %mat2") >= 2
 
 
 @pytest.mark.parametrize(
