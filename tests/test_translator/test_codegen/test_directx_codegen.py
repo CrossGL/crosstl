@@ -7394,9 +7394,9 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
     shader = """
     shader DiagnosticVectorFallbacks {
         struct UnsupportedDiagnosticBlock {
-            double flag;
+            float flag;
             vec2 uv;
-            dvec2 precise;
+            i8vec2 precise;
             vec3 normal;
             vec4 color;
             ivec2 pixel;
@@ -7415,7 +7415,7 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
         fragment {
             vec4 main() @ gl_FragColor {
                 vec2 uv = block.uv;
-                dvec2 precise = block.precise;
+                i8vec2 precise = block.precise;
                 vec3 normal = readNormal(block);
                 vec4 color = block.color;
                 ivec2 pixel = block.pixel;
@@ -7434,7 +7434,7 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
     }
     """
 
-    # The double member has no ByteAddressBuffer lowering: the block is refused instead of every
+    # ByteAddressBuffer has no 8-bit access: the block is refused instead of every
     # use being replaced by a zero vector.
     with pytest.raises(
         BufferBlockUnsupportedError,
@@ -14873,7 +14873,7 @@ def test_hlsl_glsl_buffer_block_fixed_width_aliases_lower_to_byteaddressbuffer()
     assert "size_t" not in generated_code
 
 
-def test_directx_glsl_buffer_block_scalar_layout_is_refused():
+def test_directx_glsl_buffer_block_unknown_layout_is_refused():
     shader = """
     shader ScalarLayoutGlslBufferBlockHLSL {
         struct ScalarLayoutBlock {
@@ -14882,14 +14882,14 @@ def test_directx_glsl_buffer_block_scalar_layout_is_refused():
             float values[];
         };
 
-        ScalarLayoutBlock block @glsl_buffer_block(scalar) @binding(12);
+        ScalarLayoutBlock block @glsl_buffer_block(shared) @binding(12);
 
         float readScalar(uint index) {
             return block.scale + block.normal.x + block.values[index];
         }
 
         float readParam(
-            ScalarLayoutBlock localBlock @glsl_buffer_block(scalar),
+            ScalarLayoutBlock localBlock @glsl_buffer_block(shared),
             uint index
         ) {
             return localBlock.values[index];
@@ -14899,8 +14899,8 @@ def test_directx_glsl_buffer_block_scalar_layout_is_refused():
 
     with pytest.raises(
         BufferBlockUnsupportedError,
-        match=r"unsupported layout scalar: DirectX ByteAddressBuffer lowering "
-        r"currently supports std140 and std430 only",
+        match=r"unsupported layout shared: DirectX ByteAddressBuffer lowering "
+        r"currently supports std140, std430 and scalar only",
     ):
         generate_code(parse_code(tokenize_code(shader)))
 
@@ -16018,7 +16018,7 @@ def test_directx_typed_buffer_atomics_reject_unsupported_float_operations():
         compute {
             @numthreads(1, 1, 1)
             void main(uvec3 tid @gl_GlobalInvocationID) {
-                float original = atomicMin(values[tid.x], 1.0);
+                float original = atomicOr(values[tid.x], 1.0);
             }
         }
     }
@@ -16027,7 +16027,7 @@ def test_directx_typed_buffer_atomics_reject_unsupported_float_operations():
     with pytest.raises(
         ValueError,
         match=(
-            "DirectX typed buffer atomic 'atomicMin' requires a scalar "
+            "DirectX typed buffer atomic 'atomicOr' requires a scalar "
             "int or uint target, got float"
         ),
     ):

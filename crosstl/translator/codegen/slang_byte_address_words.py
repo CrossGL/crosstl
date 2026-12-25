@@ -33,6 +33,7 @@ _COMPONENT_SIZES = {
     "uint16_t": 2,
     "int64_t": 8,
     "uint64_t": 8,
+    "double": 8,
 }
 
 

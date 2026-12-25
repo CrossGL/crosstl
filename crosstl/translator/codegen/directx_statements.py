@@ -40,6 +40,7 @@ from .hlsl_atomic_conditions import (
     generate_hlsl_atomic_condition_while,
     hlsl_atomic_condition_loop_guard,
 )
+from .hlsl_loop_updates import hlsl_statement_loop_update
 from .hlsl_struct_list_assignment import generate_hlsl_struct_list_assignment
 from .hlsl_word_views import (
     generate_hlsl_word_view_assignment,
@@ -909,7 +910,13 @@ class DirectXStatementMixin:
                 else:
                     update = self.generate_hlsl_discarded_update(node.update)
 
-            code = f"{indent_str}for ({init}; {condition}; {update}) {{\n"
+            code = ""
+            if "\n" in update:
+                code, condition_guard = hlsl_statement_loop_update(
+                    self, node.update, condition, condition_guard, indent
+                )
+                condition = update = ""
+            code += f"{indent_str}for ({init}; {condition}; {update}) {{\n"
             code += condition_guard
 
             body = getattr(node, "body", [])

@@ -895,7 +895,8 @@ kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(
     assert dst == [8, 9]
 
 
-def test_views_and_narrow_buffers_share_the_source_layout(tmp_path):
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_views_and_narrow_buffers_share_the_source_layout(tmp_path, target):
     """``narrow_buffer_layout="source"`` keeps the bytes of the buffers that views read and of the others."""
     source = tmp_path / "kernel.metal"
     source.write_text("""#include <metal_stdlib>
@@ -911,20 +912,21 @@ kernel void run(device const uchar* raw [[buffer(0)]], device Pair* pairs [[buff
 """)
     code = crosstl.translate(
         str(source),
-        backend="opengl",
+        backend=target,
         format_output=False,
         narrow_buffer_layout="source",
     )
-    assert "uint raw[]" in code and "uint pairs[]" in code
-    if not shutil.which("spirv-as") or not lowering.can_lower("glsl"):
-        pytest.skip("the GLSL compiler or spirv-as is not installed")
+    declared = "{0}[]" if target == "opengl" else "StructuredBuffer<uint> {0}"
+    assert all(declared.format(name) in code for name in ("raw", "pairs"))
+    if not shutil.which("spirv-as") or not lowering.can_lower(LANGUAGES[target]):
+        pytest.skip(f"the {target} compiler or spirv-as is not installed")
     env = _vulkan_runtime()
     if env is None:
         pytest.skip("no host Vulkan runtime with vkrun")
     raw = struct.pack("<4B3f16e", 1, 2, 3, 4, 0.0, 2.5, 0.0, *range(16))
     pairs = struct.pack("<BxHBxH", 1, 2, 3, 500)
     _raw, pairs, out = _run(
-        tmp_path, env, _assembly("glsl", code), [raw, pairs, bytes(12)]
+        tmp_path, env, _assembly(target, code), [raw, pairs, bytes(12)]
     )
     assert struct.unpack("<3f", out) == (2.5, 6.0, 504.0)
     assert struct.unpack("<BxHBxH", pairs) == (9, 2, 3, 500)

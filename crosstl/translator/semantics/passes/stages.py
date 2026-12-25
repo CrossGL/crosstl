@@ -30,6 +30,11 @@ from ..hlsl_tess_factors import fit_tess_factors_to_domain
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
 from ..host_threadgroup_memory import declare_host_threadgroup_memory
 from ..inout_sample_masks import separate_inout_sample_masks
+from ..inout_stage_parameters import (
+    release_unused_colour_structures,
+    return_integer_builtin_outputs,
+    split_inout_stage_parameters,
+)
 from ..interface_block_instances import declare_interface_block_instances
 from ..memory_pointers import lower_memory_pointers
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
@@ -79,6 +84,9 @@ def run(program, report, entry_point=None) -> None:
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
+    split_inout_stage_parameters(program, report.target)
+    return_integer_builtin_outputs(program, report.target)
+    release_unused_colour_structures(program, report.target)
     deliver_unsigned_system_values(program, report.target)
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)

@@ -201,3 +201,20 @@ def test_hipcc_compiles(tmp_path, source):
         _generate(tmp_path, "hip", source),
         ".hip",
     )
+
+
+def test_names_of_the_c_library_are_renamed(tmp_path):
+    """<time.h> declares the function ``time``, so ``__constant__ float time;`` is another declaration of the name."""
+    source = """shader main {
+        cbuffer Frame { float time; float j1; float speed; };
+        buffer float* o;
+        compute { @ numthreads(1, 1, 1) void main() { o[0] = time * speed + j1; } }
+    }"""
+    path = tmp_path / "probe.cgl"
+    path.write_text(source, encoding="utf-8")
+    for backend in BACKENDS:
+        code = crosstl.translate(str(path), backend=backend, format_output=False)
+        assert "float global_time;" in code and "float global_j1;" in code
+        assert "float speed;" in code
+        assert "((global_time * speed) + global_j1)" in code
+        assert not is_reserved_global_name("speed")

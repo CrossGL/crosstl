@@ -295,37 +295,14 @@ class HipVectorTypeMixin:
         return self.map_type(type_name)
 
     def swizzle_result_vector_info(self, result_type):
-        result_info = self.vector_type_info(result_type)
-        if result_info is not None:
-            return result_info
-        if self.native_vector_component_type(result_type) == "half":
-            return {
-                "type": "half2",
-                "constructor": "__floats2half2_rn",
-                "component_type": "half",
-                "components": ("x", "y"),
-            }
-        return None
-
-    def native_vector_component_type(self, type_name):
-        # half2 maps to the native half2 type, which vector_type_info leaves
-        # undescribed; its components are still half
-        type_text = self.type_name_string(type_name)
-        if type_text is None:
-            return None
-        compact_type = "".join(str(type_text).split())
-        if compact_type in {
-            "half2",
-            "f16vec2",
-            "float16vec2",
-            "vec2<f16>",
-            "vec2<float16>",
-            "vec2<half>",
-        }:
-            return "half"
-        return None
+        return self.vector_type_info(result_type)
 
     def hip_half_vector_type_info(self, type_name):
+        """The generated structure of half values that HIP output writes an ``f16vecN`` as.
+
+        HIP has a native ``half2``, but its ``x`` and ``y`` are ``unsigned short`` bit patterns in ROCm 5.7
+        (``amd_hip_fp16.h``), which convert to a ``half`` as numbers.
+        """
         type_text = self.type_name_string(type_name)
         if type_text is None:
             return None
@@ -427,7 +404,7 @@ class HipVectorTypeMixin:
         make_arguments = ", ".join(
             f"cgl_to_half({component})" for component in components
         )
-        alignment = " alignas(8)" if component_count == 4 else ""
+        alignment = {2: " alignas(4)", 4: " alignas(8)"}.get(component_count, "")
         self.helper_functions[helper_name] = (
             f"struct{alignment} {vector_type}\n"
             "{\n"

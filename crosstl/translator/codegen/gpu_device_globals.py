@@ -94,6 +94,12 @@ def braced_vector_constructors(initializer: str) -> str:
     return "".join(result)
 
 
+def in_constant_memory(declaration: str) -> str:
+    """A ``__constant__`` declaration with the static initializer that a device variable needs."""
+    declarator, separator, initializer = declaration.partition(" = ")
+    return f"{declarator}{separator}{braced_vector_constructors(initializer)}"
+
+
 def constant_in_device_memory(declaration: str) -> str:
     """Place a file-scope constant array or vector in device memory; a constant scalar stays a host constant."""
     declarator, separator, initializer = declaration.partition(" = ")
@@ -143,4 +149,6 @@ def file_scope_placement(codegen, node, metadata_comment: str = ""):
         return in_device_memory
     if is_constant_declaration(node):
         return constant_in_device_memory
+    if "uniform" in (getattr(node, "qualifiers", None) or []):
+        return in_constant_memory
     return _unchanged

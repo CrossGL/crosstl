@@ -286,8 +286,16 @@ def _execute_case(tmp_path, target, case):
     )
 
 
-@pytest.mark.parametrize("case", ("device", "threadgroup", "private", "array"))
+@pytest.mark.parametrize("case", ("device", "threadgroup"))
 def test_explicit_auto_pointer_executes(tmp_path, case):
+    if os.environ.get(REQUIRE_ENV) != "1":
+        pytest.skip(f"set {REQUIRE_ENV}=1 for required pointer deduction execution")
+    target = {"darwin": "metal", "linux": "opengl", "win32": "directx"}[sys.platform]
+    _execute_case(tmp_path, target, case)
+
+
+@pytest.mark.parametrize("case", ("private", "array"))
+def test_explicit_auto_private_pointer_round_trip_executes(tmp_path, case):
     if os.environ.get(REQUIRE_ENV) != "1":
         pytest.skip(f"set {REQUIRE_ENV}=1 for required pointer deduction execution")
     target = {"darwin": "metal", "linux": "opengl", "win32": "directx"}[sys.platform]
