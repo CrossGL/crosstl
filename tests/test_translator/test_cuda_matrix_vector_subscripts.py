@@ -283,11 +283,11 @@ def test_constant_subscripts_past_the_end_are_refused(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_matrix_column_out_argument_is_refused(tmp_path, backend):
-    with pytest.raises(
-        LoweringRefused, match="matrix column passed to an out/inout parameter"
-    ):
-        _translate(tmp_path, COLUMN_OUT_ARGUMENT, backend)
+def test_matrix_column_out_argument_is_copied(tmp_path, backend):
+    code = _translate(tmp_path, COLUMN_OUT_ARGUMENT, backend)
+    assert "(cgl_out_0" in code
+    assert re.search(r"\] = (cgl_out_0;|make_float3\(cgl_out_0\.x)", code)
+    _target_compile(tmp_path, code, backend)
 
 
 POINTER_BUFFERS = """
@@ -317,8 +317,17 @@ def test_buffer_pointers_name_the_generated_element_types(tmp_path, backend):
         "__device__ double2x4* dmats;",
         "__device__ uchar2* flags;",
         "__device__ uchar4* bytes;",
-        "__device__ half2* halves;",
+        f"__device__ {'cgl_' if backend == 'hip' else ''}half2* halves;",
     ):
         assert declaration in code
     assert "(mats[0][3].z + float(dmats[0][1].w))" in code
     _target_compile(tmp_path, code, backend)
+
+
+def test_hip_defines_the_half_vector_a_type_name_maps_to():
+    """The generated structure ``cgl_half2`` is declared wherever the output names it, not only after an operation."""
+    from crosstl.translator.codegen.hip_codegen import HipCodeGen
+
+    codegen = HipCodeGen()
+    assert codegen.map_type("f16vec2") == "cgl_half2"
+    assert "cgl_half2_type" in codegen.helper_functions
