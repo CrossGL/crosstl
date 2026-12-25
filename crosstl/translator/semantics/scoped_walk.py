@@ -91,6 +91,7 @@ class ScopedWalker:
         for field, key in child_slot_list(node):
             self._walk(get_child(node, field, key))
         if isinstance(node, A.VariableNode):
+            self.visit_declaration(node)
             declared = node.var_type
             if self.infers_locals and (
                 declared is None or getattr(declared, "name", None) == "auto"
@@ -104,3 +105,6 @@ class ScopedWalker:
 
     def visit(self, node):
         """Called once per non-declaration node, after its children."""
+
+    def visit_declaration(self, node):
+        """Called once per declaration of a local variable, after its initializer and before it is in scope."""

@@ -3846,6 +3846,9 @@ class GLSLCodeGen(
         self.reserve_explicit_global_resource_bindings(
             resource_declaration_nodes, used_resource_bindings
         )
+        self.reserve_explicit_cbuffer_bindings(
+            ast, target_stage, used_resource_bindings
+        )
         atomic_counters = counter_placements(self, resource_declaration_nodes)
         for index, node in enumerate(resource_declaration_nodes):
             vtype, array_size, array_suffix, resource_count = (
@@ -4289,7 +4292,7 @@ class GLSLCodeGen(
         cbuffers = self.glsl_cbuffer_nodes(ast, target_stage)
         if cbuffers:
             code += "// Constant Buffers\n"
-            code += self.generate_cbuffers(ast, target_stage)
+            code += self.generate_cbuffers(ast, target_stage, used_resource_bindings)
 
         self.collect_glsl_function_local_shared_declarations(ast, target_stage)
         self.glsl_global_workgroup_pointer_aliases = (
