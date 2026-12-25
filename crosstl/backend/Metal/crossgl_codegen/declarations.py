@@ -27,6 +27,7 @@ from ..MetalAst import (
 )
 from ..MetalLexer import MetalLexer
 from ..MetalParser import MetalParser
+from ..node_table import NodeTable
 from ..preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
 from ..scoped_enumerators import scoped_enumerator_values
 from ..scoped_member_types import refuse_undeclared_scoped_member_type
@@ -107,8 +108,8 @@ class MetalDeclarationMixin:
         )
         self.comparison_sampler_ids = collect_comparison_sampler_ids(ast)
         self.struct_member_types = {}
-        self.resolved_struct_member_types = {}
-        self.resolved_struct_member_qualifiers = {}
+        self.resolved_struct_member_types = NodeTable()
+        self.resolved_struct_member_qualifiers = NodeTable()
         self.struct_declarations = {}
         self.struct_name_map = {}
         self.ambiguous_struct_names = set()
@@ -261,7 +262,7 @@ class MetalDeclarationMixin:
 
     def effective_metal_variable_type(self, var):
         metal_type = self.resolved_struct_member_types.get(
-            id(var), getattr(var, "vtype", None)
+            var, getattr(var, "vtype", None)
         )
         if not self.is_metal_auto_declaration_type(metal_type):
             return metal_type
@@ -430,7 +431,7 @@ class MetalDeclarationMixin:
         qualifiers = [
             str(qualifier).lower() for qualifier in getattr(var, "qualifiers", []) or []
         ]
-        qualifiers.extend(self.resolved_struct_member_qualifiers.get(id(var), ()))
+        qualifiers.extend(self.resolved_struct_member_qualifiers.get(var, ()))
         metal_type = str(getattr(var, "vtype", "") or "").strip()
         while metal_type.endswith(("*", "&")):
             metal_type = metal_type[:-1].strip()
@@ -682,7 +683,7 @@ class MetalDeclarationMixin:
             )
         }
         pointee_qualifier_names.update(
-            self.resolved_struct_member_qualifiers.get(id(var), ())
+            self.resolved_struct_member_qualifiers.get(var, ())
         )
         pointee_qualifier_names.update(self.alias_pointer_pointee_qualifiers(var))
         if self.is_metal_auto_declaration_type(getattr(var, "vtype", None)):
