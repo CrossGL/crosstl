@@ -1,0 +1,148 @@
+"""What the OpenCL C program tree says about the address space of a pointer, before the program is imported.
+
+``get_fence``, ``to_global``, ``to_local`` and ``to_private`` (OpenCL C 3.0 sections 6.15.9 and 6.15.12.6) ask for
+the address space of a generic pointer. :func:`resolve_address_space_functions` answers them where the declaration
+of the pointer names one: ``get_fence`` is the fence flag of that space, and a conversion to the space the pointer is
+in is the pointer itself. Any other call stays, and is refused by name.
+"""
+
+from __future__ import annotations
+
+import re
+
+__all__ = [
+    "declared_spaces",
+    "node_kind",
+    "pointer_space",
+    "resolve_address_space_functions",
+    "strings",
+    "walk",
+]
+
+_LOCAL = re.compile(r"\b(?:__shared__|__local|local)\b")
+_GLOBAL = re.compile(r"\b(?:__global__|__global|global|__constant__|constant)\b")
+
+_CONVERSIONS = {"to_global": "global", "to_local": "local"}
+_FENCES = {"global": "CLK_GLOBAL_MEM_FENCE", "local": "CLK_LOCAL_MEM_FENCE"}
+# The flags as numbers, which they are everywhere but as an argument of a barrier or fence.
+_FLAGS = {
+    "CLK_LOCAL_MEM_FENCE": "1",
+    "CLK_GLOBAL_MEM_FENCE": "2",
+    "CLK_IMAGE_MEM_FENCE": "4",
+}
+_FENCE_CALL = re.compile(r"\w*(?:barrier|fence)")
+
+
+def node_kind(node):
+    return type(node).__name__
+
+
+def walk(value):
+    pending = [value]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, (list, tuple)):
+            pending.extend(value)
+        elif hasattr(value, "__dict__"):
+            yield value
+            pending.extend(vars(value).values())
+
+
+def strings(value):
+    pending = [value]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple)):
+            pending.extend(value)
+        elif hasattr(value, "__dict__"):
+            pending.extend(vars(value).values())
+
+
+def declared_spaces(program, function):
+    """Name -> the texts of the declarations of that name that ``function`` can see."""
+    spaces = {}
+    for name, text in _declarations(program, function):
+        spaces.setdefault(name, set()).add(text)
+    return spaces
+
+
+def _declarations(program, function):
+    """``(name, address space and type)`` of the function's parameters and of the variables it can see."""
+    for parameter in function.params:
+        if isinstance(parameter, dict):
+            yield parameter.get("name"), str(parameter.get("type"))
+        else:
+            yield parameter.name, f"{parameter.vtype} {parameter.qualifiers}"
+    for node in [*walk(function.body), *(program.statements or [])]:
+        if node_kind(node) == "VariableNode" and getattr(node, "vtype", None):
+            words = " ".join(map(str, getattr(node, "qualifiers", None) or []))
+            yield node.name, f"{words} {node.vtype}"
+
+
+def pointer_space(pointer, spaces):
+    """``local`` or ``global`` when every declaration of the pointer's name says so, or ``None``."""
+    kind = node_kind(pointer)
+    if kind == "CastNode":
+        text = str(pointer.target_type)
+    elif kind == "BinaryOpNode":
+        return pointer_space(pointer.left, spaces) or pointer_space(
+            pointer.right, spaces
+        )
+    elif kind == "UnaryOpNode" and pointer.op == "&":
+        return pointer_space(pointer.operand, spaces)
+    elif kind == "ArrayAccessNode":
+        return pointer_space(pointer.array, spaces)
+    else:
+        name = pointer if isinstance(pointer, str) else getattr(pointer, "name", "")
+        texts = spaces.get(name, set())
+        text = next(iter(texts)) if len(texts) == 1 else ""
+    if _LOCAL.search(text):
+        return "local"
+    return "global" if _GLOBAL.search(text) else None
+
+
+def resolve_address_space_functions(program) -> int:
+    """Replace the calls whose pointer has a declared address space, in place; returns how many."""
+    functions = [
+        node
+        for node in program.statements or []
+        if isinstance(getattr(node, "params", None), list)
+        and getattr(node, "body", None) is not None
+    ]
+    names = {*_CONVERSIONS, "get_fence"} - {function.name for function in functions}
+    count = 0
+
+    def resolved(value, spaces, in_fence=False):
+        nonlocal count
+        if isinstance(value, str):
+            return value if in_fence else _FLAGS.get(value, value)
+        if isinstance(value, list):
+            value[:] = [resolved(item, spaces, in_fence) for item in value]
+        elif isinstance(value, tuple):
+            value = tuple(resolved(item, spaces, in_fence) for item in value)
+        elif hasattr(value, "__dict__"):
+            is_call = node_kind(value) == "FunctionCallNode"
+            name = value.name if is_call and isinstance(value.name, str) else ""
+            inside = in_fence or bool(_FENCE_CALL.fullmatch(name))
+            for field, held in list(vars(value).items()):
+                if isinstance(held, (str, list, tuple)) or hasattr(held, "__dict__"):
+                    setattr(value, field, resolved(held, spaces, inside))
+            if name in names and len(value.args) == 1:
+                space = pointer_space(value.args[0], spaces)
+                if space and name == "get_fence":
+                    count += 1
+                    return _FENCES[space] if in_fence else _FLAGS[_FENCES[space]]
+                if space and space == _CONVERSIONS.get(name):
+                    count += 1
+                    return value.args[0]
+        return value
+
+    wanted = names | set(_FLAGS)
+    for function in functions:
+        if not wanted.isdisjoint(strings(function.body)):
+            resolved(function.body, declared_spaces(program, function))
+    return count
