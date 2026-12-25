@@ -45,7 +45,13 @@ def _record_at(source, index):
         elif text[at] == "<":
             return None
         else:
-            if _WORD.fullmatch(text[at]) and text[at] != "final":
+            # ``__align__`` of ``struct __align__(16) Node {`` is an attribute, not the name.
+            attribute = text[at + 1 : at + 2] == ["("]
+            if (
+                _WORD.fullmatch(text[at])
+                and not attribute
+                and text[at] not in ("final", "const")
+            ):
                 name = at
             at += 1
         if at is None:
@@ -286,8 +292,8 @@ def _spelled_out(name, scoped, renamed):
         words = text.split()
         if scoped.keys().isdisjoint(words):
             break
-        text = " ".join(scoped.get(word, word) for word in words)
-    return " ".join(renamed.get(word, word) for word in text.split())
+        text = " ".join(scoped[word] if word in scoped else word for word in words)
+    return " ".join(renamed[word] if word in renamed else word for word in text.split())
 
 
 def _scope_start(text, index, owners):

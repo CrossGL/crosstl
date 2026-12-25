@@ -256,7 +256,9 @@ def _signature(text, start, end, renamed):
     signature = []
     for begin, stop in split_list(text, start, end):
         words, _stop = _parameter(text, begin, stop)
-        signature.append(tuple(renamed.get(word, word) for word in words))
+        signature.append(
+            tuple(renamed[word] if word in renamed else word for word in words)
+        )
     return [] if signature == [("void",)] else signature
 
 

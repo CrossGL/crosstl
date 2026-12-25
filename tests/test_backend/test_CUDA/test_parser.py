@@ -1149,7 +1149,10 @@ class TestCudaParser:
         ]
         assert block.members[2].vtype == "unsigned char[4]"
         assert block.members[3].vtype == "unsigned int"
-        assert ast.structs[1].name == "Segmentation"
+        assert [struct.name for struct in ast.structs[1:]] == [
+            "Segmentation_Level",
+            "Segmentation",
+        ]
 
     def test_public_cuda_samples_friend_function_definition_skips_complete_body(self):
         code = """

@@ -18476,7 +18476,7 @@ class TestHipCodeGen:
         assert "Outer::Remainder" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
 
-    def test_dropped_record_method_calls_fail_closed(self):
+    def test_methods_of_a_nested_record_are_called(self):
         code = """
             class Outer {
             public:
@@ -18490,8 +18490,10 @@ class TestHipCodeGen:
             """
         ast = HipParser(HipLexer(code).tokenize()).parse()
 
-        with pytest.raises(ValueError, match="HIP record method call"):
-            HipToCrossGLConverter().generate(ast)
+        crossgl = HipToCrossGLConverter().generate(ast)
+
+        assert "Outer_Inner item;" in crossgl
+        assert "return Outer_Inner_get(state.item);" in crossgl
 
     @pytest.mark.parametrize(
         ("code", "called", "body"),
@@ -19662,7 +19664,7 @@ class TestHipCodeGen:
                     "",
                     "output[0]=int(sizeof(State));",
                 ),
-                "source ABI query",
+                None,
             ),
             (
                 "alignof-record",
@@ -19671,7 +19673,7 @@ class TestHipCodeGen:
                     "",
                     "output[0]=int(alignof(State));",
                 ),
-                "source ABI query",
+                None,
             ),
             (
                 "offsetof-record",
@@ -19680,7 +19682,7 @@ class TestHipCodeGen:
                     "",
                     "output[0]=int(__builtin_offsetof(State, second));",
                 ),
-                "source ABI query",
+                None,
             ),
             (
                 "member-arrow",
