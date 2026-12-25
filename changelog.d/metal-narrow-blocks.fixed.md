@@ -1,0 +1,1 @@
+- Metal output takes storage blocks with 8- and 16-bit members from SPIR-V input.

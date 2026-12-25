@@ -62,7 +62,12 @@ COOPERATIVE_MATRIX_INTRINSICS = {
     "cooperative_matrix_add": "elementwise_add",
     "cooperative_matrix_subtract": "elementwise_subtract",
     "cooperative_matrix_elementwise_multiply": "elementwise_multiply",
+    "cooperative_matrix_divide": "elementwise_divide",
     "cooperative_matrix_negate": "negate",
+    "cooperative_matrix_scale": "scale",
+    "cooperative_matrix_convert": "convert",
+    "cooperative_matrix_lane_element": "lane_element",
+    "cooperative_matrix_lane_length": "lane_length",
 }
 RAYTRACING_INTRINSICS = {
     "TraceRay",

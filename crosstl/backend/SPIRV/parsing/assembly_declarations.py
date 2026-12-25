@@ -116,14 +116,10 @@ class VulkanAssemblyDeclarationMixin:
                 "column_type": operands[0],
                 "column_count": operands[1],
             }
-        elif (
-            result_id
-            and opcode in {
-                "OpTypeCooperativeMatrixKHR",
-                "OpTypeCooperativeMatrixNV",
-            }
-            and len(operands) >= 4
-        ):
+        elif result_id and opcode in {
+            "OpTypeCooperativeMatrixKHR",
+            "OpTypeCooperativeMatrixNV",
+        }:
             types[result_id] = {
                 "kind": "cooperative_matrix",
                 "name": self.spirv_cooperative_matrix_type_name(

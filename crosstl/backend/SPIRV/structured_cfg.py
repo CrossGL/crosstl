@@ -10,7 +10,7 @@ tree from those declarations:
   its continue target runs the continue construct and then ``continue``s: the construct is emitted where control
   reaches it, which duplicates it at every early ``continue`` but keeps its effects on every path.
 * A selection becomes ``if``/``else`` and a switch ``switch`` with fall-through cases ordered after the cases that
-  fall into them.
+  fall into them. One with nothing but a ``default`` becomes plain statements (``single_case_switch.py``).
 * A branch from a switch to the merge block of the loop around it leaves both: it sets a flag and leaves the switch,
   which an ``if (flag) { break; }`` follows.
 * A conditional branch without a merge instruction is allowed only when one target leaves the construct; it becomes
@@ -31,6 +31,7 @@ from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from crosstl.translator.loop_controls import loop_attribute
 
 from .assembly_validation import check_control_flow_operands
+from .single_case_switch import single_default_statements
 from .VulkanAst import (
     AssignmentNode,
     BreakNode,
@@ -597,6 +598,10 @@ class StructuredEmitter:
         default_is_merge = default_label == merge
         if not (default_is_merge and len(merge_body) == 1):
             self._append_case_group(cases, merge_literals, default_is_merge, merge_body)
+        statements = single_default_statements(cases, leave, self._append_if)
+        if statements is not None:
+            out.extend(statements)
+            return self._follow(None, merge, frames, out)
         if leave:
             out.append(AssignmentNode(leave[0], "false"))
         out.append(SwitchNode(self.hooks.expression(selector_id), cases))

@@ -1,0 +1,1 @@
+- A constant chosen by a specialization constant (`const int n = FLAG ? 1 : 2;`) is written in SPIR-V output, which refused it.
