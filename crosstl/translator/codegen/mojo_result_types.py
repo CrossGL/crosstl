@@ -26,6 +26,7 @@ from .mojo_tables import (
     MOJO_ATOMIC_OP_ALIASES,
     MOJO_BUILTIN_PLACEHOLDERS,
     MOJO_DTYPE_INFO,
+    MOJO_FLOAT_ATOMIC_TYPES,
     MOJO_GENERIC_TEXTURE_BUILTINS,
     MOJO_IMAGE_ATOMIC_BUILTINS,
     MOJO_MATRIX_TYPES,
@@ -320,7 +321,10 @@ class MojoResultTypeMixin:
                 return "void"
             if func_name in MOJO_SCALAR_ATOMIC_OPS and expr.args:
                 target_type = self.type_name(self.expression_result_type(expr.args[0]))
-                if target_type in MOJO_SCALAR_ATOMIC_TYPES:
+                if (
+                    target_type in MOJO_SCALAR_ATOMIC_TYPES
+                    or target_type in MOJO_FLOAT_ATOMIC_TYPES
+                ):
                     return target_type
             if func_name in MOJO_IMAGE_ATOMIC_BUILTINS and expr.args:
                 resource_type = self.map_type(self.expression_result_type(expr.args[0]))

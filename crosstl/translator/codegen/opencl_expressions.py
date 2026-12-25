@@ -349,6 +349,8 @@ class OpenCLExpressionMixin:
         condition = self.truth(node.condition)
         true_text, tt = self.expression(node.true_expr)
         false_text, ft = self.expression(node.false_expr)
+        if "pointer" in (tt.kind, ft.kind):
+            return self.chosen_pointer(condition, node)
         composite = ("struct", "array", "matrix")
         if tt.kind in composite or ft.kind in composite:
             if tt != ft:

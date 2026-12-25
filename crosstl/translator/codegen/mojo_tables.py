@@ -689,6 +689,8 @@ MOJO_SCALAR_ATOMIC_OPS = {
     "InterlockedExchange": "exchange",
     "InterlockedCompareExchange": "compare_exchange",
 }
+# Floats have every operation but the bitwise ones; a compare-and-exchange compares their bits.
+MOJO_FLOAT_ATOMIC_TYPES = frozenset({"float", "f32", "double", "f64"})
 MOJO_SCALAR_ATOMIC_TYPES = {
     "int",
     "uint",
