@@ -30,6 +30,7 @@ from .slang_atomic_type_import import (
 )
 from .slang_byte_address_import import ByteAddressImport
 from .slang_expression_types import ExpressionTypes
+from .slang_function_values import FunctionValues
 from .slang_generic_copies import GenericCopies
 from .slang_generic_interfaces import name_interface_copies
 from .slang_interface_values import InterfaceValues, uses_interface_values
@@ -124,6 +125,12 @@ def _items(ast, kind, field):
     return found + [item for item in exported if isinstance(item, kind)]
 
 
+def _methods(structs):
+    for struct in structs:
+        yield from getattr(struct, "methods", None) or []
+        yield from _methods(getattr(struct, "structs", None) or [])
+
+
 def _uses_objects(ast) -> bool:
     structs = _items(ast, StructNode, "structs")
     for struct in structs:
@@ -164,7 +171,7 @@ def _uses_objects(ast) -> bool:
     ):
         return True
     wanted = re.compile(
-        r"\bA(?:tomic|rray)<|\bOptional<|\bTuple<|^makeTuple$|^lambda$|^getCount$|^\w+DataLayout$|"
+        r"\bA(?:tomic|rray)<|\bOptional<|\bTuple<|^makeTuple$|^lambda$|^getCount$|\bI(?:Mutating)?Func<|^\w+DataLayout$|"
         rf"^(?:{'|'.join(TYPE_QUERIES)})(?:<|$)"
     )
     typed_access = re.compile(r"(?:Load|Store)(?:Aligned)?(?:<|$)")
@@ -202,6 +209,7 @@ class _Importer(
     InterfaceValues,
     StructureImport,
     StatementImport,
+    FunctionValues,
     ValueImport,
     ExpressionTypes,
 ):
@@ -252,6 +260,12 @@ class _Importer(
         structs = _items(ast, StructNode, "structs")
         self.names.update(
             text for text in texts([vars(ast)], set()) if text.isidentifier()
+        )
+        self.name_callable_parameters(
+            [
+                *_items(ast, FunctionNode, "functions"),
+                *_methods([*structs, *(getattr(ast, "extensions", None) or [])]),
+            ]
         )
         for struct in structs:
             self.declare_struct(struct)

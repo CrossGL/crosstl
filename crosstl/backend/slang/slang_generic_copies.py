@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import re
 
+from .slang_function_values import callable_bounds
 from .slang_generic_interfaces import interface_spelling
 from .slang_member_types import alias_target
 from .slang_object_nodes import (
@@ -290,7 +291,10 @@ class GenericCopies:
                 # A generic argument decides the assertion.
                 wanted.add("static_assert")
             function.needs_copies = (
-                any(item.variadic for item in generic_parameters_of(function))
+                any(
+                    item.variadic or callable_bounds(item)
+                    for item in generic_parameters_of(function)
+                )
                 or any(
                     name in self.interfaces or pointee(name)
                     for name in (
@@ -331,11 +335,20 @@ class GenericCopies:
         ]
         if not candidates:
             return None
-        types = [self.type_of(argument) for argument in arguments]
+        arguments[:] = self.passed_functions(arguments)
+        types = [
+            self.function_argument(argument) or self.type_of(argument)
+            for argument in arguments
+        ]
         for function in candidates:
             values = self.call_values(function, explicit, types)
             if values is not None:
-                return self.function_copy(function, values, receiver)
+                made = self.function_copy(function, values, receiver)
+                if made.callables:
+                    arguments[:] = self.captured_arguments(arguments)
+                return made
+        if receiver is None and base in self.functions:
+            return None
         raise ObjectProblem(
             f"the call of the generic function '{base}', whose generic arguments could not be found"
         )
@@ -361,6 +374,8 @@ class GenericCopies:
                 names,
                 found,
             )
+        if not self.match_callables(parameters, names, found):
+            return None
         for parameter in parameters:
             if parameter.name not in found and parameter.default is not None:
                 found[parameter.name] = substitute(parameter.default, found)
@@ -424,6 +439,7 @@ class GenericCopies:
                 )
             made = self.substituted(function, values)
             made.copies = {}
+            self.take_captured(made)
             made.name = self.unique(type_identifier(function.name, flat(key)))
             made.generic_parameters = None
             made.generic_constraints = []
@@ -451,6 +467,7 @@ class GenericCopies:
         saved = self.scopes, self.return_type
         self.scopes = [self.scopes[0], {}]
         self.return_type = function.return_type
+        self.scopes[-1].update(getattr(function, "callables", None) or {})
         for parameter in function.params:
             parameter.vtype = self.lower_type(parameter.vtype)
             if parameter.value is not None:

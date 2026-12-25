@@ -8,11 +8,11 @@ from .slang_atomic_type_import import (
     atomic_call,
     atomic_element,
 )
+from .slang_function_values import is_lambda
 from .slang_object_nodes import (
     ObjectProblem,
     is_static,
     nodes_below,
-    plain_function,
     reference,
 )
 from .slang_type_names import (
@@ -21,7 +21,6 @@ from .slang_type_names import (
 from .SlangAst import (
     ArrayAccessNode,
     AssignmentNode,
-    ASTNode,
     BinaryOpNode,
     BlockNode,
     DoWhileNode,
@@ -47,10 +46,6 @@ _SIMPLE = (AssignmentNode, FunctionCallNode, MethodCallNode, VariableNode)
 
 # Targets whose memory barriers every invocation of the workgroup must reach.
 _NO_FENCES = frozenset({"metal", "webgpu", "wgsl"})
-
-
-def is_lambda(node):
-    return isinstance(node, FunctionCallNode) and node.name == "lambda" and node.args
 
 
 class StatementImport:
@@ -211,67 +206,6 @@ class StatementImport:
                 )
             made = assignment
         self.declare(variable, declared)
-        return made
-
-    def pass_captured(self, node):
-        """Call the function a function value stands for, with the values it captured."""
-        variable = str(self.lookup(node.name))
-        if not variable.startswith("lambda:"):
-            return None
-        node.name = variable.partition(":")[2]
-        node.args = [
-            *(reference(item) for item in self.lambdas[node.name]),
-            *node.args,
-        ]
-        return self.functions[node.name][0]
-
-    def function_value(self, variable, node):
-        """``let f = (int x) => x * c;`` as a function that also takes the values it captures."""
-        parameters = [*node.args[:-1]]
-        body = node.args[-1]
-        if not isinstance(body, ASTNode) or (
-            isinstance(body, VariableNode) and body.vtype
-        ):
-            raise ObjectProblem("a function expression with a statement body")
-        own = {parameter.name for parameter in parameters}
-        made, captured = [], {}
-        for item in list(nodes_below(body)):
-            if isinstance(item, FunctionCallNode) and isinstance(item.name, str):
-                self.pass_captured(item)
-        for item in nodes_below(body):
-            if not isinstance(item, VariableNode) or item.name in own:
-                continue
-            local = any(item.name in scope for scope in self.scopes[1:])
-            if not local:
-                if item.name == "this" or (
-                    self.receiver is not None
-                    and any(m.name == item.name for m in self.receiver.members)
-                ):
-                    raise ObjectProblem("a function expression that reads its object")
-                continue
-            if item.name not in captured:
-                # The function keeps the value the variable has here.
-                kept = VariableNode(self.lookup(item.name), self.temporary())
-                made.append(AssignmentNode(kept, reference(item.name)))
-                self.declare(kept)
-                captured[item.name] = kept
-            item.name = captured[item.name].name
-        values = [VariableNode(kept.vtype, kept.name) for kept in captured.values()]
-        self.scopes.append({})
-        for parameter in (*values, *parameters):
-            self.declare(parameter)
-        kind = self.type_of(body)
-        self.scopes.pop()
-        if kind is None:
-            raise ObjectProblem("a function expression whose result type is not known")
-        function = plain_function(
-            kind, self.unique(variable.name), [*values, *parameters], [ReturnNode(body)]
-        )
-        self.functions[function.name] = [function]
-        self.written_functions.append(function)
-        self.pending.append((self.lower_function, function))
-        self.lambdas[function.name] = [kept.name for kept in values]
-        self.scopes[-1][variable.name] = f"lambda:{function.name}"
         return made
 
     def original_constructors(self, struct):

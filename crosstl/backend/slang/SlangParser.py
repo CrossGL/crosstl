@@ -1143,6 +1143,11 @@ class SlangParser:
         if self.is_leading_global_scope_at(self.pos):
             self.eat("COLON")
             self.eat("COLON")
+        if (
+            self.current_token == ("IDENTIFIER", "functype")
+            and self.tokens[self.pos + 1][0] == "LPAREN"
+        ):
+            return self.parse_function_type()
         type_name = self.current_token[1]
         self.eat(self.current_token[0])
         if self.current_token[0] == "LESS_THAN":
@@ -1154,6 +1159,18 @@ class SlangParser:
         if allow_array_suffix and self.current_token[0] == "LBRACKET":
             type_name += self.parse_type_array_suffixes()
         return type_name
+
+    def parse_function_type(self):
+        """``functype (int, float) -> bool`` as the interface a function of that type fulfils."""
+        self.eat("IDENTIFIER")
+        self.eat("LPAREN")
+        types = [
+            str(parameter.vtype) for parameter in self.parse_func_keyword_parameters()
+        ]
+        self.eat("RPAREN")
+        self.eat("MINUS")
+        self.eat("GREATER_THAN")
+        return f"IFunc<{', '.join([self.parse_type_name(), *types])}>"
 
     def parse_qualified_type_suffix(self):
         suffix = ""
