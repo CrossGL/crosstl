@@ -641,7 +641,7 @@ def test_members_of_a_constant_parameter_are_constant(tmp_path):
         """
         + kernel("both(dst, params, t);", ", constant Params& params [[buffer(1)]]"),
     )
-    assert "put(o, params.strides, i);" in code
+    assert "put(o, &params.strides[0], i);" in code
     assert "constant uint* s" in code
 
 
