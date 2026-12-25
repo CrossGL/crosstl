@@ -330,10 +330,10 @@ def _mesh(body, layouts=None, declarations=""):
         (
             _mesh(
                 "paint(0);",
-                declarations="void paint(uint k) { color[k] = vec3(1.0); }",
+                declarations="void paint(uint k) { if (k > 1u) return; color[k] = vec3(1.0); }",
             ),
             "shader.mesh",
-            "helper-interface",
+            "helper",
         ),
         (
             _mesh("color[0] = vec3(1.0);", layouts="layout(local_size_x = 1) in;"),

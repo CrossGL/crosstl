@@ -20,6 +20,7 @@ from ..ray_tracing_import import (
 from ..select_import import (
     spirv_select_expression,
 )
+from ..signed_operation_import import spirv_signed_operation_expression
 from ..struct_result_import import (
     spirv_extended_arithmetic_call,
     spirv_struct_result_call,
@@ -34,6 +35,17 @@ from ..VulkanAst import (
     ReturnNode,
     UnaryOpNode,
 )
+
+
+def is_debug_information(instruction_set):
+    """Whether the extended instruction set changes nothing that a shader computes or prints.
+
+    A consumer may remove every instruction of a ``NonSemantic.`` set (SPV_KHR_non_semantic_info); of these
+    only DebugPrintf has a CrossGL form.
+    """
+    return str(instruction_set).startswith(("NonSemantic.", "OpenCL.DebugInfo.")) and (
+        instruction_set != "NonSemantic.DebugPrintf"
+    )
 
 
 class VulkanFunctionBodyOperationMixin:
@@ -65,6 +77,11 @@ class VulkanFunctionBodyOperationMixin:
 
         Handles ``OpExtInst``.
         """
+        if opcode == "OpExtInst" and is_debug_information(
+            extended_instruction_imports.get(operands[1])
+        ):
+            return True
+
         if result_id and opcode == "OpExtInst" and len(operands) == 4:
             struct_value = spirv_struct_result_call(
                 self,
@@ -497,23 +514,30 @@ class VulkanFunctionBodyOperationMixin:
                 return True
 
         if result_id and operation in self.SPIRV_CORE_FUNCTIONS and len(operands) >= 2:
-            record_expression(
-                result_id,
+            arguments = [
+                self.spirv_assembly_operand_expression(
+                    operand,
+                    expressions,
+                    names,
+                    decorations,
+                    constants,
+                )
+                for operand in operands[1:]
+            ]
+            value = spirv_signed_operation_expression(
+                operation,
                 operands[0],
-                FunctionCallNode(
-                    self.SPIRV_CORE_FUNCTIONS[operation],
-                    [
-                        self.spirv_assembly_operand_expression(
-                            operand,
-                            expressions,
-                            names,
-                            decorations,
-                            constants,
-                        )
-                        for operand in operands[1:]
-                    ],
-                ),
+                operands[1:],
+                arguments,
+                lambda operand: expression_type_ids.get(operand)
+                or constant_types.get(operand),
+                types,
             )
+            if value is None:
+                value = FunctionCallNode(
+                    self.SPIRV_CORE_FUNCTIONS[operation], arguments
+                )
+            record_expression(result_id, operands[0], value)
             return True
 
         if (

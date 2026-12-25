@@ -565,6 +565,13 @@ class SlangSemanticsMixin:
         if kind in {"position", "color"}:
             if self.is_slang_float_vector_width(type_name, 4):
                 return
+            # The first render target may hold halves or integers, as the others.
+            if (
+                kind == "color"
+                and self.is_slang_render_target_type(type_name)
+                and str(self.convert_type(type_name)).endswith("4")
+            ):
+                return
             raise SlangRefusal(
                 f"Unsupported {semantic} {context} for Slang codegen; "
                 "expected vec4-compatible type"
