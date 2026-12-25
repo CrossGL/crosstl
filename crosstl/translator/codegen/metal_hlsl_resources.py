@@ -43,6 +43,7 @@ from .hlsl_buffer_layout import (
 )
 from .metal_compare_exchange import compare_exchange_loop
 from .metal_hlsl_buffer_layout import LAYOUT_LABELS, MetalHlslBufferLayouts
+from .metal_packed_pointer_locals import plan_packed_pointer_locals
 from .push_constant_blocks import is_push_constant, push_constant_block_layout
 
 # Element layouts of structured buffers and buffer pointers that Metal declarations reproduce: HLSL's, and the
@@ -222,6 +223,7 @@ class MetalHlslResourceMixin:
         # Subscripts that reach a structured buffer through its resource arrays: ``bufs[2]`` has one.
         self.metal_hlsl_structured_buffer_ranks = {}
         self.metal_hlsl_pointer_parameters = {}
+        self.metal_packed_pointer_locals = {}
         self.metal_hlsl_cbuffer_array_members = {}
         planner = MetalHlslBufferLayouts(
             self.metal_hlsl_layout_type_resolver,
@@ -318,6 +320,12 @@ class MetalHlslResourceMixin:
                 rank += 1
             self.metal_hlsl_structured_buffer_ranks[node.name] = rank
         self.metal_hlsl_struct_plans = dict(planner.struct_plans)
+        self.metal_packed_pointer_locals = plan_packed_pointer_locals(
+            self.metal_program_functions(ast),
+            self.metal_hlsl_structured_buffers,
+            self.metal_hlsl_pointer_parameters,
+            self.map_type,
+        )
 
     @staticmethod
     def metal_constant_block_layout(node, name):
@@ -377,13 +385,19 @@ class MetalHlslResourceMixin:
         stages = list(stages.values() if isinstance(stages, dict) else stages)
         for stage in stages:
             yield from getattr(stage, "local_variables", None) or []
+        for function in MetalHlslResourceMixin.metal_program_functions(ast):
+            yield from getattr(function, "parameters", None) or []
+
+    @staticmethod
+    def metal_program_functions(ast):
+        """Every function of a program, the stages' own ones after the shared ones."""
         functions = list(getattr(ast, "functions", []) or [])
-        for stage in stages:
+        stages = getattr(ast, "stages", None) or {}
+        for stage in stages.values() if isinstance(stages, dict) else stages:
             functions.extend(getattr(stage, "local_functions", None) or [])
             if getattr(stage, "entry_point", None) is not None:
                 functions.append(stage.entry_point)
-        for function in functions:
-            yield from getattr(function, "parameters", None) or []
+        return functions
 
     def metal_hlsl_layout_struct_code(self, plan):
         member_names = {member.name for member in plan.members}

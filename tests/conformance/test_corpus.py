@@ -294,6 +294,14 @@ def test_hlsl_printf_artifacts_are_checked_as_spirv(tmp_path):
     assert "-spirv" not in dxil["commands"][0].split()
 
 
+def test_hlsl_with_hit_objects_is_checked_as_shader_model_6_9():
+    assert checks.hlsl_shader_model("dx::HitObject h = dx::HitObject::MakeNop();") == (
+        "6_9"
+    )
+    assert checks.hlsl_shader_model("dx::MaybeReorderThread(1u, 1u);") == "6_9"
+    assert checks.hlsl_shader_model("// dx::HitObject\nvoid f() {}") == "6_6"
+
+
 def test_glsl_environment_checks_ray_and_mesh_stages_with_vulkan_rules():
     # GL_EXT_ray_tracing and GL_EXT_mesh_shader exist only for SPIR-V generation; every other stage keeps the
     # OpenGL rules.

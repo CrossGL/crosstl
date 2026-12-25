@@ -154,6 +154,18 @@ MOJO_VECTOR_TYPES = {
     "u16vec2": ("DType.uint16", 2, 2, None),
     "u16vec3": ("DType.uint16", 3, 4, "0"),
     "u16vec4": ("DType.uint16", 4, 4, None),
+    "i64vec2": ("DType.int64", 2, 2, None),
+    "i64vec3": ("DType.int64", 3, 4, "0"),
+    "i64vec4": ("DType.int64", 4, 4, None),
+    "u64vec2": ("DType.uint64", 2, 2, None),
+    "u64vec3": ("DType.uint64", 3, 4, "0"),
+    "u64vec4": ("DType.uint64", 4, 4, None),
+    "long2": ("DType.int64", 2, 2, None),
+    "long3": ("DType.int64", 3, 4, "0"),
+    "long4": ("DType.int64", 4, 4, None),
+    "ulong2": ("DType.uint64", 2, 2, None),
+    "ulong3": ("DType.uint64", 3, 4, "0"),
+    "ulong4": ("DType.uint64", 4, 4, None),
     "min16uint2": ("DType.uint16", 2, 2, None),
     "min16uint3": ("DType.uint16", 3, 4, "0"),
     "min16uint4": ("DType.uint16", 4, 4, None),
@@ -340,6 +352,15 @@ MOJO_RESOURCE_TYPE_MAPPING = {
     "image2DMS": "Image2DMS",
     "image2DMSArray": "Image2DMSArray",
     "image3D": "Image3D",
+    "imageBuffer": "Image1DBuffer",
+    "iimageBuffer": "IImage1DBuffer",
+    "uimageBuffer": "UImage1DBuffer",
+    "samplerBuffer": "Texture1DBuffer",
+    "isamplerBuffer": "Texture1DBufferInt",
+    "usamplerBuffer": "Texture1DBufferUInt",
+    "textureBuffer": "Texture1DBuffer",
+    "itextureBuffer": "Texture1DBufferInt",
+    "utextureBuffer": "Texture1DBufferUInt",
     "imageCube": "ImageCube",
     "iimage1D": "IImage1D",
     "iimage1DArray": "IImage1DArray",
@@ -361,10 +382,6 @@ MOJO_RESOURCE_TYPE_MAPPING = {
     "RaytracingAccelerationStructure": "RayTracingAccelerationStructure",
     "RayTracingAccelerationStructure": "RayTracingAccelerationStructure",
 }
-MOJO_CONCRETE_SAMPLED_TEXTURE_TYPES = frozenset({"Texture2D"})
-MOJO_CONCRETE_RESOURCE_TYPES = frozenset(
-    {"Sampler", *MOJO_CONCRETE_SAMPLED_TEXTURE_TYPES}
-)
 MOJO_HLSL_WRITABLE_TEXTURE_TYPE_MAPPING = {
     "RWTexture1D": ("Image1D", "IImage1D", "UImage1D"),
     "RWTexture1DArray": ("Image1DArray", "IImage1DArray", "UImage1DArray"),
@@ -463,6 +480,10 @@ MOJO_RESOURCE_SAMPLE_COORDS = {
     "TextureCubeShadow": "SIMD[DType.float32, 4]",
 }
 MOJO_RESOURCE_TEXEL_COORDS = {
+    "Texture1DBuffer": "Int32",
+    "Image1DBuffer": "Int32",
+    "IImage1DBuffer": "Int32",
+    "UImage1DBuffer": "Int32",
     "Texture1D": "Int32",
     "Texture1DArray": "SIMD[DType.int32, 2]",
     "Texture1DArrayShadow": "SIMD[DType.int32, 2]",
@@ -528,6 +549,10 @@ MOJO_RESOURCE_PROJECTED_COORDS = {
     "Texture3D": "SIMD[DType.float32, 4]",
 }
 MOJO_RESOURCE_SIZE_RETURNS = {
+    "Texture1DBuffer": "Int32",
+    "Image1DBuffer": "Int32",
+    "IImage1DBuffer": "Int32",
+    "UImage1DBuffer": "Int32",
     "Texture1D": "Int32",
     "Texture1DArray": "SIMD[DType.int32, 2]",
     "Texture1DArrayShadow": "SIMD[DType.int32, 2]",
@@ -726,6 +751,11 @@ MOJO_REINTERPRET_BUILTINS = {
     "asfloat": "Float32",
     "asint": "Int32",
     "asuint": "UInt32",
+    "asfloat16": "Float16",
+    "asint16": "Int16",
+    "asuint16": "UInt16",
+    "doubleBitsToLong": "Int64",
+    "longBitsToDouble": "Float64",
 }
 MOJO_REINTERPRET_ALIAS_MAP = {
     "floatBitsToInt": "asint",
@@ -737,6 +767,11 @@ MOJO_REINTERPRET_TARGET_TYPES = {
     "asfloat": ("float", "vec"),
     "asint": ("int", "ivec"),
     "asuint": ("uint", "uvec"),
+    "asfloat16": ("half", "f16vec"),
+    "asint16": ("short", "i16vec"),
+    "asuint16": ("ushort", "u16vec"),
+    "doubleBitsToLong": ("int64_t", "i64vec"),
+    "longBitsToDouble": ("double", "dvec"),
 }
 MOJO_BYTE_ADDRESS_LOAD_METHODS = {
     "Load": 1,
@@ -1107,3 +1142,10 @@ MOJO_MATH_HELPERS = {
 # The traits a CrossGL value struct conforms to in Mojo 1.2: it is copied implicitly on assignment and argument
 # passing, as a CrossGL struct value is.
 MOJO_VALUE_STRUCT_TRAITS = "TrivialRegisterPassable"
+
+# HLSL's gather methods: whether each compares, and the component it reads.
+MOJO_GATHER_METHODS = {
+    f"Gather{compare}{color}": (bool(compare), max(index - 1, 0))
+    for compare in ("", "Cmp")
+    for index, color in enumerate(("", "Red", "Green", "Blue", "Alpha"))
+}

@@ -1,0 +1,1 @@
+Mojo output samples, gathers, compares, fetches, loads, stores and queries textures and storage images with real filtering, address modes, mip levels, cube faces and image formats, instead of placeholder types whose reads gave zero. Textures, samplers and structures that hold them are kernel arguments.
