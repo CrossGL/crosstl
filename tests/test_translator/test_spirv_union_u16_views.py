@@ -251,6 +251,11 @@ LANE_WRITES = {
     ),
     "update": ("b.halves[1].x++;", "", [2, 0]),
     "compound": ("b.halves[1].x += uint16(65535);", "", [0, 0]),
+    "wrapped": (
+        "b.words.y = 0xFFFFFFFFu; b.halves[1].x += uint16(3); b.halves[1][idx + 1u] *= uint16(5);",
+        "",
+        [0xFFFB0002, 0],
+    ),
 }
 
 
@@ -286,7 +291,8 @@ REFUSALS = {
     "whole-array-view-unsupported": (
         "u16vec2 copy[2] = b.halves; outp[idx + 1u] = uint(copy[0].x);"
     ),
-    # The word that holds the lane is written, so the lane is not the value of the expression.
+    # The word that holds the lane is written, so the lane is not the value of the expression. SPIR-V and WGSL output
+    # write an update as an assignment first.
     "interpreted-assignment-value-unsupported": (
         "uint16 r = (b.halves[1].y = uint16(3)); outp[idx + 1u] = uint(r);"
     ),
@@ -299,6 +305,8 @@ def test_u16_views_without_an_exact_lowering_are_refused(backend, reason, tmp_pa
     with pytest.raises(UnionLayoutError) as caught:
         translate(tmp_path, crossgl(REFUSALS[reason]), backend, suffix=".cgl")
     error = caught.value
+    if reason == "interpreted-update-unsupported" and backend != "slang":
+        reason = "interpreted-assignment-value-unsupported"
     assert error.reason == reason
     assert error.union_name == "Bits"
     assert error.project_diagnostic_code == (
