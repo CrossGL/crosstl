@@ -766,6 +766,12 @@ class _Rewriter:
                 value[:] = [
                     visit(item) if isinstance(item, ASTNode) else item for item in value
                 ]
+            elif isinstance(value, dict) and id(value) not in replaced:
+                # The named members of a structure constructor, ``P { a: value }``.
+                replaced[id(value)] = value
+                for key, item in value.items():
+                    if isinstance(item, ASTNode):
+                        value[key] = visit(item)
         return node
 
     def slot_at(self, expr):

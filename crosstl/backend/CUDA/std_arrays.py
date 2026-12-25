@@ -32,7 +32,10 @@ _FUNCTIONS = {
     **dict.fromkeys(("at", "fill"), 1),
 }
 
-__all__ = ["lower_std_arrays"]
+# A program without any of these words has nothing for :func:`lower_std_arrays`.
+ARRAY_WORDS = frozenset({"auto", *_FUNCTIONS})
+
+__all__ = ["ARRAY_WORDS", "lower_std_arrays"]
 
 
 def lower_std_arrays(program, types) -> None:

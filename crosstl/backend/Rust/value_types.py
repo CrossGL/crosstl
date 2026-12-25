@@ -509,6 +509,8 @@ class RustValueTypeMixin:
         quaternion = self.quaternion_type(type_name)
         if quaternion is not None:
             return quaternion
+        if type_name in self.unit_enums:
+            return type_name
         mapped_type = self.map_type(type_name)
         if mapped_type == type_name:
             return None

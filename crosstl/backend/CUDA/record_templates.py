@@ -96,6 +96,8 @@ def rewrite_text(node, change):
     def changed(value):
         if isinstance(value, str):
             return change(value)
+        if value is None:
+            return None
         if isinstance(value, list):
             value[:] = [changed(item) for item in value]
         elif isinstance(value, tuple):
@@ -129,14 +131,14 @@ def _replaced(text, own):
 
 
 def _words(node):
-    found = set()
+    texts = set()
 
     def collect(text):
-        found.update(re.findall(r"[A-Za-z_]\w*", text))
+        texts.add(text)
         return text
 
     rewrite_text(node, collect)
-    return found
+    return set(re.findall(r"[A-Za-z_]\w*", "\n".join(texts)))
 
 
 class RecordTemplates:
@@ -281,7 +283,7 @@ class RecordTemplates:
     def argument(self, parameter, text):
         """The text of the argument ``text`` for ``parameter``, or ``None`` when its value is not known."""
         text = re.sub(r"^typename\s+", "", text.strip())
-        if parameter.is_type:
+        if parameter.is_type or parameter.kind == "template":
             return text
         value = self.owner.value(parameter, text)
         if _LITERAL.fullmatch(value) or _NAME.fullmatch(value):
@@ -291,7 +293,7 @@ class RecordTemplates:
     def arguments(self, template, given):
         parameters = template_parameters(template)
         if len(given) > len(parameters) or any(
-            item.pack or item.kind == "template" or not item.name for item in parameters
+            item.pack or not item.name for item in parameters
         ):
             return None
         bound = {}
@@ -462,9 +464,11 @@ class RecordTemplates:
                     base = _split_name(item.name)[0]
                     made = any(origin[0] == base for origin in self.origins.values())
                     names = {part.name for part in template_parameters(item) or []}
-                    body = getattr(item, "members", None) or [
-                        str(getattr(item, "alias_type", ""))
-                    ]
+                    body = [
+                        part
+                        for field in ("members", "methods", "static_methods")
+                        for part in getattr(item, field, None) or []
+                    ] or [str(getattr(item, "alias_type", ""))]
                     if made or (base not in named and names & _words(body)):
                         continue
                 kept.append(item)

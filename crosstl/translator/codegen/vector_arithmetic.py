@@ -1,5 +1,7 @@
 """Utilities for lowering vector arithmetic expressions during code generation."""
 
+import re
+
 from ..ast import (
     ArrayAccessNode,
     AssignmentNode,
@@ -15,7 +17,6 @@ from ..ast import (
 from .c_family_operands import prefix_unary_operand
 from .c_wide_integer_vectors import (
     WIDE_INTEGER_COMPONENT_C_TYPES,
-    integer_vector_component_signedness,
     is_integer_vector_component,
     wide_integer_vector_details,
     wide_integer_vector_prefix,
@@ -106,6 +107,10 @@ REFLECTION_BUILTIN_ARITIES = {"reflect": 2, "refract": 3, "faceforward": 3}
 FLOAT_CLASSIFICATION_FUNCTIONS = frozenset({"isnan", "isinf"})
 
 
+# ``const float&``, as Metal's ``constant float& scale`` is written, has the type of the object it names.
+_REFERENCE = re.compile(r"\s*(?:const\s+)?([\w:]+)\s*&\s*")
+
+
 def _may_have_side_effects(expression):
     walk = getattr(expression, "walk", None)
     if walk is None:
@@ -116,6 +121,11 @@ def _may_have_side_effects(expression):
         if isinstance(node, UnaryOpNode) and node.operator in {"++", "--"}:
             return True
     return False
+
+
+# The names and numbers whose text may stand several times in an expression.
+_REPEATABLE = re.compile(r"-?[\w.]+")
+_BITWISE_NAMES = {"&": "and", "|": "or", "^": "xor", "<<": "shl", ">>": "shr"}
 
 
 class VectorArithmeticMixin:
@@ -198,6 +208,14 @@ class VectorArithmeticMixin:
             return self.image_value_type(resource_type)
 
         return None
+
+    def operand_result_type(self, node):
+        """The type of the value of ``node`` in an operation, where a reference stands for the object it names."""
+        declared = self.expression_result_type(node)
+        referenced = (
+            _REFERENCE.fullmatch(declared) if isinstance(declared, str) else None
+        )
+        return referenced[1] if referenced else declared
 
     def expression_result_type(self, node):
         """Infer the best-effort result type for an expression node."""
@@ -313,8 +331,8 @@ class VectorArithmeticMixin:
                 ) or self.scalar_cast_result_type(node)
             return None
         if isinstance(node, BinaryOpNode):
-            left_type = self.expression_result_type(node.left)
-            right_type = self.expression_result_type(node.right)
+            left_type = self.operand_result_type(node.left)
+            right_type = self.operand_result_type(node.right)
             left_info = self.vector_type_info(left_type)
             right_info = self.vector_type_info(right_type)
             operator = getattr(node, "operator", getattr(node, "op", "+"))
@@ -1082,8 +1100,8 @@ class VectorArithmeticMixin:
         """
         if operator not in {"+", "-", "*", "/", "%", "mod"}:
             return None
-        left_type = self.expression_result_type(left_node)
-        right_type = self.expression_result_type(right_node)
+        left_type = self.operand_result_type(left_node)
+        right_type = self.operand_result_type(right_node)
         left_info = self.vector_type_info(left_type)
         right_info = self.vector_type_info(right_type)
         # Native half2 is deliberately absent from vector_type_info. Only half2 combined with a scalar needs a vector
@@ -1155,8 +1173,8 @@ class VectorArithmeticMixin:
         if half_type is not None:
             helper_name = self.require_half_remainder_helper(half_type, glsl_mod=False)
             return f"{helper_name}({left_expr}, {right_expr})"
-        left_type = self.expression_result_type(left_node)
-        right_type = self.expression_result_type(right_node)
+        left_type = self.operand_result_type(left_node)
+        right_type = self.operand_result_type(right_node)
         left_component = self.scalar_component_type(left_type)
         right_component = self.scalar_component_type(right_type)
         if left_component == "double" or right_component == "double":
@@ -1278,8 +1296,8 @@ class VectorArithmeticMixin:
             return None
 
         lowered_operator = logical_operators[operator]
-        left_type = self.expression_result_type(left_node)
-        right_type = self.expression_result_type(right_node)
+        left_type = self.operand_result_type(left_node)
+        right_type = self.operand_result_type(right_node)
         left_info = self.vector_type_info(left_type)
         right_info = self.vector_type_info(right_type)
         if not left_info and not right_info:
@@ -1335,12 +1353,15 @@ class VectorArithmeticMixin:
         right_expr,
         operator,
     ):
-        """Lower integer-vector bitwise operations into constructor expressions."""
+        """Lower integer-vector bitwise operations into constructor expressions.
+
+        An operand that is more than a name goes to a function, so that it is evaluated once.
+        """
         if operator not in {"&", "|", "^", "<<", ">>"}:
             return None
 
-        left_type = self.expression_result_type(left_node)
-        right_type = self.expression_result_type(right_node)
+        left_type = self.operand_result_type(left_node)
+        right_type = self.operand_result_type(right_node)
         left_info = self.vector_type_info(left_type)
         right_info = self.vector_type_info(right_type)
         if not left_info and not right_info:
@@ -1356,6 +1377,12 @@ class VectorArithmeticMixin:
         if result_info is None:
             return None
 
+        if not all(map(_REPEATABLE.fullmatch, (str(left_expr), str(right_expr)))):
+            helper = self.require_vector_bitwise_helper(
+                result_info, left_info, right_info, operator
+            )
+            return f"{helper}({left_expr}, {right_expr})"
+
         component_args = []
         for component in result_info["components"]:
             left_value = f"{left_expr}.{component}" if left_info else left_expr
@@ -1363,6 +1390,36 @@ class VectorArithmeticMixin:
             component_args.append(f"({left_value} {operator} {right_value})")
 
         return f"{result_info['constructor']}({', '.join(component_args)})"
+
+    def require_vector_bitwise_helper(
+        self, result_info, left_info, right_info, operator
+    ):
+        """The function that applies a bitwise ``operator`` to each component; an operand without an info is a scalar."""
+        scalar_type = self.vector_scalar_parameter_type(result_info)
+        types = [
+            info["type"] if info else scalar_type for info in (left_info, right_info)
+        ]
+        if left_info and right_info:
+            operands = "" if types[0] == types[1] else types[1]
+        else:
+            operands = "scalar" if left_info else "scalar_left"
+        name = "_".join(
+            filter(
+                None, ("cgl", result_info["type"], _BITWISE_NAMES[operator], operands)
+            )
+        )
+        if name not in self.helper_functions:
+            lanes = [
+                f"(lhs{f'.{c}' if left_info else ''} {operator} rhs{f'.{c}' if right_info else ''})"
+                for c in result_info["components"]
+            ]
+            self.helper_functions[name] = (
+                f"__device__ inline {result_info['type']} {name}({types[0]} lhs, {types[1]} rhs)\n"
+                "{\n"
+                f"    return {result_info['constructor']}({', '.join(lanes)});\n"
+                "}"
+            )
+        return name
 
     def vector_bitwise_result_info(
         self,
@@ -1407,22 +1464,7 @@ class VectorArithmeticMixin:
             ):
                 return None
 
-        # A scalar operand is classed ``int`` or ``uint`` even when it is 64
-        # bits wide, so it has to match the vector's signedness, not its width.
-        result_signedness = integer_vector_component_signedness(
-            result_info["component_type"]
-        )
-        if left_info is not None and right_info is None:
-            if operator in {"&", "|", "^"} and right_component is not None:
-                if (
-                    integer_vector_component_signedness(right_component)
-                    != result_signedness
-                ):
-                    return None
-        elif left_info is None and right_info is not None:
-            if integer_vector_component_signedness(left_component) != result_signedness:
-                return None
-
+        # C converts a scalar operand of the other signedness, which keeps its bits.
         return result_info
 
     def lower_vector_ternary_operation(
@@ -1590,8 +1632,8 @@ class VectorArithmeticMixin:
         if operator not in {"<", "<=", ">", ">=", "==", "!="}:
             return None
 
-        left_type = self.expression_result_type(left_node)
-        right_type = self.expression_result_type(right_node)
+        left_type = self.operand_result_type(left_node)
+        right_type = self.operand_result_type(right_node)
         left_info = self.vector_type_info(left_type)
         right_info = self.vector_type_info(right_type)
         if not left_info and not right_info:

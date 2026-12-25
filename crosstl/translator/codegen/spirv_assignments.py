@@ -441,6 +441,7 @@ class SpirvAssignmentMixin:
 
             mutable_id = self.create_variable(value_type, "Function", name)
             self.store_to_variable(mutable_id, var_id)
+            self.value_copies[mutable_id.id] = var_id.id
             self.local_variables[name] = mutable_id
             return mutable_id
 

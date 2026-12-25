@@ -222,10 +222,13 @@ class _ElementWalker(ScopedWalker):
             buffer = node.arguments[0]
         else:
             return False
-        return (
-            isinstance(buffer, A.IdentifierNode)
-            and id(self.scope.lookup(buffer.name)) in self.types
-        )
+        if isinstance(buffer, A.IdentifierNode):
+            declared = self.scope.lookup(buffer.name)
+        elif isinstance(buffer, (A.MemberAccessNode, A.PointerAccessNode)):
+            declared = self.scope.node_type(buffer)
+        else:
+            return False
+        return id(declared) in self.types
 
 
 def wrap_array_elements(program, target) -> None:
@@ -266,15 +269,26 @@ def wrap_array_elements(program, target) -> None:
                 name += "_"
             names.add(name)
             declared[key] = name
-            program.structs.append(
-                A.StructNode(name, [A.StructMemberNode(_MEMBER, element)])
-            )
+            structure = A.StructNode(name, [A.StructMemberNode(_MEMBER, element)])
+            program.structs.insert(_first_holder(program, buffer), structure)
         if row:
             buffer.element_type = A.NamedType(declared[key])
         else:
             buffer.generic_args[0] = A.NamedType(declared[key])
     for structure in structures:
         structure.name = declared[structure.name]
+
+
+def _first_holder(program, type_node) -> int:
+    """The place in ``program.structs`` before the structure with a member of ``type_node``, or the end."""
+    for index, struct in enumerate(program.structs):
+        if any(
+            type_node is node
+            for member in getattr(struct, "members", None) or []
+            for node in _nodes(getattr(member, "member_type", None))
+        ):
+            return index
+    return len(program.structs)
 
 
 def _spelled(type_node) -> str:

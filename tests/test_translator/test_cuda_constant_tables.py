@@ -37,14 +37,8 @@ __global__ void k(uint* o) {{
 @pytest.mark.parametrize("target", VALUE_TARGETS)
 @pytest.mark.parametrize("access", ACCESSES)
 def test_a_table_gives_the_values_of_its_rows(tmp_path, access, target):
-    # Every element takes 16 bytes of a constant block. WGSL output has a storage buffer without gaps.
-    gap = [] if target == "wgsl" else [99, 99, 99]
-    table = [
-        value
-        for row in range(ROWS)
-        for column in range(COLUMNS)
-        for value in (10 * row + column, *gap)
-    ]
+    # The host writes the elements next to each other, as in C.
+    table = [10 * row + column for row in range(ROWS) for column in range(COLUMNS)]
     _table, out = kernel_values(
         tmp_path,
         _source(ACCESSES[access]),

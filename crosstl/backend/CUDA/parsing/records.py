@@ -1,5 +1,7 @@
 """Struct, union and enum declarations, shared aggregates, out-of-class member definitions, struct methods and balanced-group skipping in the CUDA parser."""
 
+from crosstl.translator.refusals import CudaSyntaxError
+
 from ..CudaAst import (
     EnumNode,
     StructNode,
@@ -414,6 +416,16 @@ class CudaRecordMixin:
                 continue
             if self.is_type_alias_start():
                 self.keep_member_types(self.parse_type_alias())
+                continue
+
+            if self.is_function_pointer_declaration_start():
+                member = self.parse_function_pointer_variable_declaration()
+                if not str(member.vtype).endswith("]"):
+                    raise CudaSyntaxError(
+                        f"The member '{member.name}' points to a function, which no shading language has"
+                    )
+                members.append(member)
+                self.eat("SEMICOLON")
                 continue
 
             member_declarations = self.parse_variable_declaration_list()

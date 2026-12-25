@@ -6,6 +6,7 @@ import sys
 import pytest
 
 from crosstl import translate
+from crosstl.backend.CUDA.buffer_layout_import import KernelBufferLayoutError
 from crosstl.backend.DirectX.DirectxLexer import HLSLLexer
 from crosstl.backend.DirectX.DirectxParser import HLSLParser
 from crosstl.backend.HIP.HipCrossGLCodeGen import (
@@ -19628,14 +19629,14 @@ class TestHipCodeGen:
                 "struct alignas(16) State { int first; int second; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].second; }",
-                "layout attribute",
+                None,
             ),
             (
                 "member-alignas-resource",
                 "struct State { int first; alignas(16) int second; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].second; }",
-                "layout attribute",
+                None,
             ),
             (
                 "pragma-packed-resource",
@@ -19644,7 +19645,7 @@ class TestHipCodeGen:
                 "#pragma pack(pop)\n"
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].value; }",
-                "layout attribute",
+                "packing of its structs",
             ),
             (
                 "gnu-packed-resource",
@@ -19652,7 +19653,7 @@ class TestHipCodeGen:
                 "{ unsigned char tag; int value; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].value; }",
-                "layout attribute",
+                "packing of its structs",
             ),
             (
                 "bool-resource",
@@ -19775,7 +19776,9 @@ class TestHipCodeGen:
             assert native.returncode == 0, native.stderr
 
         if feature is not None:
-            with pytest.raises(HipRecordSemanticError, match=feature):
+            with pytest.raises(
+                (HipRecordSemanticError, KernelBufferLayoutError), match=feature
+            ):
                 translate(
                     str(source_path),
                     backend="directx",
@@ -19977,7 +19980,7 @@ class TestHipCodeGen:
                 "struct State { int value; } __attribute__((aligned(16))); "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].value; }",
-                "layout attribute",
+                None,
             ),
             (
                 "local-postfix-aligned-record-control",

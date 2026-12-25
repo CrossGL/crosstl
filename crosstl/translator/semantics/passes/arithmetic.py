@@ -9,6 +9,7 @@ added get names apart from the resources' last.
 from __future__ import annotations
 
 from ..annotate import Annotator
+from ..atomic_volatile_memory import drop_atomic_volatile
 from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
 from ..bool_storage import legalize_bool_storage
@@ -85,5 +86,7 @@ def run(program, report, entry_point=None) -> None:
         type_double_literals(program)
     flatten_stage_arrays(program, report.target)
     wrap_nested_arrays(program, report.target)
+    if report.may_use_part("volatile"):
+        drop_atomic_volatile(program, report.target)
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)

@@ -51,9 +51,19 @@ def test_the_member_is_eight_bytes_elsewhere(tmp_path, source, target):
     assert "uint2 image" in code or "uint2 next" in code
 
 
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_pointer_that_is_read_is_a_buffer(tmp_path, target):
+    source = CONSTANT.replace("params.scale", "params.image[1]")
+    params = struct.pack("<iiqffff", 1, 0, -1, 2.0, 0, 0, 0)
+    buffers = [("B", list(params)), ("f", [0.0] * 2), ("f", [1.0, 2.0, 3.0])]
+    buffers.append(("f", [5.0, 10.0]))
+    _, values, *_ = kernel_values(tmp_path, source, target, buffers, 2, suffix=".cu")
+    assert values == [20.0, 30.0]
+
+
 @pytest.mark.parametrize("target", ["slang", "wgsl", "rust"])
-def test_a_pointer_that_is_read_is_still_refused(tmp_path, target):
+def test_a_pointer_in_a_buffer_that_is_read_is_refused(tmp_path, target):
     path = tmp_path / "kernel.cu"
-    path.write_text(CONSTANT.replace("params.scale", "params.image[0]"))
+    path.write_text(BUFFER.replace("nodes[1].weight", "n.next->weight"))
     with pytest.raises(ValueError):
         crosstl.translate(str(path), backend=target, format_output=False)
