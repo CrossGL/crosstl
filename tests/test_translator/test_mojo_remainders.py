@@ -1,7 +1,6 @@
 """``%`` and ``fmod`` have the sign of the dividend in Mojo output, whose own ``%`` has the divisor's."""
 
 import math
-import shutil
 import subprocess
 
 import pytest
@@ -65,7 +64,7 @@ def test_a_remainder_of_loaded_float_vectors_is_not_an_unsigned_one(tmp_path, ta
         assert verdict.accepted, verdict.log + code
 
 
-@pytest.mark.skipif(shutil.which("mojo") is None, reason="needs Mojo")
+@pytest.mark.skipif(bool(validators.missing("mojo")), reason="needs Mojo 1.x")
 def test_the_helper_computes_c_remainders(tmp_path):
     code = translate(tmp_path, ".hlsl", HLSL)
     start = code.index("def _crossgl_remainder[")

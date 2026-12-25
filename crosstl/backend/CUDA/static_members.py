@@ -279,9 +279,10 @@ class _Uses:
                 value,
             )
         if self.bare and not value.isspace():
+            names = "|".join(map(re.escape, self.bare))
             value = re.sub(
-                r"(?<![\w.:])[A-Za-z_]\w*\b(?!\s*::)",
-                lambda match: self.bare.get(match[0], match[0]),
+                rf"(?<![\w.:])(?:{names})\b(?!\s*::)",
+                lambda match: self.bare[match[0]],
                 value,
             )
         return value

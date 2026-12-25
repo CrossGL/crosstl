@@ -52435,7 +52435,8 @@ def test_hlsl_hip_inherited_static_constant_is_inlined(tmp_path):
 
 def test_hlsl_hip_unrepresentable_static_constant_use_fails_closed(tmp_path):
     shader = """
-    class State { public: static constexpr int Value = true ? 3 : 4; };
+    constexpr int computed(int x) { return x * 2 + 1; }
+    class State { public: static constexpr int Value = computed(3); };
     __global__ void probe(const int*, int* output) { output[0] = State::Value; }
     """
     shader_path = tmp_path / "unsupported_static_constant.hip"
