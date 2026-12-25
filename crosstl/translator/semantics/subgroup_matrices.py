@@ -20,6 +20,10 @@ lane ``R * C * K / lanes`` multiplications, as on Metal, for any subgroup size.
 
 Sums of products are computed in ``float`` and rounded once to the element type of the result.
 
+The elements that GLSL and SPIR-V give a lane, ``cooperative_matrix_lane_element``, are then all elements of the matrix.
+That is one of the distributions a driver may choose, except that they lie in every lane: a sum over the lanes would
+count each one several times, so a program that computes one is refused.
+
 The pass leaves a program alone when the target has these matrices itself, when it reads the elements of one lane
 (``cooperative_matrix_element``), and when a type names the lane mapping, the use or the layout that a target's own
 lowering needs. The generators then translate or refuse it as before.
@@ -60,6 +64,8 @@ _ELEMENTWISE = {
 _ONLY_LOWERED = frozenset(
     {"elementwise_divide", "scale", "convert", "lane_element", "lane_length"}
 )
+# Parts of the names of the wave operations whose result counts equal values of several lanes more than once.
+_COUNTING = ("Sum", "Product", "CountBits", "BitXor")
 # The sizes of Metal's own matrices, which hold no integers.
 _METAL_SIZES = frozenset({(4, 4), (8, 8)})
 _INTEGERS = frozenset(
@@ -226,7 +232,25 @@ class _Matrices:
         self.structures.setdefault(name, (matrix.element_type, rows * columns))
         return name
 
+    def refuse_counted_elements(self):
+        """Refuse a sum over the lanes beside elements of one lane, which it would count once for each lane."""
+        operations = {
+            node.operation
+            for node in walk_ast_values(self.program)
+            if isinstance(node, (A.CooperativeMatrixOpNode, A.WaveOpNode))
+        }
+        counting = [
+            name
+            for name in sorted(operations)
+            if any(part in name for part in _COUNTING)
+        ]
+        if "lane_element" in operations and counting:
+            self.refuse(
+                f"the elements that one lane holds of a matrix, in a program with {counting[0]}"
+            )
+
     def run(self):
+        self.refuse_counted_elements()
         renamer = ScopedRenamer(
             read_names(self.program) | declared_names(self.program), None
         )

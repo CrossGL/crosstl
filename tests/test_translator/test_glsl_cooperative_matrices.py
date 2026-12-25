@@ -9,6 +9,9 @@ import pytest
 import crosstl
 from crosstl.backend.GLSL.cooperative_matrix_import import GlslCooperativeMatrixError
 from crosstl.backend.SPIRV.ray_tracing_import import SpirvInstructionUnsupportedError
+from crosstl.translator.semantics.subgroup_matrices import (
+    SubgroupMatrixUnsupportedError,
+)
 
 from .test_memory_views import _results
 
@@ -180,6 +183,24 @@ def test_what_has_no_form_is_refused(tmp_path, statement, reason):
         HEAD.format(type="float") + size + "void main() { " + statement + " }"
     )
     with pytest.raises(GlslCooperativeMatrixError, match=reason):
+        crosstl.translate(str(path), "vulkan")
+
+
+def test_a_sum_over_the_lanes_of_their_elements_is_refused(tmp_path):
+    path = tmp_path / "shader.comp"
+    head = "#extension GL_KHR_shader_subgroup_arithmetic : require\n"
+    path.write_text(
+        HEAD.format(type="float").replace("layout(local", head + "layout(local", 1)
+        + """
+void main() {
+    MATRIX(2, 2, A) x = MATRIX(2, 2, A)(1.0);
+    float sum = 0.0;
+    for (int i = 0; i < x.length(); ++i) sum += x[i];
+    b[0] = subgroupAdd(sum);
+}
+"""
+    )
+    with pytest.raises(SubgroupMatrixUnsupportedError, match="WaveActiveSum"):
         crosstl.translate(str(path), "vulkan")
 
 

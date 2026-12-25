@@ -10587,9 +10587,7 @@ def test_glslang_cooperative_matrix_length_codegen_reparse():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "spirvCoopMat_nv_half_scope_value_3_rows_value_16_cols_value_8" in (
-        generated_code
-    )
+    assert "CooperativeMatrix<half,16,8,subgroup>" in (generated_code)
     assert "spirv_CooperativeMatrixLengthNV" not in generated_code
     parse_crossgl(generated_code)
 
