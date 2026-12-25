@@ -1,8 +1,8 @@
 """Arithmetic: warp and wave operations, 16-bit and 8-bit types, and the source language's operation rules.
 
 The source's rules are annotated and lowered after the narrow types are legalized. Binary64 math comes after the rule
-intrinsics, the rules a target meets for the whole program after it, and the arrays of arrays that WebGL holds in
-structures come last, when no pass adds another.
+intrinsics, the rules a target meets for the whole program after it, and the arrays of arrays that WebGL passes between
+stages with one length or holds in structures come last, when no pass adds another.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from ..compound_conversions import write_compound_conversions
 from ..converted_reference_arguments import convert_reference_arguments
 from ..double_literals import round_suffixed_double_literals
 from ..double_narrowing import narrow_double_arithmetic
+from ..glsl_es_stage_arrays import flatten_stage_arrays
 from ..half import HALF_TARGETS, legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
@@ -73,4 +74,5 @@ def run(program, report, entry_point=None) -> None:
     lower_webgl_bit_functions(program, report.target)
     legalize_bool_storage(program, report.source, report.target)
     round_suffixed_double_literals(program, report.target)
+    flatten_stage_arrays(program, report.target)
     wrap_nested_arrays(program, report.target)

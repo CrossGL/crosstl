@@ -28,17 +28,19 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..codegen.ast_walk import walk_ast_values
+from .declaration_scopes import declared_names, read_names
 from .hub_types import call_name
 from .memory_places import literal_int
 from .required_wave_sizes import lower_required_wave_sizes
 from .rewrite import child_slot_list, get_child, set_child
-from .scoped_walk import program_stages
+from .scoped_walk import parameter_type, program_stages
 from .subgroup_matrices import (
     Matrices,
     MatrixFunction,
     is_native,
     matrices_can_be_written,
     matrix_functions,
+    matrix_of,
     reads_lanes,
     statements_of,
 )
@@ -66,6 +68,49 @@ _COORDINATES = """
 
 class _LaneMatrices(Matrices):
     """Rewrites a program whose matrices are vectors of the elements that a lane holds."""
+
+    def run(self):
+        self.separate_overloads()
+        super().run()
+
+    def separate_overloads(self):
+        """Give the overloads that take matrices a name of their own.
+
+        ``mma(vec2& d, vec2 a)`` beside ``mma(matrix& d, matrix a)`` would be one function declared twice.
+        """
+        functions = matrix_functions(self.program)
+        overloads = {}
+        for function in functions:
+            taken = tuple(
+                matrix_of(parameter_type(parameter)) is not None
+                for parameter in function.parameters or []
+            )
+            overloads.setdefault(function.name, {}).setdefault(taken, []).append(
+                function
+            )
+        used = read_names(self.program) | declared_names(self.program)
+        renamed = {}
+        for name, forms in overloads.items():
+            for taken in forms if len(forms) > 1 else ():
+                if any(taken):
+                    new = f"{name}_matrix"
+                    while new in used:
+                        new += "_"
+                    used.add(new)
+                    renamed[name, taken] = new
+        names = {name for name, _taken in renamed}
+        for function in functions if names else ():
+            types = MatrixFunction(self, function)
+            for node in walk_ast_values(function.body):
+                if isinstance(node, A.FunctionCallNode) and call_name(node) in names:
+                    taken = tuple(map(types.is_matrix, node.arguments))
+                    new = renamed.get((call_name(node), taken))
+                    if new is not None:
+                        node.function = A.IdentifierNode(new)
+        for (name, taken), new in renamed.items():
+            for function in overloads[name][taken]:
+                function.name = new
+                self.functions[new] = function.return_type
 
     def representation(self, matrix):
         element = str(getattr(matrix.element_type, "name", matrix.element_type))
