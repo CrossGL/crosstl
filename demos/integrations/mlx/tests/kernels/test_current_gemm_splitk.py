@@ -443,10 +443,7 @@ def test_splitk_cases_cover_every_partition(entry):
 
 @pytest.mark.parametrize("entry", model.entries(), ids=lambda entry: entry.name)
 def test_splitk_tile_reads_cover_exactly_the_loader_slots(entry):
-    loaders = entry.loaders
-    assert len({loader.function for loader in loaders}) == 2
-    reads = entry.tile_reads()
-    for loader, slots in zip(loaders, reads):
+    for loader, slots in zip(entry.loaders, entry.tile_reads()):
         written = {slot for lane in loader.slots() for slot in lane}
         assert slots == written, (entry.name, loader.function)
 

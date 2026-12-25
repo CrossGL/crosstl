@@ -6,7 +6,7 @@ geometry follows ``gemm_fused_model``. This module names the split-K entries,
 their accumulation kernels, and the partition plan ``matmul.cpp`` dispatches.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from demos.integrations.mlx.tests.kernels import gemm_fused_model as fused
 
@@ -54,19 +54,6 @@ class SplitKEntry(fused.GemmEntry):
             f"_bm{self.bm}_bn{self.bn}_bk{self.bk}_wm{self.wm}_wn{self.wn}"
             f"_MN_{_aligned(self.mn_aligned)}_K_{_aligned(self.k_aligned)}"
         )
-
-    @property
-    def loaders(self):
-        # A square tile with equal transposition gives both loaders the same
-        # spelled arguments; ``loader_b_t``'s distinct specialization then
-        # takes the first numbered suffix.
-        loader_a, loader_b = super().loaders
-        if loader_a.function == loader_b.function:
-            loader_b = replace(
-                loader_b,
-                function=loader_b.function.replace("__load_unsafe", "_2__load_unsafe"),
-            )
-        return loader_a, loader_b
 
 
 @dataclass(frozen=True)

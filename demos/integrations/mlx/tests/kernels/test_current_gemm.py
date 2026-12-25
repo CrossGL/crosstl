@@ -52,14 +52,8 @@ HEADER_HASHES = {
     "mma.h": "9b37709de40c3acaa5411875e52c8d26e6de093261741f671fbdab9c39a852b7",
 }
 WORKGROUP_LOADERS = {
-    "BlockLoader_float_false_16_32_false_32_16_false_32_4_16_4_false_128__load_unsafe": (
-        32,
-        16,
-    ),
-    "BlockLoader_float_false_32_16_false_16_32_false_16_4_32_4_false_128__load_unsafe": (
-        16,
-        32,
-    ),
+    "BlockLoader_float_32_16_20_true_128__load_unsafe": (32, 16),
+    "BlockLoader_float_16_32_36_false_128__load_unsafe": (16, 32),
 }
 SIGNED_MAX = 2**31 - 1
 PLATFORM_TARGETS = {"darwin": "metal", "win32": "directx", "linux": "opengl"}
