@@ -23,3 +23,4 @@
 - A Metal parameter whose type is a constant, `Int<4> stride` with `Int` an alias of an integral constant class, is read as its value by operators, subscripts and casts. Pointer offsets by one were refused, and other uses printed arithmetic on a structure.
 - A Metal functor whose operands have an alias template's type, `using acc_t = opmath_t<T>;`, calls the function templates of that type from its members. The calls were refused, or could take the instance of another type.
 - A constant of a member type of a local alias, `using tile_t = decltype(tile); ... tile_t::Frag::cols`, is read. It was refused as an undeclared name.
+- The argument of a Metal function attribute can be a converted constant, `[[max_total_threads_per_threadgroup(static_cast<uint32_t>(1024))]]`.

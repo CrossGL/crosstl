@@ -20381,9 +20381,9 @@ def test_hlsl_generic_struct_value_expression_type_arguments_render():
 
     generated_code = HLSLCodeGen().generate(shader_ast)
 
-    assert "struct Tile_float_1" in generated_code
+    assert "struct Tile_float_negative_1" in generated_code
     assert "float value;" in generated_code
-    assert "Tile_float_1 tile;" in generated_code
+    assert "Tile_float_negative_1 tile;" in generated_code
     assert "UnaryOpNode" not in generated_code
 
 
