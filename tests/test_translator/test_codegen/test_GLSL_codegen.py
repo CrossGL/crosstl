@@ -10625,7 +10625,7 @@ def test_glsl_private_pointer_view_rejects_unresolved_address_base():
     generated = GLSLCodeGen().generate(
         crosstl.translator.parse(code.replace("ROW", "1"))
     )
-    assert "fill(backing[1], int(0));" in generated
+    assert "fill(backing[1], 0);" in generated
     # A row outside the array has no fixed backing array to pass.
     code = code.replace("ROW", "2")
     with pytest.raises(
