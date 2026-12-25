@@ -171,3 +171,34 @@ kernel void fill(device const bfloat& value [[buffer(0)]], device bfloat* o [[bu
     }[target]
     assert declaration in code
     assert "OpVariable %_ptr_Input_ushort" not in code
+
+
+VIEWED = """#include <metal_stdlib>
+using namespace metal;
+typedef matrix<bfloat, 4, 4> bfloat4x4;
+template <typename M> void read(device const bfloat4x4* from, thread M& to) { to = (M)(*from); }
+kernel void run(device const uchar* bytes [[buffer(0)]], device float* o [[buffer(1)]],
+                device const uint* skipped [[buffer(2)]]) {
+  device const bfloat4x4* m = (device const bfloat4x4*)(bytes + skipped[0]);
+  for (short k = 0; k < 16; k++) o[k] = 0;
+  for (int n = 0; n < 2; n++) {
+    float4x4 wide;
+    bfloat4x4 same;
+    read(m, wide);
+    read(m, same);
+    for (short k = 0; k < 16; k++) o[k] += wide[k / 4][k % 4] + float(same[k / 4][k % 4]);
+    m += 1;
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "slang", "wgsl"])
+def test_matrices_are_read_through_a_pointer_to_bytes(tmp_path, target):
+    values = [float(n) for n in range(34)]
+    words = [_bits(values[n]) | _bits(values[n + 1]) << 16 for n in range(0, 34, 2)]
+    _, results, _ = _results(
+        tmp_path, target, VIEWED, ".metal", [words, [0] * 16, [4, 0, 0, 0]]
+    )
+    read = [struct.unpack("<f", struct.pack("<I", word))[0] for word in results]
+    assert read == [2 * (values[2 + k] + values[18 + k]) for k in range(16)]

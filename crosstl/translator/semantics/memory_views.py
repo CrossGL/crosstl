@@ -23,6 +23,7 @@ from typing import NamedTuple
 
 from .. import ast as A
 from ..codegen.union_layout import union_alignment, union_size
+from .bfloat16 import _type_of as bfloat16_type
 from .half_matrices import matrix_shape
 from .hub_types import type_from_node
 from .memory_places import INDEX, MEMBER, VIEW, Buffer, Scaled, literal_int
@@ -65,6 +66,7 @@ _SCALARS = {
     ("i", 16): "int16",
     ("u", 16): "uint16",
     ("f", 16): "float16",
+    ("bf", 16): "bfloat16",
     ("i", 64): "int64",
     ("u", 64): "uint64",
 }
@@ -78,6 +80,7 @@ _VECTORS = {
     ("i", 16): "i16vec",
     ("u", 16): "u16vec",
     ("f", 16): "f16vec",
+    ("bf", 16): "bfloat16vec",
     ("i", 64): "i64vec",
     ("u", 64): "u64vec",
 }
@@ -160,6 +163,8 @@ def spelling(shape):
     )
     if shape.form == "struct":
         return shape.name
+    if shape.form == "array" and shape.count:
+        return f"{spelling(shape.element)}[{shape.count}]"
     if shape.form == "matrix":
         return shape.type_text()
     if shape.form == "opaque" and shape.opaque[3] and scalar == ("f", 16):
@@ -188,6 +193,9 @@ class _ViewShapes(_Shapes):
     """The shapes of element types, with binary16 matrices as columns of binary16 vectors and all members of unions."""
 
     def of(self, type_node, context):
+        brain = bfloat16_type(type_node)
+        if brain is not None:
+            return self.opaque(type_node, "bf", 16, brain.lanes)
         narrow = narrow_of(type_node)
         if narrow is not None and narrow.lanes > 1:
             return self.opaque(type_node, narrow.kind, narrow.bits, narrow.lanes)
@@ -367,7 +375,7 @@ class ViewWords:
         if key not in self.helpers:
             if action == "store" and kind != "u" and self._writes_parts(shape):
                 raise _WordsNeeded(root)
-            base = f"cgl_{action}_{text}_{root}"
+            base = f"cgl_{action}_{_word(text)}_{root}"
             name, suffix = base, 1
             while name in self.names:
                 name, suffix = f"{base}_{suffix}", suffix + 1
@@ -450,7 +458,7 @@ class ViewWords:
                 f"if (memory == {number}) {{ {access}{'' if loads else ' return;'} }}"
                 for number, access in tested
             ]
-            name, suffix = f"cgl_{action}_{text}_{root}", 1
+            name, suffix = f"cgl_{action}_{_word(text)}_{root}", 1
             base = name
             while name in self.names:
                 name, suffix = f"{base}_{suffix}", suffix + 1
@@ -527,6 +535,8 @@ class ViewWords:
             return f"({part} != 0u)"
         if kind == "f":
             return f"float16(unpackHalf2x16({part}).x)"
+        if kind == "bf":  # The upper half of a binary32 value.
+            return f"bfloat16(asfloat({part} << 16u))"
         return f"{spelling(shape)}({part})"
 
     def _scalars(self, shape, offset, value):
@@ -556,6 +566,8 @@ class ViewWords:
             elif kind == "f":
                 packed = f"packHalf2x16(vec2(float({text}), 0.0))"
                 yield offset, 2, f"({packed} & 65535u)"
+            elif kind == "bf":
+                yield offset, 2, f"(asuint(float({text})) >> 16u)"
             else:
                 mask = (1 << bits) - 1
                 yield offset, bits // 8, f"(uint({text}) & {mask}u)"
@@ -601,6 +613,11 @@ class ViewWords:
 
 
 _CAST = {"f": "asfloat", "i": "int"}
+
+
+def _word(text):
+    """The type ``text`` in a function's name: ``vec4_2`` for ``vec4[2]``."""
+    return text.replace("[", "_").replace("]", "")
 
 
 def _from_uint(kind, text):
