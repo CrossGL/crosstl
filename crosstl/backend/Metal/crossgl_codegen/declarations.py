@@ -28,6 +28,7 @@ from ..MetalAst import (
 from ..MetalLexer import MetalLexer
 from ..MetalParser import MetalParser
 from ..preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+from ..scoped_enumerators import scoped_enumerator_values
 from ..scoped_member_types import refuse_undeclared_scoped_member_type
 from .support import (
     MetalScalarAliasResolutionError,
@@ -125,6 +126,7 @@ class MetalDeclarationMixin:
         self.local_struct_type_aliases = {}
         self.local_integral_constant_bindings = {}
         self.global_integral_constant_bindings = {}
+        self.scoped_enumerator_constants = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
         self.local_aggregate_reserved_names = set()
@@ -222,6 +224,9 @@ class MetalDeclarationMixin:
             for identity in dict.fromkeys(identities):
                 values[identity] = value
         self.global_integral_constant_bindings = values
+        self.scoped_enumerator_constants = scoped_enumerator_values(
+            getattr(ast, "enums", None), values
+        )
 
     def visible_global_integral_constant_bindings(self):
         """Return global constexpr values not hidden by a lexical declaration."""

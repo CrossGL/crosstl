@@ -69,6 +69,9 @@ def declare_aggregate_constructors(converter, structs):
         return by_name.get(resolved)
 
     def constructed(member):
+        if "*" in str(member.vtype):
+            # A pointer to a structure constructs nothing.
+            return False
         owner = struct_of(member)
         return owner is not None and bool(getattr(owner, "constructors", None))
 
@@ -109,7 +112,12 @@ def _constructor(converter, struct_node, members, struct_of):
             _VALUE_TYPE.fullmatch(declared) or struct_of(member) is not None
         ):
             break
-        parameter = VariableNode(member.vtype, member.name)
+        parameter = VariableNode(
+            member.vtype,
+            member.name,
+            # The address space of what a pointer member points to.
+            qualifiers=list(getattr(member, "qualifiers", None) or []),
+        )
         parameter.default_value = getattr(member, "default_value", None)
         if parameter.default_value is None:
             parameter.default_value = _zero(member.vtype, declared)
