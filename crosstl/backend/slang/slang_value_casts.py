@@ -30,6 +30,8 @@ from ..common_ast import (
     VariableNode,
 )
 from ..import_refusals import SlangImportRefused
+from .slang_pointers import converted_value, pointee
+from .slang_type_names import split_arguments
 
 __all__ = [
     "SLANG_MARKER_FUNCTIONS",
@@ -69,6 +71,12 @@ _CROSSGL_VECTORS = {
     "uvec": "uint",
     "bvec": "bool",
     "f16vec": "half",
+    "i8vec": "int8_t",
+    "u8vec": "uint8_t",
+    "i16vec": "int16_t",
+    "u16vec": "uint16_t",
+    "i64vec": "int64_t",
+    "u64vec": "uint64_t",
 }
 _GENERIC_VECTOR = re.compile(r"^vector\s*<\s*(\w+)\s*,\s*([1-4])\s*>$")
 _SIZED_VECTOR = re.compile(r"^([a-z]+(?:\d+_t)?)([1-4])$")
@@ -141,8 +149,12 @@ def crossgl_slang_cast_call(codegen, function_name, args, rendered_args):
     if match is None or len(args) != 1:
         return None
     kind, target_text = match.groups()
+    # ``reinterpret<uint, float>(value)`` may name the type of the value as well.
+    target_text, *given = split_arguments(target_text)
+    if pointee(target_text) or pointee(operand_type(codegen, args[0])):
+        return converted_value(codegen.map_type(target_text), rendered_args[0])
     target = slang_value_shape(target_text)
-    operand = operand_type(codegen, args[0])
+    operand = operand_type(codegen, args[0]) or (given or [None])[0]
     source = slang_value_shape(operand)
     value = rendered_args[0]
     construct = f"Slang {kind}<{target_text}>"
@@ -238,8 +250,9 @@ def is_slang_marker_statement(stmt, user_function_names):
     if not isinstance(stmt, FunctionCallNode):
         return False
     name = str(stmt.name).strip()
-    if name == "__requireCapability":
-        # A statement about the targets the function may be compiled for, which computes nothing.
+    if name in ("__requireCapability", "__requireTargetExtension"):
+        # Statements about the targets the function may be compiled for, which compute nothing. The generators name
+        # the extensions that their output needs.
         return True
     if name not in SLANG_MARKER_FUNCTIONS or name in user_function_names:
         return False

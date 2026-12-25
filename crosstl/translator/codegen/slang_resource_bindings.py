@@ -154,6 +154,7 @@ class SlangResourceBindingsMixin:
             (
                 "Sampler",
                 "Texture",
+                "SubpassInput",
                 "Buffer<",
                 "StructuredBuffer",
                 "ByteAddressBuffer",
@@ -736,8 +737,12 @@ class SlangResourceBindingsMixin:
             vk_binding_expr = str(vk_binding)
 
         prefix = ""
+        for attribute in getattr(node, "attributes", None) or []:
+            if attribute.name == "input_attachment_index":
+                index = self.attribute_value_to_string(attribute.arguments[0])
+                prefix = f"[[vk::input_attachment_index({index})]] "
         if vk_binding_expr is not None:
-            prefix = f"[[vk::binding({vk_binding_expr}, {vk_descriptor_set_expr})]] "
+            prefix += f"[[vk::binding({vk_binding_expr}, {vk_descriptor_set_expr})]] "
 
         if register_binding is None and explicit_binding is not None:
             register_binding = explicit_binding

@@ -113,7 +113,8 @@ def finish_buffer_reference_program(code):
     )
     base = "gl_BaseInstance" + ("ARB" if "gl_BaseInstanceARB" in code else "")
     code = re.sub(r"\bgl_InstanceID\b", f"(gl_InstanceIndex - {base})", code)
-    needed = [_EXTENSION]
+    # The names of Slang pointers, whose references are stepped (:mod:`..semantics.device_pointers`).
+    needed = [_EXTENSION + ("2" if "cgl_pointer_" in code else "")]
     if re.search(r"layout\(buffer_reference, scalar", code):
         needed.append("GL_EXT_scalar_block_layout")
     if re.search(r"\buvec2\b", code):  # the two words of an address

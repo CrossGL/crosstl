@@ -7362,10 +7362,10 @@ def test_spirv_glslang_ray_query_convert_codegen_reparse():
     assert "uint2 tlas;" in generated_code
     assert "rayQueryEXT rayQuery;" in generated_code
     assert (
-        "rayQueryInitializeEXT(rayQuery, accelerationStructureEXT(tlas), 0, 0, "
+        "rayQuery.TraceRayInline(accelerationStructureEXT(tlas), 0, 0, "
         "float3(0.0, 0.0, 0.0), 0.0, float3(1.0, 1.0, 1.0), 1.0);" in generated_code
     )
-    assert "rayQueryTerminateEXT(rayQuery);" in generated_code
+    assert "rayQuery.Abort();" in generated_code
     assert "OpRayQuery" not in generated_code
     assert "%ray_query" not in generated_code
     assert "Unhandled statement type" not in generated_code
@@ -7380,23 +7380,16 @@ def test_spirv_naga_ray_query_proceed_and_getters_codegen_reparse():
     assert "accelerationStructureEXT topLevelAS @set(0) @binding(0);" in generated_code
     assert "RWStructuredBuffer<Results> results @set(0) @binding(1);" in generated_code
     assert "rayQueryEXT rayQuery;" in generated_code
+    assert "results[0].proceeded = (rayQuery.Proceed() ? 1 : 0);" in generated_code
     assert (
-        "results[0].proceeded = (rayQueryProceedEXT(rayQuery) ? 1 : 0);"
-        in generated_code
+        "results[0].intersectionType = " "rayQuery.CommittedStatus();" in generated_code
     )
-    assert (
-        "results[0].intersectionType = "
-        "rayQueryGetIntersectionTypeEXT(rayQuery, 1);" in generated_code
-    )
-    assert (
-        "results[0].distance = rayQueryGetIntersectionTEXT(rayQuery, 1);"
-        in generated_code
-    )
+    assert "results[0].distance = rayQuery.CommittedRayT();" in generated_code
     assert (
         "results[0].barycentrics = "
-        "rayQueryGetIntersectionBarycentricsEXT(rayQuery, 1);" in generated_code
+        "rayQuery.CommittedTriangleBarycentrics();" in generated_code
     )
-    assert "rayQueryTerminateEXT(rayQuery);" in generated_code
+    assert "rayQuery.Abort();" in generated_code
     assert "OpRayQuery" not in generated_code
     assert "intersection_type" not in generated_code
     assert "Unhandled statement type" not in generated_code

@@ -50,7 +50,7 @@ from .rewrite import _iter_subtree_nodes, call, clone
 from .rule_table import LIBM_INTRINSICS
 from .scoped_walk import ScopedWalker
 from .special_functions import CORE_FUNCTIONS, SPECIAL_FUNCTIONS
-from .wide_bit_casts import WIDE_BIT_CASTS
+from .wide_bit_casts import DOUBLE_WORDS, WIDE_BIT_CASTS
 
 __all__ = ["BuiltinDefinitionError", "MISSING", "PREFIX", "define_builtin_functions"]
 
@@ -78,7 +78,7 @@ _WORD_PAIRS = "packDouble2x32 unpackDouble2x32"
 _ARC = "asinpi acospi atanpi atan2pi"
 _HALF_CASTS = "asuint16 asint16 asfloat16"
 _LONG_BITS_VECTORS = "doubleBitsToLong.v longBitsToDouble.v"
-_CUDA = f"{_HALF_CASTS} {_LONG_BITS_VECTORS} {_WORD_PAIRS} {_THREE} degrees radians rcp smoothstep.v isfinite.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
+_CUDA = f"{_HALF_CASTS} {_LONG_BITS_VECTORS} {_WORD_PAIRS} {_THREE} select degrees radians rcp smoothstep.v isfinite.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
 
 
 def _names(text):
@@ -90,7 +90,7 @@ MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
     "opencl": _names(
-        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos {_PARTS} {_BESSEL}"
+        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos select {_PARTS} {_BESSEL}"
     ),
     "rust": _names(
         f"{_THREE} {_LONG_BITS_VECTORS} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
@@ -112,7 +112,7 @@ MISSING = {
     "metal": _names(f"rcp mad {_ARC} {_SPECIAL} {_BESSEL}"),
     "mojo": _names(
         f"{_THREE} sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
-        f"sincos smoothstep.v mix.b tanpi {_ARC} {_WORD_PAIRS} {_PARTS} {_BESSEL}"
+        f"sincos smoothstep.v mix.b select tanpi {_ARC} {_WORD_PAIRS} {_PARTS} {_BESSEL}"
     ),
 }
 
@@ -250,6 +250,8 @@ _COMPONENTS = {
     return value * uintBitsToFloat(uint(clamp(left, -126, 127) + 127) << 23u);""",
     ),
     "mix.b": ("fiu", "T", "T x, T y, B a", "return a ? y : x;"),
+    # The value for ``true`` is the second operand, as in Metal.
+    "select": ("fiub", "T", "T x, T y, B a", "return a ? y : x;"),
     "findLSB": (
         "iu",
         "I",
@@ -727,6 +729,8 @@ class _Calls(ScopedWalker):
             return
         if name == "mix":
             name = "mix.b" if types[-1].kind == "b" else name
+        if name == "select" and types[-1].kind != "b":
+            return
         if f"{name}.v" in _COMPONENTS and f"{name}.v" in self.missing:
             name = f"{name}.v" if types[0].lanes > 1 else name
         if name not in self.missing and not (
@@ -739,15 +743,14 @@ class _Calls(ScopedWalker):
                 node.function = A.IdentifierNode("abs")
         elif name in _PACK_NAMES:
             self._write_pack(node, name, arguments, types)
-        elif name in WIDE_BIT_CASTS:
-            operand, result, spelling, parameter, body = WIDE_BIT_CASTS[name]
+        elif name in WIDE_BIT_CASTS or name in DOUBLE_WORDS:
+            cast = WIDE_BIT_CASTS.get(name) or DOUBLE_WORDS[name]
+            operand, result, _spelling, parameter, _body = cast
             if len(types) == 1 and types[0].lanes == operand.lanes:
                 if types != [operand]:
                     # ``doubleBitsToInt64(2.5)`` takes the operand as a double.
                     arguments = [call(parameter.split()[0], arguments)]
-                helper = PREFIX + name
-                text = f"{spelling} {helper}({parameter}) {{\n    {body}\n}}"
-                self._write(node, (helper, {helper: text}), arguments, result)
+                self._write(node, self._wide_bit_cast(name), arguments, result)
         elif name in METAL_PACKS:
             self._write_metal_pack(node, name, arguments, types)
         elif name in _WORD_PAIR_DEFINITIONS:
@@ -774,6 +777,23 @@ class _Calls(ScopedWalker):
         if result is not None:
             replacement.annotations["cgl_rule_type"] = result
         replace_call(node, replacement)
+
+    def _wide_bit_cast(self, name):
+        """The helper of a function of :mod:`.wide_bit_casts` and the texts of those it calls."""
+        texts, pending = {}, [name]
+        while pending:
+            name = pending.pop()
+            table = WIDE_BIT_CASTS if name in WIDE_BIT_CASTS else DOUBLE_WORDS
+            _operand, _result, spelling, parameter, body = table[name]
+            for called in DOUBLE_WORDS:
+                if called in self.missing and re.search(rf"\b{called}\b", body):
+                    body = re.sub(rf"\b{called}\b", PREFIX + called, body)
+                    pending.append(called)
+            texts[PREFIX + name] = (
+                f"{spelling} {PREFIX}{name}({parameter}) {{\n    {body}\n}}"
+            )
+        root = next(iter(texts))
+        return root, dict(reversed(list(texts.items())))
 
     def _write_pack(self, node, name, arguments, types):
         lanes = int(re.search(r"([24])x", name).group(1))
