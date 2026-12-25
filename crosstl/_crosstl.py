@@ -451,8 +451,12 @@ def _target_program(
         if source_spec.name == "hip" and normalized_backend == "directx":
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
         program = cgl_ast
-    if normalized_backend == "opengl" and not (entry_points or entry_point):
-        # The generator refuses this too, after every pass: a library of kernels learns it at once.
+    if (
+        normalized_backend == "opengl"
+        and source_spec.name in {"cuda", "hip", "opencl"}
+        and not (entry_points or entry_point)
+    ):
+        # The generator refuses this too, after every pass: a library of kernels, as these files are, learns it at once.
         refuse_repeated_stage_entries(program, None, GLSL_STAGE_ENTRY_TYPES)
     if word_views:
         request_word_views(program)
