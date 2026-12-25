@@ -1267,9 +1267,7 @@ class MetalParameterAddressSpaceMixin:
         root_name = self.assignment_target_root_name(target)
         if root_name not in self.current_readonly_raw_buffer_parameters:
             return None
-        if self.current_address_space_variables.get(
-            root_name
-        ) == "constant" and self.mutable_const_pointee_pointer_assignment(
+        if self.mutable_const_pointee_pointer_assignment(
             target, root_name, "constant address space"
         ):
             return None
