@@ -190,6 +190,7 @@ from .preprocessing.support import (
     _MetalTemplateStruct,
     _MetalTypeAliasBinding,
     _MLXKernelInstantiation,
+    language_feature_macros,
 )
 from .preprocessing.template_call_materialization import (
     MetalTemplateCallMaterializationMixin,
@@ -452,6 +453,9 @@ class MetalPreprocessor(
         # code (#ifndef __METAL_VERSION__) or choose language features (#if __METAL_VERSION__ >= 230). The
         # importer reads sources as MSL 3.1 unless the caller defines another version.
         for name, value in METAL_PREDEFINED_MACROS.items():
+            self.macros.setdefault(name, Macro(name=name, replacement=value))
+        version = self.macros["__METAL_VERSION__"].replacement
+        for name, value in language_feature_macros(version).items():
             self.macros.setdefault(name, Macro(name=name, replacement=value))
         # __has_include and __has_include_next are the shared expander's built-ins (MacroDialect.has_include):
         # #if looks the header up, and anywhere else they are refused, as Clang rejects them there.

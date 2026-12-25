@@ -6,6 +6,8 @@ host branches: a host ``struct packed_float3`` that redefines Metal's type, or t
 now reads sources as MSL 3.1 (``__METAL_VERSION__`` 310) unless the caller defines another version.
 """
 
+import pytest
+
 import crosstl
 from crosstl.backend.Metal.preprocessor import METAL_PREDEFINED_MACROS
 
@@ -57,3 +59,21 @@ def test_sources_take_their_metal_branches(tmp_path):
 def test_a_caller_defined_version_wins(tmp_path):
     crossgl = _translate(tmp_path, defines={"__METAL_VERSION__": "220"})
     assert "tid * 2u + 1u" in crossgl
+
+
+@pytest.mark.parametrize(
+    "version, native", [(None, True), ("320", True), ("300", False)]
+)
+def test_metal_3_1_has_a_bfloat(tmp_path, version, native):
+    path = tmp_path / "bfloat.metal"
+    path.write_text("""#include <metal_stdlib>
+#if defined(__HAVE_BFLOAT__)
+typedef bfloat brain;
+#else
+struct brain { ushort bits; };
+#endif
+kernel void k(device brain *o [[buffer(0)]], uint i [[thread_position_in_grid]]) { o[i] = o[i + 1]; }
+""")
+    defines = {"defines": {"__METAL_VERSION__": version}} if version else {}
+    metal = crosstl.translate(str(path), backend="metal", **defines)
+    assert ("device bfloat " in metal) == native
