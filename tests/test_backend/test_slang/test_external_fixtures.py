@@ -1328,8 +1328,6 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # CrossGL member functions take no generic parameters, and an index names none to make a copy for.
-        "refused": "the generic __subscript of 'TestStruct'",
     },
     {
         # Source: https://github.com/shader-slang/slang

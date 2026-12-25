@@ -3514,7 +3514,6 @@ def test_const_static_globals_codegen_canonicalizes_for_crossgl_reparse():
         # shader-slang/slang link-time constant tests.
         "extern static const bool turnOnFeature;",
         "extern static const float constValue;",
-        "extern static const uint numthread = 0;",
         # shader-slang/slang@29e69b0bf626f87500be73a7fb3764db25658c66
         # tests/bugs/static-const-without-default-value.slang
         "extern static const int externVar;",
@@ -3522,11 +3521,18 @@ def test_const_static_globals_codegen_canonicalizes_for_crossgl_reparse():
 )
 def test_extern_static_const_link_time_constants_are_refused(declaration):
     # Another module supplies the value when the program is linked. Before, CrossGL dropped
-    # the ``extern`` and kept an ordinary constant with the default or a zero value.
+    # the ``extern`` and kept an ordinary constant with a zero value.
     ast = parse_code(tokenize_code(declaration))
 
     with pytest.raises(SlangImportRefused, match="link-time constant"):
         generate_code(ast)
+
+
+def test_a_link_time_constant_with_a_value_keeps_it():
+    # slangc uses the declared value when no other module supplies one.
+    ast = parse_code(tokenize_code("extern static const uint numthread = 4;"))
+
+    assert "numthread = 4" in generate_code(ast)
 
 
 def test_initializer_list_declaration_codegen():
