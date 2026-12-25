@@ -1,0 +1,1 @@
+- Metal: a local reference to `results[i].thread_elements()`, a list that initializes an array of `simdgroup_matrix`, and a program-scope `constant` integer as a template argument are read, as candle's kernels use them.

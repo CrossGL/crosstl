@@ -26,6 +26,7 @@ from ..lane_bit_casts import lower_lane_bit_casts
 from ..lane_matrices import lower_lane_matrices
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
+from ..matrix_array_lists import assign_matrix_lists
 from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
@@ -76,6 +77,7 @@ def run(program, report, entry_point=None) -> None:
     point_into_arrays(program)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
+    assign_matrix_lists(program)
     lower_lane_matrices(program, report.target)
     lower_subgroup_matrices(program, report.target)
     specialize_block_parameters(program, report.target)
