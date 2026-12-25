@@ -24,7 +24,7 @@ from ..pending_receiver_structs import pending_receiver_struct_names
 from ..qualified_member_types import resolve_qualified_struct_member_types
 from ..receiver_names import rename_receiver_homonyms
 from ..static_member_constants import resolve_retained_static_member_owners
-from ..subscript_operators import SUBSCRIPT_METHOD, name_subscript_operators
+from ..subscript_operators import drop_lowered_operators, name_subscript_operators
 from .conversion_operator_templates import expand_conversion_operator_templates
 from .support import (
     MetalStatelessGlobalElisionError,
@@ -409,12 +409,7 @@ class MetalStructMemberLoweringMixin:
             )
         )
         free_functions.extend(instantiated_template_functions.values())
-        # The operator stays in the structure, so each round of lowering writes its named copy again.
-        free_functions = [
-            function
-            for function in free_functions
-            if SUBSCRIPT_METHOD not in function or function.strip() not in code
-        ]
+        free_functions = drop_lowered_operators(free_functions, code)
 
         rewritten = self._apply_text_replacements(code, replacements)
         if free_functions:

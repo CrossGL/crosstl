@@ -26,7 +26,7 @@ __all__ = [
 ]
 
 # A constant buffer that holds one scalar or vector.
-_VALUE_TYPE = r"(?:bool|half|float|double|u?int(?:8_t|16_t|64_t)?)[2-4]?"
+_VALUE_TYPE = r"(?:bool|half|double|(?:u?int|float)(?:(?:8|16|32|64)(?:_t)?)?)[2-4]?"
 _VALUE_BUFFER = re.compile(rf"ConstantBuffer\s*<\s*({_VALUE_TYPE})\s*>")
 
 
