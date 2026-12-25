@@ -712,7 +712,7 @@ class _Operators:
             return self.assignment(node, unread)
         unary = ""
         if isinstance(node, UnaryOpNode):
-            unary = _POSTFIX.get(node.op, node.op)
+            unary = _POSTFIX[node.op] if node.op in _POSTFIX else node.op
         steps = unary in ("++", "--", "post++", "post--", "&")
         if isinstance(node, FunctionCallNode) and node.name == "lambda":
             return node

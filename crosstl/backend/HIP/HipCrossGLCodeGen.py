@@ -8,6 +8,7 @@ from ..common_ast import InitializerListNode
 from ..compound_literals import CompoundLiteralMixin
 from ..CUDA.array_extents import IntegerConstants
 from ..CUDA.array_parameters import adjust_array_parameters
+from ..CUDA.array_pointers import pointed_array
 from ..CUDA.block_votes import BlockVoteLibrary, insert_block_vote_functions
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
 from ..CUDA.buffer_memory_qualifiers import buffer_memory_attributes
@@ -613,9 +614,6 @@ class HipToCrossGLConverter(
         }
     )
 
-    # Whether a kernel parameter keeps the type ``T (*)[N]``, from which its buffer is declared.
-    declares_buffers_of_arrays = False
-
     def __init__(self, threadgroup_size=None):
         # The host picks a HIP kernel's block size at launch time; this option names it.
         self.threadgroup_size = normalize_threadgroup_size_option(threadgroup_size)
@@ -768,7 +766,7 @@ class HipToCrossGLConverter(
         self.prepare_record_definitions(ast_node)
         self.refuse_incomplete_record_values(ast_node)
         self.prepare_global_resource_bindings(ast_node)
-        adjust_array_parameters(ast_node, self.declares_buffers_of_arrays)
+        adjust_array_parameters(ast_node)
         self.reference_parameters = ReferenceParameters(ast_node)
         self.emitted_buffer_layouts = self.new_buffer_layouts()
         self.begin_union_layout_contracts()
@@ -2321,6 +2319,8 @@ class HipToCrossGLConverter(
         if resource_type is not None:
             return resource_type
 
+        if pointed_array(hip_type) is not None:
+            return self.convert_hip_pointer_type(hip_type)
         if self.has_array_suffix(hip_type):
             return self.convert_hip_array_type(hip_type, type_mapping)
 

@@ -49,8 +49,9 @@ class MojoPointerExpressionMixin:
 
         Mojo has no address-of operator. An element of a pointer has the address ``p + i``. ``UnsafePointer(to=x)``
         points to a variable, and ``as_unsafe_any_origin`` gives it the origin that CrossGL pointers are declared
-        with, which also keeps the variable alive while it is used. A component of a vector, an element of an array
-        value and a module constant have no address in Mojo, so those are refused.
+        with, which also keeps the variable alive while it is used. The elements of an array follow each other from the
+        array's own address. A component of a vector and a module constant have no address in Mojo, so those are
+        refused.
         """
         operand = expr.operand
         if isinstance(operand, ArrayAccessNode):
@@ -59,12 +60,32 @@ class MojoPointerExpressionMixin:
                 base = self.generate_expression(operand.array)
                 index = self.generate_expression(operand.index)
                 return f"({base} + {index})"
+            first = self.mojo_first_element(operand.array, base_type)
+            if first is not None:
+                return f"({first} + {self.generate_expression(operand.index)})"
         if self.is_mojo_addressable(operand):
             return f"UnsafePointer(to={self.generate_expression(operand)}).as_unsafe_any_origin()"
         raise MojoRefusal(
             "Mojo address-of: only a pointer element, &p[i], a local variable and a struct member of either have an "
             "address in Mojo"
         )
+
+    def mojo_first_element(self, array, array_type):
+        """The address of the first element of a variable or member ``array``, or ``None``."""
+        element = self.array_element_type(array_type)
+        if element is None:
+            return None
+        if self.is_mojo_addressable(array):
+            address = f"UnsafePointer(to={self.generate_expression(array)})"
+        elif isinstance(array, ArrayAccessNode):
+            outer = self.expression_result_type(array.array)
+            first = self.mojo_first_element(array.array, outer)
+            if first is None:
+                return None
+            address = f"({first} + {self.generate_expression(array.index)})"
+        else:
+            return None
+        return f"{address}.bitcast[{self.map_type(element)}]().as_unsafe_any_origin()"
 
     def is_mojo_addressable(self, expr):
         """Whether ``expr`` names a variable, or a struct member of one or of what a pointer points to."""

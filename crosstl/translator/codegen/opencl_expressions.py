@@ -259,6 +259,10 @@ class OpenCLExpressionMixin:
         op = node.operator
         left, lt = self.expression(node.left)
         right, rt = self.expression(node.right)
+        if op in ("+", "-") and "array" in (lt.kind, rt.kind):
+            # An array operand is the address of its first element (C99 6.3.2.1).
+            left, lt = self.array_as_pointer(node.left, left, lt)
+            right, rt = self.array_as_pointer(node.right, right, rt)
         if op in _LOGICAL and lt.is_vector and lt == rt and lt.is_bool:
             return f"({left} {_LOGICAL[op]} {right})", lt
         if op in _LOGICAL:

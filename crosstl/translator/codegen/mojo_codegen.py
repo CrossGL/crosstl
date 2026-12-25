@@ -56,9 +56,9 @@ from .mojo_kernel_arguments import MojoKernelArgumentMixin
 from .mojo_match_lowering import MojoMatchMixin
 from .mojo_math_helpers import MojoMathHelperMixin
 from .mojo_matrix_ops import MojoMatrixOpMixin
-from .mojo_null_pointers import NULL_POINTER, type_null_pointers
 from .mojo_numeric_functions import MOJO_NUMERIC_CALLABLE_NAMES
 from .mojo_pointer_expressions import MojoPointerExpressionMixin
+from .mojo_pointer_values import NULL_POINTER, type_pointer_values
 from .mojo_private_globals import MojoPrivateGlobalMixin
 from .mojo_refusals import (  # noqa: F401  (registers the Mojo refusal)
     MojoLoweringRefused,
@@ -599,7 +599,7 @@ class MojoCodeGen(
         # A storage block holding one runtime-sized array is that array: a pointer argument of the kernel.
         lower_mojo_single_array_storage_blocks(ast)
         self.mark_mojo_shared_array_values(ast)
-        type_null_pointers(ast)
+        type_pointer_values(ast)
         self.called_math_helpers = self.math_helpers_called_by(ast)
         self.struct_types = {}
         self.function_return_types = {}

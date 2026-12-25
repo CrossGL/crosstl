@@ -18,6 +18,7 @@ from ..thread_hierarchy import (
 )
 from ..union_initializers import construct_unions
 from .array_extents import IntegerConstants
+from .array_pointers import pointed_array
 from .block_votes import BlockVoteLibrary, insert_block_vote_functions
 from .buffer_layout_import import EmittedBufferLayouts
 from .buffer_memory_qualifiers import buffer_access, buffer_memory_attributes
@@ -1579,6 +1580,8 @@ class CudaToCrossGLConverter(
         if expression_template_type is not None:
             return expression_template_type
 
+        if pointed_array(cuda_type) is not None:
+            return self.convert_cuda_pointer_type(cuda_type)
         if self.has_array_suffix(cuda_type):
             return self.convert_cuda_array_type(cuda_type, type_mapping)
 

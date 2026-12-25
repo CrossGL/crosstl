@@ -1,26 +1,30 @@
-"""Null pointers in Mojo output.
+"""Null pointers, and arrays used as pointers, in Mojo output.
 
 A Mojo pointer always points at something: ``UnsafePointer`` has no null value and no conversion to ``Bool``. An
 ``nullptr`` becomes ``unsafe_dangling()`` of the pointer type that its place has, an address no object has, and a pointer
-where a condition is expected is compared with it. :func:`type_null_pointers` gives each ``nullptr`` that type, as the
+where a condition is expected is compared with it. :func:`type_pointer_values` gives each ``nullptr`` that type, as the
 annotation :data:`NULL_POINTER`, before the generator writes the program.
+
+A Mojo array has no conversion to a pointer either, so an array where a pointer is wanted becomes ``&a[0]``.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from ..semantics.atomic_forms import shared_variable_names
 from ..semantics.brace_initializers import parameter_types_by_call
 from ..semantics.hub_types import call_name
 from ..semantics.rewrite import get_child, set_child
 from ..semantics.scoped_walk import ScopedWalker
 from .generic_pointer_spaces import is_generic_pointer_type, is_null_pointer
 
-__all__ = ["NULL_POINTER", "type_null_pointers"]
+__all__ = ["NULL_POINTER", "type_pointer_values"]
 
+_PLACES = (A.IdentifierNode, A.MemberAccessNode, A.ArrayAccessNode)
 NULL_POINTER = "mojo_null_pointer"
 
 
-def type_null_pointers(program) -> None:
+def type_pointer_values(program) -> None:
     """Annotate each ``nullptr`` of ``program`` with its type, and compare the pointers that conditions test."""
     _NullPointers(program).run_program()
 
@@ -35,6 +39,8 @@ class _NullPointers(ScopedWalker):
     def __init__(self, program):
         super().__init__(program)
         self.parameters = parameter_types_by_call(program)
+        # Shared arrays are pointers already.
+        self.shared = shared_variable_names(program)
         self.returned = None
 
     def run(self, function, stage):
@@ -61,6 +67,19 @@ class _NullPointers(ScopedWalker):
         if isinstance(value, A.TernaryOpNode):
             value.true_expr = self.filled(value.true_expr, wanted)
             value.false_expr = self.filled(value.false_expr, wanted)
+            return value
+        if isinstance(value, A.BinaryOpNode) and value.operator in ("+", "-"):
+            value.left = self.filled(value.left, wanted)
+            if value.operator == "+":
+                value.right = self.filled(value.right, wanted)
+            return value
+        if (
+            isinstance(value, _PLACES)
+            and getattr(value, "name", None) not in self.shared
+            and _is_array(self.scope.node_type(value))
+        ):
+            zero = A.LiteralNode(0, A.PrimitiveType("int"))
+            return A.UnaryOpNode("&", A.ArrayAccessNode(value, zero))
         return value
 
     def fill(self, node, field, wanted, key=None):
@@ -100,6 +119,11 @@ class _NullPointers(ScopedWalker):
                 self.fill(node, "arguments", wanted, index)
         elif getattr(node, "condition", None) is not None:
             self.test(node, "condition")
+
+
+def _is_array(found):
+    """Whether ``found`` is an array with a size: an array without one is a buffer, which Mojo output points to."""
+    return isinstance(found, A.ArrayType) and found.size is not None
 
 
 def _is_pointer(found):
