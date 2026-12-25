@@ -655,8 +655,13 @@ def _parse_register(register_text: str | None) -> tuple[int | None, int | None]:
     return 0 if set_number is None else set_number, _int_value(match.group("binding"))
 
 
+# The stage is a keyword or an attribute, and other attributes may stand around it:
+# ``[[max_total_threads_per_threadgroup(64)]] kernel void f(``, ``[[mesh, max_total_threads_per_threadgroup(64)]] void f(``.
 METAL_ENTRY_HEADER_RE = re.compile(
-    r"^[ \t]*(?P<stage>kernel|vertex|fragment|mesh|object)\s+"
+    r"^[ \t]*(?:\[\[[^\[\]{};]*\]\]\s*)*?"
+    r"(?:(?P<stage>kernel|vertex|fragment|mesh|object)\s+"
+    r"|\[\[\s*(?P<stage_attribute>kernel|vertex|fragment|mesh|object)\b[^\[\]{};]*\]\]\s*)"
+    r"(?:\[\[[^\[\]{};]*\]\]\s*)*"
     r"[^\n{};()]*?\b(?P<name>[A-Za-z_]\w*)\s*\(",
     re.MULTILINE,
 )
@@ -803,7 +808,12 @@ def _reflect_metal_source(
         entry_points.append(
             {
                 "name": entry_name,
-                "stage": forced_stage or stage_names[match.group("stage")],
+                "stage": (
+                    forced_stage
+                    or stage_names[
+                        match.group("stage") or match.group("stage_attribute")
+                    ]
+                ),
                 "executionConfig": {},
             }
         )
