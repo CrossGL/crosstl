@@ -323,7 +323,29 @@ class _Arrays:
         for field, key in list(child_slots(node)):
             child = get_child(node, field, key)
             if isinstance(child, A.ASTNode):
+                if self._is_row_address(node, child):
+                    child = child.operand.array_expr
+                    set_child(node, field, key, child)
                 self._read_slot(node, field, key, child, parent)
+
+    def _is_row_address(self, holder, node):
+        """Whether ``node``, which ``holder`` gives a pointer, is ``&m[i][0]``: the row ``m[i]``."""
+        if not (
+            isinstance(node, A.UnaryOpNode)
+            and node.operator == "&"
+            and isinstance(node.operand, A.ArrayAccessNode)
+            and isinstance(holder, (A.TernaryOpNode, A.VariableNode, A.AssignmentNode))
+        ):
+            return False
+        root, indices = _indexed(node.operand)
+        array = self._array_of(root)
+        return (
+            isinstance(root, A.IdentifierNode)
+            and array is not None
+            and len(indices) == len(array.sizes) > 1
+            and literal_int(node.operand.index_expr) == 0
+            and any(literal_int(index) != 0 for index in indices)
+        )
 
     def _read_slot(self, holder, field, key, child, parent):
         root, indices = _indexed(child)

@@ -53,7 +53,9 @@ class _InferredLocals(ScopedWalker):
     def __init__(self, program):
         super().__init__(program)
         self.structures = {
-            s.name for s in iter_structs(program) if not s.generic_params
+            s.name
+            for s in iter_structs(program)
+            if not getattr(s, "generic_params", None)
         }
         self.returned = {}
         for function in iter_functions(program):

@@ -5,7 +5,7 @@ target has such a parameter, and the size that ``values.length()`` returns is th
 
 :func:`resolve_unsized_parameters` writes one copy of the function for each combination of types its calls pass:
 ``float values[3]`` for an array and ``StructuredBuffer<float> values`` for a storage buffer. The first keeps the
-function's name. A buffer is memory and no value, so its parameter is not ``inout``. A function with a call whose
+function's name; OpenCL C and Mojo take a pointer instead of the buffer. A buffer is memory and no value, so its parameter is not ``inout``. A function with a call whose
 argument has no known type stays as it is, and the passes after this one refuse it.
 """
 
@@ -37,7 +37,7 @@ def resolve_unsized_parameters(program, target) -> int:
         if len(functions) == 1
         and not functions[0].generic_params
         and functions[0].body is not None
-        and (positions := _open_positions(functions[0]))
+        and (positions := _open_positions(functions[0], target))
     }
     if not open_functions:
         return 0
@@ -46,16 +46,29 @@ def resolve_unsized_parameters(program, target) -> int:
     ).resolve()
 
 
-def _open_positions(function):
-    """The positions of the parameters of ``function`` that take an array of any size."""
+def _open_positions(function, target):
+    """The positions of the parameters of ``function`` that take an array of any size, or a buffer in OpenCL C and Mojo."""
     return [
         index
         for index, parameter in enumerate(function.parameters or [])
-        if isinstance(parameter.param_type, A.ArrayType)
-        and parameter.param_type.size is None
+        if (
+            (
+                isinstance(parameter.param_type, A.ArrayType)
+                and parameter.param_type.size is None
+            )
+            or (target in _POINTER_TARGETS and _is_buffer(parameter.param_type))
+        )
         and not parameter.attributes
         and "buffer" not in {str(q) for q in parameter.qualifiers or []}
     ]
+
+
+def _is_buffer(found):
+    return (
+        isinstance(found, A.NamedType)
+        and found.name in _BUFFERS
+        and len(found.generic_args) == 1
+    )
 
 
 def _nodes(root):
@@ -175,8 +188,7 @@ class _Resolver(ScopedWalker):
             self.names.add(copied.name)
         for index, passed in types.items():
             parameter = copied.parameters[index]
-            is_buffer = isinstance(passed, A.NamedType) and passed.name in _BUFFERS
-            if is_buffer and self.pointers:
+            if _is_buffer(passed) and self.pointers:
                 passed = A.NamedType("ptr", passed.generic_args)
             parameter.param_type = parameter.vtype = clone(passed)
             if not isinstance(passed, A.ArrayType):
@@ -188,13 +200,12 @@ class _Resolver(ScopedWalker):
 
 def _fits(passed, taken):
     """Whether an argument of type ``passed`` gives the parameter type ``taken`` its size."""
+    element = taken.generic_args[0] if _is_buffer(taken) else taken.element_type
     if isinstance(passed, A.ArrayType):
-        return passed.size is not None and repr(passed.element_type) == repr(
-            taken.element_type
-        )
+        return passed.size is not None and repr(passed.element_type) == repr(element)
     return (
         isinstance(passed, A.NamedType)
         and (passed.name in _BUFFERS or passed.name == "ptr")
         and len(passed.generic_args) == 1
-        and repr(passed.generic_args[0]) == repr(taken.element_type)
+        and repr(passed.generic_args[0]) == repr(element)
     )

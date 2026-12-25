@@ -31,6 +31,11 @@ def _pointee_member(expr):
     return MemberAccessNode(_dereference(expr.pointer_expr), expr.member)
 
 
+def _advanced(pointer, index):
+    """The Mojo code of ``pointer + index``."""
+    return pointer if index == "0" else f"({pointer} + {index})"
+
+
 class MojoPointerExpressionMixin:
     """Dereference, address-of and pointer member access members of ``MojoCodeGen.generate_expression``."""
 
@@ -59,10 +64,10 @@ class MojoPointerExpressionMixin:
             if self.pointer_element_type(base_type) is not None:
                 base = self.generate_expression(operand.array)
                 index = self.generate_expression(operand.index)
-                return f"({base} + {index})"
+                return _advanced(base, index)
             first = self.mojo_first_element(operand.array, base_type)
             if first is not None:
-                return f"({first} + {self.generate_expression(operand.index)})"
+                return _advanced(first, self.generate_expression(operand.index))
         if self.is_mojo_addressable(operand):
             return f"UnsafePointer(to={self.generate_expression(operand)}).as_unsafe_any_origin()"
         raise MojoRefusal(
@@ -82,7 +87,7 @@ class MojoPointerExpressionMixin:
             first = self.mojo_first_element(array.array, outer)
             if first is None:
                 return None
-            address = f"({first} + {self.generate_expression(array.index)})"
+            address = _advanced(first, self.generate_expression(array.index))
         else:
             return None
         return f"{address}.bitcast[{self.map_type(element)}]().as_unsafe_any_origin()"

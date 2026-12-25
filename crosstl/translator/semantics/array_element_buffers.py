@@ -237,7 +237,9 @@ def wrap_array_elements(program, target) -> None:
     pointed = any(node.name == _POINTER for node in types)
     if pointed or target in ("opencl", "rust", "wgsl"):
         types = [node for node in _nodes(program) if _holds_arrays(node, True)]
-    types += _bound_rows(program)
+    if pointed or target != "metal":
+        # Metal output writes ``device array<T, N>*`` for these.
+        types += _bound_rows(program)
     structures = []
     if pointed:
         passed = _PassedArrays(program, target == "mojo")

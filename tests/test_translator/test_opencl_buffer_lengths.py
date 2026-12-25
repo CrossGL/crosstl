@@ -2,10 +2,6 @@
 
 import re
 
-import pytest
-
-from crosstl.translator.codegen.opencl_refusals import OpenCLLoweringRefused
-
 from .test_codegen.opencl_check import translate
 
 
@@ -51,7 +47,7 @@ void main() { int a_length = 3; o[0] = data.length() + a_length; }
     assert "((int)(a_length_2))" in code
 
 
-def test_the_length_of_a_buffer_parameter_is_refused(tmp_path):
+def test_the_length_of_a_buffer_parameter_is_the_callers(tmp_path):
     source = """shader main {
     uint count(StructuredBuffer<float> values) { return buffer_dimensions(values); }
     compute {
@@ -61,8 +57,9 @@ def test_the_length_of_a_buffer_parameter_is_refused(tmp_path):
     }
 }
 """
-    with pytest.raises(OpenCLLoweringRefused, match="no argument of the kernel"):
-        translate(tmp_path, source, "probe.cgl")
+    code = translate(tmp_path, source, "probe.cgl")
+    assert "uint count(float* values, uint values_length)" in code
+    assert "count((float*)a, a_length)" in code
 
 
 def test_sixteen_bit_kernel_arguments_are_passed_by_value(tmp_path):

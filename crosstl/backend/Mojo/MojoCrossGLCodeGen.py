@@ -28,6 +28,7 @@ from .mojo_group_functions import GROUP_RULES, GROUP_VALUES
 from .mojo_layout_tensors import lower_layout_tensors
 from .mojo_library_calls import MojoLibraryCalls
 from .mojo_math_functions import MATH_RULES
+from .mojo_narrow_integers import wrapped_narrow_result
 from .mojo_simd_methods import SIMD_RULES, bool_vector_not, whole_vector_comparison
 from .mojo_stack_allocations import stack_allocation_declaration
 from .mojo_statements import array_loop_header, tuple_statements
@@ -1894,7 +1895,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             if op == "not in":
                 return f"(!contains({right}, {left}))"
             op = self.map_operator(op)
-            return f"({left} {op} {right})"
+            return wrapped_narrow_result(self, expr, f"({left} {op} {right})")
         elif isinstance(expr, UnaryOpNode):
             operated = operator_call(self, expr)
             if operated is not None:
@@ -1906,7 +1907,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             op = expr.op if hasattr(expr, "op") else "+"
             if op == "await":
                 return operand
-            return f"({op}{operand})"
+            return wrapped_narrow_result(self, expr, f"({op}{operand})")
         elif isinstance(expr, CastNode):
             target_type = self.map_type(expr.target_type)
             value = self.generate_expression(expr.expression)
