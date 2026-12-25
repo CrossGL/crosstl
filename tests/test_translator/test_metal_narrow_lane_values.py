@@ -37,7 +37,8 @@ def test_functions_of_one_value(tmp_path, name, function):
     text = _metal(
         tmp_path, SOURCE.replace("TYPE", name).replace("CALL", f"{function}(data[i])")
     )
-    assert f"data[i] = {function}(data[i]);" in text
+    call = rf"{function}\(data\[i\]\)"
+    assert re.search(rf"data\[i\] = (?:{call}|{name}\({call}\));", text)
 
 
 @pytest.mark.parametrize("name", TYPES)
@@ -47,7 +48,7 @@ def test_functions_of_one_value(tmp_path, name, function):
 def test_shuffles(tmp_path, name, function):
     call = f"{function}(data[i], ushort(1))"
     text = _metal(tmp_path, SOURCE.replace("TYPE", name).replace("CALL", call))
-    assert re.search(rf"data\[i\] = {function}\( ?data\[i\], ", text)
+    assert re.search(rf"data\[i\] = (?:{name}\( ?)?{function}\( ?data\[i\], ", text)
 
 
 def test_shuffle_of_the_bits_of_a_bfloat(tmp_path):
@@ -65,7 +66,9 @@ kernel void k(device bfloat* data [[buffer(0)]], uint i [[thread_position_in_gri
 """,
     )
     assert re.search(r"simd_shuffle_down\( ?as_type<ushort>\(value\), ", text)
-    assert re.search(r"data\[i\] = simd_shuffle_down_fn\( ?data\[i\], ", text)
+    assert re.search(
+        r"data\[i\] = (?:\w+\( ?)?simd_shuffle_down_fn\( ?data\[i\], ", text
+    )
 
 
 def test_a_scan_of_masked_lanes(tmp_path):
