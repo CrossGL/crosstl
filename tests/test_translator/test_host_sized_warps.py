@@ -296,6 +296,64 @@ def test_numbers_match_by_their_bits(tmp_path, target):
     ]
 
 
+POINTERS = """
+static __device__ int total(const int* p, int n) {
+  int x = 0;
+  for (int i = 0; i < n; i++) x += *p++;
+  for (int mask = 16; mask > 0; mask >>= 1) x += __shfl_xor_sync(0xffffffff, x, mask);
+  return x;
+}
+
+static __device__ void add(const unsigned* more, const int* in, int* out) {
+  int i = threadIdx.x;
+  out[i] = total(in + i, 2) + (int)more[i];
+}
+
+__global__ void k(const int* in, const int* more, int* out) {
+  add((const unsigned*)more, in, out + 1);
+}
+"""
+
+
+@pytest.mark.parametrize("target", sorted(VALUE_TARGETS))
+def test_a_function_takes_pointers_into_buffers(tmp_path, target):
+    values = [(5 * i) % 11 for i in range(33)]
+    result = kernel_values(
+        tmp_path,
+        POINTERS,
+        target,
+        [("i", values), ("i", list(range(32))), ("i", [0] * 33)],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [32, 1, 1]},
+    )
+    total = sum(values[:32]) + sum(values[1:])
+    assert result[2] == [0] + [total + i for i in range(32)]
+
+
+COUNTED = """
+__device__ constexpr int rounds(int size) { return size > 1 ? 2 : 1; }
+
+__global__ void k(const int* in, int* out) {
+  int i = threadIdx.x;
+  int v = in[i];
+  for (int j = 0; j < rounds(3); j++) v = __shfl_xor_sync(0xffffffff, v, 1 + j);
+  out[i] = v;
+}
+"""
+
+
+@pytest.mark.parametrize("target", sorted(VALUE_TARGETS))
+def test_a_function_of_constants_counts_the_rounds(tmp_path, target):
+    values = [3 * i for i in range(64)]
+    buffers = [("i", values), ("i", [0] * 64)]
+    options = {"source_options": {"threadgroup_size": [64, 1, 1]}}
+    result = kernel_values(
+        tmp_path, COUNTED, target, buffers, 1, suffix=".cu", **options
+    )
+    assert result[1] == [3 * (i ^ 3) for i in range(64)]
+
+
 LARGEST = """
 __global__ void k(const {type}* in, {type}* out) {{
   int i = threadIdx.x;

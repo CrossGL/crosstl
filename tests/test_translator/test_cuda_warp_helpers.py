@@ -238,11 +238,6 @@ extern "C" __global__ void k(float *data) {
             "v = v > 0.0f ? f(v) : v;",
             "helper-conditional-evaluation",
         ),
-        (
-            "__device__ float f(const float *p) { return __shfl_xor_sync(0xffffffff, p[0], 1, 32); }",
-            "v = f(data + 1);",
-            "helper-pointer-argument",
-        ),
     ],
 )
 def test_unexpandable_helpers_are_refused(tmp_path, helper, call, reason):

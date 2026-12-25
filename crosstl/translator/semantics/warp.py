@@ -72,6 +72,7 @@ from .rewrite import (
     is_pure,
     set_child,
 )
+from .uniform_functions import uniform_functions
 from .warp_exits import divided_branches, returns_before
 from .warp_helpers import inline_warp_helpers, refuse_returning_warp_helpers
 
@@ -323,6 +324,7 @@ class WarpLegalizer:
         self.nonuniform = set()
         self.nonuniform_names = set()
         self.uniform_globals = set()
+        self.uniform_functions = frozenset()
 
     # Program structure ------------------------------------------------------------------------------------------
     def is_warp_call(self, node):
@@ -362,6 +364,9 @@ class WarpLegalizer:
             self.uniform_globals.add(constant.name)
         self._declare_globals(getattr(self.program, "global_variables", None) or [])
         self._declare_blocks(getattr(self.program, "cbuffers", None) or [])
+        self.uniform_functions = uniform_functions(
+            self.program, self.uniform_globals | _UNIFORM_BUILTINS
+        )
         reached = _reached_functions(self.program, self.selected)
         for function in getattr(self.program, "functions", None) or []:
             if is_compute_function_entry(function) and self.mentions(function):
@@ -1105,7 +1110,8 @@ class WarpLegalizer:
                 or node.name in self.locals
             )
         if isinstance(node, A.FunctionCallNode):
-            if not is_pure_callee(call_name(node)):
+            name = call_name(node)
+            if not is_pure_callee(name) and name not in self.uniform_functions:
                 return False
             return all(self._uniform_expression(a) for a in node.arguments or [])
         if isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
