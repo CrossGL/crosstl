@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from ..aliased_references import point_aliased_references
 from ..atomic_counters import lower_atomic_counters
-from ..barrier_exits import keep_barriers_in_step
 from ..blend_sources import place_blend_sources
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
@@ -20,6 +19,7 @@ from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
 from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
+from ..exits_before_barriers import keep_barriers_in_step
 from ..fragment_colour_outputs import name_fragment_colour_outputs
 from ..fragment_positions import widen_fragment_positions
 from ..fragment_rate_barycentrics import (
