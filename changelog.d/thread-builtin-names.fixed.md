@@ -1,1 +1,1 @@
-- CUDA, HIP and OpenCL C input: a variable named `blockIdx`, `threadIdx`, `blockDim`, `gridDim` or `warpSize` is no longer read as CUDA's built-in. CUDA and HIP output renames such variables, so that they do not hide the built-ins.
+CUDA, HIP and OpenCL C input: a variable named `blockIdx`, `threadIdx`, `blockDim`, `gridDim` or `warpSize` is no longer read as CUDA's built-in. CUDA and HIP output renames such variables, so that they do not hide the built-ins.
