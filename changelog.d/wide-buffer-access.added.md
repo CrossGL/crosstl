@@ -1,2 +1,0 @@
-- SPIR-V, HLSL and Slang output take every atomic operation on 64-bit integers in structured buffers and groupshared memory.
-- HLSL's `Load<T>` and `Store<T>` of byte-address buffers take 64-bit integers, doubles, their vectors, and structures that hold them.

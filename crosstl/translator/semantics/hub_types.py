@@ -384,6 +384,14 @@ def _constant_block_value(declared):
     return declared if held is None else held
 
 
+# Subgroup operations whose result has the type of their first operand.
+_WAVE_OPERATIONS_OF_THEIR_VALUE = frozenset(
+    "WaveActiveSum WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor "
+    "WavePrefixSum WavePrefixProduct WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor "
+    "WaveShuffleAndFillUp QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
+)
+
+
 class TypeScope:
     """Lexical scopes of declared names, plus the program's structures, constants and functions."""
 
@@ -412,6 +420,11 @@ class TypeScope:
             self.functions[function.name] = function.return_type
         for name in overloaded:
             self.functions[name] = None
+        # The functions of each name whose overloads return different types.
+        self.overloads = {name: [] for name in overloaded}
+        for function in iter_functions(program) if overloaded else ():
+            if function.name in overloaded:
+                self.overloads[function.name].append(function)
 
     # Scopes ---------------------------------------------------------------------------------------------------
     def push(self):
@@ -552,6 +565,11 @@ class TypeScope:
             return type_from_node(expr.constructor_type)
         if isinstance(expr, A.FunctionCallNode):
             return self._infer_call(expr)
+        if isinstance(expr, A.WaveOpNode):
+            arguments = expr.arguments or []
+            if expr.operation in _WAVE_OPERATIONS_OF_THEIR_VALUE and arguments:
+                return self.infer(arguments[0])
+            return None
         if isinstance(expr, A.AssignmentNode):
             return self.infer(expr.target)
         return None
@@ -724,6 +742,8 @@ class TypeScope:
             return type_from_node(element) if element is not None else None
         if name in _WORD_LOADS and name not in self.functions:
             return UINT32.with_lanes(_WORD_LOADS[name])
+        if name in self.overloads:
+            return self._infer_overload(name, expr)
         if name in self.functions:
             return type_from_node(self.functions[name])
         return builtin_result(name, self, arguments)
@@ -739,6 +759,16 @@ class TypeScope:
         if name not in _SIZE_QUERIES:
             return INT32
         return INT32.with_lanes(_SIZE_LANES[shape[1]] + (shape[2] is not None))
+
+    def _infer_overload(self, name, expr):
+        """The type that the overloads fitting the arguments of ``expr`` best return, if it is one type."""
+        from .overloaded_functions import fitting_overloads
+
+        results = {
+            type_from_node(function.return_type)
+            for function in fitting_overloads(self.overloads[name], expr, self)
+        }
+        return results.pop() if len(results) == 1 else None
 
     def _infer_texel_call(self, name, arguments):
         """The four-component texel a texture or storage-image read returns.

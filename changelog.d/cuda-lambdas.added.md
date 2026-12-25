@@ -1,1 +1,0 @@
-CUDA and HIP input reads lambdas in device code, with captures by value and by reference, generic lambdas and lambdas given to function templates, and it reads `auto` results and `decltype(x)`. A `decltype(x) sum = 0;` used to take the type of the initializer, which gave wrong values.

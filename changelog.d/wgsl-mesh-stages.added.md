@@ -1,1 +1,0 @@
-- WGSL output takes mesh and task stages, with their payload and per-primitive values, through wgpu's extension `wgpu_mesh_shader`.

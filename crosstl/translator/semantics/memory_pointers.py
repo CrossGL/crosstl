@@ -575,10 +575,12 @@ class PointerLowering:
         callee = self.resolve(instance, call)
         if callee is None:
             return
-        given = {
-            index: self._argument_place(instance, kind, call.arguments[index])
-            for index, kind in callee.kinds.items()
-        }
+        given = {}
+        for index, kind in callee.kinds.items():
+            place = self._argument_place(instance, kind, call.arguments[index])
+            if kind == "pointer":
+                place = self._untyped(instance, callee, call, index, place)
+            given[index] = place
         bindings, types, places, holders = {}, {}, {}, {}
         for index, place in given.items():
             name, kind = callee.parameters[index].name, callee.kinds[index]
@@ -609,6 +611,22 @@ class PointerLowering:
                     self.index_definitions.setdefault(terms[0][1], []).append(
                         (("+", slot),)
                     )
+
+    def _untyped(self, instance, callee, call, index, place):
+        """``place`` as the ``void*`` the parameter is, to which C and C++ convert every pointer to data."""
+        pointee = callee.pointers[callee.parameters[index].name]
+        if (
+            place is None
+            or place.space == NULL
+            or getattr(pointee, "name", None) != "void"
+            or self.types.same(place.type, pointee)
+        ):
+            return place
+        declared = copy.deepcopy(callee.parameters[index].param_type)
+        call.arguments[index] = A.PointerReinterpretNode(
+            call.arguments[index], declared
+        )
+        return self._argument_place(instance, "pointer", call.arguments[index])
 
     def _bind_references(self, instance, callee, call, bindings):
         """Mark the pointers in ``bindings`` that ``callee`` takes by reference and changes for its caller too."""

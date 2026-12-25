@@ -41,7 +41,13 @@ __all__ = [
 # GL_ARB_shader_viewport_layer_array for the vertex stage) ``out int gl_Layer`` and ``out int gl_ViewportIndex``, and
 # GL_ARB_shader_stencil_export ``out int gl_FragStencilRefARB``, which HLSL's ``SV_StencilRef`` declares ``uint``.
 _SIGNED_BUILTIN_OUTPUTS = frozenset(
-    {"gl_SampleMask[0]", "gl_Layer", "gl_ViewportIndex", "gl_FragStencilRefARB"}
+    {
+        "gl_SampleMask[0]",
+        "gl_Layer",
+        "gl_ViewportIndex",
+        "gl_FragStencilRefARB",
+        "gl_PrimitiveShadingRateEXT",
+    }
 )
 
 
