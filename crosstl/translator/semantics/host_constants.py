@@ -18,7 +18,7 @@ refused when it follows one. On the targets other than rust-gpu, a constant with
 A ``uniform`` with an initializer, as ``__constant int M = N * 2;`` is in OpenCL C, is a ``__constant__`` variable in
 CUDA and HIP, and that needs a static initializer: one of literals, scalar arithmetic and vector constructors, which
 reads no other variable. :func:`lower_uniform_initializers` replaces the constants an initializer reads with their
-values, and computes a constant that is still not static where it is read.
+values, those of a brace list included, and computes a constant that is still not static where it is read.
 """
 
 from __future__ import annotations
@@ -105,6 +105,16 @@ def lower_uniform_initializers(program, target) -> int:
         return 0
     values, computed = {}, {}
     known = _Inliner(values, target)
+    for constant in program.constants or []:
+        shape = type_from_node(constant.const_type)
+        if shape is None or shape.lanes != 1 or constant.value is None:
+            continue
+        holder = A.VariableNode(
+            constant.name, constant.const_type, clone(constant.value)
+        )
+        known.run_expression(holder, "initial_value")
+        if _is_static(holder.initial_value):
+            values[constant.name] = (constant.const_type, holder.initial_value)
     for variable in program.global_variables or []:
         if getattr(variable, "initial_value", None) is None or "uniform" not in (
             getattr(variable, "qualifiers", None) or []
@@ -113,9 +123,9 @@ def lower_uniform_initializers(program, target) -> int:
         known.run_expression(variable, "initial_value")
         if _constructor(variable.var_type) is None:
             continue
-        entry = (variable.var_type, variable.initial_value)
+        entry = (variable.var_type, _constructed(variable))
         values[variable.name] = entry
-        if not _is_static(variable.initial_value):
+        if not _is_static(entry[1]):
             computed[variable.name] = entry
     if computed:
         _Inliner(computed, target).run_program(program)
@@ -125,6 +135,18 @@ def lower_uniform_initializers(program, target) -> int:
             if getattr(v, "name", None) not in computed
         ]
     return len(computed)
+
+
+def _constructed(variable):
+    """The initializer of a scalar or vector as an expression: a brace list becomes a constructor call."""
+    value = variable.initial_value
+    lanes = type_from_node(variable.var_type).lanes
+    if not isinstance(value, A.ArrayLiteralNode) or len(value.elements) > lanes:
+        return value
+    zeros = [A.LiteralNode(0, A.PrimitiveType("int"))] * (lanes - len(value.elements))
+    if lanes == 1 and not zeros:
+        return value.elements[0]
+    return call(_constructor(variable.var_type), [*value.elements, *zeros])
 
 
 def _is_static(value):

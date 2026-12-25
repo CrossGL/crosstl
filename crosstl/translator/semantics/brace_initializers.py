@@ -11,7 +11,7 @@ constructor. :func:`type_brace_initializers` gives a brace list the shape of the
 
 - a vector's components become a constructor call, ``vec2(2.0, 3.0)``;
 - the values of an inner structure or array become a list of their own;
-- in Rust and Mojo output a structure's list becomes a constructor call, ``P(1.0, vec2(2.0, 3.0))``;
+- in Rust, Mojo and OpenCL C output a structure's list becomes a constructor call, ``P(1.0, vec2(2.0, 3.0))``;
 - a list that is an argument of one of the program's functions becomes a constructor call;
 - members the list does not reach are zero, except in an array, whose tail the generators fill.
 
@@ -20,7 +20,7 @@ scalar per component, the scalars are distributed in order (``{{1.0, 2.0}, 3.0}`
 
 A list is left as it is when a value's type is unknown where it matters, when it initializes a matrix from scalars,
 whose order depends on the source language, or when it has too many values: the generators report those. Metal, CUDA,
-HIP, OpenCL C and Slang output keep a list whose braces already match, since those languages have the rule.
+HIP and Slang output keep a list whose braces already match, since those languages have the rule.
 """
 
 from __future__ import annotations
@@ -139,6 +139,8 @@ class _BraceWalker(ScopedWalker):
         self.parameters = _parameter_types(program)
         self.constructs = target in _CONSTRUCTOR_TARGETS
         self.elides = target in _ELIDING_TARGETS
+        # The OpenCL C generator writes a list with values as a compound literal, ``(P){x, y}``, from a constructor.
+        self.constructs_lists = target == "opencl"
         # Slang repeats the one value of ``float2 v = {1.0}``, and so do some generators for CrossGL's own lists.
         self.fills_vectors = target == "slang" or self.braced_calls
         self.changed = 0
@@ -288,22 +290,30 @@ class _BraceWalker(ScopedWalker):
         self.elided = False
         try:
             if not value.elements:
-                # Rust and Mojo have no ``{}`` for a structure or vector. The generators write an array's zeros.
+                # These have no ``{}`` for a structure or vector. The generators write an array's zeros.
                 if not self.constructs or isinstance(declared, A.ArrayType):
                     return value
                 return self._zero(declared)
-            shaped = self._from_list(declared, value)
-            if self.elides:
+            shaped = self._constructed_list(declared, value)
+            if self.elides and not self.constructs_lists:
                 return value
         except _Unfit:
             try:
                 shaped = self._distributed(declared, value)
             except _Unfit:
                 return value
-        if not self.constructs and not self.elided:
+        if not (self.constructs or self.constructs_lists or self.elided):
             return value
         self.changed += 1
         return shaped
+
+    def _constructed_list(self, declared, value):
+        constructs = self.constructs
+        self.constructs = constructs or self.constructs_lists
+        try:
+            return self._from_list(declared, value)
+        finally:
+            self.constructs = constructs
 
     # Types ----------------------------------------------------------------------------------------------------
     def _members(self, declared):
