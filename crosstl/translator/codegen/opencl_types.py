@@ -130,6 +130,9 @@ class CLType:
 
 
 VOID = CLType("void")
+NULL = CLType(
+    "null"
+)  # The value of a null pointer, which a pointer of any type can have.
 
 
 def value(kind: str, bits: int, lanes: int = 1) -> CLType:
