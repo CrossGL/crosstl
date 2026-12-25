@@ -710,24 +710,35 @@ class WGSLTextureCallMixin:
         else:
             size = 2
 
-        if expected_shape is not None:
-            element_type = expected_shape[0]
-        else:
-            try:
-                element_type = (
-                    self.type_name_string(expected_type)
-                    if expected_type is not None
-                    else None
-                )
-            except ValueError:
-                element_type = None
-        if element_type not in {"i32", "u32", "f32"}:
-            element_type = "i32"
-        if element_type == "u32":
-            return dimensions
+        # The conversion to another type belongs to the use, which knows this call's type (texture_size_call_type).
         if size == 1:
-            return f"{element_type}({dimensions})"
-        return f"vec{size}<{element_type}>({dimensions})"
+            return f"i32({dimensions})"
+        return f"vec{size}<i32>({dimensions})"
+
+    def texture_size_call_type(self, function_name, args):
+        """The type of ``textureSize`` or ``imageSize``: ``int`` or a vector of ``int``, as in GLSL."""
+        if (
+            function_name not in {"textureSize", "imageSize"}
+            or not args
+            or self.is_user_function_name(function_name)
+        ):
+            return None
+        declared = self.expression_type(args[0])
+        if function_name == "textureSize":
+            name = self.sampled_texture_type(
+                declared
+            ) or self.multisampled_texture_type(declared)
+        else:
+            name = self.storage_texture_dimension_for_expression(args[0]) and (
+                self.resource_type_name(declared) or ""
+            )
+        if not name:
+            return None
+        name = re.sub(r"<[^>]*>$", "", name).lower()
+        if name.endswith("1d"):
+            return "int"
+        size = 3 if name.endswith(("array", "3d")) else 2
+        return f"vec{size}<i32>"
 
     def generate_image_dimensions_call(self, args):
         if len(args) != 1:

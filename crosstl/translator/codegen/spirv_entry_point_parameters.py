@@ -1252,6 +1252,7 @@ class SpirvEntryPointParameterMixin:
                     member_node,
                     member_type,
                     member_name,
+                    param_value_type.type.base_type,
                 ):
                     components.append(self.register_undefined_value(member_type))
                     continue

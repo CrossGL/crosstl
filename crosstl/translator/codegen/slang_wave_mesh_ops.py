@@ -495,6 +495,10 @@ class SlangWaveMeshOpsMixin:
         ):
             # A task stage built alone: the mesh stage it launches is another program.
             return
+        if not payload_types and str(
+            self.slang_dispatch_mesh_payload_argument_type(arguments[3])
+        ).startswith("CrossGLMeshPayload"):
+            return  # The payload of hlsl_stage_interfaces.py for a call without one.
         if not payload_types:
             raise SlangRefusal(
                 "Slang DispatchMesh payload argument requires a mesh stage "

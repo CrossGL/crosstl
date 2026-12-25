@@ -70,6 +70,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import TranslationRefusal
+from ..semantics.hub_types import call_name, is_pure_callee
 
 ATOMIC_MODIFY_NAMES = frozenset(
     {
@@ -302,9 +303,11 @@ def _walk(node):
 
 
 def _repeatable(expr):
-    """Whether evaluating ``expr`` twice is the same as once: no call, assignment or increment."""
+    """Whether evaluating ``expr`` twice is the same as once: no assignment, increment or call that may do one."""
     for node in _walk(expr):
-        if isinstance(node, (FunctionCallNode, AssignmentNode)):
+        if isinstance(node, AssignmentNode):
+            return False
+        if isinstance(node, FunctionCallNode) and not is_pure_callee(call_name(node)):
             return False
         if isinstance(node, UnaryOpNode) and node.operator in INCREMENT_OPERATORS:
             return False

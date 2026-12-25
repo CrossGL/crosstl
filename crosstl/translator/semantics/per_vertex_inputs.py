@@ -3,7 +3,7 @@
 ``layout(location = 0) in pervertexEXT vec3 colour[];`` (GL_EXT_fragment_shader_barycentric, SPIR-V's
 ``PerVertexKHR``) is an array with the value that each of the three vertices wrote, before interpolation. HLSL declares
 the input as one ``nointerpolation`` value and reads it with ``GetAttributeAtVertex(colour, vertex)`` (Shader Model
-6.1). Direct3D and Vulkan give the vertices the same order, the one of the barycentric weights.
+6.1), and so does Slang. Direct3D and Vulkan give the vertices the same order, the one of the barycentric weights.
 
 DXC takes only a literal vertex index ("VertexID must be constant"). HLSL output therefore selects among the three
 reads when the index is a variable, for CrossGL's arrays and for a ``GetAttributeAtVertex`` that the source itself
@@ -45,7 +45,7 @@ def settle_per_vertex_inputs(program, target) -> None:
     """Lower the per-vertex fragment inputs of ``program`` for ``target`` in place, or refuse them."""
     target = str(target or "").lower()
     if isinstance(program, A.ShaderNode) and _has_fragment_entry(program):
-        if target in HLSL_TARGETS:
+        if target in HLSL_TARGETS or target == "slang":
             _lower(program)
         elif target in _ARRAY_TARGETS:
             _raise(program)

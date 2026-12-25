@@ -2,10 +2,11 @@
 
 MSL's ``constexpr sampler`` (MSL 3.2 section 2.10) and OpenCL C's ``sampler_t`` constants (OpenCL C 3.0 section
 6.15.15.1) fix the filter, the addressing and the coordinate form of a read in the shader source. Metal output keeps
-them, and the hosts of Direct3D, Vulkan and OpenGL bind an equal sampler (:mod:`.fixed_samplers`). That leaves
+them, and the hosts of Direct3D, Vulkan, OpenGL and WebGPU bind an equal sampler (:mod:`.fixed_samplers`). That leaves
 
 * pixel (unnormalized) coordinates, which no Direct3D or OpenGL sampler has and Vulkan allows only for some reads;
-* integer textures on Direct3D, which HLSL's ``Sample`` functions do not take;
+* integer textures on Direct3D and WebGPU, whose shaders sample none;
+* a border on WebGPU, whose samplers have none;
 * states OpenCL C's one filter and one addressing mode do not hold, on OpenCL C;
 * every fixed state on the other targets, whose shaders declare no sampler state.
 
@@ -37,6 +38,8 @@ from .. import ast as A
 from .builtin_definitions import parsed_function
 from .fixed_samplers import (
     BINDING_TARGETS,
+    BORDERLESS_TARGETS,
+    addresses_border,
     fixed_declaration_state,
     is_sampler_type,
     ordered_nodes,
@@ -83,6 +86,7 @@ _COMPARISONS = {
     "not_equal": "!=",
 }
 _DIRECT3D = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+_NO_INTEGER_SAMPLES = _DIRECT3D | {"slang", "wgsl"}
 _LANES = "xyz"
 _FLOATS = {1: "float", 2: "vec2", 3: "vec3"}
 _INTS = {1: "int", 2: "ivec2", 3: "ivec3"}
@@ -238,9 +242,12 @@ class _Reads(ScopedWalker):
         if self.target == "opencl":
             return not _opencl_declares(state)
         if self.target in BINDING_TARGETS:
-            # Direct3D gathers integer texels, and samples none.
+            # Direct3D and WebGPU gather integer texels, and sample none.
             integers = shape.kind != "" and not gathers
-            return pixel or (integers and self.target in _DIRECT3D)
+            bordered = BORDERLESS_TARGETS.get(self.target) and addresses_border(state)
+            return (
+                pixel or bordered or (integers and self.target in _NO_INTEGER_SAMPLES)
+            )
         return True
 
     @staticmethod

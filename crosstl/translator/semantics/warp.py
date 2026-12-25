@@ -73,6 +73,7 @@ __all__ = [
     "SHUFFLES",
     "WARP_TARGETS",
     "CudaWarpIntrinsicUnsupportedError",
+    "WARP_INTRINSICS",
     "inline_cuda_warp_helpers",
     "refuse_returning_cuda_warp_helpers",
     "legalize_cuda_warp_intrinsics",
@@ -132,6 +133,8 @@ OTHER_WARP_INTRINSICS = frozenset(
         "__reduce_xor_sync",
     }
 )
+# Every name a call of which is a warp intrinsic.
+WARP_INTRINSICS = OTHER_WARP_INTRINSICS | frozenset(SHUFFLES)
 # Targets without CUDA warps, and why a warp cannot be mapped onto their subgroups.
 WARP_TARGETS = {
     "metal": (
@@ -237,6 +240,20 @@ def _value_type(node):
     if hub is None or hub.kind not in ("i", "u", "f"):
         return None
     return node
+
+
+_SIZES = ("local_size_x", "local_size_y", "local_size_z")
+_NO_SIZE = "a CUDA warp shuffle in an entry point with no declared workgroup size"
+
+
+def _declared_size(stage):
+    """The workgroup size that ``stage`` declares, by the names of its axes; empty without one."""
+    config = getattr(stage, "execution_config", None) or {}
+    declared = {key: config[key] for key in _SIZES if key in config}
+    numthreads = config.get("numthreads")
+    if not declared and isinstance(numthreads, (list, tuple)):
+        declared = dict(zip(_SIZES, numthreads))
+    return declared
 
 
 class WarpLegalizer:
@@ -350,19 +367,11 @@ class WarpLegalizer:
             )
 
     def workgroup_lanes(self, stage, entry):
-        config = dict(getattr(stage, "execution_config", None) or {})
-        keys = ("local_size_x", "local_size_y", "local_size_z")
-        numthreads = config.get("numthreads")
-        if isinstance(numthreads, (list, tuple)) and not any(k in config for k in keys):
-            config.update(zip(keys, numthreads))
-        if not any(key in config for key in keys):
-            self.refuse(
-                "a CUDA warp shuffle in an entry point with no declared workgroup size",
-                "workgroup-size",
-                entry,
-            )
+        config = _declared_size(stage)
+        if not config:
+            self.refuse(_NO_SIZE, "workgroup-size", entry)
         lanes = 1
-        for key in keys:
+        for key in _SIZES:
             text = str(config.get(key, "1")).strip().rstrip("uU")
             value = int(text) if text.isdigit() else self.constants.get(text)
             if value is None or value < 1:
@@ -1185,7 +1194,11 @@ def inline_cuda_warp_helpers(program, target, entry_point=None) -> None:
 
 
 def refuse_returning_cuda_warp_helpers(program, target, entry_point=None) -> None:
-    """Refuse the device functions with warp intrinsics that :func:`inline_cuda_warp_helpers` cannot expand."""
+    """Refuse, before the other passes run, what the emulation of the warp intrinsics is known to refuse.
+
+    These are the device functions that :func:`inline_cuda_warp_helpers` cannot expand, and the entries that use warp
+    intrinsics without a declared workgroup size.
+    """
     if target not in WARP_TARGETS or not isinstance(program, A.ShaderNode):
         return
     own = {f.name for f in iter_functions(program) if getattr(f, "body", None)}
@@ -1205,6 +1218,9 @@ def refuse_returning_cuda_warp_helpers(program, target, entry_point=None) -> Non
         ),
         refuse,
         _entry_selector(program, entry_point),
+        lambda stage, entry: (
+            None if _declared_size(stage) else refuse(_NO_SIZE, "workgroup-size", entry)
+        ),
     )
 
 

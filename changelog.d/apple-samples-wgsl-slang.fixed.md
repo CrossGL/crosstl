@@ -1,0 +1,9 @@
+- A Metal constant block whose small members (`bool`, `half`, `short`) start where std140 puts them is read byte for byte in SPIR-V, WGSL and Slang output. The bytes behind such a member were read as part of it.
+- Metal's `texture.read(p, level)` and `get_width(level)` on an `access::read` texture keep their level. They read level 0. A write to a level other than 0 is refused.
+- `[[threads_per_grid]]`, `[[threads_per_threadgroup]]`, `[[dispatch_threads_per_threadgroup]]`, `[[thread_execution_width]]` and Metal's other dispatch inputs are written with each target's own values. SPIR-V, Slang, HLSL, CUDA, HIP and Mojo output turned some of them into parameters that nothing sets. The region of a stage-in dispatch and the tile memory of a fragment function are refused.
+- 8- and 16-bit members of unions, three-component vectors and structures in them work in SPIR-V, WGSL and Slang output.
+- `u.half2_member[i] = x` writes the union in GLSL, HLSL and SPIR-V output, which passed a temporary value to a helper.
+- WGSL output accepts functions with storage image parameters, `saturate(x) * n` with an unsigned `n`, and `switch` cases whose enumerators have another integer type than the selector.
+- WGSL helpers that take two buffers under each other's names no longer mix them up, and a local with the name of a passed buffer is renamed instead of refused.
+- Slang output accepts 16-bit vertex, instance and primitive indices, `half` comparison references, and levels of detail of any integer type.
+- The translation of a program in which a function passes a texture to itself ends.

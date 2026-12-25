@@ -178,6 +178,9 @@ class WGSLConstructorMixin:
             return rendered
         if self.is_float_vector_abstract_int_argument(arg, element_type):
             return self.generate_expression(arg)
+        element = self.scalar_type_name(element_type)
+        if element not in {None, "bool"} and self.boolean_expression_width(arg) == 1:
+            return f"{element}({self.generate_expression(arg)})"
         return self.generate_expression_for_target(arg, element_type)
 
     def is_float_vector_abstract_int_argument(self, arg, element_type):
