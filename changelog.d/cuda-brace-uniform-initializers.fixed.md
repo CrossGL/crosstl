@@ -1,0 +1,1 @@
+CUDA and HIP output keep static brace-initialized `__constant__` vectors that read file-scope constants, and unpack non-static brace initializers into vector constructors instead of passing a brace list to `make_floatN` (#5782).
