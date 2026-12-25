@@ -40,12 +40,26 @@ _TARGETS = frozenset({"cuda", "hip", "opencl", "mojo"})
 _ENTRY_TARGETS = frozenset({"rust"})
 _VECTORS = {
     "float": "vec",
+    "f32": "vec",
     "half": "f16vec",
+    "f16": "f16vec",
     "double": "dvec",
+    "f64": "dvec",
     "int": "ivec",
+    "i32": "ivec",
     "uint": "uvec",
+    "u32": "uvec",
     "bool": "bvec",
 }
+_SCALARS = {
+    "f16": "half",
+    "f32": "float",
+    "f64": "double",
+    "i32": "int",
+    "u32": "uint",
+}
+_ZEROS = {"f": 0.0, "i": 0, "u": 0, "b": False}
+_ZERO_TYPES = {"f": "float", "i": "int", "u": "uint", "b": "bool"}
 # Targets where a uniform with an initializer is a variable of the module.
 _STATIC_INITIALIZER_TARGETS = frozenset({"cuda", "hip"})
 _CONSTANT_QUALIFIERS = frozenset({"const", "constant"})
@@ -105,17 +119,29 @@ def lower_uniform_initializers(program, target) -> int:
         return 0
     values, computed = {}, {}
     known = _Inliner(values, target)
-    for variable in program.global_variables or []:
-        if getattr(variable, "initial_value", None) is None or "uniform" not in (
-            getattr(variable, "qualifiers", None) or []
+    for constant in program.constants or []:
+        if (
+            isinstance(constant, A.ConstantNode)
+            and getattr(constant, "value", None) is not None
+            and _constructor(constant.const_type) is not None
         ):
+            values[constant.name] = (constant.const_type, constant.value)
+    for variable in program.global_variables or []:
+        if getattr(variable, "initial_value", None) is None:
+            continue
+        qualifiers = set(getattr(variable, "qualifiers", None) or [])
+        if qualifiers & _CONSTANT_QUALIFIERS and "uniform" not in qualifiers:
+            if _constructor(variable.var_type) is not None:
+                values[variable.name] = (variable.var_type, variable.initial_value)
+            continue
+        if "uniform" not in qualifiers:
             continue
         known.run_expression(variable, "initial_value")
         if _constructor(variable.var_type) is None:
             continue
         entry = (variable.var_type, variable.initial_value)
         values[variable.name] = entry
-        if not _is_static(variable.initial_value):
+        if not _is_static_for_type(variable.initial_value, variable.var_type):
             computed[variable.name] = entry
     if computed:
         _Inliner(computed, target).run_program(program)
@@ -125,6 +151,20 @@ def lower_uniform_initializers(program, target) -> int:
             if getattr(v, "name", None) not in computed
         ]
     return len(computed)
+
+
+def _is_static_for_type(value, declared_type):
+    """Whether C++ statically initializes ``declared_type`` with ``value`` in both CUDA and HIP."""
+    if isinstance(value, A.ArrayLiteralNode):
+        declared = type_from_node(declared_type)
+        if declared is None:
+            return False
+        if declared.lanes == 1:
+            return len(value.elements) == 1 and _is_static_scalar(value.elements[0])
+        return len(value.elements) == declared.lanes and all(
+            _is_static_scalar(element) for element in value.elements
+        )
+    return _is_static(value)
 
 
 def _is_static(value):
@@ -191,7 +231,40 @@ def _constructor(type_node):
         return None if prefix is None else f"{prefix}{type_node.size}"
     if type_from_node(type_node) is None or getattr(type_node, "generic_args", None):
         return None
-    return type_node.name
+    alias = _SCALARS.get(type_node.name, None)
+    return type_node.name if alias is None else alias
+
+
+def _zero_literal(hub_type):
+    return A.LiteralNode(
+        _ZEROS[hub_type.kind], A.PrimitiveType(_ZERO_TYPES[hub_type.kind])
+    )
+
+
+def _constructor_arguments(declared_type, initializer):
+    """Arguments to pass to ``_constructor(declared_type)`` so brace initializers unpack cleanly."""
+    if not isinstance(initializer, A.ArrayLiteralNode):
+        return [clone(initializer)]
+    declared = type_from_node(declared_type)
+    elements = [clone(element) for element in initializer.elements]
+    if declared is None:
+        return [clone(initializer)]
+    if declared.lanes == 1:
+        if not elements:
+            return [_zero_literal(declared)]
+        if len(elements) == 1:
+            return elements
+        return [clone(initializer)]
+    if not elements:
+        return [_zero_literal(declared) for _ in range(declared.lanes)]
+    if len(elements) < declared.lanes and all(
+        (_constructed_type(element) is None or _constructed_type(element).lanes == 1)
+        for element in elements
+    ):
+        elements.extend(
+            _zero_literal(declared) for _ in range(declared.lanes - len(elements))
+        )
+    return elements
 
 
 class _Inliner:
@@ -208,25 +281,31 @@ class _Inliner:
         for function in functions:
             if isinstance(function, A.FunctionNode) and function.body is not None:
                 hidden = {p.name for p in function.parameters or []}
-                self._statement(function, "body", None, hidden)
+                self._statement(function, "body", None, hidden, frozenset())
 
     def run_expression(self, owner, field):
-        self._statement(owner, field, None, set())
+        self._statement(owner, field, None, set(), frozenset())
 
-    def _statement(self, owner, field, key, hidden):
+    def _statement(self, owner, field, key, hidden, expanding):
         node = get_child(owner, field, key)
         if isinstance(node, A.IdentifierNode):
-            if node.name in self.followers and node.name not in hidden:
-                set_child(owner, field, key, self.value(node.name))
+            if (
+                node.name in self.followers
+                and node.name not in hidden
+                and node.name not in expanding
+            ):
+                set_child(
+                    owner, field, key, self.value(node.name, expanding | {node.name})
+                )
             return
         if isinstance(node, (A.BlockNode, A.ForNode)):
             hidden = set(hidden)
         for slot in list(child_slots(node)):
-            self._statement(node, *slot, hidden)
+            self._statement(node, *slot, hidden, expanding)
         if isinstance(node, A.VariableNode):
             hidden.add(node.name)
 
-    def value(self, name):
+    def value(self, name, expanding=frozenset()):
         """The initializer of the constant ``name``, itself free of followers, as a value of its type."""
         declared_type, initializer = self.followers[name]
         spelling = _constructor(declared_type)
@@ -238,7 +317,7 @@ class _Inliner:
                 constant_name=name,
                 kind="dependent",
             )
-        holder = call(spelling, [clone(initializer)])
+        holder = call(spelling, _constructor_arguments(declared_type, initializer))
         for slot in list(child_slots(holder)):
-            self._statement(holder, *slot, set())
+            self._statement(holder, *slot, set(), expanding)
         return holder

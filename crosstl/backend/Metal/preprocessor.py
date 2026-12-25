@@ -34,7 +34,10 @@ from .alias_template_types import (
 from .argument_conversion_ranks import without_worse_conversions
 from .array_element_receivers import array_element_receiver_end, array_rank_at
 from .atomic_call_results import atomic_call_result_type
-from .atomic_handle_parameters import atomic_handle_template_names
+from .atomic_handle_parameters import (
+    atomic_handle_template_names,
+    open_pointer_template_names,
+)
 from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
@@ -96,6 +99,8 @@ from .local_aggregate_carriers import (
     local_aggregate_template_names,
 )
 from .local_lambdas import lift_local_lambdas
+from .local_template_arguments import without_local_constants
+from .lowered_member_namespaces import with_lowered_member_namespaces
 from .lowered_static_calls import name_lowered_static_calls
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
@@ -124,8 +129,8 @@ from .pending_receiver_structs import (
     final_member_lowering,
     keeps_members_for_a_later_pass,
     parameter_receiver_template_names,
-    receiver_keeps_members,
     reset_deferred_receiver_structs,
+    restarted_member_deferral,
 )
 from .pointer_conversions import explicit_conversion_type
 from .preprocessing.access_type_inference import MetalAccessTypeInferenceMixin
@@ -190,6 +195,7 @@ from .preprocessing.support import (
     _MetalTemplateStruct,
     _MetalTypeAliasBinding,
     _MLXKernelInstantiation,
+    language_feature_macros,
 )
 from .preprocessing.template_call_materialization import (
     MetalTemplateCallMaterializationMixin,
@@ -455,6 +461,9 @@ class MetalPreprocessor(
         # importer reads sources as MSL 3.1 unless the caller defines another version.
         for name, value in METAL_PREDEFINED_MACROS.items():
             self.macros.setdefault(name, Macro(name=name, replacement=value))
+        version = self.macros["__METAL_VERSION__"].replacement
+        for name, value in language_feature_macros(version).items():
+            self.macros.setdefault(name, Macro(name=name, replacement=value))
         # __has_include and __has_include_next are the shared expander's built-ins (MacroDialect.has_include):
         # #if looks the header up, and anywhere else they are refused, as Clang rejects them there.
         for name in sorted(CLANG_FEATURE_TEST_MACROS - set(HAS_INCLUDE_MACROS)):
@@ -633,10 +642,13 @@ class MetalPreprocessor(
             )
             for _round in range(_MAX_DEFERRED_RECEIVER_ROUNDS):
                 before_members = processed
-                with final_member_lowering(self):
+                with restarted_member_deferral(self):
                     processed = lower_late_member_functions(self, processed)
                 if processed == before_members:
-                    break
+                    with final_member_lowering(self):
+                        processed = lower_late_member_functions(self, processed)
+                    if processed == before_members:
+                        break
                 # A member lowered only now is a concrete caller the constrained pass has not seen: `add_helper(data,
                 # offset, value)` in `Atomic<half>::add` binds a carrier whose union needs `T`, and `make_pair<half,
                 # float>(v, 0)` in a static member of a functor names a specialization nothing else may call.
@@ -738,6 +750,7 @@ class MetalPreprocessor(
             )
             | (
                 struct_instance_parameter_template_names(self, code, templates)
+                | open_pointer_template_names(self, code, templates)
                 if simd_group_overloads
                 else set()
             )
@@ -885,7 +898,9 @@ class MetalPreprocessor(
         # call position. A context of a shorter prefix therefore answers queries
         # before its end; it is rebuilt only when a call in a newer body needs it.
         context_end = len(code)
-        namespace_visibility = self._metal_namespace_visibility(code)
+        namespace_visibility = with_lowered_member_namespaces(
+            self, self._metal_namespace_visibility(code), functions
+        )
         boolean_templates = self._find_boolean_variable_templates(code)
         # A namespace-scope explicit specialization is no overload: it replaces the
         # body of the primary it specializes once that primary is selected
@@ -1101,7 +1116,9 @@ class MetalPreprocessor(
                 self._resolve_type_aliases_at(
                     argument, context.source_type_aliases, call.argument_open
                 )
-                for argument in call.template_arguments or []
+                for argument in without_local_constants(
+                    self, code, call.span[0], call.template_arguments or []
+                )
             ]
             enabled: List[Tuple[_MetalTemplateFunction, Dict[str, str]]] = []
             saw_unrecognized_constraint = False
@@ -2218,17 +2235,13 @@ class MetalPreprocessor(
                 return None
             arg_open, explicit_template_arguments = call_suffix
             if struct_type is None:
-                if (
-                    self._receiver_has_builtin_member_type_at(
-                        code, ident, ident_start, receiver_declaration
-                    )
-                    or self._receiver_member_typedef_names_library_type(
-                        receiver_declaration, field_structs_by_name
-                    )
-                    or self._receiver_alias_names_library_type(
-                        code, receiver_declaration
-                    )
-                    or receiver_keeps_members(self, receiver_declaration)
+                if self._leaves_member_call_alone(
+                    code,
+                    ident,
+                    ident_start,
+                    receiver_declaration,
+                    member,
+                    field_structs_by_name,
                 ):
                     return None
                 arg_close = self._find_matching_delimiter(code, arg_open, "(", ")")

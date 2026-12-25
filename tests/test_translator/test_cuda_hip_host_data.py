@@ -106,3 +106,65 @@ def test_the_host_supplies_the_length_of_a_runtime_array(tmp_path, target):
     assert re.search(r"float\* o;\s*int o_length;", code), code
     assert "return a.x_length;" in code
     assert ".length(" not in code
+
+
+CUDA_CONSTANT_BRACE_VECTOR = """#include <cuda_runtime.h>
+constexpr int N = 3;
+constexpr int M = N * 2 + 1;
+constexpr float S = (float)(M) * 0.5f;
+__constant__ float2 V = {1.0f * S, 2.0f * S};
+
+extern "C" __global__ void probe(const float* fin, const int* iin, float* outp) {
+    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+    float2 w = make_float2(V.x * fin[i], V.y * fin[i]);
+    outp[i] = fin[i] * S + w.y * 16.0f + (float)(M + N) * 256.0f;
+}
+"""
+
+CUDA_PARTIAL_BRACE_VECTOR = """#include <cuda_runtime.h>
+constexpr float S = 3.5f;
+__constant__ float2 V = {1.0f * S};
+
+extern "C" __global__ void probe(const float* fin, float* outp) {
+    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+    outp[i] = V.x * fin[i] + V.y;
+}
+"""
+
+METAL_DEPENDENT_BRACE_VECTOR = """#include <metal_stdlib>
+using namespace metal;
+constant uint tile [[function_constant(0)]];
+constant float2 scale = {float(tile), 2.0f};
+
+kernel void probe(device float* outp [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    outp[i] = scale.x + scale.y;
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_brace_initialized_constant_vectors_reading_constexpr_scalars_stay_static(
+    tmp_path, target
+):
+    code = _translate(tmp_path, CUDA_CONSTANT_BRACE_VECTOR, target, "probe.cu")
+    assert "__constant__ float2 V = {" in code, code
+    assert "make_float2({" not in code, code
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_partial_and_host_dependent_brace_vectors_unpack_into_constructors(
+    tmp_path, target
+):
+    partial = _translate(tmp_path, CUDA_PARTIAL_BRACE_VECTOR, target, "partial.cu")
+    assert "make_float2({" not in partial, partial
+    assert "0.0" in partial, partial
+
+    dependent = _translate(
+        tmp_path, METAL_DEPENDENT_BRACE_VECTOR, target, "dependent.metal"
+    )
+    assert (
+        "__constant__ unsigned int tile;" in dependent
+        or "__constant__ uint tile;" in dependent
+    ), dependent
+    assert "make_float2({" not in dependent, dependent
+    assert "make_float2(" in dependent, dependent

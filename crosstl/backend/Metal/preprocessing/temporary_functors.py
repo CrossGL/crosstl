@@ -22,6 +22,7 @@ from ..static_member_constants import (
     fold_argument_static_members,
 )
 from ..template_reference_accessors import _TemplateReferenceAccessor
+from ..text_scanners import call_name_start
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
@@ -382,9 +383,7 @@ class MetalTemporaryFunctorMixin:
             None,
             raw_args,
         )
-        call_start = code.rfind(struct.name, 0, arg_open)
-        if call_start < 0:
-            call_start = arg_open
+        call_start = call_name_start(code, struct.name, arg_open)
 
         # The location costs a count over the whole unit, so it is computed only for a refusal.
         def call_location() -> Dict[str, int]:
@@ -570,9 +569,7 @@ class MetalTemporaryFunctorMixin:
             for argument in self._split_top_level_commas(raw_args)
             if argument.strip()
         ]
-        call_start = code.rfind(representative.name, 0, arg_open)
-        if call_start < 0:
-            call_start = arg_open
+        call_start = call_name_start(code, representative.name, arg_open)
 
         # The location costs a count over the whole unit, so it is computed only for a refusal.
         def call_location() -> Dict[str, int]:

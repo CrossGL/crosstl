@@ -182,14 +182,11 @@ class RustExpressionMixin:
             if user_function is not None:
                 return self.rust_user_function_call(callee, user_function, args)
 
-            memory_atomic = generate_rust_memory_atomic_call(self, func_name, args)
-            if memory_atomic is not None:
-                return memory_atomic
-            image_call = generate_rust_gpu_image_call(self, func_name, args)
-            if image_call is not None:
-                return image_call
             rust_gpu_call = (
-                generate_rust_tessellation_call(self, func_name, args)
+                generate_rust_memory_atomic_call(self, func_name, args)
+                or generate_rust_gpu_image_call(self, func_name, args)
+                or self.generate_zero_structure(func_name, args)
+                or generate_rust_tessellation_call(self, func_name, args)
                 or generate_rust_gpu_builtin_call(self, func_name, args)
                 or generate_rust_geometry_call(self, func_name, args)
                 or generate_rust_mesh_call(self, expr)

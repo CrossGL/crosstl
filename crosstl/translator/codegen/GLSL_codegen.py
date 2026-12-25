@@ -619,7 +619,7 @@ class GLSLCodeGen(
         self.stage_parameter_output_aliases = {}
         self.stage_entry_functions_by_stage = {}
         self.stage_entry_resource_parameter_aliases = {}
-        self.stage_entry_storage_pointer_bindings = {}
+        self.reset_stage_entry_workgroup_pointer_state()
         self.stage_entry_constant_value_parameter_aliases = {}
         self.stage_entry_resource_declaration_names = set()
         self.stage_entry_constant_value_cbuffer_names = set()
@@ -3100,7 +3100,7 @@ class GLSLCodeGen(
         self.current_stage_parameter_aliases = {}
         self.stage_entry_functions_by_stage = {}
         self.stage_entry_resource_parameter_aliases = {}
-        self.stage_entry_storage_pointer_bindings = {}
+        self.reset_stage_entry_workgroup_pointer_state()
         self.stage_entry_constant_value_parameter_aliases = {}
         self.stage_entry_resource_declaration_names = set()
         self.stage_entry_constant_value_cbuffer_names = set()
@@ -4307,8 +4307,7 @@ class GLSLCodeGen(
                 global_vars + stage_local_resource_vars
             )
         )
-        for node, alias in self.glsl_hoisted_shared_declarations:
-            code += self.generate_glsl_hoisted_shared_declaration(node, alias)
+        code += self.generate_glsl_shared_declarations(ast, target_stage)
 
         combined_stage_entry_names = self.combined_stage_entry_names(ast, target_stage)
         previous_enforce_concrete_glsl_types = self.enforce_concrete_glsl_types
@@ -7721,7 +7720,9 @@ class GLSLCodeGen(
                         )
                     )
                     continue
-                if binding.get("array_size") is None:
+                if binding.get("array_size") is None and not binding.get(
+                    "host_sized_extent"
+                ):
                     return None, None
                 if binding.get("element_type") != workgroup_element_type:
                     return None, None
@@ -8320,11 +8321,13 @@ class GLSLCodeGen(
                     func,
                     parameter,
                 )
+        stage_workgroup_bindings = self.glsl_stage_pointer_bindings(func, shader_type)
         if shader_type is not None:
             unresolved_workgroup_parameters = [
                 parameter
                 for parameter in param_list
                 if self.glsl_workgroup_pointer_declaration(parameter)
+                and parameter.name not in stage_workgroup_bindings
             ]
             if unresolved_workgroup_parameters:
                 parameter = unresolved_workgroup_parameters[0]
@@ -8347,9 +8350,10 @@ class GLSLCodeGen(
         image_format_parameters = {}
         image_access_parameters = {}
         resource_aliases = getattr(func, "_glsl_resource_aliases", {}) or {}
-        workgroup_pointer_aliases = (
-            getattr(func, "_glsl_workgroup_pointer_aliases", {}) or {}
-        )
+        workgroup_pointer_aliases = {
+            **stage_workgroup_bindings,
+            **(getattr(func, "_glsl_workgroup_pointer_aliases", {}) or {}),
+        }
         storage_pointer_aliases = {
             **self.glsl_global_storage_pointer_aliases,
             **(getattr(func, "_glsl_storage_pointer_aliases", {}) or {}),
@@ -9079,6 +9083,10 @@ class GLSLCodeGen(
                 self.current_type_aliases[stmt.name] = getattr(stmt, "var_type", None)
                 return ""
             if stmt.name in self.flattened_stage_variables:
+                # Its members become outputs, and expressions still read them by the type of the variable.
+                self.local_variable_types[stmt.name] = (
+                    self.local_variable_declared_type(stmt)
+                )
                 if getattr(stmt, "initial_value", None) is None:
                     return ""
                 return render_flattened_stage_output_store(
@@ -9759,9 +9767,14 @@ class GLSLCodeGen(
         backing_extent = destination_binding.get("array_size")
         if (
             proven_interval is None
-            or not isinstance(backing_extent, int)
             or proven_interval[0] < 0
-            or proven_interval[1] >= backing_extent
+            or (
+                not destination_binding.get("host_sized_extent")
+                and (
+                    not isinstance(backing_extent, int)
+                    or proven_interval[1] >= backing_extent
+                )
+            )
         ):
             rendered_offset = self.glsl_workgroup_pointer_offset_expression(
                 destination_binding

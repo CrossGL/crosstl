@@ -454,3 +454,14 @@ def next_template_head(code, position):
     heads = _template_heads(code)
     index = bisect_left(heads, position)
     return heads[index] if index < len(heads) else None
+
+
+def call_name_start(code: str, name: str, arguments_open: int) -> int:
+    """Where ``name`` stands in the statement that ends in the call with arguments at ``arguments_open``.
+
+    It is ``arguments_open`` when the statement does not spell the name, as with ``f(x)`` for ``operator()``. The rest
+    of the text is not searched, because a file can hold thousands of such calls.
+    """
+    statement = max(code.rfind(stop, 0, arguments_open) for stop in ";{}") + 1
+    start = code.rfind(name, statement, arguments_open)
+    return arguments_open if start < 0 else start
