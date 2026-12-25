@@ -83,7 +83,9 @@ def _reordering_stages(codegen, ast, target_stage):
 def invocation_reorder_extension_lines(codegen, ast, target_stage=None):
     """The ``#extension`` line a reordering ray generation stage needs; refuse a reorder in any other stage."""
     stages = _reordering_stages(codegen, ast, target_stage)
-    if not stages and any(names_glsl_hit_object(node) for node in ast.walk()):
+    if not stages and any(
+        names_glsl_hit_object(node) for node in codegen.walk_ast(ast)
+    ):
         stages = ["raygeneration"]
     if not stages:
         return []
