@@ -17210,7 +17210,7 @@ def _metal_local_constant_declaration(
     return match.group("name"), value
 
 
-def _metal_local_using_alias(
+def _metal_local_type_alias(
     preprocessor: Any,
     statement: str,
     aliases: Mapping[str, str],
@@ -17226,13 +17226,20 @@ def _metal_local_using_alias(
         cleaned,
         re.DOTALL,
     )
-    if match is None:
+    if match is not None:
+        name, written = match.group("name"), match.group("type")
+    elif re.match(r"typedef\b", cleaned):
+        parts = _metal_declared_type_and_name(cleaned[len("typedef") :].strip())
+        if parts is None:
+            return None
+        written, name = parts
+    else:
         return None
     return (
-        match.group("name"),
+        name,
         _metal_resolve_type_identifiers(
             preprocessor,
-            match.group("type"),
+            written,
             aliases=aliases,
             constants=constants,
             cache=cache,
@@ -17572,7 +17579,7 @@ def _metal_function_type_environment(
                 environment.update(field_types)
                 break
     constants: dict[str, str] = {}
-    aliases: dict[str, str] = {}
+    aliases = environment.aliases
     header = _metal_function_header(source, function)
     for type_text, name, _variadic in _metal_function_parameter_declarations(
         preprocessor,
@@ -17614,7 +17621,7 @@ def _metal_function_type_environment(
         )
     for start, end in spans:
         statement = source[start:end]
-        alias = _metal_local_using_alias(
+        alias = _metal_local_type_alias(
             preprocessor,
             statement,
             aliases,
