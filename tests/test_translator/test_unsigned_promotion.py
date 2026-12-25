@@ -61,7 +61,8 @@ def test_small_unsigned_integers_compute_as_int(tmp_path, target):
         ("directx", "int(t) - 5"),
         ("wgsl", "i32(t) - 5"),
         ("opencl", "((int)(t)) - 5"),
-        ("rust", "(t as i32) - 5"),
+        # rust-gpu extends by the sign of the target type, so the byte widens as unsigned first.
+        ("rust", "((t as u32) as i32) - 5"),
         ("mojo", "Int32(t) - 5"),
     ],
 )
