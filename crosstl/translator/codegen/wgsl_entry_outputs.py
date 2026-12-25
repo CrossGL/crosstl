@@ -37,6 +37,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import TranslationRefusal
+from .wgsl_workgroup_stages import WORKGROUP_STAGES
 
 __all__ = [
     "EntryOutputLoweringError",
@@ -82,7 +83,7 @@ def entry_output_parameters(entry_point, stage_name):
         for parameter in getattr(entry_point, "parameters", None) or []
         if _output_qualifier(parameter) is not None
     ]
-    if parameters and stage_name == "compute":
+    if parameters and stage_name in WORKGROUP_STAGES:
         raise EntryOutputLoweringError(
             f"WGSL target cannot express the {_output_qualifier(parameters[0])} "
             f"parameter {parameters[0].name} of compute entry point "

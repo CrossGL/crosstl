@@ -5,7 +5,8 @@ WGSL's specification has none of them (section 13.3.1.1). naga, the compiler of 
 - ``@builtin(barycentric)`` and ``@builtin(barycentric_no_perspective)``, ``vec3<f32>`` fragment inputs, and
   ``@location(0) @interpolate(per_vertex) c: array<vec3<f32>, 3>``, the values the three vertices wrote, after
   ``enable wgpu_per_vertex;`` (wgpu feature ``SHADER_BARYCENTRICS``);
-- ``@builtin(draw_index)``, a ``u32`` vertex input, after ``enable draw_index;`` (wgpu feature ``SHADER_DRAW_INDEX``).
+- ``@builtin(draw_index)``, a ``u32`` vertex input, after ``enable draw_index;`` (wgpu feature ``SHADER_DRAW_INDEX``);
+- mesh and task stages (:mod:`..semantics.wgsl_mesh_stages`) after ``enable wgpu_mesh_shader;``.
 
 A program that uses one names the extension at its top, so another WGSL compiler refuses it by that name.
 """
@@ -47,6 +48,9 @@ _DIRECTIVES = (
     ("@builtin(barycentric", "enable wgpu_per_vertex;"),
     ("@interpolate(per_vertex)", "enable wgpu_per_vertex;"),
     ("@builtin(draw_index)", "enable draw_index;"),
+    ("@builtin(mesh_task_size)", "enable wgpu_mesh_shader;"),
+    ("@builtin(primitive_count)", "enable wgpu_mesh_shader;"),
+    ("@per_primitive", "enable wgpu_mesh_shader;"),
 )
 
 

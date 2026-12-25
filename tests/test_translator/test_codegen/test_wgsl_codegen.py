@@ -3226,8 +3226,6 @@ def test_wgsl_packed_dot4add_requires_three_arguments():
         "geometry",
         "tessellation_control",
         "tessellation_evaluation",
-        "mesh",
-        "task",
         "ray_generation",
     ),
 )

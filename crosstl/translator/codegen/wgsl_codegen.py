@@ -183,6 +183,7 @@ from .wgsl_vector_initializers import (
 )
 from .wgsl_workgroup_locals import hoist_workgroup_locals
 from .wgsl_workgroup_size_inputs import lower_workgroup_size_inputs
+from .wgsl_workgroup_stages import WORKGROUP_INPUT_BUILTINS, WORKGROUP_STAGES
 
 
 class WGSLAggregateInitializerError(ValueError):
@@ -240,15 +241,11 @@ class WGSLCodeGen(
 ):
     """Generate WebGPU WGSL output from CrossGL ASTs."""
 
-    SUPPORTED_STAGE_NAMES = {"vertex", "fragment", "compute"}
+    SUPPORTED_STAGE_NAMES = {"vertex", "fragment", *WORKGROUP_STAGES}
     UNSUPPORTED_STAGE_NAMES = {
         "geometry",
         "tessellation_control",
         "tessellation_evaluation",
-        "mesh",
-        "task",
-        "amplification",
-        "object",
         "ray_generation",
         "raygen",
         "ray_intersection",
@@ -481,17 +478,9 @@ class WGSLCodeGen(
             "subgroup_invocation_id",
             "subgroup_size",
         },
-        "compute": {
-            "global_invocation_id",
-            "local_invocation_id",
-            "local_invocation_index",
-            "num_subgroups",
-            "num_workgroups",
-            "subgroup_id",
-            "subgroup_invocation_id",
-            "subgroup_size",
-            "workgroup_id",
-        },
+        "compute": WORKGROUP_INPUT_BUILTINS,
+        "mesh": WORKGROUP_INPUT_BUILTINS | {"draw_index"},
+        "task": WORKGROUP_INPUT_BUILTINS | {"draw_index"},
     }
     RESOURCE_TYPE_NAMES = {
         "image1d",

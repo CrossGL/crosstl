@@ -67,6 +67,7 @@ from ..union_word_views import split_unions_after_pointers
 from ..vertex_input_positions import attribute_vertex_input_positions
 from ..wave_operation_helpers import lower_missing_wave_operations
 from ..webgl_interface_blocks import split_webgl_interface_blocks
+from ..wgsl_mesh_stages import lower_wgsl_mesh_stages
 from ..wgsl_ray_queries import lower_ray_queries
 
 __all__ = ["run"]
@@ -127,6 +128,7 @@ def run(program, report, entry_point=None) -> None:
     raise_glsl_geometry_streams(program, report.target)
     raise_glsl_mesh_stages(program, report.target)
     declare_task_payload_storage(program, report.target)
+    lower_wgsl_mesh_stages(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
     read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)

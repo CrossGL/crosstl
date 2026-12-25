@@ -156,6 +156,8 @@ class WGSLGlobalDeclarationMixin:
             )
         elif qualifier_names & WORKGROUP_QUALIFIERS:
             address_space = "workgroup"
+        elif "task_payload" in qualifier_names:
+            address_space = "task_payload"
         self.require_atomic_address_space(
             None, node.name, node.var_type, address_space, access
         )

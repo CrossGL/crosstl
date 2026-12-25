@@ -74,8 +74,9 @@ from .stage_varyings import stages as _stages
 __all__ = ["GlslMeshStageUnsupportedError", "raise_glsl_mesh_stages"]
 
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
-# Slang declares mesh and task stages as HLSL does (out vertices/indices/primitives, DispatchMesh).
-_TARGETS = _HLSL_TARGETS | {"metal", "slang"}
+# Slang declares mesh and task stages as HLSL does (out vertices/indices/primitives, DispatchMesh), and WGSL output is
+# written from that form (:mod:`.wgsl_mesh_stages`).
+_TARGETS = _HLSL_TARGETS | {"metal", "slang", "wgsl", "webgpu"}
 # rust-gpu output writes a mesh stage from the same form; it declares a task payload as SPIR-V does.
 _MESH_TARGETS = _TARGETS | {"rust"}
 _TASK_STAGES = frozenset({"task", "amplification", "object"})

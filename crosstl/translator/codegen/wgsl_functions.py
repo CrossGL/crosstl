@@ -17,6 +17,7 @@ from .wgsl_stage_io import (
     with_interpolation,
 )
 from .wgsl_subgroup_operations import wgsl_wave_builtin_inputs
+from .wgsl_workgroup_stages import WORKGROUP_STAGES
 
 
 class WGSLFunctionMixin:
@@ -229,7 +230,7 @@ class WGSLFunctionMixin:
         if not referenced and not workgroup_size_references:
             return ()
 
-        if workgroup_size_references and stage_name != "compute":
+        if workgroup_size_references and stage_name not in WORKGROUP_STAGES:
             raise WGSLRefusal(
                 "WGSL target does not support gl_WorkGroupSize outside compute stages"
             )
@@ -303,7 +304,7 @@ class WGSLFunctionMixin:
             )
 
         barrier_calls = self.function_barrier_call_names(function)
-        if barrier_calls and self._current_stage_name != "compute":
+        if barrier_calls and self._current_stage_name not in WORKGROUP_STAGES:
             raise WGSLRefusal(
                 "WGSL target does not support barrier() inside helper function "
                 f"{function.name}, which is not reached only from compute entry "
