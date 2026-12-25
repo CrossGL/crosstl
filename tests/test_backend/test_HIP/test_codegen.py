@@ -18594,27 +18594,6 @@ class TestHipCodeGen:
         ("name", "records", "helpers", "body", "feature"),
         [
             (
-                "nontrivial-default-constructor",
-                "class State { public: int value; State(): value(7) {} };",
-                "",
-                "State state; output[0]=state.value;",
-                "default constructor",
-            ),
-            (
-                "nontrivial-value-constructor",
-                "class State { public: int value; State(int v): value(v*2) {} };",
-                "",
-                "State state(input[0]); output[0]=state.value;",
-                "constructor",
-            ),
-            (
-                "default-member-initializer",
-                "struct State { int value=11; };",
-                "",
-                "State state; output[0]=state.value;",
-                "default member initializer",
-            ),
-            (
                 "nontrivial-copy-constructor",
                 "class State { public: int value; State(): value(0) {} "
                 "State(const State& other): value(other.value+1) {} };",
@@ -18824,7 +18803,7 @@ class TestHipCodeGen:
                     "State left{input[0]}; State right{input[1]}; "
                     "output[0]=left+right;",
                 ),
-                "record operator",
+                None,
             ),
             (
                 "free-equality",
@@ -18835,7 +18814,7 @@ class TestHipCodeGen:
                     "State left{input[0]}; State right{input[1]}; "
                     "output[0]=(left==right) ? 1 : 0;",
                 ),
-                "record operator",
+                None,
             ),
             (
                 "member-compound-plus",
@@ -18846,7 +18825,7 @@ class TestHipCodeGen:
                     "State left{input[0]}; State right{input[1]}; left+=right; "
                     "output[0]=left.value;",
                 ),
-                "overloaded operator",
+                None,
             ),
             (
                 "free-compound-plus",
@@ -18857,7 +18836,7 @@ class TestHipCodeGen:
                     "State left{input[0]}; State right{input[1]}; left+=right; "
                     "output[0]=left.value;",
                 ),
-                "record operator",
+                None,
             ),
             (
                 "member-subscript",
@@ -18867,7 +18846,7 @@ class TestHipCodeGen:
                     "",
                     "State state{{input[0],input[1]}}; " "output[0]=state[input[2]&1];",
                 ),
-                "overloaded operator",
+                None,
             ),
             (
                 "const-member-subscript",
@@ -18878,7 +18857,7 @@ class TestHipCodeGen:
                     "const State state{{input[0],input[1]}}; "
                     "output[0]=state[input[2]&1];",
                 ),
-                "overloaded operator",
+                None,
             ),
             (
                 "call-operator",
@@ -18888,7 +18867,7 @@ class TestHipCodeGen:
                     "",
                     "State state{input[0]}; output[0]=state(input[1]);",
                 ),
-                "overloaded operator",
+                None,
             ),
             (
                 "unsigned-bitfield",
@@ -19041,6 +19020,70 @@ class TestHipCodeGen:
                 ),
                 None,
             ),
+            (
+                "nontrivial-default-constructor",
+                hip_record_probe_source(
+                    "class State { public: int value; State(): value(7) {} };",
+                    "",
+                    "State state; output[0]=state.value;",
+                ),
+                None,
+            ),
+            (
+                "nontrivial-value-constructor",
+                hip_record_probe_source(
+                    "class State { public: int value; State(int v): value(v*2) {} };",
+                    "",
+                    "State state(input[0]); output[0]=state.value;",
+                ),
+                None,
+            ),
+            (
+                "default-member-initializer",
+                hip_record_probe_source(
+                    "struct State { int value=11; };",
+                    "",
+                    "State state; output[0]=state.value;",
+                ),
+                None,
+            ),
+            (
+                "custom-assignment",
+                (
+                    "struct State { int value; State& operator=(const State& other) "
+                    "{ value=other.value+1; return *this; } }; "
+                    "__global__ void probe(int* output) { State left{1}; "
+                    "State right{2}; left=right; output[0]=left.value; }"
+                ),
+                None,
+            ),
+            (
+                "overloaded-plus",
+                (
+                    "struct State { int value; int operator+(int other) const "
+                    "{ return value+other+1; } }; __global__ void probe(int* output) "
+                    "{ State state{1}; output[0]=state+1; }"
+                ),
+                None,
+            ),
+            (
+                "nested-default-constructor",
+                (
+                    "class Inner { public: int value; Inner(): value(9) {} }; "
+                    "struct Outer { Inner item; }; __global__ void probe(int* output) "
+                    "{ Outer state; output[0]=state.item.value; }"
+                ),
+                None,
+            ),
+            (
+                "partial-default-member",
+                (
+                    "struct State { int left; int right=9; }; "
+                    "__global__ void probe(int* output) { State state{1}; "
+                    "output[0]=state.right; }"
+                ),
+                None,
+            ),
         ],
     )
     def test_native_valid_record_operator_and_layout_semantics(
@@ -19156,14 +19199,6 @@ class TestHipCodeGen:
                 "destructor",
             ),
             (
-                "custom-assignment",
-                "struct State { int value; State& operator=(const State& other) "
-                "{ value=other.value+1; return *this; } }; "
-                "__global__ void probe(int* output) { State left{1}; "
-                "State right{2}; left=right; output[0]=left.value; }",
-                "assignment operator",
-            ),
-            (
                 "implicit-conversion-variable",
                 "class State { public: int value; operator int() const "
                 "{ return value+1; } }; __global__ void probe(int* output) "
@@ -19186,13 +19221,6 @@ class TestHipCodeGen:
                 "conversion operator",
             ),
             (
-                "overloaded-plus",
-                "struct State { int value; int operator+(int other) const "
-                "{ return value+other+1; } }; __global__ void probe(int* output) "
-                "{ State state{1}; output[0]=state+1; }",
-                "overloaded operator",
-            ),
-            (
                 "derived-return",
                 "struct Base { int value; }; struct Derived : Base { int extra; }; "
                 "Base make(Derived value) { return value; } "
@@ -19207,20 +19235,6 @@ class TestHipCodeGen:
                 "Derived state; state.value=2; state.extra=3; "
                 "base=state; output[0]=base.value; }",
                 "derived-to-base assignment",
-            ),
-            (
-                "nested-default-constructor",
-                "class Inner { public: int value; Inner(): value(9) {} }; "
-                "struct Outer { Inner item; }; __global__ void probe(int* output) "
-                "{ Outer state; output[0]=state.item.value; }",
-                "default constructor",
-            ),
-            (
-                "partial-default-member",
-                "struct State { int left; int right=9; }; "
-                "__global__ void probe(int* output) { State state{1}; "
-                "output[0]=state.right; }",
-                "default member initializer",
             ),
             (
                 "inherited-function-style-conversion",
@@ -19546,7 +19560,7 @@ class TestHipCodeGen:
                     "State state{input[0]}; State& alias=identity(state); "
                     "alias.value+=input[1]; output[0]=state.value;",
                 ),
-                "non-const record reference",
+                None,
             ),
             (
                 "nested-reference-parameter",

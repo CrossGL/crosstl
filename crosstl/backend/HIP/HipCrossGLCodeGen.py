@@ -694,7 +694,11 @@ class HipToCrossGLConverter(
         )
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
-        lower_hip_struct_methods(ast_node, self.refuse_import)
+        lower_hip_struct_methods(
+            ast_node,
+            self.refuse_import,
+            self.collect_generated_matrix_helper_types(ast_node),
+        )
         hoist_static_locals_of_statements(ast_node, self.refuse_import)
         construct_unions_of_statements(
             ast_node, source_identifier_names(ast_node), self.CONSTANT_QUALIFIERS

@@ -211,6 +211,22 @@ class HipRecordMixin:
                     self.advance()
                 continue
 
+            if self.match("IDENTIFIER") and self.current_token.value == "friend":
+                start = self.pos
+                self.advance()
+                try:
+                    member = self.parse_simple_function()
+                except SyntaxError:
+                    member = None
+                if member is None or member.body is None:
+                    self.pos = start
+                    self.current_token = self.tokens[start]
+                    skip_member()
+                else:
+                    member.is_record_friend = True
+                    members.append(member)
+                continue
+
             if self.match("STRUCT"):
                 member = self.parse_struct()
                 members.extend(member if isinstance(member, list) else [member])
@@ -458,16 +474,23 @@ class HipRecordMixin:
         self.consume("RPAREN")
         self.skip_newlines()
         self.skip_post_function_qualifiers()
-        self.skip_constructor_initializer_list()
+        initializers = self.parse_member_initializers()
 
         body = None
         if self.match("LBRACE"):
             body = self.parse_block()
+        elif self.match("ASSIGN"):
+            self.advance()
+            body = [] if self.current_token.value == "default" else None
+            self.advance()
+            if self.match("SEMICOLON"):
+                self.advance()
         elif self.match("SEMICOLON"):
             self.advance()
 
         constructor = FunctionNode("", function_name, params, body, list(qualifiers))
         constructor.record_owner = class_name
+        constructor.member_initializers = initializers
         constructor.is_record_constructor = not destructor
         constructor.is_record_destructor = destructor
         return constructor
