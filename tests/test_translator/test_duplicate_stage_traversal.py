@@ -24,9 +24,6 @@ from crosstl.translator.semantics.rewrite import (
     get_child,
     set_child,
 )
-from crosstl.translator.semantics.sampler_states import (
-    FixedSamplerStateUnsupportedError,
-)
 from tests.stage_entry_helpers import translate_each_entry
 
 SOURCE = """shader DuplicateStages {
@@ -106,14 +103,18 @@ def test_a_fixed_sampler_in_a_later_block_is_written_as_fetches_on_webgl(tmp_pat
     assert "texelFetch" not in plain
 
 
-def test_a_fixed_sampler_that_picks_a_level_is_refused_on_webgl(tmp_path):
+def test_a_fixed_sampler_that_picks_a_level_is_bound_on_webgl(tmp_path):
     path = tmp_path / "duplicate_stages.cgl"
     path.write_text(
         SOURCE.replace("filter::linear", "filter::linear, mip_filter::linear"),
         encoding="utf-8",
     )
-    with pytest.raises(FixedSamplerStateUnsupportedError):
-        translate_each_entry(path, "webgl")
+    records = [
+        record
+        for code in translate_each_entry(path, "webgl").values()
+        for record in parse_fixed_sampler_contract(code)
+    ]
+    assert [record["state"]["mip_filter"] for record in records] == ["linear"]
 
 
 @pytest.mark.parametrize("backend", ["directx", "vulkan", "opengl"])

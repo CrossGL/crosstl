@@ -270,3 +270,37 @@ def test_metal_template_sizeof_translates_directly(tmp_path, backend):
     assert "sizeof" not in code
     returns = sorted(_values(line) for line in _lines(code, "100u") if "return" in line)
     assert returns == METAL_TEMPLATE_SIZES
+
+
+STRUCTURES = """#include <metal_stdlib>
+using namespace metal;
+struct Pair { float3 a; float b; };
+struct Packed { packed_float3 a; float b; };
+struct Small { half a; uchar b; bool c; };
+struct Nest { Small s[3]; Pair p; char t; };
+struct Mat { float3x3 m; uint k; };
+struct Vecs { half3 h; uchar3 u; short2 s; ulong l; };
+template<typename T> uint bytes(T value) { return uint(sizeof(T)); }
+kernel void probe(device uint* results [[buffer(0)]]) {
+    results[0] = sizeof(Pair);
+    results[1] = sizeof(Packed);
+    results[2] = sizeof(Small);
+    results[3] = sizeof(Nest);
+    results[4] = sizeof(Mat);
+    results[5] = sizeof(Vecs);
+    Pair pair;
+    pair.b = 1.0f;
+    results[6] = bytes(pair);
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ("metal", "directx", "wgsl", "cuda"))
+def test_structures_have_the_size_that_msl_gives_them(tmp_path, backend):
+    code = _translate(tmp_path, STRUCTURES, backend, suffix=".metal")
+    stored = re.findall(r"results\[\d\] = (?:u32\()?(\d+)", code)
+    # MSL aligns a three-component vector as one of four, and a packed one as its component.
+    assert stored[:6] == ["32", "16", "4", "64", "64", "24"]
+    size = "sizeof(Pair)" if backend == "metal" else "32"
+    returned = [line for line in code.splitlines() if "return " in line]
+    assert any(f"({size})" in line for line in returned), returned

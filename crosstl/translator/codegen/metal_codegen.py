@@ -603,8 +603,14 @@ class MetalCodeGen(
             "WaveMultiPrefixBitXor",
         }
     )
-    METAL_WAVE_NUMERIC_COMPONENT_TYPES = {"float", "half", "int", "uint"}
-    METAL_WAVE_INTEGER_COMPONENT_TYPES = {"int", "uint"}
+    # The element types that ``metal_simdgroup`` and ``metal_quadgroup`` enable their functions for.
+    METAL_WAVE_INTEGER_COMPONENT_TYPES = frozenset(
+        {"int", "uint", "short", "ushort", "char", "uchar"}
+    )
+    METAL_WAVE_NUMERIC_COMPONENT_TYPES = METAL_WAVE_INTEGER_COMPONENT_TYPES | {
+        "float",
+        "half",
+    }
     METAL_GLSL_SUBGROUP_LANE_BUILTINS = {
         "gl_SubgroupInvocationID": (
             "thread_index_in_simdgroup",
@@ -2790,7 +2796,16 @@ class MetalCodeGen(
             literal_type_name = self.type_name_string(
                 getattr(expr, "literal_type", None)
             )
-            if literal_type_name in {"bool", "int", "uint", "float", "half"}:
+            if literal_type_name in {
+                "bool",
+                "int",
+                "uint",
+                "int64_t",
+                "uint64_t",
+                "half",
+                "float",
+                "double",
+            }:
                 return literal_type_name
             value = getattr(expr, "value", None)
             if isinstance(value, float):

@@ -353,9 +353,22 @@ def test_gles_keeps_version_first_above_the_fixed_sampler_record(tmp_path):
     _validate_glsl(tmp_path, glsl)
 
 
-def test_webgl_still_refuses_fixed_sampler_state(tmp_path):
-    with pytest.raises(FixedSamplerStateUnsupportedError):
+def test_webgl_binds_a_sampler_without_a_border(tmp_path):
+    with pytest.raises(FixedSamplerStateUnsupportedError, match="address no border"):
         _translate(tmp_path, SAMPLERS, "webgl")
+    source = SAMPLERS.replace("clamp_to_border", "clamp_to_edge")
+    webgl = _translate(tmp_path, source, "webgl")
+    states = {
+        uniform["uniform"]: record["state"]
+        for record in parse_fixed_sampler_contract(webgl)
+        for uniform in record["uniforms"]
+    }
+    assert "mirrored_repeat" in {
+        value for state in states.values() for value in map(str, state.values())
+    }
+    for uniform in states:
+        assert re.search(rf"uniform \w+ {uniform};", webgl)
+    _validate_glsl(tmp_path, webgl)
 
 
 KEYWORD_NAMED_SAMPLER = """#include <metal_stdlib>

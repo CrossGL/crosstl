@@ -18,21 +18,23 @@ from copy import deepcopy
 
 from .. import ast as A
 from ..codegen.glsl_block_layout import (
+    STD140_LAYOUT,
     STD430_LAYOUT,
     HlslLayoutError,
     block_array_stride,
+    block_size,
     block_struct_placements,
     crossgl_struct_layout_type,
 )
-from .block_buffers import _array_use, _is_std430_block
+from .block_buffers import _BLOCK, _array_use, _is_std430_block
 from .hub_types import iter_functions, iter_structs
 from .member_placements import _sized, _Structs
 from .static_locals import _declared_names, _fresh_name
 from .storage_blocks import _ends_in_runtime_array, _parents, _replace, _walk
 
-__all__ = ["block_of_tail", "split_block_tails"]
+__all__ = ["block_of_tail", "settle_std140_blocks", "split_block_tails"]
 
-TARGETS = frozenset({"mojo", "rust"})
+TARGETS = frozenset({"mojo", "rust", "webgl"})
 _TAIL = "tail_of_block"
 
 
@@ -69,20 +71,65 @@ def split_block_tails(program, target) -> int:
     return split
 
 
-def _first_element(program, struct):
-    """How many elements of the runtime array would fit before it, or ``None`` when no whole number would."""
+def _layout_type(program, struct):
+    """The layout of the block ``struct``, a runtime array of which counts as one element."""
     layouts = _Structs(program)
     members = [
         (item[0], _sized(item[1]), *item[2:])
         for item in layouts.tuples(struct.members, True)
     ]
-    try:
-        layout_type = crossgl_struct_layout_type(
-            struct.name,
-            members,
-            lambda name: layouts.members(name, True),
-            (struct.name,),
+    return crossgl_struct_layout_type(
+        struct.name,
+        members,
+        lambda name: layouts.members(name, True),
+        (struct.name,),
+    )
+
+
+def _layouts_agree(layout_type):
+    """Whether std140 and std430 place every scalar in ``layout_type`` at the same byte."""
+    kind = layout_type.kind
+    if kind == "struct":
+        std140, std430 = (
+            block_struct_placements(layout_type, layout)
+            for layout in (STD140_LAYOUT, STD430_LAYOUT)
         )
+        return (
+            std140[1] == std430[1]
+            and all(a.offset == b.offset for a, b in zip(std140[0], std430[0]))
+            and all(_layouts_agree(member) for _name, member in layout_type.members)
+        )
+    if kind == "array":
+        return block_array_stride(layout_type, STD140_LAYOUT) == block_array_stride(
+            layout_type, STD430_LAYOUT
+        ) and _layouts_agree(layout_type.element)
+    return block_size(layout_type, STD140_LAYOUT) == block_size(
+        layout_type, STD430_LAYOUT
+    )
+
+
+def settle_std140_blocks(program, target) -> None:
+    """Mark the std140 storage blocks that std430 lays out in the same way as std430 blocks, which more passes take."""
+    if target != "webgl" or not isinstance(program, A.ShaderNode):
+        return
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    for variable in program.global_variables or []:
+        block = next((a for a in variable.attributes or [] if a.name == _BLOCK), None)
+        named = [getattr(a, "name", None) for a in getattr(block, "arguments", [])]
+        struct = structs.get(getattr(variable.var_type, "name", None))
+        if named != [STD140_LAYOUT] or struct is None:
+            continue
+        try:
+            if _layouts_agree(_layout_type(program, struct)):
+                block.arguments = [A.IdentifierNode(STD430_LAYOUT)]
+        except HlslLayoutError:
+            continue
+
+
+def _first_element(program, struct):
+    """How many elements of the runtime array would fit before it, or ``None`` when no whole number would."""
+    try:
+        layout_type = _layout_type(program, struct)
         placements, _size = block_struct_placements(
             layout_type, STD430_LAYOUT, root=True
         )

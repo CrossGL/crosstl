@@ -60,12 +60,18 @@ class MetalLocalAggregateMixin:
                 struct_node,
                 "base classes cannot be represented by aggregate hoisting",
             )
-        if getattr(struct_node, "alignas", None) or getattr(
-            struct_node, "attributes", None
+        if getattr(struct_node, "attributes", None):
+            raise self.local_aggregate_error(
+                struct_node,
+                "aggregate attributes would be lost during hoisting",
+            )
+        if (
+            self.metal_alignment_specifier_value(getattr(struct_node, "alignas", None))
+            is None
         ):
             raise self.local_aggregate_error(
                 struct_node,
-                "aggregate alignment or attributes would be lost during hoisting",
+                "aggregate alignment does not fold to a power of two",
             )
         if getattr(struct_node, "type_aliases", None):
             raise self.local_aggregate_error(
@@ -385,6 +391,14 @@ class MetalLocalAggregateMixin:
             native_storage_alignment = max(
                 layout[1] for _member, _source_type, layout in member_layouts
             )
+        # ``struct alignas(16) S`` keeps its alignment as ``@metal_alignas(16)``, as at program scope.
+        declared_alignment = self.metal_alignment_specifier_value(
+            getattr(struct_node, "alignas", None)
+        )
+        if declared_alignment:
+            native_storage_alignment = max(
+                native_storage_alignment or 0, declared_alignment
+            )
 
         layout_contract = None
         if getattr(struct_node, "aggregate_kind", None) == "union":
@@ -392,6 +406,15 @@ class MetalLocalAggregateMixin:
                 struct_node, rendered_members, member_layouts
             )
 
+        if all(layout is not None for _member, _type, layout in member_layouts):
+            layout = self.local_aggregate_layout(
+                struct_node,
+                [layout for _member, _type, layout in member_layouts],
+                declared_alignment,
+            )
+            self.local_aggregate_layouts[canonical_name] = layout
+            if layout_contract is not None:
+                layout_contract = layout
         self.local_aggregate_declaration_keys[key] = canonical_name
         self.local_aggregate_declarations.append(
             {
@@ -407,6 +430,19 @@ class MetalLocalAggregateMixin:
         self.struct_member_types[canonical_name] = member_types
         self.struct_member_name_maps[canonical_name] = member_names
         return canonical_name
+
+    def local_aggregate_layout(self, struct_node, layouts, declared_alignment):
+        """``(size, alignment)`` of a block-scope structure or union whose members have ``layouts``."""
+        if getattr(struct_node, "aggregate_kind", None) == "union":
+            size, alignment = union_layout(layouts)
+        else:
+            size, alignment = 0, 1
+            for member_size, member_alignment in layouts:
+                size = self.align_metal_layout_offset(size, member_alignment)
+                size += member_size
+                alignment = max(alignment, member_alignment)
+        alignment = max(alignment, declared_alignment)
+        return self.align_metal_layout_offset(max(size, 1), alignment), alignment
 
     def local_union_layout_contract(
         self, struct_node, rendered_members, member_layouts
