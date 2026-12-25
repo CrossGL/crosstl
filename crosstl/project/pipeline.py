@@ -78,6 +78,7 @@ from crosstl.backend.Metal.member_lowering_layers import (
     lower_members_with_late_specializations,
 )
 from crosstl.backend.Metal.mpp_matmul2d import lower_matmul2d_operations
+from crosstl.backend.Metal.name_patterns import any_name
 from crosstl.backend.Metal.orphaned_explicit_specializations import (
     prune_orphaned_explicit_specializations,
 )
@@ -21431,9 +21432,7 @@ def _unresolved_metal_template_type_records(
             declaration_spans,
         )
     masked_source = _masked_metal_non_code_text(source)
-    names_pattern = "|".join(
-        re.escape(name) for name in sorted(declarations_by_name, key=len, reverse=True)
-    )
+    names_pattern = any_name(sorted(declarations_by_name, key=len, reverse=True))
     if not names_pattern:
         return []
 
@@ -22060,9 +22059,7 @@ def _unmaterialized_metal_template_functor_records(
     declarations_by_name = {
         declaration.name: declaration for declaration in declarations
     }
-    names_pattern = "|".join(
-        re.escape(name) for name in sorted(declarations_by_name, key=len, reverse=True)
-    )
+    names_pattern = any_name(sorted(declarations_by_name, key=len, reverse=True))
     if not names_pattern:
         return []
 

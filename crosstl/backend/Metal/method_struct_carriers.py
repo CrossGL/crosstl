@@ -28,6 +28,7 @@ import re
 from typing import Any, Sequence
 
 from .member_lowering_layers import lower_members_with_late_specializations
+from .name_patterns import any_name
 from .preprocessing.support import MetalStructMethodError
 
 _STRUCT_KEYWORD_RE = re.compile(r"\b(?:struct|class)\b")
@@ -73,9 +74,7 @@ def method_struct_template_uses(
     if not method_structs:
         return {}
     masked = preprocessor._mask_comments_and_literals(code)
-    use_re = re.compile(
-        r"\b(" + "|".join(re.escape(name) for name in method_structs) + r")\s*<"
-    )
+    use_re = re.compile(r"\b(" + any_name(method_structs) + r")\s*<")
     uses: dict[str, set[str]] = {}
     for template in templates:
         parameters = [name for name in template.template_parameters if name]

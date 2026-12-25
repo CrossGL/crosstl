@@ -9,6 +9,7 @@ from ..MetalAst import (
     ConstantBufferNode,
     StructNode,
 )
+from ..name_patterns import any_name
 from ..nested_template_structs import is_unusable_nested_template_struct
 from .support import (
     MetalStaticConstantResolutionError,
@@ -273,9 +274,7 @@ class MetalStructDeclarationMixin:
         if not plain:
             return declared_type
         pattern = re.compile(
-            r"(?<![\w:.])(?:"
-            + "|".join(re.escape(name) for name in sorted(plain))
-            + r")(?![\w:])"
+            r"(?<![\w:.])(?:" + any_name(sorted(plain)) + r")(?![\w:])"
         )
         for _ in range(self._ALIAS_ARGUMENT_LIMIT):
             substituted = pattern.sub(
@@ -309,9 +308,7 @@ class MetalStructDeclarationMixin:
             getattr(struct_node, "qualified_name", None) or struct_node.name
         )
         pattern = re.compile(
-            r"(?<![\w:.])(?:"
-            + "|".join(re.escape(name) for name in sorted(alias_names))
-            + r")(?![\w:])"
+            r"(?<![\w:.])(?:" + any_name(sorted(alias_names)) + r")(?![\w:])"
         )
         previous_context = self.current_type_resolution_context
         self.current_type_resolution_context = member

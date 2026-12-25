@@ -33,6 +33,7 @@ from .integral_constant_locals import (
     integral_constant_local_atoms,
     resolve_static_member_template_arguments,
 )
+from .name_patterns import any_name
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .preprocessor import MetalPreprocessor
@@ -129,10 +130,7 @@ def materialized_construction_pattern(
         and _integral_constant_parts(preprocessor, name) is not None
     )
     pattern = (
-        re.compile(
-            rf"(?<![\w:.])(?P<type>{'|'.join(re.escape(name) for name in names)})"
-            r"\s*\{\s*\}"
-        )
+        re.compile(rf"(?<![\w:.])(?P<type>{any_name(names)})" r"\s*\{\s*\}")
         if names
         else None
     )
@@ -372,7 +370,7 @@ def _atoms(
             continue
         atoms.append((match.start(), match.end(), match.group("type")))
     if parameter_types:
-        names = "|".join(re.escape(name) for name in sorted(parameter_types))
+        names = any_name(sorted(parameter_types))
         for match in re.finditer(rf"(?<![\w.])(?:{names})\b", masked):
             if _is_member_or_scope_operand(masked, match.start()):
                 continue

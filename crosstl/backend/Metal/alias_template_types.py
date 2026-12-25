@@ -29,6 +29,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
+from .name_patterns import any_name
 from .struct_member_types import StructMemberTypes
 
 __all__ = [
@@ -259,7 +260,7 @@ def expand_alias_template_types(
         # `constant ::lib::array<T>` qualifies the name globally: a keyword is no scope.
         r"(?!(?:constant|const|device|thread|threadgroup|typename|volatile|return)\b)"
         r"(?P<qualifier>(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*)"
-        rf"(?P<name>{'|'.join(re.escape(name) for name in names)})\s*<"
+        rf"(?P<name>{any_name(names)})\s*<"
     )
     pieces: list[str] = []
     position = 0

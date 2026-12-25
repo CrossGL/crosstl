@@ -17,6 +17,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from .name_patterns import any_name
+
 _ALIAS_HEAD_RE = re.compile(r"\s*using\s+(?P<name>[A-Za-z_]\w*)\s*=")
 _REFERENCE_RE_CACHE: dict[tuple[str, ...], re.Pattern[str]] = {}
 _MAX_EXPANSION_ROUNDS = 8
@@ -106,7 +108,7 @@ def _reference_pattern(names: Sequence[str]) -> re.Pattern[str]:
             # `constant ::lib::array<T>` qualifies the name globally: a keyword is no scope.
             r"(?!(?:constant|const|device|thread|threadgroup|typename|volatile|return)\b)"
             r"(?P<qualifier>(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*)"
-            rf"(?P<name>{'|'.join(re.escape(name) for name in names)})\s*<"
+            rf"(?P<name>{any_name(names)})\s*<"
         )
         _REFERENCE_RE_CACHE[key] = pattern
     return pattern

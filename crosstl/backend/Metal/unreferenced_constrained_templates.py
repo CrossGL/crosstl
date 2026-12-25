@@ -59,6 +59,8 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Tuple
 
+from .name_patterns import any_name
+
 __all__ = [
     "names_library",
     "per_type_template_names",
@@ -148,9 +150,7 @@ def _concrete_overload_mentions(
             )
     if not overloads:
         return found
-    call = re.compile(
-        rf"(?<![\w$.])(?P<name>{'|'.join(map(re.escape, sorted(overloads)))})\s*\("
-    )
+    call = re.compile(rf"(?<![\w$.])(?P<name>{any_name(sorted(overloads))})\s*\(")
     reached = set(preprocessor._reachable_function_spans(code, spans) or ())
     for function in functions:
         if function.span not in reached:
@@ -185,9 +185,7 @@ def _library_mentions(
         return set()
     spans = sorted(tuple(template.span) for template in templates)
     visibility = preprocessor._metal_namespace_visibility(code)
-    call = re.compile(
-        rf"(?<![\w$.:])(?<!->)(?P<name>{'|'.join(map(re.escape, names))})\s*\("
-    )
+    call = re.compile(rf"(?<![\w$.:])(?<!->)(?P<name>{any_name(names)})\s*\(")
     return {
         match.start()
         for match in call.finditer(masked)
@@ -304,9 +302,7 @@ def _never_selected_overloads(
     primaries -= instantiated
     if not primaries:
         return set()
-    dormant = re.compile(
-        rf"(?<![\w:])(?:{'|'.join(map(re.escape, sorted(primaries)))})\s*<"
-    )
+    dormant = re.compile(rf"(?<![\w:])(?:{any_name(sorted(primaries))})\s*<")
     found: dict[Span, str] = {}
     candidates = []
     for template in templates:
@@ -328,7 +324,7 @@ def _never_selected_overloads(
         for template in candidates
         if names
         and re.search(
-            rf"(?<![\w.])(?:{'|'.join(map(re.escape, sorted(names)))})\s*\(",
+            rf"(?<![\w.])(?:{any_name(sorted(names))})\s*\(",
             masked[template.body_start : template.span[1]],
         )
     }

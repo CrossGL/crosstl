@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 from typing import Any, Sequence
 
+from .name_patterns import any_name
+
 __all__ = ["without_local_constants"]
 
 
@@ -26,7 +28,7 @@ def without_local_constants(
         return list(arguments)
     declared = re.compile(
         r"\b(?:const|constexpr)\b[^;{}()]*?\b(?:"
-        + "|".join(re.escape(name) for name in sorted(names))
+        + any_name(sorted(names))
         + r")\s*(?:=|\{)"
     )
     if declared.search(code, 0, position) is None:

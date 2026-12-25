@@ -13,6 +13,7 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from .function_arguments import names_function_argument
+from .name_patterns import any_name
 
 __all__ = ["materialize_passed_functions"]
 
@@ -23,7 +24,7 @@ def _passed_names(
     """The templates of ``names`` that code outside of a template passes by name."""
     masked = preprocessor._mask_comments_and_literals(source)
     passed = set()
-    pattern = rf"\b({'|'.join(map(re.escape, sorted(names)))})\s*(?=<)"
+    pattern = rf"\b({any_name(sorted(names))})\s*(?=<)"
     for match in re.finditer(pattern, masked):
         if (
             match.group(1) in passed

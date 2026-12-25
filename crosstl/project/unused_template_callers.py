@@ -12,6 +12,8 @@ import re
 from collections.abc import Collection
 from typing import Any
 
+from crosstl.backend.Metal.name_patterns import any_name
+
 __all__ = ["remove_unused_callers_of_dropped_templates"]
 
 
@@ -39,7 +41,7 @@ def remove_unused_callers_of_dropped_templates(
     gone = set(template_names) - remaining
     removed: list[tuple[int, int, str]] = []
     while unused and gone:
-        called = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(gone)))})\s*[(<]")
+        called = re.compile(rf"\b(?:{any_name(sorted(gone))})\s*[(<]")
         callers = [
             function
             for function in unused

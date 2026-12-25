@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .name_patterns import any_name
+
 __all__ = ["resolve_explicit_specialization_aliases"]
 
 _SPECIALIZATION_RE = re.compile(
@@ -95,7 +97,7 @@ def resolve_explicit_specialization_aliases(preprocessor: Any, code: str) -> str
     aliases = _specialization_aliases(preprocessor, masked)
     if not aliases:
         return code
-    names = "|".join(sorted({re.escape(name) for name, _arguments in aliases}))
+    names = any_name(sorted({name for name, _arguments in aliases}))
     replacements = []
     for match in re.finditer(
         rf"(?<![\w:.])(?:typename\s+)?(?:(?:::\s*)?{_SCOPE})({names})\s*<",

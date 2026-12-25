@@ -33,6 +33,7 @@ from ..local_decltypes import (
     substitute_local_decltypes_in,
 )
 from ..member_declarator_lists import split_member_declarator_list
+from ..name_patterns import any_name
 from ..reopened_namespaces import ReopenedNamespaceIndex
 from ..signed_type_spellings import fold_integer_type_spellings
 from ..text_scanners import split_top_level_assignment
@@ -715,9 +716,7 @@ class MetalLocalDeclarationMixin:
         # Function-style and braced casts name the type directly. Restrict this
         # to unqualified owner aliases so another struct's member alias and a
         # block-local alias keep their own scope.
-        alias_pattern = "|".join(
-            re.escape(alias) for alias in sorted(alias_names, key=len, reverse=True)
-        )
+        alias_pattern = any_name(sorted(alias_names, key=len, reverse=True))
         constructor_pattern = re.compile(
             rf"(?<![A-Za-z0-9_:])(?P<type>{alias_pattern})\s*(?=[({{])"
         )
