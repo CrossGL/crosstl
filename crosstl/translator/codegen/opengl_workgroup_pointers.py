@@ -1107,9 +1107,7 @@ class OpenGLWorkgroupPointerMixin:
         code = ""
         for node, alias in self.glsl_hoisted_shared_declarations:
             code += self.generate_glsl_hoisted_shared_declaration(node, alias)
-        self.collect_glsl_stage_entry_workgroup_pointer_declarations(
-            ast, target_stage
-        )
+        self.collect_glsl_stage_entry_workgroup_pointer_declarations(ast, target_stage)
         for (
             parameter,
             alias,
