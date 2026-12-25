@@ -238,7 +238,25 @@ class _Inliner:
                 constant_name=name,
                 kind="dependent",
             )
-        holder = call(spelling, [clone(initializer)])
+        arguments = [clone(initializer)]
+        lanes = None
+        if isinstance(initializer, A.ArrayLiteralNode):
+            lanes = getattr(type_from_node(declared_type), "lanes", None)
+        if lanes is not None and lanes > 1:
+            # ``{a, b}`` of a vector is its components, ``vec2(a, b)``, not a constructor given one brace list.
+            if len(initializer.elements) != lanes or any(
+                isinstance(element, A.ArrayLiteralNode)
+                for element in initializer.elements
+            ):
+                raise SpecializationConstantError(
+                    f"constant '{name}' is computed where it is read, and {self.target} can compute "
+                    "only a brace list with one value per component there",
+                    target=self.target,
+                    constant_name=name,
+                    kind="dependent",
+                )
+            arguments = [clone(element) for element in initializer.elements]
+        holder = call(spelling, arguments)
         for slot in list(child_slots(holder)):
             self._statement(holder, *slot, set())
         return holder
