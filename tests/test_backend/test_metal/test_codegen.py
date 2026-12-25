@@ -6975,7 +6975,8 @@ def test_codegen_sizeof_and_cast():
     """
     result = convert(code)
     assert "int a = 4;" in result
-    assert "alignof(float4)" in result
+    assert "int b = 16;" in result
+    assert "alignof(" not in result
     assert "int c = 16;" in result
     assert "int d = 2;" in result
     assert "int e = 32;" in result
@@ -6986,7 +6987,7 @@ def test_codegen_sizeof_and_cast():
 def test_codegen_rejects_sizeof_known_aggregate_without_layout_contract():
     code = """
     struct Payload {
-        alignas(16) float value;
+        device float* value;
     };
 
     int payload_size() {

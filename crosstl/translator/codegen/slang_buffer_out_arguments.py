@@ -1,12 +1,13 @@
-"""Slang calls that pass an element of a GLSL buffer block to an ``out`` or ``inout`` parameter.
+"""Slang calls that pass a buffer block element or a matrix column to an ``out`` or ``inout`` parameter.
 
 The Slang generator writes a GLSL buffer block whose layout a structured buffer cannot hold as a
-``RWByteAddressBuffer``, so an element of it is a ``Load`` expression and a store is a ``Store`` call. Neither is an
+``RWByteAddressBuffer``, so an element of it is a ``Load`` expression and a store is a ``Store`` call. CrossGL's
+column ``m[i]`` at a dynamic index is ``transpose(m)[i]``, since Slang's ``m[i]`` is a row. None of these is an
 l-value, and slangc refuses one as the argument of an ``out`` or ``inout`` parameter ("argument must be l-value",
 E30047). GLSL passes such an argument by copy-in, copy-out (GLSL 4.60 section 6.1.1, "Function Calling
 Conventions"), so a call statement is written that way: a local receives the element, the call writes the local, and
-the local is stored back to the element after the call. A call in a larger expression, or one whose element index has
-a side effect that the copy-out would repeat, is refused.
+the local is stored back after the call. A call in a larger expression, or one whose index has a side effect that the
+copy-out would repeat, is refused.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .hlsl_matrix_column_writes import dynamic_matrix_column
 
 __all__ = [
     "slang_buffer_out_argument_refusal",
@@ -54,7 +56,10 @@ def _writes(parameter):
     )
 
 
-def _is_buffer_block_element(codegen, argument):
+def _is_no_lvalue(codegen, argument):
+    """Whether Slang writes ``argument`` as a value: a buffer-block element or a matrix column at a dynamic index."""
+    if dynamic_matrix_column(codegen, argument) is not None:
+        return True
     if codegen.glsl_buffer_block_array_access(argument) is not None:
         return True
     access = codegen.glsl_buffer_block_member_access(argument)
@@ -62,7 +67,7 @@ def _is_buffer_block_element(codegen, argument):
 
 
 def _buffer_arguments(codegen, call):
-    """``[(position, parameter)]`` of the buffer-block elements ``call`` passes to writing parameters."""
+    """``[(position, parameter)]`` of what ``call`` passes to writing parameters that is no l-value in Slang."""
     parameters = _parameters(codegen, call)
     if not parameters:
         return []
@@ -74,7 +79,7 @@ def _buffer_arguments(codegen, call):
         for position, argument in enumerate(arguments)
         if position < len(parameters)
         and _writes(parameters[position])
-        and _is_buffer_block_element(codegen, argument)
+        and _is_no_lvalue(codegen, argument)
     ]
 
 
@@ -90,22 +95,29 @@ def _has_side_effect(codegen, expression):
     return False
 
 
+def _described(codegen, call, position):
+    argument = list(call.arguments)[position]
+    if dynamic_matrix_column(codegen, argument) is not None:
+        return "a matrix column at a dynamic index"
+    return "an element of a buffer block that Slang writes as a byte-address buffer"
+
+
 def slang_buffer_out_argument_refusal(codegen, call):
-    """Refuse ``call`` in an expression when it passes a buffer-block element to a writing parameter."""
+    """Refuse ``call`` in an expression when it passes what is no l-value in Slang to a writing parameter."""
     found = _buffer_arguments(codegen, call)
     if not found:
         return None
     position, parameter = found[0]
     return codegen.refuse_lowering(
-        f"Slang call to '{_callee_name(call)}': argument {position} ('{parameter.name}') is an element of a "
-        "buffer block that Slang writes as a byte-address buffer, which is no l-value, and the call is part of "
-        "a larger expression, so the copy back after the call has no place",
+        f"Slang call to '{_callee_name(call)}': argument {position} ('{parameter.name}') is {_described(codegen, call, position)}, "
+        "which is no l-value, and the call is part of a larger expression, so the copy back after the call has no "
+        "place",
         "0",
     )
 
 
 def slang_buffer_out_argument_statement(codegen, node):
-    """Slang source of a call statement with buffer-block elements as writing arguments, or ``None``."""
+    """Slang source of a call statement with such writing arguments, or ``None``."""
     call = node.expression if isinstance(node, ExpressionStatementNode) else node
     if not isinstance(call, FunctionCallNode):
         return None
@@ -118,8 +130,8 @@ def slang_buffer_out_argument_statement(codegen, node):
         argument = arguments[position]
         if _has_side_effect(codegen, argument):
             return codegen.refuse_lowering(
-                f"Slang call to '{_callee_name(call)}': argument {position} ('{parameter.name}') is a buffer "
-                "element whose index has a side effect, which copying the result back would repeat",
+                f"Slang call to '{_callee_name(call)}': argument {position} ('{parameter.name}') has an index "
+                "with a side effect, which copying the result back would repeat",
                 ";",
             )
         temp = codegen.unique_expression_temp_name(f"cgl_{parameter.name}")

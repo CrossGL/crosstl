@@ -26,6 +26,7 @@ from .slang_core_function_import import (
     SLANG_CORE_FUNCTION_IMPORTS,
     crossgl_half_unpack_call,
     crossgl_pi_function_call,
+    crossgl_ray_hit_call,
     is_double_operand,
 )
 from .slang_image_format_inference import slang_inferred_image_format
@@ -1761,15 +1762,15 @@ class SlangToCrossGLConverter(
             elif isinstance(stmt, UnaryOpNode):
                 code += f"{self.generate_expression(stmt, is_main)};\n"
             elif isinstance(stmt, ForNode):
-                code += self.generate_for_loop(
+                code += stmt.loop_attribute + self.generate_for_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, WhileNode):
-                code += self.generate_while_loop(
+                code += stmt.loop_attribute + self.generate_while_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, DoWhileNode):
-                code += self.generate_do_while_loop(
+                code += stmt.loop_attribute + self.generate_do_while_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, SwitchNode):
@@ -2779,9 +2780,10 @@ class SlangToCrossGLConverter(
                 condition, true_value, false_value = rendered_args
                 return f"select({false_value}, {true_value}, {condition})"
             if is_hlsl_namespace_builtin or expr.name not in self.user_function_names:
-                half_unpack = crossgl_half_unpack_call(function_name, rendered_args)
-                if half_unpack is not None:
-                    return half_unpack
+                for import_call in (crossgl_half_unpack_call, crossgl_ray_hit_call):
+                    imported = import_call(function_name, rendered_args)
+                    if imported is not None:
+                        return imported
                 if len(expr.args) == 1:
                     pi_call = crossgl_pi_function_call(
                         function_name,

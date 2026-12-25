@@ -6,6 +6,7 @@ free function, and that each type, function and identifier a body names exists.
 
 from __future__ import annotations
 
+from ..atomic_counter_buffers import lower_atomic_counters
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
 from ..block_parameters import specialize_block_parameters
@@ -18,12 +19,15 @@ from ..inferred_locals import type_inferred_locals
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
 from ..math_constants import lower_double_math_constants
+from ..overloaded_functions import rename_overloaded_functions
+from ..rectangle_textures import lower_rectangle_textures
 from ..resource_shadows import rename_resource_shadows
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
 from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
 from ..subgroup_matrices import lower_subgroup_matrices
+from ..subroutines import lower_subroutines
 from ..template_assertions import resolve_template_assertions
 from ..tuple_fields import refuse_tuple_fields
 from ..untyped_declarations import type_untyped_declarations
@@ -41,10 +45,13 @@ def run(program, report, entry_point=None) -> None:
     refuse_conflicting_structs(program, report.target)
     fill_generic_struct_defaults(program, report.target)
     lower_workgroup_collectives(program, report.target)
+    lower_subroutines(program, report.target)
     bind_stage_functions(program)
     lower_struct_methods(program, report.target)
     lower_subgroup_matrices(program, report.target)
     specialize_block_parameters(program, report.target)
+    lower_atomic_counters(program, report.target)
+    lower_rectangle_textures(program, report.target)
     rename_resource_shadows(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
     distribute_block_matrix_orders(program, report.target)
@@ -62,6 +69,7 @@ def run(program, report, entry_point=None) -> None:
     lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
+    rename_overloaded_functions(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)

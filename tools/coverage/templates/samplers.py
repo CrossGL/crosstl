@@ -49,7 +49,7 @@ _HLSL_SAMPLE = "{}.SampleLevel(smp, float2(fin[i], 0.5), 0.0)"
 HLSL = {
     "shared-sampler": Template(
         _PAIR.format(_HLSL_SAMPLE.format("texa"), _HLSL_SAMPLE.format("texb")),
-        "Texture2D<float4> texa : register(t1);\nTexture2D<float4> texb : register(t2);\n"
+        "Texture2D<float4> texa : register(t4);\nTexture2D<float4> texb : register(t5);\n"
         "SamplerState smp : register(s0);",
     )
 }

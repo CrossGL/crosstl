@@ -1,1 +1,0 @@
-Atomic functions on the `float` elements of a GLSL storage block (GL_EXT_shader_atomic_float) translate to GLSL and HLSL, and GLSL output also has the atomic minimum and maximum of floats. They were refused.

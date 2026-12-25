@@ -1,7 +1,8 @@
 """``match`` statements and enumerations that carry data, for targets without either.
 
 WGSL has integer constants and ``if``, and neither enumerations nor pattern matching. This pass runs before the other
-rules, on the targets in :data:`TARGETS`:
+rules, on the targets in :data:`TARGETS`. The ones in :data:`NATIVE_MATCHES` keep the matches of a program without such
+an enumeration:
 
 - An enumeration with data becomes a structure of the variant's number and the data of every variant::
 
@@ -44,9 +45,15 @@ from .rewrite import (
 
 __all__ = ["TARGETS", "MatchUnsupportedError", "lower_match_statements"]
 
-TARGETS = frozenset({"opencl", "wgsl", "slang", "vulkan", "spirv"})
+# The targets whose generator writes a match over numbers and enumerators, but no enumeration with data in every place.
+NATIVE_MATCHES = frozenset({"cuda", "hip", "mojo", "rust"})
+TARGETS = NATIVE_MATCHES | {"opencl", "wgsl", "slang", "vulkan", "spirv"}
 # The targets whose generator makes the concrete structures and functions of generic ones.
 GENERIC_TARGETS = frozenset({"wgsl"})
+# The targets without generic functions or structures, whose generator does not make the concrete ones either.
+CONCRETE_TARGETS = frozenset({"opencl"})
+# The targets whose generator does not find every structure that a generic function or a buffer names.
+CONCRETE_STRUCTURE_TARGETS = frozenset({"cuda", "hip", "rust"})
 _OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
@@ -684,6 +691,12 @@ class Lowering:
         target = self.value(node.target)
         return self.match(node.value, _Assign(target, self.type_of(target)))
 
+    def is_generic_instance(self, declared):
+        """Whether ``declared`` is a structure with type arguments, such as ``Result<float, int>``."""
+        return bool(getattr(declared, "generic_args", None)) and (
+            getattr(declared, "name", None) in self.structs
+        )
+
     def declaration(self, node):
         value = node.initial_value
         if not isinstance(value, A.MatchNode):
@@ -695,6 +708,9 @@ class Lowering:
                 if node.var_type is None:
                     # The value may name its type arguments only now.
                     declared = self.type_of(node.initial_value) or declared
+                    if self.is_generic_instance(declared):
+                        # Only this pass knows the result of a function it made concrete.
+                        node.var_type = node.vtype = copy.deepcopy(declared)
                 self.scope.declare(node.name, declared)
             else:
                 self.scope.declare(node.name, node.var_type)
@@ -995,7 +1011,24 @@ def lower_match_statements(program, target) -> None:
                 structs[index] = enum.structure(node)
             elif isinstance(node, A.EnumNode):
                 plain[node.name] = {variant.name for variant in node.variants or []}
-    if not enums and not any(
+    generic = (
+        target in CONCRETE_STRUCTURE_TARGETS
+        and any(
+            getattr(node, "generic_params", None)
+            for structs in declared
+            for node in structs
+            if isinstance(node, A.StructNode)
+        )
+    ) or (
+        target in CONCRETE_TARGETS
+        and any(
+            getattr(node, "generic_params", None)
+            for node in (*iter_functions(program), *(program.structs or []))
+        )
+    )
+    if not enums and not generic and target in NATIVE_MATCHES:
+        return
+    if not (enums or generic) and not any(
         isinstance(node, A.MatchNode)
         for function in iter_functions(program)
         if getattr(function, "body", None) is not None

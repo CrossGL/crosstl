@@ -69,6 +69,7 @@ SLANG_CORE_FUNCTION_RENAMES = {
     "unpackUnorm2x16": "unpackUnorm2x16ToFloat",
     "unpackUnorm4x8": "unpackUnorm4x8ToFloat",
     "interpolateAtCentroid": "EvaluateAttributeAtCentroid",
+    "EvaluateAttributeCentroid": "EvaluateAttributeAtCentroid",
     "interpolateAtSample": "EvaluateAttributeAtSample",
 }
 
@@ -139,6 +140,9 @@ def generate_slang_core_function_call(codegen, callee, arguments):
     ``callee`` is a built-in the program does not declare. Refuses a call with the wrong number of operands and a
     three-operand minimum, maximum or median whose operand type is unknown.
     """
+    if callee == "ClusterID" and not arguments:
+        # HLSL's function returns uint.
+        return "uint(GetClusterID())"
     if callee not in _ARITIES:
         return None
     if len(arguments) != _ARITIES[callee]:

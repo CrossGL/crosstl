@@ -70,8 +70,12 @@ The initial WGSL target surface covers common portable shader output:
   and texture sampling calls that need explicit WebGPU binding lowering before
   they can emit valid WGSL
 * typed diagnostics (``project.translate.wgsl-numeric-type-unsupported``) for
-  64-bit floating-point, 64-bit integer and bfloat16 types, which WGSL cannot
-  represent; they are never narrowed to ``f32`` or ``i32``
+  64-bit floating-point and bfloat16 types and vectors of 64-bit integers, which
+  WGSL cannot represent; they are never narrowed to ``f32`` or ``i32``
+* 64-bit integers written as ``vec2<u32>``, the low word in ``x`` and the high
+  word in ``y``, with generated functions for arithmetic, shifts, comparisons and
+  conversions; buffers keep their layout. A 64-bit atomic and a use whose type is
+  not known are refused with ``project.translate.wgsl-wide-integer-unsupported``
 * ``texture(sampler, coords, bias)`` lowered to ``textureSampleBias`` with the
   texture's split sampler, and ``texture(texture, sampler, coords, bias)``,
   the form HLSL ``SampleBias`` and Metal ``bias()`` import as, with its
