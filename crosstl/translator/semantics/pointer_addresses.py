@@ -16,6 +16,8 @@ its uses is such an expression. :func:`refuse_addresses` refuses every other use
 
 from __future__ import annotations
 
+import itertools
+
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
@@ -35,8 +37,11 @@ _LANGUAGES = {
     "wgsl": "WGSL",
 }
 _ALIGNMENT = 16
-_INTEGER_TYPES = frozenset(
-    {"int", "uint", "int64", "uint64", "int64_t", "uint64_t", "long", "ulong"}
+_INTEGER_TYPES = {"i32", "i64", "u32", "u64"} | frozenset(
+    f"{sign}{size}"
+    for sign, size in itertools.product(
+        ("", "u"), ("int", "int32_t", "int64", "int64_t", "long")
+    )
 )
 _KEEPS_LOW_BITS = frozenset({"|", "&", "^", "+", "-"})
 

@@ -82,6 +82,7 @@ _SPIRV_POINTER_FEATURES = frozenset(
 )
 _SPIRV_POINTER_REFUSAL = re.compile(
     r"requires a storage buffer argument for parameter|^Unknown variable nullptr$"
+    r"|requires void\* storage buffer type for argument"
     r"|^Unknown type [^,]*\*, using|^Unsupported LHS type in assignment: PointerAccessNode"
     r"|^cannot point SPIR-V pointer \S+ into another resource"
     r"|^Pointer-bearing aggregate member|^runtime-array aggregate values cannot be loaded"
