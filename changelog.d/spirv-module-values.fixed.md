@@ -1,2 +1,3 @@
 - Values of SPIR-V modules that came out wrong: a value with the name of a local variable, an atomic minimum or maximum that compares as the other signedness than its memory, a shift of a 64-bit constant, and a pointer parameter that a function writes only through a second call.
 - `-8 >> count` with an unsigned count keeps its sign in SPIR-V output.
+- 64-bit constants of SPIR-V modules outside the range of `int64` or at its lower end, and the whole result of `ModfStruct`, `FrexpStruct`, `OpIAddCarry`, `OpUMulExtended` and sparse image reads stored or passed on as one value.

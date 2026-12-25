@@ -775,6 +775,11 @@ class VulkanGlobalMixin:
         if type_info.get("name") == "uint" and str(literal).isdigit():
             # CrossGL reads an unsuffixed literal as int; one above INT_MAX would widen to a 64-bit integer.
             return f"{literal}u" if int(str(literal)) > 0x7FFFFFFF else literal
+        if type_info.get("name") == "u64" and str(literal).isdigit():
+            # Nor does int64_t hold one above its largest value.
+            return f"{literal}uL" if int(str(literal)) > 0x7FFFFFFFFFFFFFFF else literal
+        if type_info.get("name") == "i64" and str(literal) == "-9223372036854775808":
+            return "(-9223372036854775807 - 1)"
         if type_info.get("name") not in {"half", "float", "double"}:
             return literal
 

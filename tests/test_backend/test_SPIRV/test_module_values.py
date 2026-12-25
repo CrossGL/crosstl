@@ -276,3 +276,38 @@ def test_the_result_of_an_atomic_takes_no_later_name(tmp_path):
 """
     [words] = _results(tmp_path, "slang", source, ".cgl", [[4, 0]])
     assert words == [5, 7]
+
+
+@pytest.mark.parametrize("target", ["vulkan", "directx", "wgsl"])
+def test_the_widest_64_bit_constants(tmp_path, target):
+    body = (
+        MAIN
+        + _element("p", 0)
+        + _element("q", 1)
+        + _element("r", 2)
+        + "%low = OpLoad %uint %p\n"
+        + "%wide = OpUConvert %ulong %low\n"
+        + "%signed = OpBitcast %long %wide\n"
+        + "%sum = OpIAdd %ulong %wide %top\n"
+        + "%high = OpShiftRightLogical %ulong %sum %thirty_two\n"
+        + "%word = OpUConvert %uint %high\n"
+        + "OpStore %q %word\n"
+        + "%less = OpIAdd %long %signed %least\n"
+        + "%bits = OpBitcast %ulong %less\n"
+        + "%upper = OpShiftRightLogical %ulong %bits %thirty_two\n"
+        + "%last = OpUConvert %uint %upper\n"
+        + "OpStore %r %last\n"
+        + END
+    )
+    words = _run(
+        tmp_path,
+        body,
+        [1, 0, 0],
+        target,
+        types="%ulong = OpTypeInt 64 0\n%long = OpTypeInt 64 1\n"
+        "%top = OpConstant %ulong 18446744073709551614\n"
+        "%least = OpConstant %long -9223372036854775808\n"
+        "%thirty_two = OpConstant %uint 32",
+        capabilities="OpCapability Int64",
+    )
+    assert words == [1, 0xFFFFFFFF, 0x80000000]
