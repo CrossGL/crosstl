@@ -89,7 +89,10 @@ from .functional_cast_types import functional_cast_type
 from .identifier_scan import named_identifiers
 from .instantiated_alias_types import InstantiatedAliasTypes, without_self_aliases
 from .instantiation_memo import memoized_instantiations
-from .integral_constant_arithmetic import fold_integral_constant_function_arithmetic
+from .integral_constant_arithmetic import (
+    fold_integral_constant_function_arithmetic,
+    integral_constants_as_numbers,
+)
 from .integral_constant_tags import (
     concretize_integral_constant_tags,
     library_tag_value_type,
@@ -2926,6 +2929,7 @@ class MetalPreprocessor(
             )
         )
         materialized = fold_integral_constant_function_arithmetic(self, materialized)
+        materialized = integral_constants_as_numbers(self, materialized)
         if self._instantiated_aliases is not None:
             materialized = self._instantiated_aliases.expand(materialized)
         materialized = self._rename_function_definition(

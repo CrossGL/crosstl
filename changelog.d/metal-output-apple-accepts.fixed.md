@@ -10,3 +10,5 @@
 - `erf(x * M_SQRT1_2_F)` on `half` and `bfloat` computes in `float`, the type of the constant.
 - GLSL output: `all`, `any` and `not` of comparisons that `&`, `|` or `^` combines take a boolean vector, not an
   integer one.
+- Slang, SPIR-V and WGSL output: a `constant` reference to an enumeration no longer stops the translation with an
+  internal error.

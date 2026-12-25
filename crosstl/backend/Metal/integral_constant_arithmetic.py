@@ -21,7 +21,7 @@ integral-constant constructions such as ``Int<4>{}``, and the results of earlier
 folded only when it is a complete subexpression under C++ precedence and associativity, so ``x + a * b`` folds
 ``a * b`` and ``a * b * x`` folds ``a * b``, while ``x * a * b`` and ``-a * b`` stay unchanged. Every operand is
 free of side effects, so replacing the operator call by its constant result preserves the program's behaviour.
-A construction that is left beside another operand is written as its number.
+A construction that a materialized function leaves beside another operand is written as its number.
 """
 
 from __future__ import annotations
@@ -189,16 +189,21 @@ def fold_integral_constant_parameter_arithmetic(
         if folded is None:
             break
         body = folded
-    return _constructions_as_numbers(preprocessor, body, materialized)
+    return body
 
 
-def _constructions_as_numbers(
-    preprocessor: MetalPreprocessor, body: str, materialized: re.Pattern | None
-) -> str:
+def integral_constants_as_numbers(preprocessor: MetalPreprocessor, body: str) -> str:
     """``body`` with the number for each construction that is left as an operand of a built-in operator.
 
-    ``x + Int<0>{}`` converts the constant to its value type, because no other operand is an integral constant.
+    ``x + Int<0>{}`` converts the constant to its value type, because no other operand is an integral constant. Call
+    this after the folds, on the body of a materialized function.
     """
+    if (
+        not preprocessor._integral_constant_binary_operators
+        or not preprocessor._integral_constant_contract_verified
+    ):
+        return body
+    materialized = materialized_construction_pattern(preprocessor)
     masked = preprocessor._mask_comments_and_literals(body)
     replacements = []
     for pattern in filter(None, (_CONSTRUCTION, materialized)):
