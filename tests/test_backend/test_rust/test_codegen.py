@@ -4009,9 +4009,10 @@ def test_rust_std_double_bit_methods_convert_to_crossgl_intrinsics():
     result = parse_and_generate(code)
 
     assert "encoded = uint64_t(doubleBitsToLong(value));" in result
-    assert "decoded = longBitsToDouble(raw_bits);" in result
+    assert "decoded = longBitsToDouble(int64_t(raw_bits));" in result
     assert (
-        "round_tripped = longBitsToDouble(uint64_t(doubleBitsToLong(value)));" in result
+        "round_tripped = longBitsToDouble(int64_t(uint64_t(doubleBitsToLong(value))));"
+        in result
     )
     assert "long_bits_to_double(encoded)" not in result
     assert ".to_bits(" not in result

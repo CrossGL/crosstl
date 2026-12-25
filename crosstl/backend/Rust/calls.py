@@ -730,7 +730,10 @@ class RustCallMixin:
         )
         if bitcast_info is None:
             return None
-        return f"{bitcast_info['from_bits']}({args[0]})"
+        bits = args[0]
+        if bitcast_info["bits_type"] == "uint64_t":
+            bits = f"int64_t({bits})"
+        return f"{bitcast_info['from_bits']}({bits})"
 
     def format_unresolved_associated_call(self, function_name, args):
         parsed = self.parse_top_level_associated_function_path(function_name)

@@ -1,0 +1,418 @@
+"""Reads through a sampler whose state the source fixes, written as texel fetches where a target cannot carry it.
+
+MSL's ``constexpr sampler`` (MSL 3.2 section 2.10) and OpenCL C's ``sampler_t`` constants (OpenCL C 3.0 section
+6.15.15.1) fix the filter, the addressing and the coordinate form of a read in the shader source. Metal output keeps
+them, and the hosts of Direct3D, Vulkan and OpenGL bind an equal sampler (:mod:`.fixed_samplers`). That leaves
+
+* pixel (unnormalized) coordinates, which no Direct3D or OpenGL sampler has and Vulkan allows only for some reads;
+* integer textures on Direct3D, which HLSL's ``Sample`` functions do not take;
+* every fixed state on the other targets, whose shaders declare no sampler state.
+
+There, a read of mipmap level 0 becomes the texel fetches the sampler makes, by the formulas of the OpenCL C
+specification (section "Addressing and filter modes") and of Direct3D and Vulkan, which agree on them::
+
+    nearest   texel(address(floor(u)))
+    linear    the texels around u - 0.5, weighted by the distance to their centres
+
+where ``u`` is the coordinate in texels. Linear weights have the precision of the coordinate's type; a hardware
+sampler keeps at least eight bits of them. The address of a texel outside the texture is clamped, repeated or
+mirrored, or its value is the border colour. The border of ``clamp_to_zero`` is transparent black, also for a texture
+whose format has no alpha, which a shader cannot see.
+
+A read is rewritten when it is of level 0 whatever the derivatives are: at an explicit level 0, or through a sampler
+without mipmap filter whose two filters are equal. Its coordinate is evaluated more than once, so a coordinate with
+side effects keeps the read. Comparison samplers, offsets, cube textures and anisotropic filtering are left to the
+passes that carry or refuse them.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .. import ast as A
+from .builtin_definitions import parsed_function
+from .fixed_samplers import (
+    BINDING_TARGETS,
+    fixed_declaration_state,
+    is_sampler_type,
+    ordered_nodes,
+)
+from .helpers import HELPER_MARK
+from .hub_types import call_name, iter_functions
+from .rewrite import call, clone, is_pure, set_child
+from .sampler_states import decode_sampler_state, is_sampler_constructor
+from .scoped_walk import ScopedWalker, program_stages
+
+__all__ = ["write_fixed_sampler_reads"]
+
+_PREFIX = "cgl_rule_sampler_"
+_MARK = "fixed-sampler-read"
+_TEXTURE = re.compile(r"(?P<kind>[iu]?)texture(?P<rank>[123])D(?P<array>Array)?")
+_READS = {"texture": 3, "textureLod": 4}
+_DIRECT3D = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+_LANES = "xyz"
+_FLOATS = {1: "float", 2: "vec2", 3: "vec3"}
+_INTS = {1: "int", 2: "ivec2", 3: "ivec3"}
+_BORDERS = {"clamp_to_zero", "clamp_to_border"}
+_BORDER_COLOURS = {
+    "transparent_black": (0, 0),
+    "opaque_black": (0, 1),
+    "opaque_white": (1, 1),
+}
+# The texel index of a floored coordinate along one axis. The arithmetic stays in floating point until the index is
+# inside the texture, so a coordinate no int holds is addressed as well.
+_AXES = {
+    "clamp": "return int(clamp(c, 0.0, float(size - 1)));",
+    "repeat": (
+        "float extent = float(size);\n"
+        "    return min(int(c - extent * floor(c / extent)), size - 1);"
+    ),
+    "mirrored_repeat": (
+        "float extent = 2.0 * float(size);\n"
+        "    int index = min(int(c - extent * floor(c / extent)), 2 * size - 1);\n"
+        "    return index < size ? index : 2 * size - 1 - index;"
+    ),
+    "layer": "return int(clamp(floor(c + 0.5), 0.0, float(size - 1)));",
+}
+
+
+def _axis_function(address):
+    return address if address in ("repeat", "mirrored_repeat") else "clamp"
+
+
+class _Shape:
+    """The kind, dimensions and array layers of a sampled texture type."""
+
+    def __init__(self, match):
+        self.kind = match["kind"]
+        self.rank = int(match["rank"])
+        self.array = match["array"] is not None
+        self.lanes = self.rank + self.array
+
+
+def _texture_shape(type_node):
+    match = _TEXTURE.fullmatch(str(getattr(type_node, "name", "") or ""))
+    return _Shape(match) if match is not None else None
+
+
+class _Reads(ScopedWalker):
+    infers_locals = True
+
+    def __init__(self, program, target):
+        super().__init__(program)
+        self.target = target
+        self.definitions = {}
+        self.replacements = {}
+        self.rewritten = set()
+        self.global_states = {}
+        for variable in getattr(program, "global_variables", None) or []:
+            self.record(self.global_states, variable)
+        for constant in getattr(program, "constants", None) or []:
+            value = getattr(constant, "value", None)
+            if is_sampler_type(
+                getattr(constant, "const_type", None)
+            ) and is_sampler_constructor(value):
+                self.global_states[constant.name] = decode_sampler_state(value)
+        self.states = {}
+
+    @staticmethod
+    def record(states, variable):
+        name = getattr(variable, "name", None)
+        if name:
+            states[name] = fixed_declaration_state(variable)
+
+    def run(self, function, stage):
+        self.states = dict(self.global_states)
+        for variable in getattr(stage, "local_variables", None) or []:
+            self.record(self.states, variable)
+        for parameter in function.parameters or []:
+            self.states.pop(getattr(parameter, "name", None), None)
+        super().run(function, stage)
+
+    def visit_declaration(self, node):
+        self.record(self.states, node)
+
+    def visit(self, node):
+        if not isinstance(node, A.FunctionCallNode):
+            return
+        name = call_name(node)
+        arguments = list(node.arguments or [])
+        if len(arguments) != _READS.get(name) or name in self.scope.functions:
+            return
+        texture, sampler, coordinate = arguments[:3]
+        state = self.sampler_state(sampler)
+        shape = _texture_shape(self.scope.node_type(texture))
+        if state is None or shape is None or not self.is_written_out(state, shape):
+            return
+        if not self.reads_level_zero(state, arguments[3:]):
+            return
+        value = self.scope.infer(coordinate)
+        if (
+            value is None
+            or value.kind != "f"
+            or value.lanes != shape.lanes
+            or not is_pure(coordinate)
+            or not is_pure(texture)
+        ):
+            return
+        if value.bits != 32:
+            coordinate = call(_FLOATS[shape.lanes], [coordinate])
+        replacement = self.read(state, shape, texture, coordinate)
+        replacement.annotations["cgl_rule_type"] = self.scope.infer(node)
+        self.replacements[id(node)] = replacement
+        if isinstance(sampler, A.IdentifierNode):
+            self.rewritten.add(sampler.name)
+
+    def sampler_state(self, sampler):
+        if is_sampler_constructor(sampler):
+            return decode_sampler_state(sampler)
+        if isinstance(sampler, A.IdentifierNode):
+            return self.states.get(sampler.name)
+        return None
+
+    def is_written_out(self, state, shape):
+        pixel = state.coord == "pixel"
+        if self.target == "metal":
+            # Metal samples pixel coordinates on 1D and 2D textures only.
+            return pixel and shape.lanes > 2 - (shape.rank == 1 and shape.array)
+        if self.target in BINDING_TARGETS:
+            return pixel or (shape.kind != "" and self.target in _DIRECT3D)
+        return True
+
+    @staticmethod
+    def reads_level_zero(state, level):
+        if state.compare_func != "never" or state.max_anisotropy != 1:
+            return False
+        if state.lod_clamp is not None and state.lod_clamp[0] > 0:
+            return False
+        if state.mip_filter == "none" and state.mag_filter == state.min_filter:
+            return True
+        if not level or not isinstance(level[0], A.LiteralNode):
+            return False
+        try:
+            return float(str(level[0].value).rstrip("fFuU")) == 0.0
+        except ValueError:
+            return False
+
+    def read(self, state, shape, texture, coordinate):
+        def size():
+            zero = A.LiteralNode(0, A.PrimitiveType("int"))
+            return call("textureSize", [clone(texture), zero])
+
+        def fetch(corner):
+            operands = [clone(coordinate), size()]
+            if corner is not None:
+                operands.append(_integers(corner))
+            zero = A.LiteralNode(0, A.PrimitiveType("int"))
+            texel = call(self.texel_function(state, shape, corner), operands)
+            value = call("texelFetch", [clone(texture), texel, zero])
+            inside = self.inside_function(state, shape, corner)
+            if inside is None:
+                return value
+            return A.TernaryOpNode(
+                call(inside, [clone(operand) for operand in operands]),
+                value,
+                _border(state, shape),
+            )
+
+        if state.mag_filter == "nearest" or shape.kind:
+            return fetch(None)
+        total = None
+        for index in range(1 << shape.rank):
+            corner = [index >> axis & 1 for axis in range(shape.rank)]
+            weight = call(
+                self.weight_function(state, shape),
+                [clone(coordinate), size(), _integers(corner)],
+            )
+            term = A.BinaryOpNode(fetch(corner), "*", weight)
+            total = term if total is None else A.BinaryOpNode(total, "+", term)
+        return total
+
+    def define(self, name, text):
+        """Keep the function ``name``, after the ones its text names, which are defined before it."""
+        self.definitions.setdefault(name, text)
+        return name
+
+    def texels(self, state, shape):
+        """The coordinate ``p`` in texels, as a value of the texture's rank."""
+        value = "p" if not shape.array else f"p.{_LANES[: shape.rank]}"
+        size = "size" if not shape.array else f"size.{_LANES[: shape.rank]}"
+        if state.coord == "pixel":
+            return value
+        return f"{value} * {_FLOATS[shape.rank]}({size})"
+
+    def key(self, state, shape, *parts):
+        form = "pixel" if state.coord == "pixel" else "unit"
+        return "_".join(
+            [form, f"{shape.rank}d{'_array' if shape.array else ''}", *parts]
+        )
+
+    def floored(self, state, shape, corner):
+        """The line that declares ``c``, the floored coordinate of the texel."""
+        texels = self.texels(state, shape)
+        ranked = _FLOATS[shape.rank]
+        if corner is None:
+            return f"{ranked} c = floor({texels});"
+        return f"{ranked} c = floor({texels} - 0.5) + {ranked}(corner);"
+
+    @staticmethod
+    def parameters(shape, corner):
+        text = f"{_FLOATS[shape.lanes]} p, {_INTS[shape.lanes]} size"
+        return text if corner is None else f"{text}, {_INTS[shape.rank]} corner"
+
+    def texel_function(self, state, shape, corner):
+        addresses = (state.s_address, state.t_address, state.r_address)[: shape.rank]
+        axes = [_axis_function(address) for address in addresses]
+        lanes = _lanes(shape.rank)
+        values = [
+            f"{self.axis(axis)}(c{lane}, size{_lanes(shape.lanes)[index]})"
+            for index, (axis, lane) in enumerate(zip(axes, lanes))
+        ]
+        if shape.array:
+            last = _LANES[shape.rank]
+            values.append(f"{self.axis('layer')}(p.{last}, size.{last})")
+        body = values[0]
+        if len(values) > 1:
+            body = f"{_INTS[shape.lanes]}({', '.join(values)})"
+        filtering = "nearest" if corner is None else "linear"
+        name = _PREFIX + self.key(state, shape, filtering, *axes)
+        return self.define(
+            name,
+            f"{_INTS[shape.lanes]} {name}({self.parameters(shape, corner)}) {{\n"
+            f"    {self.floored(state, shape, corner)}\n    return {body};\n}}",
+        )
+
+    def inside_function(self, state, shape, corner):
+        """The function that tells a texel inside the texture along every axis with a border, or ``None``."""
+        addresses = (state.s_address, state.t_address, state.r_address)[: shape.rank]
+        sizes = _lanes(shape.lanes)
+        tests = [
+            f"c{lane} >= 0.0 && c{lane} < float(size{sizes[index]})"
+            for index, (address, lane) in enumerate(zip(addresses, _lanes(shape.rank)))
+            if address in _BORDERS
+        ]
+        if not tests:
+            return None
+        axes = "".join(
+            lane for address, lane in zip(addresses, _LANES) if address in _BORDERS
+        )
+        filtering = "nearest" if corner is None else "linear"
+        name = _PREFIX + self.key(state, shape, filtering, "inside", axes)
+        return self.define(
+            name,
+            f"bool {name}({self.parameters(shape, corner)}) {{\n"
+            f"    {self.floored(state, shape, corner)}\n    return {' && '.join(tests)};\n}}",
+        )
+
+    def weight_function(self, state, shape):
+        name = _PREFIX + self.key(state, shape, "weight")
+        ranked = _FLOATS[shape.rank]
+        product = " * ".join(f"w{lane}" for lane in _lanes(shape.rank))
+        return self.define(
+            name,
+            f"float {name}({self.parameters(shape, True)}) {{\n"
+            f"    {ranked} c = {self.texels(state, shape)} - 0.5;\n"
+            f"    {ranked} part = c - floor(c);\n"
+            f"    {ranked} w = {ranked}(1 - corner) * (1.0 - part) + {ranked}(corner) * part;\n"
+            f"    return {product};\n}}",
+        )
+
+    def axis(self, kind):
+        name = f"{_PREFIX}axis_{kind}"
+        return self.define(
+            name, f"int {name}(float c, int size) {{\n    {_AXES[kind]}\n}}"
+        )
+
+
+def _lanes(count):
+    return [""] if count == 1 else [f".{lane}" for lane in _LANES[:count]]
+
+
+def _integers(values):
+    literals = [A.LiteralNode(value, A.PrimitiveType("int")) for value in values]
+    return literals[0] if len(literals) == 1 else call(_INTS[len(values)], literals)
+
+
+def _border(state, shape):
+    colour, alpha = _BORDER_COLOURS[state.border_color]
+    if "clamp_to_border" not in (state.s_address, state.t_address, state.r_address):
+        colour, alpha = 0, 0
+    kind = {"": "float", "i": "int", "u": "uint"}[shape.kind]
+    vector = {"": "vec4", "i": "ivec4", "u": "uvec4"}[shape.kind]
+    return call(
+        vector,
+        [
+            A.LiteralNode(
+                float(value) if kind == "float" else value, A.PrimitiveType(kind)
+            )
+            for value in (colour, colour, colour, alpha)
+        ],
+    )
+
+
+def _remove_unread_samplers(program, names):
+    """Drop the declarations of the samplers ``names`` that no read uses any more."""
+    used = {
+        node.name
+        for node, *_ in ordered_nodes(program)
+        if isinstance(node, A.IdentifierNode)
+    }
+
+    def unread(node):
+        return node.name in names and node.name not in used
+
+    lists = [program.global_variables]
+    lists += [stage.local_variables for stage in program_stages(program)]
+    for declarations in lists:
+        declarations[:] = [
+            node
+            for node in declarations
+            if fixed_declaration_state(node) is None or not unread(node)
+        ]
+    constants = getattr(program, "constants", None) or []
+    constants[:] = [
+        node
+        for node in constants
+        if not is_sampler_type(getattr(node, "const_type", None)) or not unread(node)
+    ]
+    removals = [
+        (getattr(owner, field), node)
+        for function in iter_functions(program)
+        for node, owner, field, key in ordered_nodes(function.body, function, "body")
+        if key is not None
+        and fixed_declaration_state(node) is not None
+        and unread(node)
+    ]
+    for statements, node in removals:
+        statements[:] = [item for item in statements if item is not node]
+
+
+def write_fixed_sampler_reads(program, target) -> int:
+    """Write out the reads ``target`` cannot make through a fixed sampler; returns the number of reads."""
+    target = str(target or "").lower()
+    if target in ("", "cgl", "crossgl") or not isinstance(program, A.ShaderNode):
+        return 0
+    if not any(
+        is_sampler_constructor(node) or fixed_declaration_state(node) is not None
+        for node, *_ in ordered_nodes(program)
+    ):
+        return 0
+    walker = _Reads(program, target)
+    walker.run_program()
+    if not walker.replacements:
+        return 0
+    slots = [
+        (owner, field, key, walker.replacements[id(node)])
+        for node, owner, field, key in ordered_nodes(program)
+        if id(node) in walker.replacements
+    ]
+    for owner, field, key, replacement in slots:
+        set_child(owner, field, key, replacement)
+    _remove_unread_samplers(program, walker.rewritten)
+    added = []
+    for text in walker.definitions.values():
+        function = clone(parsed_function(text))
+        function.annotations[HELPER_MARK] = _MARK
+        added.append(function)
+    program.functions[0:0] = added
+    return len(slots)
