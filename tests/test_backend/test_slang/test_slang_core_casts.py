@@ -133,16 +133,38 @@ void main(uint3 id : SV_DispatchThreadID) {{
     "body, reason",
     [
         # One 64-bit value is cast to one of its size alone.
-        ("uint2 bits = bit_cast<uint2>(outd[0]);", "the operand has 1 components"),
-        ("float bits = bit_cast<float>(outd[0]);", "not from double"),
-        ("int2 v = bit_cast<int2>(f);", "the operand has 4 components"),
+        ("float bits = bit_cast<float>(outd[0]);", "64 bits and the result 32"),
+        ("int2 v = bit_cast<int2>(f);", "128 bits and the result 64"),
+        ("bool v = bit_cast<bool>(f.x);", "a bool has no bits to read"),
         ("int v = floatCast<int>(f.x);", "floatCast converts between floating-point"),
-        # The importer does not know an arithmetic operand's type, so it does not guess one.
-        ("uint v = bit_cast<uint>(f.x + f.y);", "whose types it knows"),
+        ("float v = floatCast<float>(f.x + f.y);", "whose types it knows"),
     ],
 )
 def test_casts_it_cannot_write_exactly_are_refused(tmp_path, body, reason):
     assert reason in refusal(tmp_path, body + "\n    outf[1] = f;")
+
+
+@pytest.mark.parametrize(
+    "body, written",
+    [
+        ("uint2 v = bit_cast<uint2>(outd[0]);", "as_type<uvec2>(outd[0])"),
+        ("uint16_t2 v = bit_cast<uint16_t2>(f.x);", "as_type<u16vec2>(f.x)"),
+        # The translator, not the importer, finds the type of an arithmetic operand.
+        ("uint v = bit_cast<uint>(f.x + f.y);", "as_type<uint>(f.x + f.y)"),
+    ],
+)
+def test_other_casts_are_left_to_the_translator(tmp_path, body, written):
+    source = f"""RWStructuredBuffer<float4> outf;
+RWStructuredBuffer<double> outd;
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {{
+    float4 f = outf[0];
+    {body}
+    outf[1] = f * float(v{'.x' if '2 v' in body else ''});
+}}
+"""
+    assert written in import_slang(tmp_path, source)
 
 
 def test_a_cast_of_a_structure_is_refused(tmp_path):

@@ -15,8 +15,10 @@ compute built-in values. The exceptions are spelled here:
 
 from __future__ import annotations
 
+import re
+
 from .. import ast as A
-from ..semantics.hub_types import HubType
+from ..semantics.hub_types import HubType, type_from_name
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
 
@@ -100,6 +102,7 @@ _BITCASTS = {
     "doubleBitsToLong": value("i", 64),
     "longBitsToDouble": value("f", 64),
 }
+_BIT_CAST = re.compile(r"(?:as_type|bitcast)<(.+)>")
 _ATOMICS = {
     "atomicAdd": ("atomic_add", 1),
     "atomicMin": ("atomic_min", 1),
@@ -253,11 +256,30 @@ def _float_operand(text, t):
     return convert(text, t, target), target
 
 
+def _bit_cast(gen, name, arguments):
+    """The bits of the only argument as the type ``name``, which has the same size (section 6.4.4.2)."""
+    named = type_from_name(name)
+    if named is None or named.kind == "b" or len(arguments) != 1:
+        refuse(f"function: a bit cast to '{name}' has no OpenCL C form")
+    result = CLType("value", named)
+    text, source = gen.expression(arguments[0])
+    if (
+        not source.is_value
+        or source.is_bool
+        or source.value.bits * source.lanes != named.bits * named.lanes
+    ):
+        refuse(f"function: a bit cast to {spell(result)} takes a value of its size")
+    return f"as_{spell(result)}({text})", result
+
+
 def lower_builtin_call(gen, name, arguments):
     """The OpenCL C text and type of a call of the CrossGL built-in ``name``, or ``None`` when it is not one.
 
     ``arguments`` holds the argument nodes; ``gen`` renders them and keeps the helpers a lowering needs.
     """
+    cast = _BIT_CAST.fullmatch(name)
+    if cast is not None:
+        return _bit_cast(gen, cast[1], arguments)
     if name not in BUILTIN_FUNCTIONS:
         return None
     if name in _BARRIERS:

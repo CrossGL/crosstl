@@ -11,9 +11,10 @@ Slang's core module (``core.meta.slang``, Slang v2026.20) declares:
 
 The importer writes a bit cast between 32-bit scalars or vectors of the same length as GLSL's
 ``floatBitsToInt``/``floatBitsToUint``/``intBitsToFloat``/``uintBitsToFloat``, as a conversion between ``int`` and
-``uint`` (which keeps the two's-complement bits), and as the value itself between equal types; a float conversion as a
-CrossGL constructor; and the marker functions as no statement at all. Any other operand, such as a 16- or 64-bit value,
-a structure or an operand whose type the importer does not know, is refused.
+``uint`` (which keeps the two's-complement bits), and as the value itself between equal types; every other bit cast
+between scalars and vectors as CrossGL's ``as_type<T>``, which the translator resolves with the type of the operand; a
+float conversion as a CrossGL constructor; and the marker functions as no statement at all. A bit cast between types of
+different sizes and a cast of a structure are refused.
 """
 
 from __future__ import annotations
@@ -57,7 +58,10 @@ _SCALARS = {
     "uint16_t": "uint16_t",
     "int64_t": "int64_t",
     "uint64_t": "uint64_t",
+    "int8_t": "int8_t",
+    "uint8_t": "uint8_t",
 }
+_SCALAR_BITS = {"float": 32, "half": 16, "double": 64, "int": 32, "uint": 32}
 _CROSSGL_VECTORS = {
     "vec": "float",
     "dvec": "double",
@@ -138,10 +142,12 @@ def crossgl_slang_cast_call(codegen, function_name, args, rendered_args):
         return None
     kind, target_text = match.groups()
     target = slang_value_shape(target_text)
-    source = slang_value_shape(operand_type(codegen, args[0]))
+    operand = operand_type(codegen, args[0])
+    source = slang_value_shape(operand)
     value = rendered_args[0]
     construct = f"Slang {kind}<{target_text}>"
-    if target is None or source is None:
+    unknown = source is None and operand is None and kind != "floatCast"
+    if target is None or (source is None and not unknown):
         raise SlangImportRefused(
             [
                 f"{construct}: CrossTL writes a cast only between scalars or vectors whose types it knows, and "
@@ -160,29 +166,33 @@ def crossgl_slang_cast_call(codegen, function_name, args, rendered_args):
         return (
             value if source == target else f"{codegen.map_type(target_text)}({value})"
         )
-    if source[1] != target[1]:
+    if "bool" in (target[0], source and source[0]):
+        raise SlangImportRefused([f"{construct}: a bool has no bits to read"])
+    if not unknown and _size(source) != _size(target):
         raise SlangImportRefused(
             [
-                f"{construct}: the operand has {source[1]} components, and CrossTL writes a bit cast only "
-                "between values with the same number of components"
+                f"{construct}: the operand has {_size(source)} bits and the result {_size(target)}"
             ]
         )
     if source == target:
         return value
-    pair = (source[0], target[0])
-    if pair in _BIT_CASTS:
-        return f"{_BIT_CASTS[pair]}({value})"
-    if source[1] == 1 and pair in _WIDE_AND_NARROW_BIT_CASTS:
-        return _WIDE_AND_NARROW_BIT_CASTS[pair].format(value)
-    if set(pair) == {"int", "uint"}:
-        # A conversion between int and uint keeps the two's-complement bits, as the bit cast does.
-        return f"{codegen.map_type(target_text)}({value})"
-    raise SlangImportRefused(
-        [
-            f"{construct}: CrossTL writes a bit cast only between int, uint and float values, and between one "
-            f"half or double and an integer of its size, not from {source[0]}"
-        ]
-    )
+    if not unknown and source[1] == target[1]:
+        pair = (source[0], target[0])
+        if pair in _BIT_CASTS:
+            return f"{_BIT_CASTS[pair]}({value})"
+        if source[1] == 1 and pair in _WIDE_AND_NARROW_BIT_CASTS:
+            return _WIDE_AND_NARROW_BIT_CASTS[pair].format(value)
+        if set(pair) == {"int", "uint"}:
+            # A conversion between int and uint keeps the two's-complement bits, as the bit cast does.
+            return f"{codegen.map_type(target_text)}({value})"
+    return f"as_type<{codegen.map_type(target_text)}>({value})"
+
+
+def _size(shape):
+    """The bits of a value of ``shape``."""
+    scalar, count = shape
+    named = re.search(r"\d+", scalar)
+    return count * (int(named[0]) if named else _SCALAR_BITS[scalar])
 
 
 # The bit casts of one 16- or 64-bit value, by (source scalar, target scalar).
