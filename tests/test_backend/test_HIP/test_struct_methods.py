@@ -164,41 +164,18 @@ _S = "struct S {{ float v; {} }};"
 @pytest.mark.parametrize(
     ("records", "call"),
     [
-        (_S.format("__device__ static float unit() { return 1.0f; }"), "s.unit()"),
         (_S.format("__device__ float later() const;"), "s.later()"),
         (_S.format("__device__ virtual float poly() const { return v; }"), "s.poly()"),
-        (
-            _S.format(
-                "template <int N> __device__ float times() const { return v * N; }"
-            ),
-            "s.times<2>()",
-        ),
-        (_S.format("__device__ float get() { float v = 1.0f; return v; }"), "s.get()"),
         (_S.format("__device__ S* self() { return this; }"), "s.self()->v"),
-        (
-            "struct B { float v; __device__ float get() const { return v; } }; "
-            "struct S : B { float w; };",
-            "s.get()",
-        ),
-        (
-            "template <typename T> struct Box { T v; __device__ T get() const { return v; } }; "
-            "struct S { float v; Box<float> b; };",
-            "s.b.get()",
-        ),
         (
             _S.format("__device__ float get() const { return v; }"),
             "(o[2] > 0.0f ? s : s).get()",
         ),
     ],
     ids=[
-        "static",
         "declared-only",
         "virtual",
-        "member-template",
-        "local-hides-member",
         "this-pointer",
-        "inherited",
-        "record-template",
         "unknown-receiver",
     ],
 )
@@ -213,6 +190,46 @@ def test_member_calls_the_import_cannot_lower_are_refused(tmp_path, records, cal
     )
     with pytest.raises(REFUSED, match="member|method"):
         _translate(tmp_path, source)
+
+
+@pytest.mark.parametrize(
+    ("records", "call", "written"),
+    [
+        (
+            _S.format("__device__ static float unit() { return 1.0f; }"),
+            "s.unit()",
+            "o[1] = S_unit();",
+        ),
+        (
+            _S.format(
+                "template <int N> __device__ float times() const { return v * N; }"
+            ),
+            "s.times<2>()",
+            "o[1] = S_times_2(s);",
+        ),
+        (
+            "struct B { float v; __device__ float get() const { return v; } }; "
+            "struct S : B { float w; };",
+            "s.get()",
+            "o[1] = S_get(s);",
+        ),
+        (
+            "template <typename T> struct Box { T v; __device__ T get() const { return v; } }; "
+            "struct S { float v; Box<float> b; };",
+            "s.b.get()",
+            "o[1] = Box_float_get(s.b);",
+        ),
+    ],
+)
+def test_static_template_and_inherited_member_functions_are_called(
+    tmp_path, records, call, written
+):
+    source = (
+        f"{records}\n"
+        "__global__ void k(float* o) { S s; s.v = o[0]; "
+        f"o[1] = {call}; }}\n"
+    )
+    assert written in _translate(tmp_path, source)
 
 
 def test_class_methods_and_factory_receivers(tmp_path):

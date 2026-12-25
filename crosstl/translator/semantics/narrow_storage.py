@@ -23,8 +23,7 @@ bits at the value's own offset:
   its offsets are computed in bytes. The host has to bind a whole number of words.
 - The offsets follow the buffer's ``@buffer_layout``, or std430's rules without one (docs/source/adr/0005), which give
   an 8- or 16-bit scalar the alignment of its size.
-- ``bool`` takes one byte in the C languages and 32 bits elsewhere. A buffer with no 8- or 16-bit number keeps the
-  target's ``bool``.
+- ``bool`` takes one byte in the C languages, as a ``uchar`` does, and 32 bits elsewhere.
 - HLSL output keeps a buffer whose numbers have 16 bits or more, which it stores in the source's layout already, and
   Slang output keeps one that HLSL's layout rules place alike.
 
@@ -160,10 +159,11 @@ def _number_widths(shape):
 def _needs_words(shape, target):
     """Whether ``target`` stores a narrow value of ``shape`` in more bits than the source."""
     widths = _number_widths(shape)
-    if not widths & {8, 16}:
+    if not widths & {1, 8, 16}:
         return False
     if target == "slang":
-        return not _same_layout(shape, "hlsl")  # Slang has every narrow type.
+        # Slang has every narrow number, and stores a bool in 32 bits.
+        return 1 in widths or not _same_layout(shape, "hlsl")
     return target not in _HALFWORD_TARGETS or bool(widths & {1, 8})
 
 

@@ -20,6 +20,7 @@ from ..ast import (
 )
 from ..matrix_shape import matrix_type_spelling
 from ..refusals import VulkanRefusal
+from ..semantics.enum_values import integer_value
 from .array_utils import (
     evaluate_literal_int_expression,
     prepend_array_dimension,
@@ -1126,11 +1127,23 @@ class SpirvEnumStructMixin:
             self.enum_type_names.add(enum_node.name)
 
         next_value = 0
+        known = dict(self.enum_variant_values)
         for variant in variants:
-            explicit_value = self.literal_int_argument(getattr(variant, "value", None))
+            value = getattr(variant, "value", None)
+            explicit_value = self.literal_int_argument(value)
+            if explicit_value is None and value is not None:
+                explicit_value = integer_value(value, known)
             if explicit_value is not None:
                 next_value = explicit_value
+            elif value is not None:
+                raise UnsupportedSPIRVFeatureError(
+                    "enumerator-value",
+                    f"SPIR-V output cannot compute the value of the enumerator '{enum_node.name}::{variant.name}'",
+                )
             self.enum_variant_values[f"{enum_node.name}::{variant.name}"] = next_value
+            known[variant.name] = known[f"{enum_node.name}::{variant.name}"] = (
+                next_value
+            )
             next_value += 1
 
     def register_generic_enum_metadata(self):

@@ -48,6 +48,7 @@ from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics.hub_types import iter_functions
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..structure_conversions import (
     StructureConversionKind,
@@ -664,6 +665,7 @@ class MetalCodeGen(
         self.metal_source_binding_stage_by_id = {}
         # The argument tables of the declaration whose binding is being reserved (metal_argument_tables.py).
         self.metal_binding_tables = None
+        self.metal_parameter_bindings = {}
         self.current_metal_argument_table = None
         self.metal_program_scope_value_globals = set()
         self.metal_program_scope_constant_types = {}
@@ -1442,6 +1444,7 @@ class MetalCodeGen(
             ast, all_functions, global_vars, structs
         )
 
+        self.collect_metal_parameter_bindings(iter_functions(ast))
         code = self.render_metal_program_scope_variables(code, global_vars)
 
         code, stage_entry_names = self.collect_metal_program_function_dependencies(

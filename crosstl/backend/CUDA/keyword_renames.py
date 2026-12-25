@@ -8,6 +8,9 @@ does not use: ``struct let`` next to ``struct let_`` would declare ``let_`` twic
 
 import re
 
+from ...translator.semantics.hub_types import type_from_name
+from .complex_functions import COMPLEX_TYPES
+
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -40,3 +43,140 @@ def unused_identifier_name(name, used_names):
     while candidate in used_names:
         candidate = f"{candidate}_"
     return candidate
+
+
+# The vector and matrix types of CrossGL, whose names CUDA, HIP and OpenCL C leave to the program.
+_CROSSGL_TYPE = re.compile(r"[iubd]?vec[234]|d?mat[234](?:x[234])?|ptr|array")
+_RECORD_WORDS = frozenset({"struct", "class", "union"})
+_AFTER_DECLARED_RECORD = frozenset({"{", ":", "final"})
+
+
+def spell_complex_types(tokens, value, lexed):
+    """``tokens`` with ``float2`` for ``cuFloatComplex``, which ``cuComplex.h`` declares as another name of it.
+
+    ``lexed(text)`` gives the tokens of a text.
+    """
+    if not any(value(token) in COMPLEX_TYPES for token in tokens):
+        return tokens
+    vectors = {name: lexed(vector)[0] for name, vector in COMPLEX_TYPES.items()}
+    return [
+        vectors[value(token)] if value(token) in vectors else token for token in tokens
+    ]
+
+
+def rename_crossgl_types(tokens, value, renamed_token):
+    """``tokens`` with another name for each structure of the program that is called like a type of CrossGL.
+
+    A program that declares ``class vec3`` means this class by ``vec3``, not a vector of three floats. ``value(token)``
+    is the text of a token and ``renamed_token(token, text)`` a copy of it with another text.
+    """
+    text = [item for item in map(value, tokens) if item.strip()]
+    named = {name for name in map(str, text) if _CROSSGL_TYPE.fullmatch(name)}
+    if not named:
+        return tokens
+    declared = {
+        name
+        for word, name, after in zip(text, text[1:], text[2:])
+        if name in named and word in _RECORD_WORDS and after in _AFTER_DECLARED_RECORD
+    } | {
+        # ``typedef struct { ... } vec3;``
+        name
+        for brace, name, after in zip(text, text[1:], text[2:])
+        if name in named and brace == "}" and after == ";"
+    }
+    if not declared:
+        return tokens
+    used = set(text)
+    names = {name: unused_identifier_name(name, used) for name in declared}
+    return [
+        renamed_token(token, names[value(token)]) if value(token) in names else token
+        for token in tokens
+    ]
+
+
+def name_array_parameters(tokens, value, lexed):
+    """``tokens`` with a name for each parameter ``T (&)[N]`` that has none, so that the parsers read its size.
+
+    ``template <typename T, int N> int count(T (&)[N]) { return N; }`` only asks for the size of its argument.
+    ``value(token)`` is the text of a token and ``lexed(text)`` the tokens of a text.
+    """
+    at = [index for index, token in enumerate(tokens) if value(token).strip()]
+    text = [value(tokens[index]) for index in at]
+    found = [
+        at[index + 1]
+        for index, item in enumerate(text)
+        if item in ("&", "&&") and text[index - 1 : index + 3] == ["(", item, ")", "["]
+    ]
+    if not found:
+        return tokens
+    used, named, start = set(text), [], 0
+    for index in found:
+        name = unused_identifier_name("array", used)
+        used.add(name)
+        named += [*tokens[start:index], *lexed(name)]
+        start = index
+    return [*named, *tokens[start:]]
+
+
+_INTEGER_WORDS = frozenset({"signed", "unsigned", "char", "short", "int", "long"})
+
+
+_SIGNS = ("signed", "unsigned")
+
+
+def order_integer_words(tokens, value):
+    """``tokens`` with the sign of each integer type in front and ``int`` behind, ``unsigned short int`` for
+    ``int short unsigned``.
+
+    C++ allows any order (C++17 [dcl.type.simple]p3), and the parsers read the usual one.
+    """
+    ordered, index = list(tokens), 0
+    while index < len(ordered):
+        run = [index] if value(ordered[index]) in _INTEGER_WORDS else []
+        index += 1
+        while run and index < len(ordered):
+            text = value(ordered[index])
+            if text.strip() and text not in _INTEGER_WORDS:
+                break
+            if text.strip():
+                run.append(index)
+            index += 1
+        words = [ordered[at] for at in run]
+        words.sort(
+            key=lambda token: (value(token) not in _SIGNS) + (value(token) == "int")
+        )
+        for at, token in zip(run, words):
+            ordered[at] = token
+    return ordered
+
+
+_MEMORY_SPACES = frozenset(
+    {"__device__", "__constant__", "__shared__", "__managed__", "__host__"}
+)
+
+
+def order_memory_spaces(tokens, value):
+    """``tokens`` with ``const`` behind the memory spaces it precedes, ``__device__ const T`` for ``const __device__ T``."""
+    ordered, index = list(tokens), 0
+    while index < len(ordered):
+        start = index
+        index += 1
+        if value(ordered[start]) != "const":
+            continue
+        end = start
+        for at in range(index, len(ordered)):
+            text = value(ordered[at])
+            if text in _MEMORY_SPACES:
+                end = at
+            elif text.strip() and text not in ("static", "inline"):
+                break
+        if end != start:
+            ordered[start : end + 1] = [*ordered[start + 1 : end + 1], ordered[start]]
+            index = end + 1
+    return ordered
+
+
+def spells_built_in_type(name, crossgl_type):
+    """Whether ``typedef unsigned int uint;`` declares what the CrossGL type ``name`` is anyway."""
+    named = type_from_name(name)
+    return named is not None and named == type_from_name(crossgl_type)

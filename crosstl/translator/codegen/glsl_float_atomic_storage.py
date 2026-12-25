@@ -199,7 +199,11 @@ class FloatAtomicStorage:
             name in g.local_variable_types
             and alias not in g.glsl_hoisted_shared_alias_names
             and not g.is_structured_buffer_type(g.local_variable_types[name])
-            and "*" not in g.type_name_string(g.local_variable_types[name])
+            and "*" not in (
+                declared := g.type_name_string(g.local_variable_types[name])
+            )
+            # Only a buffer has no extent.
+            and not declared.endswith("[]")
         ):
             return None
         binding = g.glsl_workgroup_pointer_binding(

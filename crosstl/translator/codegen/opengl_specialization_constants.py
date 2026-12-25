@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 
 from ...glsl_builtins import GLSL_BUILTIN_INT_LIMITS
+from ..argument_block_layouts import take_argument_marks
 from ..ast import (
     ASTNode,
     AttributeNode,
@@ -1250,10 +1251,11 @@ class OpenGLSpecializationConstantMixin:
                     )[parameter_name] = member_name
                 member = StructMemberNode(member_name, member_type)
                 member.add_annotation("opengl.source_name", parameter_name)
+                layout = take_argument_marks([parameter], [member])
                 cbuffer = StructNode(
                     block_name,
                     [member],
-                    attributes=attributes,
+                    attributes=attributes + layout,
                 )
                 cbuffer.is_cbuffer = True
                 cbuffer.is_stage_entry_constant_value_cbuffer = True

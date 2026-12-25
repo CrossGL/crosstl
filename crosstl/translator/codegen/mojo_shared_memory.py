@@ -23,6 +23,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MojoRefusal
+from .c_family_operands import postfix_operand
 
 __all__ = ["MOJO_SHARED_ADDRESS_SPACES", "MojoSharedMemoryMixin", "accessed_pointer"]
 
@@ -103,6 +104,10 @@ def split_pointee_address_space(pointee):
     return None, str(pointee).strip()
 
 
+def _names_shared_memory(pointee):
+    return split_pointee_address_space(pointee)[0] in MOJO_SHARED_ADDRESS_SPACES
+
+
 # A pointer member read as a value.
 _READ = ".as_unsafe_any_origin()"
 
@@ -129,6 +134,16 @@ class MojoSharedMemoryMixin:
         # buffer arguments carry and allows both reads and writes.
         return f"UnsafePointer[{mapped}, MutAnyOrigin]"
 
+    def mojo_generic_pointer(self, expr, code, target_type):
+        """``code``, the value of ``expr``, as a pointer into any memory where ``target_type`` is one."""
+        target = pointee_type_text(self.type_name(target_type))
+        if target is None or _names_shared_memory(target):
+            return code
+        source = pointee_type_text(self.type_name(self.expression_result_type(expr)))
+        if source is None or not _names_shared_memory(source):
+            return code
+        return f"{postfix_operand(code)}.address_space_cast[AddressSpace.GENERIC]().as_unsafe_any_origin()"
+
     def mojo_member_pointer(self, mapped):
         """``mapped``, a pointer type, as the type of a structure member.
 
@@ -142,6 +157,13 @@ class MojoSharedMemoryMixin:
             return text
         mapped = self.map_type(member_type)
         return text if self.mojo_member_pointer(mapped) == mapped else text + _READ
+
+    def mojo_written_pointer(self, expr, code):
+        """``code``, the argument ``expr`` of a ``mut`` parameter: a structure's pointer member in the parameter's type."""
+        if not isinstance(expr, MemberAccessNode) or not code.endswith(_READ):
+            return code
+        mapped = self.map_type(self.expression_result_type(expr))
+        return f"UnsafePointer(to={accessed_pointer(code)}).bitcast[{mapped}]()[]"
 
     def mojo_member_pointer_value(self, target, target_type, value):
         """``value`` as it is assigned to ``target``, with the origin of a structure's pointer member."""
