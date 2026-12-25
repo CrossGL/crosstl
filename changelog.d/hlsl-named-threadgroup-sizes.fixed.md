@@ -1,0 +1,1 @@
+- HLSL: a threadgroup array that a kernel declares may be sized by a constant at file scope.

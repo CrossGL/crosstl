@@ -415,6 +415,7 @@ class MetalPreprocessor(
         ] = {}
         self._materialized_function_names: Set[str] = set()
         self._materialized_function_templates: Set[Tuple[str, str]] = set()
+        self._materialized_function_namespaces: Dict[str, str] = {}
         # Static data members that were folded into their uses (elided_static_members.py).
         self._elided_static_members: Dict[Tuple[str, str], Tuple[Any, str, bool]] = {}
         # Concrete functions that are reachable although no entry point calls
@@ -527,6 +528,8 @@ class MetalPreprocessor(
         self._instantiated_template_member_calls.clear()
         self._materialized_function_names.clear()
         self._materialized_function_templates.clear()
+        self._materialized_function_namespaces.clear()
+        unreachable_caller_scope(self).instantiations.clear()
         self._elided_static_members.clear()
         self._explicit_template_function_names.clear()
         self._active_static_constexpr_functions.clear()
@@ -2961,6 +2964,7 @@ class MetalPreprocessor(
             materialized += "\n"
         self._materialized_function_names.add(function_identifier)
         self._materialized_function_templates.add((template.namespace, template.source))
+        self._materialized_function_namespaces[function_identifier] = template.namespace
         return materialized
 
     def _find_explicit_template_function_calls(

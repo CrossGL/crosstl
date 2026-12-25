@@ -1,0 +1,1 @@
+- Metal: a call such as `min(i, 7u)` calls the standard library where the program declares a `min` of its own only in a namespace that the kernel does not use. CrossTL took that namesake, which refused the program or changed its result.
