@@ -13020,7 +13020,7 @@ def test_hlsl_metal_nested_physical_storage_pointer_array_preserves_logical_type
     assert_directx_warnings_clean_if_available(generated, tmp_path)
 
 
-def test_hlsl_metal_pointer_array_rejects_explicit_narrow_reinterpret_backing(
+def test_hlsl_metal_pointer_array_reads_the_bytes_of_words(
     tmp_path,
 ):
     shader = """
@@ -13053,17 +13053,17 @@ def test_hlsl_metal_pointer_array_rejects_explicit_narrow_reinterpret_backing(
     shader_path = tmp_path / "explicit_narrow_pointer_array.metal"
     shader_path.write_text(shader)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    generated = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    assert excinfo.value.array_name == "inputs"
-    assert excinfo.value.address_space == "device"
-    assert excinfo.value.reason == "backing-contract-unproven"
+    # tests/test_translator/test_memory_pointer_arrays.py checks the values.
+    assert "StructuredBuffer<uint> words" in generated
+    assert "uint8_t*" not in generated
+    assert_directx_warnings_clean_if_available(generated, tmp_path)
 
 
 def test_hlsl_metal_pointer_array_call_rejects_same_physical_explicit_reinterpret(
