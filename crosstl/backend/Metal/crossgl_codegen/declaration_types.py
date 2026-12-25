@@ -424,6 +424,11 @@ class MetalDeclarationTypeMixin:
             return ""
         return _unqualified_value_type(str(metal_type))
 
+    def is_storage_texture_access(self, base_name, access):
+        if access == "access::read" and self.read_textures_are_sampled:
+            return base_name == "texture_buffer"
+        return access in self.storage_texture_accesses
+
     def access_qualified_texture_parts(self, metal_type):
         metal_type = self.resolve_type_alias(metal_type)
         array_type = self.metal_array_type_parts(metal_type)
@@ -432,7 +437,7 @@ class MetalDeclarationTypeMixin:
         if len(generic_args) < 2:
             return None, generic_args
         access = self.normalized_access_qualifier(generic_args[1])
-        if access not in self.storage_texture_accesses:
+        if not self.is_storage_texture_access(base_name, access):
             return None, generic_args
         generic_args = [*generic_args]
         generic_args[1] = access
@@ -528,7 +533,7 @@ class MetalDeclarationTypeMixin:
             return None
 
         access = self.normalized_access_qualifier(generic_args[1])
-        if access not in self.storage_texture_accesses:
+        if not self.is_storage_texture_access(base_name, access):
             return None
 
         image_type = {

@@ -197,6 +197,8 @@ class WGSLFunctionMixin:
             )
         sampled_texture_type = self.sampled_texture_type(node.param_type)
         if sampled_texture_type is not None:
+            if id(node) in self._bare_texture_parameters:
+                return f"{prefix}{parameter_name}: {sampled_texture_type}"
             return (
                 f"{prefix}{parameter_name}: {sampled_texture_type}, "
                 f"{self.texture_sampler_name(parameter_name)}: "
