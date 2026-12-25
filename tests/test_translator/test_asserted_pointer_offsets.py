@@ -280,3 +280,12 @@ def test_in_loop_wide_advance_requires_both_bounded_assertions(tmp_path, asserti
     conversion = _rejection(_translate(tmp_path, LOOP_ADVANCE, assertions))
     assert conversion["reason"] == "pointer-offset-range-unproven"
     assert conversion["indexExpression"] == "offset"
+
+
+def test_a_pointer_that_starts_its_buffer_takes_the_indices_of_the_buffer(tmp_path):
+    # The buffer itself takes an index up to 2^32 - 1 as a uint.
+    body = "if (offset == 0) { result[0] = values[index]; } else { values += 1; }"
+    asserted = [("index", 0, 2**32 - 1), ("values + 1", 0, 1)]
+    assert "result[0] = values[" in _generated(
+        tmp_path, _translate(tmp_path, body, asserted)
+    )

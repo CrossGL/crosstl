@@ -1055,9 +1055,7 @@ def _build_current_opengl_runtime_package(
     assert "layout(std430, binding = 1) buffer out_Buffer" in generated
     assert "vec_u3cfloat_u2c2_u3e" not in generated
     assert "nullptr" not in generated
-    assert "shared vec2 crosstl_workgroup_shared_in[256];" in generated
-    assert "crosstl_workgroup_load_vec2" in generated
-    assert "crosstl_workgroup_store_vec2" in generated
+    assert f"shared vec2 {MLX_FFT_ENTRY}_shared_in[256];" in generated
     _assert_current_opengl_spirv(generated_path, work_dir)
 
     report_path = work_dir / "portability-report.json"

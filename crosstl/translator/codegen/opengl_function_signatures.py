@@ -515,6 +515,7 @@ class OpenGLFunctionSignatureMixin:
         if source_range is None:
             source_range = self.glsl_index_value_range(index_expr)
         base_range = binding = None
+        starts_the_buffer = False
         if indexed_expr is not None and not isinstance(indexed_expr, str):
             binding = self.glsl_storage_pointer_binding(
                 indexed_expr, self.glsl_storage_pointer_aliases()
@@ -585,7 +586,8 @@ class OpenGLFunctionSignatureMixin:
                     )
                 # A proved zero base is an ordinary subscript. Keep explicit
                 # assertion provenance rather than treating it as a rebase proof.
-                if base != (0, 0):
+                starts_the_buffer = base == (0, 0)
+                if not starts_the_buffer:
                     base_range = IntegerRange(*base)
                     if source_range is not None and (
                         source_range.minimum < 0
@@ -620,6 +622,16 @@ class OpenGLFunctionSignatureMixin:
         )
         target_type = decision.target_type.name if decision.target_type else None
         if not decision.accepted:
+            if (
+                starts_the_buffer
+                and source_range is not None
+                and 0 <= source_range.minimum
+                and source_range.maximum < 1 << 32
+                and decision.reason == "index-range-out-of-target-range"
+            ):
+                # The buffer itself takes this index as a uint. Added to an offset of zero, its bits name the same
+                # element.
+                return f"int({rendered})"
             if base_range is not None:
                 asserted = asserted_rebased_subscript()
                 if asserted is not None:
