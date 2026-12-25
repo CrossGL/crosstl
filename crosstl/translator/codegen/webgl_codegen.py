@@ -16,6 +16,7 @@ from ..semantics.webgl_buffer_textures import (
     buffer_texture_records,
     with_buffer_texture_header,
 )
+from ..semantics.webgl_early_tests import drop_early_tests
 from .array_utils import format_c_style_array_declaration
 from .GLSL_codegen import (
     GLSLCodeGen,
@@ -48,8 +49,8 @@ def webgl_refusal(reason):
     """Return the typed refusal for a construct WebGL 2 (GLSL ES 3.00) cannot express.
 
     GLSL ES 3.00 lacks storage buffers, storage images, atomics and texture gathers (added in GLSL ES 3.10),
-    multisampled and cube-array samplers (3.10 and 3.20), 1D, rectangle and buffer samplers, 64-bit floating
-    point, and clip and cull distances. A program that uses one is refused rather than emitted without it.
+    multisampled and cube-array samplers (3.10 and 3.20), 1D, rectangle and buffer samplers, and 64-bit
+    floating point. A program that uses one is refused rather than emitted without it.
     """
     return WebGLLoweringRefused((reason,))
 
@@ -747,6 +748,7 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         widen_one_dimensional_textures(ast)
         lower_es_level_clamps(ast, "webgl")
         lower_es_level_queries(ast)
+        drop_early_tests(ast)
         if target_stage is not None:
             ast = without_unused_resources(ast, self.is_unsupported_webgl_resource)
         supported_ast = self.webgl_supported_stage_ast(ast, target_stage)
