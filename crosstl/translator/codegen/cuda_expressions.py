@@ -144,7 +144,14 @@ class CudaExpressionMixin:
         operator = getattr(node, "operator", getattr(node, "op", "+"))
         if operator == "not":
             operator = "!"
-        if getattr(node, "is_postfix", getattr(node, "postfix", False)):
+        is_postfix = getattr(node, "is_postfix", getattr(node, "postfix", False))
+        if operator in {"++", "--"}:
+            increment = self.lower_vector_increment(
+                node.operand, operand, operator, is_postfix
+            )
+            if increment is not None:
+                return increment
+        if is_postfix:
             return f"{postfix_operand(operand)}{operator}"
         lowered = self.lower_vector_unary_operation(node.operand, operand, operator)
         if lowered is not None:
