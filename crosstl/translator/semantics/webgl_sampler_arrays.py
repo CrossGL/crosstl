@@ -109,6 +109,8 @@ class ElementCalls(ConstantIndexWalker):
     """Moves each call that reads a run-time element of a texture array to a function."""
 
     prefix = _PREFIX
+    # Keeps apart the functions of calls that differ in more than their operands.
+    variant = None
 
     def __init__(self, program):
         super().__init__(program)
@@ -260,7 +262,14 @@ class ElementCalls(ConstantIndexWalker):
 
     def helper(self, node, position, size, result, parameters, inner):
         """The name of the function that makes the call ``node`` for each element of the array."""
-        key = (call_name(node), position, result, tuple(parameters), str(inner))
+        key = (
+            call_name(node),
+            position,
+            result,
+            tuple(parameters),
+            str(inner),
+            self.variant,
+        )
         if key in self.added:
             return self.added[key].name
         base = name = f"{self.prefix}{inner[position].name}"

@@ -256,22 +256,20 @@ def test_glsl_narrowed_wide_literals_require_int64(expression, expected):
     assert "GL_ARB_gpu_shader_int64" not in following
 
 
-@pytest.mark.parametrize(
-    "profile,message",
-    (
-        ("#version 320 es", "does not support GL_ARB_gpu_shader_int64"),
-        (
-            "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : disable",
-            "requires GL_ARB_gpu_shader_int64",
-        ),
-    ),
-)
-def test_glsl_narrowed_wide_literals_reject_unsupported_profiles(profile, message):
+def test_glsl_narrowed_wide_literals_reject_a_disabled_extension():
+    profile = "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : disable"
     ast = parse(f"{profile}\nshader Literal {{ uint value() {{ return uint(1l); }} }}")
-    # A GLSL ES #version line asks for the gles target; opengl writes desktop GLSL.
-    target_profile = "gles" if profile.endswith(" es") else None
-    with pytest.raises(ValueError, match=message):
-        GLSLCodeGen(target_profile=target_profile).generate(ast)
+    with pytest.raises(ValueError, match="requires GL_ARB_gpu_shader_int64"):
+        GLSLCodeGen().generate(ast)
+
+
+def test_glsl_es_narrows_wide_literals_without_a_wide_type():
+    ast = parse(
+        "#version 320 es\nshader Literal { uint value() { return uint(4294967298l); } }"
+    )
+    generated = GLSLCodeGen(target_profile="gles").generate(ast)
+    assert "#version 320 es" in generated and "return 2u;" in generated
+    assert "int64" not in generated
 
 
 def _narrow_source(expression):

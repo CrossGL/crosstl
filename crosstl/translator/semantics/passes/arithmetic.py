@@ -2,7 +2,8 @@
 
 The source's rules are annotated and lowered after the narrow types are legalized. Binary64 math comes after the rule
 intrinsics, the rules a target meets for the whole program after it, and the arrays of arrays that WebGL passes between
-stages with one length or holds in structures come last, when no pass adds another.
+stages with one length or holds in structures come when no pass adds another. The locals of the functions that passes
+added get names apart from the resources' last.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from ..overloaded_functions import rename_small_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
+from ..resource_shadows import rename_resource_shadows
 from ..rule_table import source_families
 from ..small_float_conversions import write_small_float_conversions
 from ..spirv_instructions import refuse_spirv_instructions
@@ -84,3 +86,5 @@ def run(program, report, entry_point=None) -> None:
         type_double_literals(program)
     flatten_stage_arrays(program, report.target)
     wrap_nested_arrays(program, report.target)
+    # The functions that passes add have parameters and locals too.
+    rename_resource_shadows(program, report.target)
