@@ -267,7 +267,8 @@ def render_explicit_aggregate_scalar_conversion(
     except ValueError:
         # The regular expression path diagnoses an operand it cannot type.
         return None
-    if value_type is None:
+    if value_type is None or str(value_type).rstrip().endswith("*"):
+        # A pointer to an object converts to bool by itself.
         return None
     if (
         codegen.normalized_metal_type(codegen.resolve_type_alias(value_type))
