@@ -510,6 +510,9 @@ configuration contract is intentionally small:
    cooperative_matrix_fragment_mapping = "tile_4x4_row_pair"
    cooperative_matrix_fragment_mapping_provenance = "project_source_contract"
 
+   [project.source_options.metal.source_patterns."shaders/*.metal"]
+   linked_sources = ["shaders/*.metal"]
+
    [project.source_options.metal.target_options.opengl]
    max_template_materialization_work = 65536
 
@@ -1280,6 +1283,16 @@ in the shared representation. DirectX and OpenGL receive value inputs, mutable
 references remain ``inout``, and Metal round-trip generation reconstructs a
 ``const`` address-space reference. Stage-entry buffer references continue
 through the resource binding path instead of being rewritten as helper values.
+
+Metal compiles each file of a library on its own, so a file may call a function
+that it only declares and another file defines. ``linked_sources`` names the other
+files, as paths or patterns relative to the project root. Their definitions, with
+the structures, constants and functions they use, are copied into the output for
+targets that need complete programs. A name that means something else in the other
+file gets that file's name as a suffix. A function that no file defines, a function
+that two files define, and a pattern that matches no file are errors. Without a
+project, pass ``source_options={"linked_sources": [...]}`` to
+``crosstl.translate``.
 
 The default materialization work budget is derived from the active template
 specialization limit, so larger finite source-instantiated kernels can complete

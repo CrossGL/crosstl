@@ -13,9 +13,10 @@ As for a linker, two definitions of one function are an error.
 from __future__ import annotations
 
 import copy
+import functools
 import os
 import re
-from pathlib import PurePath
+from pathlib import Path, PurePath
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
@@ -23,11 +24,15 @@ from .declared_types import _nodes
 from .external_functions import LINKING_TARGETS, is_external_function
 
 __all__ = [
+    "LINKED_SOURCES_OPTION",
+    "LinkedSource",
     "RepeatedDefinitionError",
     "link_external_functions",
     "link_sources",
     "split_linked_sources",
 ]
+
+LINKED_SOURCES_OPTION = "linked_sources"
 
 _NOT_COMPARED = frozenset(
     {"parent", "annotations", "source_location", "expression_type"}
@@ -49,24 +54,53 @@ class RepeatedDefinitionError(TranslationDiagnostic):
 
 def split_linked_sources(source_options):
     """The paths of the source option ``linked_sources``, and the other options."""
-    if not source_options or "linked_sources" not in source_options:
+    if not source_options or LINKED_SOURCES_OPTION not in source_options:
         return (), source_options
     options = dict(source_options)
-    linked = options.pop("linked_sources") or ()
-    return ([linked] if isinstance(linked, (str, PurePath)) else list(linked)), options
+    linked = options.pop(LINKED_SOURCES_OPTION) or ()
+    return (
+        [linked] if isinstance(linked, (str, PurePath, LinkedSource)) else list(linked)
+    ), options
+
+
+class LinkedSource:
+    """A linked file whose caller knows how to translate it: ``load()`` gives its CrossGL program."""
+
+    def __init__(self, path, load):
+        self.path = os.fspath(path)
+        self.load = load
 
 
 def link_sources(program, path, linked_sources, target, load) -> None:
     """Define the external functions of ``program``, read from ``path``, with those of the files ``linked_sources``.
 
-    ``load(path)`` translates a file to a CrossGL program. Metal output calls the function in the translation of the
-    other file instead.
+    ``load(path)`` translates a file to a CrossGL program, unless the entry is a :class:`LinkedSource`. Only the files
+    that name an external function are read, or all of them when a function is still not defined then, as an included
+    file can hold its definition. Metal output calls the function in the translation of the other file instead.
     """
     if not linked_sources or target in LINKING_TARGETS or not _externals(program):
         return
-    paths = dict.fromkeys(os.path.abspath(linked) for linked in linked_sources)
-    paths.pop(os.path.abspath(path), None)
-    link_external_functions(program, [(linked, load(linked)) for linked in paths])
+    loads = {}
+    for linked in linked_sources:
+        if isinstance(linked, LinkedSource):
+            loads[os.path.abspath(linked.path)] = linked.load
+        else:
+            absolute = os.path.abspath(linked)
+            loads[absolute] = functools.partial(load, absolute)
+    loads.pop(os.path.abspath(path), None)
+    naming = [linked for linked in loads if _names_any(linked, _externals(program))]
+    for group in (naming, [linked for linked in loads if linked not in naming]):
+        if group and _externals(program):
+            link_external_functions(
+                program, [(linked, loads[linked]()) for linked in group]
+            )
+
+
+def _names_any(path, externals) -> bool:
+    """Whether the text of the file ``path`` holds the name of one of ``externals``."""
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    names = "|".join(re.escape(function.name) for function in externals)
+    return re.search(rf"\b(?:{names})\b", text) is not None
 
 
 def _externals(program) -> list:

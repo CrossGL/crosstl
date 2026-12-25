@@ -280,6 +280,12 @@ class _TargetProgram:
     index_ranges: str = "assumed"
 
 
+def _linked_source_backend(path, file_path, source_backend):
+    """The language of a linked file: that of the file it is linked with, or the one its own suffix names."""
+    same = os.path.splitext(path)[1] == os.path.splitext(file_path)[1]
+    return source_backend if same else None
+
+
 def _target_program(
     file_path,
     backend,
@@ -449,7 +455,7 @@ def _target_program(
         lambda path: _target_program(
             path,
             backend,
-            source_spec.name,
+            _linked_source_backend(path, file_path, source_spec.name),
             include_paths=include_paths,
             defines=defines,
             source_options=source_options,

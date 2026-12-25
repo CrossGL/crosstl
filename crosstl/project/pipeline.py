@@ -154,6 +154,10 @@ from crosstl.project.host_reflection import (
     host_interface_record,
     reflect_target_host_interface,
 )
+from crosstl.project.linked_sources import (
+    linked_source_hashes,
+    resolved_linked_sources,
+)
 from crosstl.project.metal_declaration_scopes import (
     DeclarationScan,
     declaration_scan,
@@ -275,6 +279,12 @@ from crosstl.translator.semantics.declared_identifiers import (
 )
 from crosstl.translator.semantics.immediate_parameters import (
     recording_helper_specializations,
+)
+from crosstl.translator.semantics.linked_programs import (
+    LINKED_SOURCES_OPTION,
+    LinkedSource,
+    link_sources,
+    split_linked_sources,
 )
 from crosstl.translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
@@ -3728,6 +3738,11 @@ def _as_source_pattern_options(
                 except ValueError as exc:
                     raise ValueError(f"{source_path}.{per_source_name}: {exc}") from exc
                 continue
+            if per_source_name == LINKED_SOURCES_OPTION:
+                normalized_pattern_options[per_source_name] = _as_str_list(
+                    per_source_value, field_name=f"{source_path}.{per_source_name}"
+                )
+                continue
             if isinstance(per_source_value, bool):
                 normalized_pattern_options[per_source_name] = per_source_value
             elif isinstance(per_source_value, int):
@@ -3811,6 +3826,11 @@ def _as_source_option_table(
                 raise ValueError(
                     f"{_mapping_key_path(option_path, name)}: {exc}"
                 ) from exc
+            continue
+        if name == LINKED_SOURCES_OPTION:
+            normalized_options[name] = _as_str_list(
+                option_value, field_name=_mapping_key_path(option_path, name)
+            )
             continue
         if isinstance(option_value, bool):
             normalized_options[name] = option_value
@@ -6323,6 +6343,7 @@ FRONTEND_EXCLUDED_SOURCE_OPTIONS = frozenset(
         DIRECTX_GROUPSHARED_BOOL_STORAGE_SOURCE_OPTION,
         INDEX_RANGES_SOURCE_OPTION,
         NARROW_BUFFER_LAYOUT_SOURCE_OPTION,
+        LINKED_SOURCES_OPTION,
         METAL_TEMPLATE_SPECIALIZATION_LIMIT_SOURCE_OPTION,
         METAL_TEMPLATE_MATERIALIZATION_WORK_LIMIT_SOURCE_OPTION,
     }
@@ -11423,6 +11444,18 @@ def _project_translation_checkpoint_identity(
         "validate": validate,
         "runToolchains": run_toolchains,
     }
+    linked = linked_source_hashes(
+        scan.config.root,
+        [
+            _source_options_for_unit(
+                scan.config, unit.source_backend, unit.relative_path, target=target
+            )
+            for unit in scan.units
+            for target in targets
+        ],
+    )
+    if linked:
+        invocation["linkedSources"] = linked
     if job_timeout_seconds is not None:
         invocation["jobTimeoutSeconds"] = job_timeout_seconds
     return {
@@ -27553,6 +27586,7 @@ def _crossgl_ast_for_project_target(
     entry_point: str | None = None,
     word_views: bool = False,
     narrow_buffer_layout: str = "widened",
+    imported_only: bool = False,
 ) -> Any:
     register_default_sources()
     source_spec = SOURCE_REGISTRY.get(source_backend)
@@ -27606,6 +27640,11 @@ def _crossgl_ast_for_project_target(
     ast.annotations["dispatch_region_intermediate_hash"] = hashlib.sha256(
         intermediate.encode("utf-8")
     ).hexdigest()
+    if imported_only:
+        return ast
+    link_sources(
+        ast, input_path, split_linked_sources(source_options)[0], target, load=None
+    )
     ast = fold_frozen_specialization_branches(ast, frozen_constants)
     if word_views:
         request_word_views(ast)
@@ -29960,6 +29999,35 @@ def _translate_project_impl(
                             **translation_source_options,
                             METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION: True,
                         }
+                    linked_sources = [
+                        LinkedSource(
+                            linked_path,
+                            functools.partial(
+                                _crossgl_ast_for_project_target,
+                                input_path=Path(linked_path),
+                                source_backend=unit.source_backend,
+                                original_source_backend=unit.source_backend,
+                                target=target,
+                                include_paths=include_paths,
+                                defines=defines,
+                                source_options={
+                                    **source_options,
+                                    METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION: (
+                                        True
+                                    ),
+                                },
+                                imported_only=True,
+                            ),
+                        )
+                        for linked_path in resolved_linked_sources(
+                            config.root, source_options, unit.path
+                        )
+                    ]
+                    if linked_sources:
+                        translation_source_options = {
+                            **translation_source_options,
+                            LINKED_SOURCES_OPTION: linked_sources,
+                        }
                     (
                         specialization_constants,
                         specialization_materialization,
@@ -30069,7 +30137,11 @@ def _translate_project_impl(
                         translation_defines = (
                             defines if unit.source_backend in {"cgl", "crossgl"} else {}
                         )
-                        translation_source_options = {}
+                        translation_source_options = (
+                            {LINKED_SOURCES_OPTION: linked_sources}
+                            if linked_sources
+                            else {}
+                        )
                     translate_kwargs: dict[str, Any] = {
                         "backend": target,
                         "save_shader": str(output_path),
