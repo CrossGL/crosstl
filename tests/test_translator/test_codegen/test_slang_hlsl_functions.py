@@ -153,17 +153,15 @@ def test_slang_hlsl_functions_translate_to_slang(tmp_path, source, expected):
 
 @pytest.mark.parametrize("target", ["directx", "opengl", "metal", "vulkan"])
 def test_non_slang_targets_refuse_slang_only_templated_calls(tmp_path, target):
-    path = tmp_path / "coop.cgl"
+    path = tmp_path / "desc.cgl"
     path.write_text("""
 shader Probe {
     compute {
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
-        buffer int* iin;
         buffer float* outp;
-        uniform ByteAddressBuffer u0;
         void main() {
             uint i = gl_GlobalInvocationID.x;
-            outp[i] = coopVecLoad<4, float>(u0, iin[i])[0];
+            outp[i] = getDescriptorFromExplicitHeapIndex<StructuredBuffer<float>>(uvec2(i, 0u))[0];
         }
     }
 }
