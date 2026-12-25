@@ -1,7 +1,7 @@
 """bfloat16 values on targets without the type: 16-bit words that hold the value, computed on in binary32.
 
 A bfloat16 is the upper half of a binary32 value: a sign, eight exponent and seven fraction bits. CUDA, HIP, OpenCL C,
-Rust and Mojo have no such type that every compiler of theirs takes, so :func:`lower_bfloat16_values`
+Rust, Mojo and Slang have no such type that every compiler or device of theirs takes, so :func:`lower_bfloat16_values`
 gives each bfloat16 variable, member, parameter and buffer element an unsigned 16-bit integer, which keeps the layout
 of the program's memory, and writes each operation on the values it stands for:
 
@@ -14,8 +14,7 @@ of the program's memory, and writes each operation on the values it stands for:
 - a comparison compares the binary32 values, and a copy, a selection or a bit cast moves the word.
 
 An operation whose rounding the pass does not know, such as a subgroup sum, raises
-:class:`Bfloat16UnsupportedError`. A type the pass does not reach, such as a matrix, keeps its name, which the target's
-own type check refuses.
+:class:`Bfloat16UnsupportedError`. Matrices are arrays of vectors by then (:mod:`.integer_matrices`).
 """
 
 from __future__ import annotations
@@ -59,7 +58,7 @@ __all__ = [
     "mentions_bfloat16",
 ]
 
-BFLOAT16_WORD_TARGETS = frozenset({"cuda", "hip", "opencl", "rust", "mojo"})
+BFLOAT16_WORD_TARGETS = frozenset({"cuda", "hip", "opencl", "rust", "mojo", "slang"})
 _MARK = "cgl_bfloat16"
 _NUMBER = "cgl_bfloat16_number"
 _WORD = HubType("u", 16)

@@ -1,7 +1,8 @@
 """Cooperative vectors (SPV_NV_cooperative_vector) as CrossGL's ``CoopVec``.
 
-SPV_EXT_long_vector gave the instruction that declares the type a second name, ``OpTypeVectorIdEXT``. CrossGL's vectors have the operators and the functions of the
-elements that SPIR-V has instructions for; only their memory, their products and their conversions are calls::
+SPV_EXT_long_vector gave the instruction that declares the type a second name, ``OpTypeVectorIdEXT``. CrossGL's vectors
+have the operators and the functions of the elements that SPIR-V has instructions for; only their memory, their products
+and their conversions are calls::
 
     %y = OpCooperativeVectorMatrixMulNV %v3 %x %type %matrix ...    coopVecMatMulPacked<float, 3>(x, ..., &matrix[0], ...)
 """
