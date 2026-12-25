@@ -755,6 +755,10 @@ class _Importer(
         """``T is I`` once ``T`` is a type and ``I`` an interface of the module."""
         wanted = node_name(node.right) or str(node.right)
         name = node_name(node.left) or str(node.left)
+        if self.lookup(name) is None:
+            conforms = self.built_in_conforms(name, wanted)
+            if conforms is not None:
+                return "true" if conforms else "false"
         if (
             split_generic(wanted)[0] not in self.interfaces
             or self.lookup(name) is not None

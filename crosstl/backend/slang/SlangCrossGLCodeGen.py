@@ -32,9 +32,11 @@ from .slang_core_function_import import (
 )
 from .slang_defer import lower_defers
 from .slang_errors import lower_errors
+from .slang_generic_arguments import converted_generic_arguments, generic_joins
 from .slang_image_format_inference import slang_inferred_image_format
 from .slang_labeled_jumps import lower_labeled_jumps
 from .slang_loose_uniforms import gather_loose_uniforms
+from .slang_marked_access import lower_marked_access
 from .slang_matrix_import import SlangMatrixImportMixin
 from .slang_member_types import lift_member_types
 from .slang_narrow_arithmetic import SlangNarrowArithmeticMixin
@@ -667,6 +669,7 @@ class SlangToCrossGLConverter(
         self.patch_constant_function_names = frozenset()
         self.narrow_function_returns = {}
         self.function_return_types = {}
+        self.generic_joins = {}
         self.function_name_map = {}
         self.sampleable_resource_scopes = [set()]
         self.sampleable_resource_type_scopes = [{}]
@@ -828,6 +831,7 @@ class SlangToCrossGLConverter(
         resolve_target_switches(ast, self.target)
         resolve_stage_switches(ast)
         lower_spirv_assembly(ast)
+        lower_marked_access(ast)
         lower_classes(ast)
         name_enum_options(ast)
         lower_errors(ast)
@@ -887,6 +891,7 @@ class SlangToCrossGLConverter(
         self.function_return_types = {
             function.name: function.return_type for function in functions
         }
+        self.generic_joins = generic_joins(functions)
         self.function_name_map = self.collect_function_name_map(functions)
         self.user_select_signatures = user_select_signatures(functions)
         if self.user_select_signatures:
@@ -2934,6 +2939,11 @@ class SlangToCrossGLConverter(
                 self._check_unresolvable_generic_vector_or_matrix(function_name)
             if not is_hlsl_namespace_builtin and expr.name in self.user_function_names:
                 name = self.format_function_name(expr.name)
+                args = ", ".join(
+                    converted_generic_arguments(
+                        self, expr.name, expr.args, rendered_args
+                    )
+                )
             elif generic_type_name:
                 name = generic_type_name
             elif function_name in getattr(self, "struct_name_map", {}):

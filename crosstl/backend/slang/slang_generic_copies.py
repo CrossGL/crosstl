@@ -6,6 +6,7 @@ import copy
 import re
 
 from .slang_function_values import callable_bounds
+from .slang_generic_arguments import joined_type
 from .slang_generic_interfaces import interface_spelling
 from .slang_member_types import alias_target
 from .slang_object_nodes import (
@@ -14,6 +15,7 @@ from .slang_object_nodes import (
     Substitution,
     generic_parameters_of,
     map_texts,
+    nodes_below,
     texts,
 )
 from .slang_object_values import (
@@ -72,8 +74,12 @@ def split_member(text):
 
 def needs_values(ast, function):
     """Whether only a copy says what ``function`` means: CrossGL has no enumerations as generic values and no
-    built-in interfaces in a ``where`` clause."""
+    built-in interfaces in a ``where`` clause or after ``is``."""
     enums = {item.name for item in getattr(ast, "enums", None) or []}
+    if generic_parameters_of(function) and any(
+        getattr(node, "op", None) == "is" for node in nodes_below(function.body)
+    ):
+        return True
     return any(
         item.is_value and enums.intersection(item.bounds)
         for item in generic_parameters_of(function)
@@ -256,6 +262,16 @@ class GenericCopies:
             for item in getattr(method, "requirements", None) or []
         )
 
+    def built_in_conforms(self, name, bound):
+        """Whether the number type ``name`` conforms to ``bound``, or ``None`` when that is no interface of Slang's."""
+        scalars = _BUILTIN_INTERFACES.get(split_generic(bound)[0])
+        if scalars is None or bound in self.interfaces:
+            return None
+        name = self.resolved(name)
+        parts = vector_parts(name)
+        name = parts[0] if parts else name
+        return name in scalars if name in _INTEGERS | _FLOATS | {"bool"} else None
+
     def satisfies(self, name, bound):
         """Whether the concrete type ``name`` conforms to ``bound``, an interface of the program or of Slang."""
         bound = split_generic(bound)[0]
@@ -406,6 +422,14 @@ class GenericCopies:
                 names,
                 found,
             )
+        for name in names:
+            joined = joined_type(
+                actual
+                for parameter, actual in zip(function.params, types)
+                if actual is not None and str(parameter.vtype) == name
+            )
+            if joined is not None and name not in names[: len(explicit or [])]:
+                found[name] = joined
         if not self.match_callables(parameters, names, found):
             return None
         for parameter in parameters:

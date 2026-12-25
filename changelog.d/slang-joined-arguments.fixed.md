@@ -1,0 +1,1 @@
+A Slang generic function called with arguments of different types for one type parameter, such as `pick(1, 2.5)`, computes in the type the arguments join to, as slangc does, instead of the first argument's type.

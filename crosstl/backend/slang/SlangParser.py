@@ -46,6 +46,7 @@ class SlangParser:
         "mediump",
         "lowp",
         "no_diff",
+        "dynamic_uniform",
         "nointerpolation",
         "noperspective",
         "override",
