@@ -1165,6 +1165,12 @@ class OpenGLAggregateAssignmentMixin:
                 is not None
             )
         if isinstance(expression, MemberAccessNode):
+            if isinstance(expression.object, BinaryOpNode):  # a stepped reference
+                return is_pure(expression.object, {"buffer_load"})
+            if self.is_glsl_reference_type(
+                getattr(getattr(expression.object, "function", None), "name", None)
+            ):
+                return is_pure(expression.object.arguments[0], {"buffer_load"})
             return self.glsl_stable_update_target(expression.object)
         if isinstance(expression, ArrayAccessNode):
             return self.glsl_stable_update_target(expression.array) and (

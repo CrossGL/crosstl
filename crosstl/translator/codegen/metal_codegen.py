@@ -109,7 +109,10 @@ from .metal_keyword_identifiers import METAL_KEYWORD_IDENTIFIERS
 from .metal_local_declarations import MetalLocalDeclarationMixin
 from .metal_matrix_builtins import MetalMatrixBuiltins
 from .metal_mesh_outputs import MetalMeshOutputMixin
-from .metal_narrow_storage_views import pointer_used_global_names
+from .metal_narrow_storage_views import (
+    narrow_vector_storage_type,
+    pointer_used_global_names,
+)
 from .metal_narrow_vectors import MetalNarrowVectorMixin
 from .metal_parameter_address_spaces import MetalParameterAddressSpaceMixin
 from .metal_post_tessellation import MetalPostTessellationMixin
@@ -600,8 +603,14 @@ class MetalCodeGen(
             "WaveMultiPrefixBitXor",
         }
     )
-    METAL_WAVE_NUMERIC_COMPONENT_TYPES = {"float", "half", "int", "uint"}
-    METAL_WAVE_INTEGER_COMPONENT_TYPES = {"int", "uint"}
+    # The element types that ``metal_simdgroup`` and ``metal_quadgroup`` enable their functions for.
+    METAL_WAVE_INTEGER_COMPONENT_TYPES = frozenset(
+        {"int", "uint", "short", "ushort", "char", "uchar"}
+    )
+    METAL_WAVE_NUMERIC_COMPONENT_TYPES = METAL_WAVE_INTEGER_COMPONENT_TYPES | {
+        "float",
+        "half",
+    }
     METAL_GLSL_SUBGROUP_LANE_BUILTINS = {
         "gl_SubgroupInvocationID": (
             "thread_index_in_simdgroup",
@@ -2457,10 +2466,18 @@ class MetalCodeGen(
         ):
             rhs = f"{promoted}({rhs})"
         binary = operator[0] if operator in {"++", "--"} else operator[:-1]
-        converted = self.metal_narrow_integer_conversion_expression(
-            f"({promoted}({lhs}) {binary} ({rhs}))", value_type
+        converted = f"({promoted}({lhs}) {binary} ({rhs}))"
+        stored, conversion = self.metal_hlsl_layout_store_target(target) or (
+            lhs,
+            narrow_vector_storage_type(self, target),
         )
-        updated = f"({lhs} = {converted})"
+        if conversion:
+            converted = f"{conversion}{converted}"
+        else:
+            converted = self.metal_narrow_integer_conversion_expression(
+                converted, value_type
+            )
+        updated = f"({stored} = {converted})"
         if value is None and getattr(node, "is_postfix", False):
             inverse = "-" if operator == "++" else "+"
             # Fixed-width increment is bijective; invert the stored result.

@@ -21,8 +21,10 @@ the undeclared-function check to refuse.
 
 from __future__ import annotations
 
-import re
-
+from ...integral_literals import (
+    CFamilyIntegralLiteralError,
+    parse_c_family_integral_expression,
+)
 from ..common_ast import (
     AssignmentNode,
     AttributeNode,
@@ -35,7 +37,6 @@ __all__ = ["import_function_constant_defaults"]
 
 _DEFINED_QUERY = "is_function_constant_defined"
 _SKIPPED_FIELDS = frozenset({"parent", "annotations", "source_location"})
-_INDEX = re.compile(r"[0-9]+")
 
 
 def _walk(root):
@@ -75,7 +76,11 @@ def _function_constant_index(variable):
     arguments = [str(argument).strip("'\"") for argument in attribute.args or []]
     if attribute.name != "function_constant" or len(arguments) != 1:
         return None
-    return arguments[0] if _INDEX.fullmatch(arguments[0]) else None
+    try:
+        index = parse_c_family_integral_expression(arguments[0])
+    except CFamilyIntegralLiteralError:
+        return None
+    return str(index) if index >= 0 else None
 
 
 def _reads(node, name):

@@ -214,6 +214,30 @@ def test_hlsl_writes_biased_shadow_samples_as_sample_cmp_bias(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "call, operands, method",
+    [
+        ("texture(shadowMap, input.uvz, 0.5)", "Bias", "input.uvz.z, 0.5)"),
+        (
+            "textureOffset(shadowMap, input.uvz, ivec2(1, 2), 0.5)",
+            "Bias|ConstOffset",
+            "input.uvz.z, 0.5, int2(1, 2))",
+        ),
+        (
+            "textureProjOffset(shadowMap, input.dirLayer, ivec2(1, 2), 0.5)",
+            "Bias|ConstOffset",
+            "0.5, int2(1, 2))",
+        ),
+    ],
+)
+def test_spirv_and_slang_write_biased_shadow_samples(tmp_path, call, operands, method):
+    spirv = _edge(tmp_path, call, "vulkan")
+    (sample,) = (line for line in spirv.splitlines() if "OpImageSampleDref" in line)
+    assert "OpImageSampleDrefImplicitLod" in sample and f" {operands} " in sample
+    slang = _flat(_edge(tmp_path, call, "slang"))
+    assert "shadowMap.SampleCmpBias(" in slang and method in slang
+
+
+@pytest.mark.parametrize(
     "call, backend, reason",
     [
         (
@@ -221,7 +245,7 @@ def test_hlsl_writes_biased_shadow_samples_as_sample_cmp_bias(tmp_path):
             "directx",
             "evaluated once for the coordinate",
         ),
-        ("texture(shadowMap, input.uvz, 0.5)", "vulkan", "level-of-detail bias"),
+        ("texture(shadowMap, input.uvz, 0.5)", "wgsl", "level-of-detail bias"),
         (
             "textureProj(shadowArray, input.dirLayer)",
             "directx",

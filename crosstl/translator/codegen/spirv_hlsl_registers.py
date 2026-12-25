@@ -27,6 +27,7 @@ Resource and Descriptor Type Correspondence"), and DXC emits that layout for thi
 from __future__ import annotations
 
 from ..refusals import VulkanRefusal
+from ..semantics.descriptor_heaps import HEAP_ATTRIBUTE
 from .glsl_hlsl_resources import HlslRegisterOverlapError
 from .spirv_argument_tables import argument_table_index, place_argument_table_slots
 from .spirv_entry_resources import spirv_entry_scope, spirv_entry_scopes_meet
@@ -190,6 +191,40 @@ def _next_free_binding(codegen, descriptor_set, start):
     return binding
 
 
+# slangc's bindings of the heaps, in a descriptor set of their own.
+_SLANG_HEAP_BINDINGS = {"sampler": 0, "combined": 1, "resource": 2}
+
+
+def _descriptor_heap(node):
+    """``(heap, whether Slang names it)`` for an array that views a descriptor heap, or ``None``."""
+    for attr in getattr(node, "attributes", None) or []:
+        if attr.name == HEAP_ATTRIBUTE:
+            heap, *source = (argument.name for argument in attr.arguments)
+            return heap, source == ["slang"]
+    return None
+
+
+def _place_descriptor_heaps(codegen, nodes):
+    """Give the arrays of each descriptor heap one binding, behind every binding the program states, as DXC does."""
+    slots = {}
+    heaps = [(node, *found) for node in nodes if (found := _descriptor_heap(node))]
+    reserved = codegen.reserved_resource_bindings
+    sets = {descriptor_set for descriptor_set, _ in reserved} | {0}
+    free_set = next(number for number in range(len(sets) + 1) if number not in sets)
+    for heap, binding in reversed(list(_SLANG_HEAP_BINDINGS.items())):
+        views = [(node, slang) for node, kind, slang in heaps if kind == heap]
+        if not views:
+            continue
+        if views[0][1]:
+            slot = (free_set, binding)
+        else:
+            stated = [number for in_set, number in reserved if in_set == 0]
+            slot = (0, max(stated, default=-1) + 1)
+        reserved.add(slot)
+        slots.update((id(node), slot) for node, _ in views)
+    return slots
+
+
 def _claim_registers(claimed, register, count, name):
     register_class, index, space = register
     for number in range(index, index + count):
@@ -212,6 +247,7 @@ def reserve_hlsl_descriptor_slots(
     stage has its own MSL argument tables). Returns ``{id(node): (set, binding)}``; the bindings are added to
     ``codegen.reserved_resource_bindings``.
     """
+    nodes = list(nodes)
     slots = {}
     deferred = []
     indexed = []
@@ -257,4 +293,5 @@ def reserve_hlsl_descriptor_slots(
             lambda slot: slot in codegen.reserved_resource_bindings,
         )
     )
+    slots.update(_place_descriptor_heaps(codegen, nodes))
     return slots

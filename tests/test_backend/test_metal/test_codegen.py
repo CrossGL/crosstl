@@ -2641,7 +2641,7 @@ def test_codegen_texture_sample_compare_array_options_roundtrip():
     )
 
 
-def test_codegen_depth_array_sample_compare_bias_option_from_msl_spec_is_diagnostic():
+def test_codegen_depth_array_sample_compare_bias_option_from_msl_spec():
     # Provenance: Apple Metal Shading Language Specification, section 6.13.10
     # "2D depth texture array", version 2025-10-23. The documented overload is
     # sample_compare(sampler, float2 coord, uint array, float compare, lod_options).
@@ -2656,15 +2656,12 @@ def test_codegen_depth_array_sample_compare_bias_option_from_msl_spec_is_diagnos
             shadowSampler, uv, layer, compare, bias(lodBias));
     }
     """
-    crossgl, message = metal_import_partial_output(convert, code)
+    crossgl = convert(code)
 
     assert (
-        "Metal depth compare LOD option bias on shadowMap: CrossGL depth compares "
-        "have no bias operand"
-    ) in message
-    assert "textureCompare(shadowMap, shadowSampler, uv, layer, compare" not in crossgl
-    assert "bias(lodBias)" not in crossgl
-    assert "unsupported" not in crossgl
+        "textureCompare(shadowMap, shadowSampler, vec3(uv, layer), compare, lodBias)"
+        in crossgl
+    )
 
 
 def test_codegen_texture_sample_bias_and_gradient_options_roundtrip():

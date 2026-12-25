@@ -14,6 +14,10 @@ from typing import (
 
 from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_TYPES
 from ..overload_ranking import shared_template_parameter_positions
+from ..pending_receiver_structs import (
+    functor_member_keeps_members,
+    receiver_keeps_members,
+)
 from ..reference_binding import argument_binds_parameter
 from ..source_analysis_cache import memoized
 from .member_typedef_receivers import member_typedef_target, names_library_template
@@ -142,6 +146,28 @@ class MetalReceiverMethodMixin:
         return (
             receiver_declaration is None
             or receiver_declaration.declaration_position < nearest
+        )
+
+    def _leaves_member_call_alone(
+        self,
+        code: str,
+        receiver: str,
+        position: int,
+        declaration: Optional[_MetalReceiverDeclaration],
+        member: str,
+        structs_by_name: Dict[str, _MetalStructDefinition],
+    ) -> bool:
+        """Whether a call of ``member`` on ``receiver``, of no struct lowered now, is for the library or a later pass."""
+        return (
+            self._receiver_has_builtin_member_type_at(
+                code, receiver, position, declaration
+            )
+            or self._receiver_member_typedef_names_library_type(
+                declaration, structs_by_name
+            )
+            or self._receiver_alias_names_library_type(code, declaration)
+            or receiver_keeps_members(self, declaration)
+            or functor_member_keeps_members(self, declaration, member, structs_by_name)
         )
 
     def _receiver_member_typedef_names_library_type(

@@ -76,4 +76,4 @@ kernel void k(device brain *o [[buffer(0)]], uint i [[thread_position_in_grid]])
 """)
     defines = {"defines": {"__METAL_VERSION__": version}} if version else {}
     metal = crosstl.translate(str(path), backend="metal", **defines)
-    assert ("device bfloat " in metal) == native
+    assert ("device bfloat" in metal) == native

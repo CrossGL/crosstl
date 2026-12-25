@@ -22,13 +22,16 @@ from ..CUDA.function_templates import (
     template_parameters,
 )
 from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
+from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
+from ..CUDA.minifloats import lower_minifloats
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
 from ..CUDA.pointer_casts import crossgl_cast, referenced_type
 from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.reference_parameters import ReferenceParameters
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
+from ..CUDA.template_instances import TypeReader, instantiate_templates
 from ..CUDA.unreferenced_functions import drop_unreferenced_functions
 from ..import_refusals import HipImportRefused, ImportRefusalMixin
 from ..no_contraction import (
@@ -40,6 +43,7 @@ from ..thread_hierarchy import (
     kernel_workgroup_size_attribute,
     normalize_threadgroup_size_option,
 )
+from ..union_initializers import construct_unions_of_statements
 from .crossgl_codegen.declarations import HipDeclarationMixin
 from .crossgl_codegen.expressions import HipExpressionMixin
 from .crossgl_codegen.intrinsics import HipIntrinsicMixin
@@ -143,6 +147,8 @@ class HipToCrossGLConverter(
     IMPORT_REFUSAL_TYPE = HipImportRefused
 
     SOURCE_LANGUAGE_NAME = "HIP"
+    # The qualifiers of a program variable that nothing can set, not even the host.
+    CONSTANT_QUALIFIERS = ("const", "constexpr")
     # Whether a file-scope FP_CONTRACT OFF pragma is in effect (crosstl/backend/no_contraction.py).
     fp_contract_file_scope_off = False
     ERASE_CONCRETE_TYPE_ALIASES = True
@@ -554,6 +560,8 @@ class HipToCrossGLConverter(
         # HIP runs only on 64-bit hosts (LP64 and LLP64 alike), where both are 64-bit.
         "size_t": 8,
         "ptrdiff_t": 8,
+        "intptr_t": 8,
+        "uintptr_t": 8,
         "double": 8,
         "float64_t": 8,
         "f64": 8,
@@ -611,6 +619,7 @@ class HipToCrossGLConverter(
         self.block_votes = BlockVoteLibrary(())
         # Inside a __global__ kernel or a __device__ function, where host runtime calls are refused.
         self.in_device_code = False
+        self.host_functions = {}
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []
         self.unique_ptr_scopes = [set()]
@@ -663,13 +672,27 @@ class HipToCrossGLConverter(
         """Render ``ast_node`` as CrossGL, or raise :class:`HipImportRefused` listing every construct it cannot carry."""
         return self.refusals.run(self.render_program, ast_node)
 
+    @staticmethod
+    def parsed_functions(source):
+        """The functions of a CUDA or HIP source text."""
+        from .HipLexer import HipLexer
+        from .HipParser import HipParser
+
+        return HipParser(HipLexer(source).tokenize()).parse().statements
+
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
+        instantiate_templates(ast_node)
         drop_unreferenced_functions(ast_node)
+        lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
+        self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals_of_statements(ast_node, self.refuse_import)
+        construct_unions_of_statements(
+            ast_node, source_identifier_names(ast_node), self.CONSTANT_QUALIFIERS
+        )
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []
@@ -1397,6 +1420,8 @@ class HipToCrossGLConverter(
                 self.convert_hip_type_to_crossgl,
                 f"{return_type} {param_str}",
             )
+            if id(node) in self.host_functions:
+                self.emit(HOST_FUNCTION_ATTRIBUTE)
             self.emit(f"{prefix}{return_type} {function_name}({param_str}) {{")
 
             self.indent_level += 1
@@ -2236,6 +2261,10 @@ class HipToCrossGLConverter(
             "half": "f16",
             "__half": "f16",
             "__half2": "vec2<f16>",
+            "__hip_bfloat16": "bfloat16",
+            "hip_bfloat16": "bfloat16",
+            "__hip_bfloat162": "vec2<bfloat16>",
+            "hip_bfloat162": "vec2<bfloat16>",
             "float16_t": "f16",
             "float32_t": "f32",
             "float64_t": "f64",
@@ -2249,6 +2278,8 @@ class HipToCrossGLConverter(
             "double": "f64",
             "size_t": "u64",
             "ptrdiff_t": "i64",
+            "intptr_t": "i64",
+            "uintptr_t": "u64",
             # clock_t is long on the LP64 hosts CUDA and ROCm compile device code for (C11 7.27.1).
             "clock_t": "i64",
             "hipArray": "ptr<void>",

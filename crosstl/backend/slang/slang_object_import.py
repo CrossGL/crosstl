@@ -29,8 +29,13 @@ from .slang_atomic_type_import import (
     atomic_element,
 )
 from .slang_byte_address_import import ByteAddressImport
+from .slang_derivatives import DERIVATIVE_NAMES, Derivatives
+from .slang_descriptor_handles import DescriptorHandles, uses_handles
 from .slang_expression_types import ExpressionTypes
-from .slang_generic_copies import GenericCopies
+from .slang_function_values import FunctionValues
+from .slang_generic_copies import GenericCopies, needs_values
+from .slang_generic_interfaces import name_interface_copies
+from .slang_inheritance import Inheritance, inherits
 from .slang_interface_values import InterfaceValues, uses_interface_values
 from .slang_member_types import member_aliases
 from .slang_object_nodes import (
@@ -49,6 +54,7 @@ from .slang_object_structures import StructureImport
 from .slang_object_values import (
     ValueImport,
 )
+from .slang_pointers import pointee
 from .slang_type_names import (
     array_element,
     array_length,
@@ -57,11 +63,13 @@ from .slang_type_names import (
     type_identifier,
     vector_parts,
 )
+from .slang_type_queries import TYPE_QUERIES, type_query
 from .SlangAst import (
     ArrayAccessNode,
     AssignmentNode,
     ASTNode,
     BinaryOpNode,
+    CallNode,
     CastNode,
     FunctionCallNode,
     FunctionNode,
@@ -104,10 +112,14 @@ _SCALAR = re.compile(
 )
 
 
-def import_objects(ast) -> None:
+_POINTER = re.compile(r"\w>?\s*\*+$|\bPtr<")
+
+
+def import_objects(ast, target=None) -> None:
     """Rewrite the structures of ``ast`` in place; leaves a module alone that uses none of the forms above."""
+    name_interface_copies(ast)
     if _uses_objects(ast):
-        _Importer(ast).run()
+        _Importer(ast, target).run()
 
 
 def _items(ast, kind, field):
@@ -117,8 +129,16 @@ def _items(ast, kind, field):
     return found + [item for item in exported if isinstance(item, kind)]
 
 
+def _methods(structs):
+    for struct in structs:
+        yield from getattr(struct, "methods", None) or []
+        yield from _methods(getattr(struct, "structs", None) or [])
+
+
 def _uses_objects(ast) -> bool:
     structs = _items(ast, StructNode, "structs")
+    if inherits(structs) or uses_handles(ast):
+        return True
     for struct in structs:
         if getattr(struct, "buffer_kind", None):
             continue
@@ -139,6 +159,11 @@ def _uses_objects(ast) -> bool:
     if getattr(ast, "extensions", None):
         return True
     if any(
+        needs_values(ast, function)
+        for function in _items(ast, FunctionNode, "functions")
+    ):
+        return True
+    if any(
         str(function.name).startswith("operator")
         and not str(function.name).isidentifier()
         for function in _items(ast, FunctionNode, "functions")
@@ -157,7 +182,8 @@ def _uses_objects(ast) -> bool:
     ):
         return True
     wanted = re.compile(
-        r"\bA(?:tomic|rray)<|\bOptional<|\bTuple<|^makeTuple$|^lambda$|^getCount$"
+        r"\bA(?:tomic|rray)<|\bOptional<|\bTuple<|^makeTuple$|^lambda$|^getCount$|\bI(?:Mutating)?Func<|^\w+DataLayout$|"
+        rf"^(?:{'|'.join(TYPE_QUERIES)})(?:<|$)"
     )
     typed_access = re.compile(r"(?:Load|Store)(?:Aligned)?(?:<|$)")
     declarations = [
@@ -171,9 +197,14 @@ def _uses_objects(ast) -> bool:
     if uses_interface_values(ast, declarations):
         return True
     found = set(texts(declarations, set()))
+    if any(_POINTER.search(text) or DERIVATIVE_NAMES.search(text) for text in found):
+        return True
     if any(
         getattr(function, "generic_parameters", None)
-        and "static_assert" in set(texts(function.body, set()))
+        and (
+            "each " in str(function.generic_parameters)
+            or "static_assert" in set(texts(function.body, set()))
+        )
         for function in _items(ast, FunctionNode, "functions")
     ):
         return True
@@ -184,16 +215,21 @@ def _uses_objects(ast) -> bool:
 
 
 class _Importer(
+    DescriptorHandles,
     GenericCopies,
     ByteAddressImport,
     InterfaceValues,
     StructureImport,
     StatementImport,
+    FunctionValues,
+    Inheritance,
+    Derivatives,
     ValueImport,
     ExpressionTypes,
 ):
-    def __init__(self, ast):
+    def __init__(self, ast, target=None):
         self.ast = ast
+        self.target = target
         self.structs = {}
         self.generic_structs = {}
         self.instances = {}  # concrete name -> (generic name, arguments)
@@ -222,22 +258,38 @@ class _Importer(
         self.return_type = None
         self.lowered = set()
         self.before = None
+        self.after = None
         self.temporaries = 0
         self.names = set()
         self.replaced_functions = set()
         self.kept_alive = []
         self.statics = []
         self.special_extensions = {}  # generic structure -> (arguments, extension)
+        self.in_copy = False
+        self.differentials = {}  # structure -> the type of its differential
+        self.derived = {}  # (mode, function) -> the derivative
+        self.unfilled = {}  # derivatives without a body yet
+        self.derivatives_of = None
+        self.derivative_sources = {}
+        self.free_methods = {}
         self.lambdas = {}  # function -> the names of the values it captures
 
     # ------------------------------------------------------------ declarations
 
     def run(self):
         ast = self.ast
+        self.has_handles = uses_handles(ast)
         structs = _items(ast, StructNode, "structs")
         self.names.update(
             text for text in texts([vars(ast)], set()) if text.isidentifier()
         )
+        self.name_callable_parameters(
+            [
+                *_items(ast, FunctionNode, "functions"),
+                *_methods([*structs, *(getattr(ast, "extensions", None) or [])]),
+            ]
+        )
+        self.embed_bases(structs)
         for struct in structs:
             self.declare_struct(struct)
         self.merge_extensions()
@@ -282,9 +334,15 @@ class _Importer(
             if not getattr(item, "is_declaration", False)
         ]:
             self.pending.append((self.lower_function, function))
-        while self.pending:
+        while self.pending or self.unfilled:
+            if not self.pending:
+                self.fill_derivatives()
+                continue
             work, argument = self.pending.pop(0)
             work(argument)
+        self.drop_detached([*self.written_functions, *ast.functions])
+        for struct in ast.structs:
+            self.drop_detached(getattr(struct, "methods", None) or [])
         self.refuse_interface_resources()
         if self.is_library():
             # Nothing here calls the generic declarations, so another module may: they stay as they are.
@@ -346,6 +404,7 @@ class _Importer(
     def add_interface_methods(self, struct):
         """Copy the interface methods with a body that ``struct`` does not declare itself."""
         own = {method.name for method in getattr(struct, "methods", None) or []}
+        own |= getattr(struct, "inherited_methods", set())
         waiting = list(getattr(struct, "conformances", None) or [])
         seen = set()
         while waiting:
@@ -498,6 +557,14 @@ class _Importer(
             return [self.expression(item) for item in node]
         if not isinstance(node, ASTNode) or id(node) in self.lowered:
             return node
+        if getattr(node, "is_finished", False):
+            return node
+        if self.has_handles:
+            node = self.open_operands(node)
+        if isinstance(node, (CallNode, FunctionCallNode, MethodCallNode)):
+            made = self.derivative_call(node, expected)
+            if made is not None:
+                return self.made(made) if isinstance(made, ASTNode) else made
         handler = {
             ArrayAccessNode: self.read_path,
             AssignmentNode: self.nested_assignment,
@@ -568,6 +635,9 @@ class _Importer(
         found = self.accessor(node)
         if found is not None:
             return self.read_accessor(*found)
+        base = self.named_base(node.name)
+        if base is not None:
+            return self.read_path(MemberAccessNode(base, node.name))
         if "::" in node.name:
             head, _, rest = node.name.rpartition("::")
             static = self.static_name(self.struct_of(head), rest)
@@ -583,19 +653,27 @@ class _Importer(
         if isinstance(node, VariableNode) and not node.vtype and self.receiver:
             if any(node.name in scope for scope in self.scopes[1:]):
                 return None
+            base = self.named_base(node.name)
+            if base is not None:
+                return self.accessor(MemberAccessNode(base, node.name))
             found = self.declare_accessors(self.receiver).get(node.name)
             return (reference("this"), found, []) if found else None
         if isinstance(node, MemberAccessNode):
-            struct = self.struct_of(self.container_element(self.type_of(node.object)))
+            self.name_pair_member(node)
+            self.through_base(node)
+            kind = self.type_of(node.object)
+            struct = self.struct_of(self.container_element(kind))
             if struct is None:
                 return None
             found = self.declare_accessors(struct).get(node.member)
-            return (node.object, found, []) if found else None
+            owner = UnaryOpNode("*", node.object) if pointee(kind) else node.object
+            return (owner, found, []) if found else None
         if isinstance(node, ArrayAccessNode):
             struct = self.struct_of(self.type_of(node.array))
             if struct is None:
                 return None
             indices = getattr(node.index, "expressions", None) or [node.index]
+            indices = [item for item in indices if item is not None]
             found = self.declare_accessors(struct).get(("[]", len(indices)))
             return (node.array, found, list(indices)) if found else None
         return None
@@ -654,6 +732,9 @@ class _Importer(
             if made is not None:
                 return made
         if node.op == "is":
+            tested = self.type_test(node)
+            if tested is not None:
+                return tested
             kind = self.type_of(node.left)
             wanted = self.resolved(node_name(node.right) or str(node.right))
             if kind is None or self.struct_of(kind) is None:
@@ -669,6 +750,23 @@ class _Importer(
         node.left = self.expression(node.left)
         node.right = self.expression(node.right)
         return node
+
+    def type_test(self, node):
+        """``T is I`` once ``T`` is a type and ``I`` an interface of the module."""
+        wanted = node_name(node.right) or str(node.right)
+        name = node_name(node.left) or str(node.left)
+        if self.lookup(name) is None:
+            conforms = self.built_in_conforms(name, wanted)
+            if conforms is not None:
+                return "true" if conforms else "false"
+        if (
+            split_generic(wanted)[0] not in self.interfaces
+            or self.lookup(name) is not None
+        ):
+            return None
+        struct = self.struct_of(name)
+        own = getattr(struct, "conformances", None) or []
+        return "true" if self.conforms(own, split_generic(wanted)[0]) else "false"
 
     def operator_call(self, operator, operands):
         """A call of the module's operator for these operands, or ``None`` when the built-in one applies."""
@@ -736,6 +834,13 @@ class _Importer(
             node.elements = [self.expression(item) for item in node.elements]
             return node
         elements = list(node.elements)
+        if (
+            len(elements) == 1
+            and self.struct_of(expected) is not None
+            and self.type_of(elements[0]) == self.resolved(expected)
+        ):
+            # ``{ value }`` around a value of the structure itself is that value.
+            return self.expression(elements[0])
         if not self.needs_construction(expected) and not self.holds_objects(expected):
             element = array_element(expected)
             node.elements = [self.expression(item, element) for item in elements]
@@ -751,7 +856,11 @@ class _Importer(
         element = array_element(kind)
         if element is not None:
             return self.holds_objects(element)
-        return self.is_optional(kind) or self.holds_interface(kind, None, set())
+        return (
+            self.is_optional(kind)
+            or self.base_member(self.struct_of(kind)) is not None
+            or self.holds_interface(kind, None, set())
+        )
 
     # ------------------------------------------------------------ calls
 
@@ -761,6 +870,9 @@ class _Importer(
             node.args = [self.expression(item) for item in node.args]
             return node
         name = str(node.name)
+        known = type_query(self, node)
+        if known is not None:
+            return known
         if name == "makeTuple" and name not in self.functions:
             return self.tuple_value(node, expected)
         variable = self.lookup(name)
@@ -787,6 +899,9 @@ class _Importer(
         struct = self.struct_of(name) if variable is None else None
         if struct is not None:
             return self.construction(struct, node)
+        base = self.named_base(name)
+        if base is not None:
+            return self.method_call(MethodCallNode(base, name, node.args))
         if self.receiver is not None and self.has_method(
             self.receiver, split_generic(name)[0]
         ):
@@ -886,6 +1001,7 @@ class _Importer(
         return found[0] if len(found) == 1 else None
 
     def method_call(self, node):
+        self.through_base(node)
         kind = self.type_of(node.object)
         access = self.byte_address_method(node)
         if access is not None:
@@ -904,6 +1020,9 @@ class _Importer(
         type_name = self.type_name_of(node.object)
         struct = self.struct_of(type_name or self.container_element(kind))
         if struct is not None:
+            for path, base in self.bases(struct) if type_name else ():
+                if not self.declares(struct, method) and self.declares(base, method):
+                    struct, type_name = base, base.name
             if method == "operator()":
                 self.rename_call_operators(struct)
                 node.method = method = struct.call_operator
@@ -914,6 +1033,8 @@ class _Importer(
             if type_name:
                 return FunctionCallNode(f"{type_name}::{node.method}", node.args)
             node.object = self.expression(node.object)
+            if pointee(kind):
+                node.object = UnaryOpNode("*", node.object)
             return node
         free = self.builtin_methods.get((kind or node_name(node.object), method))
         if free is not None:
@@ -948,6 +1069,7 @@ class _Importer(
                 text = made
             return text
 
+        self.store_handles(ast)
         map_texts(ast, plain, set())
         for struct in ast.structs:
             struct.members = [*struct.members]

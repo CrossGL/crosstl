@@ -129,7 +129,6 @@ from .pending_receiver_structs import (
     final_member_lowering,
     keeps_members_for_a_later_pass,
     parameter_receiver_template_names,
-    receiver_keeps_members,
     reset_deferred_receiver_structs,
     restarted_member_deferral,
 )
@@ -2236,17 +2235,13 @@ class MetalPreprocessor(
                 return None
             arg_open, explicit_template_arguments = call_suffix
             if struct_type is None:
-                if (
-                    self._receiver_has_builtin_member_type_at(
-                        code, ident, ident_start, receiver_declaration
-                    )
-                    or self._receiver_member_typedef_names_library_type(
-                        receiver_declaration, field_structs_by_name
-                    )
-                    or self._receiver_alias_names_library_type(
-                        code, receiver_declaration
-                    )
-                    or receiver_keeps_members(self, receiver_declaration)
+                if self._leaves_member_call_alone(
+                    code,
+                    ident,
+                    ident_start,
+                    receiver_declaration,
+                    member,
+                    field_structs_by_name,
                 ):
                     return None
                 arg_close = self._find_matching_delimiter(code, arg_open, "(", ")")
