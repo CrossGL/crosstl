@@ -29,6 +29,7 @@ class _StructMethodSink:
         self.conversions = []
         self.friends = []
         self.static_methods = []
+        self.member_types = []
 
 
 class CudaStructMethodMixin:
@@ -72,6 +73,7 @@ class CudaStructMethodMixin:
         node.conversions = list(sink.conversions)
         node.friends = list(sink.friends)
         node.static_methods = list(sink.static_methods)
+        node.member_types = list(sink.member_types)
         return node
 
     def parse_friend_function(self):

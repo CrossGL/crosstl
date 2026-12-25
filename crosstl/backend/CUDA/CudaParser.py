@@ -18,6 +18,7 @@ from .CudaAst import (
     StructNode,
     TypeAliasNode,
 )
+from .dependent_names import drop_dependent_typename
 from .member_definitions import place_member_definitions
 from .namespace_qualifiers import (
     parse_step_declarations,
@@ -384,7 +385,7 @@ class CudaParser(
             tokens, kind=lambda token: token[0], value=lambda token: token[1]
         )
         tokens = place_member_definitions(
-            tokens,
+            drop_dependent_typename(tokens, lambda token: token[1]),
             lambda token: token[1],
             lambda token, text: (token[0], text, *token[2:]),
         )

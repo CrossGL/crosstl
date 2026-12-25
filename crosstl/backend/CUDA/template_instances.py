@@ -216,6 +216,7 @@ class _Instances:
             for name in ("typedefs", "statements")
             for node in getattr(program, name, None) or []
             if isinstance(node, TypeAliasNode)
+            and not template_parameters(node)
             and not getattr(node, "array_sizes", None)
             and not getattr(node, "declarator_type_suffix", "")
         }
@@ -320,10 +321,10 @@ class _Instances:
         )
 
     def run(self):
-        if not self.templates and not self.records.templates:
+        if not self.templates and not self.has_records():
             return 0
         self.taken = set(source_identifier_names(self.program))
-        if self.records.templates:
+        if self.has_records():
             self.name_records()
         for name in self.requested:
             match = _TEMPLATED.fullmatch(name)
@@ -331,7 +332,7 @@ class _Instances:
                 self.instance(match["base"], self.explicit(match), [], None)
         for function in self.functions:
             if not template_parameters(function) and (
-                function.body is not None or self.records.templates
+                function.body is not None or self.records.active
             ):
                 self.rewrite(function)
         while self.pending:
@@ -346,6 +347,18 @@ class _Instances:
         self.records.place()
         return len(self.made) + len(self.records.instances)
 
+    def has_records(self):
+        """Whether the program has class templates or structures that declare types."""
+        return self.records.pattern is not None or any(
+            isinstance(item, StructNode)
+            and (
+                getattr(item, "member_types", None)
+                or any(isinstance(m, TypeAliasNode) for m in item.members or [])
+            )
+            for items in self.records.lists
+            for item in items
+        )
+
     def name_records(self):
         """Name the instances of class templates in everything but the functions, which :meth:`rewrite` handles."""
         for items in self.records.lists:
@@ -355,8 +368,14 @@ class _Instances:
                     self.constants.declare(item.name, value)
         for items in self.records.lists:
             for item in items:
-                if isinstance(item, FunctionNode) or is_record_template(item):
+                if (
+                    isinstance(item, FunctionNode)
+                    or is_record_template(item)
+                    or (isinstance(item, TypeAliasNode) and template_parameters(item))
+                ):
                     continue
+                if isinstance(item, StructNode):
+                    self.records.declare_types(item)
                 self.records.rewrite(item)
                 self.pending.extend(self.member_functions(item))
         self.aliases = {
@@ -426,7 +445,7 @@ class _Instances:
         try:
             self.declare_locals(function)
             self.records.rewrite(function)
-            if self.records.templates:
+            if self.records.active:
                 for node in _operands_first(function.body):
                     self.deduce_auto(node, function)
                     self.rewrite_operator(node, function)
@@ -519,7 +538,7 @@ class _Instances:
             for bound in [self.bind(item, given, arguments, caller)]
             if bound is not None
         ]
-        if len(found) != 1 or (len(candidates) != 1 and not self.records.templates):
+        if len(found) != 1 or (len(candidates) != 1 and not self.records.active):
             return None
         template, bound = found[0]
         key = (name, len(template.params or []), tuple(map(self.canonical, bound)))
@@ -586,7 +605,7 @@ class _Instances:
         types = {item.name for item in parameters if item.is_type}
         for parameter, argument in zip(template.params or [], arguments):
             declared = _parameter(parameter)[1]
-            if self.records.templates:
+            if self.records.active:
                 pairs = self.records.deduce(
                     declared, self.types.type_of(argument, caller)
                 )

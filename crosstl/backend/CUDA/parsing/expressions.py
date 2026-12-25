@@ -387,6 +387,18 @@ class CudaExpressionMixin:
             )
         return f"{self.expression_to_text(base)}{suffix}"
 
+    def collect_balanced_parentheses(self):
+        """Take the texts of the tokens from the current ``(`` to the ``)`` that closes it."""
+        parts, depth = [], 0
+        while self.current_token[0] != "EOF":
+            token_type, token_value = self.current_token
+            depth += (token_type == "LPAREN") - (token_type == "RPAREN")
+            parts.append(token_value)
+            self.eat(token_type)
+            if depth == 0:
+                break
+        return parts
+
     def parse_template_suffix(self):
         self.eat("LESS_THAN")
         parts = []
@@ -394,6 +406,11 @@ class CudaExpressionMixin:
 
         while depth > 0:
             token_type, token_value = self.current_token
+            if token_type == "LPAREN":
+                # A ``>`` in parentheses compares and closes nothing ([temp.names]p3).
+                for part in self.collect_balanced_parentheses():
+                    parts.append(part)
+                continue
             if token_type == "LESS_THAN":
                 depth += 1
                 parts.append(token_value)

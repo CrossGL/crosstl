@@ -15,7 +15,7 @@ class HipAliasMixin:
 
         parameters = parse_template_parameters(self.parse_template_suffix())
         declaration = self.parse_template_prefixed_declaration_body()
-        if isinstance(declaration, FunctionNode) and parameters:
+        if isinstance(declaration, (FunctionNode, TypeAliasNode)) and parameters:
             declaration.template_parameters = parameters
         for record in declaration if isinstance(declaration, list) else [declaration]:
             if isinstance(record, StructNode):

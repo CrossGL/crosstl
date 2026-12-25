@@ -9,6 +9,9 @@ partial specialization that matches ([temp.class.spec.match]) takes the place of
 
 :mod:`.template_instances` drives this together with the function templates, because each kind can name the other. A
 name whose arguments are not known keeps its text, and the importer then refuses the undeclared type.
+
+The types that a structure declares, ``typedef T value_type;``, have no form in CrossGL either. ``S::value_type`` and,
+inside ``S``, ``value_type`` become the type they name. So does an alias template, ``template <typename T> using V = ...``.
 """
 
 from __future__ import annotations
@@ -16,10 +19,11 @@ from __future__ import annotations
 import copy
 import re
 
-from ..common_ast import FunctionNode, StructNode
+from ..common_ast import FunctionNode, StructNode, TypeAliasNode
 from .array_extents import fold_integer_constant
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import unused_identifier_name
+from .record_types import base_names
 
 __all__ = ["RecordTemplates", "is_record_template", "strip_declarator"]
 
@@ -29,6 +33,7 @@ _FIXED_FIELDS = frozenset(
 )
 _NAME = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*")
 _LITERAL = re.compile(r"-?\d+[uU]?|true|false")
+_MEMBER_TYPE = re.compile(r"(?<![\w:])(?P<owner>[A-Za-z_]\w*)\s*::\s*(?P<name>\w+)\b")
 _MAX_INSTANCES = 512
 
 
@@ -108,6 +113,16 @@ def rewrite_text(node, change):
     changed(node)
 
 
+def _replaced(text, own):
+    """``text`` with the types ``own`` in place of their unqualified names."""
+    if text.startswith('"') or not own:
+        return text
+    names = "|".join(map(re.escape, own))
+    return re.sub(
+        rf"(?<![\w.:])(?:{names})\b(?!\s*::)", lambda match: own[match[0]], text
+    )
+
+
 def _words(node):
     found = set()
 
@@ -134,8 +149,11 @@ class RecordTemplates:
             if isinstance(value, list)
         ]
         self.templates, self.special = {}, {}
+        self.alias_templates, self.member_types = {}, {}
         for items in self.lists:
             for item in items:
+                if isinstance(item, TypeAliasNode) and template_parameters(item):
+                    self.alias_templates[str(item.name)] = item
                 if not is_record_template(item):
                     continue
                 if "<" in str(item.name):
@@ -144,22 +162,79 @@ class RecordTemplates:
                     # A declaration without a body does not replace the definition.
                     self.templates[str(item.name)] = item
         self.made, self.origins, self.instances = {}, {}, []
-        names = "|".join(map(re.escape, sorted(self.templates)))
+        names = "|".join(
+            map(re.escape, sorted({**self.templates, **self.alias_templates}))
+        )
         self.pattern = re.compile(rf"(?<![\w.])(?:{names})\s*<") if names else None
 
     def mentions(self, node):
         """Whether ``node`` names a class template."""
-        return bool(self.templates) and not self.templates.keys().isdisjoint(
-            _words(node)
+        return self.pattern is not None and not (
+            {*self.templates, *self.alias_templates}.isdisjoint(_words(node))
         )
+
+    @property
+    def active(self):
+        """Whether the program has class templates, alias templates or types declared in structures."""
+        return self.pattern is not None or bool(self.member_types)
+
+    def declare_types(self, struct):
+        """Take the types that ``struct`` declares out of it, and write them where its own declarations name them."""
+        nodes = list(getattr(struct, "member_types", None) or [])
+        nodes += [
+            item for item in struct.members or [] if isinstance(item, TypeAliasNode)
+        ]
+        nodes = [
+            item
+            for item in nodes
+            if not getattr(item, "array_sizes", None)
+            and "(" not in str(item.alias_type)
+            and not getattr(item, "declarator_type_suffix", "")
+        ]
+        own = {}
+        for base in base_names(struct):
+            own.update(self.member_types.get(self.resolve(base), {}))
+        if not nodes and not own:
+            return
+        for item in nodes:
+            own[str(item.name)] = self.resolve(_replaced(str(item.alias_type), own))
+        taken = {id(item) for item in nodes}
+        struct.member_types = []
+        struct.members = [
+            item for item in struct.members or [] if id(item) not in taken
+        ]
+        self.member_types[str(struct.name)] = own
+        rewrite_text(struct, lambda text: _replaced(text, own))
 
     # Names -------------------------------------------------------------------------------------------------------
     def rewrite(self, node):
         """Name the structure in every use of a class template in ``node``."""
-        if self.pattern is not None:
+        if self.active:
             rewrite_text(node, self.resolve)
 
     def resolve(self, text):
+        """``text`` with the structures and types in place of the templates and members that name them."""
+        if text.startswith('"'):
+            return text
+        text = self.instantiated(text)
+        for _level in range(8):
+            if "::" not in text:
+                break
+            named = _MEMBER_TYPE.sub(self.member_type, text)
+            if named == text:
+                break
+            text = self.instantiated(named)
+        return text
+
+    def member_type(self, match):
+        owner = self.owner.canonical(match["owner"])
+        found = self.member_types.get(owner, {}).get(match["name"])
+        if found is not None:
+            return found
+        # ``V::size`` for an alias ``V`` of a structure is a member of the structure.
+        return f"{owner}::{match['name']}" if owner in self.origins else match[0]
+
+    def instantiated(self, text):
         if self.pattern is None or "<" not in text or text.startswith('"'):
             return text
         position = 0
@@ -214,6 +289,16 @@ class RecordTemplates:
 
     def instance(self, name, given):
         """The name of the structure for ``name<given...>``, or ``None``."""
+        if name in self.alias_templates:
+            alias = self.alias_templates[name]
+            bound = self.arguments(alias, given)
+            return (
+                None
+                if bound is None
+                else self.resolve(
+                    self.owner.replace_words(str(alias.alias_type), bound)
+                )
+            )
         template = self.templates[name]
         bound = self.arguments(template, given)
         if bound is None:
@@ -244,6 +329,8 @@ class RecordTemplates:
                 spelled, self.resolve(self.owner.replace_words(text, bound))
             ),
         )
+        clone.name = spelled
+        self.declare_types(clone)
         self.instances.append(clone)
         self.owner.added(clone)
         return spelled
@@ -329,8 +416,14 @@ class RecordTemplates:
     # The program -------------------------------------------------------------------------------------------------
     def place(self):
         """Put each structure before its first use and take the class templates out of the program."""
-        if not self.templates:
+        if self.pattern is None:
             return
+        for items in self.lists:
+            items[:] = [
+                item
+                for item in items
+                if not (isinstance(item, TypeAliasNode) and template_parameters(item))
+            ]
         waiting = {str(item.name): item for item in self.instances}
         words = {name: _words(item) for name, item in waiting.items()}
         for items in self.lists:

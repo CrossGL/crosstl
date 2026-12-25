@@ -625,6 +625,12 @@ class CudaLookaheadMixin:
 
         while index < len(self.tokens):
             token_type = self.tokens[index][0]
+            if token_type == "LPAREN" and depth:
+                # A ``>`` in parentheses compares and closes nothing ([temp.names]p3).
+                index = self.skip_balanced_tokens_at_index(index, "LPAREN", "RPAREN")
+                if index is None:
+                    return None
+                continue
             if token_type == "LESS_THAN":
                 depth += 1
             elif token_type == "GREATER_THAN":

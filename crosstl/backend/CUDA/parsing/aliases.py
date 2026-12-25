@@ -18,7 +18,11 @@ class CudaAliasMixin:
     def parse_type_alias(self):
         if self.current_token[0] == "TYPEDEF":
             return self.parse_typedef_alias()
-        return self.parse_using_alias()
+        template_parameters = self.take_template_header(self.current_index)
+        alias = self.parse_using_alias()
+        if template_parameters and isinstance(alias, TypeAliasNode):
+            alias.template_parameters = template_parameters
+        return alias
 
     def parse_typedef_alias(self):
         self.eat("TYPEDEF")

@@ -596,11 +596,30 @@ class HipLookaheadMixin:
 
         return index
 
+    def closing_parenthesis_at_pos(self, index):
+        """The index after the ``)`` that closes the ``(`` at ``index``, or ``None``."""
+        depth = 0
+        while index < len(self.tokens):
+            token_type = self.tokens[index].type
+            depth += (token_type == "LPAREN") - (token_type == "RPAREN")
+            index += 1
+            if depth == 0:
+                return index
+            if token_type in {"SEMICOLON", "EOF"}:
+                break
+        return None
+
     def skip_template_at_pos(self, index):
         depth = 0
 
         while index < len(self.tokens):
             token_type = self.tokens[index].type
+            if token_type == "LPAREN" and depth:
+                # A ``>`` in parentheses compares and closes nothing ([temp.names]p3).
+                index = self.closing_parenthesis_at_pos(index)
+                if index is None:
+                    return None
+                continue
             if token_type == "LT" and (
                 depth == 0 or self.is_nested_template_lt_at_pos(index)
             ):

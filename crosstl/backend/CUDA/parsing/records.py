@@ -3,8 +3,10 @@
 from ..CudaAst import (
     EnumNode,
     StructNode,
+    TypeAliasNode,
     VariableNode,
 )
+from ..static_members import enumerator_constants
 
 
 class CudaRecordMixin:
@@ -391,19 +393,32 @@ class CudaRecordMixin:
                 self.parse_struct()
                 continue
             if self.current_token[0] == "ENUM":
-                self.parse_enum()
+                enum = self.parse_enum()
+                members.extend(enumerator_constants(enum))
+                if enum.name:
+                    self.keep_member_types(
+                        TypeAliasNode(enum.underlying_type or "int", enum.name)
+                    )
                 continue
             if self.is_struct_method_start():
                 self.parse_or_skip_struct_method()
                 continue
             if self.is_type_alias_start():
-                self.parse_type_alias()
+                self.keep_member_types(self.parse_type_alias())
                 continue
 
             member_declarations = self.parse_variable_declaration_list()
             members.extend(member_declarations)
             self.eat("SEMICOLON")
         return members
+
+    def keep_member_types(self, aliases):
+        """Keep the types that a structure declares for :mod:`..record_templates`, which resolves ``S::type``."""
+        sink = self.struct_method_sinks[-1] if self.struct_method_sinks else None
+        if sink is not None:
+            for alias in aliases if isinstance(aliases, list) else [aliases]:
+                if isinstance(alias, TypeAliasNode):
+                    sink.member_types.append(alias)
 
     def is_templated_type_alias_start(self):
         if self.current_token[0] != "TEMPLATE":

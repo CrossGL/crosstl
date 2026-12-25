@@ -371,6 +371,11 @@ class HipExpressionMixin:
         depth = 0
         while index < len(self.tokens):
             token_type = self.tokens[index].type
+            if token_type == "LPAREN":
+                index = self.closing_parenthesis_at_pos(index)
+                if index is None:
+                    return False
+                continue
             if token_type == "LT":
                 depth += 1
             elif token_type == "GT":
@@ -450,6 +455,15 @@ class HipExpressionMixin:
                 self.error("Unterminated template argument list: expected '>'")
             token_type = self.current_token.type
             token_value = self.current_token.value
+            if token_type == "LPAREN":
+                # A ``>`` in parentheses compares and closes nothing ([temp.names]p3).
+                end = self.closing_parenthesis_at_pos(self.pos)
+                if end is None:
+                    self.error("Unterminated template argument list: expected ')'")
+                while self.pos < end:
+                    parts.append(self.current_token.value)
+                    self.advance()
+                continue
             if token_type == "LT" and self.is_nested_template_lt_at_pos(self.pos):
                 depth += 1
                 parts.append(token_value)
