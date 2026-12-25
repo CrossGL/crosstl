@@ -80,6 +80,8 @@ _RELATIONS = {
     "notEqual",
 }
 _MATH = _EXACT - {"select"} | _ROUNDED | {"sqrt", "fma", "mad", "fmod"}
+# The functions that no generator writes for bfloat16 operands: :mod:`.portable_math` needs a type it knows.
+_PORTABLE = frozenset({"copysign", "fdim", "sinpi", "cospi", "tanpi"})
 # The C library functions whose ``float`` form has a name of its own: ``erff``, ``lgammaf``.
 _LIBRARY = _ROUNDED | {
     "erf",
@@ -886,7 +888,7 @@ class _Lowering:
             for index in range(len(arguments)):
                 set_child(node, "arguments", index, self.number(arguments[index]))
             return node
-        if name not in _MATH:
+        if name not in _MATH and name not in _PORTABLE:
             self.refuse(f"'{name}'", node)
         return self.math(node, name, arguments, given)
 

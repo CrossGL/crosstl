@@ -637,8 +637,13 @@ class _Splitter:
         self.scopes.append({})
         before = []
         if node.init is not None:
-            before = self.statement(node.init)
-            node.init = before.pop() if len(before) == 1 else None
+            several = isinstance(node.init, list)
+            declared = node.init if several else [node.init]
+            before = self.statements(declared)
+            if len(before) == len(declared):
+                node.init, before = before if several else before[0], []
+            else:
+                node.init = None
         for field in ("condition", "update"):
             value = getattr(node, field, None)
             if isinstance(value, list):

@@ -25,7 +25,11 @@ from __future__ import annotations
 
 import re
 
-from .glsl_es_extensions import NOPERSPECTIVE_EXTENSION
+from .glsl_es_extensions import (
+    CLIP_CULL_EXTENSION,
+    NOPERSPECTIVE_EXTENSION,
+    WEBGL_CLIP_CULL_EXTENSION,
+)
 from .glsl_version_requirements import GLSLRequirement
 
 __all__ = [
@@ -42,6 +46,7 @@ _ES_GPU_SHADER5 = ("GL_EXT_gpu_shader5", "GL_OES_gpu_shader5")
 _SAMPLE_SHADING = ("GL_ARB_sample_shading",)
 _ES_SAMPLE_VARIABLES = ("GL_OES_sample_variables",)
 _ES_GEOMETRY = ("GL_EXT_geometry_shader", "GL_OES_geometry_shader")
+_ES_DISTANCES = (CLIP_CULL_EXTENSION, WEBGL_CLIP_CULL_EXTENSION)
 _ANY_STAGE = "*"
 
 
@@ -83,9 +88,9 @@ _BUILTIN_VARIABLES = {
     "gl_HelperInvocation": {"fragment": (450, 310)},
     # GL_NV_conservative_raster_underestimation is a desktop extension; glslang declares its variable from 4.30.
     "gl_FragFullyCoveredNV": {"fragment": (430, None)},
-    # GLSL ES declares the distances only through GL_EXT_clip_cull_distance.
-    "gl_ClipDistance": {_ANY_STAGE: (130, None, (), ("GL_EXT_clip_cull_distance",))},
-    "gl_CullDistance": {_ANY_STAGE: (450, None, (), ("GL_EXT_clip_cull_distance",))},
+    # GLSL ES declares the distances only through GL_EXT_clip_cull_distance, and WebGL through its own extension.
+    "gl_ClipDistance": {_ANY_STAGE: (130, None, (), _ES_DISTANCES)},
+    "gl_CullDistance": {_ANY_STAGE: (450, None, (), _ES_DISTANCES)},
     "gl_InvocationID": {"geometry": (400, 320, _GPU_SHADER5, _ES_GEOMETRY)},
     "gl_BaseVertexARB": {_ANY_STAGE: (440, None)},
     "gl_BaseInstanceARB": {_ANY_STAGE: (440, None)},

@@ -17,7 +17,9 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.wgsl_buffer_atomics import WGSLAtomicLoweringError
-from crosstl.translator.codegen.wgsl_workgroup_locals import WGSLWorkgroupLocalError
+from crosstl.translator.semantics.workgroup_initializers import (
+    WorkgroupInitializerError,
+)
 
 PROGRAM = """shader main {
     struct B { uint head; int tail; uint data[]; };
@@ -341,7 +343,7 @@ def test_workgroup_local_with_an_initializer_is_refused(tmp_path):
     }
 }
 """
-    with pytest.raises(WGSLWorkgroupLocalError, match="has no initializer"):
+    with pytest.raises(WorkgroupInitializerError, match="'seen' has an initial value"):
         _translate(tmp_path, "", source=source)
 
 

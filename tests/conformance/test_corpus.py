@@ -392,10 +392,17 @@ def test_spirv_environment_follows_module_version():
     assert checks.spirv_environment("OpCapability Shader\n") == "vulkan1.1"
 
 
-def test_spirv_features_enable_local_size_id_only_where_declared():
+def test_spirv_features_enable_what_the_module_declares(tmp_path):
+    def features(text):
+        module = tmp_path / "unit.spvasm"
+        module.write_text(text)
+        return checks.spirv_features(module, text)
+
     declared = "OpExecutionModeId %2 LocalSizeId %7 %8 %9\n"
-    assert checks.spirv_features(declared) == ["--allow-localsizeid"]
-    assert checks.spirv_features("OpExecutionMode %2 LocalSize 1 1 1\n") == []
+    assert features(declared) == ["--allow-localsizeid"]
+    assert features("OpExecutionMode %2 LocalSize 1 1 1\n") == []
+    scalar = 'OpSourceExtension "GL_EXT_scalar_block_layout"\n'
+    assert features(scalar) == ["--scalar-block-layout"]
 
 
 def _records(outcomes):
