@@ -513,6 +513,11 @@ def _lower_task(program, stage):
         if isinstance(node, A.ReturnNode) and node.value is None:
             set_child(parent, field, key, nothing())
     _replace_mesh_calls(entry, "DispatchMesh", dispatch)
+    if TASK_PAYLOAD not in stage.annotations:
+        # naga wants a payload of every task stage.
+        _payload_variable(
+            program, stage, fresh("mesh_payload"), A.PrimitiveType("uint")
+        )
     statements = entry.body.statements
     if not statements or not isinstance(statements[-1], A.ReturnNode):
         statements.append(nothing())

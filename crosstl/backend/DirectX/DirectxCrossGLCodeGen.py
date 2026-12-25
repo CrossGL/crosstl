@@ -71,6 +71,7 @@ from .min_precision_storage import store_min_precision
 from .namespaces import resolve_namespaces
 from .overlapping_semantics import HLSLOverlappingSemanticMixin
 from .precise_arithmetic import HLSLPreciseArithmeticMixin
+from .push_constant_offsets import cbuffer_member_offset
 from .push_constant_offsets import member_offsets as push_constant_member_offsets
 from .raw_gather_textures import collect_raw_gather_texture_declaration_ids
 from .resource_element_types import HLSLResourceElementTypeMixin
@@ -1083,8 +1084,9 @@ class HLSLToCrossGLConverter(
                         self.global_variable_types,
                         self.global_resource_array_dims,
                     )
+                    offset, attributes = cbuffer_member_offset(member)
                     code += self.format_matrix_layout_attributes(member, 2)
-                    code += self.format_attributes(getattr(member, "attributes", []), 2)
+                    code += self.format_attributes(attributes, 2)
                     code += self.format_binding_attributes(member, 2)
                     array_suffix = self.format_array_suffixes(member)
                     qualifier_prefix = self.format_precise_qualifier_prefix(member)
@@ -1103,7 +1105,7 @@ class HLSLToCrossGLConverter(
                     code += (
                         f"        {qualifier_prefix}{member_type} "
                         f"{self.render_identifier(member.name)}{array_suffix}"
-                        f"{initializer};\n"
+                        f"{offset}{initializer};\n"
                     )
                 code += "    }\n"
         return code

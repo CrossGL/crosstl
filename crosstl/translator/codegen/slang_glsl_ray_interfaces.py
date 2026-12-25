@@ -193,7 +193,8 @@ def lower_slang_glsl_ray_interfaces(program, generator):
         report_placeholder_attributes(program, generator)
         return program
     try:
-        lower_glsl_ray_interfaces(program)
+        # An element of the positions is HitTriangleVertexPosition(index) (slang_expression_nodes.py).
+        lower_glsl_ray_interfaces(program, {"gl_HitTriangleVertexPositionsEXT"})
     except RayInterfaceUnsupportedError as error:
         detail = error.reason.removeprefix(f"DirectX {error.stage} stage: ")
         raise SlangRefusal(f"Slang {error.stage} stage: {detail}") from error
