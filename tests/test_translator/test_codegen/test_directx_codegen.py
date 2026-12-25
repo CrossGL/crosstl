@@ -21817,9 +21817,9 @@ def test_hlsl_clang_trailing_zero_metal_proxy_validates_natively(tmp_path):
     )
 
     assert "__builtin_ctz" not in generated_code
-    assert "__crossgl_ctz_uint(dynamic32)" in generated_code
+    assert "int(firstbitlow(uint(dynamic32)))" in generated_code
     assert "__crossgl_ctz_uint64_t(dynamic64)" in generated_code
-    assert "__crossgl_ctz_uint(8u)" in generated_code
+    assert "output[((index * 4u) + 3u)] = 3;" in generated_code
     HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
     assert_directx_compute_validates_if_available(generated_code, tmp_path)
 
