@@ -36,6 +36,7 @@ from .builtin_type_names import BUILTIN_TYPE_NAMES, SCALAR_TYPE_NAMES
 from .feedback_textures import FEEDBACK_TEXTURE_TYPES, is_sampler_feedback_kind
 
 __all__ = [
+    "SingleLineMatrixError",
     "UndeclaredTypeError",
     "VectorElementTypeError",
     "dead_function_ids",
@@ -103,6 +104,24 @@ class VectorElementTypeError(TranslationDiagnostic):
         )
 
 
+class SingleLineMatrixError(TranslationDiagnostic):
+    """A matrix of one row or one column for a target whose matrices have at least two of both."""
+
+    def __init__(self, target, name, *, source_location=None):
+        self.source_location = source_location
+        self.type_name = name
+        super().__init__(
+            f"'{name}' has a single row or column, and {target} has matrices of two to four rows and columns only: "
+            "declare a vector",
+            target=target,
+            code=f"{CODE_PREFIX}single-line-matrix",
+        )
+
+
+# HLSL and Slang have ``matrix<float, 1, 3>``, and CrossGL output keeps the program as written.
+_SINGLE_LINE_MATRIX_TARGETS = frozenset(
+    {"", "cgl", "crossgl", "directx", "hlsl", "slang"}
+)
 _CHILD_FIELD_EXCLUSIONS = frozenset({"parent", "annotations", "source_location"})
 
 
@@ -572,6 +591,7 @@ def _refused_type_uses(program, target, entry_point):
     declared, bounds, values, declared_values = _type_use_context(program, children_of)
     uses = []
     elements = []
+    lined = str(target or "").lower() not in _SINGLE_LINE_MATRIX_TARGETS
     skip = bounds | values | entry_dropped_function_ids(program, entry_point)
     if str(target or "").lower() in INSTANTIATING_TARGETS:
         skip |= _uninstantiated_templates(program, skip)
@@ -594,6 +614,16 @@ def _refused_type_uses(program, target, entry_point):
                 and name not in value_names
             )
             continue
+        if lined and _is_single_line_matrix(node) and "matrix" not in declared:
+            arguments = (
+                str(getattr(item, "name", None) or getattr(item, "value", item))
+                for item in node.generic_args
+            )
+            raise SingleLineMatrixError(
+                target,
+                f"matrix<{', '.join(arguments)}>",
+                source_location=getattr(node, "source_location", None),
+            )
         if not isinstance(node, A.NamedType) or node.generic_args:
             continue
         name = node.name
@@ -606,6 +636,14 @@ def _refused_type_uses(program, target, entry_point):
         refused = _non_scalar_type_names(program)
         elements = [(name, node) for name, node in elements if name in refused]
     return uses, elements
+
+
+def _is_single_line_matrix(node):
+    return (
+        isinstance(node, A.NamedType)
+        and node.name == "matrix"
+        and any(getattr(item, "value", None) == 1 for item in node.generic_args or [])
+    )
 
 
 def refuse_undeclared_types(program, target, entry_point=None):

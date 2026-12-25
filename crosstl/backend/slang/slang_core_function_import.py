@@ -29,14 +29,37 @@ from ..common_ast import (
     VariableNode,
     VectorConstructorNode,
 )
+from ..import_refusals import SlangImportRefused
 
 __all__ = [
     "SLANG_CORE_FUNCTION_IMPORTS",
     "crossgl_half_unpack_call",
     "crossgl_pi_function_call",
     "crossgl_ray_hit_call",
+    "refuse_unwritable",
     "is_double_operand",
 ]
+
+# Functions and types of the core module that CrossGL has no form of.
+_UNWRITABLE = {
+    "abort": "ending the whole dispatch with a message",
+    "__dispatch_kernel": "starting a CUDA kernel from a shader",
+    "__requireComputeDerivative": "an execution mode chosen by a call",
+    "__requireMaximallyReconverges": "an execution mode chosen by a call",
+    "__requireQuadDerivatives": "an execution mode chosen by a call",
+    "__requirePrelude": "text copied in front of the target's program",
+    "TensorView": "a CUDA tensor",
+}
+
+
+def refuse_unwritable(name) -> None:
+    """Refuse a function or a type of the core module without a form in CrossGL."""
+    meaning = _UNWRITABLE.get(name)
+    if meaning is not None:
+        raise SlangImportRefused(
+            [f"Slang's {name} is {meaning}, which CrossGL cannot express"]
+        )
+
 
 SLANG_CORE_FUNCTION_IMPORTS = {
     "unpackHalf2x16ToFloat": "unpackHalf2x16",

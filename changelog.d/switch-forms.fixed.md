@@ -1,0 +1,1 @@
+- A local variable that one `case` declares and a later one uses, `switch` on `bool` and enumerations of `bool` translate to every target. GLSL and WGSL output number the labels of a `switch` on a 64-bit integer.

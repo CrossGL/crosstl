@@ -18,7 +18,12 @@ import re
 
 from ..common_ast import AssignmentNode, VariableNode
 
-__all__ = ["block_layout", "has_scalar_elements", "import_structured_buffer_layouts"]
+__all__ = [
+    "COUNTED_BUFFER_METHODS",
+    "block_layout",
+    "has_scalar_elements",
+    "import_structured_buffer_layouts",
+]
 
 _LAYOUT_ARGUMENT = re.compile(
     r"^(?P<buffer>\s*(?P<kind>\w*StructuredBuffer|ConstantBuffer)\s*<.*\S)\s*,\s*(?P<layout>\w+DataLayout)\s*>(?P<arrays>[^<>]*)$"
@@ -32,6 +37,19 @@ _BLOCK_LAYOUTS = {
     "ScalarDataLayout": "scalar",
 }
 _MARK = "slang_scalar_buffer_elements"
+# The CrossGL functions of the methods that move a buffer's counter, by the buffer's kind.
+COUNTED_BUFFER_METHODS = {
+    ("AppendStructuredBuffer", "Append"): "buffer_append",
+    ("ConsumeStructuredBuffer", "Consume"): "buffer_consume",
+    **{
+        (kind, method): name
+        for kind in ("RWStructuredBuffer", "RasterizerOrderedStructuredBuffer")
+        for method, name in (
+            ("IncrementCounter", "buffer_increment_counter"),
+            ("DecrementCounter", "buffer_decrement_counter"),
+        )
+    },
+}
 _BLOCK_MARK = "slang_block_layout"
 
 

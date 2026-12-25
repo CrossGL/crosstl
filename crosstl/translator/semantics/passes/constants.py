@@ -6,6 +6,7 @@ from ..binding_constants import fold_binding_constants
 from ..builtin_definitions import define_builtin_functions
 from ..constant_calls import fold_constant_calls
 from ..constant_extents import fold_constant_extents, fold_stage_layout_counts
+from ..constant_operations import lower_constant_operations
 from ..device_private_globals import lower_device_private_globals
 from ..fixed_width_math import lower_fixed_width_math
 from ..function_name_collisions import rename_colliding_functions
@@ -32,6 +33,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    lower_constant_operations(program, report.target)
     lower_predefined_constants(program, report.target)
     hoist_stage_specialization_constants(program, report.target)
     rename_shared_stage_names(program, report.target)

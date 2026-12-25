@@ -234,8 +234,9 @@ def is_slang_marker_statement(stmt, user_function_names):
     if not isinstance(stmt, FunctionCallNode):
         return False
     name = str(stmt.name).strip()
-    if name == "__requireCapability":
-        # A statement about the targets the function may be compiled for, which computes nothing.
+    if name in ("__requireCapability", "__requireTargetExtension"):
+        # Statements about the targets the function may be compiled for, which compute nothing. The generators name
+        # the extensions that their output needs.
         return True
     if name not in SLANG_MARKER_FUNCTIONS or name in user_function_names:
         return False

@@ -572,6 +572,10 @@ class OpenGLStructuredBufferMixin:
             for member in getattr(struct, "members", []) or []:
                 record_type(getattr(member, "member_type", None))
 
+        for cbuffer in getattr(ast, "cbuffers", None) or []:
+            for member in getattr(cbuffer, "members", None) or []:
+                record_type(getattr(member, "member_type", None))
+
         for node in global_vars or []:
             node_type = self.resource_node_type(node)
             if self.is_glsl_buffer_block_variable(node, node_type):

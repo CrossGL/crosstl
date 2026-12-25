@@ -32,6 +32,7 @@ from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
 from ..subgroup_matrices import lower_subgroup_matrices
 from ..subroutines import lower_subroutines
+from ..switch_scopes import declare_switch_locals_first
 from ..template_assertions import resolve_template_assertions
 from ..tuple_fields import refuse_tuple_fields
 from ..untyped_declarations import type_untyped_declarations
@@ -47,6 +48,7 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_metal_half_unpacks(program, report.target)
     hoist_local_structs(program, report.target)
+    declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
     fill_generic_struct_defaults(program, report.target)
     lower_workgroup_collectives(program, report.target)

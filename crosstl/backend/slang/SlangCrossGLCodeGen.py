@@ -18,6 +18,7 @@ from ..storage_image_texels import (
 from .float_literals import check_float_literal_range
 from .slang_bit_field_initializers import refuse_bit_field_initializer_lists
 from .slang_buffer_layout_import import (
+    COUNTED_BUFFER_METHODS,
     block_layout,
     has_scalar_elements,
     import_structured_buffer_layouts,
@@ -30,6 +31,7 @@ from .slang_core_function_import import (
     crossgl_pi_function_call,
     crossgl_ray_hit_call,
     is_double_operand,
+    refuse_unwritable,
 )
 from .slang_defer import lower_defers
 from .slang_errors import lower_errors
@@ -3169,6 +3171,7 @@ class SlangToCrossGLConverter(
                 return generic_vector_or_matrix
             self._check_unresolvable_generic_vector_or_matrix(slang_type)
             base_type = slang_type.split("<", 1)[0].strip()
+            refuse_unwritable(base_type)
             pointer_buffer_type = self.map_pointer_element_buffer_type(
                 slang_type, base_type
             )
@@ -3476,6 +3479,7 @@ class SlangToCrossGLConverter(
             return self.function_map[name]
         if name in SLANG_CORE_FUNCTION_IMPORTS:
             return SLANG_CORE_FUNCTION_IMPORTS[name]
+        refuse_unwritable(name)
         return name
 
     def map_generic_vector_type(self, slang_type):
@@ -4017,9 +4021,16 @@ class SlangToCrossGLConverter(
         return f"{helper}({', '.join([obj] + args)})"
 
     def generate_structured_buffer_method_call(self, expr, obj, is_main=False):
-        if self.method_base_name(expr.method) != "Load":
-            return None
+        method = self.method_base_name(expr.method)
         resource_type = self.buffer_resource_expression_type(expr.object)
+        counted = COUNTED_BUFFER_METHODS.get(
+            (self.resource_type_base(self.expression_type(expr.object)), method)
+        )
+        if counted is not None:
+            args = [self.generate_expression(arg, is_main) for arg in expr.args or []]
+            return f"{counted}({', '.join([obj, *args])})"
+        if method != "Load":
+            return None
         if self.resource_type_base(resource_type) not in {
             "StructuredBuffer",
             "RWStructuredBuffer",

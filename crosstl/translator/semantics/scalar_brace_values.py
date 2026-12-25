@@ -48,6 +48,7 @@ __all__ = [
     "EnumInitializerError",
     "ScalarBraceInitializerError",
     "zero_empty_scalar_initializers",
+    "zero_empty_scalars_of",
 ]
 
 _SKIPPED_FIELDS = frozenset({"parent", "annotations", "source_location"})
@@ -75,7 +76,19 @@ _SCALAR_NAMES = {
     "u16": "uint",
     "u64": "uint",
     "bool": "bool",
+    "int8_t": "int",
+    "int16_t": "int",
+    "int64_t": "int",
+    "uint8_t": "uint",
+    "uint16_t": "uint",
+    "uint64_t": "uint",
 }
+# The integers of another width than 32 bits, which a value in braces is converted to under their own name.
+_SIZED_INTEGERS = frozenset(
+    name
+    for name in _SCALAR_NAMES
+    if name.endswith(("8", "16", "64", "_t")) and name[0] != "f"
+)
 _ZERO_LITERALS = {
     "float": 0.0,
     "double": 0.0,
@@ -192,6 +205,23 @@ def zero_empty_scalar_initializers(program, target) -> int:
     return count + _zero_empty_scalar_slots(
         nodes, aliases, empty_aliases, (target, data_enums)
     )
+
+
+def zero_empty_scalars_of(body) -> None:
+    """Zero the scalars that ``T value = {};`` declares in the body of a generic function's concrete copy."""
+    for node in _nodes(body):
+        value = getattr(node, "initial_value", None)
+        if (
+            isinstance(node, A.VariableNode)
+            and isinstance(value, A.ArrayLiteralNode)
+            and not value.elements
+        ):
+            scalar_type = _scalar_type(node.var_type, {})
+            if scalar_type is not None:
+                scalar = _SCALAR_NAMES[scalar_type.name]
+                node.initial_value = A.LiteralNode(
+                    _ZERO_LITERALS[scalar], A.PrimitiveType(scalar)
+                )
 
 
 def _refuse_data_enum(target, value, destination, aliases, data_enums):
@@ -479,9 +509,7 @@ def _scalar_type(type_node, aliases):
             return None
         if name in _SCALAR_NAMES:
             return A.PrimitiveType(
-                name
-                if name in {"i8", "i16", "i64", "u8", "u16", "u64"}
-                else _SCALAR_NAMES[name]
+                name if name in _SIZED_INTEGERS else _SCALAR_NAMES[name]
             )
         if name in seen or name not in aliases:
             return None

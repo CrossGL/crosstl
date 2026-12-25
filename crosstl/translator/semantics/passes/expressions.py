@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..aggregate_equality import lower_aggregate_equality
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
+from ..atomic_operand_types import convert_atomic_operands
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
@@ -87,6 +88,7 @@ def run(program, report, entry_point=None) -> None:
     strip_non_uniform_qualifiers(program, report.target)
     lower_float_bit_atomics(program, report.target)
     canonicalize_atomic_calls(program, report.target)
+    convert_atomic_operands(program, report.target)
     lower_weak_compare_exchange(program, report.target)
     hlsl_out_argument_atomics(program, report.target)
     copy_output_arguments(program, report.target)

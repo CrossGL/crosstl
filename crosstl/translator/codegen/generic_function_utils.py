@@ -31,6 +31,7 @@ from ..explicit_specializations import (
 from ..refusals import TargetRefusal
 from ..semantics.builtin_type_names import BUILTIN_TYPE_NAMES
 from ..semantics.declared_types import declared_type_names
+from ..semantics.scalar_brace_values import zero_empty_scalars_of
 from .builtin_result_types import swizzle_access_type
 from .enum_utils import (
     generic_type_parts,
@@ -1164,6 +1165,7 @@ def _ensure_generic_function_specialization(generator, func, key, substitutions)
     # Values first: a local array's size (``T values[N]``) is part of the type substituted next.
     substitute_value_parameters(getattr(clone, "body", None), substitutions, key[0])
     substitute_body_types(generator, getattr(clone, "body", None), substitutions)
+    zero_empty_scalars_of(getattr(clone, "body", None))
     clone._generic_source_name = key[0]
     clone._generic_source_function_id = id(func)
     clone._generic_substitutions = dict(substitutions)
