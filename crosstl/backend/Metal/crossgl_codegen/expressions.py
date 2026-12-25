@@ -8,6 +8,7 @@ from ...comma_expressions import crossgl_comma_expression
 from ..aggregate_scalar_conversions import (
     refuse_aggregate_builtin_operation,
     render_condition,
+    render_converted_aggregate_comparison,
     render_converted_operand,
     render_explicit_aggregate_scalar_conversion,
 )
@@ -133,6 +134,9 @@ class MetalExpressionMixin:
                     f"{helper_name}({self.generate_expression(operand, is_main)})"
                 )
             return f"{operands[0]} {expr.op} {operands[1]}"
+        converted = render_converted_aggregate_comparison(self, expr, is_main)
+        if converted is not None:
+            return converted
         refuse_aggregate_builtin_operation(
             self, expr, getattr(expr, "source_location", None)
         )

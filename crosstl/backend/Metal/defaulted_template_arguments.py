@@ -62,11 +62,14 @@ def canonical_struct_template_arguments(
     template: Any,
     template_arguments: list[str],
     discovered_structs: Any = None,
+    alias_types: Any = None,
 ) -> list[str]:
     """The canonical argument list of the primary-template specialization ``template<template_arguments>``.
 
     Returns ``template_arguments`` unchanged when its completion cannot be resolved, so an unresolvable default never
     merges two lists. ``discovered_structs`` are the specializations the caller's scan has named but not materialized.
+    ``alias_types`` spells references to alias templates as the types they denote, so that ``Pair<half>``,
+    ``Pair<half, accum_t<half>>`` and ``Pair<half, float>`` are one type when ``accum_t<half>`` is ``float``.
     """
     # An argument can name a struct specialization by its template-id or, once materialized, by its concrete name.
     names = {
@@ -83,6 +86,8 @@ def canonical_struct_template_arguments(
         )
         if completed is None:
             return None
+        if alias_types is not None:
+            completed = [alias_types.expand(argument) for argument in completed]
         if discovered_structs:
             completed = [
                 preprocessor._replace_discovered_struct_template_references(
@@ -92,6 +97,8 @@ def canonical_struct_template_arguments(
             ]
         return preprocessor._canonical_materialized_struct_arguments(completed, names)
 
+    if alias_types is not None:
+        template_arguments = [alias_types.expand(part) for part in template_arguments]
     completed = complete(list(template_arguments))
     if completed is None:
         return list(template_arguments)

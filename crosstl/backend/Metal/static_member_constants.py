@@ -171,8 +171,12 @@ def materialized_struct_for_template_id(
     if template_id is None:
         return None
     name, arguments = template_id
-    key = _specialization_key(preprocessor, name, arguments)
-    matches = _specialization_index(preprocessor).get(key, ())
+    index = _specialization_index(preprocessor)
+    matches = index.get(_specialization_key(preprocessor, name, arguments), ())
+    aliases = preprocessor._instantiated_aliases
+    if not matches and aliases is not None:
+        arguments = [aliases.expand(argument) for argument in arguments]
+        matches = index.get(_specialization_key(preprocessor, name, arguments), ())
     return matches[0] if len(matches) == 1 else None
 
 
@@ -209,9 +213,33 @@ def _specialization_index(preprocessor: Any) -> Dict[tuple, Tuple[str, ...]]:
         index.setdefault(
             _specialization_key(preprocessor, template_name, template_arguments), []
         ).append(concrete)
+    for concrete, (template_name, template_arguments) in items:
+        completed = _completed_arguments(preprocessor, concrete, template_arguments)
+        if completed is not None:
+            names = index.setdefault(
+                _specialization_key(preprocessor, template_name, completed), []
+            )
+            if concrete not in names:
+                names.append(concrete)
     frozen = {key: tuple(names) for key, names in index.items()}
     _SPECIALIZATION_INDEXES[preprocessor] = (items, frozen)
     return frozen
+
+
+def _completed_arguments(
+    preprocessor: Any, concrete: str, template_arguments: Any
+) -> Optional[List[str]]:
+    """The argument list with the primary template's defaults spelled out ([temp.arg.general]/9), if any was left out."""
+    primary = preprocessor._materialized_struct_primary_templates.get(concrete)
+    if primary is None or len(primary.template_parameters) <= len(template_arguments):
+        return None
+    completed = preprocessor._template_arguments_with_resolved_defaults(
+        primary, list(template_arguments)
+    )
+    aliases = preprocessor._instantiated_aliases
+    if completed is None or aliases is None:
+        return completed
+    return [aliases.expand(argument) for argument in completed]
 
 
 def static_member_constant_value(

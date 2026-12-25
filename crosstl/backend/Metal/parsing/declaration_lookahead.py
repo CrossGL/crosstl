@@ -71,7 +71,21 @@ class MetalDeclarationLookaheadParsingMixin:
             )
         return idx + 2
 
+    def record_unread_operator(self):
+        """Remember which free operator the declaration at the current token declares, if any, before it is skipped."""
+        idx = self.pos
+        while idx + 1 < len(self.tokens) and self.tokens[idx][0] not in {
+            "LBRACE",
+            "SEMICOLON",
+            "EOF",
+        }:
+            if self.tokens[idx] == ("IDENTIFIER", "operator"):
+                self.unread_operators.add(self.tokens[idx + 1][1])
+                return
+            idx += 1
+
     def skip_operator_function_definition(self):
+        self.record_unread_operator()
         while self.current_token[0] not in {"LBRACE", "SEMICOLON", "EOF"}:
             self.eat(self.current_token[0])
         if self.current_token[0] == "SEMICOLON":
