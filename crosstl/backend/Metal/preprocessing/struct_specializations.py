@@ -881,8 +881,9 @@ class MetalStructSpecializationMixin:
         parameter = self._strip_top_level_default_value(parameter)
         attributes = " ".join(self._metal_attributes(parameter))
         type_text = self._strip_metal_attributes(parameter)
+        # The name follows a space, or directly the `&` or `*` of `threadgroup T &name`.
         type_text = re.sub(
-            r"\s+\b[A-Za-z_][A-Za-z0-9_]*\s*$",
+            r"(?:\s+|(?<=[&*]))[A-Za-z_][A-Za-z0-9_]*\s*$",
             "",
             type_text.strip(),
         )

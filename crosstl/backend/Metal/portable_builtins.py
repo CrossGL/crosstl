@@ -32,6 +32,7 @@ from typing import Any
 
 from ...translator.semantics.metal_half_unpacks import METAL_HALF_UNPACKS
 from .library_call_result_types import PACKING_RESULT_TYPES
+from .scalar_library_arguments import convert_scalar_library_arguments
 
 __all__ = [
     "METAL_RENAMED_FUNCTIONS",
@@ -129,11 +130,13 @@ def render_portable_builtin_call(
 ) -> str | None:
     """The CrossGL call for a Metal function this module imports, or None when the call is no such function.
 
-    ``function_name`` is the CrossGL name the call resolved to and ``arguments`` its generated arguments.
+    ``function_name`` is the CrossGL name the call resolved to and ``arguments`` its generated arguments, in which the
+    conversions of scalars beside vectors are written.
     """
     name = _library_name(converter, source_name)
     if name is None:
         return None
+    convert_scalar_library_arguments(converter, name, expr, arguments)
     if name in _NESTED and len(arguments) == 3:
         operation = _NESTED[name]
         return (
