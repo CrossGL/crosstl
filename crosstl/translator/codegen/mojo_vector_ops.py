@@ -338,6 +338,8 @@ class MojoVectorOpMixin:
 
     def generate_vector_binary_op(self, expr):
         op = self.map_operator(expr.op)
+        if op == "%":
+            return self.generate_mojo_remainder(expr)
         if op not in MOJO_VECTOR_ARITHMETIC_OPS:
             return None
 

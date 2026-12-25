@@ -281,6 +281,13 @@ class _Function:
                 f"{hit}WorldToObject3x4", A.IdentifierNode(query), []
             )
             return A.BinaryOpNode(transform, "*", call("vec4", [place, weight]))
+        if operation.endswith("4x3"):
+            # HLSL's transposed form of the same transform.
+            matrix = f"{operation[:-len('4x3')]}3x4"
+            return call(
+                "transpose",
+                [A.RayQueryOpNode(matrix, A.IdentifierNode(query), arguments)],
+            )
         if operation not in _REPORTED:
             _refuse(f"naga does not report {operation}")
         return A.RayQueryOpNode(operation, A.IdentifierNode(query), arguments)

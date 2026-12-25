@@ -68,7 +68,8 @@ class MojoPrivateGlobalMixin:
         semantic = self.node_semantic(node)
         if not semantic:
             return None
-        return MOJO_BUILTIN_INPUT_SOURCES.get(self.normalized_semantic_key(semantic))
+        source = MOJO_BUILTIN_INPUT_SOURCES.get(self.normalized_semantic_key(semantic))
+        return source or self.mojo_gpu_index_source(semantic)
 
     def declare_mojo_builtin_input(self, node, variable_type, stage_scope):
         """Record a GPU index input variable; each function that reads it declares it as a local."""

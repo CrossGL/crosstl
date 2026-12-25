@@ -1,23 +1,34 @@
 """``Load<S>`` and ``Store<S>`` of a structure in an HLSL byte-address buffer, as word accesses of its members.
 
 HLSL moves the bytes of ``S`` with every member at its natural alignment: a scalar, a vector and an array element of
-32-bit components start at the next multiple of four bytes, and so does a nested structure. A matrix member has the
-order of its storage, column by column unless it is ``row_major``.
+32-bit components start at the next multiple of four bytes, those of 64-bit components at one of eight, and a nested
+structure at one of its widest member's size. A matrix member has the order of its storage, column by column unless it is ``row_major``.
 
 The importer calls a helper function per buffer and structure, which reads or writes the members one by one, so the
 address and the value are evaluated once. A helper names its buffer, so the buffer must be a global one. Structures
-with 16- or 64-bit members are refused, and so is a matrix without a structure around it: DXC writes such a matrix
+with 16-bit members are refused, and so is a matrix without a structure around it: DXC writes such a matrix
 column by column and, for Direct3D only, reads it back row by row.
 """
 
 from __future__ import annotations
 
 from ..common_ast import VariableNode
-from .byte_address_methods import typed_load, word_shape, word_store
+from .byte_address_methods import typed_load, wide_shape, word_shape, word_store
 
 __all__ = ["HLSLByteAddressStructMixin"]
 
 _MAXIMUM_ACCESSES = 256
+
+
+def _aligned(offset, alignment):
+    return (offset + alignment - 1) // alignment * alignment
+
+
+def _append_wide_lanes(shape, path, offset, leaves):
+    family, lanes = shape
+    for lane in range(lanes):
+        place = path if lanes == 1 else f"{path}.{'xyzw'[lane]}"
+        leaves.append((place, (family, 1), offset + 8 * lane))
 
 
 class HLSLByteAddressStructMixin:
@@ -26,7 +37,10 @@ class HLSLByteAddressStructMixin:
     def byte_address_struct_access(self, kind, raw_type, buffer, arguments):
         """The helper call for ``Load<raw_type>`` or ``Store<raw_type>``, or ``None`` when there is no helper."""
         name = self.raw_type_base(raw_type)
-        if getattr(self, "structs_by_name", {}).get(name) is None:
+        wide = wide_shape(self.resolve_type_alias(raw_type))
+        if wide is not None:
+            name = wide[0] if wide[1] == 1 else f"{wide[0]}{wide[1]}"
+        elif getattr(self, "structs_by_name", {}).get(name) is None:
             return None
         function = getattr(self, "current_source_function", None)
         parameters = {param.name for param in getattr(function, "params", None) or []}
@@ -40,7 +54,9 @@ class HLSLByteAddressStructMixin:
         key = (kind, buffer, name)
         if key not in helpers:
             leaves = []
-            if self._byte_address_leaves(name, "value", 0, leaves) is None:
+            if wide is not None:
+                _append_wide_lanes(wide, "value", 0, leaves)
+            elif self._byte_address_leaves(name, "value", 0, leaves) is None:
                 return None
             helper = f"{buffer}_{kind}_{self.sanitize_scoped_identifier_name(name)}"
             taken = self.source_function_names | {text for text, _ in helpers.values()}
@@ -89,7 +105,23 @@ class HLSLByteAddressStructMixin:
             offset = self._byte_address_elements(member, sizes, text, offset, leaves)
             if offset is None or len(leaves) > _MAXIMUM_ACCESSES:
                 return None
-        return offset
+        return _aligned(offset, self._byte_address_alignment(struct_name))
+
+    def _byte_address_alignment(self, raw_type):
+        """8 for a type with 64-bit components, else 4."""
+        raw_type = self.resolve_type_alias(raw_type)
+        if wide_shape(raw_type) is not None:
+            return 8
+        struct = self.structs_by_name.get(self.raw_type_base(raw_type))
+        members = getattr(struct, "members", None) or []
+        return max(
+            (
+                self._byte_address_alignment(member.vtype)
+                for member in members
+                if isinstance(member, VariableNode)
+            ),
+            default=4,
+        )
 
     def _byte_address_elements(self, member, sizes, path, offset, leaves):
         if sizes:
@@ -101,6 +133,11 @@ class HLSLByteAddressStructMixin:
                     return None
             return offset
         raw_type = self.resolve_type_alias(member.vtype)
+        offset = _aligned(offset, self._byte_address_alignment(raw_type))
+        wide = wide_shape(raw_type)
+        if wide is not None:
+            _append_wide_lanes(wide, path, offset, leaves)
+            return offset + 8 * wide[1]
         shape = word_shape(raw_type)
         if shape is not None:
             leaves.append((path, shape, offset))

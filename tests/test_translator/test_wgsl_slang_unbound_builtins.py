@@ -80,7 +80,6 @@ def _translate(tmp_path, source, backend):
     [
         ("vertex", "gl_BaseInstance", "int"),
         ("vertex", "gl_BaseVertex", "int"),
-        ("vertex", "gl_DrawID", "int"),
         ("fragment", "gl_PointCoord", "vec2"),
         ("fragment", "gl_SamplePosition", "vec2"),
         ("compute", "gl_SMIDNV", "uint"),

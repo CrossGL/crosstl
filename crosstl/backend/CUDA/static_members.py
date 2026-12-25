@@ -1,0 +1,264 @@
+"""Static data members of CUDA and HIP structures.
+
+``static constexpr int N = 4;`` in a structure ``S`` declares one constant of the program and no part of an object.
+CrossGL structures have no such member, so :func:`hoist_static_members` declares ``S_N`` at program scope and writes it
+where the program reads ``S::N``, ``s.N``, or ``N`` in a declaration or member function of ``S`` or of a structure
+derived from it. A member without a value here, or whose value depends on a template parameter, stays where it is.
+"""
+
+from __future__ import annotations
+
+import re
+
+from ..common_ast import FunctionNode, MemberAccessNode, VariableNode
+from .keyword_renames import source_identifier_names
+from .record_types import parameter_name, walk
+
+__all__ = [
+    "hoist_static_members",
+    "hoist_static_members_of_statements",
+    "is_static_member",
+]
+
+_NAME = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
+# Words of an expression or a type that name nothing the program declares.
+_WORDS = frozenset(
+    "true false nullptr sizeof const constexpr static volatile auto void bool char short int long float double half "
+    "signed unsigned struct".split()
+)
+# Fields that declare or select a name rather than read one.
+_DECLARING_FIELDS = frozenset({"name", "member"})
+
+
+def is_static_member(member) -> bool:
+    return isinstance(member, VariableNode) and "static" in (
+        getattr(member, "qualifiers", None) or []
+    )
+
+
+def hoist_static_members(program, builtin=()) -> None:
+    """Declare the constant static members of the structures of a CUDA ``program`` at program scope.
+
+    The structures named in ``builtin`` are read as CrossGL's own types and stay as they are.
+    """
+    variables = program.global_variables
+    structs = [item for item in program.structs if str(item.name) not in builtin]
+    for _, member in _hoist(
+        program, structs, _declared_names([*variables, *program.structs])
+    ):
+        read = {name for text in _strings(member.value) for name in _NAME.findall(text)}
+        after = [
+            index for index, item in enumerate(variables) if str(item.name) in read
+        ]
+        variables.insert(after[-1] + 1 if after else 0, member)
+
+
+def hoist_static_members_of_statements(program) -> None:
+    """:func:`hoist_static_members` for a HIP program, which keeps its declarations in one list, in source order.
+
+    An integer literal is written where the program reads the member: the HIP reader does so for bases and nested
+    structures too, so the member stays for it.
+    """
+    statements = program.statements
+    for struct, member in _hoist(
+        program, statements, _declared_names(statements), literals=True
+    ):
+        index = next(at for at, item in enumerate(statements) if item is struct)
+        statements.insert(index, member)
+
+
+def _declared_names(declarations):
+    """The names of the variables and enumerators that ``declarations`` give the program."""
+    names = set()
+    for item in declarations:
+        if isinstance(item, VariableNode):
+            names.add(str(item.name))
+        elif type(item).__name__ == "EnumNode":
+            for member in item.members or []:
+                names.add(
+                    str(
+                        member[0]
+                        if isinstance(member, tuple)
+                        else getattr(member, "name", member)
+                    )
+                )
+    return names
+
+
+def _hoist(program, structs, declared, literals=False):
+    """Take the constant static members out of ``structs`` and rewrite their uses; ``(struct, member)`` of each."""
+    structs = [item for item in structs if getattr(item, "members", None)]
+    if not any(is_static_member(item) for struct in structs for item in struct.members):
+        return []
+    taken = set(source_identifier_names(program))
+    owned, hoisted = {}, []
+    for struct in structs:
+        owner = str(struct.name)
+        names = owned.setdefault(owner, {})
+        for base in getattr(struct, "base_classes", None) or []:
+            names.update(owned.get(str(base), {}))
+        kept = []
+        for member in struct.members:
+            if not is_static_member(member) or not _is_constant(
+                member, {*declared, *names}
+            ):
+                kept.append(member)
+                continue
+            if literals and _is_integer_literal(member):
+                names[str(member.name)] = member.value
+                kept.append(member)
+                continue
+            name = f"{re.sub(r'[^0-9A-Za-z]+', '_', owner)}_{member.name}"
+            while name in taken:
+                name += "_"
+            taken.add(name)
+            names[str(member.name)] = name
+            hoisted.append((struct, member))
+        struct.members = kept
+    if not any(owned.values()):
+        return []
+    for struct, member in hoisted:
+        names = owned[str(struct.name)]
+        member.value = _Uses(names, {}, {}).of(member.value)
+        member.vtype = _Uses(names, {}, {}).of(member.vtype)
+        member.name = names[str(member.name)]
+    fields = {
+        str(member.name)
+        for struct in structs
+        for member in struct.members
+        if isinstance(member, VariableNode) and not is_static_member(member)
+    }
+    qualified = {
+        (owner, name): made
+        for owner, names in owned.items()
+        for name, made in names.items()
+    }
+    selected = {
+        name: made
+        for (_, name), made in qualified.items()
+        if name not in fields
+        and len({item for (_, other), item in qualified.items() if other == name}) == 1
+    }
+    members = [member for _, member in hoisted]
+    for struct in structs:
+        names = owned[str(struct.name)]
+        if names:
+            _rewrite_in_structure(struct, names)
+    everywhere = _Uses({}, qualified, selected)
+    everywhere.fields(program)
+    for member in members:
+        everywhere.fields(member)
+    return hoisted
+
+
+def _is_constant(member, declared):
+    """Whether the program gives the value of ``member`` here, from names that are declared at program scope."""
+    if getattr(member, "value", None) is None:
+        return False
+    texts = [str(member.vtype).split("[", 1)[1]] if "[" in str(member.vtype) else []
+    texts += _strings(member.value)
+    return all(
+        name in declared or name in _WORDS
+        for text in texts
+        if not text.startswith(('"', "'"))
+        for name in _NAME.findall(re.sub(r"\w+(?:<[^<>]*>)?::\w+", "", text))
+    )
+
+
+def _is_integer_literal(member):
+    words = str(member.vtype).replace("const", " ").replace("constexpr", " ").split()
+    return words == ["int"] and str(member.value).isdigit()
+
+
+def _strings(value):
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in _strings(item)]
+    if hasattr(value, "__dict__"):
+        return [
+            text
+            for field, item in vars(value).items()
+            if field not in {"op", "operator", "source_location"}
+            for text in _strings(item)
+        ]
+    return []
+
+
+def _rewrite_in_structure(struct, names):
+    """Write the constants for the bare names that the declarations and member functions of ``struct`` read."""
+    functions = []
+    for field in ("members", "methods", "constructors", "conversions", "friends"):
+        for item in getattr(struct, field, None) or []:
+            if isinstance(item, FunctionNode):
+                functions.append(item)
+            else:
+                _Uses(names, {}, {}).fields(item)
+    for function in functions:
+        local = {
+            str(node.name) for node in walk(function) if isinstance(node, VariableNode)
+        } | {parameter_name(item) for item in getattr(function, "params", None) or []}
+        visible = {name: made for name, made in names.items() if name not in local}
+        _Uses(visible, {}, {}).fields(function)
+
+
+class _Uses:
+    """Writes constants for ``bare`` names, ``qualified`` ones and members ``selected`` from an object."""
+
+    def __init__(self, bare, qualified, selected):
+        self.bare = bare
+        self.qualified = qualified
+        self.selected = selected
+        self.seen = set()
+
+    def fields(self, node):
+        """Rewrite what the fields of ``node`` and of the nodes under it read."""
+        if id(node) in self.seen:
+            return
+        self.seen.add(id(node))
+        for field, value in list(vars(node).items()):
+            if field in _DECLARING_FIELDS and isinstance(value, str):
+                continue
+            changed = self.of(value)
+            if changed is not value and changed != value:
+                setattr(node, field, changed)
+
+    def of(self, value):
+        """``value`` with its uses of the constants written by their new names."""
+        if isinstance(value, str):
+            return self.text(value)
+        if isinstance(value, list):
+            value[:] = [self.of(item) for item in value]
+            return value
+        if isinstance(value, tuple):
+            changed = tuple(self.of(item) for item in value)
+            return value if changed == value else changed
+        if isinstance(value, dict):
+            for key in value:
+                if key != "name":
+                    value[key] = self.of(value[key])
+            return value
+        if not hasattr(value, "__dict__"):
+            return value
+        if isinstance(value, MemberAccessNode) and str(value.member) in self.selected:
+            return self.selected[str(value.member)]
+        self.fields(value)
+        return value
+
+    def text(self, value):
+        if value.startswith(('"', "'")):
+            return value
+        if "::" in value and self.qualified:
+            value = re.sub(
+                r"(?:\w+::)*?(\w+)::(\w+)\b(?!::)",
+                lambda match: self.qualified.get((match[1], match[2]), match[0]),
+                value,
+            )
+        if self.bare and not value.isspace():
+            names = "|".join(map(re.escape, self.bare))
+            value = re.sub(
+                rf"(?<![\w.:])(?:{names})\b(?!\s*::)",
+                lambda match: self.bare[match[0]],
+                value,
+            )
+        return value

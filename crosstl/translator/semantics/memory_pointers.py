@@ -48,6 +48,7 @@ from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
 from .float_atomics import floats_need_words
+from .host_threadgroup_memory import EXTENT_MACROS, declare_macro_sized_memory
 from .hub_types import call_name, element_type_node, iter_structs, type_from_node
 from .large_buffer_elements import has_large_elements, large_buffers
 from .memory_places import (
@@ -78,7 +79,7 @@ from .memory_places import (
     storage_buffer,
     writes_to,
 )
-from .memory_pointer_arrays import index_pointer_arrays
+from .memory_pointer_arrays import index_pointer_arrays, is_pointer_array
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
 from .memory_view_constants import constant_words
 from .memory_view_unions import drop_unused_unions
@@ -493,6 +494,9 @@ class PointerLowering:
         members = self.several.get((id(info.function), name))
         if members is None or place is None:
             return place
+        if place.members and not set(members).issuperset(place.members):
+            # The pointer that this one takes has come to point into more memories since.
+            self._point_at_several(instance, name, (place,))
         return self._one_of(instance, place, members)
 
     def _null(self, place):
@@ -768,6 +772,7 @@ class PointerLowering:
     def has_constant_size(self, value_type):
         """Whether every function can spell the size of the array type ``value_type``."""
         names = _global_names(self.program)
+        names |= set(self.program.annotations.get(EXTENT_MACROS, ()))
 
         def constant(size):
             if isinstance(size, A.BinaryOpNode):
@@ -1320,7 +1325,7 @@ def _write(lowering):
     program.functions = replaced(program.functions)
 
 
-def _declare_globally(lowering, info, name, viewed=False):
+def _declare_globally(lowering, info, name):
     """Declare the buffer or workgroup variable ``name`` of the entry point ``info`` as a module global."""
     program, function = lowering.program, info.function
     if not info.entry:
@@ -1348,9 +1353,7 @@ def _declare_globally(lowering, info, name, viewed=False):
             parameter not in resources and _is_resource(parameter)
             for parameter in function.parameters
         ):
-            if not lowering.viewed and not viewed:
-                # The remaining resource parameters would be numbered after the globals.
-                raise _Unlowerable(name)
+            # A resource that stays a parameter would be numbered after the globals.
             resources = [
                 p for p in function.parameters if p in resources or _is_resource(p)
             ]
@@ -1778,8 +1781,11 @@ def _space(pointer):
 def _refuse_pointer_arrays(program, target):
     """Refuse a local array of pointers, which Slang output would declare as one of ``T*``."""
     for node in program.walk():
-        pointee = pointer_array(node)
-        if pointee is not None:
+        declared = getattr(node, "var_type", None)
+        if is_pointer_array(declared):
+            while isinstance(declared, A.ArrayType):
+                declared = declared.element_type
+            pointee = declared.pointee_type
             raise PointerReinterpretationError(
                 f"Slang output cannot write the array of pointers '{node.name}' as indices: its elements point into "
                 "more than one memory, or one is moved or passed on",
@@ -1866,7 +1872,7 @@ class _Attempts:
             self._forget(function)
             return True
         if needed.info.entry:
-            _declare_globally(lowering, needed.info, needed.name, self.view_buffers)
+            _declare_globally(lowering, needed.info, needed.name)
             self._forget(needed.info.function)
             return True
         passed, self.pass_buffers = self.pass_buffers, False
@@ -1952,6 +1958,25 @@ def index_struct_pointers(program, target, source="") -> bool:
     return True
 
 
+def _forms(program, target):
+    """The copies of ``program`` to lower for ``target``, of which the first that can be lowered counts.
+
+    The GLSL generator declares the threadgroup memory that a kernel takes as an argument itself. Pointers of another
+    type into it can only be followed if the kernel declares it.
+    """
+    views = target == "opengl" and any(
+        _is_view(node)
+        and getattr(node.target_type, "address_space", None) in _WORKGROUP_SPACES
+        for node in program.walk()
+    )
+    if not views:
+        yield copy.deepcopy(program)
+    if target == "opengl":
+        work = copy.deepcopy(program)
+        if declare_macro_sized_memory(work) or views:
+            yield work
+
+
 def lower_memory_pointers(program, target, source="") -> None:
     """Write the pointers of ``program`` as indices for ``target``, or leave a program that has another pointer.
 
@@ -1968,17 +1993,19 @@ def lower_memory_pointers(program, target, source="") -> None:
     opened = _opened_unions(program)
     asked = program.annotations.get(WORD_VIEWS)
     if not asked and not any(_is_view(node) for node in program.walk()):
-        pointers = _mentions_pointers(program, target not in _PASSES_BUFFERS)
+        moved = any(_moved_buffers(program, f) for f in program_function_nodes(program))
+        pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
             needed = _writes_shared_references(program)
         else:
             needed = (
                 opened
-                or any(
-                    _moved_buffers(program, f) for f in program_function_nodes(program)
-                )
+                or moved
                 or any(_reads_a_sum(node) for node in program.walk())
-                or any(pointer_array(node) for node in program.walk())
+                or any(
+                    is_pointer_array(getattr(node, "var_type", None))
+                    for node in program.walk()
+                )
                 or _passes_null_pointers(program)
                 or (pointers and not views_only)
                 or floats_need_words(program, target, source)
@@ -2001,7 +2028,10 @@ def lower_memory_pointers(program, target, source="") -> None:
         if misread is lost is None and not _writes_shared_references(program):
             program.annotations[WORD_VIEWS] = False
             return
-    lowered = lowered_program(copy.deepcopy(program), target, source)
+    for work in _forms(program, target):
+        lowered = lowered_program(work, target, source)
+        if lowered is not None:
+            break
     refuse_addresses(program if lowered is None else lowered, target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))

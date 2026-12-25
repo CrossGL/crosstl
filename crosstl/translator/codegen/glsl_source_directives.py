@@ -24,6 +24,8 @@ import re
 
 from ..ast import PreprocessorNode
 from ..refusals import OpenGLRefusal
+from .glsl_version_floor import glsl_version_may_rise
+from .glsl_version_requirements import resolve_version_line, stage_requirements
 
 __all__ = [
     "DESKTOP_EXTENSIONS_IN_ES_CORE",
@@ -228,8 +230,8 @@ def _profile_version_line(codegen, version_line):
 def glsl_source_directives(codegen, ast, target_stage):
     """Return ``(version_line, lines)``: the ``#version`` line output starts from and the other preprocessor lines.
 
-    The version line is the program's own in the output's profile, the generator's default when it has none, or the
-    version an earlier rendering of the program had to rise to. Each profile leaves out the other's extensions and
+    The version line is the program's own in the output's profile, the lowest one with the program's stages when it has
+    none, or the version an earlier rendering of the program had to rise to. Each profile leaves out the other's extensions and
     starts from a version that has their constructs.
     """
     version_line = None
@@ -248,6 +250,13 @@ def glsl_source_directives(codegen, ast, target_stage):
     if version_line is None:
         version_line = codegen.default_glsl_version_line(ast, target_stage)
     version_line = _profile_version_line(codegen, version_line)
+    if glsl_version_may_rise(codegen):
+        # Every rendering raises the line at least this far, so starting from it saves rendering the program twice.
+        version_line, _unmet = resolve_version_line(
+            version_line,
+            stage_requirements(codegen.glsl_stage_names(ast, target_stage)),
+            codegen.glsl_preprocessor_extensions(ast),
+        )
     required_version_line = getattr(codegen, "glsl_required_version_line", None)
     if required_version_line is not None:
         version_line = required_version_line

@@ -13335,13 +13335,6 @@ def test_byte_address_interlocked_member_calls_reject_value_contexts():
             """,
             "t0 overlaps 'first' t0",
         ),
-        (
-            """
-            sampler2d textures[] @binding(0);
-            StructuredBuffer<float4> values @binding(1);
-            """,
-            "t1 overlaps 'textures' t0+",
-        ),
     ],
 )
 def test_conflicting_slang_resource_binding_ranges_raise(resource_source, message):

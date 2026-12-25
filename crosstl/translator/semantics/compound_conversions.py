@@ -10,8 +10,10 @@ those targets, and ``x *= int(1.5f)`` in a program that comes from Slang, for th
 result depends on the type are changed: ``+``, ``-`` and ``*`` of integers give the same low bits in every type.
 
 ``x`` is read and written then. An index with an effect, and a value that may write ``x``, are computed once in
-locals before the statement. Where no statement can go before the assignment, it is refused with
-:class:`CompoundConversionUnsupportedError`.
+locals before the statement. In an expression, such as an arm of ``?:`` or the step of a loop, a comma expression
+computes them: ``(k = i++, x[k] = int(float(x[k]) * 1.5f))``. The targets without one refuse the assignment there with
+:class:`CompoundConversionUnsupportedError`. The value of ``x[i++]++`` for a small type that the target does not have is
+written that way too: ``(k = i++, old = x[k], x[k] = half(x[k] + 1), old)``.
 """
 
 from __future__ import annotations
@@ -28,7 +30,15 @@ from .hub_types import (
     promote,
 )
 from .narrow_arithmetic import is_element
-from .rewrite import call, clone, is_pure, pure_user_function_names, set_child
+from .rewrite import (
+    call,
+    child_slot_list,
+    clone,
+    get_child,
+    is_pure,
+    pure_user_function_names,
+    set_child,
+)
 from .scoped_walk import ScopedWalker
 
 __all__ = ["CompoundConversionUnsupportedError", "write_compound_conversions"]
@@ -37,11 +47,16 @@ __all__ = ["CompoundConversionUnsupportedError", "write_compound_conversions"]
 _CONVERTING_TARGETS = frozenset({"vulkan", "wgsl", "slang", "rust", "mojo"})
 # 8- and 16-bit integers, and halves, have passes of their own for these targets (``narrow.py``, ``half.py``).
 _LEGALIZING_TARGETS = frozenset({"vulkan", "wgsl"})
+# The targets that write an update of a half out, and refuse one whose place has an effect.
+_HALF_TARGETS = frozenset({"directx", "vulkan", "wgsl"})
 _REFUSING_TARGETS = _LEGALIZING_TARGETS | {"opengl"}
 # Targets that follow C, except that DXC divides a 16-bit integer by a ``uint`` in 16 bits.
 _C_TARGETS = frozenset({"directx", "opengl", "metal", "cuda", "hip", "opencl"})
+# Targets with a comma operator, or SPIR-V, whose output computes the operands in order.
+_COMMA_TARGETS = frozenset({"directx", "opengl", "slang", "vulkan"})
 _OPERATORS = frozenset({"+=", "-=", "*=", "/=", "%="})
 _BIT_OPERATORS = frozenset({"&=", "|=", "^=", "<<=", ">>="})
+_HALF = HubType("f", 16)
 _CONSTRUCTORS = {
     ("i", 8): ("int8_t", "i8vec"),
     ("i", 16): ("int16_t", "i16vec"),
@@ -99,13 +114,56 @@ class _CompoundConversions(ScopedWalker):
         self.function = None
         # The declarations that go before a rewritten assignment, by the id of the assignment.
         self.before = {}
+        # The variables that comma expressions assign, declared where the function starts.
+        self.locals = []
+        # The increments whose parent, visited next, tells whether their value is used, each with its type.
+        self.updates = {}
 
     def run(self, function, stage):
         self.function = function
         super().run(function, stage)
+        waiting = None
+        while self.target in _COMMA_TARGETS and len(self.before) not in (0, waiting):
+            waiting = len(self.before)
+            self.sequence(function)
+        if self.locals:
+            function.body.statements[:0] = self.locals
+            self.locals = []
+
+    def sequence(self, function):
+        """Compute the operands of the assignments that are still waiting in comma expressions around them.
+
+        An assignment in an operand of another one is only in the function's body once that one has been written.
+        """
+        for parent in list(function.body.walk()):
+            for field, key in child_slot_list(parent):
+                node, _, declarations = self.before.get(
+                    id(get_child(parent, field, key)), (None, None, None)
+                )
+                if node is None or get_child(parent, field, key) is not node:
+                    continue
+                del self.before[id(node)]
+                sequence = A.CommaExpressionNode([*self.steps(declarations), node])
+                set_child(parent, field, key, sequence)
+
+    def steps(self, declarations):
+        """The assignments of the values of ``declarations``, which move to the start of the function."""
+        steps = []
+        for declaration in declarations:
+            name = A.IdentifierNode(declaration.name)
+            steps.append(A.AssignmentNode(name, declaration.initial_value, "="))
+            declaration.initial_value = None
+        self.locals += declarations
+        return steps
 
     def visit(self, node):
-        if isinstance(node, A.AssignmentNode) and (
+        if self.updates:
+            self.used_updates(node)
+        if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
+            stored = self.scope.infer(node.operand)
+            if stored is not None and self.is_sequenced(node, stored):
+                self.updates[id(node)] = node, stored
+        elif isinstance(node, A.AssignmentNode) and (
             node.operator in _OPERATORS or node.operator in _BIT_OPERATORS
         ):
             self.assignment(node)
@@ -120,15 +178,63 @@ class _CompoundConversions(ScopedWalker):
                 statements.append(statement)
             node.statements[:] = statements
 
+    def visit_declaration(self, node):
+        if self.updates:
+            self.used_updates(node)
+
+    def is_sequenced(self, node, stored) -> bool:
+        """Whether the target has no form for the value of the increment ``node`` of a ``stored``."""
+        effect = not is_pure(node.operand, self.pure)
+        if stored != _HALF.with_lanes(stored.lanes):
+            return effect and self.is_rewritten(node.operand, stored)
+        if self.target == "opengl":
+            return effect or node.is_postfix
+        return self.target == "vulkan"
+
+    def used_updates(self, parent):
+        """Write out the increments that are operands of ``parent``, unless it does not use their value."""
+        for field, key in child_slot_list(parent):
+            node = get_child(parent, field, key)
+            node, stored = self.updates.pop(id(node), (None, None))
+            if (
+                node is None
+                or self.target not in _COMMA_TARGETS
+                or isinstance(parent, A.ExpressionStatementNode)
+                or isinstance(parent, A.ForNode)
+                and field == "update"
+            ):
+                continue
+            declarations = []
+            self.keep_indices(node.operand, declarations)
+            if not is_pure(node.operand, self.pure):
+                continue  # The target has its own refusal.
+            before = self.steps(declarations)
+            value = A.BinaryOpNode(
+                clone(node.operand),
+                node.operator[0],
+                A.LiteralNode(1, A.PrimitiveType("int")),
+            )
+            value = _converted(value, stored.scalar, stored.lanes)
+            written = A.AssignmentNode(node.operand, value, "=")
+            after = []
+            if node.is_postfix:
+                old = []
+                after.append(self.keep(clone(node.operand), stored, old))
+                before += self.steps(old)
+            sequence = A.CommaExpressionNode([*before, written, *after])
+            sequence.source_location = getattr(node, "source_location", None)
+            set_child(parent, field, key, sequence)
+
     def step(self, statement):
-        """Write the statement ``x[j++]++`` on a narrow integer as ``x[j++] += 1``, whose index can be moved."""
+        """Write the statement ``x[j++]++`` on a small type as ``x[j++] += 1``, whose index can be moved."""
         node = statement.expression
         if not isinstance(node, A.UnaryOpNode) or node.operator not in ("++", "--"):
             return
         stored = self.scope.infer(node.operand)
         if stored is None or is_pure(node.operand, self.pure):
             return
-        if self.is_rewritten(node.operand, stored):
+        half = stored.scalar == _HALF and self.target in _HALF_TARGETS | {"opengl"}
+        if half or self.is_rewritten(node.operand, stored):
             one = A.LiteralNode(1, A.PrimitiveType("int"))
             statement.expression = A.AssignmentNode(
                 node.operand,
@@ -153,7 +259,7 @@ class _CompoundConversions(ScopedWalker):
         if self.is_rewritten(node.target, stored):
             if node.operator in ("<<=", ">>="):
                 computed = value = promote(stored)
-        elif node.operator in _BIT_OPERATORS or self.is_exact(node, stored, value):
+        elif self.is_kept(node, stored, value):
             return
         self.keep_operands(node, value)
         left = _converted(clone(node.target), computed.scalar, stored.lanes)
@@ -176,6 +282,21 @@ class _CompoundConversions(ScopedWalker):
             return stored.bits == 8 and is_element(target)
         return self.target in _REFUSING_TARGETS and not is_pure(target, self.pure)
 
+    def is_kept(self, node, stored, value) -> bool:
+        """Whether the target takes the assignment as it is.
+
+        The GLSL generator writes the conversions of integers of two types out itself, and others the updates of halves,
+        unless the place has an effect.
+        """
+        if node.operator in ("<<=", ">>="):
+            return True
+        if not is_pure(node.target, self.pure):
+            if self.target == "opengl" and stored.scalar != value.scalar:
+                return False
+            if self.target in _HALF_TARGETS and stored.scalar == _HALF:
+                return False
+        return node.operator in _BIT_OPERATORS or self.is_exact(node, stored, value)
+
     def is_exact(self, node, stored, value) -> bool:
         """Whether the target computes the compound assignment ``node`` to what the source does."""
         computed = arithmetic_result(stored, value).scalar
@@ -190,7 +311,7 @@ class _CompoundConversions(ScopedWalker):
             return False
         narrow = stored.kind != "f" and stored.bits < 32
         if self.target in _LEGALIZING_TARGETS:
-            return narrow or stored == HubType("f", 16)
+            return narrow or stored == _HALF
         if self.target == "directx":
             return not narrow or computed != UINT32
         if self.target == "opengl":
@@ -209,8 +330,16 @@ class _CompoundConversions(ScopedWalker):
         declarations = []
         if self.is_written(node) or effect and not is_pure(node.value, self.pure):
             set_child(node, "value", None, self.keep(node.value, value, declarations))
-        place = node.target
-        while effect and not isinstance(place, A.IdentifierNode):
+        if effect:
+            self.keep_indices(node.target, declarations)
+        if not is_pure(node.target, self.pure):
+            self.refuse(node, node.operator)
+        if declarations:
+            self.before[id(node)] = (node, node.operator, declarations)
+
+    def keep_indices(self, place, declarations):
+        """Move the indices with an effect of the lvalue ``place`` into locals."""
+        while not isinstance(place, A.IdentifierNode):
             if isinstance(place, A.ArrayAccessNode):
                 index = self.scope.infer(place.index_expr)
                 if not is_pure(place.index_expr, self.pure) and index in (
@@ -226,10 +355,6 @@ class _CompoundConversions(ScopedWalker):
                 place = place.vector_expr
             else:
                 break
-        if not is_pure(node.target, self.pure):
-            self.refuse(node, node.operator)
-        if declarations:
-            self.before[id(node)] = (node, node.operator, declarations)
 
     def keep(self, expression, value, declarations):
         name = self.values.fresh_name()

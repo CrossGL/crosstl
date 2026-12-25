@@ -14,7 +14,8 @@ from __future__ import annotations
 
 from crosstl.translator.refusals import SpirvSyntaxError
 
-from .VulkanAst import ArrayAccessNode, MemberAccessNode
+from .cooperative_matrix_import import indexed
+from .VulkanAst import MemberAccessNode
 
 __all__ = ["chain_base_pointee", "member_name", "walk_indices"]
 
@@ -72,6 +73,6 @@ def walk_indices(
             )
             type_id = member_types[member_index]
             continue
-        access = ArrayAccessNode(access, operand_expression(index_operand))
+        access = indexed(access, type_info, operand_expression(index_operand))
         type_id = parser.spirv_composite_index_type_id(type_id, index_operand, types)
     return access

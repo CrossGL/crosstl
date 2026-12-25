@@ -1,0 +1,1 @@
+- WGSL output drops a point size of `1.0`, the size WebGPU draws, instead of refusing the vertex shader.

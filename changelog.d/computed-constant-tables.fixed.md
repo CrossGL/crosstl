@@ -1,0 +1,1 @@
+CUDA and HIP output initializes a table of computed vectors, as `__constant float2 d[2] = {(float2)(1, 0) * s, ...}` is in OpenCL C, with constant expressions. `M_PI_F` and `FLT_MAX` are written as values in CUDA and HIP, `M_PI` and its relatives in OpenCL C, Rust, Mojo, WGSL and Slang, which do not declare them.

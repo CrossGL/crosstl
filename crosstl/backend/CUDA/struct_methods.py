@@ -20,7 +20,9 @@ A member call the pass cannot resolve to a kept function is refused when it name
 of the program, rather than written through as a member call that no target declares: so are a call of a skipped
 member function (a constructor, an operator, a template, a static or virtual member, or one defined outside the
 class), a receiver whose type the pass cannot determine, a local or parameter that hides a member, ``this`` used as
-a pointer value, a member function that returns a reference, and a body construct the pass does not know.
+a pointer value, and a body construct the pass does not know. :mod:`.record_operators` runs first: it has resolved the
+operators, the constructors and the writes through a returned reference, so a member function that returns a reference
+is one whose value is read.
 
 The HIP importer runs the same pass through :class:`StructMethodDialect`, which names the language in its refusals,
 adds the HIP node kinds a body may contain and builds a receiver in the shape of HIP's parameter dictionaries.
@@ -134,8 +136,21 @@ def lower_struct_methods(program, refuse, dialect=None):
     """
     if not isinstance(program, ASTNode):
         return {}
-    method_names = set(getattr(program, "struct_method_names", None) or [])
-    if not method_names:
+    methods = [
+        method
+        for struct in getattr(program, "structs", None) or []
+        for method in getattr(struct, "methods", None) or []
+    ]
+    method_names = {
+        *(getattr(program, "struct_method_names", None) or []),
+        # A constructor's calls already name the free function.
+        *(
+            str(method.name)
+            for method in methods
+            if not getattr(method, "struct_constructor", False)
+        ),
+    }
+    if not method_names and not methods:
         return {}
     return _StructMethodLowering(
         program, method_names, refuse, dialect or StructMethodDialect()
@@ -217,6 +232,10 @@ def _split_type(type_text, aliases):
             return None, indirection
         name, indirection = record, indirection + extra
     return name, indirection
+
+
+def _ends(statements):
+    return bool(statements) and isinstance(statements[-1], ReturnNode)
 
 
 class _Method:
@@ -420,6 +439,11 @@ class _StructMethodLowering:
                 function
                 for function in kept_by_owner[str(struct.name)]
                 if (str(struct.name), str(function.name)) in reachable
+                # Only an operator that :mod:`.record_operators` calls has a name.
+                and (
+                    not str(function.name).startswith("operator")
+                    or getattr(function, "struct_method_free_name", None)
+                )
             ]
             by_name = {}
             for function in kept:
@@ -430,7 +454,8 @@ class _StructMethodLowering:
                     _Method(
                         owner,
                         function,
-                        self.unused_name(
+                        getattr(function, "struct_method_free_name", None)
+                        or self.unused_name(
                             f"{owner}_{name}"
                             if len(functions) == 1
                             else f"{owner}_{name}_{index}"
@@ -512,6 +537,11 @@ class _StructMethodLowering:
             *(getattr(self.program, "kernels", None) or []),
         ]:
             scan(getattr(function, "body", None), None)
+        for owner, functions in kept_by_owner.items():
+            for function in functions:
+                if getattr(function, "struct_method_free_name", None):
+                    # :mod:`.record_operators` wrote its calls.
+                    mark(owner, str(function.name))
         while pending:
             owner, name = pending.pop()
             for function in kept_by_owner[owner]:
@@ -554,9 +584,7 @@ class _StructMethodLowering:
         function, owner = method.function, method.owner
         context = _MemberContext(self, method)
         if "&" in str(function.return_type or ""):
-            context.refuse(
-                "returns a reference, and a CrossGL function returns a value"
-            )
+            function.return_type = str(function.return_type).replace("&", " ").strip()
         receiver_type = (
             f"const {owner} &"
             if getattr(function, "struct_method_is_const", False)
@@ -564,10 +592,23 @@ class _StructMethodLowering:
         )
         receiver = self.dialect.make_receiver(receiver_type, self.receiver)
         body = _replace(function.body, context.rewrite)
+        params = [receiver, *list(function.params or [])]
+        if getattr(function, "struct_constructor", False):
+            # It makes the receiver, and returns it.
+            params = params[1:]
+            for node in _walk(body):
+                if isinstance(node, ReturnNode):
+                    node.value = self.receiver
+            statements = body if isinstance(body, list) else [body]
+            body = [
+                VariableNode(owner, self.receiver),
+                *statements,
+                *([] if _ends(statements) else [ReturnNode(self.receiver)]),
+            ]
         free = FunctionNode(
             function.return_type,
             method.free_name,
-            [receiver, *list(function.params or [])],
+            params,
             body,
             list(getattr(function, "qualifiers", None) or []),
             list(getattr(function, "attributes", None) or []),
