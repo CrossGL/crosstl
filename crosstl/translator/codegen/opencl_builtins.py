@@ -35,7 +35,7 @@ WORK_ITEM_VALUES = {
     "gl_NumWorkGroups": ("get_num_groups", 3),
     "gl_WorkGroupSize": ("get_local_size", 3),
     "gl_LocalInvocationIndex": ("get_local_linear_id", 1),
-    "gl_SubgroupSize": ("get_sub_group_size", 1),
+    "gl_SubgroupSize": ("get_max_sub_group_size", 1),
     "gl_SubgroupInvocationID": ("get_sub_group_local_id", 1),
     "gl_NumSubgroups": ("get_num_sub_groups", 1),
     "gl_SubgroupID": ("get_sub_group_id", 1),

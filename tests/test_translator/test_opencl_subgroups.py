@@ -36,7 +36,7 @@ def test_votes_ballots_and_lane_values(tmp_path):
     flat = _flat(code)
     for spelling in (
         "get_sub_group_local_id()",
-        "get_sub_group_size()",
+        "get_max_sub_group_size()",
         "(sub_group_non_uniform_all(",
         "(sub_group_non_uniform_any(",
         "(sub_group_non_uniform_all_equal(lane) != 0)",

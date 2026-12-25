@@ -21,8 +21,8 @@ lane ``R * C * K / lanes`` multiplications, as on Metal, for any subgroup size.
 Sums of products are computed in ``float`` and rounded once to the element type of the result.
 
 The pass leaves a program alone when the target has these matrices itself, when it reads the elements of one lane
-(``cooperative_matrix_element``), and when a type names the lane mapping, the use or the layout that a target's own
-lowering needs. The generators then translate or refuse it as before.
+(``cooperative_matrix_element``, which :mod:`.lane_matrices` writes), and when a type names the lane mapping, the use
+or the layout that a target's own lowering needs. The generators then translate or refuse it as before.
 """
 
 from __future__ import annotations
@@ -40,14 +40,23 @@ from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 from .scoped_walk import parameter_type, program_stages
 
 __all__ = [
+    "Matrices",
+    "MatrixFunction",
     "SubgroupMatrixUnsupportedError",
+    "is_native",
     "keep_native_matrices",
     "lower_subgroup_matrices",
+    "matrices_can_be_written",
+    "matrix_functions",
+    "reads_lanes",
+    "statements_of",
 ]
 
 # The target profiles whose generator declares the matrices themselves.
 _NATIVE_PROFILES = frozenset({"vulkan-khr-cooperative-matrix"})
 _NATIVE = "native_subgroup_matrices"
+# The targets whose generator can write matrices with a named lane mapping, for software subgroups.
+_FRAGMENT_TARGETS = frozenset({"directx", "opengl"})
 
 _PREFIX = "cgl_matrix_"
 _ELEMENTWISE = {
@@ -93,7 +102,7 @@ def _template(text):
     return SOURCE_REGISTRY.get("cgl").parse(source).functions[0].body
 
 
-def _statements(text, operands=None):
+def statements_of(text, operands=None):
     """The statements of ``text``, in which ``$name`` is a name no program has, or the expression ``operands`` gives."""
     body = clone(_template(text.replace("$", _PREFIX)))
     names = {_PREFIX + name: node for name, node in (operands or {}).items()}
@@ -145,36 +154,55 @@ def _operations_in(node):
     )
 
 
-def _applies(program):
-    """Whether ``program`` uses subgroup matrices and only in the ways this pass can write."""
+def reads_lanes(program):
+    """Whether ``program`` reads or writes the elements of a matrix that one lane holds."""
+    return any(
+        isinstance(value, A.CooperativeMatrixOpNode) and value.operation == "element"
+        for value in walk_ast_values(program)
+    )
+
+
+def matrices_can_be_written(program, target, mappings=None):
+    """Whether ``program`` uses subgroup matrices, all of them of a kind that ordinary values can stand for.
+
+    A type may name the lanes that hold the elements, by one of ``mappings`` if they are given, unless ``target`` has
+    a lowering of its own for such types.
+    """
     used = False
     for value in walk_ast_values(program):
-        if isinstance(value, A.CooperativeMatrixOpNode):
-            if value.operation == "element":
-                return False
-        elif isinstance(value, A.CooperativeMatrixType):
+        if isinstance(value, A.CooperativeMatrixType):
             used = True
+            unspecified = value.UNSPECIFIED_FRAGMENT_CONTRACT
             if (
                 value.scope != "subgroup"
-                or {value.use, value.layout} != {value.UNSPECIFIED_FRAGMENT_CONTRACT}
-                or value.fragment_layout is not None
-                or value.subgroup_size is not None
-                or value.elements_per_lane is not None
-                or value.fragment_mapping is not None
+                or {value.use, value.layout} != {unspecified}
                 or literal_int(value.rows) is None
                 or literal_int(value.cols) is None
+            ):
+                return False
+            lanes = (
+                value.fragment_layout,
+                value.subgroup_size,
+                value.elements_per_lane,
+                value.fragment_mapping,
+            )
+            if any(field is not None for field in lanes) and (
+                target in _FRAGMENT_TARGETS
+                or value.fragment_layout != "metal_thread_elements"
+                or (mappings is not None and value.fragment_mapping not in mappings)
             ):
                 return False
     return used
 
 
-class _Matrices:
+class Matrices:
     """Rewrites the functions of one program."""
 
     def __init__(self, program, target):
         self.program, self.target = program, target
         self.functions = {
-            function.name: function.return_type for function in _functions(program)
+            function.name: function.return_type
+            for function in matrix_functions(program)
         }
         self.members = {
             struct.name: {m.name: m.member_type for m in struct.members}
@@ -214,18 +242,25 @@ class _Matrices:
         self.structures.setdefault(name, (matrix.element_type, rows * columns))
         return name
 
+    def representation(self, matrix):
+        """The type of the value that stands for ``matrix``."""
+        return A.NamedType(self.structure(matrix))
+
     def run(self):
         renamer = ScopedRenamer(
             read_names(self.program) | declared_names(self.program), None
         )
-        for function in _functions(self.program):
+        for function in matrix_functions(self.program):
             if _operations_in(function.body):
                 self.separate(function, renamer)
-                _Function(self, function).run()
+                self.rewrite(function)
         self.replace_types()
         for name, (element, count) in self.structures.items():
             member = A.StructMemberNode("elements", A.ArrayType(element, count))
             self.program.structs.append(A.StructNode(name, [member]))
+
+    def rewrite(self, function):
+        MatrixFunction(self, function).run()
 
     def replace_types(self):
         replaced = {}
@@ -235,7 +270,7 @@ class _Matrices:
                 return replaced[id(declared)][1]
             new = declared
             if isinstance(declared, A.CooperativeMatrixType):
-                new = A.NamedType(self.structure(declared))
+                new = self.representation(declared)
             elif _matrix_of(declared) is not None:
                 new = clone(declared)
                 inner = (
@@ -255,7 +290,7 @@ class _Matrices:
                         setattr(node, name, replace(value))
 
 
-def _functions(program):
+def matrix_functions(program):
     """Every function of ``program`` once: the module's, then those of each stage."""
     found = list(program.functions or [])
     for stage in program_stages(program):
@@ -265,7 +300,7 @@ def _functions(program):
     return list(unique.values())
 
 
-class _Function:
+class MatrixFunction:
     """Rewrites one function: takes its operations out, decides which matrices a lane needs whole, writes the loops."""
 
     def __init__(self, matrices, function):
@@ -298,7 +333,7 @@ class _Function:
             shares = shares or shared
             operation.block.statements[:] = self.loops(operation, shared)
         if shares:
-            self.function.body.statements[:0] = _statements(
+            self.function.body.statements[:0] = statements_of(
                 "uint $lanes = WaveActiveSum(1u); uint $lane = WavePrefixSum(1u);"
             )
 
@@ -528,14 +563,14 @@ class _Function:
             if name == "diagonal":
                 value = f"({row} == {column}) ? $value : {element}(0)"
             text = f"{element} $value = {element}($V); {head} {{ $D.elements[$e] = {value}; }}"
-            return _statements(text, operands)
+            return statements_of(text, operands)
         if name == "negate":
-            return _statements(
+            return statements_of(
                 f"{head} {{ $D.elements[$e] = -$A.elements[$e]; }}", operands
             )
         if name in _ELEMENTWISE:
             text = f"{element}($A.elements[$e] {_ELEMENTWISE[name]} $B.elements[$e])"
-            return _statements(f"{head} {{ $D.elements[$e] = {text}; }}", operands)
+            return statements_of(f"{head} {{ $D.elements[$e] = {text}; }}", operands)
         return self.product(operation, head, row, column, operands)
 
     def product(self, operation, head, row, column, operands):
@@ -566,16 +601,26 @@ class _Function:
                 {target}.elements[$e] = {summed};
             }}
             {after}"""
-        statements = _statements(text, operands)
+        statements = statements_of(text, operands)
         if after:
             declared = _matrix_of(self.type_of(operation.result))
             statements.insert(0, A.VariableNode(f"{_PREFIX}product", declared))
         return statements
 
     def transfer(self, operation, head, row, column):
-        """The loop of a load or a store: element ``(r, c)`` is at ``r * stride + c``, or ``c * stride + r``.
+        """The loop of a load or a store."""
+        text, place, operands = self.memory(operation)
+        declared, element = place(row, column)
+        step = f"$D.elements[$e] = {element};"
+        if operation.name == "store":
+            step = f"{element} = $D.elements[$e];"
+        return statements_of(f"{text} {head} {{ {declared} {step} }}", operands)
 
-        A matrix origin ``(x, y)`` moves it to ``(y + r) * stride + x + c``.
+    def memory(self, operation):
+        """The memory of a load or a store: element ``(r, c)`` is at ``r * stride + c``, or ``c * stride + r``.
+
+        A matrix origin ``(x, y)`` moves it to ``(y + r) * stride + x + c``. Gives the statements that come first, a
+        function from ``r`` and ``c`` to the declaration an element needs and the element, and their operands.
         """
         _, _, columns = self.matrix(operation.result)
         pointer, *rest = operation.arguments
@@ -583,9 +628,9 @@ class _Function:
         operands = {"D": operation.result}
         base, offset, inner = self.address(pointer)
         operands["S"] = base
-        text, along = "", f"{row} * $stride + {column}"
+        text, along = "", "@row * $stride + @column"
         position = along
-        crosswise = f"{column} * $stride + {row}"
+        crosswise = "@column * $stride + @row"
         if transposed is not None:
             literal = getattr(transposed, "value", None)
             if literal is True:
@@ -602,7 +647,7 @@ class _Function:
                 )
             operands["X"], operands["Y"] = self.components(origin)
             text += "uint $left = uint($X); uint $top = uint($Y);"
-            position = f"($top + {row}) * $stride + $left + {column}"
+            position = "($top + @row) * $stride + $left + @column"
         length = columns if stride is None else literal_int(stride)
         if length is None:
             operands["N"] = stride
@@ -613,16 +658,14 @@ class _Function:
             operands["O"] = offset
             text += "uint $offset = uint($O);"
             position = f"$offset + {position}"
-        place = f"$S[{position}]"
-        if inner is not None:
-            place = f"$S[$at / {inner}u][$at % {inner}u]"
-            position = f"uint $at = {position};"
-        else:
-            position = ""
-        step = f"$D.elements[$e] = {place};"
-        if operation.name == "store":
-            step = f"{place} = $D.elements[$e];"
-        return _statements(f"{text} {head} {{ {position} {step} }}", operands)
+
+        def place(row, column):
+            index = position.replace("@row", row).replace("@column", column)
+            if inner is None:
+                return "", f"$S[{index}]"
+            return f"uint $at = {index};", f"$S[$at / {inner}u][$at % {inner}u]"
+
+        return text, place, operands
 
     def components(self, origin):
         """The column and the row of the matrix origin ``origin``."""
@@ -768,9 +811,18 @@ def keep_native_matrices(program, backend) -> None:
         program.annotations[_NATIVE] = True
 
 
+def is_native(program) -> bool:
+    """Whether the generator declares the matrices of ``program`` itself."""
+    return bool(program.annotations.get(_NATIVE))
+
+
 def lower_subgroup_matrices(program, target) -> None:
     """Write the subgroup matrices of ``program`` as structures that hold every element."""
     if target == "metal":
         _store_mixed_products(program)
-    elif not program.annotations.get(_NATIVE) and _applies(program):
-        _Matrices(program, target).run()
+    elif (
+        not is_native(program)
+        and not reads_lanes(program)
+        and matrices_can_be_written(program, target)
+    ):
+        Matrices(program, target).run()

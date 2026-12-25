@@ -1,5 +1,6 @@
-"""HLSL's ``[WaveSize(...)]`` in Slang and SPIR-V output (issue #3154)."""
+"""HLSL's ``[WaveSize(...)]`` in the targets that cannot state it (issue #3154)."""
 
+import re
 import shutil
 import subprocess
 
@@ -67,3 +68,30 @@ def test_slangc_accepts_the_output(sizes, tmp_path):
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+# The number of lanes in a wave, as each target spells it.
+_COUNTS = {
+    "wgsl": "subgroup_size",
+    "metal": "crossglWaveLaneCount",
+    "opencl": "get_max_sub_group_size()",
+    "hip": "warpSize",
+    "rust": "gl_SubgroupSize",
+    "mojo": "WARP_SIZE",
+}
+
+
+@pytest.mark.parametrize("target", _COUNTS)
+def test_targets_without_the_attribute_check_the_size_first(tmp_path, target):
+    code = _translate(tmp_path, "64", target)
+    body = code[re.search(r"\bmain|_main|\brun", code).start() :]
+    check = re.search(rf"if [^\n]*{re.escape(_COUNTS[target])}[^\n]*!= 64", body)
+    assert check, code
+    assert check.start() < body.index("outp[")
+
+
+def test_a_cuda_warp_has_32_lanes(tmp_path):
+    for sizes in ("32", "8, 64"):
+        assert "warpSize !=" not in _translate(tmp_path, sizes, "cuda")
+        assert "return;" not in _translate(tmp_path, sizes, "cuda")
+    assert "warpSize != 64" in _translate(tmp_path, "64", "cuda")

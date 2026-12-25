@@ -15,6 +15,9 @@ reads. :func:`lower_missing_wave_operations` writes CrossGL's other wave operati
 - ``QuadAll`` and ``QuadAny`` read the condition of the other three lanes of the quad, and ``QuadActiveSum`` is the
   sum over a cluster of four.
 
+CUDA's and HIP's shuffles take scalars only, so there an operation on a vector becomes a helper function that applies it
+to each component.
+
 Every target but HLSL also reads the number of a wave in its thread group and the count of them (Shader Model 6.10's
 ``GetGroupWaveIndex()`` and ``GetGroupWaveCount()``) as the built-in inputs ``gl_SubgroupID`` and ``gl_NumSubgroups``.
 
@@ -23,6 +26,8 @@ whose arguments are not the ones CrossGL defines, stays, and the generator refus
 """
 
 from __future__ import annotations
+
+import functools
 
 from .. import ast as A
 from ..wave_operations import (
@@ -44,6 +49,7 @@ from .scoped_walk import ScopedWalker
 __all__ = ["lower_missing_wave_operations"]
 
 _TARGETS = frozenset({"wgsl"})
+_SCALAR_TARGETS = frozenset({"cuda", "hip"})
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 _GROUP_WAVE_INPUTS = {
     "GetGroupWaveIndex": "gl_SubgroupID",
@@ -216,6 +222,34 @@ def _match_source(name, value, spelling):
 _TYPED = {"WaveActiveAllEqual": _all_equal_source, "WaveMatch": _match_source}
 
 
+# Operations that treat each component of a vector alone -> the parameter after the value.
+_BY_COMPONENT = {
+    **{f"WaveActive{operator}": None for operator in _OPERATORS.values()},
+    **{f"WavePrefix{operator}": None for operator in ("Sum", "Product")},
+    **{f"QuadReadAcross{axis}": None for axis in ("X", "Y", "Diagonal")},
+    **{
+        f"WaveMultiPrefix{operator}": "uvec4 mask"
+        for operator in ("Sum", "Product", "BitAnd", "BitOr", "BitXor")
+    },
+    "WaveReadLaneFirst": None,
+    "WaveReadLaneAt": "uint lane",
+    "QuadReadLaneAt": "uint lane",
+}
+
+
+def _by_component_source(operation, name, value, spelling):
+    parameter = _BY_COMPONENT[operation]
+    declared = f", {parameter}" if parameter else ""
+    passed = f", {parameter.split()[-1]}" if parameter else ""
+    results = ", ".join(
+        f"{operation}(value.{component}{passed})" for component in "xyzw"[: value.lanes]
+    )
+    return f"""{spelling} {name}({spelling} value{declared}) {{
+    return {spelling}({results});
+}}
+"""
+
+
 def _unsigned(value):
     return A.LiteralNode(value, A.PrimitiveType("uint"))
 
@@ -227,8 +261,9 @@ def _every_lane():
 class _MissingWaveOperations(ScopedWalker):
     infers_locals = True
 
-    def __init__(self, program):
+    def __init__(self, program, takes_vectors=True):
         super().__init__(program)
+        self.takes_vectors = takes_vectors
         self.functions = {}
         self.taken = {
             getattr(node, "name", None)
@@ -256,9 +291,13 @@ class _MissingWaveOperations(ScopedWalker):
                 set_child(node, field, key, written)
 
     def _is_mask(self, name):
-        return name in _MASKS and not self.scope.is_declared(name)
+        return (
+            self.takes_vectors and name in _MASKS and not self.scope.is_declared(name)
+        )
 
     def _written(self, operation, arguments):
+        if not self.takes_vectors:
+            return self._by_component(operation, arguments)
         if operation == "WaveMultiPrefixCountBits" and len(arguments) == 2:
             ones = A.TernaryOpNode(arguments[0], _unsigned(1), _unsigned(0))
             return A.WaveOpNode("WaveMultiPrefixSum", [ones, arguments[1]])
@@ -306,11 +345,23 @@ class _MissingWaveOperations(ScopedWalker):
         spelling = type_spelling(value) if value is not None else None
         if spelling is None or (value.kind, value.bits) not in LANE_READ_TYPES:
             return None
+        return self._call(operation, arguments, value, spelling, _TYPED[operation])
+
+    def _by_component(self, operation, arguments):
+        if len(arguments) != 1 + bool(_BY_COMPONENT.get(operation, "refused")):
+            return None
+        value = wave_operand_type(self.scope, arguments[0])
+        spelling = type_spelling(value) if value is not None else None
+        if spelling is None or value.lanes == 1:
+            return None
+        source = functools.partial(_by_component_source, operation)
+        return self._call(operation, arguments, value, spelling, source)
+
+    def _call(self, operation, arguments, value, spelling, source):
         key = f"crossgl_{operation}_{spelling}"
         if key not in self.functions:
             name = self._fresh(key)
-            source = _TYPED[operation](name, value, spelling)
-            self.functions[key] = parse_helper_function(source)
+            self.functions[key] = parse_helper_function(source(name, value, spelling))
         return call(self.functions[key].name, arguments)
 
     def _fresh(self, stem):
@@ -357,14 +408,14 @@ def lower_missing_wave_operations(program, target) -> int:
         for node in program.walk()
     ):
         _name_group_wave_inputs(program)
-    if target not in _TARGETS:
+    if target not in _TARGETS | _SCALAR_TARGETS:
         return 0
     if not any(
         isinstance(node, A.WaveOpNode) or getattr(node, "name", None) in _MASKS
         for node in program.walk()
     ):
         return 0
-    lowering = _MissingWaveOperations(program)
+    lowering = _MissingWaveOperations(program, target not in _SCALAR_TARGETS)
     lowering.run_program()
     program.functions = [
         *lowering.functions.values(),

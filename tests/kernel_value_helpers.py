@@ -18,18 +18,22 @@ VALUE_TARGETS = {
 
 def kernel_values(tmp_path, source, target, buffers, groups, suffix=".metal"):
     """The contents of ``buffers``, ``(struct format, values)`` each, after ``groups`` workgroups of ``source``."""
-    from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
-    from tools.coverage import execution
-
     path = tmp_path / f"kernel{suffix}"
     path.write_text(source)
     code = crosstl.translate(str(path), backend=target, format_output=False)
+    return run_code(tmp_path, VALUE_TARGETS[target], code, buffers, groups)
+
+
+def run_code(tmp_path, language, code, buffers, groups):
+    """The contents of ``buffers`` after ``groups`` workgroups of ``code``, in ``language`` or, without one, SPIR-V."""
+    from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
+    from tools.coverage import execution
+
     tools = ("spirv-as", "dxc", "glslangValidator")
     env = _vulkan_runtime() if all(map(shutil.which, tools)) else None
     if env is None:
         pytest.skip(
             "needs lavapipe and vkrun (CROSSTL_CONFORMANCE_VKRUN), DXC and Tint"
         )
-    language = VALUE_TARGETS[target]
     assembly = execution.as_spirv(language, code) if language else code
     return _run(tmp_path, env, assembly, buffers, groups)

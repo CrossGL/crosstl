@@ -16,6 +16,7 @@ from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..inferred_locals import type_inferred_locals
+from ..lane_matrices import lower_lane_matrices
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
 from ..metal_half_unpacks import lower_metal_half_unpacks
@@ -49,6 +50,7 @@ def run(program, report, entry_point=None) -> None:
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
     lower_struct_methods(program, report.target)
+    lower_lane_matrices(program, report.target)
     lower_subgroup_matrices(program, report.target)
     specialize_block_parameters(program, report.target)
     lower_atomic_counters(program, report.target)
