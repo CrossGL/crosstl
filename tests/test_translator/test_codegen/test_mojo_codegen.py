@@ -19795,7 +19795,8 @@ def test_step_and_smoothstep_vector_helpers_cover_shader_threshold_patterns():
         "-> SIMD[DType.float32, 4]:" in generated_code
     )
     assert (
-        "var vectorGate: SIMD[DType.float32, 4] = step(0.25, value)" in generated_code
+        "var vectorGate: SIMD[DType.float32, 4] = step(Float32(0.25), value)"
+        in generated_code
     )
     assert (
         "var vectorEdgeGate: SIMD[DType.float32, 4] = step(low, scalar)"

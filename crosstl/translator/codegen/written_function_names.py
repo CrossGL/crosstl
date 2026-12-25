@@ -122,7 +122,7 @@ _STATEMENT_WORDS = frozenset(
     {"return", "else", "do", "case", "default", "goto", "throw", "co_return", "new"}
 )
 # A word of a declaration's prefix: a qualifier, a possibly qualified or templated type, a pointer or reference
-# mark, or an attribute in brackets (HLSL's ``[numthreads(8, 8, 1)]``).
+# mark, or an attribute in brackets (HLSL's ``[numthreads(8, 8, 1)]``) or underscores (``__launch_bounds__(64)``).
 _DECLARATION_WORD = re.compile(
     r"\[[^\[\]]*\]|__[a-z_]+__\([^()]*\)|template[ \t]*<[^;{}]*>|[A-Za-z_][\w:]*(?:<[^;{}]*>)?[&*]*|[&*]+"
 )

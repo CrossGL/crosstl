@@ -70,11 +70,14 @@ from .pointer_casts import crossgl_cast, referenced_type
 from .record_bases import flatten_base_structures
 from .record_operators import lower_record_operators
 from .record_sizes import fold_record_sizes
-from .single_precision_calls import narrow_single_precision_arguments
+from .single_precision_calls import (
+    SINGLE_PRECISION_NAMES,
+    narrow_single_precision_arguments,
+)
 from .static_functions import hoist_static_functions
 from .static_local_memory import hoist_static_locals
 from .static_members import hoist_static_members
-from .std_arrays import lower_std_arrays
+from .std_arrays import ARRAY_WORDS, lower_std_arrays
 from .struct_methods import lower_struct_methods
 from .structured_bindings import lower_structured_bindings
 from .surface_formats import (
@@ -355,12 +358,20 @@ class CudaToCrossGLConverter(
         lower_lambdas(ast_node, TypeReader(ast_node))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
-        lower_std_arrays(ast_node, TypeReader(ast_node))
-        DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
-        narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
-        lower_memory_calls(ast_node, TypeReader(ast_node))
+        words = source_identifier_names(ast_node)
+        if not words.isdisjoint(ARRAY_WORDS):
+            lower_std_arrays(ast_node, TypeReader(ast_node))
+        if not words.isdisjoint(("auto", "decltype")):
+            DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
+        if not words.isdisjoint(SINGLE_PRECISION_NAMES):
+            narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
+        if not words.isdisjoint(("memcpy", "memset")):
+            lower_memory_calls(ast_node, TypeReader(ast_node))
         fold_record_sizes(ast_node, TypeReader(ast_node))
-        lower_structured_bindings(ast_node, TypeReader(ast_node), self.refuse_import)
+        if "auto" in words:
+            lower_structured_bindings(
+                ast_node, TypeReader(ast_node), self.refuse_import
+            )
         drop_unreferenced_functions(ast_node)
         resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)

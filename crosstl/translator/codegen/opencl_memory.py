@@ -19,7 +19,10 @@ from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode, TernaryOpNo
 from .opencl_names import cl_name
 from .opencl_refusals import refuse
 from .opencl_types import CLType, convert_type, declaration, value
-from .pointer_reinterpret import PointerReinterpretationError
+from .pointer_reinterpret import (
+    PointerReinterpretationError,
+    addresses_one_variable,
+)
 
 BLOCK_ADDRESS = "pointer: the address of the constant block's"
 
@@ -91,12 +94,18 @@ class OpenCLMemoryMixin:
         return f"(*{text})", t.element, t.space
 
     def _expr_PointerReinterpretNode(self, node):
-        """``(T*)p``, a pointer into the memory of ``p``, where both elements are numbers or vectors of two or four."""
+        """``(T*)p``, a pointer into the memory of ``p``, where both elements are numbers or vectors of two or four.
+
+        A variable may be a vector of three, because no other follows it.
+        """
         text, source = self.pointer_value(node.expression)
         target = convert_type(node.target_type, self.structs, self.constant_values)
         plain = source is not None and source.kind == "pointer"
+        single = addresses_one_variable(node.expression)
         if not plain or not all(
-            t.kind == "value" and t.value.lanes != 3 and not t.is_bool
+            t.kind == "value"
+            and (t.value.lanes != 3 or (t is source.element and single))
+            and not t.is_bool
             for t in (source.element, target.element)
         ):
             raise PointerReinterpretationError(

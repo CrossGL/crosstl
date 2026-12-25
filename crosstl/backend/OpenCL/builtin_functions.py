@@ -200,7 +200,9 @@ def _shape(type_name):
 def _operand_shape(converter, argument):
     """``(lanes, element)`` of a scalar or short vector argument, or ``None``."""
     shape = converter.opencl_shape(argument)
-    return None if shape is None else (shape[1], shape[0])
+    if shape is None:
+        return converter.opencl_argument_shape(argument)
+    return shape[1], shape[0]
 
 
 def _typed(lanes, element):

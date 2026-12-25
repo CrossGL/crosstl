@@ -1,0 +1,1 @@
+`__constant__` memory of CUDA and HIP kernels that the host fills is read at the offsets of the C declaration, in every target. An array of `float` in it was spaced 16 bytes apart in HLSL, GLSL, SPIR-V, WGSL and Slang output.

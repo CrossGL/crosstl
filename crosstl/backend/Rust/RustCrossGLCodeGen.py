@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from ..import_refusals import ImportRefusalMixin, RustImportRefused
 from .buffer_layouts import RustBufferLayoutMixin
 from .calls import RustCallMixin
+from .closure_calls import inline_closure_calls
 from .closures import RustClosureMixin
 from .control_flow import RustControlFlowMixin
 from .core_constants import RustCoreConstantMixin
@@ -21,9 +22,10 @@ from .execution_modes import RustExecutionModeMixin
 from .expression_results import RustExpressionResultMixin
 from .expressions import RustExpressionMixin
 from .generic_instances import RustGenericInstanceMixin, generic_parameter_names
-from .glam_affine import add_affine_types
+from .glam_affine import add_affine_types, program_words
 from .glam_api import RustGlamApiMixin
 from .glam_library import RustGlamLibraryMixin
+from .image_aliases import add_image_aliases
 from .image_texels import RustImageTexelMixin
 from .import_tables import (
     BLOCK_EXPRESSION_NODE_TYPES,
@@ -44,6 +46,7 @@ from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
 from .operator_impls import RustOperatorImplMixin
 from .operator_spelling import RustOperatorSpellingMixin
+from .pattern_lets import separate_pattern_names
 from .primitive_stages import TASK_PAYLOAD, RustPrimitiveStageMixin
 from .ray_queries import RustRayQueryMixin
 from .ray_stages import RustRayStageMixin
@@ -54,6 +57,7 @@ from .RustParser import *
 from .slice_byte_buffers import RustSliceByteBufferMixin
 from .spirv_arch_calls import RustSpirvArchCallMixin
 from .stage_interfaces import RustStageInterfaceMixin
+from .struct_updates import lower_struct_updates
 from .try_operator import RustTryOperatorMixin
 from .tuple_values import RustTupleMixin
 from .type_mapping import RustTypeMappingMixin
@@ -426,9 +430,15 @@ class RustToCrossGLConverter(
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):
-        add_affine_types(
-            ast, lambda source: RustParser(RustLexer(source).tokenize()).parse()
-        )
+
+        def parse(source):
+            return RustParser(RustLexer(source).tokenize()).parse()
+
+        add_image_aliases(ast, program_words(ast), parse)
+        add_affine_types(ast, parse)
+        inline_closure_calls(ast)
+        separate_pattern_names(ast)
+        lower_struct_updates(ast, parse, self.refuse_import)
         place_workgroup_helpers(
             ast, lambda f: self.get_shader_type_from_attributes(f.attributes)
         )
@@ -967,14 +977,22 @@ class RustToCrossGLConverter(
             yield alias
         finally:
             del scope[reservation]
+            self._hide_local(name)
             scope[name] = alias
 
     def declare_local_alias(self, name):
         if not self.local_aliasing_enabled() or not isinstance(name, str):
             return name
         alias = self.local_alias(name)
+        self._hide_local(name)
         self.current_name_alias_scope()[name] = alias
         return alias
+
+    def _hide_local(self, name):
+        """Keep the CrossGL name of a local that the next ``let`` hides from locals of the blocks inside."""
+        hidden = self.current_name_alias_scope().get(name)
+        if hidden is not None:
+            self.block_local_names[-1].add(hidden)
 
     def local_alias(self, name):
         """A CrossGL name for the local ``name`` that nothing in the function has."""

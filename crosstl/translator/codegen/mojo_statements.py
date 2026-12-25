@@ -12,6 +12,7 @@ from ..ast import (
     ForInNode,
     ForNode,
     FunctionCallNode,
+    IdentifierNode,
     IfNode,
     LoopNode,
     MatchNode,
@@ -676,6 +677,10 @@ class MojoStatementMixin:
                 return self.generate_assignment_statement(expr, indent)
             if self.is_increment_or_decrement_node(expr):
                 return self.generate_increment_statement(expr, indent)
+            if isinstance(expr, IdentifierNode) and expr.name == "discard":
+                raise MojoRefusal(
+                    "Mojo has no fragment stage, so a program that discards fragments has no Mojo form"
+                )
 
             prelude, expr_result = self.generate_expression_with_prelude(expr, indent)
             if expr_result.strip():

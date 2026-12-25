@@ -12,6 +12,7 @@ from ..atomic_counter_buffers import lower_atomic_counters
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
 from ..block_parameters import specialize_block_parameters
+from ..component_addresses import write_component_subscripts
 from ..cooperative_vectors import lower_cooperative_vectors
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
@@ -23,11 +24,13 @@ from ..external_functions import resolve_external_functions
 from ..function_shadows import rename_function_shadows
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
+from ..host_pointer_structures import bind_host_pointers
 from ..inferred_locals import type_inferred_locals
 from ..lane_bit_casts import lower_lane_bit_casts
 from ..lane_matrices import lower_lane_matrices
 from ..launch_sized_memory import pass_launch_sized_memory
 from ..leading_type_arguments import name_leading_type_arguments
+from ..library_type_names import rename_library_type_names
 from ..local_structs import hoist_local_structs
 from ..matrix_array_lists import assign_matrix_lists
 from ..metal_half_unpacks import lower_metal_half_unpacks
@@ -39,6 +42,11 @@ from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
+from ..shared_atomic_types import (
+    ATOMIC_TYPE_WORDS,
+    write_atomic_types_as_scalars,
+)
+from ..shared_pointer_offsets import select_shared_elements
 from ..sized_type_names import respell_sized_types
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
@@ -97,6 +105,7 @@ def run(program, report, entry_point=None) -> None:
     hoist_local_structs(program, report.target)
     declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
+    rename_library_type_names(program, report.target)
     fill_generic_struct_defaults(program, report.target)
     refuse_endless_generic_structs(program)
     if report.may_use(WORKGROUP_COLLECTIVES):
@@ -107,7 +116,10 @@ def run(program, report, entry_point=None) -> None:
     lower_struct_methods(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
     pass_launch_sized_memory(program, report.target)
+    bind_host_pointers(program, report.target)
     keep_places_of_unread_pointers(program, report.target)
+    write_component_subscripts(program, report.target)
+    select_shared_elements(program, report.target)
     point_into_arrays(program)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
@@ -116,6 +128,8 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(SUBGROUP_MATRIX_NODES):
         lower_subgroup_matrices(program, report.target)
     specialize_block_parameters(program, report.target)
+    if report.may_use(ATOMIC_TYPE_WORDS):
+        write_atomic_types_as_scalars(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_wrapping_counters(program, report.target)
     lower_rectangle_textures(program, report.target)

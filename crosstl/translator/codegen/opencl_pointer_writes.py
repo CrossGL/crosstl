@@ -37,6 +37,24 @@ def _root(node):
     return None if node is None else node.name
 
 
+_VALUE_TYPES = (A.PrimitiveType, A.VectorType, A.MatrixType)
+
+
+def _values(function):
+    """The variables of ``function`` that hold a number, a vector or a matrix, and so never an address."""
+    declared = {}
+    for parameter in function.parameters or []:
+        declared.setdefault(parameter.name, []).append(parameter.param_type)
+    for node in _walk(function.body):
+        if isinstance(node, A.VariableNode):
+            declared.setdefault(node.name, []).append(node.var_type)
+    return {
+        name
+        for name, types in declared.items()
+        if all(isinstance(kind, _VALUE_TYPES) for kind in types)
+    }
+
+
 def _writes(function, functions, written):
     """The names that the body of ``function`` writes through, with the pointers its locals are copies of."""
     names, copies = set(), {}
@@ -68,6 +86,8 @@ def _writes(function, functions, written):
                     or (index == 0 and str(name).lower().startswith(("atomic", "buffer_")))
                 ):  # fmt: skip
                     names.add(_root(argument))
+    for name in _values(function):
+        copies.pop(name, None)
     size = -1
     while size != len(names):
         size = len(names)

@@ -43,14 +43,14 @@ class HipExpressionTypeMixin:
 
     def pointer_access_member_type(self, node):
         """Return the member type for ptr->field expressions."""
-        pointer_expr = getattr(node, "pointer_expr", None)
-        pointer_info = self.hip_indirect_type_info(
-            self.expression_result_type(pointer_expr)
+        pointer_type = self.expression_result_type(getattr(node, "pointer_expr", None))
+        pointer_info = self.hip_indirect_type_info(pointer_type)
+        # A buffer parameter, ``StructuredBuffer<S>``, is a pointer to its first element.
+        struct_type = self.struct_member_lookup_type(
+            pointer_info["pointee_type"]
+            if pointer_info is not None
+            else self.array_access_element_type(pointer_type)
         )
-        if pointer_info is None:
-            return None
-
-        struct_type = self.struct_member_lookup_type(pointer_info["pointee_type"])
         return self.struct_member_types.get(struct_type, {}).get(
             getattr(node, "member", "")
         )

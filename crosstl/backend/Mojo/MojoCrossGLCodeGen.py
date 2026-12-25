@@ -15,7 +15,12 @@ from .mojo_arrays import (
     is_array_type_text,
     mojo_array_type,
 )
-from .mojo_atomics import ATOMIC_RULES, POINTER_RULES, pointed_memory
+from .mojo_atomics import (
+    ATOMIC_RULES,
+    POINTER_RULES,
+    atomic_values_are_read,
+    pointed_memory,
+)
 from .mojo_bit_functions import BIT_RULES
 from .mojo_compile_time import resolve_compile_time_names
 from .mojo_floor_division import (
@@ -29,6 +34,7 @@ from .mojo_layout_tensors import lower_layout_tensors
 from .mojo_library_calls import MojoLibraryCalls
 from .mojo_math_functions import MATH_RULES
 from .mojo_narrow_integers import wrapped_narrow_result
+from .mojo_parameter_values import instantiate_parameter_values
 from .mojo_simd_methods import SIMD_RULES, bool_vector_not, whole_vector_comparison
 from .mojo_stack_allocations import stack_allocation_declaration
 from .mojo_statements import array_loop_header, tuple_statements
@@ -54,6 +60,9 @@ from .pointer_kernels import (
     refuse_parametric_call,
     top_level_program,
 )
+
+# ``Scalar[D]`` is ``SIMD[D, 1]`` (Mojo's builtin/simd.mojo).
+_SCALAR = re.compile(r"^(?:Scalar|SIMD)\[\s*(DType\.\w+)\s*(?:,\s*1\s*)?\]$")
 
 
 class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixin):
@@ -390,6 +399,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
 
     def render_program(self, ast):
         lower_layout_tensors(ast, self.refuse_import)
+        self.atomic_values_read = atomic_values_are_read(ast)
         self.user_function_arities = self.collect_user_function_arities(ast)
         self.user_function_names = set(self.user_function_arities)
         self.imported_module_aliases = self.collect_imported_module_aliases(ast)
@@ -403,6 +413,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             structures = {
                 node.name for node in ast.functions if isinstance(node, StructNode)
             }
+            instantiate_parameter_values(ast, self.refuse_import)
             resolve_compile_time_names(
                 ast, lambda name: name in structures or name in self.type_map
             )
@@ -2221,6 +2232,9 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         mapped_type = self.type_map.get(mojo_type)
         if mapped_type:
             return mapped_type
+        scalar = _SCALAR.match(str(mojo_type).strip())
+        if scalar and scalar[1] in self.MOJO_DTYPE_TYPE_MAP:
+            return self.MOJO_DTYPE_TYPE_MAP[scalar[1]]
         pointer = pointer_type(self, mojo_type) if self.pointer_kernel_program else None
         if pointer:
             return pointer

@@ -63,6 +63,7 @@ from .minifloats import MINIFLOAT
 from .numeric_limits import NUMERIC_LIMITS
 from .parameter_packs import expanded, pack_length
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
+from .record_types import walk
 from .std_array_types import array_parts, extents_spelling
 
 __all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
@@ -141,19 +142,6 @@ def _parameter(parameter):
     if isinstance(parameter, dict):
         return str(parameter.get("name") or ""), str(parameter.get("type") or "")
     return str(getattr(parameter, "name", "")), str(getattr(parameter, "vtype", ""))
-
-
-def _walk(node):
-    """Every object below ``node`` that has fields, once."""
-    pending, seen = [node], set()
-    while pending:
-        current = pending.pop()
-        if isinstance(current, (list, tuple)):
-            pending.extend(reversed(current))
-        elif hasattr(current, "__dict__") and id(current) not in seen:
-            seen.add(id(current))
-            yield current
-            pending.extend(reversed(list(vars(current).values())))
 
 
 def _operands_first(node):
@@ -264,18 +252,14 @@ class _Instances:
         needed = set(self.special)
         for name, functions in self.templates.items():
             if any(
-                _is_kernel(function)
-                or _has_pack(function)
-                or any(
+                _is_kernel(function) or _has_pack(function) or any(
+                    i.kind == "template" for i in template_parameters(function)
+                ) or any(
+                    # A generic parameter of CrossGL has no type of its own: ``int`` or ``bool`` would be lost.
                     not item.is_type
-                    and (
-                        item.default is not None
-                        or not set(item.kind.split()) <= _VALUE_WORDS
-                    )
                     for item in template_parameters(function)
                     if item.kind != "template" and not item.pack
-                )
-                for function in functions
+                ) for function in functions
             ):
                 needed.add(name)
             elif any(
@@ -292,7 +276,7 @@ class _Instances:
             name: {
                 _base(callee)
                 for function in functions
-                for node in _walk(function.body)
+                for node in walk(function.body)
                 for callee in [_callee(node)]
                 if callee is not None
             }
@@ -310,7 +294,7 @@ class _Instances:
         names = {item.name for item in template_parameters(function)}
         return any(
             names & set(re.findall(r"\w+", match["type"]))
-            for node in _walk(function.body)
+            for node in walk(function.body)
             for value in vars(node).values()
             for text in (value if isinstance(value, list) else [value])
             if isinstance(text, str) and "numeric_limits" in text
@@ -328,7 +312,7 @@ class _Instances:
         }
         return any(
             names & set(re.findall(r"\w+", argument))
-            for node in _walk(function.body)
+            for node in walk(function.body)
             if isinstance(node, FunctionCallNode) and node.name in ("sizeof", "alignof")
             for argument in node.args or []
             if isinstance(argument, str)
@@ -339,7 +323,7 @@ class _Instances:
 
         ``constexpr int rows = rows_for(N); float t[rows];`` has an extent in a copy for one ``N`` only.
         """
-        nodes = [node for node in _walk(function.body) if hasattr(node, "vtype")]
+        nodes = [node for node in walk(function.body) if hasattr(node, "vtype")]
         words = {
             str(node.name)
             for node in nodes
@@ -506,7 +490,7 @@ class _Instances:
                     self.members.rewrite_call(node, function)
                     self.rewrite_call(node, function)
             else:
-                for node in _walk(function.body):
+                for node in walk(function.body):
                     self.rewrite_call(node, function)
         finally:
             self.constants.pop()
@@ -516,7 +500,7 @@ class _Instances:
         values = {}
         for parameter in function.params or []:
             values[_parameter(parameter)[0]] = None
-        for node in _walk(function.body):
+        for node in walk(function.body):
             if not hasattr(node, "vtype") or not isinstance(node.name, str):
                 continue
             value = integral_constant_declaration_value(node, self.constants)
@@ -675,7 +659,7 @@ class _Instances:
         """The text of each argument of ``template``, or ``None`` when one is not known."""
         parameters = template_parameters(template)
         if len(given) > len(parameters) or any(
-            item.pack or item.kind == "template" or not item.name for item in parameters
+            item.pack or not item.name for item in parameters
         ):
             return None
         bound = {item.name: text for item, text in zip(parameters, given)}
@@ -722,7 +706,8 @@ class _Instances:
                 text = _replace_words(item.default, bound)
             if text is None:
                 return None
-            text = text if item.is_type else self.value(item, text)
+            if not item.is_type and item.kind != "template":
+                text = self.value(item, text)
             bound[item.name] = text
             result.append(text)
         return result
@@ -954,7 +939,7 @@ class TypeReader:
                 *(getattr(caller, "params", None) or []),
                 *(
                     node
-                    for node in _walk(getattr(caller, "body", None))
+                    for node in walk(getattr(caller, "body", None))
                     if hasattr(node, "vtype")
                 ),
             ]:
@@ -1005,7 +990,7 @@ class TypeReader:
         try:
             values = [
                 item.value
-                for item in _walk(function.body)
+                for item in walk(function.body)
                 if isinstance(item, ReturnNode) and item.value is not None
             ]
             return self.type_of(values[0], function) if values else "void"

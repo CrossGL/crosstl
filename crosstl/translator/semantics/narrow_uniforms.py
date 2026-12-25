@@ -56,6 +56,7 @@ from ..codegen.hlsl_buffer_layout import (
     vector_type,
     with_byte_booleans,
 )
+from ..codegen.hlsl_entry_arguments import entry_argument_owners
 from ..codegen.push_constant_blocks import is_push_constant
 from .compute_entry_values import _global_names, _unique
 from .constant_buffers import constant_buffer_element
@@ -193,13 +194,20 @@ def _stored(layout_type, layout, target):
 
 
 def _breaks_uniform_rules(layout_type, start=0):
-    """Whether a structure or an array inside ``layout_type``, in MSL's layout, is not at a multiple of 16 bytes."""
+    """Whether ``layout_type``, in MSL's layout, breaks the rules of a uniform block.
+
+    A structure or an array starts at a multiple of 16 bytes, and a vector does not cross one.
+    """
     placements, _size = layout_struct_placements(layout_type, METAL_LAYOUT)
     free = 0  # The first byte that the member before leaves to the next one.
     for placement in placements:
         offset, inner = start + placement.offset, placement.layout_type
         if offset < free:
             return True
+        if inner.kind == "vector":
+            last = max(layout_scalar_offsets(inner, METAL_LAYOUT, offset))
+            if offset // 16 != last // 16:
+                return True
         while inner.kind == "array":
             if offset % 16 or layout_array_stride(inner, METAL_LAYOUT) % 16:
                 return True
@@ -430,6 +438,19 @@ class _Rewriter(ScopedWalker):
         super().__init__(program)
         # Name -> the place of the member and the type it was declared with, which tells it from a local.
         self.members, self.reader = members, reader
+        self.of_kernels = (
+            {}
+        )  # The same for the arguments of each kernel. Two kernels may use one name.
+
+    def run(self, function, stage):
+        shared, own = self.members, self.of_kernels.get(function.name, {})
+        self.members = {**shared, **own}
+        self.scope.push()
+        for name, (_place, declared) in own.items():
+            self.scope.declare(name, declared)
+        super().run(function, stage)
+        self.scope.pop()
+        self.members = shared
 
     def _walk(self, node):
         if isinstance(node, A.ASTNode) and not isinstance(
@@ -621,7 +642,11 @@ def read_narrow_uniforms(program, target, source="") -> int:
             continue  # slangc's own layout of a push constant
         places = _read_block(block, reader, taken, target)
         if places is not None:
-            members.update(places)
+            kernels = entry_argument_owners(block)
+            for kernel in kernels:
+                rewriter.of_kernels.setdefault(kernel, {}).update(places)
+            if not kernels:
+                members.update(places)
             count += 1
     for variable in getattr(program, "global_variables", None) or []:
         if source in ("hlsl", "directx") and _spells_relaxed(

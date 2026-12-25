@@ -213,7 +213,9 @@ class _Expansion:
         array = re.match(r"(?P<base>[^\[]*)\[[^\]]*\](?P<rest>.*)", text)
         if array is not None:
             return array["base"].strip() + array["rest"]
-        text = re.sub(r"\s*\b(?:const|restrict|volatile)\s*$", "", text)
+        text = re.sub(
+            r"\s*\b(?:const|volatile|restrict|__restrict(?:__)?)\s*$", "", text
+        )
         return text[:-1].strip() if text.endswith("*") else None
 
     def declared(self, name):
@@ -515,7 +517,20 @@ class _Expansion:
     def visit_ArrayAccessNode(self, node):
         node.array, found = self.expression(node.array)
         node.index = self.expression(node.index)[0]
+        wide = self.wide(found)
+        if wide is not None:
+            # ``v[i]`` of a vector, which Clang's OpenCL C has.
+            read = FunctionCallNode(
+                self.functions.subscript(*wide), [node.array, node.index]
+            )
+            read.wide_subscript = wide
+            return read, wide[0]
         return node, self.element(found)
+
+    def refuse_subscript(self, node):
+        """Refuse to change a component that a variable selects."""
+        if getattr(node, "wide_subscript", False):
+            self.refuse("a write to a component by its index", node.wide_subscript)
 
     def visit_MemberAccessNode(self, node):
         node.object, found = self.expression(node.object)
@@ -569,6 +584,8 @@ class _Expansion:
 
     def visit_UnaryOpNode(self, node):
         node.operand, found = self.expression(node.operand)
+        if node.op == "&" or node.op[:2] in ("++", "--"):
+            self.refuse_subscript(node.operand)
         if node.op == "&":
             return node, f"{found} *" if found else None
         if node.op == "*":
@@ -650,6 +667,7 @@ class _Expansion:
 
     def visit_AssignmentNode(self, node):
         node.left, left = self.expression(node.left)
+        self.refuse_subscript(node.left)
         node.right, right = self.expression(node.right)
         operator = str(node.operator)[:-1]
         gathered = getattr(node.left, "wide_selection", None)
