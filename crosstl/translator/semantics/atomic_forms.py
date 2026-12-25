@@ -12,7 +12,7 @@ HLSL's argument list for any other destination (a group-shared variable, a membe
 generator printed those calls as they were, which glslang rejects, the Metal and SPIR-V generators refused them, and
 the CUDA and HIP generators replaced them with a comment and ``0``, so the operation never ran.
 
-:func:`canonicalize_atomic_calls` rewrites, for the OpenGL, SPIR-V, Metal, CUDA, HIP and Rust targets:
+:func:`canonicalize_atomic_calls` rewrites, for the OpenGL, SPIR-V, Metal, CUDA, HIP, Mojo and Rust targets:
 
 * the statement ``atomicOp(dest, value, original)`` into ``original = atomicOp(dest, value)`` for ``atomicAdd``,
   ``atomicMin``, ``atomicMax``, ``atomicAnd``, ``atomicOr``, ``atomicXor`` and ``atomicExchange``;
@@ -79,7 +79,7 @@ _COMPARE_EXCHANGES = frozenset(
 )
 _COMPARE_STORES = frozenset({_COMPARE_STORE, _FLOAT_BITWISE_COMPARE_STORE})
 TARGETS = frozenset(
-    {"opengl", "glsl", "vulkan", "spirv", "metal", "cuda", "hip", "rust"}
+    {"opengl", "glsl", "vulkan", "spirv", "metal", "cuda", "hip", "mojo", "rust"}
 )
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 

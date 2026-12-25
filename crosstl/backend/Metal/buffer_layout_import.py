@@ -32,6 +32,9 @@ packing than under MSL is marked ``metal`` by :meth:`MetalBufferLayoutImport.met
 other targets bind it as a constant buffer in MSL's layout. A ``float`` after a ``float3`` is at byte 16 in MSL and at
 12 in both of them, and neither has a packed vector. Other constant references are laid out alike everywhere. A
 project translation marks only the packed ones, since its reflection reports the target's own layout to the host.
+Where only a structure of CUDA or HIP places a member elsewhere, such as a ``float3`` after a ``float2`` or a
+``float3x3``, the parameter is marked ``@host_layout(metal)`` instead, which the other targets drop
+(:mod:`crosstl.translator.semantics.constant_reference_buffers`).
 
 A struct member stored as a packed vector keeps that storage: :meth:`MetalBufferLayoutImport.metal_packed_member`
 finds the members CrossGL spells ``@ packed vec3`` (see :mod:`crosstl.translator.codegen.buffer_member_layout`), so
@@ -95,7 +98,9 @@ def _vector(size, lanes, packed, rules):
     offsets = tuple(size * lane for lane in range(lanes))
     if rules in ("hlsl", "cbuffer") or lanes == 1 or packed and rules == "metal":
         return size * lanes, size, offsets
-    if rules == "metal":
+    if rules == "cuda" and lanes == 3:
+        return size * lanes, size, offsets
+    if rules in ("metal", "cuda"):
         extent = size * (4 if lanes == 3 else lanes)
         return extent, extent, offsets
     return size * lanes, size * (2 if lanes == 2 else 4), offsets
@@ -284,6 +289,28 @@ class MetalBufferLayoutImport:
             "or arrays of them, which CrossGL cannot mark packed"
         )
         return None
+
+    def metal_reference_moves_in_cuda(self, parameter):
+        """Whether CUDA places a member of the ``T`` of a ``constant T&`` stage-entry parameter elsewhere than MSL.
+
+        Three-component vectors and the columns of such matrices are aligned to their component there. A project
+        reports that layout to the host.
+        """
+        qualifiers = set(self.effective_declaration_qualifiers(parameter))
+        if "constant" not in qualifiers or self.keep_target_constant_layouts:
+            return False
+        raw = str(self.resolve_type_alias(getattr(parameter, "vtype", None)) or "")
+        raw = raw.strip()
+        if raw.count("&") != 1 or not raw.endswith("&") or "*" in raw:
+            return False
+        try:
+            node = self.metal_layout_type(raw[:-1].strip(), ())
+        except _Unknown:
+            return False
+        return (
+            node.form == "struct"
+            and _layout(node, "metal")[1] != _layout(node, "cuda")[1]
+        )
 
     def metal_device_reference_layout(self, parameter, context):
         """The layout of a ``device T&`` stage-entry parameter, the one ``T`` of a buffer, or ``None``.

@@ -13,10 +13,7 @@ import re
 import shutil
 import subprocess
 
-import pytest
-
 import crosstl
-from crosstl.translator.semantics.narrow import NarrowIntegerUnsupportedError
 
 GENERIC_LOADS = """
 shader S {
@@ -163,8 +160,8 @@ def test_narrow_loads_select_their_explicit_specializations(tmp_path):
 
     body = _body(code)
     # The words are deduced as their CrossGL element types, never as u32.
-    assert "p[id] = u32((i32(bump_u8(i32(p[id]))) & 255));" in body, body
-    assert "s[id] = u32((i32(bump_u16(i32(s[id]))) & 65535));" in body, body
+    assert "p[id] = u32(bump_u8((i32(p[id]) & 255)));" in body, body
+    assert "s[id] = u32(bump_u16((i32(s[id]) & 65535)));" in body, body
     assert "q[id] = bump_u32(q[id]);" in body, body
     assert set(re.findall(r"\bbump\w*", code)) == {
         "bump_u8",
@@ -173,9 +170,9 @@ def test_narrow_loads_select_their_explicit_specializations(tmp_path):
     }, code
 
 
-def test_a_primary_is_not_instantiated_for_a_narrow_type(tmp_path):
-    path = tmp_path / "shader.cgl"
-    path.write_text(NARROW_PRIMARY)
+def test_a_primary_instantiated_for_a_narrow_type_wraps_its_values(tmp_path):
+    code = _wgsl(tmp_path, NARROW_PRIMARY)
 
-    with pytest.raises(NarrowIntegerUnsupportedError, match="'bump'.*'uint8'"):
-        crosstl.translate(str(path), backend="wgsl")
+    assert "fn bump_uint8(x: i32) -> i32" in code, code
+    assert "return (i32((x + 1)) & 255);" in code, code
+    assert "p[id] = u32(bump_uint8((i32(p[id]) & 255)));" in _body(code), code

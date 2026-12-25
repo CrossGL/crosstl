@@ -5987,6 +5987,8 @@ def _runtime_owned_contract_items(
     for item in items:
         metadata = getattr(item, "metadata", {})
         owners = _runtime_metadata_entry_points(metadata)
+        if metadata.get("entryPointScope") == "unused":
+            continue
         if not owners:
             ambiguous.append(item)
         elif selected_entry_point in owners:

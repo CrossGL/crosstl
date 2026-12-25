@@ -31,6 +31,11 @@ from ..hlsl_tess_factors import fit_tess_factors_to_domain
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
 from ..host_threadgroup_memory import declare_host_threadgroup_memory
 from ..inout_sample_masks import separate_inout_sample_masks
+from ..inout_stage_parameters import (
+    release_unused_colour_structures,
+    return_integer_builtin_outputs,
+    split_inout_stage_parameters,
+)
 from ..interface_block_instances import declare_interface_block_instances
 from ..memory_pointers import lower_memory_pointers
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
@@ -50,6 +55,7 @@ from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
+from ..union_word_views import split_unions_after_pointers
 from ..vertex_input_positions import attribute_vertex_input_positions
 from ..wave_operation_helpers import lower_missing_wave_operations
 
@@ -79,6 +85,9 @@ def run(program, report, entry_point=None) -> None:
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
+    split_inout_stage_parameters(program, report.target)
+    return_integer_builtin_outputs(program, report.target)
+    release_unused_colour_structures(program, report.target)
     deliver_unsigned_system_values(program, report.target)
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)
@@ -86,6 +95,7 @@ def run(program, report, entry_point=None) -> None:
     declare_host_threadgroup_memory(program, report.target, report.source)
     point_aliased_references(program, report.target)
     lower_memory_pointers(program, report.target, report.source)
+    split_unions_after_pointers(program, report.target)
     resolve_object_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
