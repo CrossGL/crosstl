@@ -61,7 +61,9 @@ _POINTER_REFUSALS = (
 # The reasons that name a fault of the program itself, which another form of its pointers doesn't mend.
 _PROGRAM_FAULT = re.compile(r"out-of-bounds|read-?only")
 _SPIRV_POINTER_FEATURES = frozenset({"pointer dereference", "variable-pointer-ternary"})
-_SPIRV_POINTER_REFUSAL = re.compile("requires a storage buffer argument for parameter")
+_SPIRV_POINTER_REFUSAL = re.compile(
+    "requires a storage buffer argument for parameter|^Unknown variable nullptr$"
+)
 
 
 def request_word_views(program):
