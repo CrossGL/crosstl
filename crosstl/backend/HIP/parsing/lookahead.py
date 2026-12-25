@@ -209,6 +209,8 @@ class HipLookaheadMixin:
             )
             if structured_binding_end is not None:
                 return True
+            if self.is_array_pointer_declarator_at_pos(index):
+                return True
 
             declarator_name_end = self.skip_variable_declarator_name_at_pos(index)
             if declarator_name_end is not None:
@@ -229,6 +231,28 @@ class HipLookaheadMixin:
                     return True
 
         return False
+
+    def is_array_pointer_declarator_at_pos(self, index):
+        """Whether ``(*name)[N] =`` stands here: a pointer or reference to an array, and no call."""
+        types = [token.type for token in self.tokens[index : index + 4]]
+        if (
+            types[:1] != ["LPAREN"]
+            or types[3:] != ["RPAREN"]
+            or types[1] not in {"ASTERISK", "STAR", "AMPERSAND"}
+            or not self.is_declarator_name_token_at(index + 2)
+        ):
+            return False
+        end = self.skip_array_suffix_at_pos(index + 4)
+        return (
+            end is not None
+            and index + 4 < end < len(self.tokens)
+            and self.tokens[end].type in {"ASSIGN", "SEMICOLON"}
+            and (
+                self.tokens[index - 1].type != "IDENTIFIER"
+                or self.tokens[index - 1].value in self.type_aliases
+                or self.tokens[index + 1].type == "AMPERSAND"
+            )
+        )
 
     def skip_variable_declarator_name_at_pos(self, index):
         if not self.is_declarator_name_token_at(index):

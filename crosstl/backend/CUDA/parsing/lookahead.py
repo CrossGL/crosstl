@@ -181,9 +181,14 @@ class CudaLookaheadMixin:
         return (
             saved_index + 3 < len(self.tokens)
             and self.tokens[saved_index][0] == "LPAREN"
-            and self.tokens[saved_index + 1][0] == "MULTIPLY"
             and self.tokens[saved_index + 2][0] in self.NAME_COMPONENT_TOKENS
-            and self.tokens[saved_index + 3][0] in {"RPAREN", "LPAREN"}
+            and (
+                self.tokens[saved_index + 1][0] == "MULTIPLY"
+                and self.tokens[saved_index + 3][0] in {"RPAREN", "LPAREN"}
+                or self.tokens[saved_index + 1][0] in self.TYPE_REFERENCE_TOKENS
+                and [token[0] for token in self.tokens[saved_index + 3 :][:2]]
+                == ["RPAREN", "LBRACKET"]
+            )
         )
 
     def peek_variable(self):

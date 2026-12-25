@@ -223,8 +223,7 @@ class CudaVariableDeclarationMixin:
         return " ".join(
             part
             for part in str(vtype).split()
-            if part
-            not in {
+            if part not in {
                 "const",
                 "volatile",
                 "__restrict__",
@@ -249,7 +248,13 @@ class CudaVariableDeclarationMixin:
         if self.current_token[0] == "LPAREN":
             params = self.parse_parameters()
 
-        vtype = f"{return_type} ({pointer_prefix})".strip()
+        suffix = self.parse_array_suffix()
+        if suffix and pointer_prefix.split()[:1] == ["*"]:
+            vtype = f"{return_type} (*){suffix}"
+        elif suffix:
+            vtype = f"{return_type} {pointer_prefix} {suffix}"
+        else:
+            vtype = f"{return_type} ({pointer_prefix})".strip()
         value = self.parse_variable_initializer(vtype)
         variable = VariableNode(vtype, name, value, qualifiers)
         variable.params = params
