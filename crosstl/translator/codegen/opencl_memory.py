@@ -96,6 +96,19 @@ class OpenCLMemoryMixin:
                 return f"({left} {op} {right})", value("b", 1)
         refuse(f"operator: {op} on {lt.kind} and {rt.kind} operands")
 
+    def chosen_pointer(self, condition, node):
+        """``condition ? p : q``, whose pointers have one address space, which is part of their type."""
+        left, lt = self.pointer_value(node.true_expr)
+        right, rt = self.pointer_value(node.false_expr)
+        if lt is None or rt is None or (lt.element, lt.space) != (rt.element, rt.space):
+            refuse(
+                "operator: ?: of pointers to different types or address spaces, which OpenCL C has no type for"
+            )
+        chosen = CLType(
+            "pointer", element=lt.element, space=lt.space, const=lt.const or rt.const
+        )
+        return f"({condition} ? {left} : {right})", chosen
+
     def pointer_as(self, node, target, what="a value", reads=False):
         """``node`` where a pointer of type ``target`` is expected, which is only read through with ``reads``."""
         text, source = self.pointer_value(node)

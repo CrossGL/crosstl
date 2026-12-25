@@ -34,6 +34,8 @@ assignable) is refused rather than written as a call that does not compile.
 
 from __future__ import annotations
 
+import re
+
 from ..ast import (
     ArrayAccessNode,
     BinaryOpNode,
@@ -247,8 +249,17 @@ def float_compare_swap(codegen, intrinsic, kind):
     ``InterlockedCompareExchangeFloatBitwise`` does, and CUDA and HIP declare ``atomicCAS`` (with its ``_block`` and
     ``_system`` forms) for integers only, so the helper runs it on the ``int`` overload. Any other call keeps
     ``intrinsic``.
+
+    CUDA has no ``atomicMin``, ``atomicMax`` or ``atomicSub`` of ``float``. The first two become a loop that exchanges
+    the word with ``fminf`` or ``fmaxf`` of its value until no other thread changed it, the third the ``atomicAdd`` of
+    the negated operand, which is the same operation.
     """
-    if kind != "float" or not str(intrinsic).startswith("atomicCAS"):
+    if kind != "float":
+        return intrinsic
+    step = re.fullmatch(r"atomic(Min|Max|Sub)(_\w+)?", str(intrinsic))
+    if step is not None:
+        return _float_step(codegen, step[1], step[2] or "")
+    if not str(intrinsic).startswith("atomicCAS"):
         return intrinsic
     name = f"cgl_{intrinsic}_float"
     if name not in codegen.helper_functions:
@@ -259,6 +270,31 @@ def float_compare_swap(codegen, intrinsic, kind):
             "__float_as_int(compare), __float_as_int(value)));\n"
             "}"
         )
+    return name
+
+
+def _float_step(codegen, operation, scope):
+    """The helper that performs ``atomicMin``, ``atomicMax`` or ``atomicSub`` on a ``float`` in ``scope``."""
+    name = f"cgl_atomic{operation}{scope}_float"
+    if operation == "Sub":
+        body = f"    return atomicAdd{scope}(object, -value);\n"
+    else:
+        body = (
+            "    int* word = reinterpret_cast<int*>(object);\n"
+            f"    int seen = atomicCAS{scope}(word, 0, 0);\n"
+            "    while (true)\n"
+            "    {\n"
+            "        float held = __int_as_float(seen);\n"
+            f"        int stored = __float_as_int(f{operation.lower()}f(held, value));\n"
+            f"        int found = atomicCAS{scope}(word, seen, stored);\n"
+            "        if (found == seen) return held;\n"
+            "        seen = found;\n"
+            "    }\n"
+        )
+    codegen.helper_functions.setdefault(
+        name,
+        f"__device__ inline float {name}(float* object, float value)\n{{\n{body}}}",
+    )
     return name
 
 
