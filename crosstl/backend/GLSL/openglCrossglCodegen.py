@@ -32,6 +32,7 @@ from .import_tables import (
     GLSL_TYPE_MAP,
 )
 from .narrow_arithmetic import (
+    converted_narrow_operands,
     import_narrow_binary,
     import_narrow_unary,
     narrow_store_targets,
@@ -2949,6 +2950,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                 return f"({left}, {right})"
             left = self.generate_operand(node.left)
             right = self.generate_operand(node.right)
+            left, right = converted_narrow_operands(self, node, left, right)
             equality = lower_aggregate_equality(self, node, left, right)
             if equality is not None:
                 return equality

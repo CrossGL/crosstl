@@ -18,6 +18,8 @@ from .hlsl_byteaddress_typed_access import hlsl_byteaddress_component_refusal
 class SlangBufferBlockTypesMixin:
     """GLSL buffer-block type members of ``SlangCodeGen``."""
 
+    byte_address_8_bit_access = True
+
     def collect_slang_glsl_buffer_blocks(self, node):
         declarations = self.collect_slang_resource_declaration_nodes(node)
         (
