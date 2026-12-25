@@ -2177,8 +2177,7 @@ factors, can select the portable implementation for those calls too:
 The profile covers binary32 scalars and vectors in every namespace. ``half`` and
 ``bfloat`` calls, and functions the source defines, are unchanged. A global
 initializer that needs the helper produces
-``project.translate.metal-precise-math-unsupported``, and WGSL output refuses the
-profile as it refuses the precise functions. Reports, runtime manifests and
+``project.translate.metal-precise-math-unsupported``. Reports, runtime manifests and
 packages retain ``binary32TrigonometricAccuracyProfile`` and validate it against
 the resolved target and path options. The default remains target-native.
 

@@ -490,13 +490,25 @@ class FunctionMemory:
         if space in ("entry", "constant"):
             return False
         return all(
-            isinstance(parent, A.UnaryOpNode) and parent.operator == "*"
+            isinstance(parent, A.UnaryOpNode)
+            and parent.operator == "*"
+            and not self._passes_a_part(parent)
             for parent in (
                 self.parents.get(id(node))
                 for node in self.nodes
                 if isinstance(node, A.IdentifierNode) and node.name == name
             )
         )
+
+    def _passes_a_part(self, place):
+        """Whether a member or element of ``place`` goes to a function, which may take an array as a pointer."""
+        parent = self.parents.get(id(place))
+        whole = True
+        while isinstance(parent, (A.MemberAccessNode, A.ArrayAccessNode)):
+            whole, parent = False, self.parents.get(id(parent))
+        if isinstance(parent, A.UnaryOpNode) and parent.operator == "&":
+            return True
+        return isinstance(parent, A.FunctionCallNode) and not whole
 
     def _declare_parameter(self, index, parameter, structured_parameters):
         name, declared = parameter.name, parameter.param_type

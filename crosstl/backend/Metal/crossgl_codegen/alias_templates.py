@@ -219,6 +219,9 @@ class MetalAliasTemplateMixin:
         key = id(alias)
         if key in self.scalar_alias_bindings:
             return self.scalar_alias_bindings[key]
+        if str(alias.alias_type).strip() == alias.name:
+            # ``typedef Params<float> Params_float;`` whose instance got the same name: it names that structure.
+            return None
         if alias in stack:
             raise MetalScalarAliasResolutionError(
                 alias.name,

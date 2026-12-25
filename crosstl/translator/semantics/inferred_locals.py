@@ -95,6 +95,9 @@ class _InferredLocals(ScopedWalker):
         if structure is not None:
             return structure
         inferred = self.scope.infer_certain(value)
+        if inferred is not None and inferred.lanes == 1 and inferred.kind in "iu":
+            if inferred.bits == 64:
+                return A.NamedType("int64" if inferred.kind == "i" else "uint64")
         name = _SCALAR_NAMES.get(inferred.scalar) if inferred is not None else None
         if name is None:
             return None

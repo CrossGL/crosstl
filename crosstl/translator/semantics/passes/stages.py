@@ -23,6 +23,7 @@ from ..compute_entry_resources import (
 )
 from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
+from ..constant_array_arguments import bind_constant_arrays
 from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
 from ..exits_before_barriers import keep_barriers_in_step
@@ -84,6 +85,7 @@ from ..triangle_corners import read_triangle_corners
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
 from ..unread_control_points import declare_unread_control_points
+from ..untyped_buffers import declare_untyped_buffers
 from ..vertex_input_positions import attribute_vertex_input_positions
 from ..wave_operation_helpers import lower_missing_wave_operations
 from ..webgl_interface_blocks import split_webgl_interface_blocks
@@ -99,6 +101,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_static_members(program, report.target)
+    bind_constant_arrays(program, report.target)
     split_webgl_interface_blocks(program, report.target)
     mark_primitive_inputs(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
@@ -146,6 +149,7 @@ def run(program, report, entry_point=None) -> None:
     point_aliased_references(program, report.target)
     split_pointer_members(program, report.target, report.source)
     lower_memory_pointers(program, report.target, report.source)
+    declare_untyped_buffers(program, report.target)
     # Values read from words are unpacked with functions that some targets lack.
     define_builtin_functions(program, report.target)
     split_unions_after_pointers(program, report.target)
