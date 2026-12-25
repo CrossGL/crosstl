@@ -16264,10 +16264,11 @@ def test_narrow_generic_vector_constructors_emit_rust_names():
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    with pytest.raises(
-        RustRefusal, match=r"spirv-std's glam has no vector of u8 \(Vec4<u8>\)"
-    ):
-        generate_code(ast)
+    generated_code = generate_code(ast)
+
+    for vector in ("U8Vec4", "I16Vec2", "F16Vec2"):
+        assert f": {vector} = {vector}::new(" in generated_code
+        assert f"pub struct {vector} {{" in generated_code
 
 
 def test_inferred_let_vector_declarations_preserve_vector_type():

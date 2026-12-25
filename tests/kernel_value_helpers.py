@@ -13,6 +13,7 @@ VALUE_TARGETS = {
     "opengl": "glsl",
     "wgsl": "wgsl",
     "slang": "slang",
+    "rust": "rust",
 }
 
 

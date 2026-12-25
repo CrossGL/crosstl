@@ -18,8 +18,11 @@ from .rust_gpu_common_functions import (
 from .rust_gpu_math_calls import (
     RUST_GPU_MATH_CALL_NAMES,
     generate_rust_gpu_math_call,
+    math_value_call,
     typed_receiver,
 )
+from .rust_gpu_spelling import glam_vector_prefix
+from .rust_vector_types import EXTRA_VECTOR_PREFIXES
 
 _FLOATS = frozenset({"f32", "f64"})
 _SIGNED = frozenset({"i32", "i64"})
@@ -97,6 +100,25 @@ _GLAM_BINARY = {
     "greaterThan": "cmpgt",
     "greaterThanEqual": "cmpge",
 }
+_COMPARISONS = {
+    "equal": "==",
+    "notEqual": "!=",
+    "lessThan": "<",
+    "lessThanEqual": "<=",
+    "greaterThan": ">",
+    "greaterThanEqual": ">=",
+}
+_CLASSIFICATIONS = frozenset({"isnan", "isinf", "isfinite", "signbit"})
+_BIT_FUNCTIONS = frozenset({"bitCount", "bitfieldReverse"})
+# The 32-bit number a narrow one computes as.
+_WIDENED = {
+    "i8": "i32",
+    "u8": "u32",
+    "i16": "i32",
+    "u16": "u32",
+    "f16": "f32",
+}
+_LANE_REDUCTIONS = frozenset({"dot", "length", "distance"})
 _INTEGER_VECTOR_METHODS = frozenset({"min", "max", "abs", "equal", "notEqual"}) | {
     "lessThan",
     "lessThanEqual",
@@ -159,7 +181,9 @@ DERIVATIVES = {
     "ddy_coarse": "dfdy_coarse",
     "fwidth": "fwidth",
     "fwidthFine": "fwidth_fine",
+    "fwidth_fine": "fwidth_fine",
     "fwidthCoarse": "fwidth_coarse",
+    "fwidth_coarse": "fwidth_coarse",
 }
 # Calls that end the invocation: discard (GLSL ``discard;`` as a call) is OpKill.
 TERMINATORS = {"discard": "spirv_std::arch::kill()"}
@@ -187,6 +211,15 @@ def _shape(generator, arg):
     return generator.normalize_scalar_type(type_name), 0
 
 
+def _operand_shape(generator, arg):
+    """:func:`_shape` with the Rust name of every component, also of those glam has no vector of."""
+    type_name = generator.expression_result_type(arg)
+    info = generator.vector_type_info(type_name)
+    if info is not None:
+        return generator.normalize_scalar_type(info["component_type"]), info["size"]
+    return generator.normalize_scalar_type(type_name), 0
+
+
 def _method(receiver: str, method: str, *arguments: str) -> str:
     return f"({receiver}).{method}({', '.join(arguments)})"
 
@@ -205,6 +238,9 @@ def generate_rust_gpu_builtin_call(generator, name, args):
         return _derivative_call(generator, name, args)
     if name == "transpose":
         return _transpose_call(generator, args)
+    lanewise = _lanewise_call(generator, name, args)
+    if lanewise is not None:
+        return lanewise
     if name in RUST_GPU_MATH_CALL_NAMES:
         return generate_rust_gpu_math_call(generator, name, args)
     if name == "atan2":
@@ -224,6 +260,82 @@ def generate_rust_gpu_builtin_call(generator, name, args):
     if all(size == 0 for _scalar, size in shapes):
         return _scalar_call(name, shapes, values)
     return _vector_call(name, shapes, values)
+
+
+def _lanewise_call(generator, name, args):
+    """A call with a vector that glam lacks (:mod:`.rust_vector_types`) or a number narrower than 32 bits.
+
+    It is computed component by component, a narrow component as the 32-bit number of its kind: neither spirv-std's
+    functions nor num-traits have forms for narrow ones.
+    """
+    shapes = [_operand_shape(generator, arg) for arg in args]
+    sizes = {size for _scalar, size in shapes if size}
+    if len(sizes) > 1 or any(scalar is None for scalar, _size in shapes):
+        return None
+    size = next(iter(sizes), 0)
+    if not any(
+        scalar in _WIDENED or (lanes and scalar in EXTRA_VECTOR_PREFIXES)
+        for scalar, lanes in shapes
+    ):
+        return None
+    bindings, operands = "", []
+    for place, (arg, (scalar, lanes)) in enumerate(zip(args, shapes)):
+        kind = _rust_type(scalar, lanes)
+        bindings += f"let __v{place}: {kind} = {generator.generate_expression(arg)}; "
+        names = [
+            f"__v{place}.{lane}" if lanes else f"__v{place}"
+            for lane in "xyzw"[: size or 1]
+        ]
+        if _computed_as(name, scalar) != scalar:
+            names = [f"({text} as {_computed_as(name, scalar)})" for text in names]
+        operands.append(names)
+    result = scalar = next((kind for kind, _size in shapes if kind != "bool"), "bool")
+    computed = _computed_as(name, scalar)
+    narrow = f" as {scalar}" if computed != scalar else ""
+    if name in _LANE_REDUCTIONS:
+        value = _lane_reduction(name, computed, list(zip(*operands)))
+        return None if value is None else f"{{ {bindings}({value}){narrow} }}"
+    scalar_shapes = [(_computed_as(name, kind), 0) for kind, _size in shapes]
+    parts = []
+    for operand in zip(*operands):
+        if name in _COMPARISONS:
+            parts.append(f"{operand[0]} {_COMPARISONS[name]} {operand[1]}")
+            continue
+        part = None
+        for form in (math_value_call, generate_common_function_call, _scalar_call):
+            part = part or form(name, scalar_shapes, list(operand))
+        if part is None:
+            return None
+        parts.append(part)
+    if name in _COMPARISONS or name in _CLASSIFICATIONS:
+        result = "bool"
+    elif name == "bitCount":
+        result = "i32"
+    elif narrow:
+        parts = [f"({part}){narrow}" for part in parts]
+    value = f"{_rust_type(result, size)}::new({', '.join(parts)})" if size else parts[0]
+    return f"{{ {bindings}{value} }}"
+
+
+def _computed_as(name, scalar):
+    """The type in which the function ``name`` computes on a ``scalar``."""
+    if name in _BIT_FUNCTIONS or scalar not in _WIDENED:
+        return scalar
+    return _WIDENED[scalar]
+
+
+def _rust_type(scalar, size):
+    return f"{glam_vector_prefix(scalar)}Vec{size}" if size else scalar
+
+
+def _lane_reduction(name, scalar, lanes):
+    """A function of all the components of a vector, or of two, whose lanes ``lanes`` holds."""
+    if scalar not in _FLOATS and name != "dot":
+        return None
+    if name == "distance":
+        lanes = [(f"({x} - {y})",) for x, y in lanes]
+    value = " + ".join(f"{operand[0]} * {operand[-1]}" for operand in lanes)
+    return f"({value})" if name == "dot" else f"({value}).sqrt()"
 
 
 def _scalar_call(name, shapes, values):
@@ -247,6 +359,15 @@ def _scalar_call(name, shapes, values):
             return f"(({x}) * (1.0 - ({a})) + ({y}) * ({a}))"
         if name == "inversesqrt" and len(values) == 1:
             return f"(1.0 / ({values[0]}).sqrt())"
+        # A number is a vector of one component in GLSL's and OpenCL C's geometric functions.
+        if name == "length" and len(values) == 1:
+            return _method(receiver, "abs")
+        if name == "distance" and len(values) == 2:
+            return f"(({receiver}) - ({values[1]})).abs()"
+        if name == "dot" and len(values) == 2:
+            return f"(({receiver}) * ({values[1]}))"
+        if name == "normalize" and len(values) == 1:
+            return f"{{ let __v = {receiver}; __v / __v.abs() }}"
         return None
     if scalar in _SIGNED | _UNSIGNED and name in {"min", "max"} and len(values) == 2:
         prefix = "signed" if scalar in _SIGNED else "unsigned"
