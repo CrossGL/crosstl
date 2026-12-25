@@ -8,8 +8,12 @@ A kernel that reads several rows keeps a pointer to each:
     rows[j] = (device const float*)(src + offsets[j]);              rows_at[j] = int(offsets[j]);
     sum += rows[j][i];                                              sum += ((device const float*)(src + rows_at[j]))[i];
 
-:mod:`.memory_pointers` then writes the pointer that is left as the memory it points into and an index. An array whose
-elements point into different variables, or that is used as a whole, stays as it is.
+:mod:`.memory_pointers` then writes the pointer that is left as the memory it points into and an index. Where elements
+are added after the cast too (``(device const float*)(src + a) + b``) the offsets are the pairs ``ivec2(a, b)``.
+
+A helper that takes the array (``device const float* const rows[8]``) takes the buffer and the offsets in its place, if
+all its calls pass arrays into memory of one type. An array whose elements point into different variables, or that is
+used as a whole in another way, stays as it is.
 """
 
 from __future__ import annotations
@@ -19,39 +23,50 @@ import copy
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from .compute_entry_values import _global_names, _unique
-from .memory_places import is_zero_literal
-from .rewrite import call, child_slots, get_child, set_child
+from .hub_types import call_name
+from .memory_places import is_zero_literal, literal_int
+from .rewrite import call, child_slots, get_child, is_pure, set_child
 
-__all__ = ["index_pointer_arrays"]
+__all__ = ["index_pointer_arrays", "is_pointer_array"]
+
+
+def is_pointer_array(declared):
+    """Whether ``declared`` is an array of pointers, or an array of such arrays."""
+    return isinstance(declared, A.ArrayType) and isinstance(
+        _element(declared), A.PointerType
+    )
+
+
+def _element(declared):
+    while isinstance(declared, A.ArrayType):
+        declared = declared.element_type
+    return declared
+
+
+def _sizes(declared):
+    sizes = []
+    while isinstance(declared, A.ArrayType):
+        sizes.append(declared.size)
+        declared = declared.element_type
+    return sizes
 
 
 def index_pointer_arrays(program):
     """Write the local pointer arrays of ``program`` that point into one buffer each as offsets."""
-    for function in program_function_nodes(program):
-        body = getattr(function, "body", None)
-        if not isinstance(body, A.BlockNode):
-            continue
-        nodes = list(function_body_nodes(function))
-        declared = [node for node in nodes if isinstance(node, A.VariableNode)]
-        names = [node.name for node in declared]
-        fixed = {
-            parameter.name
-            for parameter in function.parameters or []
-            if parameter.name not in names
-        } - _written_names(nodes)
-        for declaration in declared:
-            if _is_pointer_array(declaration) and names.count(declaration.name) == 1:
-                _index_array(program, body, nodes, declaration, fixed)
-
-
-def _is_pointer_array(declaration):
-    declared = declaration.var_type
-    return (
-        isinstance(declared, A.ArrayType)
-        and isinstance(declared.element_type, A.PointerType)
-        and declared.size is not None
-        and declaration.initial_value is None
-    )
+    functions = [_Function(function) for function in program_function_nodes(program)]
+    if not any(function.arrays for function in functions):
+        return
+    _settle(functions)
+    global_names = _global_names(program)
+    for function in functions:
+        taken = global_names | function.names
+        for array in function.arrays.values():
+            array.offsets = _unique(f"{array.name}_at", taken)
+            if not array.local:
+                array.base = A.IdentifierNode(_unique(f"{array.name}_from", taken))
+    for function in functions:
+        if function.arrays:
+            function.write()
 
 
 def _written_names(nodes):
@@ -68,108 +83,362 @@ def _written_names(nodes):
     return written
 
 
-def _element_of(node, name):
-    """Whether ``node`` is an element of the array ``name``."""
-    return (
-        isinstance(node, A.ArrayAccessNode)
-        and isinstance(node.array_expr, A.IdentifierNode)
-        and node.array_expr.name == name
-    )
+def _place(node):
+    """``(name, brackets)`` of ``name[i][j]``; the name is ``None`` for anything else."""
+    brackets = 0
+    while isinstance(node, A.ArrayAccessNode):
+        node, brackets = node.array_expr, brackets + 1
+    return (node.name if isinstance(node, A.IdentifierNode) else None), brackets
+
+
+def _terms(value):
+    """``value`` without the integers added to it, and their sum or ``None``."""
+    terms = []
+    while isinstance(value, A.BinaryOpNode) and value.operator in ("+", "-"):
+        terms.append((value.operator, value.right))
+        value = value.left
+    total = None
+    for operator, term in reversed(terms):
+        term = call("int", [term])
+        if total is not None:
+            total = A.BinaryOpNode(total, operator, term)
+        else:
+            total = term if operator == "+" else A.UnaryOpNode("-", term)
+    return value, total
 
 
 def _split(value, fixed):
-    """``(casts, base, offset)`` of a pointer ``(cast)(base + offset)``, or ``None``."""
-    cast = value.target_type if isinstance(value, A.PointerReinterpretNode) else None
-    if cast is not None:
-        value = value.expression
-    base, terms = value, []
-    while isinstance(base, A.BinaryOpNode) and base.operator in ("+", "-"):
-        terms.append((base.operator, base.right))
-        base = base.left
+    """``(cast, base, offset, step)`` of a pointer ``(cast)(base + offset) + step``, or ``None``."""
+    cast, (base, offset), step = None, _terms(value), None
+    if isinstance(base, A.PointerReinterpretNode):
+        cast, step = base.target_type, offset
+        base, offset = _terms(base.expression)
     root = base.expression if isinstance(base, A.PointerReinterpretNode) else base
     if not isinstance(root, A.IdentifierNode) or root.name not in fixed:
         return None
-    offset = None
-    for operator, term in reversed(terms):
-        term = call("int", [term])
-        if offset is not None:
-            offset = A.BinaryOpNode(offset, operator, term)
-        else:
-            offset = term if operator == "+" else A.UnaryOpNode("-", term)
-    return cast, base, offset or A.LiteralNode(0, A.PrimitiveType("int"))
+    return cast, base, offset, step
 
 
-def _index_array(program, body, nodes, declaration, fixed):
-    name = declaration.name
-    elements = [node for node in nodes if _element_of(node, name)]
-    mentions = [
-        node
-        for node in nodes
-        if isinstance(node, A.IdentifierNode) and node.name == name
-    ]
-    stores = [
-        node
-        for node in nodes
-        if isinstance(node, A.AssignmentNode) and _element_of(node.target, name)
-    ]
-    changed = any(
-        isinstance(node, A.UnaryOpNode)
-        and node.operator in ("&", "++", "--")
-        and _element_of(node.operand, name)
-        for node in nodes
-    )
-    if changed or len(mentions) != len(elements) or not stores:
-        return
-    pointers = [_split(store.value, fixed) for store in stores]
-    if any(
-        store.operator != "=" or pointer is None
-        for store, pointer in zip(stores, pointers)
-    ) or any(repr(pointer[:2]) != repr(pointers[0][:2]) for pointer in pointers[1:]):
-        return
-    cast, base, _offset = pointers[0]
-    taken = _global_names(program) | {getattr(node, "name", None) for node in nodes}
-    offsets = _unique(f"{name}_at", taken)
-    integer = A.PrimitiveType("int")
-    declaration.name = offsets
-    offsets_type = A.ArrayType(integer, declaration.var_type.size)
-    set_child(declaration, "var_type", None, offsets_type)
-    declaration.qualifiers, declaration.is_mutable = [], True
-    targets = {id(store.target) for store in stores}
-    for store, pointer in zip(stores, pointers):
-        set_child(store, "value", None, pointer[2])
+def _buffer_pointer(declared):
+    """The pointer that a parameter of the type ``declared`` stands for, or ``None``."""
+    if isinstance(declared, A.NamedType) and len(declared.generic_args) == 1:
+        if declared.name in ("StructuredBuffer", "RWStructuredBuffer"):
+            pointee = declared.generic_args[0]
+            return A.PointerType(pointee, declared.name.startswith("RW"), "device")
+    return declared if isinstance(declared, A.PointerType) else None
 
-    def pointer_at(element):
-        moved = A.BinaryOpNode(copy.deepcopy(base), "+", element)
-        return (
-            moved
-            if cast is None
-            else A.PointerReinterpretNode(moved, copy.deepcopy(cast))
-        )
 
-    def subscripted(node):
-        """Write ``pointers[k][i]`` as ``base[offsets[k] + int(i)]``: a generator cannot subscript a sum."""
-        node.array_expr.array_expr.name = offsets
-        place = node.array_expr
-        if not is_zero_literal(node.index_expr):
-            place = A.BinaryOpNode(place, "+", call("int", [node.index_expr]))
-        set_child(node, "array_expr", None, copy.deepcopy(base))
-        set_child(node, "index_expr", None, place)
+class _Function:
+    """A function, and the arrays of pointers it declares or takes and only uses element by element."""
 
-    def rewrite(node):
-        if (
-            cast is None
-            and isinstance(node, A.ArrayAccessNode)
-            and _element_of(node.array_expr, name)
-        ):
-            subscripted(node)
+    def __init__(self, function):
+        self.function, self.name = function, function.name
+        self.parameters = list(function.parameters or [])
+        self.arrays, self.calls = {}, []
+        self.has_body = isinstance(getattr(function, "body", None), A.BlockNode)
+        self.names = {parameter.name for parameter in self.parameters}
+        if not self.has_body:
+            return
+        nodes = self.nodes = list(function_body_nodes(function))
+        self.names |= {getattr(node, "name", None) for node in nodes}
+        self.calls = [
+            node
+            for node in nodes
+            if isinstance(node, A.FunctionCallNode) and isinstance(node.arguments, list)
+        ]
+        declared = [node for node in nodes if isinstance(node, A.VariableNode)]
+        names = [node.name for node in declared]
+        written = _written_names(nodes) | set(names)
+        self.fixed = {
+            parameter.name: parameter.param_type
+            for parameter in self.parameters
+            if parameter.name not in written
+        }
+        found = [
+            _Array(self, node, node.var_type, True)
+            for node in declared
+            if is_pointer_array(node.var_type) and names.count(node.name) == 1
+        ] + [
+            _Array(self, parameter, parameter.param_type, False)
+            for parameter in self.parameters
+            if parameter.name in self.fixed and is_pointer_array(parameter.param_type)
+        ]
+        self.arrays = {array.name: array for array in found if array.read()}
+
+    def passed(self, node):
+        """``(position, array)`` for the arrays that the call ``node`` passes as a whole."""
+        for position, argument in enumerate(node.arguments):
+            if isinstance(argument, A.IdentifierNode) and argument.name in self.arrays:
+                yield position, self.arrays[argument.name]
+
+    def write(self):
+        for array in self.arrays.values():
+            array.write_values()
+        self._rewrite(self.function.body)
+        for node in self.calls:
+            arrays = dict(self.passed(node))
+            if arrays:
+                node.arguments[:] = [
+                    given
+                    for position, argument in enumerate(node.arguments)
+                    for given in (
+                        [
+                            copy.deepcopy(arrays[position].base),
+                            A.IdentifierNode(arrays[position].offsets),
+                        ]
+                        if position in arrays
+                        else [argument]
+                    )
+                ]
+        self.function.parameters[:] = [
+            given
+            for parameter in self.parameters
+            for given in (
+                self.arrays[parameter.name].parameters()
+                if parameter.name in self.arrays
+                else [parameter]
+            )
+        ]
+
+    def _array_of(self, node, below=0):
+        """The array that ``node`` is an element of, or a subscript of an element for ``below`` 1."""
+        name, brackets = _place(node)
+        array = self.arrays.get(name)
+        return array if array and brackets == array.depth + below else None
+
+    def _rewrite(self, node):
+        array = self._array_of(node, 1)
+        if array and array.cast is None and not array.pairs:
+            array.subscript(node)
         for field, key in list(child_slots(node)):
             child = get_child(node, field, key)
             if not isinstance(child, A.ASTNode):
                 continue
-            rewrite(child)
-            if _element_of(child, name):
-                child.array_expr.name = offsets
-                if id(child) not in targets:
-                    set_child(node, field, key, pointer_at(child))
+            array = self._array_of(child)
+            self._rewrite(child)
+            if array:
+                array.rename(child)
+                if id(child) not in array.targets:
+                    set_child(node, field, key, array.pointer(child))
 
-    rewrite(body)
+
+class _Array:
+    """An array of pointers ``(cast)(base + offset) + step`` that share ``cast`` and ``base``."""
+
+    def __init__(self, owner, declaration, declared, local):
+        self.owner, self.declaration, self.local = owner, declaration, local
+        self.name, self.declared = declaration.name, declared
+        self.sizes = _sizes(declared)
+        self.depth = len(self.sizes)
+        self.stores, self.pointers, self.targets = [], [], set()
+        self.cast = self.base = self.memory = self.offsets = None
+        self.known = self.pairs = False
+
+    def read(self):
+        """Whether every use of the array can be written with offsets."""
+        nodes, name = self.owner.nodes, self.name
+        mentions = sum(
+            isinstance(node, A.IdentifierNode) and node.name == name for node in nodes
+        )
+        place = (name, self.depth)
+        elements = [
+            node
+            for node in nodes
+            if isinstance(node, A.ArrayAccessNode) and _place(node) == place
+        ]
+        self.passes = [
+            (node, position)
+            for node in self.owner.calls
+            for position, argument in enumerate(node.arguments)
+            if isinstance(argument, A.IdentifierNode) and argument.name == name
+        ]
+        changed = any(
+            isinstance(node, A.UnaryOpNode)
+            and node.operator in ("&", "++", "--")
+            and _place(node.operand) == place
+            for node in nodes
+        )
+        if changed or mentions != len(elements) + len(self.passes):
+            return False
+        self.stores = [
+            node
+            for node in nodes
+            if isinstance(node, A.AssignmentNode) and _place(node.target) == place
+        ]
+        self.repeatable = all(is_pure(element) for element in elements)
+        if not self.local:
+            return not self.stores
+        return None not in self.sizes and self._read_pointers()
+
+    def _read_pointers(self):
+        if self.declaration.initial_value is not None or not self.stores:
+            return False
+        fixed = self.owner.fixed
+        self.pointers = [_split(store.value, fixed) for store in self.stores]
+        if any(
+            store.operator != "=" or pointer is None
+            for store, pointer in zip(self.stores, self.pointers)
+        ):
+            return False
+        first = repr(self.pointers[0][:2])
+        if any(repr(pointer[:2]) != first for pointer in self.pointers[1:]):
+            return False
+        self.cast, self.base = self.pointers[0][:2]
+        if (
+            self.cast is not None
+            and not self.passes
+            and all(offset is None for _cast, _base, offset, _step in self.pointers)
+        ):
+            self.base = A.PointerReinterpretNode(self.base, self.cast)
+            self.pointers = [
+                (None, self.base, step, None)
+                for _cast, _base, _offset, step in self.pointers
+            ]
+            self.cast = None
+        self.memory = (
+            self.base.target_type
+            if isinstance(self.base, A.PointerReinterpretNode)
+            else _buffer_pointer(fixed[self.base.name])
+        )
+        self.known = True
+        self.pairs = any(step is not None for *_pointer, step in self.pointers)
+        return self.repeatable or not self.pairs
+
+    def form(self):
+        """What the arrays that calls pass for one parameter have to share."""
+        sizes = [
+            repr(s) if literal_int(s) is None else literal_int(s) for s in self.sizes
+        ]
+        return repr(self.cast), repr(self.memory), sizes
+
+    def take_form(self, source):
+        self.cast, self.memory, self.known = source.cast, source.memory, True
+        if self.sizes[0] is None:
+            self.sizes = source.sizes
+
+    def write_values(self):
+        """Write the declaration and the stores of a local array."""
+        self.targets = {id(store.target) for store in self.stores}
+        for store, (_cast, _base, offset, step) in zip(self.stores, self.pointers):
+            zero = A.LiteralNode(0, A.PrimitiveType("int"))
+            value = offset or zero
+            if self.pairs:
+                value = call("ivec2", [value, step or copy.copy(zero)])
+            set_child(store, "value", None, value)
+        if self.local:
+            self.declaration.name = self.offsets
+            set_child(self.declaration, "var_type", None, self._offsets_type())
+            self.declaration.qualifiers, self.declaration.is_mutable = [], True
+
+    def _offsets_type(self):
+        declared = A.PrimitiveType("int")
+        if self.pairs:
+            declared = A.VectorType(declared, 2)
+        for size in reversed(self.sizes):
+            declared = A.ArrayType(declared, size)
+        return declared
+
+    def parameters(self):
+        """The parameters for the memory the array points into and its offsets."""
+        pointer = copy.deepcopy(_element(self.declared))
+        pointer.pointee_type = copy.deepcopy(self.memory.pointee_type)
+        qualifiers = list(self.declaration.qualifiers)
+        return [
+            A.ParameterNode(self.base.name, pointer, qualifiers=qualifiers),
+            A.ParameterNode(self.offsets, self._offsets_type()),
+        ]
+
+    def rename(self, element):
+        while isinstance(element.array_expr, A.ArrayAccessNode):
+            element = element.array_expr
+        set_child(element, "array_expr", None, A.IdentifierNode(self.offsets))
+
+    def pointer(self, element):
+        """The pointer that ``element`` of the offsets stands for."""
+        offset, step = element, None
+        if self.pairs:
+            offset = A.MemberAccessNode(element, "x")
+            step = A.MemberAccessNode(copy.deepcopy(element), "y")
+        pointer = A.BinaryOpNode(copy.deepcopy(self.base), "+", offset)
+        if self.cast is not None:
+            pointer = A.PointerReinterpretNode(pointer, copy.deepcopy(self.cast))
+        return pointer if step is None else A.BinaryOpNode(pointer, "+", step)
+
+    def subscript(self, node):
+        """Write ``pointers[k][i]`` as ``base[offsets[k] + int(i)]``: a generator cannot subscript a sum."""
+        self.rename(node.array_expr)
+        place = node.array_expr
+        if not is_zero_literal(node.index_expr):
+            place = A.BinaryOpNode(place, "+", call("int", [node.index_expr]))
+        set_child(node, "array_expr", None, copy.deepcopy(self.base))
+        set_child(node, "index_expr", None, place)
+
+
+def _settle(functions):
+    """Keep the arrays that every function they reach can take as offsets, and give the parameters their form."""
+    by_name = {}
+    for function in functions:
+        by_name.setdefault(function.name, []).append(function)
+    callers = {}
+    for function in functions:
+        for node in function.calls:
+            callers.setdefault(call_name(node), []).append((function, node))
+
+    def given(array):
+        """The arrays that the calls pass for the parameter ``array``; ``None`` for anything else."""
+        position = array.owner.parameters.index(array.declaration)
+        return [
+            dict(function.passed(node)).get(position)
+            for function, node in callers.get(array.owner.name, [])
+        ]
+
+    def taken(array):
+        """The parameters that ``array`` is passed for; ``None`` for one that stays an array of pointers."""
+        for node, position in array.passes:
+            named = by_name.get(call_name(node), [])
+            parameters = named[0].parameters if len(named) == 1 else []
+            if position >= len(parameters):
+                yield None
+            else:
+                yield named[0].arrays.get(parameters[position].name)
+
+    def stays(array):
+        targets = list(taken(array))
+        if None in targets or (array.passes and array.known and array.memory is None):
+            return True
+        if array.pairs and not array.repeatable:
+            return True
+        if array.local:
+            return False
+        sources = given(array)
+        known = [source for source in sources if source and source.known]
+        if known and not array.known:
+            array.take_form(known[0])
+        forms = [source.form() for source in known]
+        return (
+            not sources
+            or None in sources
+            or len(by_name[array.owner.name]) != 1
+            or (array.known and any(form != array.form() for form in forms))
+        )
+
+    changed = True
+    while changed:
+        changed = False
+        for function in functions:
+            for array in list(function.arrays.values()):
+                before = array.known
+                if stays(array):
+                    del function.arrays[array.name]
+                    changed = True
+                    continue
+                linked = [*taken(array), *(() if array.local else given(array))]
+                if not array.pairs and any(other.pairs for other in linked):
+                    array.pairs = changed = True
+                changed |= array.known != before
+        if not changed:
+            for function in functions:
+                for array in list(function.arrays.values()):
+                    if not array.known:
+                        del function.arrays[array.name]
+                        changed = True

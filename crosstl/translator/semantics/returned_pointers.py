@@ -192,11 +192,20 @@ def _as_type(declared, value):
     """``value`` as passing it to a ``declared`` parameter or local makes it, or ``None`` for a type not handled."""
     if isinstance(declared, (A.PointerType, A.ReferenceType)) or _is_buffer(declared):
         return value
-    if type_from_node(declared) is None or not isinstance(
-        declared, (A.PrimitiveType, A.NamedType)
-    ):
+    if not isinstance(declared, (A.PrimitiveType, A.NamedType)):
         return None
+    if type_from_node(declared) is None:
+        # The members of a structure are read where it lies: what is returned changes nothing.
+        return value if _is_variable_part(value) else None
     return value if isinstance(value, A.LiteralNode) else call(declared.name, [value])
+
+
+def _is_variable_part(value):
+    """Whether ``value`` is a variable, or a member or an element of one."""
+    while isinstance(value, (A.MemberAccessNode, A.ArrayAccessNode)):
+        member = isinstance(value, A.MemberAccessNode)
+        value = value.object_expr if member else value.array_expr
+    return isinstance(value, A.IdentifierNode)
 
 
 def _value_slots(node):
