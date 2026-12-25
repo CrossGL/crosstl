@@ -1080,9 +1080,10 @@ class SpirvBufferMethodMixin:
             not in self.storage_buffer_pointer_offset_aliases
         ):
             array_root = self.variable_pointer_from_expression(array_expr)
-            if self.pointer_points_to_indexable_array(
-                array_root
-            ) or self.is_storage_buffer_pointer_arithmetic_base(array_root):
+            if array_root is not None and (
+                self.pointer_points_to_indexable_array(array_root)
+                or self.is_storage_buffer_pointer_arithmetic_base(array_root)
+            ):
                 self.record_storage_buffer_pointer_offset_alias(
                     array_root, access, index
                 )
@@ -1259,6 +1260,12 @@ class SpirvBufferMethodMixin:
             return self.array_element_pointer_alias(
                 expr.operand.array, expr.operand.index
             )
+        elif (
+            isinstance(expr, UnaryOpNode)
+            and expr.op == "*"
+            and not getattr(expr, "is_postfix", False)
+        ):
+            return self.dereference_pointer_from_expression(expr.operand)
         elif isinstance(expr, MemberAccessNode):
             base_pointer = self.variable_pointer_from_expression(expr.object)
             if base_pointer is None:

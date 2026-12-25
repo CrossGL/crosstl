@@ -1,0 +1,1 @@
+Metal pointers to the rows of a local or shared array, `thread float (*rows)[3]`, reach every row in HLSL, GLSL, SPIR-V, WGSL, Slang and Rust output. Helpers that took one wrote only the first row, or were refused. A later row (`rows + 1`, `&m[i]`) and a member of a structure can be passed too.

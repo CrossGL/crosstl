@@ -35,6 +35,7 @@ from .device_private_globals import DevicePrivateGlobalUnsupportedError
 from .device_variables import DeviceVariableUnsupportedError
 from .dxr_ray_interfaces import DxrRayInterfaceUnsupportedError
 from .feedback_textures import FeedbackTextureUnsupportedError
+from .flat_arrays import WalkedArrayError
 from .fragment_colour_outputs import (
     FragmentColourOutputUnsupportedError,
     name_fragment_colour_outputs,
@@ -170,6 +171,7 @@ __all__ = [
     "WorkGraphUnsupportedError",
     "WorkgroupCollectiveError",
     "WorkgroupUniformLoadError",
+    "WalkedArrayError",
     "WrittenCallError",
     "HlslGeometryStreamUnsupportedError",
     "RowMajorStructMemberUnsupportedError",
