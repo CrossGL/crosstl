@@ -34,7 +34,11 @@ import copy
 from typing import NamedTuple
 
 from .. import ast as A
-from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
+from ..codegen.generic_pointer_spaces import (
+    declared_pointer_space,
+    function_body_nodes,
+    program_function_nodes,
+)
 from .declaration_scopes import FreshNames, ScopedRenamer, _repeats, read_names
 from .hub_types import call_name, iter_structs
 from .memory_places import (
@@ -113,6 +117,12 @@ class _Function:
         self.parameters = {
             parameter.name: pointee_type(parameter, "param_type")
             for parameter in function.parameters or []
+        }
+        # The pointer parameters that are declared for memory no local variable is in. Null alone makes none private.
+        self.shared = {
+            parameter.name
+            for parameter in function.parameters or []
+            if declared_pointer_space(parameter) not in (None, "thread")
         }
         # The pointer parameters that are passed by reference.
         self.outward = {
@@ -356,7 +366,9 @@ class _Program:
                     given.setdefault((id(callee.function), name), []).append(
                         (caller, origins)
                     )
-        self.private = private = set(given)
+        self.private = private = {
+            (key, name) for key, name in given if name not in self.functions[key].shared
+        }
         changed = True
         while changed:
             changed = False

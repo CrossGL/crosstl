@@ -51,6 +51,7 @@ from .stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 
 __all__ = [
     "assign_generic_pointer_spaces",
+    "declared_pointer_space",
     "function_body_nodes",
     "is_generic_pointer_type",
     "is_null_pointer",
@@ -161,6 +162,13 @@ def _space_named(names):
         _SPACE_OF_QUALIFIER[name] for name in names if name in _SPACE_OF_QUALIFIER
     }
     return spaces.pop() if len(spaces) == 1 else None
+
+
+def declared_pointer_space(declaration):
+    """The address space that the declaration of a pointer names, or ``None``."""
+    space = getattr(_declared_type(declaration), "address_space", None)
+    names = _qualifier_names(declaration) | {str(space or "").lower()}
+    return _space_named(names)
 
 
 def _is_readonly(names):
