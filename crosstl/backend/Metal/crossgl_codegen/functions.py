@@ -538,6 +538,7 @@ class MetalFunctionMixin:
                     declaration, "vtype", None
                 ):
                     self.local_integral_constant_bindings.pop(declaration.name, None)
+                    self.deduce_auto_reference(declaration, stmt.right)
                     inferred_type = self.inferred_metal_declaration_type(
                         declaration, stmt.right
                     )

@@ -51,6 +51,7 @@ GLSLANG_STAGE = {
     "tess_eval": "tese",
     "mesh": "mesh",
     "task": "task",
+    "object": "task",  # The stage's name in Metal, which translated artifacts keep.
     "ray_generation": "rgen",
     "ray_miss": "rmiss",
     "ray_closest_hit": "rchit",

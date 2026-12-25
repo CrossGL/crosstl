@@ -274,6 +274,11 @@ class MojoResourceHelperMixin:
             "Float32": "DType.float32",
             "Int32": "DType.int32",
             "UInt32": "DType.uint32",
+            "Int16": "DType.int16",
+            "UInt16": "DType.uint16",
+            "Float16": "DType.float16",
+            "Int64": "DType.int64",
+            "Float64": "DType.float64",
         }.get(return_type)
         if scalar_dtype is not None:
             code += f"    return bitcast[{scalar_dtype}](value)\n\n"

@@ -419,6 +419,12 @@ class MojoCodeGen(
             "float": "Float32",
             "double": "Float64",
             "half": "Float16",
+            "float16": "Float16",
+            "float16_t": "Float16",
+            "float32_t": "Float32",
+            "float64_t": "Float64",
+            "int32_t": "Int32",
+            "uint32_t": "UInt32",
             "min10float": "Float16",
             "min16float": "Float16",
             "bool": "Bool",
@@ -738,7 +744,8 @@ class MojoCodeGen(
 
         global_vars = getattr(ast, "global_variables", [])
         for node in global_vars:
-            code += self.generate_module_variable_declaration(node)
+            if not self.declare_mojo_module_shared_variable(node):
+                code += self.generate_module_variable_declaration(node)
 
         cbuffers = self.get_cbuffer_nodes(ast)
         if cbuffers:

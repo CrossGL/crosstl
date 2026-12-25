@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from ..array_element_loops import index_array_element_loops
 from ..bit_fields import lower_bit_fields
+from ..flat_arrays import flatten_walked_arrays
 from ..intersection_results import lower_intersection_results
 from ..match_values import lower_match_values
 from ..memory_dereferences import index_memory_dereferences
+from ..program_constants import gather_program_constants
 from ..returned_pointers import inline_pointer_functions
 from ..row_major_constant_members import store_row_major_constant_members_transposed
 from ..row_major_members import store_row_major_members_transposed
@@ -31,6 +33,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    gather_program_constants(program, report.target)
     lower_workgroup_uniform_loads(program, report.target)
     orient_row_major_buffer_struct_members(program, report.target)
     store_row_major_members_transposed(program, report.target, report.source)
@@ -39,6 +42,7 @@ def run(program, report, entry_point=None) -> None:
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
     inline_pointer_functions(program, report.target)
+    flatten_walked_arrays(program, report.target)
     index_array_element_loops(program, report.target)
     lower_match_values(program, report.target)
     index_memory_dereferences(program, report.target)

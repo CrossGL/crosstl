@@ -287,5 +287,6 @@ GLSL_TYPE_MAP = {
     "uimage2DMSArray": "uimage2DMSArray",
     "accelerationStructureEXT": "accelerationStructureEXT",
     "rayQueryEXT": "rayQueryEXT",
+    "hitObjectEXT": "dx::HitObject",
     "void": "void",
 }

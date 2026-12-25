@@ -290,6 +290,29 @@ class MetalValueTemplateMixin:
         )
         return f"{function.name}<{template_parameters}>({parameters})"
 
+    def overloads_accepting_pointers(self, overloads, call_arguments):
+        """The overloads whose pointer parameters take the call's pointers, which never convert to other pointees."""
+        pointees = [
+            self.metal_pointer_pointee_type_once(
+                self.resolve_type_alias(self.expression_metal_type(argument) or "")
+            )
+            for argument in call_arguments
+        ]
+
+        def accepts(function):
+            for parameter, pointee in zip(function.params, pointees):
+                expected = self.metal_pointer_pointee_type_once(
+                    self.resolve_type_alias(parameter.vtype)
+                )
+                if None not in (expected, pointee) and (
+                    self.map_type(self.resolve_type_alias(expected))
+                    != self.map_type(self.resolve_type_alias(pointee))
+                ):
+                    return False
+            return True
+
+        return [function for function in overloads if accepts(function)]
+
     def resolve_value_template_function(
         self,
         function_name,
@@ -345,6 +368,8 @@ class MetalValueTemplateMixin:
                 if self.metal_function_mapped_signature(function)
                 == tuple(argument_types)
             ]
+        if not matching and explicit_call:
+            matching = self.overloads_accepting_pointers(overloads, call_arguments)
         if len(matching) == 1:
             return matching[0] if matching[0] in value_candidates else None
 

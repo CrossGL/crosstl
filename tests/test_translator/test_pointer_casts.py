@@ -266,3 +266,24 @@ extern "C" __global__ void k(float* outp) {
         )
     else:
         check(target, code)
+
+
+DECLARED_FIRST = """
+#include <metal_stdlib>
+using namespace metal;
+template <typename T> T half_of(T x);
+template <> inline float half_of<float>(float x) { return x * 0.5f; }
+kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    float2 v = float2(1.0, 2.0);
+    thread float* p = (thread float*)&v;
+    o[i] = half_of<float>(p[1]);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["opengl", "directx", "vulkan", "wgsl"])
+def test_a_function_declared_without_a_body_has_no_casts(tmp_path, target):
+    path = tmp_path / "probe.metal"
+    path.write_text(DECLARED_FIRST)
+    generated = crosstl.translate(str(path), backend=target, format_output=False)
+    assert "0.5" in generated

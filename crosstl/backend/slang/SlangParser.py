@@ -5,6 +5,8 @@ import re
 from crosstl.translator.loop_controls import hinted_loop, source_loop_attribute
 from crosstl.translator.refusals import SlangSyntaxError
 
+from ..import_refusals import SlangImportRefused
+from .slang_target_switch import TargetSwitchNode
 from .SlangAst import *
 from .SlangLexer import *
 
@@ -273,7 +275,7 @@ class SlangParser:
             elif self.is_standalone_layout_declaration_start():
                 self.skip_semicolon_terminated_declaration()
             elif declaration_token == "ENUM":
-                enums.append(self.parse_enum())
+                enums.append(self.parse_enum(pending_attributes))
             elif (
                 declaration_token in {
                     "TYPEDEF",
@@ -1036,7 +1038,13 @@ class SlangParser:
                 self.eat("COMMA")
                 continue
 
-            while self.current_token[0] not in {"COMMA", "RBRACKET"}:
+            # The comma between two attributes may be left out.
+            while self.current_token[0] not in {
+                "COMMA",
+                "RBRACKET",
+                "IDENTIFIER",
+                "SHADER",
+            }:
                 if self.current_token[0] == "EOF":
                     raise SlangSyntaxError("Unterminated attribute list")
                 self.eat(self.current_token[0])
@@ -1064,7 +1072,11 @@ class SlangParser:
             parts.append(self.current_token[1])
             self.eat(self.current_token[0])
 
-        return "::".join(parts)
+        name = "::".join(parts)
+        if name in {"push_constant", "shader_record"}:
+            return f"vk::{name}"
+        # Slang spells the attributes of the vk namespace with an underscore too.
+        return f"vk::{name[3:]}" if name.startswith("vk_") else name
 
     def parse_attribute_arguments(self):
         arguments = []
@@ -1739,7 +1751,7 @@ class SlangParser:
                 typedefs.append(self.parse_typedef())
                 continue
             if declaration_token == "ENUM":
-                enums.append(self.parse_enum())
+                enums.append(self.parse_enum(pending_attributes))
                 continue
             if (
                 declaration_token == "STRUCT"
@@ -1942,6 +1954,7 @@ class SlangParser:
             semantic = self.parse_semantic_annotations()
 
         accessors = {}
+        self.setter_parameter = None
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
         else:
@@ -1956,6 +1969,7 @@ class SlangParser:
             semantic=semantic,
             is_property=True,
             property_accessors=accessors,
+            setter_parameter=self.setter_parameter,
         )
 
     def parse_property_declarator(self):
@@ -2022,6 +2036,7 @@ class SlangParser:
         return_type += self.parse_pointer_suffix()
 
         generic_constraints = self.parse_generic_constraint_clauses()
+        self.setter_parameter = None
         accessors = self.parse_accessor_block("subscript accessor")
         body = accessors.get("get", [])
         is_declaration = allow_signature and all(
@@ -2043,6 +2058,7 @@ class SlangParser:
         node.slang_name = slang_name
         node.is_subscript = True
         node.property_accessors = accessors
+        node.setter_parameter = self.setter_parameter
         return node
 
     def parse_accessor_block(self, context):
@@ -2061,7 +2077,16 @@ class SlangParser:
             accessor_name = self.current_token[1]
             self.eat(self.current_token[0])
             if self.current_token[0] == "LPAREN":
+                start = self.pos
                 self.parse_balanced_parenthesized_tokens(context)
+                names = [
+                    text
+                    for kind, text in self.tokens[start : self.pos]
+                    if kind == "IDENTIFIER"
+                ]
+                if accessor_name == "set" and names:
+                    # ``set(int value)`` names the stored value itself.
+                    self.setter_parameter = names[-1]
             if self.current_token[0] == "LBRACE":
                 accessors[accessor_name] = self.parse_block()
             elif self.current_token[0] == "SEMICOLON":
@@ -2338,7 +2363,11 @@ class SlangParser:
             self.eat("COMMA")
         return conformances
 
-    def parse_enum(self):
+    def parse_enum(self, attributes=None):
+        flags = any(
+            str(attribute.get("name", "")).lower() == "flags"
+            for attribute in attributes or []
+        )
         qualifiers = self.parse_qualifiers()
         self.eat("ENUM")
         enum_kind = None
@@ -2366,6 +2395,9 @@ class SlangParser:
             if self.current_token[0] == "EQUALS":
                 self.eat("EQUALS")
                 member_value = self.parse_expression()
+            elif flags:
+                # ``[Flags]`` gives each member twice the value of the one before it.
+                member_value = self.next_flag(name, members)
             members.append((member_name, member_value))
             if self.current_token[0] == "COMMA":
                 self.eat("COMMA")
@@ -2382,6 +2414,16 @@ class SlangParser:
         enum.underlying_type = underlying_type
         enum.qualifiers = qualifiers
         return enum
+
+    def next_flag(self, name, members):
+        if not members:
+            return "1"
+        previous = str(members[-1][1])
+        if not previous.isdigit():
+            raise SlangSyntaxError(
+                f"[Flags] enumeration '{name}' needs a value for each member after one with a computed value"
+            )
+        return str(int(previous) * 2 or 1)
 
     def parse_typedef(self):
         qualifiers, prefix_generic_parameters, generic_constraints = (
@@ -2946,50 +2988,56 @@ class SlangParser:
         return DeferNode(body)
 
     def parse_target_switch_statement(self):
+        """``__target_switch { case a: case b: ... default: ... }`` (:mod:`.slang_target_switch`)."""
         self.eat("IDENTIFIER")
         self.eat("LBRACE")
-        default_body = []
-
+        arms = []
         while self.current_token[0] != "RBRACE":
             if self.current_token[0] == "EOF":
                 raise SlangSyntaxError("Unterminated __target_switch statement")
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
                 continue
-
-            if self.current_token[0] == "CASE":
-                self.eat("CASE")
-                self.skip_target_switch_label()
-                self.eat("COLON")
-                self.skip_target_switch_arm_body()
-                continue
-
-            if self.current_token[0] == "DEFAULT":
-                self.eat("DEFAULT")
-                self.eat("COLON")
-                while self.current_token[0] not in {"CASE", "RBRACE"}:
-                    if self.current_token[0] == "EOF":
-                        raise SlangSyntaxError(
-                            "Unterminated __target_switch default arm"
-                        )
-                    if self.current_token[0] == "SEMICOLON":
-                        self.eat("SEMICOLON")
-                        continue
-                    self.append_parsed_statement(default_body, self.parse_statement())
-                continue
-
-            raise SlangSyntaxError(
-                f"Expected __target_switch arm, got {self.current_token[0]}"
-            )
-
+            labels = []
+            while self.current_token[0] in {"CASE", "DEFAULT"}:
+                labels.append(self.parse_target_switch_label())
+            if not labels:
+                raise SlangSyntaxError(
+                    f"Expected __target_switch arm, got {self.current_token[0]}"
+                )
+            arms.append((labels, self.parse_target_switch_arm()))
         self.eat("RBRACE")
-        return default_body
+        return TargetSwitchNode(arms)
 
-    def skip_target_switch_label(self):
+    def parse_target_switch_label(self):
+        label = []
         while self.current_token[0] not in {"COLON", "EOF"}:
+            label.append(str(self.current_token[1]))
             self.eat(self.current_token[0])
         if self.current_token[0] == "EOF":
             raise SlangSyntaxError("Unterminated __target_switch case label")
+        self.eat("COLON")
+        return "".join(label[1:] if label[0] == "case" else label)
+
+    def parse_target_switch_arm(self):
+        """The statements of an arm, or ``None`` when it holds something only its own target can read."""
+        start = self.pos
+        self.skip_target_switch_arm_body()
+        end = self.pos
+        self.pos, self.current_token = start, self.tokens[start]
+        statements = []
+        try:
+            while self.pos < end:
+                if self.current_token[0] == "SEMICOLON":
+                    self.eat("SEMICOLON")
+                    continue
+                if self.current_token[0] == "BREAK":
+                    break
+                self.append_parsed_statement(statements, self.parse_statement())
+        except (SlangSyntaxError, SlangImportRefused):
+            statements = None
+        self.pos, self.current_token = end, self.tokens[end]
+        return statements
 
     def skip_target_switch_arm_body(self):
         brace_depth = 0

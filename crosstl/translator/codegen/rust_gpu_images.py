@@ -132,6 +132,8 @@ _COMPARE_METHODS = {
         4,
     ),
 }
+# The calls that read an image's description and none of its texels.
+_QUERY_PREFIXES = ("textureSize", "textureQueryLevels", "textureSamples")
 _IMAGE_ONLY_CALLS = frozenset(
     {
         "texelFetch",
@@ -1211,9 +1213,9 @@ def generate_rust_gpu_image_call(generator, name, arguments):
         )
     if name in _UNLOWERED_CALLS:
         return _refuse(generator, name, "has no spirv-std method (OpImageDrefGather)")
-    if (shape.dim == "1D" and shape.arrayed) or (
-        shape.dim == "buffer" and name == "texelFetch"
-    ):
+    if (
+        shape.dim == "1D" and shape.arrayed and not name.startswith(_QUERY_PREFIXES)
+    ) or (shape.dim == "buffer" and name == "texelFetch"):
         return _instruction_call(generator, name, arguments)
     if name in _SAMPLER_CALLS:
         return _sampled_call(generator, name, arguments)

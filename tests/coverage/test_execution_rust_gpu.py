@@ -30,11 +30,11 @@ def test_the_rust_probe_reads_both_operands_from_i_and_stores_a_4_vector():
     assert "let a0: IVec3 = IVec3::new(iin[i + 0], iin[i + 1], iin[i + 2]);" in source
     assert "let a1: UVec3 = UVec3::new(uin[i + 0], uin[i + 1], uin[i + 2]);" in source
     assert "outp: &mut [IVec4]" in source
-    assert "outp[i] = r.extend(0);" in source
+    assert "outp[i] = r.extend(outp[i].w);" in source
 
 
 @pytest.mark.parametrize(("feature", "sign"), [(ADD, 1), (SUB, -1)])
-def test_the_exact_words_saturate_each_component_and_extend_it_with_0(feature, sign):
+def test_the_exact_words_saturate_each_component_and_leave_the_padding(feature, sign):
     words = execution.saturations(feature)
     assert len(words) == 4 * execution.THREADS
     values = words.view(np.int32).reshape(execution.THREADS, 4)
@@ -43,7 +43,7 @@ def test_the_exact_words_saturate_each_component_and_extend_it_with_0(feature, s
         for k in range(3):
             exact = int(signed[i + k]) + sign * int(unsigned[i + k])
             assert values[i, k] == min(max(exact, INT_MIN), INT_MAX)
-        assert values[i, 3] == 0
+        assert words[4 * i + 3] == execution._UNWRITTEN
     # The inputs hold zero operands, which is where rust-gpu's native probe writes another value.
     assert (unsigned[: execution.THREADS + 2] == 0).any()
 
@@ -106,3 +106,59 @@ def test_only_a_rust_probe_lowered_to_spirv_has_exact_saturations():
 def test_other_rust_methods_must_write_the_native_probe_s_words(feature):
     assert execution.saturations(feature) is None
     assert execution.exact_words(feature, "spirv", "") is None
+
+
+@pytest.mark.parametrize("name", ["cbrt", "exp_m1", "ln_1p", "powi"])
+def test_a_translation_may_write_the_exact_value_of_a_function_rust_gpu_approximates(
+    name,
+):
+    parameters = (Type("float"), INT) if name == "powi" else (Type("float"),)
+    feature = method(f"Float::{name}", Type("float"), *parameters)
+    exact = execution.exact_words(feature, "spirv", "")
+    values = exact.view(np.float32)
+    x = float(execution.inputs("fin")[1])
+    power = float(execution.inputs("iin")[1])
+    expected = {
+        "cbrt": np.cbrt(x),
+        "exp_m1": np.expm1(x),
+        "ln_1p": np.log1p(x) if x >= -1 else np.nan,
+        "powi": x**power,
+    }[name]
+    assert np.isclose(values[1], expected, rtol=1e-6, equal_nan=True)
+
+    # rust-gpu's native probe writes NaN for a negative base, and another value where precision is lost.
+    native = np.full(execution.THREADS * execution.WORDS, np.nan, np.float32)
+    native = native.view(np.uint32)
+    translated = native.copy()
+    translated[: len(exact)] = exact
+    finite = np.isfinite(values)
+    translated[: len(exact)][finite] += 1
+    assert execution.difference(native, translated, exact)
+    assert execution.difference(native, translated, exact, None, 1e-6) == ""
+    translated[: len(exact)][finite] += 100
+    assert execution.difference(native, translated, exact, None, 1e-6)
+    assert execution.functions(method(f"Vec3::{name}", INT3, INT3)) is None
+
+
+@pytest.mark.parametrize(
+    "name, second, sign",
+    [
+        ("checked_add", INT3, 1),
+        ("checked_sub", INT3, -1),
+        ("checked_add_unsigned", UINT3, 1),
+    ],
+)
+def test_a_translation_may_write_the_checked_sum_where_rust_gpu_returns_none(
+    name, second, sign
+):
+    feature = method(f"IVec3::{name}", Type.other("Option<IVec3>"), INT3, second)
+    words = execution.exact_words(feature, "spirv", "")
+    signed = execution.inputs("iin")
+    other, start = (signed, 3) if second == INT3 else (execution.inputs("uin"), 0)
+    for i in (0, 9, 63):
+        for k in range(3):
+            exact = int(signed[i + k]) + sign * int(other[i + start + k])
+            assert words[4 * i + k].astype(np.int32) == exact
+        assert words[4 * i + 3] == execution._UNWRITTEN
+    unsigned = method(f"UVec3::{name}", Type.other("Option<UVec3>"), UINT3, second)
+    assert execution.exact_words(unsigned, "spirv", "") is None

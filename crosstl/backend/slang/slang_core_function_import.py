@@ -50,6 +50,8 @@ SLANG_CORE_FUNCTION_IMPORTS = {
     "copysign_double": "copysign",
     "EvaluateAttributeAtCentroid": "interpolateAtCentroid",
     "EvaluateAttributeAtSample": "interpolateAtSample",
+    # Its integer offset counts sixteenths of a pixel; semantics/hlsl_call_forms.py divides it where a target needs that.
+    "EvaluateAttributeSnapped": "interpolateAtOffset",
     # hlsl.meta.slang's "Pack/Unpack Math Intrinsics": HLSL's SM 6.6 pack_* and unpack_* functions call these
     # and return their value, so each one is the CrossGL function of the HLSL name.
     "packInt4x8": "pack_s8",

@@ -35,6 +35,7 @@ _RESTORED_STATE = (
     "_instantiated_template_member_calls",
     "_materialized_function_names",
     "_materialized_function_templates",
+    "_elided_static_members",
 )
 MAX_LATE_SPECIALIZATION_RETRIES = 8
 HINT_PREFIX = "crosstl_member_layer_specialization_"

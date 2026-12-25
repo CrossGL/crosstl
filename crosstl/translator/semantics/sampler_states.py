@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..float_limit_constants import float_limit_constant
 from .storage_blocks import _walk
 
 ADDRESS_MODES = frozenset(
@@ -64,7 +65,7 @@ SAMPLER_STATE_ENUMERATIONS = {
 # Arguments written as calls: ``max_anisotropy(n)`` and ``lod_clamp(min, max)``.
 SAMPLER_STATE_CALL_ARGUMENTS = {"max_anisotropy": 1, "lod_clamp": 2}
 # Targets that declare fixed sampler state in source (Mojo output defines its own sampler type), or keep CrossGL itself.
-_CARRYING_TARGETS = frozenset({"metal", "mojo", "cgl", "crossgl"})
+_CARRYING_TARGETS = frozenset({"metal", "mojo", "opencl", "cgl", "crossgl"})
 _TARGET_REASONS = {
     "opengl": (
         "GLSL has no shader-declared sampler state: filtering, addressing, LOD clamp and comparison are "
@@ -153,6 +154,10 @@ def _identifier(node):
 
 
 def _number(node, argument):
+    limit = float_limit_constant(_identifier(node))
+    if limit is not None and limit.is_finite:
+        # ``lod_clamp(0.0, FLT_MAX)``: the predefined name of the largest value (MSL specification, section 6.5).
+        return limit.value
     value = getattr(node, "value", None) if isinstance(node, A.LiteralNode) else None
     if isinstance(value, bool) or value is None:
         raise SamplerStateArgumentError(argument, "takes numeric literal operands")

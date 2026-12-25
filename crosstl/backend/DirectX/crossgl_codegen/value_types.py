@@ -18,6 +18,7 @@ from ...common_ast import (
 from ..DirectxAst import (
     AssignmentNode,
     BinaryOpNode,
+    FloatLiteral,
     FunctionCallNode,
     IntegerLiteral,
     MemberAccessNode,
@@ -135,7 +136,7 @@ class ValueTypeMixin:
         return f"{vector_prefix}{component_count}"
 
     def literal_raw_type(self, expr):
-        if isinstance(expr, IntegerLiteral):
+        if isinstance(expr, (FloatLiteral, IntegerLiteral)):
             return expr.source_type
         if isinstance(expr, bool):
             return "bool"

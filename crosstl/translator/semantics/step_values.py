@@ -36,6 +36,7 @@ STEP_HELPER_TARGETS = {
     ),
     "cuda": "C++ reference parameters (T&), which alias the argument",
     "hip": "C++ reference parameters (T&), which alias the argument",
+    "opencl": "pointer parameters (T*), which point to the argument",
     "mojo": "Mojo mut parameters, which refer to the argument",
 }
 _STEP_NAMES = {

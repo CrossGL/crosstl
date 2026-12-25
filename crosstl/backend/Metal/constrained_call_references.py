@@ -21,24 +21,32 @@ __all__ = ["constrained_call_references"]
 
 
 def constrained_call_references(
-    preprocessor: Any, code: str, names: set[str]
+    preprocessor: Any,
+    code: str,
+    names: set[str],
+    start: int = 0,
+    nested_names: set[str] | None = None,
 ) -> list[Any]:
-    """Every call to one of ``names`` in ``code``, nested calls included, in source order."""
+    """Every call to one of ``names`` in ``code`` from ``start`` on, nested calls included, in source order.
+
+    ``nested_names`` limits the calls that are reported from the arguments of another one.
+    """
 
     references = []
-    pending = list(preprocessor._find_static_constexpr_calls(code, names))
+    pending = list(preprocessor._find_static_constexpr_calls(code, names, start))
     while pending:
         call = pending.pop()
         references.append(call)
-        start = call.argument_open + 1
+        inner = call.argument_open + 1
         for nested in preprocessor._find_static_constexpr_calls(
-            code[start : call.span[1] - 1], names
+            code[inner : call.span[1] - 1],
+            names if nested_names is None else nested_names,
         ):
             pending.append(
                 dataclasses.replace(
                     nested,
-                    span=(nested.span[0] + start, nested.span[1] + start),
-                    argument_open=nested.argument_open + start,
+                    span=(nested.span[0] + inner, nested.span[1] + inner),
+                    argument_open=nested.argument_open + inner,
                 )
             )
     references.sort(key=lambda call: call.span)

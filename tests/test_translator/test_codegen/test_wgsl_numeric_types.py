@@ -119,7 +119,7 @@ def test_wgsl_representable_and_unrelated_spellings_are_not_refused(spelling):
         ),
         (
             "double-conversion",
-            compute("float x = 1.0; data.values[0] = float(double(x) * 2.0);"),
+            compute("float x = 1.0; data.values[0] = float(double(x) * 0.1);"),
             "double",
         ),
         (

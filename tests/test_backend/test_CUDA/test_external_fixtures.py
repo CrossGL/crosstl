@@ -1168,10 +1168,9 @@ def test_cutlass_empty_initializer_list_return_codegen_reparse():
     crossgl = cuda_to_crossgl(source)
 
     assert "C_t operator_add(C<t> _unused_param_0)" in crossgl
-    assert "return 0 /* CUDA initializer list return */;" in crossgl
+    assert "return {};" in crossgl
     assert "i32 zero()" in crossgl
-    assert "return {};" not in crossgl
-    assert "return {0};" not in crossgl
+    assert "return {0};" in crossgl
     assert_crossgl_reparse(crossgl)
 
 

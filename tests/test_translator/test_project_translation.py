@@ -22661,6 +22661,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
         "templateMaterialization",
         "specializationConstants",
         "specializationMaterialization",
+        "helperSpecializations",
         "bfloat16Lowering",
         "entryPoint",
         "execution",
@@ -41986,7 +41987,10 @@ def test_project_function_constant_duplicate_ids_use_canonical_identity(tmp_path
         ("08", "invalid-octal-digit", None),
         ("-1", "negative", -1),
         ("65536u", "out-of-range", 65536),
-        ("1 + 1", "unsupported-expression", None),
+        ("65535 + 1", "out-of-range", 65536),
+        ("1 - 2", "negative", -1),
+        ("unknown + 1", "unsupported-expression", None),
+        ("1 / 0", "unsupported-expression", None),
     ],
 )
 def test_project_function_constant_rejects_invalid_c_family_ids(
@@ -42026,6 +42030,52 @@ def test_project_function_constant_rejects_invalid_c_family_ids(
     assert diagnostic["details"].get("id") == parsed_id
     assert diagnostic["details"]["minimumId"] == 0
     assert diagnostic["details"]["maximumId"] == 0xFFFF
+
+
+def test_project_function_constant_ids_are_constant_expressions(tmp_path):
+    # llama.cpp numbers the function constants of each kernel file this way.
+    (tmp_path / "expressions.metal").write_text(
+        textwrap.dedent("""
+            #include <metal_stdlib>
+            using namespace metal;
+            #define FC_BASE 2300
+
+            constant int first [[function_constant(FC_BASE + 0)]];
+            constant int second [[function_constant((FC_BASE + (1 << 1)))]];
+            constant int third_value [[function_constant(0x10 | 1)]];
+            constant int third =
+                is_function_constant_defined(third_value) ? third_value : 5;
+
+            kernel void add(device int* output [[buffer(0)]]) {
+                output[0] = first + second + third;
+            }
+            """).strip() + "\n",
+        encoding="utf-8",
+    )
+    config = project_pipeline.ProjectConfig(
+        root=tmp_path,
+        include_patterns=("expressions.metal",),
+        targets=("opengl",),
+        specialization_constants={"2300": 7, "2302": 8},
+    )
+
+    payload = translate_project(config).to_json()
+
+    assert payload["summary"]["failedCount"] == 0
+    constants = {
+        constant["name"]: constant
+        for constant in payload["artifacts"][0]["specializationConstants"]
+    }
+    assert {name: constant["id"] for name, constant in constants.items()} == {
+        "first": 2300,
+        "second": 2302,
+        "third_value": 17,
+    }
+    assert constants["first"]["idSpelling"] == "FC_BASE + 0"
+    assert constants["second"]["idSpelling"] == "(FC_BASE + (1 << 1))"
+    assert constants["first"]["value"] == 7
+    code = (tmp_path / payload["artifacts"][0]["path"]).read_text()
+    assert "layout(constant_id = 17) const int third = 5;" in code
 
 
 def test_project_glsl_specialization_id_uses_glsl_range(tmp_path):
@@ -55927,7 +55977,7 @@ def test_translate_project_khronos_opencl_reduce_lowers_all_target_artifacts(
     assert "i32 op(i32 lhs, i32 rhs)" in cgl_source
     assert "return min(lhs, rhs);" in cgl_source
     assert "i32 read_local(array<i32, 1024> shared_" in cgl_source
-    assert "shared_[lid] = front[((wid * wg_stride) + lid)];" in cgl_source
+    assert "shared_[cgl_k] = front[((wid * wg_stride) + cgl_k)];" in cgl_source
     assert "async_work_group_copy" not in cgl_source
     assert "wait_group_events" not in cgl_source
     assert "var read:" not in cgl_source
@@ -56055,7 +56105,7 @@ def test_translate_project_khronos_opencl_reduce_lowers_supported_target_artifac
     assert "i32 op(i32 lhs, i32 rhs)" in cgl_source
     assert "return (lhs + rhs);" in cgl_source
     assert "i32 read_local(array<i32, 1024> shared_" in cgl_source
-    assert "shared_[lid] = front[((wid * wg_stride) + lid)];" in cgl_source
+    assert "shared_[cgl_k] = front[((wid * wg_stride) + cgl_k)];" in cgl_source
     assert "async_work_group_copy" not in cgl_source
     assert "wait_group_events" not in cgl_source
     assert "var read:" not in cgl_source
@@ -56067,7 +56117,7 @@ def test_translate_project_khronos_opencl_reduce_lowers_supported_target_artifac
         "int read_local(int shared_[1024], uint count, int zero, uint i)"
         in opengl_source
     )
-    assert "shared_[lid] = front[((wid * wg_stride) + lid)];" in opengl_source
+    assert "shared_[cgl_k] = front[((wid * wg_stride) + cgl_k)];" in opengl_source
     assert "async_work_group_copy" not in opengl_source
     assert "wait_group_events" not in opengl_source
     assert "uint read;" not in opengl_source
@@ -56158,7 +56208,7 @@ def test_translate_project_opencl_global_pointer_helper_reads_the_buffer(
     assert payload["summary"]["diagnosticsByCode"] == {}
 
 
-def test_translate_project_opencl_non_reduce_event_copy_reports_cgl_contract(
+def test_translate_project_opencl_event_copy_with_side_effects_reports_cgl_contract(
     tmp_path,
 ):
     repo = tmp_path / "repo"
@@ -56172,7 +56222,7 @@ def test_translate_project_opencl_non_reduce_event_copy_reports_cgl_contract(
             ) {
                 size_t lid = get_local_id(0);
                 event_t read;
-                async_work_group_copy(shared, front, 1, read);
+                async_work_group_copy(shared, front, lid++, read);
                 wait_group_events(1, &read);
                 barrier(CLK_LOCAL_MEM_FENCE);
                 back[lid] = shared[lid];
@@ -56186,16 +56236,15 @@ def test_translate_project_opencl_non_reduce_event_copy_reports_cgl_contract(
     artifact = payload["artifacts"][0]
     assert artifact["status"] == "failed"
     assert not (repo / artifact["path"]).exists()
-    assert "async_work_group_copy, wait_group_events" in artifact["error"]
-    assert payload["diagnosticCounts"] == {"note": 0, "warning": 0, "error": 2}
+    assert "async_work_group_copy" in artifact["error"]
+    assert payload["diagnosticCounts"] == {"note": 0, "warning": 0, "error": 1}
     assert payload["summary"]["diagnosticsByCode"] == {
-        "opencl.target.unsupported-builtin": 2
+        "opencl.target.unsupported-builtin": 1
     }
-    assert payload["summary"]["diagnosticsByTarget"] == {"cgl": 2}
+    assert payload["summary"]["diagnosticsByTarget"] == {"cgl": 1}
 
     messages = [diagnostic["message"] for diagnostic in payload["diagnostics"]]
     assert any("async_work_group_copy(...)" in message for message in messages)
-    assert any("wait_group_events(...)" in message for message in messages)
     for diagnostic in payload["diagnostics"]:
         assert diagnostic["sourceBackend"] == "opencl"
         assert diagnostic["target"] == "cgl"
@@ -59028,7 +59077,7 @@ def test_translate_project_reports_unrepresentable_copysign_types(tmp_path):
     "left,right,reason",
     [
         ("vec2", "vec3", "operand-shape-mismatch"),
-        ("half", "half", "unsupported-narrow-remainder-profile"),
+        ("half2", "half3", "operand-shape-mismatch"),
     ],
 )
 def test_translate_project_reports_unrepresentable_floating_remainder(

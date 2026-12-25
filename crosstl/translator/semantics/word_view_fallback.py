@@ -5,6 +5,8 @@ The HLSL and GLSL generators write some pointers to another element type than th
 again with those pointers written on the 32-bit words of the buffers (:mod:`.memory_pointers`), which leaves no such
 pointer to the generator. A program they accept keeps its output. SPIR-V output always reads reinterpreted pointers
 that way; its generator refuses a pointer to a part of a buffer's element, which the second form names by its index.
+The second form also keeps the pointers of a structure beside it (:mod:`.pointer_members`), where the generators write
+some of them as the number of a buffer and an offset in the structure and refuse the others.
 
 The two forms bind a buffer of 8- or 16-bit elements differently. The generators' own form holds each element in a
 32-bit slot, as in programs without such pointers. In the second form the buffer holds the bytes of the source
@@ -24,13 +26,18 @@ from ..codegen.directx_values import (
     DirectXUnionLayoutError,
     DirectXWorkgroupPointerError,
 )
+from ..codegen.glsl_float_atomic_storage import OpenGLFloatAtomicStorageError
+from ..codegen.glsl_refusals import OpenGLLoweringRefused
 from ..codegen.glsl_union_storage import OpenGLUnionLayoutError
+from ..codegen.hlsl_refusals import DirectXLoweringRefused
 from ..codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
+    OpenGLScalarConversionError,
     OpenGLStoragePointerError,
     OpenGLWorkgroupPointerError,
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
+from ..codegen.resource_aggregates import ResourceAggregateError
 from ..codegen.spirv_refusals import SpirvLoweringRefused
 from ..codegen.spirv_values import UnsupportedSPIRVFeatureError
 from .memory_pointers import WORD_VIEWS
@@ -47,15 +54,21 @@ _POINTER_REFUSALS = (
     DirectXResourcePointerParameterError,
     DirectXUnionLayoutError,
     DirectXWorkgroupPointerError,
+    OpenGLFloatAtomicStorageError,
     OpenGLPrivatePointerParameterError,
     OpenGLStoragePointerError,
     OpenGLUnionLayoutError,
     OpenGLWorkgroupPointerError,
+    ResourceAggregateError,
 )
 # The reasons that name a fault of the program itself, which another form of its pointers doesn't mend.
-_PROGRAM_FAULT = re.compile(r"out-of-bounds|read-?only")
+_PROGRAM_FAULT = re.compile(
+    r"out-of-bounds|read-?only|access-contract|conflicting-access"
+)
 _SPIRV_POINTER_FEATURES = frozenset({"pointer dereference", "variable-pointer-ternary"})
-_SPIRV_POINTER_REFUSAL = re.compile("requires a storage buffer argument for parameter")
+_SPIRV_POINTER_REFUSAL = re.compile(
+    "requires a storage buffer argument for parameter|^Unknown variable nullptr$"
+)
 
 
 def request_word_views(program):
@@ -68,6 +81,10 @@ def _refuses_a_pointer(error):
         return any(map(_SPIRV_POINTER_REFUSAL.search, error.reasons))
     if isinstance(error, UnsupportedSPIRVFeatureError):
         return error.feature in _SPIRV_POINTER_FEATURES
+    if isinstance(error, OpenGLScalarConversionError):
+        return "*" in str(error.source_type)  # The truth of a pointer.
+    if isinstance(error, (DirectXLoweringRefused, OpenGLLoweringRefused)):
+        return all(reason.startswith("generic pointer:") for reason in error.reasons)
     return isinstance(error, _POINTER_REFUSALS) and not _PROGRAM_FAULT.search(
         str(getattr(error, "reason", ""))
     )

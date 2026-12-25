@@ -90,6 +90,8 @@ class StructNode(ASTNode):
         self.visibility = visibility
         self.generics = generics or []
         self.where_clauses = where_clauses or []
+        # The fields of a ``union`` share their first byte.
+        self.is_union = False
 
     def __repr__(self):
         return (

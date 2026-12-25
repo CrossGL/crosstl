@@ -17,7 +17,11 @@ from .function_name_collisions import _declared_names
 from .hub_types import FLOAT32, HubType, call_name, type_from_node
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
-__all__ = ["OverloadedCallAmbiguousError", "rename_overloaded_functions"]
+__all__ = [
+    "OverloadedCallAmbiguousError",
+    "fitting_overloads",
+    "rename_overloaded_functions",
+]
 
 TARGETS = frozenset({"rust", "opencl"})
 _FLOAT64 = HubType("f", 64)
@@ -149,39 +153,9 @@ class _OverloadResolver(ScopedWalker):
             )
             node.name = node.function
 
-    def _argument_type(self, node):
-        """A :class:`HubType`, the spelling of another type, or ``None`` when it is not known."""
-        known = self.scope.infer(node)
-        if known is not None:
-            return known
-        if isinstance(node, A.ConstructorNode):
-            return _spelled(node.constructor_type)
-        declared = self.scope.node_type(node)
-        if declared is None and isinstance(node, A.FunctionCallNode):
-            name = call_name(node)
-            if name in self.scope.structs:
-                return name
-            if name not in self.scope.functions and _matrix_name(name):
-                return _matrix_name(name)
-            declared = self.scope.functions.get(name)
-        return None if declared is None else _spelled(declared)
-
     def _overload(self, call, name):
         """The overload ``call`` resolves to, or ``None`` when it takes none of them, as a built-in's name can."""
-        arguments = [self._argument_type(argument) for argument in call.arguments or []]
-        best, fits = None, []
-        for function in self.groups[name]:
-            parameters = _signature(function)
-            if len(parameters) != len(arguments):
-                continue
-            ranks = [_rank(a, p) for a, p in zip(arguments, parameters)]
-            if None in ranks:
-                continue
-            score = sum(ranks)
-            if best is None or score > best:
-                best, fits = score, [function]
-            elif score == best:
-                fits.append(function)
+        fits = fitting_overloads(self.groups[name], call, self.scope)
         if not fits:
             return None
         if len({self.new_names[id(function)] for function in fits}) != 1:
@@ -197,6 +171,43 @@ class _OverloadResolver(ScopedWalker):
                 renamed += function.name != self.new_names[id(function)]
                 function.name = self.new_names[id(function)]
         return renamed
+
+
+def _argument_type(node, scope):
+    """A :class:`HubType`, the spelling of another type, or ``None`` when it is not known."""
+    known = scope.infer(node)
+    if known is not None:
+        return known
+    if isinstance(node, A.ConstructorNode):
+        return _spelled(node.constructor_type)
+    declared = scope.node_type(node)
+    if declared is None and isinstance(node, A.FunctionCallNode):
+        name = call_name(node)
+        if name in scope.structs:
+            return name
+        if name not in scope.functions and _matrix_name(name):
+            return _matrix_name(name)
+        declared = scope.functions.get(name)
+    return None if declared is None else _spelled(declared)
+
+
+def fitting_overloads(functions, call, scope):
+    """Those of ``functions`` whose parameters fit the arguments of ``call`` best."""
+    arguments = [_argument_type(argument, scope) for argument in call.arguments or []]
+    best, fits = None, []
+    for function in functions:
+        parameters = _signature(function)
+        if len(parameters) != len(arguments):
+            continue
+        ranks = [_rank(a, p) for a, p in zip(arguments, parameters)]
+        if None in ranks:
+            continue
+        score = sum(ranks)
+        if best is None or score > best:
+            best, fits = score, [function]
+        elif score == best:
+            fits.append(function)
+    return fits
 
 
 def _rank(argument, parameter):

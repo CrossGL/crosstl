@@ -97,9 +97,23 @@ def test_replacing_a_later_block_keeps_the_first_as_the_keyed_stage():
     assert program.stages.all_for_stage(A.ShaderStage.VERTEX) == [second, replacement]
 
 
-def test_a_fixed_sampler_in_a_later_block_is_refused_on_webgl(tmp_path):
+def test_a_fixed_sampler_in_a_later_block_is_written_as_fetches_on_webgl(tmp_path):
+    # WebGL has no sampler state in the shader, so the reads the state fixes become texel fetches.
+    path = tmp_path / "duplicate_stages.cgl"
+    path.write_text(SOURCE, encoding="utf-8")
+    plain, sampled = translate_each_entry(path, "webgl").values()
+    assert "cgl_rule_sampler_unit_2d_linear_clamp_clamp(" in sampled
+    assert "texelFetch" not in plain
+
+
+def test_a_fixed_sampler_that_picks_a_level_is_refused_on_webgl(tmp_path):
+    path = tmp_path / "duplicate_stages.cgl"
+    path.write_text(
+        SOURCE.replace("filter::linear", "filter::linear, mip_filter::linear"),
+        encoding="utf-8",
+    )
     with pytest.raises(FixedSamplerStateUnsupportedError):
-        translate(tmp_path, "webgl")
+        translate_each_entry(path, "webgl")
 
 
 @pytest.mark.parametrize("backend", ["directx", "vulkan", "opengl"])

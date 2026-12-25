@@ -22,6 +22,7 @@ from ..member_address_types import merge_receiver_variable_types
 from ..scope_qualifier_keywords import NON_SCOPE_KEYWORDS
 from ..template_argument_text import normalize_template_argument_text
 from ..template_struct_receivers import add_template_struct_receivers
+from ..text_scanners import next_template_head
 from .support import (
     CONTAINING_SPAN_CACHE_LIMIT,
     SCAN_STOP_RE,
@@ -157,10 +158,13 @@ class MetalFunctionDefinitionMixin:
         buffer_element_types = self._collect_buffer_element_types(
             code,
             scan_skip_spans,
+            source_type_aliases,
+            struct_type_aliases,
         )
         local_variable_types = self._collect_local_variable_types(
             code,
             scan_skip_spans,
+            source_type_aliases,
         )
         merge_receiver_variable_types(
             code, local_variable_types, receiver_variable_types
@@ -185,6 +189,7 @@ class MetalFunctionDefinitionMixin:
                 self._active_static_constexpr_functions,
                 include_file_scope=True,
             ),
+            receiver_variable_types=receiver_variable_types,
         )
         return _MetalReachabilityTypeContext(
             buffer_element_types=buffer_element_types,
@@ -536,6 +541,8 @@ class MetalFunctionDefinitionMixin:
         return inferred_types
 
     def _qualified_function_owner(self, header: str) -> Optional[str]:
+        if "::" not in header:
+            return None
         parameter_span = self._function_parameter_list_span(header)
         if parameter_span is None:
             return None
@@ -786,10 +793,9 @@ class MetalFunctionDefinitionMixin:
         spans: List[Tuple[int, int]] = []
         pos = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[pos:])
-            if match is None:
+            start = next_template_head(code, pos)
+            if start is None:
                 break
-            start = pos + match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:

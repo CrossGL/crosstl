@@ -8906,7 +8906,7 @@ def test_codegen_preserves_native_address_space_qualifiers():
     crossgl = convert(code)
 
     assert "void update(inout threadgroup Payload scratch" in crossgl
-    assert "inout device float[] values" in crossgl
+    assert "device float* values" in crossgl
     assert "in constant uint count" in crossgl
     assert "inout thread float localValue" in crossgl
     assert "threadgroup Payload scratch;" in crossgl
@@ -8916,7 +8916,7 @@ def test_codegen_preserves_native_address_space_qualifiers():
 
     metal = MetalCodeGen().generate(parse_crossgl(crossgl))
     assert "void update(threadgroup Payload& scratch" in metal
-    assert "device float values[]" in metal
+    assert "device float* values" in metal
     assert "constant uint& count" in metal
     assert "thread float& localValue" in metal
     assert "threadgroup Payload scratch;" in metal

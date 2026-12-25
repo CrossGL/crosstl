@@ -26,6 +26,7 @@ from .enum_utils import (
 from .generic_struct_utils import (
     generate_struct_constructor_expression,
 )
+from .hlsl_buffer_block_increments import metal_buffer_block_increment
 from .metal_comparison_signs import (
     metal_sign_matched_comparison_operands,
 )
@@ -256,6 +257,8 @@ class MetalExpressionFormMixin:
             if getattr(expr, "is_postfix", False):
                 return f"int({storage}{operator})"
             return f"int({operator}{storage})"
+        if operator in {"++", "--"}:
+            metal_buffer_block_increment(self, expr.operand)
         if operator == "&" and isinstance(expr.operand, ArrayAccessNode):
             element = self.metal_hlsl_layout_element_access(expr.operand)
             if element is not None and element[1]:

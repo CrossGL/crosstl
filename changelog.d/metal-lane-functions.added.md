@@ -1,0 +1,2 @@
+Metal's `quad_prefix_*`, `quad_broadcast_first`, `quad_is_first`, `quad_shuffle_and_fill_*` and `simd_shuffle_and_fill_down` translate to every language that can read another lane's value, `simd_shuffle_and_fill_up` also to WGSL, CUDA, HIP and Rust, and `quad_sum` to Slang and Rust. A WGSL entry point that names the subgroup size declares it once.
+SPIR-V's `WaveShuffleAndFillUp` takes the filling value from the upper lanes, as Metal does, and not from the calling lane.

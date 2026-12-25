@@ -488,6 +488,7 @@ class TypeReader:
 
     def __init__(self, program):
         self.functions, self.members = {}, {}
+        self._declarations = {}
         for name in (*_PROGRAM_LISTS, "structs"):
             for item in getattr(program, name, None) or []:
                 if isinstance(item, FunctionNode):
@@ -536,18 +537,21 @@ class TypeReader:
         return None
 
     def declared_type(self, name, caller):
-        found = {
-            vtype
-            for known, vtype in [
-                *map(_parameter, getattr(caller, "params", None) or []),
+        # The nodes are kept, not their types, which a pass may rewrite between two questions.
+        known = self._declarations.get(id(caller))
+        if known is None or known[0] is not caller:
+            by_name = {}
+            for item in [
+                *(getattr(caller, "params", None) or []),
                 *(
-                    _parameter(item)
-                    for item in _walk(getattr(caller, "body", None))
-                    if hasattr(item, "vtype")
+                    node
+                    for node in _walk(getattr(caller, "body", None))
+                    if hasattr(node, "vtype")
                 ),
-            ]
-            if known == name
-        }
+            ]:
+                by_name.setdefault(_parameter(item)[0], []).append(item)
+            known = self._declarations[id(caller)] = (caller, by_name)
+        found = {_parameter(item)[1] for item in known[1].get(name, ())}
         if len(found) != 1:
             return None
         vtype = found.pop().strip()

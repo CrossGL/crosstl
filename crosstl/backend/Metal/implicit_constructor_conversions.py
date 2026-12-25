@@ -1,4 +1,4 @@
-"""Implicit conversions through converting constructors outside declarations.
+"""Implicit conversions of classes outside declarations: through converting constructors, and of arguments to scalars.
 
 MSL is C++14: a non-explicit constructor of a class callable with one argument is a converting constructor
 ([class.conv.ctor]), and copy-initialization applies it wherever a value of another type initializes an object of
@@ -10,6 +10,9 @@ factory. This module applies the same conversion to the other copy-initializatio
 * the right operand of a simple assignment to a class object, which initializes the parameter of the implicitly
   declared copy assignment operator ([class.copy.assign], [over.ass]).
 
+An argument of a class with conversion operators initializes a scalar parameter through one of them
+([over.best.ics]/4, :mod:`.aggregate_scalar_conversions`).
+
 CrossGL structs have no constructors, so leaving ``take(v)`` or ``out[i] = v`` unconverted hands every generator a
 type mismatch. A struct that declares its own ``operator=`` assigns through that operator instead of the converting
 constructor; the importer does not lower member operators, so that assignment is refused.
@@ -19,6 +22,10 @@ from __future__ import annotations
 
 import re
 
+from .aggregate_scalar_conversions import (
+    passes_convertible_class,
+    render_aggregate_scalar_conversion,
+)
 from .MetalAst import InitializerListNode, VariableNode
 
 
@@ -133,14 +140,19 @@ def converting_constructor_argument(codegen, argument, parameter, is_main):
         parameter_type = referenced
     elif codegen.pointer_element_type(parameter_type) is not None:
         return None
-    return converting_constructor_value(codegen, parameter_type, argument, is_main)
+    return converting_constructor_value(
+        codegen, parameter_type, argument, is_main
+    ) or render_aggregate_scalar_conversion(
+        codegen, parameter_type, argument, "=", is_main
+    )
 
 
 def convert_user_call_arguments(codegen, function_name, expression, rendered, is_main):
     """Fill ``rendered`` with converted arguments of a resolved user function call.
 
     ``rendered`` maps argument indices to text the caller already produced; those indices are left alone. Only a
-    call whose overload set has a parameter of a class type with source constructors is resolved.
+    call whose overload set has a parameter of a class type with source constructors, or that passes a class with
+    conversion operators, is resolved.
     """
     candidates = codegen.metal_user_function_overloads(
         function_name, source_offset=codegen.alias_source_offset(expression)
@@ -149,7 +161,7 @@ def convert_user_call_arguments(codegen, function_name, expression, rendered, is
         _class_parameter_candidate(codegen, parameter)
         for candidate in candidates
         for parameter in getattr(candidate, "params", None) or []
-    ):
+    ) and not (candidates and passes_convertible_class(codegen, expression.args)):
         return
     selected = codegen.selected_metal_callable(expression) or _sole_candidate(
         codegen, candidates, expression

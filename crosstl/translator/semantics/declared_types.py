@@ -139,13 +139,29 @@ def _children(node):
     return iter(_child_list(node))
 
 
+# The child lists of the program's nodes by id, while :func:`shared_child_lists` keeps them.
+_CHILD_LISTS = ContextVar("crosstl_shared_child_lists", default=None)
+
+
+@contextmanager
+def shared_child_lists():
+    """Collect the children of each node once for all the checks in this context, which must not change the program."""
+    token = _CHILD_LISTS.set({})
+    try:
+        yield
+    finally:
+        _CHILD_LISTS.reset(token)
+
+
 def _nodes(program, skip=frozenset(), children_of=None):
     """Every node reachable from ``program``, type nodes included, each once, in a stable order.
 
     The nodes whose ids are in ``skip`` are left out with everything below them. ``children_of`` keeps the children of
     each visited node by its id, so that a second walk of the unchanged program does not collect them again.
     """
-    children_of = {} if children_of is None else children_of
+    if children_of is None:
+        shared = _CHILD_LISTS.get()
+        children_of = {} if shared is None else shared
     seen = set(skip)
     stack = [program]
     pop = stack.pop
@@ -568,7 +584,8 @@ def _refused_type_uses(program, target, entry_point):
     because those generators never emit them. A translation that selects ``entry_point`` skips the functions no
     stage entry reaches (:func:`entry_dropped_function_ids`).
     """
-    children_of = {}
+    children_of = _CHILD_LISTS.get()
+    children_of = {} if children_of is None else children_of
     declared, bounds, values, declared_values = _type_use_context(program, children_of)
     uses = []
     elements = []

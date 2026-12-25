@@ -97,6 +97,7 @@ from .rust_precise_arithmetic import (
     rust_precise_function,
 )
 from .rust_program_analysis import RustProgramAnalysisMixin
+from .rust_rectangular_matrices import rectangular_matrix_definitions
 from .rust_refusals import RustLoweringRefused
 from .rust_resource_attributes import RustResourceAttributeMixin
 from .rust_resource_bindings import free_identifier_names, referenced_identifier_names
@@ -380,6 +381,7 @@ class RustCodeGen(
         self.glsl_buffer_block_layouts = {}
         self.rust_resource_binding_cursors = {}
         self.rust_used_resource_bindings = {}
+        self.rust_split_blocks = frozenset()
         self.rust_emitted_binding_cursors = {}
         self.rust_used_emitted_bindings = set()
         self.rust_emitted_binding_by_node = {}
@@ -466,7 +468,8 @@ class RustCodeGen(
         rewrite_rust_gpu_lane_queries(ast)
         self.rust_current_program = ast
         code = self.refusals.run(self.generate_program, ast)
-        return glam_spelling(type_negative_literal_casts(code))
+        code = glam_spelling(type_negative_literal_casts(code))
+        return code + rectangular_matrix_definitions(code)
 
     def generate_program(self, ast):
         """Render the Rust program; refusals recorded on the way are raised by :meth:`generate`."""
@@ -498,6 +501,7 @@ class RustCodeGen(
         self.glsl_buffer_block_layouts = {}
         self.rust_resource_binding_cursors = {}
         self.rust_used_resource_bindings = {}
+        self.rust_split_blocks = frozenset()
         self.rust_emitted_binding_cursors = {}
         self.rust_used_emitted_bindings = set()
         self.rust_emitted_binding_by_node = {}

@@ -680,7 +680,7 @@ class MojoResourceCallMixin:
         if source_type is None:
             return "UInt32"
         arg_type = self.map_type(source_type)
-        if arg_type in {"Float32", "Int32", "UInt32"}:
+        if arg_type in MOJO_REINTERPRET_BUILTINS.values():
             return arg_type
         if self.vector_type_info(source_type) is not None:
             return arg_type

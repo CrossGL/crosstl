@@ -193,7 +193,9 @@ class RustReturnValueMixin:
             )
             self.apply_rust_output_arguments(func_name, args, generated_args)
             generated_args.extend(self.generate_captured_function_call_args(func_name))
-            return f"{self.rust_callable_name(callee)}({', '.join(generated_args)})"
+            return self.rust_output_call(
+                f"{self.rust_callable_name(callee)}({', '.join(generated_args)})"
+            )
 
         struct_constructor = self.generate_return_struct_new_call_with_typed_args(
             func_name,

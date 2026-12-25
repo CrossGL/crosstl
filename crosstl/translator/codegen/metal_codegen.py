@@ -2797,6 +2797,7 @@ class MetalCodeGen(
         wide_atomic = discarded_wide_atomic_call(self, expr)
         if wide_atomic is not None:
             return wide_atomic
+        expr = self.metal_matrix_builtins.step(expr) or expr
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
             return self.generate_assignment(expr)
         if is_comma_expression(expr):

@@ -1312,9 +1312,15 @@ class OpenGLMetalBuiltinMixin:
 
         if len(args) != 2:
             reject("invalid-arity")
-        if any(self.glsl_narrow_float_width(value) is not None for value in types):
-            reject("unsupported-narrow-remainder-profile")
-        infos = tuple(self.glsl_value_type_info(value) for value in types)
+        # Narrow values are held in binary32, and their remainder is exact there: a multiple of the smaller unit in the
+        # last place that is no larger than either operand is a value of their format too.
+        widths = tuple(self.glsl_narrow_float_width(value) for value in types)
+        infos = tuple(
+            self.glsl_value_type_info(
+                value if width is None else "float" if width == 1 else f"vec{width}"
+            )
+            for value, width in zip(types, widths)
+        )
         if any(info is None for info in infos):
             reject("unresolved-operand-type")
         if any(

@@ -34,7 +34,7 @@ from .scoped_walk import ScopedWalker
 __all__ = ["TARGETS", "store_row_major_constant_members_transposed"]
 
 # Targets that declare the members of every block, marked or not, as plain values.
-_PLAIN_VALUE_TARGETS = frozenset({"cuda", "hip", "mojo"})
+_PLAIN_VALUE_TARGETS = frozenset({"cuda", "hip", "mojo", "opencl"})
 TARGETS = _PLAIN_VALUE_TARGETS | {"metal"}
 
 _LAYOUT_ATTRIBUTES = frozenset({"row_major", "column_major"})

@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 52,
-        "endOffset": 1447,
+        "endLine": 55,
+        "endOffset": 1636,
         "file": "crosstl-out/opengl/reduce.glsl",
-        "length": 1447,
+        "length": 1636,
         "line": 1,
         "offset": 0
       },

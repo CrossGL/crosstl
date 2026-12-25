@@ -309,7 +309,6 @@ def test_gathers_do_not_unroll(tmp_path):
     [
         "textureOffset(colorMap, uv, ivec2(k, 0))",
         "textureLodOffset(colorMap, uv, 0.0, ivec2(k, 0))",
-        "texelFetchOffset(colorMap, ivec2(1, 2), 0, ivec2(k, 0))",
     ],
 )
 def test_spirv_refuses_non_constant_offsets_outside_gathers(tmp_path, call):

@@ -4,22 +4,38 @@ from __future__ import annotations
 
 import re
 
-from ..ast import NamedType
+from ..ast import ArrayAccessNode, MemberAccessNode, NamedType
 from ..semantics.buffer_references import (
     BufferReferenceUnsupportedError,
     is_buffer_reference,
 )
-from .glsl_block_layout import declared_buffer_layout
+from .buffer_member_layout import member_explicit_offset
+from .glsl_block_layout import declared_buffer_layout, member_explicit_alignment
 
 __all__ = [
+    "behind_buffer_reference",
     "buffer_reference_block_head",
     "buffer_reference_forward_declarations",
     "finish_buffer_reference_program",
     "holds_buffer_references",
+    "place_buffer_reference_member",
 ]
 
 _EXTENSION = "GL_EXT_buffer_reference"
 _MEMORY_QUALIFIERS = ("coherent", "volatile", "restrict", "readonly", "writeonly")
+
+
+def behind_buffer_reference(codegen, expression):
+    """Whether ``expression`` is memory a reference points at, which is not the memory that holds the reference."""
+    while isinstance(expression, (MemberAccessNode, ArrayAccessNode)):
+        if isinstance(expression, MemberAccessNode):
+            expression = expression.object
+            held = codegen.glsl_struct_node(codegen.expression_result_type(expression))
+            if is_buffer_reference(held):
+                return True
+        else:
+            expression = expression.array
+    return False
 
 
 def buffer_reference_block_head(codegen, struct):
@@ -42,6 +58,20 @@ def buffer_reference_block_head(codegen, struct):
     qualifiers = [name for name in _MEMORY_QUALIFIERS if name in attributes]
     name = codegen.glsl_type_identifier_name(struct.name)
     return " ".join([f"layout({', '.join(layouts)})", *qualifiers, "buffer", name])
+
+
+def place_buffer_reference_member(member, declaration):
+    """``declaration`` with the offset and alignment the member of a block states (GLSL 4.60 section 4.4.5)."""
+    placed = {
+        "offset": member_explicit_offset(member),
+        "align": member_explicit_alignment(member),
+    }
+    layout = ", ".join(f"{name} = {n}" for name, n in placed.items() if n is not None)
+    if not layout:
+        return declaration
+    text = declaration.lstrip()
+    indent = declaration[: len(declaration) - len(text)]
+    return f"{indent}layout({layout}) {text}"
 
 
 def buffer_reference_forward_declarations(codegen, structs):
@@ -86,6 +116,8 @@ def finish_buffer_reference_program(code):
     needed = [_EXTENSION]
     if re.search(r"layout\(buffer_reference, scalar", code):
         needed.append("GL_EXT_scalar_block_layout")
+    if re.search(r"\buvec2\b", code):  # the two words of an address
+        needed.append("GL_EXT_buffer_reference_uvec2")
     lines = "".join(
         f"#extension {name} : require\n"
         for name in needed

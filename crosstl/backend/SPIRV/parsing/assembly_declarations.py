@@ -1,6 +1,7 @@
 """SPIR-V assembly module declarations in the SPIR-V parser: capabilities, debug names, annotations, entry
 points and execution modes, type declarations, constants and module variables."""
 
+from ..device_pointer_import import DEVICE_REFERENCE
 from ..float_encodings import check_float_encoding
 
 
@@ -200,6 +201,12 @@ class VulkanAssemblyDeclarationMixin:
                 "kind": "pointer",
                 "storage_class": operands[0],
                 "type_id": operands[1],
+            }
+        elif result_id and opcode == DEVICE_REFERENCE:
+            types[result_id] = {
+                "kind": "device_reference",
+                "storage_class": "PhysicalStorageBuffer",
+                "type_id": operands[0],
             }
         elif result_id and opcode == "OpTypeFunction" and operands:
             types[result_id] = {

@@ -381,8 +381,9 @@ def fold_binding_constants(program, target) -> int:
     changed = 0
     declarations = {
         id(node)
-        for node in (getattr(program, "constants", None) or [])
-        + (getattr(program, "global_variables", None) or [])
+        for node in (getattr(program, "constants", None) or []) + (
+            getattr(program, "global_variables", None) or []
+        )
     }
     for node in _walk(program):
         for attribute in getattr(node, "attributes", None) or []:

@@ -237,14 +237,12 @@ class RustOperatorMixin:
     def generate_glam_matrix_vector_product(
         self, left_expr, right_expr, left_type, right_type, plan
     ):
-        """``M * v`` and ``v * M`` with glam's square matrices: ``v * M`` is ``transpose(M) * v``."""
+        """``M * v`` and ``v * M`` in glam's spelling: ``v * M`` is ``transpose(M) * v``."""
         matrix_type = left_type if plan["matrix_on_left"] else right_type
         vector_type = right_type if plan["matrix_on_left"] else left_type
         matrix_info = self.matrix_type_info(matrix_type)
         vector_info = self.vector_type_info(vector_type)
         if matrix_info is None or vector_info is None:
-            return None
-        if matrix_info["columns"] != matrix_info["rows"]:
             return None
         matrix_scalar = self.normalize_scalar_type(matrix_info["component_type"])
         if matrix_scalar != self.normalize_scalar_type(vector_info["component_type"]):
@@ -263,8 +261,8 @@ class RustOperatorMixin:
             return None
         left_info = self.matrix_type_info(left_type)
         right_info = self.matrix_type_info(right_type)
-        if left_info == right_info and left_info["columns"] == left_info["rows"]:
-            # glam multiplies two square matrices of one type (OpMatrixTimesMatrix).
+        if left_info["component_type"] == right_info["component_type"]:
+            # glam multiplies square matrices, and rust_rectangular_matrices defines the other products.
             return (
                 f"({self.generate_expression(left_expr)} * "
                 f"{self.generate_expression(right_expr)})"

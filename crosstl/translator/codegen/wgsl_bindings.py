@@ -4,6 +4,7 @@ import re
 
 from ..ast import IdentifierNode
 from ..refusals import WGSLRefusal
+from .dual_source_outputs import blend_source
 from .entry_resources import resources_meet, resources_of_different_entries
 from .stage_io_semantic_locations import semantic_location as shared_semantic_location
 from .wgsl_entry_resources import (
@@ -37,6 +38,11 @@ class WGSLBindingMixin:
 
     def wgsl_attributes(self, attributes, direction="generic"):
         rendered = []
+        # HLSL and Slang members have a semantic beside their explicit location, which comes first.
+        placed = any(
+            self.semantic_key(getattr(attr, "name", attr)) == "location"
+            for attr in attributes or []
+        )
         for attr in attributes or []:
             semantic = str(getattr(attr, "name", attr))
             explicit_attribute = self.explicit_wgsl_attribute(attr, semantic)
@@ -51,9 +57,15 @@ class WGSLBindingMixin:
                 continue
 
             location = self.attribute_location(attr, semantic, direction)
-            if location is not None:
+            if location is not None and not placed:
                 rendered.append(f"@location({location})")
 
+        if (
+            self._blends_two_sources
+            and direction == "target"
+            and any(text.startswith("@location(") for text in rendered)
+        ):
+            rendered.append(f"@blend_src({blend_source(attributes)})")
         return " ".join(rendered)
 
     def explicit_wgsl_attribute(self, attr, name):

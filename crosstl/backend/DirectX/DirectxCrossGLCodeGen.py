@@ -65,6 +65,7 @@ from .import_tables import (
 )
 from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
 from .namespaces import resolve_namespaces
+from .overlapping_semantics import HLSLOverlappingSemanticMixin
 from .precise_arithmetic import HLSLPreciseArithmeticMixin
 from .push_constant_offsets import member_offsets as push_constant_member_offsets
 from .raw_gather_textures import collect_raw_gather_texture_declaration_ids
@@ -137,6 +138,7 @@ class HLSLToCrossGLConverter(
     HLSLUnormStoreRoundingMixin,
     HLSLStructMethodCallMixin,
     HLSLStageStructParameterMixin,
+    HLSLOverlappingSemanticMixin,
     HLSLTexelAccessMixin,
     HLSLTexelBufferMixin,
     HLSLTrigonometricReductionMixin,
@@ -700,6 +702,9 @@ class HLSLToCrossGLConverter(
         # Calls of namespaced functions name their function only now.
         lower_default_arguments(ast)
         instantiate_templates(ast, self.refuse_import)
+        self.stage_structure_program = ast
+        self.program_has_doubles = getattr(ast, "names_doubles", False)
+        self.overlapping_semantic_locations = None
 
     def generate_store_helpers(self):
         """The functions that write matrix rows and byte-address structures."""

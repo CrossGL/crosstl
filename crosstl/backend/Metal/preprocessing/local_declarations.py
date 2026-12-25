@@ -1214,7 +1214,8 @@ class MetalLocalDeclarationMixin:
         lhs, default, initializer_style = self._split_data_member_initializer(
             declaration
         )
-        lhs = lhs.strip()
+        # ``constant T* p [[id(1)]]``: the attribute is not part of the type or an array extent.
+        lhs = self._strip_trailing_metal_attributes(lhs.strip())
         # Peel trailing array extents (`data[N][M]`) off the declarator.
         array_suffix = ""
         while lhs.endswith("]"):

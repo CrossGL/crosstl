@@ -95,6 +95,11 @@ from crosstl.backend.Metal.variable_templates import (
     materialize_value_variable_templates,
 )
 from crosstl.glsl_builtins import GLSL_BUILTIN_INT_LIMITS
+from crosstl.integral_literals import (
+    CFamilyIntegralLiteralError,
+    parse_c_family_integral_expression,
+    parse_c_family_integral_literal,
+)
 from crosstl.project import preprocessed_locations
 from crosstl.project.directx_toolchain import (
     directx_target_profiles_for_source,
@@ -123,14 +128,14 @@ from crosstl.project.dispatch_planning import (
     plan_dispatch_artifacts,
 )
 from crosstl.project.glsl_entry_split import host_sizes_unit, per_entry_split
+from crosstl.project.helper_specializations import (
+    helper_specialization_reasons,
+    recorded_helper_specializations,
+)
 from crosstl.project.host_reflection import (
     empty_host_interface_record,
     host_interface_record,
     reflect_target_host_interface,
-)
-from crosstl.project.integral_literals import (
-    CFamilyIntegralLiteralError,
-    parse_c_family_integral_literal,
 )
 from crosstl.project.metal_declaration_scopes import (
     DeclarationScan,
@@ -247,6 +252,9 @@ from crosstl.translator.semantics.declared_identifiers import (
     deferring_undeclared_identifier_refusals,
     generate_refusing_undeclared_identifiers,
     recorded_undeclared_identifier,
+)
+from crosstl.translator.semantics.immediate_parameters import (
+    recording_helper_specializations,
 )
 from crosstl.translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
@@ -1937,6 +1945,7 @@ REPORT_ARTIFACT_FIELDS = frozenset(
         "templateMaterialization",
         "requiredCapabilities",
         "bfloat16Lowering",
+        "helperSpecializations",
         "entryPoint",
         "execution",
         "dispatchArtifact",
@@ -14325,6 +14334,7 @@ def _expand_metal_without_template_materialization(
         file_path=file_path,
     )
     processed = preprocessor.lower_library_spellings(processed)
+    processed = preprocessor.lower_template_spellings(processed)
     return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
 
@@ -25995,7 +26005,7 @@ def _specialization_id_value(
             parsed_value = value
         else:
             try:
-                parsed_value = parse_c_family_integral_literal(spelling)
+                parsed_value = parse_c_family_integral_expression(spelling)
             except CFamilyIntegralLiteralError as exc:
                 signed_value = None
                 if exc.reason == "negative":
@@ -26011,7 +26021,7 @@ def _specialization_id_value(
             else str(value).strip()
         )
         try:
-            parsed_value = parse_c_family_integral_literal(spelling)
+            parsed_value = parse_c_family_integral_expression(spelling)
         except CFamilyIntegralLiteralError as exc:
             signed_value = None
             if exc.reason == "negative":
@@ -26139,7 +26149,7 @@ def _specialization_source_attributes(
     attributes: list[tuple[int, int, str, str]] = []
     attribute_pattern = re.compile(
         r"\b(?P<name>function_constant|constant_id)\s*\(\s*"
-        r"(?P<spelling>[^)]*?)\s*\)",
+        r"(?P<spelling>(?:[^()]|\((?:[^()]|\([^()]*\))*\))*?)\s*\)",
         re.IGNORECASE,
     )
     for match in attribute_pattern.finditer(statement):
@@ -26152,7 +26162,9 @@ def _specialization_source_attributes(
             )
         )
 
-    layout_pattern = re.compile(r"\blayout\s*\((?P<body>[^)]*)\)", re.IGNORECASE)
+    layout_pattern = re.compile(
+        r"\blayout\s*\((?P<body>(?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)", re.IGNORECASE
+    )
     assignment_pattern = re.compile(
         r"\bconstant_id\s*=\s*(?P<spelling>[^,]*?)(?=\s*(?:,|$))",
         re.IGNORECASE,
@@ -26226,6 +26238,17 @@ def _specialization_attributes_with_source_spelling(
             source_spelling=source_spelling,
             maximum_id=attribute.maximum_id,
         )
+        if (
+            parsed.reason in ("unsupported-expression", "invalid-literal")
+            and attribute.constant_id is not None
+        ):
+            # The source names a macro, whose value the parsed program has.
+            parsed = replace(
+                parsed,
+                constant_id=attribute.constant_id,
+                reason=None,
+                parsed_value=attribute.parsed_value,
+            )
         values.append(
             _ProjectSpecializationAttribute(
                 name=attribute.name,
@@ -26278,8 +26301,8 @@ def _specialization_invalid_id_message(
         )
     if reason == "unsupported-expression":
         return (
-            f"Specialization constant '{name}' id {rendered} must be one C-family "
-            "integral literal; constant expressions are not supported."
+            f"Specialization constant '{name}' id {rendered} must be an integer constant "
+            "expression of literals and macros."
         )
     if reason == "conflicting-ids":
         return f"Specialization constant '{name}' carries conflicting numeric ids."
@@ -27430,6 +27453,8 @@ def _crossgl_ast_for_project_target(
             raise ValueError(
                 f"Reverse translation not supported for source backend {source_backend}"
             )
+        if source_backend == "slang":
+            reverse_codegen.target = normalize_backend_name(target) or target
         intermediate = reverse_codegen.generate(source_ast)
 
     ast = cgl_spec.parse(
@@ -28826,6 +28851,7 @@ def _finalize_project_generated_artifact(
     source_entry_point: str | None = None,
     report_output_path: Path | None = None,
     undeclared_identifier_refusal: Exception | None = None,
+    helper_specializations: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[list[dict[str, Any]], list[ProjectDiagnostic]]:
     report_output_path = report_output_path or output_path
     header = frozen_specialization_header(artifact.get("specializationConstants", []))
@@ -28853,6 +28879,10 @@ def _finalize_project_generated_artifact(
         # Generation succeeded on a name the program never declares; no scan above named a construct instead.
         raise undeclared_identifier_refusal
 
+    if helper_specializations:
+        artifact["helperSpecializations"] = [
+            copy.deepcopy(dict(record)) for record in helper_specializations
+        ]
     if source_entry_point is not None:
         reflected = reflect_target_host_interface(output_path, target=target)
         # Without an interface reader the artifact keeps its planned names. WGSL output names an entry itself.
@@ -30210,6 +30240,11 @@ def _translate_project_impl(
                                                     crossgl_ast
                                                 )
                                             ),
+                                            helper_specializations=(
+                                                recorded_helper_specializations(
+                                                    crossgl_ast
+                                                )
+                                            ),
                                         )
                                     )
                                     artifact_records.extend(records)
@@ -30351,11 +30386,16 @@ def _translate_project_impl(
                         undeclared_identifier_refusal = recorded_undeclared_identifier(
                             crossgl_ast
                         )
+                        helper_specializations = recorded_helper_specializations(
+                            crossgl_ast
+                        )
                     else:
-                        with deferring_undeclared_identifier_refusals() as deferred:
-                            generated_source = translate(
-                                str(translation_input_path), **translate_kwargs
-                            )
+                        with recording_helper_specializations() as copies:
+                            with deferring_undeclared_identifier_refusals() as deferred:
+                                generated_source = translate(
+                                    str(translation_input_path), **translate_kwargs
+                                )
+                        helper_specializations = copies
                         undeclared_identifier_refusal = next(iter(deferred), None)
                     if not generated_records_finalized:
                         artifact_records, generated_diagnostics = (
@@ -30371,6 +30411,7 @@ def _translate_project_impl(
                                 undeclared_identifier_refusal=(
                                     undeclared_identifier_refusal
                                 ),
+                                helper_specializations=helper_specializations,
                             )
                         )
                         staged_artifact_paths.update(
@@ -58066,7 +58107,10 @@ def _report_contract_diagnostics(path: Path, report: Any) -> list[ProjectDiagnos
                     )
                 )
             reasons.extend(
-                _artifact_bfloat16_lowering_contract_reasons(index, artifact)
+                [
+                    *_artifact_bfloat16_lowering_contract_reasons(index, artifact),
+                    *helper_specialization_reasons(index, artifact),
+                ]
             )
             if isinstance(project, Mapping):
                 reasons.extend(

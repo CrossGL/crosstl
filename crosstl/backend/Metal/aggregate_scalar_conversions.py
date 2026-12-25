@@ -1,10 +1,11 @@
-"""Implicit conversions from a Metal aggregate to a scalar through its conversion operator.
+"""Conversions from a Metal aggregate to a scalar through its conversion operators.
 
-Copy-initializing, assigning or returning a scalar from a class value calls the class's non-explicit conversion
+Copy-initializing, assigning, passing or returning a scalar from a class value calls the class's non-explicit conversion
 function and then applies a standard conversion to the destination type ([dcl.init.general]/16.7,
 [class.conv.fct]). A compound assignment ``x op= y`` behaves as ``x = x op y``, so a class operand of a built-in
 ``op`` is converted the same way ([expr.ass]/6, [over.built]), and ``p += y`` on a pointer needs an integral ``y``
-([expr.add]). Struct-member lowering turns each conversion operator into a free helper named
+([expr.add]). A condition, and an operand of ``!``, ``&&`` or ``||``, converts to ``bool`` ([conv]/4), a subscript and
+the operand of a unary operator through the only conversion there is. Struct-member lowering turns each conversion operator into a free helper named
 ``Struct__operator_<type>`` (``metal_lowered_readonly_scalar_conversion``). These functions find that helper for an
 operand whose type is an aggregate and return the rendered call, so code generators receive a scalar instead of
 the aggregate.
@@ -12,9 +13,17 @@ the aggregate.
 
 from __future__ import annotations
 
+import re
+
 from ...translator.structure_conversions import (
     registered_structure_conversion_for_identity,
 )
+from .MetalAst import BinaryOpNode, UnaryOpNode
+
+# Struct-member lowering marks the receiver of an operator that it wrote out of a conversion template, and of one that
+# only a condition or a cast calls.
+DEDUCED_CONVERSION = "crosstl_deduced_conversion"
+EXPLICIT_CONVERSION = "crosstl_explicit_conversion"
 
 _COMPOUND_SCALAR_OPERATORS = {
     "+=",
@@ -64,8 +73,8 @@ def aggregate_scalar_conversion(codegen, target_type, value, operator="="):
     """Return ``(helper, converted_type)`` when ``value`` converts to ``target_type``.
 
     ``operator`` is ``=`` for initialization, assignment and return, or a compound assignment operator. The value
-    must have an aggregate type with exactly one readonly scalar conversion helper, and the destination must be a
-    scalar, or a pointer for ``+=`` and ``-=`` with an integral converted type.
+    must have an aggregate type with one readonly scalar conversion helper, or with one that gives the destination's
+    type, and the destination must be a scalar, or a pointer for ``+=`` and ``-=`` with an integral converted type.
     """
     if not target_type or value is None:
         return None
@@ -96,13 +105,49 @@ def aggregate_scalar_conversion(codegen, target_type, value, operator="="):
     if resolved_value not in codegen.struct_member_types:
         return None
     destination_is_pointer = not destination_is_scalar
-    conversion = codegen.metal_lowered_readonly_scalar_conversion(value_type)
-    if conversion is None:
+    candidates = _implicit(codegen, value_type)
+    if len(candidates) > 1 and operator == "=":
+        found = _exact_conversions(codegen, candidates, target_value)
+        if len(found) != 1:
+            _refuse_ambiguous(codegen, target_value, value_type, candidates, value)
+        candidates = found
+    if len(candidates) != 1:
         return None
-    helper, converted_type = conversion
+    helper, converted_type = candidates[0]
     if destination_is_pointer and not _integral_scalar_type(codegen, converted_type):
         return None
     return helper, converted_type
+
+
+def _implicit(codegen, value_type):
+    """The conversions of ``value_type`` to scalars that need no cast."""
+    return [
+        candidate
+        for candidate in codegen.metal_lowered_readonly_scalar_conversions(value_type)
+        if not getattr(candidate[0], "is_explicit_conversion", False)
+    ]
+
+
+def _refuse_ambiguous(codegen, target_type, value_type, candidates, value):
+    from .MetalCrossGLCodeGen import MetalSourceOverloadResolutionError
+
+    raise MetalSourceOverloadResolutionError(
+        str(target_type),
+        [str(value_type)],
+        [str(getattr(function, "name", "")) for function, _result in candidates],
+        "the aggregate has several readonly scalar conversions and none returns the target type exactly",
+        getattr(value, "source_location", None),
+    )
+
+
+def _exact_conversions(codegen, candidates, target_type):
+    """The ``candidates`` that return exactly ``target_type``."""
+    identity = codegen.metal_source_overload_type_identity(target_type)
+    return [
+        candidate
+        for candidate in candidates
+        if codegen.metal_source_overload_type_identity(candidate[1]) == identity
+    ]
 
 
 def render_aggregate_scalar_conversion(
@@ -145,6 +190,55 @@ _BUILTIN_BINARY_OPERATORS = {
 }
 
 
+def _aggregate_conversions(codegen, expression):
+    """The scalar conversion helper of each operand, or ``None`` unless both operands are convertible aggregates."""
+    conversions = []
+    for operand in (expression.left, expression.right):
+        metal_type = codegen.metal_source_overload_value_type(
+            codegen.expression_metal_type(operand)
+        )
+        if (
+            metal_type is None
+            or codegen.normalized_metal_type(codegen.resolve_type_alias(metal_type))
+            not in codegen.struct_member_types
+        ):
+            return None
+        conversion = codegen.metal_lowered_readonly_scalar_conversion(metal_type)
+        if conversion is None:
+            return None
+        conversions.append(conversion)
+    return conversions
+
+
+def render_converted_aggregate_comparison(codegen, expression, is_main) -> str | None:
+    """``a == b`` for two aggregates that convert to scalars, in a program without a ``==`` of its own.
+
+    With no source operator, the built-in comparison of the converted values is the only candidate
+    ([over.match.oper]/3, [over.built]). ``None`` when the program declares the operator for any type.
+    """
+    label = codegen.metal_free_operator_helper_labels.get(expression.op)
+    if (
+        expression.op not in {"==", "!=", "<", "<=", ">", ">="}
+        or expression.op in codegen.unread_operators
+        or any(
+            name.startswith(f"{codegen.metal_free_operator_helper_prefix}{label}__")
+            for name in codegen.user_function_overloads_by_name
+        )
+    ):
+        return None
+    conversions = _aggregate_conversions(codegen, expression)
+    if conversions is None:
+        return None
+    left, right = (
+        f"{codegen.sanitize_identifier(codegen.function_output_name(helper))}"
+        f"({codegen.generate_expression(operand, is_main)})"
+        for operand, (helper, _type) in zip(
+            (expression.left, expression.right), conversions
+        )
+    )
+    return f"{left} {expression.op} {right}"
+
+
 def refuse_aggregate_builtin_operation(codegen, expression, source_location=None):
     """Raise when a built-in operator would be emitted for two convertible aggregates.
 
@@ -156,19 +250,12 @@ def refuse_aggregate_builtin_operation(codegen, expression, source_location=None
     """
     if expression.op not in _BUILTIN_BINARY_OPERATORS:
         return
+    if _aggregate_conversions(codegen, expression) is None:
+        return
     types = [
         codegen.metal_source_overload_value_type(codegen.expression_metal_type(operand))
         for operand in (expression.left, expression.right)
     ]
-    if any(metal_type is None for metal_type in types):
-        return
-    if not all(
-        codegen.normalized_metal_type(codegen.resolve_type_alias(metal_type))
-        in codegen.struct_member_types
-        and codegen.metal_lowered_readonly_scalar_conversion(metal_type) is not None
-        for metal_type in types
-    ):
-        return
     from .MetalCrossGLCodeGen import MetalSourceOverloadResolutionError
 
     raise MetalSourceOverloadResolutionError(
@@ -233,12 +320,7 @@ def render_explicit_aggregate_scalar_conversion(
     if not candidates and _registered_structure_value(codegen, value_type):
         return None
     target_identity = codegen.metal_source_overload_type_identity(target_value)
-    exact = [
-        candidate
-        for candidate in candidates
-        if codegen.metal_source_overload_type_identity(candidate[1]) == target_identity
-    ]
-    selected = exact or candidates
+    selected = _exact_conversions(codegen, candidates, target_value) or candidates
     if len(selected) != 1:
         from .MetalCrossGLCodeGen import MetalSourceOverloadResolutionError
 
@@ -260,3 +342,103 @@ def render_explicit_aggregate_scalar_conversion(
     if codegen.metal_source_overload_type_identity(converted_type) != target_identity:
         rendered = f"{codegen.map_type(target_value)}({rendered})"
     return rendered
+
+
+_TRUTH_VALUES = {"==", "!=", "<", "<=", ">", ">=", "&&", "||"}
+
+
+def _names_value(expression) -> bool:
+    """Whether ``expression`` may have a class type: a comparison, a negation or a literal has not."""
+    if isinstance(expression, BinaryOpNode):
+        return expression.op not in _TRUTH_VALUES
+    if isinstance(expression, UnaryOpNode):
+        return expression.op == "*"
+    return not isinstance(expression, str)
+
+
+def render_condition(codegen, expression, is_main) -> str | None:
+    """``expression``, a value of a class with conversion operators, contextually converted to ``bool``, or ``None``."""
+    if expression is None or not _names_value(expression):
+        return None
+    return render_explicit_aggregate_scalar_conversion(
+        codegen,
+        "bool",
+        [expression],
+        is_main,
+        getattr(expression, "source_location", None),
+    )
+
+
+def generate_condition(codegen, expression, is_main) -> str:
+    """``expression`` where the source needs a truth value."""
+    converted = render_condition(codegen, expression, is_main)
+    if converted is not None:
+        return converted
+    return codegen.generate_expression(expression, is_main)
+
+
+def render_converted_operand(codegen, expression, is_main) -> str | None:
+    """``expression``, the operand of a unary operator or a subscript, through the only implicit scalar conversion of its
+    class, or ``None``.
+    """
+    if expression is None or not _names_value(expression):
+        return None
+    try:
+        value_type = codegen.expression_metal_type(expression)
+    except ValueError:
+        return None
+    if value_type is None:
+        return None
+    conversion = codegen.metal_lowered_readonly_scalar_conversion(value_type)
+    if conversion is None:
+        return None
+    name = codegen.sanitize_identifier(codegen.function_output_name(conversion[0]))
+    return f"{name}({codegen.generate_expression(expression, is_main)})"
+
+
+def passes_convertible_class(codegen, arguments) -> bool:
+    """Whether one of ``arguments`` has a class type with a conversion operator to a scalar."""
+    if not codegen.converts_classes:
+        return False
+    for argument in arguments:
+        if not _names_value(argument):
+            continue
+        try:
+            value_type = codegen.expression_metal_type(argument)
+        except ValueError:
+            continue
+        if value_type and codegen.metal_lowered_readonly_scalar_conversions(value_type):
+            return True
+    return False
+
+
+def mark_conversion_operators(functions):
+    """Take the marks of the conversion operators off their receivers and note them on the functions."""
+    for function in functions:
+        parameters = getattr(function, "params", None) or []
+        attributes = getattr(parameters[0], "attributes", None) if parameters else None
+        names = {getattr(attribute, "name", None) for attribute in attributes or []}
+        if names.isdisjoint({DEDUCED_CONVERSION, EXPLICIT_CONVERSION}):
+            continue
+        parameters[0].attributes = [
+            attribute
+            for attribute in attributes
+            if getattr(attribute, "name", None)
+            not in {DEDUCED_CONVERSION, EXPLICIT_CONVERSION}
+        ]
+        function.is_deduced_conversion = DEDUCED_CONVERSION in names
+        function.is_explicit_conversion = EXPLICIT_CONVERSION in names
+
+
+def drop_unused_conversions(code, written):
+    """``code`` without the functions of ``written``, output name to text, that nothing else in it names."""
+    while True:
+        unused = [
+            name
+            for name in written
+            if len(re.findall(rf"\b{re.escape(name)}\b", code)) == 1
+        ]
+        if not unused:
+            return code
+        for name in unused:
+            code = code.replace(written.pop(name), "", 1)
