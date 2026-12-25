@@ -750,6 +750,14 @@ bytes, which every Vulkan and WebGPU device has. HLSL output sizes the memory by
 ``static const int`` of that name, whose value the host replaces when it compiles
 the shader, up to the 32,768 bytes of a Direct3D thread group.
 
+A Metal kernel can ask whether the host bound one buffer to two of its arguments,
+as ``src1 != src0`` does in llama.cpp to tell whether a mask was given. The
+languages without addresses read the answer from a boolean specialization
+constant, ``softmax_src1_is_src0`` for ``src1 != src0`` or ``src1 == src0`` of
+``softmax``, which the host sets to true when it binds the same memory to both.
+It has no default: HLSL output does not compile, and a WebGPU pipeline is not
+created, until the host gives it a value.
+
 DirectX can package several materialized compute entries in one HLSL artifact.
 Each exported entry receives its own ``numthreads`` declaration and retains its
 source, materialized, and target entry identities. Standard OpenGL GLSL exposes

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..aliased_references import point_aliased_references
+from ..buffer_identity import ask_host_for_buffer_identity
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
     convert_signed_builtin_outputs,
@@ -94,6 +95,7 @@ def run(program, report, entry_point=None) -> None:
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
     declare_host_threadgroup_memory(program, report.target, report.source)
+    ask_host_for_buffer_identity(program, report.target)
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
     split_pointer_members(program, report.target, report.source)

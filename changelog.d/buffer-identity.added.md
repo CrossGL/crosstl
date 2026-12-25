@@ -1,0 +1,1 @@
+Metal kernels that ask whether two arguments are one buffer, as llama.cpp's softmax does, translate to HLSL, GLSL, SPIR-V, WGSL, Slang and Rust. The host gives the answer in a specialization constant.

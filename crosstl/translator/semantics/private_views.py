@@ -622,7 +622,9 @@ def _nodes(root):
 
 
 def _has_casts(function):
-    return any(isinstance(n, A.PointerReinterpretNode) for n in _nodes(function.body))
+    return function.body is not None and any(
+        isinstance(n, A.PointerReinterpretNode) for n in _nodes(function.body)
+    )
 
 
 def _private_names(function):
