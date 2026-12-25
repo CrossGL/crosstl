@@ -6,17 +6,14 @@ free function, and that each type, function and identifier a body names exists.
 
 from __future__ import annotations
 
+from .. import declared_types
 from ..atomic_counter_buffers import lower_atomic_counters
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
 from ..block_parameters import specialize_block_parameters
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
-from ..declared_types import (
-    refuse_undeclared_types,
-    shared_child_lists,
-    shared_dead_functions,
-)
+from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
@@ -71,7 +68,7 @@ def run(program, report, entry_point=None) -> None:
     lower_bit_reinterpretations(program, report.target)
     # These passes do not change what is reachable in the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
-        with shared_child_lists():
+        with declared_types.shared_child_lists():
             refuse_undeclared_types(program, report.target, entry_point)
             record_undeclared_identifiers(program, report.target, entry_point)
             refuse_undeclared_functions(program, report.target, entry_point)
