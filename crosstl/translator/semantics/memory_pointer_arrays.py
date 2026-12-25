@@ -23,7 +23,7 @@ import copy
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from .compute_entry_values import _global_names, _unique
-from .hub_types import call_name
+from .hub_types import call_name, type_from_node
 from .memory_places import is_zero_literal, literal_int
 from .rewrite import call, child_slots, get_child, is_pure, set_child
 
@@ -107,12 +107,44 @@ def _terms(value):
     return value, total
 
 
+def _unit(pointer):
+    """The bytes of the scalars or vectors that the type ``pointer`` points to, or ``None``."""
+    pointee = type_from_node(pointer.pointee_type) if pointer else None
+    if pointee is None or pointee.kind == "b" or pointee.lanes == 3:
+        return None
+    return pointee.bits // 8 * pointee.lanes
+
+
+def _within(base, offset, fixed):
+    """``((cast)(root + inner)) + offset`` as an offset from ``root``, in the elements that ``root`` points to."""
+    while isinstance(base, A.PointerReinterpretNode):
+        root, inner = _terms(base.expression)
+        if inner is None:
+            break
+        if isinstance(root, A.PointerReinterpretNode):
+            below = root.target_type
+        elif isinstance(root, A.IdentifierNode) and root.name in fixed:
+            below = _buffer_pointer(fixed[root.name])
+        else:
+            break
+        size, unit = _unit(base.target_type), _unit(below)
+        if not size or not unit or size % unit:
+            break
+        if offset is not None:
+            if size != unit:
+                scale = A.LiteralNode(size // unit, A.PrimitiveType("int"))
+                offset = A.BinaryOpNode(offset, "*", scale)
+            inner = A.BinaryOpNode(inner, "+", offset)
+        base, offset = root, inner
+    return base, offset
+
+
 def _split(value, fixed):
     """``(cast, base, offset, step)`` of a pointer ``(cast)(base + offset) + step``, or ``None``."""
     cast, (base, offset), step = None, _terms(value), None
     if isinstance(base, A.PointerReinterpretNode):
         cast, step = base.target_type, offset
-        base, offset = _terms(base.expression)
+        base, offset = _within(*_terms(base.expression), fixed)
     root = base.expression if isinstance(base, A.PointerReinterpretNode) else base
     if not isinstance(root, A.IdentifierNode) or root.name not in fixed:
         return None

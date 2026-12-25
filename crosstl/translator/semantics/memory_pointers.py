@@ -1300,9 +1300,7 @@ def _declare_globally(lowering, info, name):
             parameter not in resources and _is_resource(parameter)
             for parameter in function.parameters
         ):
-            if not lowering.viewed:
-                # The remaining resource parameters would be numbered after the globals.
-                raise _Unlowerable(name)
+            # A resource that stays a parameter would be numbered after the globals.
             resources = [
                 p for p in function.parameters if p in resources or _is_resource(p)
             ]
