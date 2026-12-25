@@ -269,6 +269,33 @@ def test_a_number_of_the_host_divides_no_warp(tmp_path, target):
     assert "__shfl" not in _translate(tmp_path, target, NESTED)
 
 
+MATCH = """
+__global__ void k(const float* in, unsigned* out) {
+  float v = in[threadIdx.x];
+  out[threadIdx.x] = __match_any_sync(0xffffffff, v);
+}
+"""
+
+
+@pytest.mark.parametrize("target", sorted(VALUE_TARGETS))
+def test_numbers_match_by_their_bits(tmp_path, target):
+    values = [0.5 * (i % 5) for i in range(64)]
+    result = kernel_values(
+        tmp_path,
+        MATCH,
+        target,
+        [("f", values), ("I", [0] * 64)],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [64, 1, 1]},
+    )
+    warps = [i // 32 * 32 for i in range(64)]
+    assert result[1] == [
+        sum(1 << lane for lane in range(32) if values[warp + lane] == values[i])
+        for i, warp in enumerate(warps)
+    ]
+
+
 LARGEST = """
 __global__ void k(const {type}* in, {type}* out) {{
   int i = threadIdx.x;

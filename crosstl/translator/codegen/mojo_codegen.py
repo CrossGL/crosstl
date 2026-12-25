@@ -312,6 +312,8 @@ class MojoCodeGen(
         self.mojo_resource_binding_cursors = {}
         self.mojo_source_resource_bindings = {}
         self.mojo_used_resource_bindings = {}
+        self.mojo_resource_owners = {}
+        self.mojo_resource_owner = None
         self.mojo_resource_binding_initializers = {}
         self.required_resource_types = set()
         self.required_resource_sample_types = set()
@@ -642,6 +644,8 @@ class MojoCodeGen(
         self.mojo_resource_binding_cursors = {}
         self.mojo_source_resource_bindings = {}
         self.mojo_used_resource_bindings = {}
+        self.mojo_resource_owners = {}
+        self.mojo_resource_owner = None
         self.mojo_resource_binding_initializers = {}
         self.required_resource_types = set()
         self.required_resource_sample_types = set()

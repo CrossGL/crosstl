@@ -289,7 +289,13 @@ class CudaBufferCallMixin:
         compare_kinds = {*word_kinds, "float"}
         add_kinds = {*word_kinds, "float"}
         operations = {
-            "atomicAdd": ("atomicAdd", 2, add_kinds, "int/uint/i64/u64/float"),
+            # The addition also takes a double, and in cuda_fp16.h a __half.
+            "atomicAdd": (
+                "atomicAdd",
+                2,
+                {*add_kinds, "double", "half"},
+                "int/uint/i64/u64/float/double/half",
+            ),
             "atomicSub": ("atomicSub", 2, {*integer_kinds, "float"}, "int/uint/float"),
             "atomicMin": ("atomicMin", 2, min_max_kinds, "int/uint/i64/u64/float"),
             "atomicMax": ("atomicMax", 2, min_max_kinds, "int/uint/i64/u64/float"),
@@ -309,12 +315,12 @@ class CudaBufferCallMixin:
         }
         # CUDA's block- and system-scoped atomics (atomicAdd_block,
         # atomicCAS_system, ...) take the same operands as the device-wide
-        # intrinsic they are named after.
+        # intrinsic they are named after, but none on a __half.
         for intrinsic, arg_count, kinds, kinds_label in list(operations.values()):
             for scope in ("_block", "_system"):
                 operations.setdefault(
                     f"{intrinsic}{scope}",
-                    (f"{intrinsic}{scope}", arg_count, kinds, kinds_label),
+                    (f"{intrinsic}{scope}", arg_count, kinds - {"half"}, kinds_label),
                 )
         return operations
 
@@ -649,6 +655,10 @@ class CudaBufferCallMixin:
             return "int"
         if type_name in {"float", "f32"} or mapped_type == "float":
             return "float"
+        if type_name in {"double", "f64"} or mapped_type == "double":
+            return "double"
+        if mapped_type in {"half", "__half"}:
+            return "half"
         return None
 
     def unsupported_structured_buffer_atomic_call(

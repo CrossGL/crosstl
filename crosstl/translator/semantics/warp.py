@@ -54,6 +54,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..host_workgroup_size import is_compute_function_entry
 from .hub_types import (
+    HubType,
     TypeScope,
     call_name,
     is_pure_callee,
@@ -328,6 +329,8 @@ class WarpLegalizer:
         if not isinstance(node, A.FunctionCallNode):
             return False
         name = call_name(node)
+        if name == MATCH_ANY and self.target == "mojo":
+            return False  # Mojo's generator writes it with the lanes that run (:mod:`..codegen.mojo_wave_ops`).
         return (
             name in SHUFFLES or name in OTHER_WARP_INTRINSICS
         ) and name not in self.user_functions
@@ -819,6 +822,9 @@ class WarpLegalizer:
         mask, value = arguments
         self.check_mask(name, mask)
         operation = VOTES.get(name) or REDUCTIONS.get(name) or "match"
+        operand = self.scope.infer(value) if operation == "match" else None
+        if operand == HubType("f", 32):
+            value = call("asuint", [value])  # Numbers match if their bits do.
         kind = self.scalar_kind(name, value, votes=name in VOTES)
         uint = A.PrimitiveType("uint")
         if name in VOTES:
