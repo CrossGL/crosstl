@@ -8357,7 +8357,7 @@ class GLSLCodeGen(
             **(getattr(func, "_glsl_workgroup_pointer_aliases", {}) or {}),
         }
         storage_pointer_aliases = {
-            **self.glsl_global_storage_pointer_aliases,
+            **self.glsl_storage_pointers_in_reach(param_list, shader_type),
             **(getattr(func, "_glsl_storage_pointer_aliases", {}) or {}),
             **self.stage_entry_storage_pointer_bindings.get(id(func), {}),
         }
