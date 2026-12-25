@@ -20,7 +20,8 @@ generators refuse.
 
 GLSL and HLSL output write blocks themselves, but the atomics of a block's floating-point elements
 (GL_EXT_shader_atomic_float) only on structured buffers. There a block of the first kind that such an atomic uses
-becomes a buffer, and the others keep their form.
+becomes a buffer, and the others keep their form. GLSL output has the same limit for ``st.total`` and ``v.a[i].sum``,
+so there a block of the second kind, or one of a runtime array of structures, becomes a buffer as well.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ __all__ = ["TARGETS", "declare_array_blocks", "declare_blocks_as_buffers"]
 
 TARGETS = frozenset({"mojo", "opencl", "rust"})
 _FLOAT_ATOMIC_TARGETS = frozenset({"opengl", "glsl", "directx", "hlsl"})
+_GLSL = frozenset({"opengl", "glsl"})
 _ATOMICS = frozenset(
     {"atomicAdd", "atomicMin", "atomicMax", "atomicExchange", "atomicCompSwap"}
 )
@@ -70,7 +72,7 @@ def declare_blocks_as_buffers(program, target) -> None:
     if float_atomics_only:
         for name in _declared_names(program):
             blocks.pop(name, None)
-        blocks = _float_atomic_blocks(program, blocks)
+        blocks = _float_atomic_blocks(program, blocks, structs, target in _GLSL)
         if not blocks:
             return
     _make_names_unique(
@@ -120,22 +122,63 @@ def declare_array_blocks(program, variables) -> bool:
     return True
 
 
-def _float_atomic_blocks(program, blocks):
-    """The blocks of one runtime array of floats that an atomic function of ``program`` changes an element of."""
-    changed = set()
+def _float_atomic_blocks(program, blocks, structs, any_member):
+    """The blocks of one runtime array of floats that an atomic function of ``program`` changes an element of.
+
+    With ``any_member``, also those without a runtime array, and those of one runtime array of structures, when the
+    atomic function changes a float anywhere in them.
+    """
+    changed, members = set(), set()
     for function in iter_functions(program):
         for node in _walk(function.body):
             if not isinstance(node, A.FunctionCallNode) or not node.arguments:
                 continue
             element = node.arguments[0]
-            if call_name(node) in _ATOMICS and isinstance(element, A.ArrayAccessNode):
+            if call_name(node) not in _ATOMICS:
+                continue
+            if isinstance(element, A.ArrayAccessNode):
                 owner = getattr(element.array_expr, "object_expr", None)
                 changed.add(getattr(owner, "name", None))
+            if any_member and _is_float_member(element, blocks, structs):
+                members.add(_place(element)[0])
     return {
         name: (variable, struct)
         for name, (variable, struct) in blocks.items()
-        if name in changed and _is_float_array(struct)
+        if (name in changed and _is_float_array(struct))
+        or (
+            name in members
+            and (len(struct.members) == 1 or not _ends_in_runtime_array(struct))
+        )
     }
+
+
+def _place(node):
+    """The variable at the root of ``node`` and the members (or ``None`` for an index) that lead from it."""
+    steps = []
+    while True:
+        if isinstance(node, A.MemberAccessNode):
+            steps.append(node.member)
+            node = node.object_expr
+        elif isinstance(node, A.ArrayAccessNode):
+            steps.append(None)
+            node = node.array_expr
+        else:
+            return getattr(node, "name", None), steps[::-1]
+
+
+def _is_float_member(node, blocks, structs):
+    name, steps = _place(node)
+    if name not in blocks:
+        return False
+    found = blocks[name][0].var_type
+    for step in steps:
+        if step is None:
+            found = getattr(found, "element_type", None)
+            continue
+        struct = structs.get(getattr(found, "name", None))
+        members = {member.name: member for member in getattr(struct, "members", [])}
+        found = members[step].member_type if step in members else None
+    return getattr(found, "name", None) in _FLOATS
 
 
 def _is_float_array(struct):

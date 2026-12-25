@@ -12,6 +12,9 @@ program names: ``Texture2D layers[] : register(t0, space1)``, the arrangement th
 expects for unbounded descriptor tables. An unbounded array that nothing of its class follows keeps its place.
 DXC's SPIR-V back end maps the space to the descriptor set. A combined image sampler array (``sampler2D maps[]``) is
 written as a texture and a sampler array, which both move.
+
+A Vulkan source gives such an array one binding, and other textures later ones in the same set. HLSL reads the numbers
+as registers, so there too the array moves to a space of its own, at the register of its binding.
 """
 
 from __future__ import annotations
@@ -61,7 +64,10 @@ def _space_index(space):
 
 
 def _resources(codegen, global_vars, cbuffers):
-    """``(node, classes, space, explicit, unbounded)`` for each resource, in the order registers are given."""
+    """``(node, classes, space, binding, unbounded)`` for each resource, in the order registers are given.
+
+    ``binding`` is ``None`` where the program gives none.
+    """
     resources = []
     for node in global_vars:
         register_class = codegen.global_resource_register_class(node)
@@ -71,9 +77,8 @@ def _resources(codegen, global_vars, cbuffers):
         classes = {prefix}
         if prefix == "t" and _combined_sampler(node):
             classes.add("s")
-        explicit = (
-            codegen.explicit_resource_binding_index(node, attribute_names, (prefix,))
-            is not None
+        explicit = codegen.explicit_resource_binding_index(
+            node, attribute_names, (prefix,)
         )
         resources.append(
             (
@@ -81,16 +86,13 @@ def _resources(codegen, global_vars, cbuffers):
                 classes,
                 codegen.explicit_resource_register_space(node),
                 explicit,
-                not explicit and is_hlsl_unbounded_resource_array(codegen, node),
+                is_hlsl_unbounded_resource_array(codegen, node),
             )
         )
     for node in cbuffers:
         prefix = "t" if codegen.is_hlsl_tbuffer_node(node) else "b"
-        explicit = (
-            codegen.explicit_resource_binding_index(
-                node, {"binding", "buffer"}, (prefix,)
-            )
-            is not None
+        explicit = codegen.explicit_resource_binding_index(
+            node, {"binding", "buffer"}, (prefix,)
         )
         space = codegen.explicit_resource_register_space(node)
         resources.append((node, {prefix}, space, explicit, False))
@@ -98,22 +100,26 @@ def _resources(codegen, global_vars, cbuffers):
 
 
 def hlsl_unbounded_array_spaces(codegen, global_vars, cbuffers=()):
-    """The register space, by node id, of each implicitly bound unbounded array that a resource of its class follows."""
+    """The register space, by node id, of each unbounded array that a resource of its class follows."""
     resources = _resources(codegen, global_vars, cbuffers)
     spaces = {}
     next_space = 1 + max((_space_index(r[2]) for r in resources), default=0)
-    for index, (node, classes, space, _explicit, unbounded) in enumerate(resources):
+    for index, (node, classes, space, binding, unbounded) in enumerate(resources):
         if not unbounded:
             continue
         overlapped = any(
             other_space == space
             and other_classes & classes
-            and (other_explicit or other_index > index)
+            and (
+                binding is not None or other_index > index
+                if other_binding is None
+                else binding is None or other_binding >= binding
+            )
             for other_index, (
                 other,
                 other_classes,
                 other_space,
-                other_explicit,
+                other_binding,
                 _,
             ) in enumerate(resources)
             if other is not node and id(other) not in spaces
