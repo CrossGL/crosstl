@@ -141,7 +141,7 @@ def _name(node):
     return str(getattr(node, "name", node))
 
 
-def _matrix_of(declared):
+def matrix_of(declared):
     """The subgroup matrix that a value of the type ``declared`` is or is an array of."""
     while isinstance(declared, (A.ArrayType, A.ReferenceType)):
         declared = (
@@ -184,7 +184,7 @@ def matrices_can_be_written(program, target, mappings=None):
     """Whether ``program`` uses subgroup matrices, all of them of a kind that ordinary values can stand for.
 
     A type may name the lanes that hold the elements, by one of ``mappings`` if they are given, unless ``target`` has
-    a lowering of its own for such types.
+    a lowering of its own for the types of a project that names the mapping.
     """
     used = False
     for value in walk_ast_values(program):
@@ -205,7 +205,7 @@ def matrices_can_be_written(program, target, mappings=None):
                 value.fragment_mapping,
             )
             if any(field is not None for field in lanes) and (
-                target in _FRAGMENT_TARGETS
+                (target in _FRAGMENT_TARGETS and value.fragment_mapping is not None)
                 or value.fragment_layout != "metal_thread_elements"
                 or (mappings is not None and value.fragment_mapping not in mappings)
             ):
@@ -242,7 +242,7 @@ class Matrices:
         types = {parameter.name: {None} for parameter in function.parameters or []}
         for node in walk_ast_values(function.body):
             if isinstance(node, A.VariableNode):
-                matrix = _matrix_of(node.var_type) is not None
+                matrix = matrix_of(node.var_type) is not None
                 types.setdefault(node.name, set()).add(
                     node if matrix else str(node.var_type)
                 )
@@ -307,7 +307,7 @@ class Matrices:
             new = declared
             if isinstance(declared, A.CooperativeMatrixType):
                 new = self.representation(declared)
-            elif _matrix_of(declared) is not None:
+            elif matrix_of(declared) is not None:
                 new = clone(declared)
                 inner = (
                     "element_type"
@@ -351,7 +351,7 @@ class MatrixFunction:
         for node in walk_ast_values(function.body):
             if isinstance(node, A.VariableNode):
                 self.types[node.name] = node.var_type
-                if _matrix_of(node.var_type) is not None:
+                if matrix_of(node.var_type) is not None:
                     self.locals.add(node.name)
         self.locals -= {parameter.name for parameter in function.parameters or []}
 
@@ -437,7 +437,7 @@ class MatrixFunction:
                 for name, held in list(vars(inner).items()):
                     if held is value:
                         setattr(inner, name, None)
-                if _matrix_of(inner.var_type) is None:
+                if matrix_of(inner.var_type) is None:
                     inner.var_type = inner.vtype = value.result_type
                     self.types[inner.name] = value.result_type
                     self.locals.add(inner.name)
@@ -592,9 +592,18 @@ class MatrixFunction:
             self.refuse("a subgroup matrix whose type is not known here")
         return declared
 
+    def is_matrix(self, node):
+        """Whether the expression ``node`` is a matrix. One whose type is not known here is not."""
+        if isinstance(node, A.CooperativeMatrixOpNode):
+            return node.operation not in ("element", "lane_element", "lane_length")
+        try:
+            return matrix_of(self.type_of(node)) is not None
+        except SubgroupMatrixUnsupportedError:
+            return False
+
     def matrix(self, node):
         """The element type, the rows and the columns of the matrix ``node``."""
-        matrix = _matrix_of(self.type_of(node))
+        matrix = matrix_of(self.type_of(node))
         if matrix is None:
             self.refuse("a subgroup matrix operation on a value of another type")
         return (
@@ -669,7 +678,7 @@ class MatrixFunction:
             {after}"""
         statements = statements_of(text, operands)
         if after:
-            declared = _matrix_of(self.type_of(operation.result))
+            declared = matrix_of(self.type_of(operation.result))
             statements.insert(0, A.VariableNode(f"{_PREFIX}product", declared))
         return statements
 
