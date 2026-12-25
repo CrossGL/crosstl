@@ -496,6 +496,11 @@ class TypeScope:
                 return left if points[0] else right
         return None
 
+    def member_types(self, node):
+        """The member types of the structure that the type ``node`` names, in order, or ``None``."""
+        members = self.structs.get(_struct_name(node))
+        return None if members is None else list(members.values())
+
     def _loads_an_element(self, expr) -> bool:
         """Whether ``expr`` is CrossGL's read of a buffer element, ``buffer_load(buffer, index)``."""
         return (
