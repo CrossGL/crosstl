@@ -5,6 +5,7 @@ import re
 from crosstl.translator.refusals import HipSourceRefusal
 
 from ...assignment_operands import grouped_operand
+from ...CUDA.buffer_layout_import import RecordAttributes
 from ...thread_hierarchy import global_invocation_axis
 from ..HipAst import (
     ArrayAccessNode,
@@ -410,6 +411,10 @@ class HipRecordSemanticMixin:
 
     def record_layout_attribute_issue(self, attributes):
         for attribute in attributes or []:
+            read = RecordAttributes.read([attribute])
+            if (read.alignment or read.pack) and not read.unmodelled:
+                # The layouts of the kernel's buffers place it, or refuse it (CUDA/buffer_layout_import.py).
+                continue
             compact = re.sub(r"\s+", "", str(attribute)).lower()
             if compact.startswith(("alignas(", "__align__(", "pragma_pack(")):
                 return str(attribute)

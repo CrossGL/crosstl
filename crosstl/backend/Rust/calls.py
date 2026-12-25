@@ -12,7 +12,6 @@ from .RustAst import (
     MemberAccessNode,
     TupleNode,
 )
-from .value_types import STRUCTURED_BUFFER_ELEMENT_RE
 
 
 class RustCallMixin:
@@ -70,9 +69,7 @@ class RustCallMixin:
             size = self._static_length(receiver_type)
             if size is not None and re.fullmatch(r"[\w.]+", str(obj)):
                 return size
-            if STRUCTURED_BUFFER_ELEMENT_RE.match(str(receiver_type or "").strip()):
-                return f"int(buffer_dimensions({obj}))"
-            return f"{obj}.length()"
+            return self.length_text(obj, receiver_type)
 
         library_call = self.format_glam_library_method(
             method_name, obj, args, arg_nodes, receiver_type, receiver_node

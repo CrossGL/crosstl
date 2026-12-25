@@ -60,11 +60,13 @@ from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_interfaces import flatten_nested_stage_interfaces
 from ..object_pointers import resolve_object_pointers
+from ..output_parameter_results import return_output_parameters
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..pointer_members import split_pointer_members
 from ..private_views import lower_private_views
 from ..program_words import WAVE_WORDS
 from ..ray_queries import adapt_ray_queries
+from ..resource_shadows import rename_workgroup_shadows
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
 from ..single_mesh_dispatch import join_mesh_dispatches
@@ -136,6 +138,7 @@ def run(program, report, entry_point=None) -> None:
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
     declare_host_threadgroup_memory(program, report.target, report.source)
+    rename_workgroup_shadows(program, report.target)
     if report.target == "rust":
         place_threadgroup_memory(program, report.target)
     lower_atomic_counters(program, report.target)
@@ -155,6 +158,7 @@ def run(program, report, entry_point=None) -> None:
     read_union_lanes(program, report.target)
     resolve_object_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)
+    return_output_parameters(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
     drop_unit_point_size(program, report.target)

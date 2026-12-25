@@ -10,10 +10,11 @@ from ..common_ast import (
     ArrayAccessNode,
     AssignmentNode,
     BinaryOpNode,
+    MemberAccessNode,
     UnaryOpNode,
     VariableNode,
 )
-from .RustAst import ClosureNode, LetNode
+from .RustAst import ClosureNode, ForNode, FunctionCallNode, LetNode, RangeNode
 from .value_types import _is_unsuffixed_numeric_literal, walk_nodes
 
 __all__ = ["RustLiteralLocalMixin"]
@@ -53,6 +54,18 @@ class RustLiteralLocalMixin:
         if integer is not None and self._has_type_of(value, names):
             types.append(integer)
 
+    def infer_loop_variable_type(self, loop):
+        """Record the type of the elements that ``loop`` visits in the inference scope."""
+        source = loop.iterable
+        while isinstance(source, FunctionCallNode) and isinstance(
+            source.name, MemberAccessNode
+        ):
+            source = source.name.object
+        if not isinstance(source, RangeNode):
+            element = self.array_element_type(self.infer_value_type(source))
+            self.current_name_alias_scope()[loop.pattern] = f"{loop.pattern} (inferred)"
+            self.add_value_type(f"{loop.pattern} (inferred)", element)
+
     def _has_type_of(self, value, names):
         """Whether ``value`` is arithmetic with the type of one of the locals ``names``."""
         if isinstance(value, BinaryOpNode):
@@ -91,6 +104,9 @@ class RustLiteralLocalMixin:
                         or any(getattr(node, "pattern", None) == name for name in names)
                     ):
                         break
+                    if isinstance(node, ForNode) and isinstance(node.pattern, str):
+                        self.infer_loop_variable_type(node)
+                        continue
                     if isinstance(node, LetNode) and isinstance(node.name, str):
                         self.expect_node_types(node, self.current_function_return_type)
                         if node.name in names:

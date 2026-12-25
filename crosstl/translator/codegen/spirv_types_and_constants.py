@@ -219,6 +219,8 @@ class SpirvTypeConstantMixin:
         self.builtin_names_by_variable_id = {}
         self.readonly_builtin_pointer_names = {}
         self.readonly_pointer_names = {}
+        # The values that variables start with, by the variable (``ensure_assignable_pointer_for_name``).
+        self.value_copies = {}
         self.patch_parameter_metadata = {}
         self.tessellation_output_patch_locations = {}
         self.tessellation_patch_constant_interfaces = {}

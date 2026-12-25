@@ -71,6 +71,8 @@ ES_EXTENSIONS_IN_DESKTOP_CORE = {
     "GL_OES_texture_cube_map_array": 400,
     # Separate shader objects (stage interface matching by location): GLSL 4.10.
     "GL_EXT_separate_shader_objects": 410,
+    # gl_ViewportIndex: GLSL 4.10.
+    "GL_OES_viewport_array": 410,
     # Conservative depth layouts and image atomics: GLSL 4.20.
     "GL_EXT_conservative_depth": 420,
     "GL_OES_shader_image_atomic": 420,
@@ -134,6 +136,11 @@ ES_EXTENSIONS_ENABLED_BY_USE = frozenset(
         "GL_EXT_blend_func_extended",
         "GL_ANGLE_clip_cull_distance",
         "GL_EXT_clip_cull_distance",
+        "GL_ARB_cull_distance",
+        "GL_OES_viewport_array",
+        "GL_ARB_viewport_array",
+        "GL_ARB_fragment_layer_viewport",
+        "GL_ARB_shader_viewport_layer_array",
     }
 )
 
@@ -291,4 +298,16 @@ def glsl_source_directives(codegen, ast, target_stage):
     if minimum:
         # Only desktop output raises its version for extensions (GLSL ES output raises it per construct).
         version_line = codegen.glsl_version_line_with_minimum(version_line, minimum)
-    return version_line, lines
+    return version_line, _extensions_first(lines)
+
+
+def _extensions_first(lines):
+    """``lines`` with the ``precision`` statements after them, which ``#extension`` lines must precede.
+
+    An ``#extension`` line of an included file can follow a statement, which desktop compilers let pass and GLSL ES
+    ones refuse (ESSL 3.20 section 3.4). Lines with a conditional keep their order.
+    """
+    if any(line.startswith("#if") for line in lines):
+        return lines
+    statements = [line for line in lines if line.startswith("precision ")]
+    return [line for line in lines if line not in statements] + statements

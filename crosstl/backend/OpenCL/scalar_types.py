@@ -12,7 +12,9 @@ that is a literal or an arithmetic expression needs a type of its own. This modu
   arithmetic and bitwise operators have the type of the usual arithmetic conversions of their operands (C17 6.3.1.8,
   which OpenCL C 3.0 section 6.4 adopts for scalars), after the integer promotions of ``char`` and ``short`` to
   ``int``;
-- the logical and relational operators of scalars have type ``int``.
+- the logical and relational operators of scalars have type ``int``;
+- ``as_uint(x)`` and ``convert_uint(x)`` have the type they name, and a function whose arguments all have its own type,
+  such as ``clamp``, has theirs. A literal among them is converted to the type of the others.
 
 Any other expression, and any operand whose type the converter does not know, has no type (``None``).
 """
@@ -21,7 +23,7 @@ from __future__ import annotations
 
 import re
 
-from crosstl.backend.HIP.HipAst import BinaryOpNode, UnaryOpNode
+from crosstl.backend.HIP.HipAst import BinaryOpNode, FunctionCallNode, UnaryOpNode
 
 __all__ = ["opencl_scalar_type"]
 
@@ -34,6 +36,15 @@ _FLOAT_LITERAL = re.compile(
     r"(?:(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+"
     r"|0[xX](?:[0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)[pP][+-]?[0-9]+)(?P<suffix>[fFhH]?)"
 )
+_NAMED_TYPE = re.compile(r"(?:as|convert)_([a-z]+)(?:_sat)?(?:_rt[ezpn])?")
+_OPERAND_FUNCTIONS = frozenset("""
+    acos acosh add_sat asin asinh atan atan2 atanh bit_reverse bitselect cbrt ceil clamp clz copysign cos cosh ctz
+    degrees erf erfc exp exp10 exp2 expm1 fabs fdim floor fma fmax fmin fmod hadd half_exp half_log half_sqrt hypot log
+    log10 log1p log2 mad mad24 mad_hi mad_sat max maxmag min minmag mix mul24 mul_hi native_cos native_divide native_exp
+    native_exp2 native_log native_log2 native_powr native_recip native_rsqrt native_sin native_sqrt native_tan
+    nextafter popcount pow powr radians remainder rhadd rint rotate round rsqrt sign sin sinh smoothstep sqrt step
+    sub_sat tan tanh trunc
+    """.split())
 _ARITHMETIC = frozenset({"+", "-", "*", "/", "%", "&", "|", "^"})
 _SHIFTS = frozenset({"<<", ">>"})
 _INT_RESULTS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
@@ -76,7 +87,25 @@ def opencl_scalar_type(converter, expression):
             return "i32"
         if expression.op in {"+", "-"} or (expression.op == "~" and operand[0] != "f"):
             return _promoted(operand)
+    if isinstance(expression, FunctionCallNode):
+        return _call_type(converter, expression)
     return None
+
+
+def _call_type(converter, call):
+    name, arguments = str(call.name), call.args or []
+    if not arguments or converter.is_user_defined_function(name):
+        return None
+    named = _NAMED_TYPE.fullmatch(name)
+    if named is not None:
+        known = converter.convert_hip_type_to_crossgl(named[1])
+        return known if _SCALAR.fullmatch(known) else None
+    if name not in _OPERAND_FUNCTIONS:
+        return None
+    typed = [argument for argument in arguments if not isinstance(argument, str)]
+    typed = [a for a in typed if not isinstance(a, UnaryOpNode)] or arguments
+    types = {_operand_type(converter, argument) for argument in typed}
+    return types.pop() if len(types) == 1 else None
 
 
 def _operand_type(converter, expression):

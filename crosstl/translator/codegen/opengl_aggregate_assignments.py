@@ -215,11 +215,15 @@ class OpenGLAggregateAssignmentMixin:
         "not enough data provided for construction". The element type's
         constructor makes the conversion explicit. An argument that is already
         the element type, or of an element type the argument's width cannot be
-        told for, is left as it was. The one zero of ``float[2][3](0)``, C's zero
+        told for, is left as it was. A scalar element's argument is converted
+        to it, since GLSL ES has no implicit conversions (ESSL 3.20 section
+        4.1.10): ``float[2](0, x)`` is ``float[2](0.0, x)``. The one zero of ``float[2][3](0)``, C's zero
         for a whole array of arrays, is the zero of its first inner array.
         """
         if element_type.endswith("]") and self.literal_int_value(argument) == 0:
             return self.glsl_value_initialized_expression(argument, element_type)
+        if self.is_scalar_value_type(element_type):
+            return self.generate_expression_with_expected(argument, element_type)
         if not (
             self.is_vector_value_type(element_type)
             or self.glsl_matrix_dimensions(element_type) is not None
@@ -437,6 +441,8 @@ class OpenGLAggregateAssignmentMixin:
     def glsl_builtin_identifier_result_type(self, name):
         if not name:
             return None
+        if self.glsl_is_plain_enumerator(name):
+            return "int"
         if name == INSTANCE_INDEX or name in DRAW_PARAMETERS:
             return crossgl_builtin_variable_type(name)
         builtin = crossgl_builtin_variable_type(
@@ -445,6 +451,14 @@ class OpenGLAggregateAssignmentMixin:
         if builtin is None and not self.glsl_identifier_is_resolved(name):
             return standard_constant_type(name)
         return builtin
+
+    def glsl_is_plain_enumerator(self, name):
+        """Whether ``name``, as in ``Mode::Fast``, is an enumerator, which GLSL output declares ``const int``."""
+        return (
+            isinstance(name, str)
+            and name in getattr(self, "enum_variant_constants", {})
+            and name.rpartition("::")[0] in getattr(self, "enum_type_names", ())
+        )
 
     def glsl_bool_vector_type(self, vector_type):
         mapped_type = self.map_type(vector_type)

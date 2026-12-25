@@ -139,6 +139,8 @@ class _Names:
     def is_type(self, node) -> bool:
         if _kind(node) == "VariableNode":
             return node.name in self.types or self.known_type(node.name)
+        if _kind(node) == "MemberAccessNode":
+            return getattr(node.object, "name", None) == "DType"
         return (
             _kind(node) == "ArrayAccessNode"
             and _kind(node.array) == "VariableNode"

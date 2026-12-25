@@ -39,6 +39,8 @@ class MojoReturnAliasMixin:
             declared = self.map_type(const_type) if const_type else ""
             # An untyped 0.1 selects the Float64 overload of a function; an integer stays a size that arrays accept.
             typed = f": {declared}" if declared in _FLOATS else ""
+            if not typed:
+                self.mojo_untyped_constants.add(name)
             code += f"comptime {self.mojo_identifier(name)}{typed} = {value_code}\n"
         return f"{code}\n" if code else ""
 
