@@ -62,7 +62,6 @@ from .enum_utils import (
 )
 from .glsl_block_layout import (
     BLOCK_LAYOUTS,
-    METAL_LAYOUT,
     crossgl_struct_layout_type,
     declared_buffer_layout,
     hlsl_packoffsets_for_block,
@@ -73,13 +72,13 @@ from .hlsl_buffer_layout import (
     HLSL_CBUFFER_LAYOUT,
     HlslLayoutError,
     cbuffer_placement,
-    with_byte_booleans,
 )
 from .hlsl_glsl_block_registers import (
     HlslRegisterBlockPlan,
+    hlsl_byte_block_plan,
     hlsl_cbuffer_register_plan,
     hlsl_members_hold_struct_placements,
-    with_byte_booleans,
+    with_byte_integers,
 )
 from .hlsl_host_workgroup_size import hlsl_host_numthreads
 from .hlsl_push_constants import (
@@ -1006,7 +1005,7 @@ class DirectXCompileTimeGlobalMixin:
             if words is not None:
                 return [(*word, False, None, None) for word in words]
             return [
-                self.hlsl_block_member(member)
+                with_byte_integers(self.hlsl_block_member(member))
                 for member in getattr(struct, "members", []) or []
                 if getattr(member, "name", None)
                 and not isinstance(member, FunctionNode)
@@ -1016,7 +1015,7 @@ class DirectXCompileTimeGlobalMixin:
             layout_type = crossgl_struct_layout_type(
                 node.name,
                 [
-                    self.hlsl_block_member(member)
+                    with_byte_integers(self.hlsl_block_member(member))
                     for member in getattr(node, "members", []) or []
                     if getattr(member, "name", None)
                 ],
@@ -1026,10 +1025,9 @@ class DirectXCompileTimeGlobalMixin:
             )
         except HlslLayoutError as exc:
             raise DirectXBufferLayoutError(node.name, layout, exc) from exc
-        if layout == METAL_LAYOUT:
-            with_bytes = with_byte_booleans(layout_type)
-            if with_bytes is not None:
-                return HlslRegisterBlockPlan(layout, with_bytes)
+        plan = hlsl_byte_block_plan(layout, layout_type)
+        if plan is not None:
+            return plan
         try:
             offsets = hlsl_packoffsets_for_block(layout_type, layout)
         except HlslLayoutError:
