@@ -580,7 +580,7 @@ class DirectXStageSemanticMixin:
             if member_name in defaults:
                 continue
             struct_next = assign_struct_varying_semantic(
-                self, struct_node, member, used_ranges, defaults
+                self, struct_node, member, used_ranges, defaults, next_texcoord
             )
             if struct_next is not None:
                 next_texcoord = struct_next
@@ -645,7 +645,7 @@ class DirectXStageSemanticMixin:
             if not member_name:
                 continue
             struct_next = assign_struct_varying_semantic(
-                self, struct_node, member, used_ranges, defaults
+                self, struct_node, member, used_ranges, defaults, next_texcoord
             )
             if struct_next is not None:
                 next_texcoord = struct_next

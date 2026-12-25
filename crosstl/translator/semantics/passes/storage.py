@@ -11,6 +11,7 @@ from ..block_buffers import declare_blocks_as_buffers
 from ..block_increments import split_block_increments
 from ..block_tails import settle_std140_blocks, split_block_tails
 from ..block_words import lay_out_blocks_in_words
+from ..bool_storage import legalize_bool_storage
 from ..bound_uniform_values import declare_bound_uniform_values
 from ..buffer_strides import materialize_buffer_strides
 from ..constant_block_bytes import mark_narrow_references, read_constant_block_bytes
@@ -95,6 +96,9 @@ def _lay_out_structures(program, source, target):
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    if report.target in {"rust", "opencl"}:
+        # Their structures hold the bytes, so that the layout passes below compare those.
+        legalize_bool_storage(program, report.source, report.target)
     normalize_spirv_storage_blocks(program, report.source, report.target)
     lay_out_blocks_in_words(program, report.target)
     wrap_array_elements(program, report.target)

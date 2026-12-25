@@ -1,0 +1,1 @@
+CUDA and HIP input reads structures declared inside other structures, `Tree::Node`, with their member functions and in class templates, and computes `sizeof`, `alignof` and `offsetof` of structures as the CUDA and HIP compilers do.

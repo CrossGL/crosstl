@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 
+from ..codegen.ast_text_leaks import GeneratedAstTextError
 from ..codegen.directx_pointer_alias_errors import DirectXResourcePointerAliasError
 from ..codegen.directx_values import (
     DirectXContextualConversionError,
@@ -30,6 +31,8 @@ from ..codegen.glsl_float_atomic_storage import OpenGLFloatAtomicStorageError
 from ..codegen.glsl_refusals import OpenGLLoweringRefused
 from ..codegen.glsl_union_storage import OpenGLUnionLayoutError
 from ..codegen.hlsl_refusals import DirectXLoweringRefused
+from ..codegen.opencl_memory import BLOCK_ADDRESS
+from ..codegen.opencl_refusals import OpenCLLoweringRefused
 from ..codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
     OpenGLScalarConversionError,
@@ -41,8 +44,13 @@ from ..codegen.resource_aggregates import ResourceAggregateError
 from ..codegen.spirv_refusals import SpirvLoweringRefused
 from ..codegen.spirv_values import UnsupportedSPIRVFeatureError
 from .memory_pointers import WORD_VIEWS
+from .structured_layouts import StructuredLayoutUnsupportedError
 
-__all__ = ["generate_or_view_words", "request_word_views"]
+__all__ = [
+    "generate_or_view_words",
+    "import_or_view_words",
+    "request_word_views",
+]
 
 # What the generators raise for a pointer, a reference to its element or a union that they cannot write.
 _POINTER_REFUSALS = (
@@ -68,8 +76,8 @@ _PROGRAM_FAULT = re.compile(
 _SPIRV_POINTER_FEATURES = frozenset({"pointer dereference", "variable-pointer-ternary"})
 _SPIRV_POINTER_REFUSAL = re.compile(
     r"requires a storage buffer argument for parameter|^Unknown variable nullptr$"
-    r"|^Unknown type [^,]*\*, using|^Pointer-bearing aggregate member"
-    r"|^runtime-array aggregate values cannot be loaded"
+    r"|^Unknown type [^,]*\*, using|^Unsupported LHS type in assignment: PointerAccessNode"
+    r"|^Pointer-bearing aggregate member|^runtime-array aggregate values cannot be loaded"
 )
 _POINTER_CONSTRUCTS = ("generic pointer:", "comparison of buffer pointer")
 
@@ -86,11 +94,31 @@ def _refuses_a_pointer(error):
         return error.feature in _SPIRV_POINTER_FEATURES
     if isinstance(error, OpenGLScalarConversionError):
         return "*" in str(error.source_type)  # The truth of a pointer.
+    if isinstance(error, OpenCLLoweringRefused):
+        return any(reason.startswith(BLOCK_ADDRESS) for reason in error.reasons)
     if isinstance(error, (DirectXLoweringRefused, OpenGLLoweringRefused)):
         return all(reason.startswith(_POINTER_CONSTRUCTS) for reason in error.reasons)
+    if isinstance(error, GeneratedAstTextError):
+        return error.node_text.startswith("PointerAccessNode(")
     return isinstance(error, _POINTER_REFUSALS) and not _PROGRAM_FAULT.search(
         str(getattr(error, "reason", ""))
     )
+
+
+def import_or_view_words(import_target):
+    """``import_target()``, or ``import_target(word_views=True)`` where a pointer keeps a buffer from its layout.
+
+    A buffer whose elements the target lays out differently becomes words, of which every access names its element. A
+    pointer that the generator would write itself, as in ``set(&flags[2])``, names none until it is an index.
+    """
+    try:
+        return import_target()
+    except StructuredLayoutUnsupportedError as error:
+        refusal = error
+    try:
+        return import_target(word_views=True)
+    except ValueError:
+        raise refusal from None
 
 
 def generate_or_view_words(program, generate, reimport):

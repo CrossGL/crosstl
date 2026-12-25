@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Tuple
 
+from crosstl.translator.argument_block_layouts import take_argument_marks
 from crosstl.translator.ast import (
     ArrayAccessNode,
     ArrayType,
@@ -30,6 +31,9 @@ from crosstl.translator.ast import (
 )
 from crosstl.translator.host_workgroup_size import function_entry_execution_config
 from crosstl.translator.renames import renamed
+from crosstl.translator.semantics.written_stage_inputs import (
+    copy_written_kernel_arguments,
+)
 from crosstl.translator.validation import IMAGE_FORMAT_METADATA_NAMES
 
 OPENCL_TARGET_UNSUPPORTED_CODE = "opencl.target.unsupported"
@@ -531,8 +535,11 @@ def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
         )
         for parameter in scalar_parameters
     ]
-    attributes = [_binding_attribute(binding)]
-    if not all(_placed_as_in_std140(member.member_type) for member in members):
+    marked = take_argument_marks(scalar_parameters, members)
+    attributes = [_binding_attribute(binding), *marked]
+    if not marked and not all(
+        _placed_as_in_std140(member.member_type) for member in members
+    ):
         # Metal's rules place the members of a structure as OpenCL C does.
         attributes.append(AttributeNode("buffer_layout", [IdentifierNode("metal")]))
     cbuffer = StructNode(f"{function_name}_Args", members, attributes=attributes)
@@ -904,6 +911,7 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
     if target_backend in TARGETS_WITH_KERNEL_ARGUMENTS:
         _mark_workgroup_pointer_parameters(functions, target_backend)
     else:
+        copy_written_kernel_arguments(cgl_ast)
         _specialize_workgroup_pointer_helpers(functions)
     _normalize_opencl_for_loop_counter_types(functions)
     functions = _prune_unused_empty_helpers(functions)

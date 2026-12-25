@@ -21,6 +21,7 @@ the generators already bind them.
 from __future__ import annotations
 
 from .. import ast as A
+from ..argument_block_layouts import take_argument_marks
 from ..codegen.hlsl_entry_arguments import (
     ENTRY_ARGUMENT_ANNOTATION,
     entry_argument_owner,
@@ -276,16 +277,30 @@ def _lower_entry(program, function, values, taken, global_names) -> None:
     attributes = [_int_attribute("binding", binding)]
     if group:
         attributes.insert(0, _int_attribute("group", group))
-    block = A.StructNode(
+    _add_block(
+        program,
+        function,
         _unique(f"{function.name}_Args", used),
-        [A.StructMemberNode(p.name, p.param_type) for p in values],
-        attributes=attributes,
+        values,
+        attributes,
+        global_names,
     )
+    _read_from_block(function, values, used)
+
+
+def _add_block(program, function, name, values, attributes, global_names) -> None:
+    """Declare the constant block ``name`` of ``values``, which are parameters of the entry ``function``."""
+    members = [A.StructMemberNode(p.name, p.param_type) for p in values]
+    layout = take_argument_marks(values, members)
+    block = A.StructNode(name, members, attributes=attributes + layout)
     block.is_cbuffer = True
     block.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
     program.cbuffers.append(block)
     global_names.update({block.name, *(p.name for p in values)})
 
+
+def _read_from_block(function, values, used) -> None:
+    """Take ``values`` out of the parameters of ``function``; one that the body writes becomes a local copy."""
     body = getattr(function, "body", None)
     written = _written_names(body)
     renames, copies = {}, []

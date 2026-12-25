@@ -1,0 +1,1 @@
+CUDA and HIP input runs the constructors of the elements of a member array and of a local array when the program gives them no value. The members kept undefined values before, or the array was refused.

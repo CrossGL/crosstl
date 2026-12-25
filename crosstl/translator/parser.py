@@ -3,6 +3,7 @@
 import logging
 
 from .anonymous_blocks import bind_anonymous_buffer_block_members
+from .argument_block_layouts import hold_argument_marks
 from .ast import (
     ArrayType,
     AttributeNode,
@@ -206,7 +207,8 @@ class Parser(
         self.settle_shorthand_constructors()
         shader.static_assertions = list(self.static_assertions)
         return resolve_host_workgroup_sizes(
-            validate_shader_cbuffers(shader), self.layout_argument_to_string
+            hold_argument_marks(validate_shader_cbuffers(shader)),
+            self.layout_argument_to_string,
         )
 
     def append_parsed_nodes(self, collection, parsed):

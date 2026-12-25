@@ -1,0 +1,59 @@
+"""``memset``, ``memcpy`` and ``sizeof x`` in CUDA and HIP device code.
+
+The expected values are those that C++ computes for the same source.
+"""
+
+import pytest
+
+import crosstl
+from tests.kernel_value_helpers import kernel_values
+
+ELEMENTS = """
+struct S { int a; float b[2]; };
+__device__ void copy(float* d, const float* s, int n) { memcpy(d, s, n * sizeof(float)); }
+__global__ void k(float* o) {
+  int p[8]; memset(p, 0, sizeof(p)); float q[4] = {1, 2, 3, 4}; float r[4]; memcpy(r, q, sizeof(r)); unsigned u; float f = 1.5f; memcpy(&u, &f, sizeof(u));
+  o[0] = p[7] + r[3]; o[1] = u >> 23; copy(r + 1, q, 2); o[2] = r[1] + r[2] * 10; S s; memset(&s, 0, sizeof(S)); o[3] = s.a + s.b[1] + 5; S t[2]; t[1].a = 9; memcpy(&s, &t[1], sizeof(s)); o[4] = s.a;
+  memcpy(o + 5, &q[1], 2 * sizeof(float)); memset(p + 2, 0xff, 4); o[7] = p[2];
+}
+"""
+SIZES = """
+__global__ void k(float* o) {
+  int p[8]; memset(p, 0, sizeof p); p[1] = 3; float f = 0;
+  o[0] = sizeof f + sizeof p / sizeof p[0] + sizeof *p; o[1] = p[1] + p[7] + f;
+}
+"""
+EVERY_TARGET = ("opengl", "directx", "vulkan", "wgsl")
+
+
+@pytest.mark.parametrize("target", EVERY_TARGET)
+@pytest.mark.parametrize("suffix", (".cu", ".hip"))
+@pytest.mark.parametrize(
+    "source, expected",
+    ((ELEMENTS, [4, 127, 21, 5, 9, 2, 3, -1]), (SIZES, [16, 3])),
+    ids=("elements", "sizes"),
+)
+def test_values_are_those_of_cpp(tmp_path, source, expected, suffix, target):
+    buffers = [("f", [0.0] * len(expected))]
+    written = kernel_values(tmp_path, source, target, buffers, 1, suffix=suffix)
+    assert list(written[0]) == expected
+
+
+@pytest.mark.parametrize(
+    "call",
+    (
+        "memcpy(p, q, 6);",  # A half element.
+        "memcpy(p, &x, 8);",  # Behind a variable.
+        "memset(q, 1, sizeof(q));",  # No float has these bytes in every target.
+        "memcpy(p, q, sizeof(q));",  # Elements of another type.
+        "memcpy(p, q, n);",  # A count of bytes that may split an element.
+    ),
+)
+def test_a_call_that_moves_no_whole_elements_is_refused(tmp_path, call):
+    path = tmp_path / "kernel.cu"
+    path.write_text(
+        "__global__ void k(int* o, int n) { int p[4]; float q[4]; int x = 1; "
+        f"{call} o[0] = p[0] + (int)q[0] + x; }}"
+    )
+    with pytest.raises(Exception, match="mem(set|cpy)"):
+        crosstl.translate(str(path), backend="opengl", format_output=False)
