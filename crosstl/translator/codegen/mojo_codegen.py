@@ -56,6 +56,7 @@ from .mojo_kernel_arguments import MojoKernelArgumentMixin
 from .mojo_match_lowering import MojoMatchMixin
 from .mojo_math_helpers import MojoMathHelperMixin
 from .mojo_matrix_ops import MojoMatrixOpMixin
+from .mojo_null_pointers import NULL_POINTER, type_null_pointers
 from .mojo_numeric_functions import MOJO_NUMERIC_CALLABLE_NAMES
 from .mojo_pointer_expressions import MojoPointerExpressionMixin
 from .mojo_private_globals import MojoPrivateGlobalMixin
@@ -598,6 +599,7 @@ class MojoCodeGen(
         # A storage block holding one runtime-sized array is that array: a pointer argument of the kernel.
         lower_mojo_single_array_storage_blocks(ast)
         self.mark_mojo_shared_array_values(ast)
+        type_null_pointers(ast)
         self.called_math_helpers = self.math_helpers_called_by(ast)
         self.struct_types = {}
         self.function_return_types = {}
@@ -936,6 +938,8 @@ class MojoCodeGen(
             return self.generate_mojo_comma_expression(
                 expr, target_type, target_context
             )
+        if isinstance(expr, IdentifierNode) and NULL_POINTER in expr.annotations:
+            return f"{self.map_type(expr.annotations[NULL_POINTER])}.unsafe_dangling()"
         shared_array = self.mojo_shared_array_value(expr)
         if shared_array is not None:
             return shared_array
