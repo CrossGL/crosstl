@@ -117,6 +117,13 @@ METAL_SCALAR_MEMBER_TYPES = {
 _COMPUTED = {"short": "int", "ushort": "uint"}
 
 
+def _computed(storage, width):
+    """The conversion that reads ``width`` components stored as ``storage``, or ``None`` when they stay as they are."""
+    if storage not in _COMPUTED:
+        return None
+    return _COMPUTED[storage] + ("" if width == 1 else str(width))
+
+
 @dataclass
 class MetalLayoutMember:
     """One member of a Metal struct that reproduces an HLSL layout."""
@@ -504,10 +511,10 @@ class MetalHlslBufferLayouts:
         if layout in REGISTER_LAYOUTS and element.kind in ("scalar", "vector"):
             storage, size = METAL_SCALAR_STORAGE[element.scalar]
             width = element.components if element.kind == "vector" else 1
-            if size != 4:
-                if layout != STD140_LAYOUT or element.scalar == "double" or size < 4:
+            if size == 8:
+                if layout != STD140_LAYOUT or element.scalar == "double":
                     raise HlslLayoutError(
-                        f"{8 * size}-bit scalar arrays in {label} buffers are not supported"
+                        f"64-bit scalar arrays in {label} buffers are not supported"
                     )
                 return self.std140_wide_array_storage(placement, storage, width)
             if (
@@ -516,6 +523,18 @@ class MetalHlslBufferLayouts:
                 and following < placement.offset + 16 * count
             ):
                 return self.trimmed_array_storage(placement, element.scalar, width)
+            if size == 2:
+                # A 16-byte slot holds eight 16-bit components, and Metal's vectors have four at most.
+                return MetalLayoutMember(
+                    name=placement.name,
+                    offset=placement.offset,
+                    storage_type=f"array<{storage}4, 2>",
+                    array_count=count,
+                    size=16 * count,
+                    alignment=8,
+                    read_conversion=_computed(storage, width),
+                    element_suffix=f"[0]{METAL_ELEMENT_SUFFIXES[width]}",
+                )
             read = None
             if element.scalar == "bool":
                 read = "bool" if width == 1 else f"bool{width}"
@@ -623,13 +642,15 @@ class MetalHlslBufferLayouts:
     def trimmed_array_storage(self, placement, scalar, width):
         """Register words of a constant-buffer array whose last register the next member shares.
 
-        Element ``i`` starts at word ``4 * i`` and the storage ends after the
+        Element ``i`` starts at byte ``16 * i`` and the storage ends after the
         last element's ``width`` words, where HLSL packs the next member.
         """
         count = placement.layout_type.count
-        logical = scalar if width == 1 else f"{scalar}{width}"
+        word, size = METAL_SCALAR_STORAGE[scalar]
+        logical = word if scalar in METAL_NARROW_SCALARS.values() else scalar
+        logical += "" if width == 1 else str(width)
         name = f"crosstl_hlsl_cbuffer_{logical}_array{count}"
-        words = 4 * (count - 1) + width
+        words = 16 // size * (count - 1) + width
         if name not in self.matrix_storages:
             self.matrix_storages[name] = metal_trimmed_array_storage_definition(
                 name, scalar, width, words
@@ -638,8 +659,8 @@ class MetalHlslBufferLayouts:
             name=placement.name,
             offset=placement.offset,
             storage_type=name,
-            size=4 * words,
-            alignment=4,
+            size=size * words,
+            alignment=size,
             element_load=f"{name}_element",
         )
 
@@ -848,10 +869,16 @@ def metal_matrix_storage_definition(
 
 def metal_trimmed_array_storage_definition(name, scalar, width, words):
     """A register-word struct for a constant-buffer array of ``width``-component values and its element helper."""
-    logical = scalar if width == 1 else f"{scalar}{width}"
-    word = "uint" if scalar == "bool" else scalar
+    word, size = METAL_SCALAR_STORAGE[scalar]
+    logical = scalar if scalar == "bool" else _COMPUTED.get(word, word)
+    logical += "" if width == 1 else str(width)
+    step = 16 // size
     values = ", ".join(
-        "a.v[4 * index]" if component == 0 else f"a.v[4 * index + {component}]"
+        (
+            f"a.v[{step} * index]"
+            if component == 0
+            else f"a.v[{step} * index + {component}]"
+        )
         for component in range(width)
     )
     if scalar == "bool":

@@ -152,6 +152,46 @@ def test_metal_keeps_the_layout_of_16_bit_members(tmp_path):
         assert verdict.accepted, verdict.log + code
 
 
+ARRAYS = """
+cbuffer C : register(b0) {
+  int16_t s[3]; uint16_t2 v[2]; float16_t3 h[2]; float c; int16_t2 grid[2][3];
+  min16float tail[2]; int16_t last[2]; uint16_t after; bool b[2];
+};
+RWStructuredBuffer<float> dst : register(u0);
+[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+  uint i = id.x;
+  dst[i] = s[i] + v[i].y + h[i].z + c + grid[1][i].x + tail[1] + last[i] + after + b[1];
+}
+"""
+
+
+def test_metal_keeps_the_registers_of_16_bit_arrays(tmp_path):
+    """Each element of a constant buffer's array starts a register of 16 bytes, and the last one is not filled up."""
+    path = tmp_path / "shader.hlsl"
+    path.write_text(ARRAYS)
+    code = crosstl.translate(str(path), backend="metal", format_output=False)
+    record = code[code.index("struct C {") :]
+    record = record[: record.index("};")]
+    assert [line.strip() for line in record.splitlines()[1:]] == [
+        "array<short4, 2> s[3];",
+        "array<ushort4, 2> v[2];",
+        "crosstl_hlsl_cbuffer_half3_array2 h;",  # 22 bytes
+        "char _pad3[2];",
+        "float c;",
+        "char _pad4[4];",
+        "array<short4, 2> grid[2][3];",
+        "array<half4, 2> tail[2];",
+        "crosstl_hlsl_cbuffer_short_array2 last;",  # 18 bytes
+        "ushort after;",
+        "char _pad8[12];",
+        "uint4 b[2];",
+    ]
+    assert "int(c.s[i][0].x)" in code and "int2(c.grid[1][i][0].xy).x" in code
+    if validators.available("metal"):
+        verdict = validators.validate("metal", code)
+        assert verdict.accepted, verdict.log + code
+
+
 METAL = """
 #include <metal_stdlib>
 using namespace metal;
