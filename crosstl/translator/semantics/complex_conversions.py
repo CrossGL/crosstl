@@ -1,8 +1,8 @@
 """Conversions of a registered structure, MLX's ``complex64_t``, to one number.
 
 ``static_cast<U>(value)`` with a complex number calls its conversion operator, which gives the real part. In a function
-template the call reaches CrossGL as ``U(value)``, and only the instance shows that ``value`` is a structure. HLSL and
-GLSL output write the real part themselves; the other targets passed the structure to the constructor of a number.
+template the call reaches CrossGL as ``U(value)``, and only the instance shows that ``value`` is a structure. Metal,
+HLSL and GLSL output write the real part themselves; the others passed the structure to the constructor of a number.
 
 :func:`convert_registered_structures` reads the member that such a conversion gives (:mod:`..structure_conversions`).
 """
@@ -20,7 +20,7 @@ from .scoped_walk import ScopedWalker
 __all__ = ["convert_registered_structures"]
 
 _OWN_CONVERSIONS = frozenset(
-    {"directx", "hlsl", "opengl", "glsl", "webgl", "gles", "essl"}
+    {"metal", "directx", "hlsl", "opengl", "glsl", "webgl", "gles", "essl"}
 )
 _BFLOATS = frozenset({"bfloat", "bfloat16", "bfloat16_t"})
 
