@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from .. import ast as A
 from ..codegen.generic_pointer_deduction import STRUCTURED_BUFFER_TYPE_NAMES
-from ..codegen.generic_pointer_spaces import function_body_nodes
+from ..codegen.generic_pointer_spaces import function_body_nodes, is_null_pointer
 from .hub_types import iter_structs, type_from_node
 
 __all__ = [
@@ -201,15 +201,6 @@ class Place:
 def null_place(pointee):
     """What a pointer to ``pointee`` that is always null points at."""
     return Place("", NULL, (), pointee, True)
-
-
-def is_null_pointer(node):
-    """Whether ``node``, a value of pointer type, is ``nullptr``, ``NULL`` or ``0``."""
-    if isinstance(node, A.PointerReinterpretNode):
-        return is_null_pointer(node.expression)
-    if isinstance(node, A.LiteralNode):
-        return type(node.value) is int and node.value == 0
-    return isinstance(node, A.IdentifierNode) and node.name in ("nullptr", "NULL")
 
 
 def literal_int(node):
