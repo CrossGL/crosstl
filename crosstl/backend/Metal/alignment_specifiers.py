@@ -9,13 +9,48 @@ R { float a; float b; }`` takes 16 bytes where its members take 8, and a ``devic
 The importer spells it ``@metal_alignas(N)`` on the CrossGL struct, which the Metal generator declares again and
 the layout rules for ``@buffer_layout(metal)`` buffers apply, so the other targets read the elements at their MSL
 offsets.
+
+``__attribute__((aligned(N)))`` is GNU's spelling of the same request, before or after the members of a structure.
+:func:`take_gnu_alignments` turns it into an ``alignas`` specifier; it used to be dropped, which left the natural
+stride.
 """
 
 from __future__ import annotations
 
 from ...translator.codegen.array_utils import evaluate_literal_int_expression
 
-__all__ = ["MetalAlignmentSpecifiers"]
+__all__ = [
+    "MetalAlignedMemberError",
+    "MetalAlignmentSpecifiers",
+    "take_gnu_alignments",
+]
+
+
+class MetalAlignedMemberError(ValueError):
+    """A Metal structure whose member alignment CrossGL cannot declare."""
+
+    project_diagnostic_code = "project.translate.metal-aligned-member"
+    missing_capabilities = ("crossgl.member-alignment",)
+
+    def __init__(self, name, reason):
+        self.struct_name = name
+        super().__init__(
+            f"Metal structure '{name}' has a member alignment that cannot be represented: {reason}"
+        )
+
+
+def take_gnu_alignments(attributes):
+    """Remove the ``aligned`` attributes from ``attributes`` and return them as ``alignas`` specifiers.
+
+    GNU's ``aligned`` without an argument is the target's largest useful alignment, 16 bytes in Metal.
+    """
+    specifiers = []
+    for attribute in list(attributes):
+        name = str(getattr(attribute, "name", "")).rpartition("::")[2].strip("_")
+        if name == "aligned":
+            attributes.remove(attribute)
+            specifiers.append(attribute.args[0] if attribute.args else "16")
+    return specifiers
 
 
 class MetalAlignmentSpecifiers:

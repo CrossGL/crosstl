@@ -14,6 +14,11 @@ section 5.8.1), and ``constant uint twice = tile * 2;`` follows it. Some targets
 initializer, converted to the constant's type, and removes the declaration. A constant that is no scalar or vector is
 refused when it follows one. On the targets other than rust-gpu, a constant with a default value, as GLSL's
 ``constant_id`` has, keeps the default.
+
+A ``uniform`` with an initializer, as ``__constant int M = N * 2;`` is in OpenCL C, is a ``__constant__`` variable in
+CUDA and HIP, and that needs a static initializer: one of literals, scalar arithmetic and vector constructors, which
+reads no other variable. :func:`lower_uniform_initializers` replaces the constants an initializer reads with their
+values, and computes a constant that is still not static where it is read.
 """
 
 from __future__ import annotations
@@ -24,11 +29,11 @@ from ..codegen.specialization_constants import (
     declares_specialization_id,
     identifier_names,
 )
-from .hub_types import type_from_node
+from .hub_types import call_name, type_from_name, type_from_node
 from .rewrite import call, child_slots, clone, get_child, set_child
 from .scoped_walk import program_stages
 
-__all__ = ["lower_host_constants"]
+__all__ = ["lower_host_constants", "lower_uniform_initializers"]
 
 _TARGETS = frozenset({"cuda", "hip", "opencl", "mojo"})
 # Targets with specialization constants that no program-scope constant can follow.
@@ -41,6 +46,8 @@ _VECTORS = {
     "uint": "uvec",
     "bool": "bvec",
 }
+# Targets where a uniform with an initializer is a variable of the module.
+_STATIC_INITIALIZER_TARGETS = frozenset({"cuda", "hip"})
 _CONSTANT_QUALIFIERS = frozenset({"const", "constant"})
 
 
@@ -88,6 +95,67 @@ def lower_host_constants(program, target) -> int:
             if not declares_specialization_id(_Attributes([a]))
         ]
     return len(supplied)
+
+
+def lower_uniform_initializers(program, target) -> int:
+    """Give the initialized uniforms of ``program`` static initializers; returns how many are computed at their reads."""
+    if str(target or "").lower() not in _STATIC_INITIALIZER_TARGETS or not isinstance(
+        program, A.ShaderNode
+    ):
+        return 0
+    values, computed = {}, {}
+    known = _Inliner(values, target)
+    for variable in program.global_variables or []:
+        if getattr(variable, "initial_value", None) is None or "uniform" not in (
+            getattr(variable, "qualifiers", None) or []
+        ):
+            continue
+        known.run_expression(variable, "initial_value")
+        if _constructor(variable.var_type) is None:
+            continue
+        entry = (variable.var_type, variable.initial_value)
+        values[variable.name] = entry
+        if not _is_static(variable.initial_value):
+            computed[variable.name] = entry
+    if computed:
+        _Inliner(computed, target).run_program(program)
+        program.global_variables = [
+            v
+            for v in program.global_variables
+            if getattr(v, "name", None) not in computed
+        ]
+    return len(computed)
+
+
+def _is_static(value):
+    """Whether C++ initializes a variable with ``value`` when it compiles the module."""
+    if isinstance(value, A.LiteralNode):
+        return True
+    if isinstance(value, A.UnaryOpNode):
+        return _is_static_scalar(value.operand)
+    if isinstance(value, A.BinaryOpNode):
+        return _is_static_scalar(value.left) and _is_static_scalar(value.right)
+    if isinstance(value, A.CastNode):
+        return _is_static_scalar(value.expression)
+    return (
+        isinstance(value, (A.FunctionCallNode, A.ConstructorNode))
+        and _constructed_type(value) is not None
+        and all(_is_static_scalar(argument) for argument in value.arguments or [])
+    )
+
+
+def _is_static_scalar(value):
+    constructed = _constructed_type(value)
+    return (constructed is None or constructed.lanes == 1) and _is_static(value)
+
+
+def _constructed_type(value):
+    """The scalar or vector type that ``value`` constructs, or ``None``."""
+    if isinstance(value, A.FunctionCallNode):
+        return type_from_name(call_name(value))
+    if isinstance(value, A.ConstructorNode):
+        return type_from_node(value.constructor_type)
+    return None
 
 
 class _Attributes:
@@ -141,6 +209,9 @@ class _Inliner:
             if isinstance(function, A.FunctionNode) and function.body is not None:
                 hidden = {p.name for p in function.parameters or []}
                 self._statement(function, "body", None, hidden)
+
+    def run_expression(self, owner, field):
+        self._statement(owner, field, None, set())
 
     def _statement(self, owner, field, key, hidden):
         node = get_child(owner, field, key)
