@@ -113,14 +113,10 @@ _TYPE_DECLARATIONS = (
     re.compile(r"\btypedef\b[^;{}]*?\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*;"),
 )
 # An unqualified call: an identifier, not after ``.``, ``->`` or ``::``, optionally with explicit template arguments,
-# followed by an argument list. Splitting plain calls from templated calls avoids scanning across ``<`` comparison
-# expressions in large generated shaders when no ``>(`` call site is present.
+# followed by an argument list. Templated calls are located by walking backwards from ``>(`` so relational ``<`` and
+# ``>`` expressions in large generated shaders never trigger regex backtracking.
 _PLAIN_CALL = re.compile(r"(?<![\w.:])(?<!->)([A-Za-z_]\w*)[ \t]*\(")
-_HAS_TEMPLATED_CALL = re.compile(r">[ \t]*\(")
-_TEMPLATE_ARGS = r"<(?:[^<>()=;{}&|]|<(?:[^<>()=;{}&|]|<[^<>()=;{}&|]*>)*>)*>"
-_TEMPLATED_CALL = re.compile(
-    rf"(?<![\w.:])(?<!->)([A-Za-z_]\w*)([ \t]*{_TEMPLATE_ARGS})[ \t]*\("
-)
+_TEMPLATED_CALL_CLOSE = re.compile(r"(?<![-=])>[ \t]*\(")
 # Words that may stand before a call at the start of a statement without making it a declaration.
 _STATEMENT_WORDS = frozenset(
     {"return", "else", "do", "case", "default", "goto", "throw", "co_return", "new"}
@@ -128,8 +124,54 @@ _STATEMENT_WORDS = frozenset(
 # A word of a declaration's prefix: a qualifier, a possibly qualified or templated type, a pointer or reference
 # mark, or an attribute in brackets (HLSL's ``[numthreads(8, 8, 1)]``).
 _DECLARATION_WORD = re.compile(
-    r"\[[^\[\]]*\]|template[ \t]*<[^;{}]*>|[A-Za-z_][\w:]*(?:<[^;{}]*>)?[&*]*|[&*]+"
+    r"\[[^\[\]]*\]|__[a-z_]+__\([^()]*\)|template[ \t]*<[^;{}]*>|[A-Za-z_][\w:]*(?:<[^;{}]*>)?[&*]*|[&*]+"
 )
+
+
+def _iter_templated_calls(body: str):
+    """Yield ``(name_start, name)`` for each unqualified ``name<...>(`` call in ``body``."""
+    for match in _TEMPLATED_CALL_CLOSE.finditer(body):
+        gt_pos = match.start()
+        depth = 1
+        idx = gt_pos - 1
+        lt_pos = -1
+        while idx >= 0:
+            ch = body[idx]
+            if ch == ">":
+                if idx > 0 and body[idx - 1] in "-=":
+                    break
+                depth += 1
+            elif ch == "<":
+                if (idx > 0 and body[idx - 1] == "<") or (
+                    idx + 1 <= gt_pos and body[idx + 1] == "="
+                ):
+                    break
+                depth -= 1
+                if depth == 0:
+                    lt_pos = idx
+                    break
+            elif ch in "();{}=":
+                break
+            elif ch in "&|" and idx > 0 and body[idx - 1] == ch:
+                break
+            idx -= 1
+        if lt_pos <= 0:
+            continue
+        ident_end = lt_pos
+        while ident_end > 0 and body[ident_end - 1] in " \t":
+            ident_end -= 1
+        ident_start = ident_end
+        while ident_start > 0 and (
+            body[ident_start - 1].isalnum() or body[ident_start - 1] == "_"
+        ):
+            ident_start -= 1
+        if ident_start == ident_end or body[ident_start].isdigit():
+            continue
+        if ident_start > 0 and body[ident_start - 1] in ".:":
+            continue
+        if ident_start > 1 and body[ident_start - 2 : ident_start] == "->":
+            continue
+        yield ident_start, body[ident_start:ident_end]
 
 
 def _code_text(code):
@@ -161,19 +203,19 @@ def _declared_names(text, names):
     body = _PREPROCESSOR_LINE.sub("", text)
     for pattern in _TYPE_DECLARATIONS:
         declared.update(name for name in pattern.findall(body) if name in names)
-    call_patterns = (
-        (_PLAIN_CALL, _TEMPLATED_CALL)
-        if _HAS_TEMPLATED_CALL.search(body)
-        else (_PLAIN_CALL,)
-    )
-    for call_pattern in call_patterns:
-        for match in call_pattern.finditer(body):
-            name = match.group(1)
-            if name not in names or name in declared:
-                continue
-            line_start = body.rfind("\n", 0, match.start()) + 1
-            if _is_declaration_prefix(body[line_start : match.start()]):
-                declared.add(name)
+    for match in _PLAIN_CALL.finditer(body):
+        name = match.group(1)
+        if name not in names or name in declared:
+            continue
+        line_start = body.rfind("\n", 0, match.start()) + 1
+        if _is_declaration_prefix(body[line_start : match.start()]):
+            declared.add(name)
+    for name_start, name in _iter_templated_calls(body):
+        if name not in names or name in declared:
+            continue
+        line_start = body.rfind("\n", 0, name_start) + 1
+        if _is_declaration_prefix(body[line_start:name_start]):
+            declared.add(name)
     return declared
 
 
@@ -202,14 +244,13 @@ def written_foreign_call_names(
         if match.group(1) in BUILTIN_FUNCTION_NAMES
         and match.group(1) not in callable_names
     }
-    if _HAS_TEMPLATED_CALL.search(body):
-        called.update(
-            match.group(1)
-            for match in _TEMPLATED_CALL.finditer(body)
-            if match.group(1) in BUILTIN_FUNCTION_NAMES
-            and match.group(1) not in callable_names
-            and match.group(1) not in templated_callable_names
-        )
+    for _, name in _iter_templated_calls(body):
+        if (
+            name in BUILTIN_FUNCTION_NAMES
+            and name not in callable_names
+            and name not in templated_callable_names
+        ):
+            called.add(name)
     if not called:
         return []
     return sorted(called - _declared_names(text, frozenset(called)))
