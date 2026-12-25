@@ -15,7 +15,12 @@ from .mojo_arrays import (
     is_array_type_text,
     mojo_array_type,
 )
-from .mojo_atomics import ATOMIC_RULES, POINTER_RULES, pointed_memory
+from .mojo_atomics import (
+    ATOMIC_RULES,
+    POINTER_RULES,
+    atomic_values_are_read,
+    pointed_memory,
+)
 from .mojo_bit_functions import BIT_RULES
 from .mojo_compile_time import resolve_compile_time_names
 from .mojo_floor_division import (
@@ -394,6 +399,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
 
     def render_program(self, ast):
         lower_layout_tensors(ast, self.refuse_import)
+        self.atomic_values_read = atomic_values_are_read(ast)
         self.user_function_arities = self.collect_user_function_arities(ast)
         self.user_function_names = set(self.user_function_arities)
         self.imported_module_aliases = self.collect_imported_module_aliases(ast)

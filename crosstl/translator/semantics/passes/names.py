@@ -28,6 +28,7 @@ from ..lane_bit_casts import lower_lane_bit_casts
 from ..lane_matrices import lower_lane_matrices
 from ..launch_sized_memory import pass_launch_sized_memory
 from ..leading_type_arguments import name_leading_type_arguments
+from ..library_type_names import rename_library_type_names
 from ..local_structs import hoist_local_structs
 from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..one_dimensional_textures import widen_one_dimensional_arrays
@@ -91,6 +92,7 @@ def run(program, report, entry_point=None) -> None:
     hoist_local_structs(program, report.target)
     declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
+    rename_library_type_names(program, report.target)
     fill_generic_struct_defaults(program, report.target)
     refuse_endless_generic_structs(program)
     if report.may_use(WORKGROUP_COLLECTIVES):

@@ -69,9 +69,10 @@ def test_single_precision_functions_stay_in_single_precision(tmp_path):
     )
     for target in ("cuda", "hip"):
         output = crosstl.translate(str(path), backend=target)
-        assert "fminf(o[0], 1)" in output
-        assert "fmaxf(n, " in output
-        assert "fmodf(o[2], n)" in output
+        # C++ picks the single-precision overloads, since every operand is a float.
+        assert "fmin(o[0], 1.0f)" in output
+        assert "fmax(static_cast<float>(n), Curve_at(o[1]))" in output
+        assert "fmod(o[2], static_cast<float>(n))" in output
     # No target has a binary64 error function.
     assert crosstl.translate(str(path), backend="metal")
 

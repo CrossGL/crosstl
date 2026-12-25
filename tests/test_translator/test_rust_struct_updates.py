@@ -76,7 +76,7 @@ def test_a_buffer_length_is_an_integer(tmp_path, target):
     assert "min(int(a_length[0]), 4)" in code and "fminf" not in code
 
 
-def test_an_update_of_an_unknown_structure_is_refused(tmp_path):
+def test_no_shader_updates_an_unknown_structure(tmp_path):
     source = UPDATES.replace("Q { b: 5.0", "Other { b: 5.0")
-    with pytest.raises(Exception, match="structure update of 'Other'"):
+    with pytest.raises(Exception, match="Other"):
         _translated(tmp_path, source, "metal")

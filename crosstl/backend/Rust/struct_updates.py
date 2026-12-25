@@ -70,11 +70,10 @@ class _Updates:
         base = fields.pop()[1]
         name = self.own if node.struct_name == "Self" else str(node.struct_name)
         name = str(name).split("<")[0].rsplit("::", 1)[-1]
-        struct = self.structs.get(self.aliases.get(name, name))
+        struct = self.structs.get(self.aliases[name] if name in self.aliases else name)
         if struct is None:
-            return self.refuse(
-                f"the structure update of '{node.struct_name}' has no CrossGL form: the program does not declare it"
-            )
+            # A structure of another crate, in code for the host: the targets refuse the expression by its ``..``.
+            return node
         given = {field for field, _value in fields}
         missing = [member.name for member in struct.members if member.name not in given]
         if isinstance(base, FunctionCallNode) and str(base.name) in _DEFAULTS:

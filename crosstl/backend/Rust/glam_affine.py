@@ -193,7 +193,7 @@ def affine_source(name):
     return pattern.sub(lambda match: names[match[0]], text)
 
 
-def _words(root):
+def program_words(root):
     """Every identifier and operator that the tree under ``root`` holds."""
     words, seen, stack = set(), set(), [root]
     while stack:
@@ -214,7 +214,7 @@ def _words(root):
 
 def add_affine_types(ast, parse):
     """Add the affine types ``ast`` names, and the functions of theirs it uses, as ``parse`` reads them."""
-    words = _words(ast)
+    words = program_words(ast)
     declared = {getattr(struct, "name", None) for struct in ast.structs}
     for name in AFFINE_TYPES:
         if name not in words or name in declared:
@@ -269,6 +269,6 @@ def _used_functions(library, words):
             )
             if called and id(function) not in used:
                 used.add(id(function))
-                words |= _words(function)
+                words |= program_words(function)
                 grew = True
     return used

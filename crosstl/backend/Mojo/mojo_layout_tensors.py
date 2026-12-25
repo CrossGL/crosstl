@@ -182,7 +182,9 @@ class _Lowering:
                 positional.append(argument)
         positional = [*positional, "", "MutAnyOrigin"][: max(len(positional), 3)]
         element = named.pop("dtype", positional[0])
-        element = _ELEMENTS.get(self.elements.get(element, element))
+        if element in self.elements:
+            element = self.elements[element]
+        element = _ELEMENTS.get(element)
         layout = self.layout(named.pop("layout", positional[1]))
         origin = named.pop("origin", positional[2] or "MutAnyOrigin")
         space = named.pop(_SPACE, None)

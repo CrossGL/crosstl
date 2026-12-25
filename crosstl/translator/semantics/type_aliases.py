@@ -72,6 +72,9 @@ _TYPE_NAME_FIELDS = frozenset(
 )
 # Calls whose first argument names a type.
 _TYPE_OPERAND_CALLS = frozenset({"sizeof", "alignof", "metal_sizeof"})
+_RESOURCE = re.compile(
+    r"(?:[iu]?(?:sampler|texture|image|texelbuffer)\w*|(?:RW)?Texture\w+|RasterizerOrderedTexture\w+)"
+)
 _VECTOR_PREFIX = {"float": "", "int": "i", "uint": "u", "bool": "b", "double": "d"}
 _MATRIX_PREFIX = {"float": "", "double": "d"}
 # A vector constructor's callee with its element type, ``vec2<real>``.
@@ -516,19 +519,26 @@ def _resolve_alias_chains(resolver, variables):
     resolver.kept_aliases = chain
 
 
+def _is_resource(type_node):
+    return _RESOURCE.fullmatch(str(getattr(type_node, "name", "") or "")) is not None
+
+
 def _take_redundant_aliases(resolver, variables):
-    """Drop the aliases of arrays and those that spell a built-in type; returns the type each of them names.
+    """Drop the aliases of arrays and resources and those that spell a built-in type; returns what each names.
 
     These languages write an array's extents behind the declared name, so no generator can put such an alias in the
-    place of a member's type. ``typedef unsigned int uint;`` names the type that ``uint`` is anyway.
+    place of a member's type. ``typedef unsigned int uint;`` names the type that ``uint`` is anyway. The generators
+    tell what to do with a texture or sampler from the name of its type.
     """
     env = {}
     for alias in list(variables):
         if not _is_alias(alias) or alias.qualifiers or alias.attributes:
             continue
         named = type_from_name(alias.name)
-        if isinstance(alias.var_type, A.ArrayType) or (
-            named is not None and named == type_from_node(alias.var_type)
+        if (
+            isinstance(alias.var_type, A.ArrayType)
+            or _is_resource(alias.var_type)
+            or (named is not None and named == type_from_node(alias.var_type))
         ):
             env = resolver.declare(alias, env)
             variables.remove(alias)
