@@ -44,6 +44,8 @@ from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.constant_buffers import constant_buffer_element
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
+from ..semantics.hub_types import iter_functions
+from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..source_licenses import source_license_comments
 from . import hlsl_private_pointer_call_intervals
@@ -61,7 +63,7 @@ from .bitfield_builtins import (
 )
 from .buffer_length import HlslBufferLength
 from .buffer_member_layout import MEMBER_LAYOUT_QUALIFIERS
-from .builtin_result_types import C_FAMILY, component_access_type, hlsl_typed_result
+from .builtin_result_types import hlsl_typed_result
 from .call_effects import builtin_argument_write_indices
 from .comma_expressions import (
     c_family_comma_expression,
@@ -205,7 +207,7 @@ from .glsl_buffer_block_arrays import (
     glsl_buffer_indexed_value_type,
     glsl_buffer_whole_array_reason,
 )
-from .glsl_buffer_layout import collect_lowered_glsl_buffer_blocks
+from .glsl_buffer_layout import GLSL_BUFFER_LAYOUTS, collect_lowered_glsl_buffer_blocks
 from .helper_buffer_parameters import lower_helper_buffer_parameters
 from .hlsl_array_value_arguments import HlslArrayValueArguments
 from .hlsl_atomic_resources import HLSLAtomicResources
@@ -250,6 +252,7 @@ from .hlsl_initialized_globals import (
     hlsl_initialized_private_global,
     hlsl_static_global_initializer,
 )
+from .hlsl_library_linkage import internal_resource_functions
 from .hlsl_matrix_initializers import hlsl_matrix_aggregate_initializer
 from .hlsl_matrix_orientation import HLSLMatrixOrientation
 from .hlsl_mesh_semantics import collect_hlsl_mesh_output_struct_offsets
@@ -308,10 +311,7 @@ from .loop_induction import (
     modular_stride_loops,
 )
 from .lowering_refusals import LoweringRefusalMixin
-from .match_utils import (
-    generate_match_expression_assignment,
-    infer_match_expression_result_type,
-)
+from .match_utils import infer_match_expression_result_type
 from .metadata_call_bounds import (
     call_parameter_bounds,
     inherited_metadata_bindings,
@@ -567,6 +567,7 @@ class HLSLCodeGen(
         self.directx_omitted_compile_time_global_node_ids = set()
         self.standard_math_constant_shadow_names = set()
         self.current_identifier_aliases = {}
+        self.current_hlsl_implicit_builtin_aliases = set()
         self.current_identifier_reserved_names = set()
         self.current_function_name = None
         self.current_function_return_type = None
@@ -650,6 +651,7 @@ class HLSLCodeGen(
         self.generic_function_specialized_names = {}
         self.current_generic_function_substitutions = {}
         self.current_hlsl_available_functions = {}
+        self.pure_user_function_names = frozenset()
         self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
         self.hlsl_program_functions = None
         self.hlsl_entry_resources = None
@@ -1225,6 +1227,7 @@ class HLSLCodeGen(
         self.directx_compile_time_global_node_ids = set()
         self.directx_omitted_compile_time_global_node_ids = set()
         self.current_identifier_aliases = {}
+        self.current_hlsl_implicit_builtin_aliases = set()
         self.current_identifier_reserved_names = set()
         self.current_function_name = None
         self.current_function_return_type = None
@@ -1584,6 +1587,7 @@ class HLSLCodeGen(
             component_refusal=lambda info: hlsl_byteaddress_component_refusal(
                 self, info
             ),
+            layouts=GLSL_BUFFER_LAYOUTS,
         )
         self.record_unsupported_glsl_buffer_block_layout_failures(
             global_vars,
@@ -2551,6 +2555,7 @@ class HLSLCodeGen(
             and func.name not in self.hlsl_omitted_function_names
         }
         self.current_hlsl_available_functions = global_functions_by_name
+        self.pure_user_function_names = pure_user_function_names(iter_functions(ast))
         functions_code = ""
         function_declaration_sources = []
         ordered_functions = order_functions_by_dependencies(
@@ -2706,6 +2711,7 @@ class HLSLCodeGen(
         code += self.generate_hlsl_defined_relative_wave_shuffle_helpers()
         code += self.generate_hlsl_physical_subgroup_id_helper()
         code += self.generate_hlsl_bfloat16_helpers()
+        code += self.hlsl_half_storage.bfloat_updates()
         code += self.generate_hlsl_union_storage_helpers()
         code += self.generate_hlsl_fixed_array_return_helpers()
         code += self.generate_hlsl_private_pointer_word_view_helpers()
@@ -2723,7 +2729,7 @@ class HLSLCodeGen(
             + hlsl_ray_query_helpers(self)
             + code[storage_helper_offset:]
         )
-        return (
+        code = (
             self.hlsl_half_storage.header()
             + code[:half_helper_offset]
             + self.generate_hlsl_explicit_bitcast_helpers()
@@ -2732,6 +2738,7 @@ class HLSLCodeGen(
             + self.generate_hlsl_half_selection_helpers()
             + code[half_helper_offset:]
         )
+        return internal_resource_functions(ast, code)
 
     def hlsl_software_subgroup_operation_records(self, root):
         records = []
@@ -4191,6 +4198,7 @@ class HLSLCodeGen(
         param_list = getattr(func, "parameters", getattr(func, "params", []))
         params = []
         parameter_prologue_statements = []
+        narrowed_parameters = 0
         parameter_epilogue_statements = []
         sampler_parameters = set()
         texture_parameters = {}
@@ -4214,6 +4222,9 @@ class HLSLCodeGen(
         previous_local_variable_types = self.local_variable_types
         previous_local_variable_source_types = self.local_variable_source_types
         previous_identifier_aliases = self.current_identifier_aliases
+        previous_hlsl_implicit_builtin_aliases = (
+            self.current_hlsl_implicit_builtin_aliases
+        )
         previous_identifier_reserved_names = self.current_identifier_reserved_names
         previous_stage_output_lowering = self.current_hlsl_stage_output_lowering
         previous_semantic_stage = self.current_hlsl_semantic_stage
@@ -4258,6 +4269,7 @@ class HLSLCodeGen(
         self.local_variable_types = {}
         self.local_variable_source_types = {}
         self.current_identifier_aliases = {}
+        self.current_hlsl_implicit_builtin_aliases = set()
         self.current_hlsl_resource_pointer_offsets = {}
         self.current_hlsl_resource_pointer_aliases = {
             name: dict(binding)
@@ -4565,11 +4577,9 @@ class HLSLCodeGen(
                 )
             if dispatch_thread_id_bridge is not None:
                 declaration, local_alias = dispatch_thread_id_bridge
-                semantic_attr = self.map_semantic(semantic)
-                params.append(
-                    f"{declaration} {semantic_attr}" if semantic_attr else declaration
-                )
-                parameter_prologue_statements.append(local_alias)
+                params.append(f"{declaration} {self.map_semantic(semantic)}")
+                parameter_prologue_statements.insert(narrowed_parameters, local_alias)
+                narrowed_parameters += 1
                 continue
 
             if effective_shader_type == "compute":
@@ -4740,29 +4750,9 @@ class HLSLCodeGen(
                     self.current_identifier_aliases[builtin_name] = name
                     self.local_variable_types[name] = param_type
         elif effective_shader_type == "compute":
-            for (
-                builtin_name,
-                name,
-                param_type,
-                semantic,
-                alias,
-            ) in self.required_hlsl_compute_builtin_parameters(func, execution_config):
-                if alias is not None:
-                    self.current_identifier_aliases[builtin_name] = alias
-                    continue
-                if not name:
-                    continue
-                self.current_identifier_aliases[builtin_name] = name
-                if name in param_names:
-                    continue
-                declaration = f"{param_type} {name}"
-                if semantic:
-                    declaration += f" : {semantic}"
-                params_str = self.append_hlsl_parameter_declaration(
-                    params_str, declaration
-                )
-                param_names.add(name)
-                self.local_variable_types[name] = param_type
+            params_str = self.bind_hlsl_compute_builtin_parameters(
+                func, execution_config, param_names, params_str
+            )
             if self.hlsl_software_subgroup_invocation_variable is not None:
                 software_subgroup_entry_index = (
                     self.hlsl_compute_group_index_dependency_name(param_list)
@@ -4781,7 +4771,7 @@ class HLSLCodeGen(
                 helper_name = self.hlsl_physical_subgroup_id_helper_name()
                 group_index_name = self.current_hlsl_compute_subgroup_id_group_index
                 parameter_prologue_statements.insert(
-                    0,
+                    narrowed_parameters,
                     f"uint {subgroup_id_local} = "
                     f"{helper_name}({group_index_name});",
                 )
@@ -4931,6 +4921,9 @@ class HLSLCodeGen(
             self.current_hlsl_tail_recursive_function = previous_tail_recursive_function
             self.local_variable_types = previous_local_variable_types
             self.current_identifier_aliases = previous_identifier_aliases
+            self.current_hlsl_implicit_builtin_aliases = (
+                previous_hlsl_implicit_builtin_aliases
+            )
             self.current_identifier_reserved_names = previous_identifier_reserved_names
             self.current_hlsl_stage_output_lowering = previous_stage_output_lowering
             self.current_hlsl_semantic_stage = previous_semantic_stage
@@ -5008,6 +5001,9 @@ class HLSLCodeGen(
             self.current_hlsl_tail_recursive_function = previous_tail_recursive_function
             self.local_variable_types = previous_local_variable_types
             self.current_identifier_aliases = previous_identifier_aliases
+            self.current_hlsl_implicit_builtin_aliases = (
+                previous_hlsl_implicit_builtin_aliases
+            )
             self.current_identifier_reserved_names = previous_identifier_reserved_names
             self.current_hlsl_stage_output_lowering = previous_stage_output_lowering
             self.current_hlsl_semantic_stage = previous_semantic_stage
@@ -5267,6 +5263,9 @@ class HLSLCodeGen(
         self.local_variable_types = previous_local_variable_types
         self.local_variable_source_types = previous_local_variable_source_types
         self.current_identifier_aliases = previous_identifier_aliases
+        self.current_hlsl_implicit_builtin_aliases = (
+            previous_hlsl_implicit_builtin_aliases
+        )
         self.current_identifier_reserved_names = previous_identifier_reserved_names
         self.current_hlsl_stage_output_lowering = previous_stage_output_lowering
         self.current_hlsl_semantic_stage = previous_semantic_stage
@@ -5313,188 +5312,9 @@ class HLSLCodeGen(
             )
             if reference_declaration is not None:
                 return reference_declaration
-            source_vtype = self.hlsl_source_variable_declared_type(stmt)
-            vtype = self.local_variable_declared_type(stmt)
-            self.local_variable_types[stmt.name] = self.type_name_string(vtype)
-            self.local_variable_source_types[stmt.name] = self.type_name_string(
-                source_vtype
+            return self.generate_hlsl_variable_declaration_statement(
+                stmt, indent, indent_str
             )
-            if id(stmt) in self.hlsl_hoisted_groupshared_declaration_ids:
-                return ""
-            resource_pointer_alias = (
-                self.generate_hlsl_resource_pointer_alias_declaration(stmt, indent)
-            )
-            if resource_pointer_alias is not None:
-                return self.hlsl_record_generated_statement_int_constants(
-                    stmt, resource_pointer_alias
-                )
-            if isinstance(source_vtype, PointerType):
-                address_space = str(source_vtype.address_space or "").strip().lower()
-                if address_space in {"", "thread", "private", "function"}:
-                    raise DirectXPrivatePointerParameterError(
-                        "DirectX cannot emit an unlowered private pointer local "
-                        f"'{self.current_function_name}.{stmt.name}'",
-                        function_name=self.current_function_name,
-                        parameter_name=stmt.name,
-                        reason="local-pointer-declaration-unsupported",
-                        source_location=getattr(stmt, "source_location", None),
-                    )
-            if isinstance(source_vtype, ReferenceType):
-                raise DirectXPrivatePointerParameterError(
-                    "DirectX cannot preserve aliasing for local reference "
-                    f"'{self.current_function_name}.{stmt.name}'",
-                    function_name=self.current_function_name,
-                    parameter_name=stmt.name,
-                    reason="local-reference-declaration-unsupported",
-                    source_location=getattr(stmt, "source_location", None),
-                )
-            stmt_name = self.hlsl_declaration_identifier_name(stmt.name)
-            if self.is_unsupported_glsl_buffer_block_struct_type(vtype):
-                self.current_unsupported_glsl_buffer_block_local_variables.add(
-                    stmt.name
-                )
-                return self.hlsl_record_generated_statement_int_constants(
-                    stmt,
-                    f"{indent_str}"
-                    f"{self.unsupported_glsl_buffer_block_local_variable_placeholder('HLSL', vtype, stmt.name)};\n",
-                )
-
-            declaration_type = self.hlsl_crossgl_fixed_array_value_type(
-                vtype
-            ) or self.map_type(vtype)
-            base_declaration = format_c_style_array_declaration(
-                declaration_type, stmt_name
-            )
-            declaration = f"{self.local_variable_qualifier(stmt)}{base_declaration}"
-            initial_value = getattr(stmt, "initial_value", None)
-            if isinstance(initial_value, MatchNode):
-                code = f"{indent_str}{declaration};\n"
-                code += generate_match_expression_assignment(
-                    self,
-                    initial_value,
-                    stmt_name,
-                    vtype,
-                    indent,
-                    "HLSL",
-                )
-                return self.hlsl_record_generated_statement_int_constants(stmt, code)
-            if initial_value is not None:
-                storage_struct_init = self.generate_hlsl_storage_struct_view_copy(
-                    stmt_name,
-                    vtype,
-                    initial_value,
-                    indent,
-                    declaration=declaration,
-                )
-                if storage_struct_init is not None:
-                    return self.hlsl_record_generated_statement_int_constants(
-                        stmt, storage_struct_init
-                    )
-                aggregate_init = (
-                    self.generate_hlsl_aggregate_conditional_initialization(
-                        initial_value,
-                        f"{self.local_variable_qualifier(stmt, omit_const=True)}"
-                        f"{base_declaration}",
-                        stmt_name,
-                        vtype,
-                        indent,
-                    )
-                )
-                if aggregate_init is not None:
-                    return self.hlsl_record_generated_statement_int_constants(
-                        stmt, aggregate_init
-                    )
-                aggregate_value = (
-                    self.render_hlsl_aggregate_conditional_value_expression(
-                        initial_value,
-                        vtype,
-                        indent,
-                        context="initializer",
-                    )
-                )
-                if aggregate_value is not None:
-                    aggregate_code, init_expr = aggregate_value
-                    aggregate_code += f"{indent_str}{declaration} = {init_expr};\n"
-                    return self.hlsl_record_generated_statement_int_constants(
-                        stmt, aggregate_code
-                    )
-                ternary_init = (
-                    self.generate_hlsl_typed_buffer_atomic_ternary_initialization(
-                        initial_value,
-                        declaration,
-                        stmt_name,
-                        vtype,
-                        indent,
-                    )
-                )
-                if ternary_init is not None:
-                    return self.hlsl_record_generated_statement_int_constants(
-                        stmt, ternary_init
-                    )
-                atomic_init = self.generate_hlsl_typed_buffer_atomic_statement(
-                    initial_value, stmt_name, vtype
-                )
-                if atomic_init is not None:
-                    return self.hlsl_record_generated_statement_int_constants(
-                        stmt,
-                        f"{indent_str}{declaration};\n"
-                        f"{self.generate_statement_code(atomic_init, indent)}",
-                    )
-                if self.hlsl_expression_contains_typed_buffer_atomic(initial_value):
-                    code, init_expr = (
-                        self.render_hlsl_typed_buffer_atomic_value_expression(
-                            initial_value, vtype, indent
-                        )
-                    )
-                    code += f"{indent_str}{declaration} = {init_expr};\n"
-                    return self.hlsl_record_generated_statement_int_constants(
-                        stmt, code
-                    )
-                lifted_init = self.hlsl_typed_buffer_atomic_lifted_expression(
-                    initial_value, vtype
-                )
-                if lifted_init is not None:
-                    lift_statements, init_expr = lifted_init
-                    code = self.generate_statement_code(
-                        "\n".join(lift_statements), indent
-                    )
-                    code += f"{indent_str}{declaration} = {init_expr};\n"
-                    return self.hlsl_record_generated_statement_int_constants(
-                        stmt, code
-                    )
-                struct_initializer = self.hlsl_struct_initializer_components(
-                    vtype, initial_value
-                )
-                if struct_initializer is not None:
-                    _type_name, fields, rendered_args, field_exprs = struct_initializer
-                    is_const = "const" in self.local_variable_qualifier(stmt).split()
-                    target = (
-                        self.next_hlsl_temp_variable("struct_init")
-                        if is_const
-                        else stmt_name
-                    )
-                    struct_init = self.render_hlsl_struct_field_assignments(
-                        target, fields, rendered_args, field_exprs, indent
-                    )
-                    if is_const:
-                        self.local_variable_types[target] = self.type_name_string(vtype)
-                        code = (
-                            f"{indent_str}{declaration_type} {target};\n{struct_init}"
-                        )
-                        code += f"{indent_str}{declaration} = {target};\n"
-                    else:
-                        code = f"{indent_str}{declaration};\n{struct_init}"
-                    return self.hlsl_record_generated_statement_int_constants(
-                        stmt, code
-                    )
-                init_expr = self.generate_expression_with_expected(initial_value, vtype)
-                return self.hlsl_record_generated_statement_int_constants(
-                    stmt, f"{indent_str}{declaration} = {init_expr};\n"
-                )
-            else:
-                return self.hlsl_record_generated_statement_int_constants(
-                    stmt, f"{indent_str}{declaration};\n"
-                )
 
         elif isinstance(stmt, ArrayNode):
             element_type = self.map_type(stmt.element_type)
@@ -6122,10 +5942,7 @@ class HLSLCodeGen(
             column_type = self.hlsl_matrix_orientation.column_type(array_type)
             if column_type is not None:
                 return column_type
-            component_type = component_access_type(array_type, C_FAMILY)
-            if component_type is not None:
-                return component_type
-            return array_type
+            return self.hlsl_indexed_value_type(array_type)
         if isinstance(expr, MemberAccessNode):
             block_access = self.glsl_buffer_block_member_access(expr)
             if block_access is not None:
@@ -6136,7 +5953,8 @@ class HLSLCodeGen(
                 expr.object
             ) or self.unsupported_glsl_buffer_block_expression_type(expr.object)
             element_type = self.hlsl_typed_buffer_element_type(
-                object_type, {"StructuredBuffer", "RWStructuredBuffer"}
+                object_type,
+                {"StructuredBuffer", "RWStructuredBuffer", "ConstantBuffer"},
             )
             if element_type is not None:
                 object_type = element_type
@@ -6736,12 +6554,16 @@ class HLSLCodeGen(
         target_type = getattr(expression.target_type, "pointee_type", None)
         target_type_name = self.type_name_string(target_type)
         mapped_target_type = self.map_type(target_type_name)
-        view_type_name = (
+        # A pointer declared through a typedef, such as an array of ``const device float16_t*``, views its scalar.
+        view_type_name = self.hlsl_alias_resolved_type_text(
             binding.get("view_element_type")
             or binding.get("source_element_type")
             or binding.get("element_type")
         )
-        source_type_name = binding.get("source_element_type") or view_type_name
+        source_type_name = (
+            self.hlsl_alias_resolved_type_text(binding.get("source_element_type"))
+            or view_type_name
+        )
         # A one-scalar wrapper record backs the view with its member's words.
         view_layout, _ = reinterpret_source_layout(view_type_name, self.structs_by_name)
         source_layout, source_member = reinterpret_source_layout(

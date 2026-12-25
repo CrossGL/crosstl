@@ -128,6 +128,13 @@ class HlslStorageArrayElements:
         _elem_base, elem_suffix = split_array_type_suffix(element_type)
         return bool(elem_suffix)
 
+    def element(self, rendered, resource_type):
+        """``rendered``, an element of a buffer of ``resource_type``, as the array it wraps."""
+        wrapped = self.is_wrapped_buffer_type(
+            self.codegen.type_name_string(resource_type)
+        )
+        return f"{rendered}.v" if wrapped else rendered
+
     def declarations(self):
         """Wrapper struct definitions emitted before global resource declarations."""
         if not self.wrapper_structs:

@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional, Set, Tuple
 
-__all__ = ["metal_type_layout", "metal_type_size"]
+__all__ = ["metal_operand_layout", "metal_type_layout", "metal_type_size"]
 
 _MAX_TYPE_TEXT_LENGTH = 4096
 _MAX_LAYOUT_SIZE = (1 << 63) - 1
@@ -437,6 +437,25 @@ class _TypeParser:
     def _expect(self, token: str) -> None:
         if not self._accept(token):
             raise _ParseError("unexpected token")
+
+
+# An atomic object holds one value of its scalar type (MSL 4, section 2.6). `atomic_bool` has no documented size.
+_ATOMIC_RE = re.compile(
+    r"((?:(?:const|volatile|device|threadgroup)\s+)*)(?:::\s*)?(?:metal\s*::\s*)?"
+    r"(?:atomic_(int|uint|float|ulong)|atomic\s*<\s*(int|uint|float|ulong)\s*>)\s*"
+)
+
+
+def metal_operand_layout(type_text: str) -> Optional[Tuple[int, int]]:
+    """``(size, alignment)`` of the operand type of ``sizeof`` or ``alignof``.
+
+    An operand may also be an atomic type, which no aggregate of thread storage can hold as a member.
+    """
+
+    atomic = _ATOMIC_RE.fullmatch(type_text.strip())
+    return metal_type_layout(
+        type_text if atomic is None else atomic.group(2) or atomic.group(3)
+    )
 
 
 def metal_type_layout(type_text: str) -> Optional[Tuple[int, int]]:

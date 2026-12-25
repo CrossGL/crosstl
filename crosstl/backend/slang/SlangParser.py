@@ -2,6 +2,7 @@
 
 import re
 
+from crosstl.translator.loop_controls import hinted_loop, source_loop_attribute
 from crosstl.translator.refusals import SlangSyntaxError
 
 from .SlangAst import *
@@ -2856,8 +2857,10 @@ class SlangParser:
         statements.extend(self.as_statement_list(statement))
 
     def parse_statement(self):
-        while self.current_token[0] == "LBRACKET":
-            self.parse_attribute_list()
+        if self.current_token[0] == "LBRACKET":
+            hint = source_loop_attribute(self.parse_attribute_list())
+            statement = self.parse_statement()
+            return hinted_loop(hint, statement) if hint else statement
 
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")

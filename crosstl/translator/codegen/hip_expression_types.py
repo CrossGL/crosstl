@@ -92,6 +92,8 @@ class HipExpressionTypeMixin:
             parts = self.structured_buffer_type_parts(buffer_type)
             if parts is not None:
                 return parts[1]
+            if self.type_name_string(buffer_type or "").rstrip().endswith("*"):
+                return self.array_access_element_type(buffer_type)
         if func_name == "buffer_consume" and raw_args:
             buffer_type = self.expression_result_type(raw_args[0])
             parts = self.structured_buffer_type_parts(buffer_type)

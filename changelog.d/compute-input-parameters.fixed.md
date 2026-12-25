@@ -1,1 +1,0 @@
-Compute entries may group their built-in inputs in a structure (HLSL and Slang `CSMain(CSInput input)`, WGSL `main(input: ComputeInput)`) or declare them with a signed or shorter type for every target. GLSL, Metal, CUDA, HIP and Mojo output read an undeclared or unset `input`; the other targets refused such an entry.

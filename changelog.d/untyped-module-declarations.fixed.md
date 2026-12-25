@@ -1,1 +1,0 @@
-`let scale = 2.0;` and `var count = 3;` outside a function now have the type of their initializer on every target, instead of being left out of HLSL and GLSL output and refused for SPIR-V. A `let` with a constant value is a constant, so it can size an array, and `var scale;` is refused with a message that says what to write.

@@ -1,1 +1,0 @@
-Metal programs that name a type like a template parameter, such as `typedef struct {...} Ray;`, `typedef uint UINT;` or `enum Dir`, translate when the file also has a function template. They used to be refused with "missing Ray".

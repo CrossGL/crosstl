@@ -11,9 +11,7 @@ import pytest
 
 from crosstl._crosstl import translate
 from crosstl.project import (
-    ProjectConfig,
     build_native_loader_dispatch_request,
-    translate_project,
 )
 from crosstl.project.runtime_value_encoding import FLOAT16_BITS, FLOAT32_BITS
 from crosstl.translator import parse
@@ -503,13 +501,10 @@ def test_vector_expected_words_cover_rounding_copies_and_guards():
         )
 
 
-# DirectX keeps bfloat16 buffers as exact 16-bit scalar payloads only; the
-# vector cases are refused below instead.
 VECTOR_TARGET_CASES = [
     (target, kind, lanes)
     for target in ("metal", "directx", "opengl")
     for kind, lanes in VECTOR_CASES
-    if not (target == "directx" and kind == "bfloat")
 ]
 
 
@@ -528,8 +523,6 @@ def test_narrow_vector_shared_record_compiles(tmp_path, target, kind, lanes):
 def test_narrow_vector_shared_record_executes(tmp_path, kind, lanes):
     if os.environ.get(REQUIRE_ENV) != "1":
         pytest.skip(f"set {REQUIRE_ENV}=1 for required narrow shared execution")
-    if (NATIVE_TARGET, kind, lanes) not in VECTOR_TARGET_CASES:
-        pytest.skip(f"{NATIVE_TARGET} refuses {kind}{lanes} storage")
     source, request, expected = _vector_request(tmp_path, NATIVE_TARGET, kind, lanes)
     _execute(
         request,
@@ -539,26 +532,3 @@ def test_narrow_vector_shared_record_executes(tmp_path, kind, lanes):
         original_entry="narrow_vector_shared",
         metal_compile_flags=("-Wall", "-Wextra", "-fno-fast-math"),
     )
-
-
-@pytest.mark.parametrize("lanes", [2, 4])
-def test_directx_refuses_bfloat16_vector_shared_records(tmp_path, lanes):
-    (tmp_path / "products.metal").write_text(_vector_source("bfloat", lanes))
-    report = translate_project(
-        ProjectConfig(
-            root=tmp_path,
-            include_patterns=("products.metal",),
-            targets=("directx",),
-            output_dir="out",
-            workgroup_size=(VECTOR_LANES, 1, 1),
-        ),
-        format_output=False,
-    ).to_json()
-    assert report["summary"]["failedCount"] == 1
-    messages = [item["message"] for item in report["diagnostics"]]
-    assert any(
-        "supports scalar payload elements" in message
-        and f"bfloat16vec{lanes}" in message
-        for message in messages
-    ), messages
-    assert not any("workgroup-allocation-layout" in message for message in messages)

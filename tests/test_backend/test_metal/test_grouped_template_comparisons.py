@@ -159,3 +159,35 @@ def test_outputs_pass_native_checkers(tmp_path, backend, name):
             command, capture_output=True, text=True, timeout=300, cwd=tmp_path
         )
         assert result.returncode == 0, (result.stdout + result.stderr)[-2000:]
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "i < n && j > (k)",
+        "i < n || j > (k)",
+        "a.x < b.x && a.y > (b.y)",
+        "a.x < b.x && a.y > -1.0f",
+    ],
+)
+def test_two_comparisons_joined_by_a_logical_operator_are_no_template(
+    tmp_path, condition
+):
+    path = tmp_path / "kernel.metal"
+    path.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void k(device int* o [[buffer(0)]], constant float2& a [[buffer(1)]],\n"
+        "              constant float2& b [[buffer(2)]], uint t [[thread_position_in_grid]]) {\n"
+        "    int i = o[0], n = o[1], j = o[2], k = o[3];\n"
+        f"    if ({condition}) {{ o[t] = 1; }}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    output = crosstl.translate(str(path), backend="metal", format_output=False)
+
+    left, right = condition.replace("||", "&&").split(" && ")
+    assert f"{left} " in output
+    assert right.replace("(", "").replace(")", "").replace("f", "") in output.replace(
+        "(", ""
+    ).replace(")", "")

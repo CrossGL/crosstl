@@ -29,8 +29,10 @@ from .stage_utils import declaration_signature
 
 __all__ = [
     "ENTRY_ARGUMENT_ANNOTATION",
+    "SHARED_ENTRY_ARGUMENT_ANNOTATION",
     "drop_other_entry_arguments",
     "entry_argument_owner",
+    "entry_argument_owners",
     "rename_entry_arguments",
     "rename_module_references",
     "rename_references",
@@ -39,6 +41,8 @@ __all__ = [
 
 # Set by crosstl.backend.OpenCL.target_lowering on every declaration hoisted from a kernel parameter.
 ENTRY_ARGUMENT_ANNOTATION = "entry_argument"
+# The kernels that share one hoisted declaration, as a tuple of their names.
+SHARED_ENTRY_ARGUMENT_ANNOTATION = "shared_entry_argument"
 
 _DECLARATION_GROUPS = ("global_variables", "cbuffers")
 _SKIPPED_FIELDS = frozenset(
@@ -55,6 +59,20 @@ def entry_argument_owner(declaration):
         return None
     entry = get_annotation(ENTRY_ARGUMENT_ANNOTATION)
     return entry if isinstance(entry, str) and entry else None
+
+
+def entry_argument_owners(declaration) -> tuple:
+    """The kernels ``declaration`` was hoisted from; empty for an ordinary module declaration."""
+    owner = entry_argument_owner(declaration)
+    if owner is not None:
+        return (owner,)
+    get_annotation = getattr(declaration, "get_annotation", None)
+    shared = (
+        get_annotation(SHARED_ENTRY_ARGUMENT_ANNOTATION)
+        if callable(get_annotation)
+        else None
+    )
+    return tuple(shared or ())
 
 
 def drop_other_entry_arguments(program, entry_name):

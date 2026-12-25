@@ -243,6 +243,7 @@ def generate_header_writeback_statement(codegen, stmt, indent):
         if not _needs_copies(codegen, condition):
             return None
         loop = ForNode(None, None, None, _guarded_body(codegen, condition, stmt.body))
+        loop.attributes = getattr(stmt, "attributes", None)
         return codegen.generate_for(loop, indent)
     if isinstance(stmt, SwitchNode):
         return _generate_switch(codegen, stmt, indent)

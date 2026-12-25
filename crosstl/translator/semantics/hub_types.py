@@ -16,8 +16,10 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
+from ..standard_constants import standard_math_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
 from .builtin_results import builtin_result, matrix_vector_product
+from .constant_buffers import constant_buffer_element
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
 
@@ -232,6 +234,7 @@ _VECTOR_RELATIONS = frozenset(
     | {"equal", "notEqual", "not"}
 )
 _BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
+_PACKED_DOTS = {"dot4add_i8packed": INT32, "dot4add_u8packed": UINT32}
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
     for name, result in [
@@ -258,6 +261,9 @@ def type_from_name(name) -> HubType | None:
     return None
 
 
+_NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
+
+
 def type_from_node(node) -> HubType | None:
     """The value type of a ``TypeNode`` (or spelling); ``None`` for aggregates, matrices and unknown types."""
     if node is None or isinstance(node, HubType):
@@ -277,6 +283,14 @@ def type_from_node(node) -> HubType | None:
     if isinstance(node, A.ReferenceType):
         return type_from_node(node.referenced_type)
     return None
+
+
+def buffer_value_type(node) -> HubType | None:
+    """:func:`type_from_node`, which does not name GLSL's ``u8vec4`` and its kin."""
+    match = _NARROW_VECTOR.fullmatch(str(getattr(node, "name", "") or ""))
+    if match is None or getattr(node, "generic_args", None):
+        return type_from_node(node)
+    return HubType(match.group(1), int(match.group(2)), int(match.group(3)))
 
 
 def element_type_node(node):
@@ -422,6 +436,8 @@ class TypeScope:
             return element_type_node(pointer) if pointer is not None else None
         if isinstance(expr, (A.PointerReinterpretNode, A.CastNode)):
             return expr.target_type
+        if self._loads_an_element(expr):
+            return element_type_node(self.node_type(expr.arguments[0]))
         if isinstance(expr, A.BinaryOpNode) and expr.op in ("+", "-"):
             # ``p + n`` and ``n + p`` point into the memory of ``p``, a pointer or a buffer or array that decays to
             # one. The difference of two pointers is a number.
@@ -431,12 +447,24 @@ class TypeScope:
                 return left if points[0] else right
         return None
 
+    def _loads_an_element(self, expr) -> bool:
+        """Whether ``expr`` is CrossGL's read of a buffer element, ``buffer_load(buffer, index)``."""
+        return (
+            isinstance(expr, A.FunctionCallNode)
+            and call_name(expr) == "buffer_load"
+            and "buffer_load" not in self.functions
+            and bool(expr.arguments)
+        )
+
     def _object_type(self, access):
-        """The type a member access reads from: the pointee for ``p->member`` and for ``p.member`` of a pointer."""
+        """The type a member access reads from: the pointee for ``p->member`` and for ``p.member`` of a pointer,
+        and ``T`` for a member of a ``ConstantBuffer<T>``."""
         if isinstance(access, A.PointerAccessNode):
             return element_type_node(self.node_type(access.pointer_expr))
         declared = self.node_type(access.object_expr)
-        return element_type_node(declared) if _is_pointer(declared) else declared
+        if _is_pointer(declared):
+            return element_type_node(declared)
+        return constant_buffer_element(declared) or declared
 
     def infer(self, expr) -> HubType | None:
         """The value type of an expression, or ``None`` when it cannot be inferred."""
@@ -450,6 +478,11 @@ class TypeScope:
                 if float_limit_constant(expr.name) is not None:
                     # INFINITY, NAN, FLT_MAX, ...: binary32 constants of the source environments.
                     return FLOAT32
+                constant = standard_math_constant(expr.name)
+                if constant is not None:
+                    return (
+                        FLOAT32 if constant.scalar_type == "float" else HubType("f", 64)
+                    )
                 return _BUILTIN_VARIABLES.get(expr.name)
             return None
         if isinstance(expr, A.BinaryOpNode):
@@ -610,6 +643,8 @@ class TypeScope:
             return BOOL.with_lanes(lanes) if first is not None else None
         if name in _BIT_COUNTS and name not in self.functions:
             return INT32.with_lanes(lanes) if first is not None else None
+        if name in _PACKED_DOTS and name not in self.functions:
+            return _PACKED_DOTS[name]
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
         if name == "select" and len(arguments) == 3 and name not in self.functions:
@@ -625,12 +660,14 @@ class TypeScope:
         if name == "textureSamplePosition" and name not in self.functions:
             # A multisample texture's sample position relative to the pixel centre (:mod:`.texture_operands`).
             return FLOAT32.with_lanes(2)
+        if name.startswith("textureCompare") and name not in self.functions:
+            # CrossGL's depth comparisons (:mod:`.shadow_samples`) each return one filtered result.
+            return FLOAT32
         texel = self._infer_texel_call(name, arguments)
         if texel is not None:
             return texel
-        if name == "buffer_load" and arguments and name not in self.functions:
-            # CrossGL's read of a buffer element: ``buffer_load(buffer, index)`` has the element's type.
-            element = element_type_node(self.node_type(arguments[0]))
+        if self._loads_an_element(expr):
+            element = self.node_type(expr)
             return type_from_node(element) if element is not None else None
         if name in self.functions:
             return type_from_node(self.functions[name])
@@ -689,8 +726,14 @@ def call_name(expr) -> str:
 
 
 def promote(value: HubType) -> HubType:
-    """Integer promotion: booleans and integers narrower than 32 bits compute as ``int``."""
-    if value.kind == "b" or (value.kind in ("i", "u") and value.bits < 32):
+    """Integer promotion: booleans and integers narrower than 32 bits compute as ``int``.
+
+    A vector of narrow integers keeps its width in every source language (MSL 2.2.3, OpenCL C 6.3, the explicit
+    arithmetic types of GLSL and HLSL).
+    """
+    if value.kind == "b" or (
+        value.kind in ("i", "u") and value.bits < 32 and value.lanes == 1
+    ):
         return INT32.with_lanes(value.lanes)
     return value
 
@@ -705,7 +748,7 @@ def arithmetic_result(left: HubType | None, right: HubType | None) -> HubType | 
             left.bits if left.kind == "f" else 0, right.bits if right.kind == "f" else 0
         )
         return HubType("f", bits, lanes)
-    left, right = promote(left), promote(right)
+    left, right = promote(left.with_lanes(lanes)), promote(right.with_lanes(lanes))
     if left.kind == right.kind:
         return HubType(left.kind, max(left.bits, right.bits), lanes)
     unsigned, signed = (left, right) if left.kind == "u" else (right, left)

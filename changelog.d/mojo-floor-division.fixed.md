@@ -1,0 +1,1 @@
+Mojo's `//`, `%`, `//=` and `%=` in GPU kernels now round the quotient down as Mojo does, for negative integers and for floating-point operands. They were imported as CrossGL's truncating integer operators, and as an unrounded floating-point division.
