@@ -86,6 +86,16 @@ def expand_parameter_packs(preprocessor: Any, code: str) -> tuple[str, frozenset
     by_name: dict[str, list[_PackTemplate]] = {}
     for template in templates:
         by_name.setdefault(template.name, []).append(template)
+    # A pack that only the parameter list names is a call-site specialization like any other.
+    unused = {
+        name
+        for name, group in by_name.items()
+        if not any(_uses_pack(template) for template in group)
+    }
+    templates = [template for template in templates if template.name not in unused]
+    if not templates:
+        return code, frozenset()
+    by_name = {name: by_name[name] for name in by_name if name not in unused}
     declared = _declared_counts(preprocessor, masked, templates)
     spans = sorted(template.span for template in templates)
 
@@ -132,6 +142,14 @@ def expand_parameter_packs(preprocessor: Any, code: str) -> tuple[str, frozenset
     )
     return replaced, frozenset(
         template.name for template in templates if template.span in written
+    )
+
+
+def _uses_pack(template: _PackTemplate) -> bool:
+    """Whether the result or the body of the template names its pack."""
+
+    return _names_pack(template.before_parameters, template) or _names_pack(
+        template.after_parameters, template
     )
 
 
