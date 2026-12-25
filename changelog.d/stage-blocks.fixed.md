@@ -1,1 +1,0 @@
-GLSL ES output of a program with interface blocks between its stages names `#version 320 es`, which has them. Arrays of blocks, and structures with arrays, pass between GLSL ES and WebGL stages member by member, and HLSL output gives a block without locations a semantic.

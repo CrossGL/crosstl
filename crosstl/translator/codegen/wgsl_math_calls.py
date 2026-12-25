@@ -27,6 +27,23 @@ from .wgsl_matrix_operators import wgsl_matrix_operator_call, wgsl_outer_product
 from .wgsl_parameter_lowering import reference_parameter_qualifier
 
 
+def blends_numbers(arguments):
+    """Whether the arguments of a ``mix`` or ``smoothstep`` are numbers alone, so that one needs a type.
+
+    Without a suffix they make it a constant expression of an abstract type (WGSL section 6.2.1), which naga cannot
+    evaluate for these two functions and refuses.
+    """
+    return len(arguments) == 3 and all(map(_is_number, arguments))
+
+
+def _is_number(node):
+    if isinstance(node, UnaryOpNode):
+        return _is_number(node.operand)
+    if isinstance(node, BinaryOpNode):
+        return _is_number(node.left) and _is_number(node.right)
+    return isinstance(node, LiteralNode) and not isinstance(node.value, bool)
+
+
 class WGSLMathCallMixin:
     """Math call members of ``WGSLCodeGen``."""
 

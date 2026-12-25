@@ -1,1 +1,0 @@
-- Slang output wrote the generic form of a structure template beside its concrete ones, with type parameters that nothing declares, which slangc rejects.

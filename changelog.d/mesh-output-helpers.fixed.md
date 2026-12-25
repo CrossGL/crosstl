@@ -1,1 +1,0 @@
-- Helpers that write the outputs or the payload of a GLSL or SPIR-V mesh or task stage are written out in the entry point for HLSL, Metal, Slang, WGSL, SPIR-V and Rust output, which refused them.

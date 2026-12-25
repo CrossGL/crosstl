@@ -1,1 +1,0 @@
-- Metal output writes `atomicMin` and `atomicMax` of a `float` (GLSL's `GL_EXT_shader_atomic_float2`), which it refused. Atomic addition and exchange of a `float` in threadgroup memory no longer need Metal 4.1.

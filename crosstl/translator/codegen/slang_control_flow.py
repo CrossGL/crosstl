@@ -41,7 +41,7 @@ from .match_utils import (
     is_switch_lowerable_match,
 )
 from .slang_bound_uniforms import constant_buffer_structure
-from .slang_constant_references import slang_switch_operand
+from .slang_constant_references import slang_constant_value
 from .slang_switch_cases import slang_case_needs_scope
 
 
@@ -281,7 +281,7 @@ class SlangControlFlowMixin:
             node.expression
         )
         expression = self.slang_precise_condition(node.expression, expression)
-        expression = slang_switch_operand(self, node.expression, expression)
+        expression = slang_constant_value(self, node.expression, expression)
         result = f"switch ({expression})\n{{\n"
 
         self.indent_level += 1
@@ -399,7 +399,7 @@ class SlangControlFlowMixin:
         case_indent = self.indent_str * (indent + 1)
         body_indent = self.indent_str * (indent + 2)
         operand = getattr(node, "expression", None)
-        expression = slang_switch_operand(
+        expression = slang_constant_value(
             self, operand, self.generate_expression(operand)
         )
         lines = [

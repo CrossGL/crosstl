@@ -1,1 +1,0 @@
-In OpenGL output, an element of an array of storage or uniform buffers whose index is marked with `NonUniformResourceIndex` or `nonuniformEXT` is chosen with a loop, since OpenGL allows a dynamically uniform index only. Vulkan still reads it directly.

@@ -1,1 +1,0 @@
-HLSL, GLSL, SPIR-V and Slang output translate compound assignments and increments whose index has an effect inside an expression, such as `sum = (x[i++] *= 1.5f)` or `old = bytes[i++]++`. They were refused where the target computes in another type.

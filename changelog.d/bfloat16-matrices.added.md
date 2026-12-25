@@ -1,0 +1,2 @@
+- Metal's `matrix<bfloat, C, R>` is written as an array of `bfloat16` columns in every target but Metal, which refused it or named a type they do not have.
+- Slang output keeps bfloat16 vectors, matrices and structure members in buffers, with the source's 16-bit layout. It refused them.

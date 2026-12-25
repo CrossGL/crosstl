@@ -101,7 +101,7 @@ def run(program, report, entry_point=None) -> None:
     repeat_scalar_stores(program, report.target)
     lower_aggregate_equality(program, report.target)
     lower_vector_logic(program, report.target)
-    lower_vector_selections(program, report.target)
+    lower_vector_selections(program, report.target, report.source)
     lower_boolean_reductions(program, report.target)
     write_bool_number_conversions(program, report.target)
     if report.may_use_part(*MATRIX_TYPE_WORDS):

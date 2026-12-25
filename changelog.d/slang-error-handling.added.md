@@ -1,1 +1,0 @@
-- Slang's error handling, `throws`, `throw`, `try` and `do { } catch`, translates to every target.

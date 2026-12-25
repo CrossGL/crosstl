@@ -1,1 +1,0 @@
-- CUDA and HIP output has 64-bit signed atomic add, exchange, compare-exchange, and, or and xor.

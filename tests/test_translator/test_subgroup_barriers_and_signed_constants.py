@@ -93,7 +93,7 @@ def test_wgsl_widens_subgroup_barriers_to_the_workgroup(tmp_path):
     calls = [line.strip() for line in code.splitlines() if line.endswith("Barrier();")]
     assert calls == [
         *everything,
-        "workgroupBarrier();",
+        # A subgroup barrier that orders no memory leaves nothing to wait for.
         *everything,
         "workgroupBarrier();",
         "storageBarrier();",

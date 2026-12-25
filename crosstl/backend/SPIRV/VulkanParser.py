@@ -18,14 +18,12 @@ from .block_arrays import block_array_element  # noqa: F401
 from .block_element_chains import join_block_element_chains
 from .block_layout_import import spirv_block_layout  # noqa: F401
 from .buffer_memory_qualifiers import storage_block_memory_qualifiers  # noqa: F401
-from .cooperative_matrix_import import (
-    cooperative_matrix_statement,
-    cooperative_matrix_value,
-    indexed,
-)
+from .cooperative_matrix_import import indexed
+from .cooperative_vector_import import cooperative_statement, cooperative_value
 from .device_pointer_import import import_device_pointers, name_device_references
 from .function_structure import SpirvFunctionStructure
 from .hint_import import HINT_STATEMENTS
+from .hit_object_import import hit_object_query, ray_statements
 from .image_formats import crossgl_image_format  # noqa: F401
 from .import_exact_lookups import builtin_variable_name  # noqa: F401
 from .import_exact_lookups import constant_or_literal  # noqa: F401
@@ -50,9 +48,9 @@ from .parsing.values import VulkanValueMixin
 from .per_vertex_arrays import import_per_vertex_arrays
 from .ray_tracing_import import (
     BUILTIN_VARIABLE_NAMES,
-    ray_statement,
     ray_variable_locations,
     refuse_untranslated_statement,
+    separate_ray_variable_names,
 )
 from .replicated_composites import expand_replicated_composites
 from .sampled_images import sampled_image_arguments  # noqa: F401
@@ -99,6 +97,7 @@ class VulkanParser(
         "callableDataEXT",
         "callableDataInEXT",
         "hitAttributeEXT",
+        "hitObjectAttributeEXT",
         "rayPayloadEXT",
         "rayPayloadInEXT",
     }
@@ -165,6 +164,8 @@ class VulkanParser(
         "CallableDataNV": "callableDataEXT",
         "IncomingCallableDataNV": "callableDataInEXT",
         "HitAttributeNV": "hitAttributeEXT",
+        "HitObjectAttributeEXT": "hitObjectAttributeEXT",
+        "HitObjectAttributeNV": "hitObjectAttributeEXT",
     }
     SPIRV_INTERFACE_DECORATIONS = {
         "BuiltIn": "builtin",
@@ -1082,6 +1083,7 @@ class VulkanParser(
         self.spirv_geometry_module = any(
             entry_point["execution_model"] == "Geometry" for entry_point in entry_points
         )
+        separate_ray_variable_names(variables, names)
         self.spirv_register_struct_type_names(
             types, names, member_names, member_decorations
         )
@@ -1420,16 +1422,14 @@ class VulkanParser(
                 previous_result_id, expressions, expression_type_ids, statements
             )
             previous_result_id = result_id
-            matrix = cooperative_matrix_value(
+            matrix = cooperative_value(
                 self, result_id, opcode, operands, instruction_state
             )
             if matrix is not None:
                 expressions[result_id] = matrix
                 expression_type_ids[result_id] = operands[0]
                 continue
-            store = cooperative_matrix_statement(
-                self, opcode, operands, instruction_state
-            )
+            store = cooperative_statement(self, opcode, operands, instruction_state)
             if store is not None:
                 statements.append(store)
                 continue
@@ -1464,16 +1464,26 @@ class VulkanParser(
             ):
                 continue
 
-            ray_call = ray_statement(
+            def expression(operand):
+                return self.spirv_assembly_operand_expression(
+                    operand, expressions, names, decorations, constants
+                )
+
+            if result_id:
+                read = hit_object_query(
+                    opcode, operands, expression, types.get(operands[0])
+                )
+                if read is not None:
+                    record_expression(result_id, operands[0], read)
+                    continue
+            ray_calls = ray_statements(
                 opcode,
                 operands,
-                lambda operand: self.spirv_assembly_operand_expression(
-                    operand, expressions, names, decorations, constants
-                ),
+                expression,
                 ray_variable_locations(variables, decorations),
             )
-            if ray_call is not None:
-                statements.append(ray_call)
+            if ray_calls:
+                statements.extend(ray_calls)
                 continue
             if opcode not in HINT_STATEMENTS:
                 refuse_untranslated_statement(result_id, opcode)

@@ -1,1 +1,0 @@
-Metal input instantiates the function templates that constructors, member initializers and default member initializers call. Such a call used to name a function nothing declares, or ran the first overload whatever its argument types were.

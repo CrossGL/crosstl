@@ -1,1 +1,0 @@
-OpenCL C input reads vectors of 8 and 16 components, such as `float8` and `uchar16`: component selections, operators, conversions, bit casts, `vload8`, `vstore16` and the componentwise built-in functions translate to every target.
