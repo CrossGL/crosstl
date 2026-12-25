@@ -106,3 +106,35 @@ def test_only_a_rust_probe_lowered_to_spirv_has_exact_saturations():
 def test_other_rust_methods_must_write_the_native_probe_s_words(feature):
     assert execution.saturations(feature) is None
     assert execution.exact_words(feature, "spirv", "") is None
+
+
+@pytest.mark.parametrize("name", ["cbrt", "exp_m1", "ln_1p", "powi"])
+def test_a_translation_may_write_the_exact_value_of_a_function_rust_gpu_approximates(
+    name,
+):
+    parameters = (Type("float"), INT) if name == "powi" else (Type("float"),)
+    feature = method(f"Float::{name}", Type("float"), *parameters)
+    exact = execution.exact_words(feature, "spirv", "")
+    values = exact.view(np.float32)
+    x = float(execution.inputs("fin")[1])
+    power = float(execution.inputs("iin")[1])
+    expected = {
+        "cbrt": np.cbrt(x),
+        "exp_m1": np.expm1(x),
+        "ln_1p": np.log1p(x) if x >= -1 else np.nan,
+        "powi": x**power,
+    }[name]
+    assert np.isclose(values[1], expected, rtol=1e-6, equal_nan=True)
+
+    # rust-gpu's native probe writes NaN for a negative base, and another value where precision is lost.
+    native = np.full(execution.THREADS * execution.WORDS, np.nan, np.float32)
+    native = native.view(np.uint32)
+    translated = native.copy()
+    translated[: len(exact)] = exact
+    finite = np.isfinite(values)
+    translated[: len(exact)][finite] += 1
+    assert execution.difference(native, translated, exact)
+    assert execution.difference(native, translated, exact, None, 1e-6) == ""
+    translated[: len(exact)][finite] += 100
+    assert execution.difference(native, translated, exact, None, 1e-6)
+    assert execution.functions(method(f"Vec3::{name}", INT3, INT3)) is None
