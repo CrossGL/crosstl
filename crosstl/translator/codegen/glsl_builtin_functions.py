@@ -92,6 +92,13 @@ GLSL_EXTENSION_BUILTIN_FUNCTIONS = frozenset(
     nonuniformEXT
     SetMeshOutputsEXT EmitMeshTasksEXT
     traceRayEXT reportIntersectionEXT executeCallableEXT ignoreIntersectionEXT terminateRayEXT
+    reorderThreadEXT hitObjectRecordEmptyEXT hitObjectRecordMissEXT hitObjectTraceRayEXT hitObjectExecuteShaderEXT
+    hitObjectGetAttributesEXT hitObjectSetShaderBindingTableRecordIndexEXT hitObjectIsEmptyEXT hitObjectIsMissEXT
+    hitObjectIsHitEXT hitObjectGetRayTMinEXT hitObjectGetRayTMaxEXT hitObjectGetRayFlagsEXT
+    hitObjectGetWorldRayOriginEXT hitObjectGetWorldRayDirectionEXT hitObjectGetObjectRayOriginEXT
+    hitObjectGetObjectRayDirectionEXT hitObjectGetObjectToWorldEXT hitObjectGetWorldToObjectEXT
+    hitObjectGetInstanceIdEXT hitObjectGetInstanceCustomIndexEXT hitObjectGetGeometryIndexEXT
+    hitObjectGetPrimitiveIndexEXT hitObjectGetHitKindEXT hitObjectGetShaderBindingTableRecordIndexEXT
     rayQueryInitializeEXT rayQueryProceedEXT rayQueryTerminateEXT rayQueryGenerateIntersectionEXT
     rayQueryConfirmIntersectionEXT rayQueryGetIntersectionTypeEXT rayQueryGetRayTMinEXT rayQueryGetRayFlagsEXT
     rayQueryGetWorldRayOriginEXT rayQueryGetWorldRayDirectionEXT rayQueryGetIntersectionTEXT

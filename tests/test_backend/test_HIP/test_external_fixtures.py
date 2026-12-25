@@ -527,7 +527,7 @@ def test_external_rocm_host_memory_size_multiword_integer_cast_codegen_reparse()
     assert isinstance(outer_cast, CastNode)
     assert outer_cast.target_type == "double"
     assert isinstance(outer_cast.expression, CastNode)
-    assert outer_cast.expression.target_type == "long long unsigned int"
+    assert outer_cast.expression.target_type == "unsigned long long"
     assert "f64(u64(total_global_mem))" in crossgl
 
 

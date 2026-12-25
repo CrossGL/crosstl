@@ -1,1 +1,0 @@
-- Metal kernels that use a template of function objects directly, `Op<float> op; op(a, b)`, translate to targets without templates; they were refused when the file has no function template. `this->operator()(...)` in such a template and a local object named like a function template, as in candle's reductions, translate too.

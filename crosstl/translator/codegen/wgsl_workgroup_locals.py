@@ -12,8 +12,8 @@ renames the entry's references. :class:`WGSLWorkgroupLocalError` refuses what th
 
 - a workgroup local of a helper function, which one module-scope variable would share between calls;
 - one with an initializer, which a workgroup variable cannot have (WGSL section 7.3);
-- one whose name the entry declares more than once, or the program declares at module scope, whose references
-  the move could not tell apart;
+- one whose name the entry declares more than once, or uses for a module-scope variable as well, whose references the
+  move could not tell apart;
 - one whose type names a value the entry declares, which module scope cannot see. A ``const`` local with an integer
   literal is written as the literal.
 """
@@ -125,7 +125,9 @@ def _check_hoistable(local, function, entry_names, module_names) -> None:
             "initializer",
             "a workgroup variable has no initializer",
         )
-    if entry_names[name] > 1 or name in module_names:
+    if entry_names[name] > 1 or (
+        name in module_names and not _hides_the_module(local, function)
+    ):
         raise WGSLWorkgroupLocalError(
             name,
             function.name,
@@ -147,6 +149,19 @@ def _check_hoistable(local, function, entry_names, module_names) -> None:
             + ", ".join(local_names)
             + ", which the entry point declares",
         )
+
+
+def _hides_the_module(local, function) -> bool:
+    """Whether every use of the name of ``local`` in ``function`` means ``local``, not a variable of the module."""
+    for statement in getattr(function.body, "statements", None) or []:
+        if statement is local:
+            return True
+        if any(
+            isinstance(found, A.IdentifierNode) and found.name == local.name
+            for found in _walk(statement)
+        ):
+            return False
+    return False
 
 
 def _constant_locals(function) -> dict:

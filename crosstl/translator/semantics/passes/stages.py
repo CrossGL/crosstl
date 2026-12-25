@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..aliased_buffers import share_aliased_buffers
 from ..aliased_references import point_aliased_references
 from ..atomic_counters import lower_atomic_counters
+from ..barriers_in_branches import share_barriers_in_branches
 from ..blend_sources import place_blend_sources
 from ..buffer_identity import ask_host_for_buffer_identity
 from ..builtin_definitions import define_builtin_functions
@@ -32,6 +33,7 @@ from ..fragment_rate_barycentrics import (
     refuse_mixed_metal_barycentrics,
 )
 from ..geometry_streams import lower_geometry_streams
+from ..glsl_hit_objects import lower_hit_objects, split_hit_object_declarations
 from ..glsl_mesh_stages import raise_glsl_mesh_stages
 from ..group_arrays import join_group_arrays
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
@@ -77,6 +79,7 @@ from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
+from ..threadgroup_memory import place_threadgroup_memory
 from ..triangle_corners import read_triangle_corners
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
@@ -130,6 +133,8 @@ def run(program, report, entry_point=None) -> None:
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
     declare_host_threadgroup_memory(program, report.target, report.source)
+    if report.target == "rust":
+        place_threadgroup_memory(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_buffer_objects(program, report.target)
     ask_host_for_buffer_identity(program, report.target)
@@ -170,12 +175,15 @@ def run(program, report, entry_point=None) -> None:
     set_counts_in_every_invocation(program, report.target)
     declare_task_payload_storage(program, report.target)
     lower_wgsl_mesh_stages(program, report.target)
+    split_hit_object_declarations(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
+    lower_hit_objects(program, report.target)
     if report.may_use_part("triangle"):
         read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
     lower_wgsl_ray_stages(program, report.target)
+    share_barriers_in_branches(program, report.target)
     keep_barriers_in_step(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)

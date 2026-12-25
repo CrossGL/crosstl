@@ -19,8 +19,10 @@ from tests.test_translator.test_subgroup_early_exits import (
 )
 
 REQUIRE_ENV = "CROSTL_REQUIRE_SUBGROUP_DIVERGENT_BARRIER_RUNTIME"
-# OpenGL drops the reserved leading underscores.
-TAKEN = re.compile(r"\bbool (_*crossgl_subgroup_taken\w*) = \(?(?P<condition>[^;]*);")
+# OpenGL drops the reserved leading underscores. `barriers_in_branches` names the flag `taken` in a whole project.
+TAKEN = re.compile(
+    r"\bbool (_*crossgl_subgroup_taken\w*|taken) = \(?(?P<condition>[^;]*);"
+)
 BARRIERS = {"directx": "GroupMemoryBarrierWithGroupSync();", "opengl": "barrier();"}
 
 

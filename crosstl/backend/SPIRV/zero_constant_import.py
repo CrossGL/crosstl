@@ -37,7 +37,7 @@ def zero_value(type_id, types, constants, name_of):
     if kind == "scalar":
         name = info.get("name")
         return None if name == "void" else _ZEROS.get(name, "0")
-    if kind == "vector":
+    if kind in ("vector", "cooperative_vector"):
         lane = zero_value(info["component_type"], types, constants, name_of)
         return FunctionCallNode(name_of(type_id), [lane])
     if kind == "cooperative_matrix":

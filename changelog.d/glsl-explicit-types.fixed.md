@@ -1,3 +1,0 @@
-- GLSL's explicit types `uint32_t`, `u32vec2`, `float32_t` and the others of 32 and 64 bits, which every target refused.
-- SPIR-V's `OpBitcast` between a number and a vector of smaller components, as in `unpack8` and `pack32`, which every target refused, and `OpBitFieldSExtract` of an unsigned word, which did not extend the sign.
-- OpenCL C and Mojo output of 16-bit floating-point values read through a pointer to another type.

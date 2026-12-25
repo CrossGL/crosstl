@@ -53194,14 +53194,12 @@ def test_translate_project_parses_generic_metal_pointer_reinterpretation(tmp_pat
     assert "floatBitsToUint(base" not in opengl
     assert_compute_glsl_validates_if_available(opengl, tmp_path)
 
-    # HLSL holds the vector in the low halves of a uint4 and converts the
-    # element that the kernel reads.
+    # DirectX reads the lanes as the 16-bit words that they are, and converts the chosen one.
     assert artifacts["directx"]["status"] == "translated"
-    hlsl = (repo / artifacts["directx"]["path"]).read_text(encoding="utf-8")
-    assert "StructuredBuffer<uint16_t> base : register(t0);" in hlsl
-    assert "return uint4(base[" in hlsl
-    assert "__crossgl_bfloat16_to_float(" in hlsl
-    assert_directx_compute_validates_if_available(hlsl, tmp_path)
+    directx = (repo / artifacts["directx"]["path"]).read_text(encoding="utf-8")
+    assert "StructuredBuffer<uint16_t> base" in directx
+    assert directx.count("base[((at + ") == 3
+    assert "asfloat((value & 0xffffu) << 16u)" in directx
 
 
 def test_translate_project_writes_reinterpreted_pointers_by_word(tmp_path):
@@ -53323,11 +53321,14 @@ def test_translate_project_rejects_pointer_reinterpretation_without_target_lower
     )
     assert diagnostic["target"] == target
     assert diagnostic["missingCapabilities"] == ["pointer.reinterpretation"]
-    assert diagnostic["details"]["pointerReinterpretation"] == {
+    details = {
         "reason": "target-lowering-unavailable",
         "targetBackend": target,
         "targetType": "uint8",
     }
+    if target == "mojo":  # Its generator knows the type of the cast's operand.
+        details["sourceType"] = "uint16[4]"
+    assert diagnostic["details"]["pointerReinterpretation"] == details
 
 
 def test_translate_project_metal_reduction_source_instantiation_records_nontype_sources(

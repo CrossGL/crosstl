@@ -12,6 +12,7 @@ from .keyword_type_names import rename_keyword_types
 from .lexer import Lexer as CglLexer
 from .parser import Parser as CglParser
 from .refusals import RegistryRefusal, TranslatorArgumentError
+from .thread_builtin_names import rename_thread_builtin_variables
 
 
 def _normalize_source_name(name: str) -> str:
@@ -119,6 +120,7 @@ class SourceSpec:
         tokens = _extract_tokens(lexer)
         if self.name not in {"cgl", "wgsl"}:
             tokens = rename_keyword_types(tokens)
+            tokens = rename_thread_builtin_variables(tokens, self.name)
         parser_kwargs = {}
         if _accepts_keyword(parser_cls, "source"):
             # The lexer's text is the preprocessed text the token lines refer to.

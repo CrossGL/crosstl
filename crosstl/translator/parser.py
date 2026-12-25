@@ -3,6 +3,7 @@
 import logging
 
 from .anonymous_blocks import bind_anonymous_buffer_block_members
+from .argument_block_layouts import hold_argument_marks
 from .ast import (
     ArrayType,
     AttributeNode,
@@ -102,6 +103,8 @@ class Parser(
         self.shorthand_constructors = []
         self.active_generic_parameter_names = set()
         self.value_type_scopes = [{}]
+        # The types of the members of each struct parsed so far, for the matrices in them.
+        self.struct_member_types = {}
         # Declared values with their own parameters, which `name[...]` specializes.
         self.parameterized_value_names = set()
         self.current_function_return_type = None
@@ -206,7 +209,8 @@ class Parser(
         self.settle_shorthand_constructors()
         shader.static_assertions = list(self.static_assertions)
         return resolve_host_workgroup_sizes(
-            validate_shader_cbuffers(shader), self.layout_argument_to_string
+            hold_argument_marks(validate_shader_cbuffers(shader)),
+            self.layout_argument_to_string,
         )
 
     def append_parsed_nodes(self, collection, parsed):

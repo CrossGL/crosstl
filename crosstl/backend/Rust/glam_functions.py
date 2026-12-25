@@ -20,6 +20,7 @@ trigonometric ones.
 from __future__ import annotations
 
 import functools
+import itertools
 import re
 from typing import NamedTuple
 
@@ -139,6 +140,25 @@ T T_with_y(T v, S value) { v.y = value; return v; }
     (
         "vec4 dvec4 ivec4 uvec4",
         "T T_with_w(T v, S value) { v.w = value; return v; }",
+    ),
+    *(
+        (
+            types,
+            "\n".join(
+                f"T T_with_{''.join(names)}(T v, V{len(names)} value) {{ "
+                + " ".join(
+                    f"v.{name} = value.{'xyz'[i]};" for i, name in enumerate(names)
+                )
+                + " return v; }"
+                for size in (2, 3)
+                for names in itertools.permutations(components, size)
+                if size < len(components)
+            ),
+        )
+        for types, components in (
+            ("vec3 dvec3 ivec3 uvec3", "xyz"),
+            ("vec4 dvec4 ivec4 uvec4", "xyzw"),
+        )
     ),
     (
         "ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 bvec2 bvec3 bvec4",
@@ -782,8 +802,9 @@ def _type_names(type_name):
     names["I"] = f"ivec{width}"
     names["C"] = f"{prefix}vec{width}"
     names["Q"] = f"{prefix}quat"
+    integer = type_name[0] if scalar in {"int", "uint"} else prefix
     for size in (2, 3, 4):
-        names[f"V{size}"] = f"{prefix}vec{size}"
+        names[f"V{size}"] = f"{integer}vec{size}"
         names[f"M{size}"] = f"{prefix}mat{size}"
     return names, width
 

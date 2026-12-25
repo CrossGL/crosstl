@@ -250,7 +250,7 @@ __global__ void k(float* a) { V v(a[0], 2); a[1] = v.x * v.n; }"""
         ),
         (
             "struct V { int x; V() : x(1) {} };",
-            "V v[2]; output[0] = v[1].x;",
+            "V v[100]; output[0] = v[1].x;",
             "declares an array",
         ),
         (

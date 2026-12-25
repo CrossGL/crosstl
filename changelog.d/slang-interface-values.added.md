@@ -1,1 +1,0 @@
-Slang input reads values of an interface type (`IShape s = circle;`, parameters, results, arrays and members of them, `is`, `as` and `if (let b = s as Box)`), which become a structure with a type number. A resource that holds such a value is refused.

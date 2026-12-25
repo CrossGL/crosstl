@@ -276,12 +276,11 @@ class _MemberContext:
         # stays reachable through ``this->``.
         self.fields = set(fields) - params
         self.static_fields = lowering.static_fields.get(self.owner, set()) - params
-        hidden = sorted(
-            (locals_ & (set(fields) | set(own_methods))) | (params & set(own_methods))
-        )
+        self.hidden_methods = params & set(own_methods)
+        hidden = sorted(locals_ & (set(fields) | set(own_methods)))
         if hidden:
             self.refuse(
-                f"declares a local or parameter that hides member '{hidden[0]}'; CrossGL names the "
+                f"declares a local that hides member '{hidden[0]}'; CrossGL names the "
                 "receiver's members explicitly"
             )
 
@@ -324,13 +323,15 @@ class _MemberContext:
                     "contains a lambda, which the member function import does not handle"
                 )
                 return value
+            is_member = isinstance(callee, str) and callee not in self.hidden_methods
             if (
                 isinstance(callee, MemberAccessNode)
                 and callee.object == "this"
                 and callee.is_pointer
             ):
                 callee = value.name = str(callee.member)
-            if isinstance(callee, str) and callee in lowering.method_names:
+                is_member = True
+            if is_member and callee in lowering.method_names:
                 if callee in lowering.methods.get(self.owner, {}):
                     args = _replace(list(value.args or []), self.rewrite)
                     return self.own_call(callee, args)
@@ -585,6 +586,7 @@ class _StructMethodLowering:
         context = _MemberContext(self, method)
         if "&" in str(function.return_type or ""):
             function.return_type = str(function.return_type).replace("&", " ").strip()
+        self.function_returns.setdefault(method.free_name, [function.return_type])
         receiver_type = (
             f"const {owner} &"
             if getattr(function, "struct_method_is_const", False)
