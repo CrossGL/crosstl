@@ -247,3 +247,114 @@ void main() {
             text=True,
         )
         assert result.returncode == 0, result.stdout + code
+
+
+HEADER = """#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+"""
+READS = """layout(binding = 1) uniform sampler2D textures[4];
+vec4 read(int k, vec2 uv) { return texture(textures[nonuniformEXT(k)], uv); }
+"""
+COMPUTE = """layout(LAYOUT) in;
+layout(std430, binding = 0) buffer Values { float values[]; };
+void main() {
+    int k = int(gl_LocalInvocationID.x);
+    values[k] = read(k, vec2(k) * 0.1).x;
+}
+"""
+WITHOUT_GRADIENTS = {
+    "vert": (
+        "layout(location = 0) in vec3 at; void main() { gl_Position = read(int(at.z), at.xy); }"
+    ),
+    "comp": COMPUTE.replace("LAYOUT", "local_size_x = 4"),
+    "rahit": (
+        "#extension GL_EXT_ray_tracing : require\nhitAttributeEXT vec2 at;\n"
+        "void main() { if (read(gl_PrimitiveID, at).w < 0.5) ignoreIntersectionEXT; }"
+    ),
+}
+
+
+def _accepted(tmp_path, code, suffix, *options):
+    if shutil.which("glslangValidator"):
+        shader = tmp_path / f"out.{suffix}"
+        shader.write_text(code, encoding="utf-8")
+        result = subprocess.run(
+            ["glslangValidator", *options, str(shader)], capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stdout + code
+
+
+@pytest.mark.parametrize("backend", ["opengl", "gles"])
+@pytest.mark.parametrize("stage", sorted(WITHOUT_GRADIENTS))
+def test_a_stage_without_gradients_samples_the_element_plainly(
+    tmp_path, stage, backend
+):
+    if (stage, backend) == ("rahit", "gles"):
+        pytest.skip("GLSL ES has no ray tracing stages")
+    extension, _, body = WITHOUT_GRADIENTS[stage].rpartition("require\n")
+    extension += "require\n" if extension else ""
+    code = _translate(tmp_path, HEADER + extension + READS + body, stage, backend)
+    # Ray tracing is Vulkan's alone, which takes the index as it is.
+    element = "nonuniformEXT(element)" if stage == "rahit" else "candidate"
+    assert "dFdx" not in code and f"return texture(textures[{element}], a1);" in code
+    if stage == "rahit":
+        _accepted(
+            tmp_path,
+            code,
+            stage,
+            *("--target-env", "vulkan1.2", "-o", str(tmp_path / "out.spv")),
+        )
+    else:
+        _accepted(tmp_path, code, stage)
+
+
+def test_a_compute_shader_with_quads_takes_gradients(tmp_path):
+    layout = "derivative_group_linearKHR, local_size_x = 4"
+    extension = "#extension GL_KHR_compute_shader_derivatives : require\n"
+    source = HEADER + extension + READS + COMPUTE.replace("LAYOUT", layout)
+    code = _translate(tmp_path, source, "comp")
+    assert "textureGrad(textures[candidate], a1, across, down)" in code
+    _accepted(tmp_path, code, "comp")
+
+
+def test_a_function_of_a_vertex_and_a_fragment_stage_suits_both(tmp_path):
+    source = """
+Texture2D textures[4] : register(t0); SamplerState state : register(s0);
+struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; nointerpolation int k : TEXCOORD1; };
+[shader("vertex")] Vertex vertex_main(float2 uv : TEXCOORD0, int k : TEXCOORD1) {
+    Vertex v;
+    v.position = textures[NonUniformResourceIndex(k)].SampleLevel(state, uv, 0);
+    v.uv = uv;
+    v.k = k;
+    return v;
+}
+[shader("pixel")] float4 pixel_main(Vertex v) : SV_Target {
+    return textures[NonUniformResourceIndex(v.k)].Sample(state, v.uv);
+}
+"""
+    code = _translate(tmp_path, source, "hlsl")
+    assert code.count("dFdx(") == 1
+    for suffix in ("vert", "frag"):
+        _accepted(tmp_path, code, suffix)
+
+
+def test_a_compute_shader_reads_the_texture_of_each_invocation(tmp_path):
+    moderngl = pytest.importorskip("moderngl")
+    code = _translate(tmp_path, HEADER + READS + WITHOUT_GRADIENTS["comp"], "comp")
+    try:
+        context = moderngl.create_standalone_context(backend="egl")
+    except Exception as error:  # noqa: BLE001
+        pytest.skip(f"no OpenGL context: {error}")
+    try:
+        if context.version_code < 460:
+            pytest.skip("the driver's OpenGL is older than the output's")
+        program = context.compute_shader(code)
+        for unit in range(1, 5):
+            value = struct.pack("<f", 10.0 * unit)
+            context.texture((1, 1), 1, value, dtype="f4").use(unit)
+        values = context.buffer(reserve=16)
+        values.bind_to_storage_buffer(0)
+        program.run()
+        assert struct.unpack("<4f", values.read()) == (10.0, 20.0, 30.0, 40.0)
+    finally:
+        context.release()
