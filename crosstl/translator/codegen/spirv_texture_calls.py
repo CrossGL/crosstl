@@ -1463,8 +1463,17 @@ class SpirvTextureCallMixin:
         return SpirvId(id_value, result_type.type)
 
     def projected_shadow_image_operands(
-        self, function_name: str, extra_args: List[SpirvId]
+        self,
+        function_name: str,
+        extra_args: List[SpirvId],
+        bias_operand: Optional[str] = None,
     ) -> str:
+        if bias_operand is not None:
+            if function_name == "textureCompareProj":
+                return bias_operand
+            return self.image_operands(
+                self.image_offset_operand(extra_args[0]), bias_operand
+            )
         if function_name == "textureCompareProj":
             return (
                 self.default_lod_operand()

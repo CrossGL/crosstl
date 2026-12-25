@@ -95,7 +95,7 @@ _SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 # Target names whose generators lower each feature. CrossGL output keeps the operations as written, and the HLSL
 # generator writes textureSamplePosition as GetSamplePosition.
 _TARGETS: dict[str, set[str]] = {
-    COMPARE_BIAS: set(_UNCHANGED_TARGETS),
+    COMPARE_BIAS: set(_UNCHANGED_TARGETS) | set(_SPIRV_TARGETS) | {"slang"},
     GATHER_COMPARE_COMPONENT: set(_UNCHANGED_TARGETS),
     SAMPLE_POSITION: set(_UNCHANGED_TARGETS) | set(_HLSL_TARGETS),
 }

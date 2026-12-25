@@ -4,6 +4,7 @@ from typing import (
     List,
 )
 
+from ..semantics.texture_operands import COMPARE_BIAS_FORMS
 from ..unhandled import (
     UNHANDLED,
 )
@@ -70,6 +71,17 @@ class SpirvSamplingCallMixin:
             return SpirvId(id_value, result_type.type)
         return UNHANDLED
 
+    def split_shadow_compare_bias(self, function_name: str, args: List[SpirvId]):
+        """``args`` without the level-of-detail bias a compare form may end with, and that bias or ``None``."""
+        count = COMPARE_BIAS_FORMS.get(function_name)
+        if count is None or len(args) < 2:
+            return args, None
+        sampler = self.resource_metadata_for_value(args[1])
+        coord_index = 2 if sampler and sampler.get("kind") == "sampler" else 1
+        if len(args) != coord_index + 1 + count + 1:
+            return args, None
+        return args[:-1], args[-1]
+
     def spirv_depth_compare_sample_call(
         self,
         function_name: str,
@@ -92,6 +104,7 @@ class SpirvSamplingCallMixin:
                 "textureCompareGradOffset": 3,
                 "textureCompareOffset": 1,
             }[function_name]
+            args, bias_id = self.split_shadow_compare_bias(function_name, args)
             compare_args = self.shadow_compare_operands(
                 function_name, args, extra_arg_count
             )
@@ -135,6 +148,12 @@ class SpirvSamplingCallMixin:
                 ):
                     return self.default_value_for_type(result_type)
 
+            bias_operand = None
+            if bias_id is not None:
+                bias_operand = self.texture_bias_operand(function_name, bias_id)
+                if bias_operand is None:
+                    return self.default_value_for_type(result_type)
+
             id_value = self.get_id()
             if function_name == "textureCompare":
                 if self.requires_explicit_lod_sampling():
@@ -148,6 +167,7 @@ class SpirvSamplingCallMixin:
                         f"%{id_value} = OpImageSampleDrefImplicitLod "
                         f"%{result_type.id} %{sampled_image_id.id} "
                         f"%{coord_id.id} %{depth_id.id}"
+                        f"{(' ' + bias_operand) if bias_operand else ''}"
                     )
             elif function_name == "textureCompareOffset":
                 offset_operand = self.image_offset_operand(extra_args[0])
@@ -162,7 +182,8 @@ class SpirvSamplingCallMixin:
                     self.emit(
                         f"%{id_value} = OpImageSampleDrefImplicitLod "
                         f"%{result_type.id} %{sampled_image_id.id} "
-                        f"%{coord_id.id} %{depth_id.id} {offset_operand}"
+                        f"%{coord_id.id} %{depth_id.id} "
+                        f"{self.image_operands(offset_operand, bias_operand) if bias_operand else offset_operand}"
                     )
             elif function_name == "textureCompareLod":
                 self.emit(

@@ -176,3 +176,15 @@ def test_slangc_leaves_a_function_that_is_not_precise_contractible(tmp_path):
     entry = re.search(r"\bvoid\s+(\w+)\s*\(uint3", slang).group(1)
     results, decorated = _spirv_float_operations(tmp_path, slang, entry, "compute")
     assert not set(results) & decorated
+
+
+def test_a_precise_parameter_stays_precise(tmp_path):
+    path = tmp_path / "parameter.hlsl"
+    path.write_text(
+        "RWStructuredBuffer<float> a;\n"
+        "void g(float x, precise out float r) { r = x * 3.0 + 1.0; }\n"
+        "[numthreads(1, 1, 1)] void main() { float r; g(a[0], r); a[1] = r; }\n",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend="slang", format_output=False)
+    assert "out precise float r" in code

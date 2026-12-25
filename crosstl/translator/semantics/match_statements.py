@@ -31,6 +31,7 @@ from .hub_types import (
     HubType,
     TypeScope,
     arithmetic_result,
+    element_type_node,
     iter_functions,
     type_from_node,
 )
@@ -54,6 +55,8 @@ GENERIC_TARGETS = frozenset({"wgsl"})
 CONCRETE_TARGETS = frozenset({"opencl"})
 # The targets whose generator does not find every structure that a generic function or a buffer names.
 CONCRETE_STRUCTURE_TARGETS = frozenset({"cuda", "hip", "rust"})
+# The targets without pointers into buffers: :mod:`.memory_pointers` needs the types their functions point at.
+CONCRETE_POINTER_TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
 _OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
@@ -112,6 +115,13 @@ def bind_type(parameter, argument, names, found):
         return
     if isinstance(parameter, A.ReferenceType):
         parameter = parameter.referenced_type
+    pointee = _pointee(parameter)
+    if pointee is not None:
+        # A buffer or an array passed for a pointer points at its first element.
+        bind_type(
+            pointee, _pointee(argument) or element_type_node(argument), names, found
+        )
+        return
     arguments = getattr(parameter, "generic_args", None) or []
     name = getattr(parameter, "name", None)
     if name in names and not arguments:
@@ -130,6 +140,24 @@ def bind_type(parameter, argument, names, found):
                 names,
                 found,
             )
+
+
+def _pointee(declared):
+    """The type that the pointer type ``declared`` (``T*``, ``ptr<T>``) points at, or ``None``."""
+    if isinstance(declared, A.PointerType):
+        return declared.pointee_type
+    if getattr(declared, "name", None) == "ptr":
+        arguments = declared.generic_args or []
+        return arguments[0] if len(arguments) == 1 else None
+    return None
+
+
+def _has_generic_pointer(function):
+    """Whether a parameter of the generic ``function`` is a pointer."""
+    return bool(getattr(function, "generic_params", None)) and any(
+        _pointee(parameter.param_type) is not None
+        for parameter in function.parameters or []
+    )
 
 
 def spelling(node):
@@ -372,10 +400,18 @@ class Lowering:
             declared = self.scope.node_type(expr)
             if declared is not None:
                 return declared
+        elif isinstance(expr, A.UnaryOpNode) and expr.operator in ("&", "*"):
+            operand = self.type_of(expr.operand)
+            if operand is not None and expr.operator == "&":
+                return A.PointerType(operand)
+            return _pointee(operand) or element_type_node(operand)
         elif isinstance(expr, A.BinaryOpNode) and expr.operator in ("+", "-", "*", "/"):
             # Arithmetic on members of a generic structure, or on values of a type parameter's type.
             operands = [self.type_of(expr.left), self.type_of(expr.right)]
             for declared in operands:
+                pointee = _pointee(declared) or element_type_node(declared)
+                if pointee is not None:
+                    return A.PointerType(pointee)
                 if getattr(declared, "name", None) in self.parameters:
                     return declared
             inferred = self.scope.infer(expr) or arithmetic_result(
@@ -1026,6 +1062,10 @@ def lower_match_statements(program, target) -> None:
             for node in (*iter_functions(program), *(program.structs or []))
         )
     )
+    pointers = target in CONCRETE_POINTER_TARGETS and any(
+        map(_has_generic_pointer, iter_functions(program))
+    )
+    generic = generic or pointers
     if not enums and not generic and target in NATIVE_MATCHES:
         return
     if not (enums or generic) and not any(
@@ -1036,7 +1076,7 @@ def lower_match_statements(program, target) -> None:
     ):
         return
     lowering = Lowering
-    if target not in GENERIC_TARGETS:
+    if pointers or target not in GENERIC_TARGETS:
         from .concrete_generics import ConcreteLowering as lowering
     lowering(program, target, declared, enums, plain).run_program()
     program.constants = [

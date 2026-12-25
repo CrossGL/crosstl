@@ -498,6 +498,8 @@ class _Program:
         return self.module.get(name)
 
     def type_text(self, type_node):
+        if isinstance(type_node, A.VectorType):
+            return f"vec{type_node.size}<{self.type_text(type_node.element_type)}>"
         name = getattr(type_node, "name", "")
         arguments = getattr(type_node, "generic_args", None) or []
         if not arguments:

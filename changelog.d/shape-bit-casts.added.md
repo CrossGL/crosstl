@@ -1,0 +1,1 @@
+`as_type<T>` between types of different shapes, such as `as_type<uchar4>(word)`, `as_type<ulong>(pair)` or `as_type<uint>(half2(...))`, translates to GLSL, HLSL, SPIR-V, WGSL, Slang and CUDA for every pair of types of one size. Most pairs were refused, and WGSL output of some gave wrong bits.

@@ -253,3 +253,17 @@ def test_metal_output_reads_the_std140_bytes_the_host_uploads(tmp_path):
     assert command.error() is None, command.error()
     data = struct.unpack("<2f", bytes(results.contents().as_buffer(8)))
     assert data == (1.0 + 4.0 + 20.0 + 56.0, 1.0 + 4.0 + 20.0 + 88.0)
+
+
+def test_a_storage_block_keeps_clear_of_the_members_of_an_instance(tmp_path):
+    """The name made for ``buffer B`` differs from the member ``b`` of the block ``p``."""
+    path = tmp_path / "names.comp"
+    path.write_text(
+        "#version 450\nlayout(local_size_x = 1) in;\n"
+        "layout(std430, binding = 0) buffer B { float o[]; };\n"
+        "layout(binding = 1) uniform P { float a; float b; } p;\n"
+        "void main() { o[0] = p.a * p.b; }\n",
+        encoding="utf-8",
+    )
+    for target in ("vulkan", "wgsl", "opengl", "directx"):
+        assert crosstl.translate(str(path), backend=target, format_output=False)

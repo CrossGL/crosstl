@@ -3188,6 +3188,21 @@ def test_translate_hlsl_packed_dot4add_to_wgsl_packed_dot_products(tmp_path):
     validate_wgsl_with_naga(tmp_path, generated)
 
 
+def test_hlsl_packed_dot4add_converts_its_operands(tmp_path):
+    source_path = tmp_path / "dot4.hlsl"
+    source_path.write_text(
+        "RWStructuredBuffer<int> a;\n"
+        "[numthreads(1, 1, 1)] void main() {\n"
+        "    a[0] = dot4add_i8packed(a[1], 5, a[3]);\n"
+        "    a[4] = dot4add_u8packed(a[1], a[2], a[3]);\n}\n",
+        encoding="utf-8",
+    )
+    generated = crosstl.translate(str(source_path), backend="wgsl")
+    assert "(a[3] + dot4I8Packed(u32(a[1]), u32(5)))" in generated
+    assert "(u32(a[3]) + dot4U8Packed(u32(a[1]), u32(a[2])))" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
+
+
 def test_wgsl_packed_dot4add_requires_three_arguments():
     shader = parse_shader("""
         shader PackedDot {

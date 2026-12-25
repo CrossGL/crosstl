@@ -139,10 +139,19 @@ class WGSLCallLoweringMixin:
                 f"WGSL target supports {function_name}() with exactly 3 arguments; "
                 f"got {len(node.arguments)}"
             )
-        left, right, accumulator = (
-            self.generate_expression(argument) for argument in node.arguments
+        left, right = (
+            self.packed_dot_operand(argument) for argument in node.arguments[:2]
+        )
+        accumulator = self.packed_dot_operand(
+            node.arguments[2], "i32" if mapped_name == "dot4I8Packed" else "u32"
         )
         return f"({accumulator} + {mapped_name}({left}, {right}))"
+
+    def packed_dot_operand(self, argument, scalar="u32"):
+        """``argument`` as the ``scalar`` a packed dot product takes: HLSL converts between ``int`` and ``uint``."""
+        text = self.generate_expression(argument)
+        known = self.integer_scalar_type(self.expression_type(argument))
+        return text if known in (None, scalar) else f"{scalar}({text})"
 
     def generate_declared_function_call(self, node, function):
         """A call of ``function``, one of the functions the shader declares."""

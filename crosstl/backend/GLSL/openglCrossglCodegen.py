@@ -1147,6 +1147,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
     def collect_anonymous_ssbo_blocks(self, node):
         used_names = self.declared_crossgl_names(node)
+        # The members of a uniform block with an instance name become global names.
+        used_names.update(instance_block_member_names(node))
         for struct in getattr(node, "structs", []) or []:
             if not self.is_anonymous_ssbo_struct(struct):
                 continue

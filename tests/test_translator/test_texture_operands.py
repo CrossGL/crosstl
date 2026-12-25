@@ -56,7 +56,9 @@ SAMPLE_POSITION = "return vec4(textureSamplePosition(msTexture, 1), textureSampl
 
 TARGETS = ["directx", "metal", "opengl", "vulkan", "slang", "wgsl"]
 # HLSL output writes SampleCmpBias and GatherCmpGreen/Blue/Alpha (hlsl_texture_operands.py).
-UNREGISTERED_TARGETS = [target for target in TARGETS if target != "directx"]
+UNREGISTERED_TARGETS = [
+    target for target in TARGETS if target not in ("directx", "slang", "vulkan")
+]
 
 
 def _write(tmp_path, body, name="probe.cgl"):
@@ -199,7 +201,7 @@ def test_glsl_cites_gl_sample_position(tmp_path):
 def test_biased_shadow_samples_stay_refused_until_a_target_registers(tmp_path):
     body = "return vec4(texture(shadowMap, vec3(position.xy, 0.5), 1.0));"
     with pytest.raises(ShadowSampleUnsupportedError, match="level-of-detail bias"):
-        crosstl.translate(_write(tmp_path, body), backend="vulkan")
+        crosstl.translate(_write(tmp_path, body), backend="wgsl")
 
 
 def test_a_registered_target_receives_the_compare_form_with_its_bias(

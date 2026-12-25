@@ -156,7 +156,7 @@ _VECTOR_CONSTRUCTOR_LANES = {
 
 _BIAS_REASON = (
     "CrossGL has no compare form with a level-of-detail bias for this target (HLSL SampleCmpBias needs Shader "
-    "Model 6.8, WGSL has no biased comparison, and the SPIR-V and Slang emitters do not lower one); sample with "
+    "Model 6.8, and WGSL has no biased comparison); sample with "
     "textureCompare, or with textureCompareLod at an explicit level"
 )
 _IMPURE_REASON = (
