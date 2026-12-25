@@ -248,3 +248,52 @@ def test_hlsl_casts_of_16_bit_lanes_reach_metal(tmp_path):
     code = translate(tmp_path, source, "metal", ".hlsl")
 
     assert "as_type<half2>(" in code and "as_type<short2>(h)" in code
+
+
+HALF_BUFFERS = {
+    ".metal": (
+        """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device const half* a [[buffer(0)]], device ushort* o [[buffer(1)]],
+              uint i [[thread_position_in_grid]]) {
+  o[i] = as_type<ushort>(a[i]);
+}
+"""
+    ),
+    ".cl": (
+        """#pragma OPENCL EXTENSION cl_khr_fp16 : enable
+kernel void k(global const half* a, global ushort* o) {
+  size_t i = get_global_id(0);
+  o[i] = as_ushort(a[i]);
+}
+"""
+    ),
+}
+
+
+@pytest.mark.parametrize("target", ["vulkan", "wgsl"])
+@pytest.mark.parametrize("suffix", HALF_BUFFERS)
+def test_the_bits_of_a_half_in_a_buffer_are_those_of_a_half(tmp_path, suffix, target):
+    path = tmp_path / f"kernel{suffix}"
+    path.write_text(HALF_BUFFERS[suffix])
+
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+
+    # The element is loaded as a float, so its bits are converted, with 0x7F800000 for infinity.
+    assert "2139095040" in code
+    assert "as_type" not in code
+
+
+def test_slang_keeps_its_own_casts_of_16_bit_lanes(tmp_path):
+    path = tmp_path / "kernel.hlsl"
+    path.write_text("""StructuredBuffer<float16_t2> a : register(t0);
+RWStructuredBuffer<int> o : register(u0);
+[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+  int16_t2 bits = asint16(a[id.x]);
+  o[id.x] = bits.x + bits.y;
+}
+""")
+
+    code = crosstl.translate(str(path), backend="slang", format_output=False)
+
+    assert "asint16(a[id.x])" in code.replace("id_dispatchThreadID", "id")
