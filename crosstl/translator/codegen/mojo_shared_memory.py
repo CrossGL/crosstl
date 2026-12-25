@@ -15,6 +15,7 @@ from ..ast import (
     FunctionCallNode,
     FunctionNode,
     IdentifierNode,
+    PointerType,
     ReturnNode,
     VariableNode,
 )
@@ -35,8 +36,23 @@ MOJO_GENERIC_ADDRESS_SPACES = frozenset(
 SHARED_ARRAY = "mojo_shared_array"
 
 
-def _shared_array_values(function, name):
-    """The uses of the shared array ``name`` as one value: copied, assigned, returned or passed to a function."""
+def _pointer_positions(functions):
+    """``(function name, index)`` of every parameter that is a pointer."""
+    return {
+        (function.name, index)
+        for function in functions
+        if isinstance(function, FunctionNode)
+        for index, parameter in enumerate(function.parameters or [])
+        if isinstance(parameter.param_type, PointerType)
+        or pointee_type_text(getattr(parameter.param_type, "name", None)) is not None
+    }
+
+
+def _shared_array_values(function, name, pointers):
+    """The uses of the shared array ``name`` as one value: copied, assigned, returned or passed to a function.
+
+    ``pointers`` are the :func:`_pointer_positions`: an argument there is the address of the array.
+    """
     if any(getattr(p, "name", None) == name for p in function.parameters or []):
         return
     nodes = list(function.body.walk()) if function.body is not None else []
@@ -50,7 +66,12 @@ def _shared_array_values(function, name):
         elif isinstance(node, ReturnNode):
             values = [node.value]
         elif isinstance(node, FunctionCallNode):
-            values = list(node.arguments or [])
+            callee = getattr(node.function, "name", node.function)
+            values = [
+                argument
+                for index, argument in enumerate(node.arguments or [])
+                if (callee, index) not in pointers
+            ]
         else:
             continue
         for value in values:
@@ -137,13 +158,16 @@ class MojoSharedMemoryMixin:
                 *(getattr(stage, "local_functions", None) or []),
                 getattr(stage, "entry_point", None),
             ]
+            pointers = _pointer_positions(functions)
             for node in getattr(stage, "local_variables", None) or []:
                 declared = self.mojo_shared_declared_type(node)
                 if not self.is_mojo_shared_variable(node) or not declared:
                     continue
                 for function in functions:
                     if isinstance(function, FunctionNode):
-                        for value in _shared_array_values(function, node.name):
+                        for value in _shared_array_values(
+                            function, node.name, pointers
+                        ):
                             value.annotations[SHARED_ARRAY] = declared
 
     def mojo_shared_array_value(self, expr):
