@@ -239,7 +239,7 @@ kernel void run(const device atomic_int* a [[buffer(0)]], device int* out [[buff
   out[i] = atomic_fetch_add_explicit(&a[i], 1, memory_order_relaxed);
 }""")
     with pytest.raises(
-        ValueError, match="read-write|readonly|RWStructuredBuffer|read_write"
+        ValueError, match="read-write|readonly|read-only|RWStructuredBuffer|read_write"
     ):
         crosstl.translate(str(path), backend=target, format_output=False)
 

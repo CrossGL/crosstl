@@ -27,6 +27,14 @@ from .rust_gpu_ray_queries import (
     rust_gpu_ray_query_constant,
     rust_gpu_ray_query_result_type,
 )
+from .rust_vector_types import EXTRA_VECTOR_PREFIXES
+
+# The generator's vector type -> its component and size, for vectors that glam lacks.
+_EXTRA_VECTORS = {
+    f"Vec{lanes}<{component}>": (component, lanes)
+    for component in EXTRA_VECTOR_PREFIXES
+    for lanes in (2, 3, 4)
+}
 
 
 class RustResultTypeMixin:
@@ -934,27 +942,12 @@ class RustResultTypeMixin:
         mapped_type = self.map_type(type_name)
         mapped_type = self.unqualify_runtime_type_name(mapped_type)
         vector_details = {
-            "Vec2<f16>": ("f16", 2),
-            "Vec3<f16>": ("f16", 3),
-            "Vec4<f16>": ("f16", 4),
             "Vec2<f32>": ("float", 2),
             "Vec3<f32>": ("float", 3),
             "Vec4<f32>": ("float", 4),
             "Vec2<f64>": ("double", 2),
             "Vec3<f64>": ("double", 3),
             "Vec4<f64>": ("double", 4),
-            "Vec2<i8>": ("i8", 2),
-            "Vec3<i8>": ("i8", 3),
-            "Vec4<i8>": ("i8", 4),
-            "Vec2<u8>": ("u8", 2),
-            "Vec3<u8>": ("u8", 3),
-            "Vec4<u8>": ("u8", 4),
-            "Vec2<i16>": ("i16", 2),
-            "Vec3<i16>": ("i16", 3),
-            "Vec4<i16>": ("i16", 4),
-            "Vec2<u16>": ("u16", 2),
-            "Vec3<u16>": ("u16", 3),
-            "Vec4<u16>": ("u16", 4),
             "Vec2<i32>": ("int", 2),
             "Vec3<i32>": ("int", 3),
             "Vec4<i32>": ("int", 4),
@@ -965,7 +958,7 @@ class RustResultTypeMixin:
             "Vec3<bool>": ("bool", 3),
             "Vec4<bool>": ("bool", 4),
         }
-        details = vector_details.get(mapped_type)
+        details = vector_details.get(mapped_type) or _EXTRA_VECTORS.get(mapped_type)
         if details is None:
             return None
         component_type, size = details
@@ -1072,10 +1065,7 @@ class RustResultTypeMixin:
 
     def vector_type_for_components(self, component_type, component_count):
         normalized_component = self.normalize_scalar_type(component_type)
-        if (
-            normalized_component in {"i8", "u8", "i16", "u16", "f16"}
-            and 2 <= component_count <= 4
-        ):
+        if normalized_component in EXTRA_VECTOR_PREFIXES and 2 <= component_count <= 4:
             return f"vec{component_count}<{normalized_component}>"
 
         component_type = self.scalar_type_for_type_constructor(component_type)

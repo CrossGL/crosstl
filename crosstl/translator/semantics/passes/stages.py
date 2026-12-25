@@ -53,6 +53,7 @@ from ..pointer_members import split_pointer_members
 from ..private_views import lower_private_views
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
+from ..rust_stage_builtins import drop_builtin_declarations
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..static_members import drop_static_members
@@ -125,6 +126,7 @@ def run(program, report, entry_point=None) -> None:
     convert_metal_vector_scalar_operands(program, report.source)
     convert_struct_constructor_arguments(program)
     lower_tessellation_patches(program, report.target)
+    drop_builtin_declarations(program, report.target)
     lower_geometry_streams(program, report.target)
     raise_glsl_geometry_streams(program, report.target)
     raise_glsl_mesh_stages(program, report.target)

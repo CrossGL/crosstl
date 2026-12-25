@@ -86,6 +86,7 @@ _BUILTINS = {
         "gl_position": _entry("frag_coord", ("vec4",)),
         "sv_position": _entry("frag_coord", ("vec4",)),
         "gl_frontfacing": _entry("front_facing", ("bool",)),
+        "gl_helperinvocation": _entry("helper_invocation", ("bool",)),
         "sv_isfrontface": _entry("front_facing", ("bool",)),
         "gl_pointcoord": _entry("point_coord", ("vec2",)),
         "gl_primitiveid": _entry("primitive_id", _INDEX),
