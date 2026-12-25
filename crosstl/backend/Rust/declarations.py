@@ -64,6 +64,9 @@ class RustDeclarationMixin:
                     self.associated_consts[f"{type_name}::{const_name}"] = (
                         generated_name
                     )
+                    self.associated_const_types[f"{type_name}::{const_name}"] = (
+                        self.normalize_receiver_type(const.vtype, struct_name)
+                    )
 
     def format_associated_const_identifier(self, type_name, const_name):
         prefix = self.impl_function_prefix(type_name)
@@ -75,10 +78,15 @@ class RustDeclarationMixin:
 
         indent_str = "    " * indent
         declarator = self.format_typed_declarator(
-            const.vtype,
+            self.normalize_receiver_type(const.vtype, type_name),
             self.format_associated_const_identifier(type_name, const.name),
         )
-        value = self.generate_expression(const.value)
+        previous_impl_type = self.current_impl_type
+        self.current_impl_type = type_name
+        try:
+            value = self.generate_expression(const.value)
+        finally:
+            self.current_impl_type = previous_impl_type
         return f"{indent_str}const {declarator} = {value};\n"
 
     def register_use_alias(self, use_stmt):
