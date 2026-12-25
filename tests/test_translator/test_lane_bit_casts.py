@@ -155,13 +155,25 @@ def test_opencl_casts_with_its_own_functions(tmp_path):
 @pytest.mark.parametrize("target", ["cuda", "hip", "mojo"])
 @pytest.mark.parametrize(
     "source, result",
-    [("uint", "half2"), ("char4", "uint"), ("half", "short"), ("short3", "half3")],
+    [("uint", "half2"), ("char4", "uint"), ("short3", "half3")],
 )
 def test_targets_without_the_cast_call_a_helper(tmp_path, target, source, result):
     code = translate(tmp_path, one_cast(source, result), target)
 
     assert "as_type" not in code
     assert code.count("cgl_rule_bits_") == 2
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_cuda_casts_scalars_with_its_own_functions(tmp_path, target):
+    written = {
+        ("char", "uchar"): "static_cast<unsigned char>(x)",
+        ("short", "ushort"): "static_cast<unsigned short>(x)",
+        ("half", "short"): "__half_as_short(x)",
+        ("ushort", "half"): "__ushort_as_half(x)",
+    }
+    for (source, result), expected in written.items():
+        assert expected in translate(tmp_path, one_cast(source, result), target)
 
 
 def test_integers_of_one_width_are_converted(tmp_path):

@@ -98,6 +98,10 @@ def _metal(given, result):
     return True
 
 
+def _cuda(given, result):
+    return given.lanes == result.lanes == 1 or given.bits == result.bits == 32
+
+
 def _words_only(given, result):
     return given.bits == result.bits == 32
 
@@ -111,8 +115,8 @@ _WRITTEN = {
     "slang": _slang,
     "metal": _metal,
     "rust": _words_only,
-    "cuda": _words_only,
-    "hip": _words_only,
+    "cuda": _cuda,
+    "hip": _cuda,
     "mojo": _words_only,
 }
 # The targets whose generators do not compare the sizes themselves, SPIR-V's only for narrow types.
@@ -239,7 +243,8 @@ def _definition(given, result, packing):
 def lower_lane_bit_casts(program, target) -> int:
     """Rewrite the bit casts that ``target`` does not write itself; returns how many there were."""
     target = str(target or "").lower()
-    target = _ALIASES.get(target, target)
+    if target in _ALIASES:
+        target = _ALIASES[target]
     written = _WRITTEN.get(target)
     if written is None or not isinstance(program, A.ShaderNode):
         return 0
