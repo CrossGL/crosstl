@@ -19,7 +19,8 @@ tracking which member is active for it. A union is refused instead when the impo
 * any member :class:`~crosstl.backend.CUDA.union_layout_import.UnionLayoutContracts` cannot lay out.
 
 An anonymous union has no CrossGL struct of its own: its members are written into the enclosing record one after
-another, so the importer keeps tracking its active member and refuses a read of any other member.
+another, so the importer keeps tracking its active member and refuses a read of any other member. So it does for an
+OpenCL C union with a pointer member: a pointer has no bytes in CrossGL that another member could share.
 
 The OpenCL C importer is built on the HIP converter and marks its unions the same way, with ``opencl`` as the ABI. It
 lays out vectors by other rules: each is aligned to its size, and one of three components is as wide as one of four
@@ -63,6 +64,14 @@ class HipUnionLayoutMixin:
             self.output, layouts.structs, layouts.aliases, self.refuse_import
         )
 
+    def union_holds_pointer(self, node):
+        """Whether OpenCL C union ``node`` has a pointer member, whose bytes CrossGL cannot share with another."""
+        return self.SOURCE_LANGUAGE_NAME == "OpenCL" and any(
+            isinstance(member, VariableNode)
+            and "*" in str(getattr(member, "vtype", ""))
+            for member in getattr(node, "members", None) or ()
+        )
+
     def union_tracks_active_member(self, node):
         """Whether a read of a member of union ``node`` must be shown to read the member last written.
 
@@ -73,12 +82,18 @@ class HipUnionLayoutMixin:
             return False
         if getattr(self, "union_layout_contracts", None) is None:
             return True
+        if self.union_holds_pointer(node):
+            return True
         return not (getattr(node, "name", None) and getattr(node, "has_body", True))
 
     def hip_union_layout_record(self, node, output_name):
         """The record that marks union ``node``, written as struct ``output_name``, with its layout contract."""
         contracts = getattr(self, "union_layout_contracts", None)
-        if contracts is None or not getattr(node, "is_union", False):
+        if (
+            contracts is None
+            or not getattr(node, "is_union", False)
+            or self.union_holds_pointer(node)
+        ):
             return None
         record = contracts.union(
             output_name, getattr(node, "attributes", None), len(self.output)

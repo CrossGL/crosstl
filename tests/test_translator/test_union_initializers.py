@@ -11,6 +11,7 @@ import struct
 import pytest
 
 import crosstl
+from crosstl.backend.OpenCL.OpenCLCrossGLCodeGen import OpenCLRecordSemanticError
 from tests.test_translator.test_opencl_library_values import TARGETS, _outputs
 
 BODY = """
@@ -127,3 +128,27 @@ def test_buffers_hold_unions(tmp_path, suffix, target):
     assert struct.unpack("<3if", items) == (1, 2, 3, 1.0)
     assert struct.unpack("<4f", wides) == (0, 4.0, 0, 0)
     assert struct.unpack("<3I", out) == (0x3FC00000, 0x3F800003, 4)
+
+
+@pytest.mark.parametrize(
+    "read, refused", [("*state.row", False), ("(int)state.bits", True)]
+)
+def test_an_opencl_union_with_a_pointer_is_read_through_the_member_last_written(
+    tmp_path, read, refused
+):
+    path = tmp_path / "pointer.cl"
+    path.write_text(f"""
+typedef union State {{ global const int* row; ulong bits; }} State;
+kernel void probe(global const int* input, global int* output) {{
+  State state;
+  state.row = input + 1;
+  output[0] = {read};
+}}
+""")
+    if refused:
+        with pytest.raises(OpenCLRecordSemanticError, match="overlapping storage"):
+            crosstl.translate(str(path), backend="directx", format_output=False)
+    else:
+        assert "input[" in crosstl.translate(
+            str(path), backend="directx", format_output=False
+        )

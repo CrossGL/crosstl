@@ -19,7 +19,7 @@ from .enum_values import enumerator_names
 from .hub_types import iter_functions
 from .rewrite import child_slots, get_child
 
-__all__ = ["StaticLocalUnsupportedError", "hoist_static_locals"]
+__all__ = ["StaticLocalUnsupportedError", "hoist_static_locals", "zero_value"]
 
 _TYPE_CONSTRUCTOR = re.compile(
     r"(?:[biud]|f16|i16|u16|i64|u64)?(?:vec[234]|mat[234](?:x[234])?)"
@@ -41,6 +41,10 @@ _ZERO_LITERALS = {
     "int": 0,
     "uint": 0,
     "bool": False,
+    "f32": 0.0,
+    "f64": 0.0,
+    "i32": 0,
+    "u32": 0,
 }
 
 
@@ -113,7 +117,7 @@ def _is_static_local(node):
 def _check_initializer(declaration, constants, context, target):
     value = getattr(declaration, "initial_value", None)
     if value is None:
-        zero = _zero_value(getattr(declaration, "var_type", None))
+        zero = zero_value(getattr(declaration, "var_type", None))
         if zero is None:
             raise StaticLocalUnsupportedError(
                 f"The {context} has no initializer, and its type "
@@ -262,7 +266,7 @@ def _fresh_name(base, taken):
     return name
 
 
-def _zero_value(type_node):
+def zero_value(type_node):
     """A zero of a scalar, vector or matrix type, or None for other types."""
     if isinstance(type_node, A.PrimitiveType):
         return _zero_literal(type_node.name)
