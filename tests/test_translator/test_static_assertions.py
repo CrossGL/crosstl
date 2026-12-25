@@ -9,6 +9,7 @@ import textwrap
 import pytest
 
 import crosstl
+from crosstl.backend.Metal.preprocessor import MetalStaticAssertionError
 from crosstl.translator import ast as A
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
@@ -247,5 +248,7 @@ def test_a_condition_calls_a_function_with_named_constants(tmp_path, backend):
     assert crosstl.translate(str(path), backend=backend, format_output=False)
     if backend != "cgl":
         path.write_text(CALLS.replace("16 % (8", "20 % (8"), encoding="utf-8")
-        with pytest.raises(StaticAssertionFailedError, match="whole tiles"):
+        # The targets without templates check it when they materialize the kernel.
+        refusals = (StaticAssertionFailedError, MetalStaticAssertionError)
+        with pytest.raises(refusals, match="whole tiles"):
             crosstl.translate(str(path), backend=backend, format_output=False)
