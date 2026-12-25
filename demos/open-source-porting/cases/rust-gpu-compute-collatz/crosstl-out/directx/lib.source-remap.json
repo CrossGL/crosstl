@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 73,
-        "endOffset": 1588,
+        "endLine": 49,
+        "endOffset": 1379,
         "file": "crosstl-out/directx/lib.hlsl",
-        "length": 1588,
+        "length": 1379,
         "line": 1,
         "offset": 0
       },

@@ -1,0 +1,1 @@
+Rust tuples translate: a tuple type becomes a structure, and tuple expressions, fields and patterns, nested ones included, use its members. The `f32`, glam vector, quaternion and matrix methods that return tuples work too, such as `sin_cos`, `to_axis_angle`, `to_euler` and `to_scale_rotation_translation`.

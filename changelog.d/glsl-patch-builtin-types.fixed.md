@@ -1,1 +1,0 @@
-GLSL output accepts `gl_in[i].gl_Position` and the elements of built-in arrays such as `gl_TessLevelOuter` as arguments of an overloaded function, which it refused because it did not know their types. A redeclared `gl_PerVertex` block keeps its `gl_in` or `gl_out` name, which was renamed and made the shader invalid.

@@ -30,6 +30,7 @@ from ..ast import (
     WhileNode,
     WildcardPatternNode,
 )
+from ..loop_controls import spirv_loop_control
 from ..refusals import VulkanRefusal
 from ..semantics.rewrite import is_pure
 from .array_utils import evaluate_literal_int_expression
@@ -234,7 +235,12 @@ class SpirvControlFlowMixin:
         self.current_label = header_label.id
 
         condition = evaluate_loop_condition(
-            self, node.condition, header_label, merge_label, continue_label
+            self,
+            node.condition,
+            header_label,
+            merge_label,
+            continue_label,
+            spirv_loop_control(node),
         )
         self.create_conditional_branch(condition, body_label, merge_label)
 
@@ -344,7 +350,7 @@ class SpirvControlFlowMixin:
         loop_value = self.get_variable_value(loop_index)
         condition = self.binary_operation("<", int_type, loop_value, end_value)
 
-        self.create_loop_merge(merge_label, continue_label)
+        self.create_loop_merge(merge_label, continue_label, spirv_loop_control(node))
         self.create_conditional_branch(condition, body_label, merge_label)
 
         self.emit(f"%{body_label.id} = OpLabel")
@@ -448,7 +454,7 @@ class SpirvControlFlowMixin:
             end_value = self.register_constant(0, int_type)
         condition = self.binary_operation(comparator, int_type, loop_value, end_value)
 
-        self.create_loop_merge(merge_label, continue_label)
+        self.create_loop_merge(merge_label, continue_label, spirv_loop_control(node))
         self.create_conditional_branch(condition, body_label, merge_label)
 
         self.emit(f"%{body_label.id} = OpLabel")
@@ -981,7 +987,12 @@ class SpirvControlFlowMixin:
         self.current_label = header_label.id
 
         condition = evaluate_loop_condition(
-            self, node.condition, header_label, merge_label, continue_label
+            self,
+            node.condition,
+            header_label,
+            merge_label,
+            continue_label,
+            spirv_loop_control(node),
         )
         self.create_conditional_branch(condition, body_label, merge_label)
 
@@ -1016,7 +1027,7 @@ class SpirvControlFlowMixin:
 
         self.emit(f"%{header_label.id} = OpLabel")
         self.current_label = header_label.id
-        self.create_loop_merge(merge_label, continue_label)
+        self.create_loop_merge(merge_label, continue_label, spirv_loop_control(node))
         self.create_branch(body_label)
 
         self.emit(f"%{body_label.id} = OpLabel")
@@ -1056,7 +1067,7 @@ class SpirvControlFlowMixin:
 
         self.emit(f"%{header_label.id} = OpLabel")
         self.current_label = header_label.id
-        self.create_loop_merge(merge_label, continue_label)
+        self.create_loop_merge(merge_label, continue_label, spirv_loop_control(node))
         self.create_branch(body_label)
 
         self.emit(f"%{body_label.id} = OpLabel")

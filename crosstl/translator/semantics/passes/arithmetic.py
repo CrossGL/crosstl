@@ -7,8 +7,10 @@ intrinsics, and the rules a target meets for the whole program come last.
 from __future__ import annotations
 
 from ..annotate import Annotator
+from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
 from ..bool_storage import legalize_bool_storage
+from ..compound_conversions import write_compound_conversions
 from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
@@ -22,6 +24,7 @@ from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
 from ..warp import legalize_cuda_warp_intrinsics
 from ..webgl_bit_functions import lower_webgl_bit_functions
+from ..wide_integers import legalize_wide_integers
 
 __all__ = ["run"]
 
@@ -31,6 +34,8 @@ def run(program, report, entry_point=None) -> None:
     legalize_cuda_warp_intrinsics(program, report.target, entry_point)
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
+    write_compound_conversions(program, report.source, report.target)
+    legalize_bfloat16(program, report.source, report.target)
     legalize_half_floats(program, report.source, report.target)
     round_half_matrices(program, report.target)
     legalize_bit_functions(program, report.source, report.target)
@@ -44,4 +49,5 @@ def run(program, report, entry_point=None) -> None:
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
+    legalize_wide_integers(program, report.target)
     legalize_bool_storage(program, report.source, report.target)

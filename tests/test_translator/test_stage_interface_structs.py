@@ -521,3 +521,21 @@ shader main {
     assert re.search(r"float\s+factor\s*:\s*TEXCOORD1;", code)
     assert "SV_Target" not in code
     _validate_slang(tmp_path, code, profile="fragment", entry="main")
+
+
+@pytest.mark.parametrize("target", ["wgsl", "metal", "directx", "slang"])
+def test_a_helper_reads_a_built_in_beside_the_stage_inputs(tmp_path, target):
+    """The built-in parameter added for the helper was refused as an entry point that "takes parameters"."""
+    path = tmp_path / "shader.cgl"
+    path.write_text("""
+shader Column {
+    fragment {
+        in vec2 uv;
+        out vec4 color;
+        float column() { return gl_FragCoord.x; }
+        void main() { color = vec4(uv, column(), 1.0); }
+    }
+}
+""")
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert "input.uv" in code and re.search(r"column\(\w*FragCoord\w*\)", code), code

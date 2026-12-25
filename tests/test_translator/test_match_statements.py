@@ -1,4 +1,4 @@
-"""``match`` statements and enumerations whose variants carry data, in WGSL, SPIR-V and Slang output."""
+"""``match`` statements and enumerations whose variants carry data, in WGSL, SPIR-V, Slang and OpenCL C output."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import subprocess
 import pytest
 
 import crosstl
+from tests.test_translator.test_slang_value_resizes import run_compute, run_tool
+from tools.coverage import execution, validators
 
 DECLARATIONS = """
     enum Op { Add, Mul }
@@ -145,9 +147,9 @@ def test_value_whose_type_arguments_are_unknown_is_refused(tmp_path):
     assert refused.value.code == "project.translate.wgsl-match-unsupported"
 
 
-def test_match_inside_an_expression_is_refused(tmp_path):
-    with pytest.raises(ValueError, match="a match inside a larger expression"):
-        _wgsl(tmp_path, body="results[0] = 1.0 + (match 3 { 3 => 1.0, _ => 0.0 });")
+def test_match_inside_an_expression_moves_into_a_variable(tmp_path):
+    code = _wgsl(tmp_path, body="results[0] = 1.0 + (match 3 { 3 => 1.0, _ => 0.0 });")
+    assert "results[0] = (1.0 + match_value);" in code
 
 
 def test_generic_enumeration_without_a_structure_around_it(tmp_path):
@@ -271,3 +273,75 @@ def test_program_in_slang(tmp_path):
 def test_program_in_wgsl(tmp_path):
     code = _compiled(tmp_path, "wgsl", "wgsl", [["naga", "IN"]])
     assert "struct Result_vec2_f32_i32 {" in code
+
+
+# The value of each item for ``k`` from 0 to 5.
+ENUMERATION_VALUES = [1.5, 6.0, 12.0, 14.0, 19.0, 110.0, 8.0]
+ENUMERATIONS = """shader Shapes {
+    enum Shape { Circle(float), Box { size: vec2, layers: int }, Empty }
+    enum Holder { Full(Shape), None }
+    struct Item { Shape shape; float weight; }
+    float area(Shape s) {
+        return match s {
+            Shape::Circle(r) if r > 3.0 => 100.0,
+            Shape::Circle(r) => r * r,
+            Shape::Box { size, layers } => size.x * size.y * float(layers),
+            Shape::Empty => 0.5
+        };
+    }
+    float inner(Holder h) {
+        return match h {
+            Holder::Full(Shape::Circle(x)) => x,
+            Holder::Full(Shape::Box { size, .. }) => size.y,
+            _ => 7.0
+        };
+    }
+    Shape pick(int k) {
+        if (k == 0) { return Shape::Empty; }
+        if (k < 3) { return Shape::Box { size: vec2(float(k), 2.0), layers: 3 }; }
+        return Shape::Circle(float(k - 1));
+    }
+    compute {
+        layout(local_size_x = 7) in;
+        RWStructuredBuffer<float> o @binding(0);
+        void main() {
+            int k = int(gl_GlobalInvocationID.x);
+            if (k == 6) {
+                o[k] = inner(Holder::Full(Shape::Circle(1.0))) + inner(Holder::None);
+                return;
+            }
+            Item item = {};
+            item.shape = pick(k);
+            if (item.shape == Shape::Empty) { item.weight = 1.0; }
+            match item.shape { Shape::Circle(_) => { item.weight += 10.0; } _ => { } }
+            o[k] = area(item.shape) + item.weight;
+        }
+    }
+}"""
+
+
+@pytest.mark.parametrize(
+    "backend, language", (("wgsl", "wgsl"), ("vulkan", "spirv"), ("slang", "slang"))
+)
+def test_values_of_enumerations_with_data(tmp_path, backend, language):
+    path = tmp_path / "shapes.cgl"
+    path.write_text(ENUMERATIONS, encoding="utf-8")
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    if not (validators.available(language) and validators.command("spirv-as")):
+        pytest.skip(f"no {language} compiler is installed")
+    text, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
+    text.write_text(execution.as_spirv(language, code), encoding="utf-8")
+    run_tool(["spirv-as", "--target-env", "spv1.3", str(text), "-o", str(binary)])
+    (results,) = run_compute(tmp_path, binary, [("f", [0.0] * 7)])
+    assert results == ENUMERATION_VALUES
+
+
+def test_opencl_enumerations_with_data(tmp_path):
+    path = tmp_path / "shapes.cgl"
+    path.write_text(ENUMERATIONS, encoding="utf-8")
+    code = crosstl.translate(str(path), backend="opencl", format_output=False)
+    assert "return (Shape){Shape_Empty, 0.0f, ((float2)(0.0f)), 0};" in code
+    assert "Item item = {0};" in code
+    if validators.available("opencl"):
+        verdict = validators.validate("opencl", code)
+        assert verdict.accepted, verdict.log

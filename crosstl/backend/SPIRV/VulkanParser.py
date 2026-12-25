@@ -21,7 +21,7 @@ from .image_formats import crossgl_image_format  # noqa: F401
 from .import_exact_lookups import builtin_variable_name  # noqa: F401
 from .import_exact_lookups import constant_or_literal  # noqa: F401
 from .import_exact_lookups import keyword_safe_identifier  # noqa: F401
-from .local_names import function_local_names
+from .local_names import function_local_names, module_scope_names
 from .parsing.access_chain_expressions import VulkanAccessChainMixin
 from .parsing.assembly_declarations import VulkanAssemblyDeclarationMixin
 from .parsing.assembly_module import VulkanAssemblyModuleMixin
@@ -1184,12 +1184,12 @@ class VulkanParser(
         self.spirv_module_execution_models = sorted(
             {entry["execution_model"] for entry in entry_points}
         )
-        function_names = frozenset(
+        declared_names = frozenset(
             names.get(result_id)
             or self.spirv_function_name_fallback(result_id, entry_points_by_id)
             for result_id, opcode, _operands, _line in instructions
             if opcode == "OpFunction"
-        )
+        ) | module_scope_names(instructions, names, member_names)
         entry_instruction = None
         raw_instructions = []
         for result_id, opcode, operands, line_number in instructions:
@@ -1207,7 +1207,7 @@ class VulkanParser(
 
             function_id, _opcode, function_operands, _start_line = entry_instruction
             module_names = names
-            names = function_local_names(raw_instructions, module_names, function_names)
+            names = function_local_names(raw_instructions, module_names, declared_names)
             return_type_id = function_operands[0] if function_operands else None
             function_control = (
                 function_operands[1] if len(function_operands) >= 2 else None

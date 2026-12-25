@@ -19,6 +19,8 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.spirv_union_storage import UnionLayoutError
+from tests.test_translator.test_memory_views import _results, _run, _vulkan_runtime
+from tools.coverage import execution
 
 REQUIRE_ENV = "CROSSTL_REQUIRE_UNION_BYTE_EXECUTION"
 TARGETS = ("vulkan", "wgsl", "slang")
@@ -226,64 +228,64 @@ def crossgl(body, *, helpers="", lanes="u8vec4"):
 """
 
 
+# Statements on the union (words 0 and 1), the helper they call, and the values of ``words.y`` and ``outp[1]`` after.
 LANE_WRITES = {
-    # A constant lane shifts by a constant; a dynamic one selects at most lane 3, as the importer's helper does.
-    "wgsl": (
-        "b.CrossGLUnionStorage[1] = ((b.CrossGLUnionStorage[1] & ~(255u << 16u)) | "
-        "((u32((i32(idx) & 255)) & 255u) << 16u));",
-        "b.CrossGLUnionStorage[0] = ((b.CrossGLUnionStorage[0] & ~(255u << (8u * min(u32((idx & 3u)), 3u)))) | "
-        "((u32(5) & 255u) << (8u * min(u32((idx & 3u)), 3u))));",
+    "lane": (
+        "b.bytes[1].z = uint8(7); b.bytes[0][(idx + 1u) & 3u] = uint8(5);",
+        "",
+        [1 | 7 << 16, 5 << 8],
     ),
-    "slang": (
-        "b.CrossGLUnionStorage[1] = b.CrossGLUnionStorage[1] & ~(255u << 16u) | "
-        "(uint(uint8_t(idx)) & 255u) << 16u;",
-        "b.CrossGLUnionStorage[0] = b.CrossGLUnionStorage[0] & ~(255u << 8u * min(uint(idx & 3u), 3u)) | "
-        "(uint(uint8_t(5)) & 255u) << 8u * min(uint(idx & 3u), 3u);",
+    "called-view": (
+        "b.bytes[0] = next_bytes(idx);",
+        "u8vec4 next_bytes(uint i) { return u8vec4(1, 2, 3, uint8(i + 200u)); }",
+        [1, 1 | 2 << 8 | 3 << 16 | 200 << 24],
     ),
-    "vulkan": ("OpShiftLeftLogical", "OpNot", "UMin"),
+    "called-lane": (
+        "b.bytes[1][pick(idx)] = uint8(9);",
+        "uint pick(uint i) { return (i + 3u) & 3u; }",
+        [1 | 9 << 24, 0],
+    ),
+    "swizzle": ("b.bytes[1].xy = u8vec2(4, 2);", "", [4 | 2 << 8, 0]),
+    "update": ("b.bytes[1].x++;", "", [2, 0]),
+    "compound": ("b.bytes[1].x += uint8(255);", "", [0, 0]),
 }
 
 
 @pytest.mark.parametrize("backend", TARGETS)
-def test_lane_writes_replace_one_byte_of_the_word(backend, tmp_path):
-    source = crossgl("b.bytes[1].z = uint8(idx); b.bytes[0][idx & 3u] = uint8(5);")
+@pytest.mark.parametrize("form", LANE_WRITES)
+def test_lane_writes_replace_one_byte_of_the_word(backend, form, tmp_path):
+    body, helpers, expected = LANE_WRITES[form]
+    source = crossgl(f"{body} outp[idx + 1u] = b.words.x;", helpers=helpers)
     code = translate(tmp_path, source, backend, suffix=".cgl")
-    for expected in LANE_WRITES[backend]:
-        assert expected in code, expected
     BINARIES[backend](tmp_path, code)
+    assert _results(tmp_path, backend, source, ".cgl", [[7, 7]]) == [expected]
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+def test_a_signed_lane_extends_its_sign(backend, tmp_path):
+    body = "b.words.y = 0xFEu; outp[idx + 1u] = uint(b.bytes[1].x);"
+    source = crossgl(body, lanes="i8vec4")
+    code = translate(tmp_path, source, backend, suffix=".cgl")
+    BINARIES[backend](tmp_path, code)
+    assert _results(tmp_path, backend, source, ".cgl", [[7, 7]]) == [[0xFE, 0xFFFFFFFE]]
 
 
 REFUSALS = {
-    "byte-view-write-unsupported": crossgl(
-        "b.bytes[0] = next_bytes(idx);",
-        helpers="u8vec4 next_bytes(uint i) { return u8vec4(1, 2, 3, uint8(i)); }",
-    ),
-    "byte-lane-write-unsupported": crossgl(
-        "b.bytes[1][pick(idx)] = uint8(9);",
-        helpers="uint pick(uint i) { return i & 3u; }",
-    ),
-    "interpreted-assignment-value-unsupported": crossgl(
-        "uint8 r = (b.bytes[1].y = uint8(3)); outp[idx + 1u] = uint(r);"
-    ),
-    "interpreted-subcomponent-write-unsupported": crossgl(
-        "b.bytes[1].xy = u8vec2(1, 2);"
-    ),
-    "interpreted-update-unsupported": crossgl("b.bytes[1].x++;"),
-    "whole-array-view-unsupported": crossgl(
+    "whole-array-view-unsupported": (
         "u8vec4 copy[2] = b.bytes; outp[idx + 1u] = uint(copy[0].x);"
     ),
-    # Sign extension of a signed byte is not lowered, so a signed byte view stays refused.
-    "member-shape-unsupported": crossgl(
-        "outp[idx + 1u] = uint(b.bytes[1].x);", lanes="i8vec4"
+    # The word that holds the byte is written, so the byte is not the value of the expression.
+    "interpreted-assignment-value-unsupported": (
+        "uint8 r = (b.bytes[1].y = uint8(3)); outp[idx + 1u] = uint(r);"
     ),
 }
 
 
 @pytest.mark.parametrize("backend", TARGETS)
-@pytest.mark.parametrize("reason", sorted(REFUSALS))
+@pytest.mark.parametrize("reason", REFUSALS)
 def test_byte_views_without_an_exact_lowering_are_refused(backend, reason, tmp_path):
     with pytest.raises(UnionLayoutError) as caught:
-        translate(tmp_path, REFUSALS[reason], backend, suffix=".cgl")
+        translate(tmp_path, crossgl(REFUSALS[reason]), backend, suffix=".cgl")
     error = caught.value
     assert error.reason == reason
     assert error.union_name == "Bits"
@@ -292,8 +294,30 @@ def test_byte_views_without_an_exact_lowering_are_refused(backend, reason, tmp_p
     )
 
 
-def test_a_compound_lane_write_is_refused(tmp_path):
-    # The read-modify-write of one byte would need the lane's old value; narrow legalization leaves it compound.
-    with pytest.raises(UnionLayoutError) as caught:
-        translate(tmp_path, crossgl("b.bytes[1].x += uint8(1);"), "vulkan", ".cgl")
-    assert caught.value.reason == "byte-lane-write-unsupported"
+@pytest.mark.parametrize("backend", TARGETS)
+def test_the_value_of_a_lane_update_is_refused(tmp_path, backend):
+    body = "uint8 r = b.bytes[1].x++; outp[idx + 1u] = uint(r);"
+    with pytest.raises(UnionLayoutError):
+        translate(tmp_path, crossgl(body), backend, ".cgl")
+
+
+UPDATES = """
+    b.words = uvec2(0u, 0xFFF0FEFFu);
+    b.bytes[1].x++;
+    b.bytes[1].y += uint8(5);
+    b.bytes[1][idx + 2u] *= uint8(3);
+    b.bytes[1].x--;
+"""
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+def test_updates_of_a_lane_wrap_and_keep_the_other_bytes(backend, tmp_path):
+    runtime = _vulkan_runtime()
+    if runtime is None:
+        pytest.skip("requires a Vulkan driver")
+    code = translate(tmp_path, crossgl(UPDATES), backend, ".cgl")
+    module = code if backend == "vulkan" else execution.as_spirv(backend, code)
+    if module is None:
+        pytest.skip(f"requires a {backend} compiler")
+    (output,) = _run(tmp_path, runtime, module, [bytes(4)])
+    assert struct.unpack("<I", output) == (0xFFD003FF,)
