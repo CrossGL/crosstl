@@ -70,7 +70,7 @@ def _calls(value):
 
 def _renamed(value, names):
     if isinstance(value, str):
-        return names.get(value, value)
+        return names[value] if value in names else value
     if isinstance(value, list):
         return [_renamed(element, names) for element in value]
     if isinstance(value, tuple):

@@ -50,6 +50,7 @@ from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
 from .RustLexer import *
 from .RustParser import *
+from .slice_byte_buffers import RustSliceByteBufferMixin
 from .spirv_arch_calls import RustSpirvArchCallMixin
 from .stage_interfaces import RustStageInterfaceMixin
 from .try_operator import RustTryOperatorMixin
@@ -93,6 +94,7 @@ class RustToCrossGLConverter(
     RustMatchMixin,
     RustGenericInstanceMixin,
     RustWorkgroupHelperMixin,
+    RustSliceByteBufferMixin,
     RustLoopControlMixin,
     RustLiteralWidthMixin,
     RustLiteralLocalMixin,

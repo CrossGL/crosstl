@@ -1243,6 +1243,9 @@ class RustCallMixin:
         if not isinstance(expr.name, MemberAccessNode):
             return None
 
+        words = self.format_byte_slice_access(expr)
+        if words is not None:
+            return words
         method_name = expr.name.member
         element = self.indexed_element(expr)
         if element is not None:

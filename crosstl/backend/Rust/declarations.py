@@ -489,6 +489,8 @@ class RustDeclarationMixin:
                         f"{indent_str}{barrier}();\n"
                         for barrier in self.barrier_sequence(stmt)
                     )
+                elif self.byte_slice(stmt) is not None:
+                    continue  # a byte buffer nothing uses
                 elif isinstance(stmt, FunctionCallNode):
                     code += self.generate_expression_result(
                         stmt,
@@ -589,6 +591,8 @@ class RustDeclarationMixin:
         if macro_pattern is not None:
             return macro_pattern
 
+        if self.bind_byte_slice(stmt):
+            return ""
         if self.is_mutable_reference_let(stmt):
             return self.generate_mutable_reference_let(stmt, indent)
 
