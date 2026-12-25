@@ -10759,7 +10759,7 @@ def test_nested_try_expression_conversion():
         result = parse_and_generate(code)
 
         assert "Result_int_int _rust_try_subject_0 = value;" in result
-        assert "wrapped = Ok(_rust_try_value_0);" in result
+        assert "wrapped = Result_int_int(true, _rust_try_value_0, 0);" in result
         assert "Result_int_int _rust_try_subject_1 = value;" in result
         assert "receiver.store(_rust_try_value_1);" in result
         assert "return wrapped;" in result

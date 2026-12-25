@@ -306,11 +306,8 @@ class RustValueTypeMixin:
                 expression
             ) or self.infer_function_call_return_type(expression)
         if isinstance(expression, TernaryOpNode):
-            return self.common_inferred_value_type(
-                [
-                    self.infer_value_type(expression.true_expr),
-                    self.infer_value_type(expression.false_expr),
-                ]
+            return self.common_branch_value_type(
+                [expression.true_expr, expression.false_expr]
             )
         if isinstance(expression, IfNode):
             return self.common_branch_value_type(
@@ -589,11 +586,7 @@ class RustValueTypeMixin:
                         if not statements:
                             return body, None
                         value = statements.pop()
-                for statement in statements:
-                    if isinstance(statement, LetNode) and isinstance(
-                        statement.name, str
-                    ):
-                        self.infer_let_type(statement)
+                self.infer_block_locals(statements, value)
                 body = value
 
     def loop_break_values(self, loop):
@@ -615,6 +608,8 @@ class RustValueTypeMixin:
                     if node.name == name:
                         break
                     self.infer_let_type(node)
+                elif isinstance(node, ForNode):
+                    self.infer_loop_variable_type(node)
                 if not isinstance(node, AssignmentNode) or node.left != name:
                     continue
                 value_type = self.infer_value_type(node.right)

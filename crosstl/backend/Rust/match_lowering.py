@@ -213,6 +213,7 @@ class RustMatchMixin:
     def generate_match_subject(self, expression, indent, loop_contexts=None):
         indent_str = "    " * indent
         code = ""
+        self.settle_variant_type(expression)
 
         if isinstance(expression, TupleNode):
             return self.generate_match_tuple_subject(

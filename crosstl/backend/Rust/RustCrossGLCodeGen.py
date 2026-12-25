@@ -40,6 +40,7 @@ from .import_tables import (
     RUST_TYPE_MAP,
     TRANSPARENT_BLOCK_NODE_TYPES,
 )
+from .iterator_calls import expand_iterator_calls
 from .literal_locals import RustLiteralLocalMixin
 from .literal_widths import RustLiteralWidthMixin
 from .loop_control import RustLoopControlMixin
@@ -439,6 +440,7 @@ class RustToCrossGLConverter(
         add_affine_types(ast, parse)
         provide_trait_items(ast)
         inline_closure_calls(ast)
+        expand_iterator_calls(ast)
         separate_pattern_names(ast)
         lower_struct_updates(ast, parse, self.refuse_import)
         place_workgroup_helpers(
