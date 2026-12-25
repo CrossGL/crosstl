@@ -626,10 +626,10 @@ class InstanceWriter(ViewWriter):
             or buffer.name in self.info.pointers
         ):
             return None
-        name = self.renames.get(buffer.name, buffer.name)
-        return A.FunctionCallNode(
-            A.IdentifierNode("buffer_dimensions"), [A.IdentifierNode(name)]
-        )
+        kept = A.IdentifierNode(buffer.name)
+        if buffer.name in self.renames:
+            kept.name = self.renames[buffer.name]
+        return A.FunctionCallNode(A.IdentifierNode("buffer_dimensions"), [kept])
 
     def _builtin_call(self, node):
         """A call of a built-in that writes through the pointers it is given: it takes the variables they point at."""

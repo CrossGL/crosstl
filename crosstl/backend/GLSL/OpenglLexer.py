@@ -311,8 +311,8 @@ class GLSLLexer:
 
             new_pos, token_type, text = token
 
-            if token_type == "IDENTIFIER":
-                text = self._explicit_types.get(text, text)
+            if token_type == "IDENTIFIER" and text in self._explicit_types:
+                text = self._explicit_types[text]
             if token_type == "IDENTIFIER" and text in KEYWORDS:
                 token_type = KEYWORDS[text]
 
