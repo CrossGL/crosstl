@@ -70,6 +70,8 @@ for name, value in job.get("blocks", {}).items():
     block.bind_to_uniform_block(0)
     program[name].binding = 0
     kept.append(block)
+for name, value in job.get("lengths", {}).items():
+    program[name].value = value
 target = context.framebuffer([context.renderbuffer((job["pixels"], 1), 4, dtype=job["format"])])
 target.use()
 context.vertex_array(program, []).render(moderngl.TRIANGLES, 3)
@@ -243,6 +245,69 @@ void main() {
         for i, weight in enumerate((0.5, 1.5, -2.0))
     ]
     assert list(struct.iter_unpack("<4f", drawn)) == expected
+
+
+def test_the_host_gives_the_length_of_a_buffer(tmp_path):
+    glsl = """#version 450
+struct Light { vec4 place; vec3 colour; float radius; };
+layout(std140, binding = 3) readonly buffer Lights { Light lights[]; };
+layout(std430, binding = 1) readonly buffer Tail { vec2 first; float w[]; } tail;
+layout(location = 0) out vec4 colour;
+void main() {
+    colour = vec4(lights.length(), tail.w.length(), 0, tail.first.y);
+    for (int i = 0; i < lights.length(); ++i) colour.z += lights[i].radius;
+}
+"""
+    code = translate(tmp_path, glsl, "probe.frag")
+    accepted(code)
+    data = {32: struct.pack("<24f", *range(24)), 8: struct.pack("<5f", 1, 2, 3, 4, 5)}
+    data[4] = data[8]
+    # Only the length of the tail is read, so it has no texture.
+    textures = {item["uniform"]: item for item in header(code) if "uniform" in item}
+    assert {item["stride"] for item in header(code)} == {32, 8, 4}
+    drawn = draw(
+        {
+            "code": code,
+            "width": 7,
+            "pixels": 1,
+            "format": "f4",
+            "buffers": {
+                name: data[item["stride"]].hex() for name, item in textures.items()
+            },
+            "lengths": {
+                item["length"]: len(data[item["stride"]]) // item["stride"]
+                for item in header(code)
+                if "length" in item
+            },
+        }
+    )
+    assert struct.unpack("<4f", drawn) == (3.0, 3.0, 7.0 + 15.0 + 23.0, 2.0)
+
+
+def test_hlsl_dimensions(tmp_path):
+    hlsl = """
+StructuredBuffer<float4> lights : register(t0);
+float4 main(float4 p : SV_Position) : SV_Target {
+    uint n, s;
+    lights.GetDimensions(n, s);
+    return lights[n - 1] * s;
+}
+"""
+    code = translate(tmp_path, hlsl, "probe.hlsl")
+    assert header(code)[0]["length"] == "lights_length"
+    assert "uniform uint lights_length;" in code and "n = lights_length;" in code
+    assert "cgl_rule_udiv" not in code
+    accepted(code)
+
+
+def test_a_std140_block_with_another_layout_is_refused(tmp_path):
+    glsl = """#version 450
+layout(std140, binding = 0) readonly buffer B { float v[]; };
+layout(location = 0) out vec4 colour;
+void main() { colour = vec4(v[1]); }
+"""
+    with pytest.raises(WebGLLoweringRefused, match="buffer block resource"):
+        translate(tmp_path, glsl, "probe.frag")
 
 
 @pytest.mark.parametrize(

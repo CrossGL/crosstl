@@ -16,8 +16,9 @@ reads one texel without a sampler (GLSL ES 3.00 section 8.8), so a buffer that i
   language (:mod:`.narrow_storage`), 8- and 16-bit members included.
 - The output lists each such uniform in its ``// crosstl-buffer-textures:`` header, with the buffer it holds and the
   stride of the elements in bytes. The program's ``buffer_textures`` annotation has them until then.
-- A buffer the program writes, an array of buffers and the length of a buffer, which the texture does not hold, are
-  still refused.
+- The texture does not hold the length of the buffer, since its last row may be padded. A program that asks for it gets
+  a ``uint`` uniform, the ``length`` of the header's record: how many whole elements of ``stride`` bytes the buffer has.
+- A buffer the program writes and an array of buffers are still refused.
 """
 
 from __future__ import annotations
@@ -34,12 +35,14 @@ from .byte_address_buffers import lower_byte_address_buffers
 from .memory_pointers import index_struct_pointers
 from .narrow_storage import _ByteRewriter, _Planner, _storage_element, _Words
 from .rewrite import call, call_name, child_slots, get_child
+from .static_locals import _declared_names, _fresh_name
 from .structured_layouts import (
     _QUEUES,
     _SOURCE_RULES,
     StructuredLayoutUnsupportedError,
     _Buffer,
     _is_buffer_array,
+    _literal,
     _parse_helpers,
     _word_type,
     declared_layout,
@@ -191,6 +194,11 @@ class _TextureRewriter(_ByteRewriter):
     """Rewrites reads of a buffer into reads of its texture. A sampler can be a parameter in GLSL, so every buffer
     shares the functions that load a value."""
 
+    def __init__(self, program, buffers, target, parameter_plans=None):
+        super().__init__(program, buffers, target, parameter_plans)
+        self.lengths = {}  # the name of a buffer -> that of the uniform with its length
+        self.declared_names = _declared_names(program)
+
     def word(self, place, base, offset=0):
         return call(_READ_WORD, [self.buffer_reference(place), base])
 
@@ -220,8 +228,22 @@ class _TextureRewriter(_ByteRewriter):
     def passed_words(self, buffer, offset):
         self.refuse(f"a pointer into {buffer.name} is passed to a function")
 
-    def element_count(self, buffer, words):
-        self.refuse(f"the texture that holds {buffer.name} does not hold its length")
+    def dimensions(self, buffer, arguments, selector=None):
+        """The length of ``buffer``, which the host gives in a uniform beside the texture."""
+        if buffer.inline:
+            self.refuse(f"the length of the buffer parameter {buffer.name}")
+        if buffer.name not in self.lengths:
+            self.lengths[buffer.name] = _fresh_name(
+                f"{buffer.name}_length", self.declared_names
+            )
+        count = A.IdentifierNode(self.lengths[buffer.name])
+        if len(arguments) == 1:
+            return count
+        written = [A.AssignmentNode(arguments[1], count)]
+        if len(arguments) == 3:
+            stride = _literal(buffer.shape.stride)
+            written.append(A.AssignmentNode(arguments[2], stride))
+        return A.BlockNode(written)
 
 
 def _rewrite(program, source, target):
@@ -230,12 +252,25 @@ def _rewrite(program, source, target):
     if refusals:
         return False
     planner = _TexturePlanner(program, source, target)
-    if not rewrite_buffers(program, target, planner, _TextureRewriter):
+    rewriters = []
+
+    def rewriter(*arguments):
+        rewriters.append(_TextureRewriter(*arguments))
+        return rewriters[0]
+
+    if not rewrite_buffers(program, target, planner, rewriter):
         return False
+    for name, length in sorted(rewriters[0].lengths.items()):
+        planner.records[name]["length"] = length
+        program.global_variables.append(A.VariableNode(length, A.PrimitiveType("uint")))
     program.functions[0:0] = _parse_helpers([_READ_WORD_TEXT])
     for function in program.functions:
         if str(function.name).startswith((_READ_WORD, _LOAD)):
             function.annotations[GENERATED] = True
+            for node in function.walk():
+                # The width of a texture is not zero, and the other operations are exact.
+                if isinstance(node, A.BinaryOpNode):
+                    node.annotations["cgl_rule_exempt"] = True
     program.annotations[ANNOTATION] = [
         record for _name, record in sorted(planner.records.items())
     ]
@@ -267,15 +302,17 @@ def buffer_texture_records(program):
 
 
 def with_buffer_texture_header(code, records, output_name):
-    """GLSL ``code`` with a ``// crosstl-buffer-textures:`` header for the ``records`` whose uniform it declares.
+    """GLSL ``code`` with a ``// crosstl-buffer-textures:`` header for the ``records`` it has a uniform for.
     ``output_name`` gives the name of a uniform in the output."""
-    declared = [
-        record
-        for record in (
-            {**record, "uniform": output_name(record["uniform"])} for record in records
-        )
-        if re.search(rf"\busampler2D\s+{re.escape(record['uniform'])}\s*;", code)
-    ]
+    declared = []
+    for record in records:
+        kept = {key: record[key] for key in ("buffer", "stride")}
+        for key, sort in (("uniform", "usampler2D"), ("length", "uint")):
+            name = output_name(record[key]) if key in record else None
+            if name and re.search(rf"\b{sort}\s+{re.escape(name)}\s*;", code):
+                kept[key] = name
+        if len(kept) > 2:
+            declared.append(kept)
     if not declared:
         return code
     payload = {"schemaVersion": 1, "format": "R32UI", "textures": declared}

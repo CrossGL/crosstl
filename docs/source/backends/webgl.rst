@@ -70,8 +70,11 @@ the width of the texture, so any width works:
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
 Two uniforms with the same ``buffer`` take the same texture: a GLSL block with
-members before its runtime array is read through one for each. A buffer that the
-shader writes, an array of buffers and the length of a buffer are refused.
+members before its runtime array is read through one for each. A shader that asks
+for the length of a buffer has a ``uint`` uniform for it, named by ``length``,
+which takes the number of whole elements of ``stride`` bytes in the buffer. A
+record has no ``uniform`` when the shader reads the length alone. A
+buffer that the shader writes and an array of buffers are refused.
 
 Fixed samplers
 --------------
