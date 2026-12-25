@@ -24,6 +24,7 @@ from .value_receiver_calls import functions_called_on_values
 _LOWERED_HEADER_RE = re.compile(
     r"(?m)^[ \t]*static[ \t]+inline\b[^;{}()]*?\b(?P<name>[A-Za-z_]\w*)\s*\("
 )
+_EXPLICIT_SPECIALIZATION_RE = re.compile(r"template\s*<\s*>")
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 _QUALIFIED_MEMBER_RE = re.compile(r"\b(?P<owner>[A-Za-z_]\w*)\s*::\s*(?P<member>\w+)")
 _ENTRY_RE = re.compile(
@@ -164,6 +165,17 @@ def _referencing_definitions(
     return callees, external
 
 
+def _without_templates(preprocessor: Any, masked: str) -> str:
+    """``masked`` with blanks for its templates, except explicit specializations, which are concrete code."""
+    parts, position = [], 0
+    for start, end in preprocessor._find_template_declaration_spans(masked):
+        if start < position or _EXPLICIT_SPECIALIZATION_RE.match(masked, start):
+            continue
+        parts += [masked[position:start], " " * (end - start)]
+        position = end
+    return "".join([*parts, masked[position:]])
+
+
 def prune_unreferenced_specialization_members(preprocessor: Any, code: str) -> str:
     """Remove lowered specialization members that the translated program never uses."""
     specializations = sorted(
@@ -187,13 +199,17 @@ def prune_unreferenced_specialization_members(preprocessor: Any, code: str) -> s
     if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
         return code
     callees, external = _referencing_definitions(masked, definitions, spans)
-    # Code generation finds the member that ``(a + b).norm()`` names once it knows the type of the value.
+    # Code generation finds the member that ``(a + b).norm()`` names once it knows the type of the value. A call in a
+    # template is no use yet: its instantiations name what they call.
+    called_from = _without_templates(preprocessor, masked)
     outside, position = [], 0
     for start, end, name in spans:
-        outside.append(masked[position:start])
+        outside.append(called_from[position:start])
         position = end
-        callees[name].update(functions_called_on_values(masked[start:end], definitions))
-    outside.append(masked[position:])
+        callees[name].update(
+            functions_called_on_values(called_from[start:end], definitions)
+        )
+    outside.append(called_from[position:])
     external.update(functions_called_on_values("".join(outside), definitions))
     # A helper is live when code outside the helpers names it, or when a live helper does.
     live: Set[str] = set()
