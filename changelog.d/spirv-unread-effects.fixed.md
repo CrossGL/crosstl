@@ -1,0 +1,1 @@
+- An atomic operation or a call in a SPIR-V module stays when only a value that nobody reads uses its result. It was dropped.

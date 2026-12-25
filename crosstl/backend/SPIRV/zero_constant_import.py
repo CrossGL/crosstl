@@ -40,6 +40,9 @@ def zero_value(type_id, types, constants, name_of):
     if kind == "vector":
         lane = zero_value(info["component_type"], types, constants, name_of)
         return FunctionCallNode(name_of(type_id), [lane])
+    if kind == "cooperative_matrix":
+        lane = zero_value(info["component_type"], types, constants, name_of)
+        return FunctionCallNode(f"cooperative_matrix_fill<{info['name']}>", [lane])
     if kind == "matrix":
         return FunctionCallNode(name_of(type_id), [_MATRIX_ZERO])
     if kind == "array":

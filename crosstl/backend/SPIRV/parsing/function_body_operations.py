@@ -4,6 +4,7 @@ from ..barrier_import import (
     spirv_barrier_statements,
 )
 from ..fragment_interlock_import import SPIRV_INTERLOCK_FUNCTIONS
+from ..hint_import import VALUE_HINTS, spirv_hint_value
 from ..image_texel_atomics import (
     fold_image_texel_atomic,
 )
@@ -20,6 +21,7 @@ from ..ray_tracing_import import (
 from ..select_import import (
     spirv_select_expression,
 )
+from ..signed_extremum_import import reinterpreted_extremum
 from ..signed_operation_import import spirv_signed_operation_expression
 from ..struct_result_import import (
     spirv_extended_arithmetic_call,
@@ -191,6 +193,27 @@ class VulkanFunctionBodyOperationMixin:
 
         if result_id and opcode in self.SPIRV_ATOMIC_RMW_FUNCTIONS:
             if len(operands) >= 5:
+                extremum = reinterpreted_extremum(
+                    self,
+                    result_id,
+                    opcode,
+                    self.spirv_type_name(operands[0], types),
+                    *(
+                        self.spirv_assembly_operand_expression(
+                            operand, expressions, names, decorations, constants
+                        )
+                        for operand in (operands[1], operands[4])
+                    ),
+                    {
+                        "statements": statements,
+                        "names": names,
+                        "decorations": decorations,
+                    },
+                )
+                if extremum is not None:
+                    expressions[result_id] = extremum
+                    expression_type_ids[result_id] = operands[0]
+                    return True
                 expressions[result_id] = fold_image_texel_atomic(
                     self.spirv_assembly_atomic_expression(
                         opcode,
@@ -321,6 +344,19 @@ class VulkanFunctionBodyOperationMixin:
                 )
                 expression_type_ids[result_id] = operands[0]
                 return True
+
+        if result_id and opcode in VALUE_HINTS:
+            expressions[result_id] = spirv_hint_value(
+                opcode,
+                operands,
+                types,
+                lambda operand: self.spirv_assembly_operand_expression(
+                    operand, expressions, names, decorations, constants
+                ),
+                lambda operand: self.spirv_integer_constant_operand(operand, constants),
+            )
+            expression_type_ids[result_id] = operands[0]
+            return True
 
         if result_id and opcode in SPIRV_SUBGROUP_CALL_OPCODES:
             call = spirv_subgroup_call(
@@ -512,6 +548,16 @@ class VulkanFunctionBodyOperationMixin:
                 expressions[result_id] = struct_value
                 expression_type_ids[result_id] = operands[0]
                 return True
+
+        if result_id and operation == "QuantizeToF16" and len(operands) >= 2:
+            # The value of the nearest binary16 number, which is what a conversion there and back gives.
+            value = self.spirv_assembly_operand_expression(
+                operands[1], expressions, names, decorations, constants
+            )
+            name = self.spirv_type_name(operands[0], types)
+            half = FunctionCallNode(name.replace("float", "half", 1), [value])
+            record_expression(result_id, operands[0], FunctionCallNode(name, [half]))
+            return True
 
         if result_id and operation in self.SPIRV_CORE_FUNCTIONS and len(operands) >= 2:
             arguments = [

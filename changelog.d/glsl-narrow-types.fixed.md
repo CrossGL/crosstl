@@ -1,0 +1,2 @@
+- An 8-bit member of a GLSL or SPIR-V storage block reads and writes its own byte in Slang output, which used to refuse the block, and a write to one component of a 16-bit vector from SPIR-V compiles in HLSL and Slang.
+- GLSL arithmetic and comparisons of two different 8- or 16-bit integer types convert the operands as GLSL does. They used to be refused, or compared without the conversion.

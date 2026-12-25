@@ -11,12 +11,16 @@ from ..ast import (
     IdentifierNode,
     LiteralNode,
     NamedType,
+    PrimitiveType,
     ReferenceType,
     TypeNode,
     UnaryOpNode,
 )
 from ..refusals import CrossGLSyntaxError
-from .vocabulary import COOPERATIVE_MATRIX_FIELD_LABELS
+from .vocabulary import (
+    COOPERATIVE_MATRIX_FIELD_LABELS,
+    COOPERATIVE_MATRIX_INTRINSICS,
+)
 
 
 class ParserCooperativeMatrixMixin:
@@ -436,9 +440,9 @@ class ParserCooperativeMatrixMixin:
         arguments = operation_node.arguments
         if operation in {"load", "store"}:
             return operation_node
-        if operation in {"fill", "diagonal"}:
-            # A fill or diagonal names only its value; the declaration,
-            # assignment or return it initializes supplies the matrix contract.
+        if operation in {"fill", "diagonal", "convert"}:
+            # These name only their value; the type written after the name, or the declaration, assignment or
+            # return they initialize, supplies the matrix contract.
             if len(arguments) != 1:
                 raise CrossGLSyntaxError(
                     f"Cooperative matrix {operation} expects 1 argument, got "
@@ -457,18 +461,36 @@ class ParserCooperativeMatrixMixin:
             operation_node.set_expression_type(deepcopy(matrix.element_type))
             return operation_node
 
+        if operation in {"lane_element", "lane_length"}:
+            expected = 2 if operation == "lane_element" else 1
+            if len(arguments) != expected:
+                raise CrossGLSyntaxError(
+                    f"Cooperative matrix {operation} expects {expected} arguments, got {len(arguments)}"
+                )
+            matrix = self.cooperative_matrix_operand_contract(
+                arguments[0], operation, "matrix"
+            )
+            operation_node.set_expression_type(
+                deepcopy(matrix.element_type)
+                if operation == "lane_element"
+                else PrimitiveType("int")
+            )
+            return operation_node
+
         expected_arity = {
             "negate": (1,),
+            "scale": (2,),
             "elementwise_add": (2,),
             "elementwise_subtract": (2,),
             "elementwise_multiply": (2,),
+            "elementwise_divide": (2,),
             "multiply": (2,),
             "multiply_accumulate": (3, 4),
         }[operation]
         if len(arguments) not in expected_arity:
             return operation_node
 
-        if operation == "negate":
+        if operation in {"negate", "scale"}:
             result = deepcopy(
                 self.cooperative_matrix_operand_contract(
                     arguments[0], operation, "matrix"
@@ -552,6 +574,20 @@ class ParserCooperativeMatrixMixin:
         operation.set_result_contract(matrix_type)
         return operation
 
+    def parse_typed_cooperative_matrix_call(self, name, generic_args):
+        """Parse ``cooperative_matrix_fill<CooperativeMatrix<...>>(value)``, whose result has the type written.
+
+        The operands are not checked, since the type of a call of a function that follows is not known yet.
+        """
+        self.eat("LPAREN")
+        arguments = self.parse_call_arguments()
+        self.eat("RPAREN")
+        operation = CooperativeMatrixOpNode(
+            COOPERATIVE_MATRIX_INTRINSICS[name], arguments
+        )
+        operation.set_result_contract(generic_args[0])
+        return operation
+
     @staticmethod
     def type_is_inferred_declaration(value_type):
         return value_type is None or (
@@ -577,6 +613,8 @@ class ParserCooperativeMatrixMixin:
                     f"{self.format_cooperative_matrix_contract_value(expected_type)}"
                 )
             return
+        if expression.operation in {"lane_element", "lane_length"}:
+            return
 
         expected_contract = self.cooperative_matrix_value_type(expected_type)
         if expected_contract is None:
@@ -586,7 +624,7 @@ class ParserCooperativeMatrixMixin:
                 f"{self.format_cooperative_matrix_contract_value(expected_type)}"
             )
         if expression.result_type is None:
-            if expression.operation in {"fill", "diagonal"}:
+            if expression.operation in {"fill", "diagonal", "convert"}:
                 expression.set_result_contract(deepcopy(expected_contract))
             return
         result = self.merge_cooperative_matrix_contracts(

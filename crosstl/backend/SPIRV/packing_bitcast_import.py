@@ -8,7 +8,7 @@ those packed in one unsigned integer, that integer unpacked in the result's unsi
 result's own type.
 """
 
-from .VulkanAst import FunctionCallNode
+from .VulkanAst import FunctionCallNode, MemberAccessNode
 
 __all__ = [
     "spirv_integer_name",
@@ -48,6 +48,7 @@ _PACKING = {
     (16, 4): ("pack64", "unpack16"),
     (32, 2): ("packUint2x32", "unpackUint2x32"),
 }
+_HALVES = {((32, 4), (64, 2)), ((64, 2), (32, 4))}
 
 
 def spirv_number_shape(type_id, types):
@@ -69,6 +70,18 @@ def spirv_integer_name(kind, bits, count):
     return f"{kind if bits == 32 else kind + str(bits)}vec{count}"
 
 
+def _cast_by_halves(value, bits):
+    """A ``uvec4`` as a ``u64vec2`` or the reverse: no integer holds all 128 bits, so each half is cast."""
+    if bits == 32:
+        halves = [MemberAccessNode(value, lanes) for lanes in ("xy", "zw")]
+        parts = [FunctionCallNode("packUint2x32", [half]) for half in halves]
+        return FunctionCallNode("u64vec2", parts)
+    halves = [MemberAccessNode(value, lane) for lane in "xy"]
+    return FunctionCallNode(
+        "uvec4", [FunctionCallNode("unpackUint2x32", [half]) for half in halves]
+    )
+
+
 def spirv_packing_bitcast_expression(operand, source_type_id, result_type_id, types):
     """The value of ``operand`` cast to the result type, or ``None`` for a cast these functions do not cover."""
     source, result = spirv_number_shape(source_type_id, types), spirv_number_shape(
@@ -81,9 +94,14 @@ def spirv_packing_bitcast_expression(operand, source_type_id, result_type_id, ty
     if bits * count != result_bits * result_count:
         return None
     repacks = (bits, count) != (result_bits, result_count)
-    if repacks and any(
-        lanes > 1 and (width, lanes) not in _PACKING
-        for width, lanes in ((bits, count), (result_bits, result_count))
+    by_halves = ((bits, count), (result_bits, result_count)) in _HALVES
+    if (
+        repacks
+        and not by_halves
+        and any(
+            lanes > 1 and (width, lanes) not in _PACKING
+            for width, lanes in ((bits, count), (result_bits, result_count))
+        )
     ):
         return None
 
@@ -92,7 +110,9 @@ def spirv_packing_bitcast_expression(operand, source_type_id, result_type_id, ty
         value = FunctionCallNode(_FLOAT_TO_BITS[bits], [value])
     elif kind == "i":
         value = FunctionCallNode(spirv_integer_name("u", bits, count), [value])
-    if repacks:
+    if by_halves:
+        value = _cast_by_halves(value, bits)
+    elif repacks:
         if count > 1:
             value = FunctionCallNode(_PACKING[bits, count][0], [value])
         if result_count > 1:
