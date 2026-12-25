@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
+from ..standard_constants import standard_math_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
 from .builtin_results import builtin_result, matrix_vector_product
 from .constant_buffers import constant_buffer_element
@@ -435,6 +436,8 @@ class TypeScope:
             return element_type_node(pointer) if pointer is not None else None
         if isinstance(expr, (A.PointerReinterpretNode, A.CastNode)):
             return expr.target_type
+        if self._loads_an_element(expr):
+            return element_type_node(self.node_type(expr.arguments[0]))
         if isinstance(expr, A.BinaryOpNode) and expr.op in ("+", "-"):
             # ``p + n`` and ``n + p`` point into the memory of ``p``, a pointer or a buffer or array that decays to
             # one. The difference of two pointers is a number.
@@ -443,6 +446,15 @@ class TypeScope:
             if points[0] != points[1]:
                 return left if points[0] else right
         return None
+
+    def _loads_an_element(self, expr) -> bool:
+        """Whether ``expr`` is CrossGL's read of a buffer element, ``buffer_load(buffer, index)``."""
+        return (
+            isinstance(expr, A.FunctionCallNode)
+            and call_name(expr) == "buffer_load"
+            and "buffer_load" not in self.functions
+            and bool(expr.arguments)
+        )
 
     def _object_type(self, access):
         """The type a member access reads from: the pointee for ``p->member`` and for ``p.member`` of a pointer,
@@ -466,6 +478,11 @@ class TypeScope:
                 if float_limit_constant(expr.name) is not None:
                     # INFINITY, NAN, FLT_MAX, ...: binary32 constants of the source environments.
                     return FLOAT32
+                constant = standard_math_constant(expr.name)
+                if constant is not None:
+                    return (
+                        FLOAT32 if constant.scalar_type == "float" else HubType("f", 64)
+                    )
                 return _BUILTIN_VARIABLES.get(expr.name)
             return None
         if isinstance(expr, A.BinaryOpNode):
@@ -657,9 +674,8 @@ class TypeScope:
         texel = self._infer_texel_call(name, arguments)
         if texel is not None:
             return texel
-        if name == "buffer_load" and arguments and name not in self.functions:
-            # CrossGL's read of a buffer element: ``buffer_load(buffer, index)`` has the element's type.
-            element = element_type_node(self.node_type(arguments[0]))
+        if self._loads_an_element(expr):
+            element = self.node_type(expr)
             return type_from_node(element) if element is not None else None
         if name in self.functions:
             return type_from_node(self.functions[name])

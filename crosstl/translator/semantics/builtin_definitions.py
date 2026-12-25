@@ -69,7 +69,7 @@ _WORD_PAIRS = "packDouble2x32 unpackDouble2x32"
 _ARC = "asinpi acospi atanpi atan2pi"
 _HALF_CASTS = "asuint16 asint16 asfloat16"
 _LONG_BITS_VECTORS = "doubleBitsToLong.v longBitsToDouble.v"
-_CUDA = f"{_HALF_CASTS} {_LONG_BITS_VECTORS} {_WORD_PAIRS} degrees radians rcp smoothstep.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
+_CUDA = f"{_HALF_CASTS} {_LONG_BITS_VECTORS} {_WORD_PAIRS} degrees radians rcp smoothstep.v isfinite.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
 
 
 def _names(text):
