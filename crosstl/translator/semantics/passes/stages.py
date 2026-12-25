@@ -59,7 +59,6 @@ from ..storage_buffer_objects import lower_buffer_objects
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
 from ..struct_copies import unwrap_struct_copies
 from ..struct_scalar_splats import expand_struct_scalar_splats
-from ..subgroup_fills import lower_subgroup_fills
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
@@ -93,7 +92,6 @@ def run(program, report, entry_point=None) -> None:
         # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
         lower_partitioned_wave_operations(program, report.target)
         lower_wave_rotations(program, report.target)
-        lower_subgroup_fills(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)

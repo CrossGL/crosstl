@@ -336,7 +336,6 @@ class MetalBuiltinTableMixin:
         "simd_shuffle": "WaveReadLaneAt",
         "simd_shuffle_down": "WaveShuffleDown",
         "simd_shuffle_up": "WaveShuffleUp",
-        "simd_shuffle_and_fill_down": "WaveShuffleAndFillDown",
         "simd_shuffle_and_fill_up": "WaveShuffleAndFillUp",
         "simd_shuffle_xor": "WaveShuffleXor",
         # simd_shuffle_rotate_up negates its delta (..portable_builtins).
@@ -386,7 +385,6 @@ class MetalBuiltinTableMixin:
         "__metal_simd_shuffle": "WaveReadLaneAt",
         "__metal_simd_shuffle_down": "WaveShuffleDown",
         "__metal_simd_shuffle_up": "WaveShuffleUp",
-        "__metal_simd_shuffle_and_fill_down": "WaveShuffleAndFillDown",
         "__metal_simd_shuffle_and_fill_up": "WaveShuffleAndFillUp",
         "__metal_simd_shuffle_xor": "WaveShuffleXor",
         "__metal_simd_prefix_exclusive_sum": "WavePrefixSum",
@@ -403,7 +401,6 @@ class MetalBuiltinTableMixin:
         "simd_shuffle_xor": (1,),
         "simd_shuffle_rotate_down": (1,),
         "simd_shuffle_rotate_up": (1,),
-        "simd_shuffle_and_fill_down": (2, 3),
         "simd_shuffle_and_fill_up": (2, 3),
         "quad_broadcast": (1,),
         "quad_shuffle": (1,),

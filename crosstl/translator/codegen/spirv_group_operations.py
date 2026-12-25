@@ -1294,11 +1294,10 @@ class SpirvGroupOperationMixin:
         self.value_types[shuffled_id] = result_type
 
         invocation_variable = self.ensure_compute_builtin("gl_SubgroupInvocationID")
-        size_variable = self.ensure_compute_builtin("gl_SubgroupSize")
-        if invocation_variable is None or size_variable is None:
+        if invocation_variable is None:
             raise UnsupportedSPIRVFeatureError(
                 "spirv.wave_shuffle_and_fill_up",
-                f"{operation} requires the SubgroupLocalInvocationId and SubgroupSize built-ins",
+                f"{operation} requires the SubgroupLocalInvocationId built-in",
                 missing_capabilities=(
                     "GroupNonUniform",
                     "GroupNonUniformShuffleRelative",

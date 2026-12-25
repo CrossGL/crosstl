@@ -25,7 +25,6 @@ from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..rule_table import source_families
 from ..spirv_instructions import refuse_spirv_instructions
-from ..subgroup_fills import lower_subgroup_fills
 from ..subgroup_rotations import lower_wave_rotations
 from ..unsigned_promotion import promote_unsigned_operands
 from ..warp import legalize_cuda_warp_intrinsics
@@ -42,7 +41,6 @@ def run(program, report, entry_point=None) -> None:
     legalize_cuda_warp_intrinsics(program, report.target, entry_point)
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
-    lower_subgroup_fills(program, report.target)
     write_compound_conversions(program, report.source, report.target)
     promote_unsigned_operands(program, report.source, report.target)
     narrow_double_arithmetic(program, report.target)

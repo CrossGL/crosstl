@@ -459,7 +459,6 @@ class MetalCodeGen(
         "WaveReadLaneFirst": 1,
         "WaveShuffleDown": 2,
         "WaveShuffleUp": 2,
-        "WaveShuffleAndFillDown": 3,
         "WaveShuffleAndFillUp": 3,
         "WaveShuffleXor": 2,
         "WavePrefixSum": 1,
@@ -495,7 +494,6 @@ class MetalCodeGen(
         "WaveReadLaneFirst": "simd_broadcast_first",
         "WaveShuffleDown": "simd_shuffle_down",
         "WaveShuffleUp": "simd_shuffle_up",
-        "WaveShuffleAndFillDown": "simd_shuffle_and_fill_down",
         "WaveShuffleAndFillUp": "simd_shuffle_and_fill_up",
         "WaveShuffleXor": "simd_shuffle_xor",
         "WavePrefixSum": "simd_prefix_exclusive_sum",
@@ -569,10 +567,7 @@ class MetalCodeGen(
         "QuadReadAcrossDiagonal",
         "QuadReadLaneAt",
     }
-    METAL_WAVE_SHUFFLE_AND_FILL_INTRINSICS = {
-        "WaveShuffleAndFillDown",
-        "WaveShuffleAndFillUp",
-    }
+    METAL_WAVE_SHUFFLE_AND_FILL_INTRINSICS = {"WaveShuffleAndFillUp"}
     METAL_WAVE_UINT_RESULT_INTRINSICS = {
         "WaveGetLaneCount",
         "WaveGetLaneIndex",

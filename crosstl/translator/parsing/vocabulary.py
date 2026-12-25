@@ -26,7 +26,6 @@ WAVE_INTRINSICS = {
     "WaveReadLaneFirst",
     "WaveShuffleDown",
     "WaveShuffleUp",
-    "WaveShuffleAndFillDown",
     "WaveShuffleAndFillUp",
     "WaveShuffleXor",
     "WavePrefixSum",
