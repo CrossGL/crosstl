@@ -31,6 +31,7 @@ __all__ = [
     "ENTRY_ARGUMENT_ANNOTATION",
     "SHARED_ENTRY_ARGUMENT_ANNOTATION",
     "drop_other_entry_arguments",
+    "entry_argument_names",
     "entry_argument_owner",
     "entry_argument_owners",
     "rename_entry_arguments",
@@ -73,6 +74,19 @@ def entry_argument_owners(declaration) -> tuple:
         else None
     )
     return tuple(shared or ())
+
+
+def entry_argument_names(program, entry_name) -> set:
+    """The module declarations that were parameters of the kernel ``entry_name``.
+
+    A program scoped to that kernel keeps the ones it never reads: its host binds them, as it does an unread parameter.
+    """
+    return {
+        declaration.name
+        for attribute in _DECLARATION_GROUPS
+        for declaration in getattr(program, attribute, None) or []
+        if entry_name in entry_argument_owners(declaration)
+    }
 
 
 def drop_other_entry_arguments(program, entry_name):

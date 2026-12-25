@@ -93,6 +93,7 @@ from .memory_views import (
     declare_words,
     lanes_of,
     layout_rules,
+    own_elements,
     packs_vectors,
     word_kind,
 )
@@ -909,8 +910,10 @@ class PointerLowering:
     # Views --------------------------------------------------------------------------------------------------------
 
     def word_kind(self, root, memory):
-        """The scalar kind of the 32-bit words the viewed memory ``root`` of type ``memory`` is declared with."""
-        return "u" if root in self.as_words else word_kind(memory) or "u"
+        """The kind of the words the viewed memory ``root`` is declared with, or the shape of its own elements."""
+        if root in self.as_words:
+            return "u"
+        return word_kind(memory) or own_elements(self.views, memory) or "u"
 
     @staticmethod
     def _memory_key(instance, place):
@@ -922,9 +925,7 @@ class PointerLowering:
         binding = instance.bindings.get(place.root)
         if binding is not None and binding.kind == "buffer":
             # A buffer that a call passes is typed. A view reads the module's buffer instead.
-            needed = _NeedsGlobal(instance.info, place.root)
-            needed.for_views = True
-            return needed
+            return _NeedsGlobal(instance.info, place.root)
         return _NeedsView(self._memory_key(instance, place))
 
     def _whole_view(self, place):
@@ -1353,7 +1354,7 @@ def _declare_globally(lowering, info, name):
             parameter not in resources and _is_resource(parameter)
             for parameter in function.parameters
         ):
-            # A resource that stays a parameter would be numbered after the globals.
+            # The remaining resource parameters would be numbered after the globals.
             resources = [
                 p for p in function.parameters if p in resources or _is_resource(p)
             ]
@@ -1531,7 +1532,10 @@ def _declare_words(lowering):
                 declare_wide(declaration, lowering.wide[declaration.name])
                 continue
             memory = lowering.globals[declaration.name]
-            if lowering.word_kind(declaration.name, memory) == word_kind(memory):
+            if lowering.word_kind(declaration.name, memory) in (
+                word_kind(memory),
+                own_elements(lowering.views, memory),
+            ):
                 continue
             element = lowering.types.element(memory)
             value = getattr(declaration, "initial_value", None)
@@ -1807,7 +1811,6 @@ class _Attempts:
         self.viewed, self.words = {(None, name) for name in blocks}, set(blocks)
         self.views = layout_rules(source), packs_vectors(source)
         self.read = {}
-        self.view_buffers = False  # Whether views reach a buffer that a call passes.
         self.float_words = floats_need_words(
             work, target, source, work.annotations.get(WORD_VIEWS)
         )
@@ -1835,7 +1838,6 @@ class _Attempts:
         """Do what the attempt ``lowering`` found missing; whether another attempt can go further."""
         found = {}
         for needed in needs:
-            self.view_buffers |= getattr(needed, "for_views", False)
             if isinstance(needed, _NeedsView):
                 found["view", needed.key] = needed
             elif isinstance(needed, _OneOfSeveral):
