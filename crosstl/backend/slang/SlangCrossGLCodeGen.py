@@ -3446,6 +3446,10 @@ class SlangToCrossGLConverter(
             return
         args = self.generic_type_arguments(text)
         dims = args[1:2] if base_type == "vector" else args[1:3]
+        if any(d.strip().isdigit() and not 1 <= int(d) <= 4 for d in dims):
+            raise SlangImportRefused(
+                [f"Slang type {text}: vectors and matrices have 1 to 4 components"]
+            )
         expected = 2 if base_type == "vector" else 3
         if len(args) != expected or any(
             d.strip() not in {"1", "2", "3", "4"} for d in dims

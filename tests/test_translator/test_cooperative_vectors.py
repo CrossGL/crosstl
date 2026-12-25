@@ -264,7 +264,7 @@ def test_a_layer_is_a_structure_with_a_generic_size(tmp_path):
             "coopVecMatMul<float, 4>(x, C.Float32, ro, 0, C.FloatE4M3, CoopVecMatrixLayout.RowMajor, false, 4)",
             "the component type 'FloatE4M3'",
         ),
-        ("cosh(x)", "the function 'cosh'"),
+        ("normalize(x)", "the function 'normalize'"),
     ],
 )
 def test_what_a_loop_cannot_compute_is_refused(tmp_path, body, reason):

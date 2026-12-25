@@ -71,6 +71,8 @@ def wide_shape(raw_type):
 
 # HLSL intrinsics whose result shape the importer does not track, for deducing a stored value's type.
 _BITCASTS = {"asuint": "uint", "asint": "int", "asfloat": "float"}
+# The intrinsics that join the elements of a vector, or whose value is a vector of ``bool``.
+_JOINING = frozenset({"all", "any", "dot", "isfinite", "isinf", "isnan"})
 _UINT_LANES = frozenset({"f32tof16", "countbits"})
 _FLOAT_LANES = frozenset({"f16tof32"})
 _UINT_SCALARS = frozenset(
@@ -214,6 +216,43 @@ def _long_vector(importer, raw_type):
     return mapped, f"{match.group(2)}, {match.group(1)}"
 
 
+def _long_vector_value(importer, expression):
+    """The HLSL type of ``expression``, where it is a long vector that an operator or intrinsic computes."""
+    raw_type = importer.canonical_composite_type(
+        str(_raw_type(importer, expression) or "")
+    )
+    if raw_type:
+        return raw_type if _long_vector(importer, raw_type) else None
+    if isinstance(expression, FunctionCallNode) and isinstance(expression.name, str):
+        name = importer.normalize_hlsl_intrinsic_name(expression.name)
+        arguments = list(expression.args or [])
+        if name in getattr(importer, "source_functions", {}) or name in _JOINING:
+            return None
+        if name == "select":
+            arguments = arguments[1:]
+        found = _first_long_vector(importer, arguments)
+        if found is not None and name in _BITCASTS:
+            return re.sub(r"<\s*\w+", f"<{_BITCASTS[name]}", found)
+        return found
+    if isinstance(expression, BinaryOpNode):
+        if importer.binary_operator_text(expression.op) in _COMPARISONS:
+            return None
+        return _first_long_vector(importer, [expression.left, expression.right])
+    if isinstance(expression, TernaryOpNode):
+        branches = [expression.true_expr, expression.false_expr]
+        return _first_long_vector(importer, branches)
+    if isinstance(expression, UnaryOpNode):
+        if importer.binary_operator_text(expression.op) == "!":
+            return None
+        return _long_vector_value(importer, expression.operand)
+    return None
+
+
+def _first_long_vector(importer, expressions):
+    found = (_long_vector_value(importer, expression) for expression in expressions)
+    return next((raw_type for raw_type in found if raw_type), None)
+
+
 def _crossgl_type(family, lanes):
     return family if lanes == 1 else f"{_PREFIXES[family]}vec{lanes}"
 
@@ -310,6 +349,8 @@ def byte_address_method_expression(
         return None
     if shape is None:
         stored_type = importer.expression_value_raw_type(raw_args[1])
+        if template is None and not stored_type:
+            stored_type = _long_vector_value(importer, raw_args[1])
         long_vector = _long_vector(importer, template or stored_type)
         if long_vector is not None and value_shape is None:
             value = f"{long_vector[0]}({rendered_args[1]})"

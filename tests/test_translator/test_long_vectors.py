@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.backend.import_refusals import SlangImportRefused
 from crosstl.translator.semantics.cooperative_vectors import (
     CooperativeVectorUnsupportedError,
 )
@@ -164,4 +165,13 @@ def test_what_long_vectors_lack_is_refused(tmp_path, body, said):
     path = tmp_path / "s.hlsl"
     path.write_text(HLSL % ("", body))
     with pytest.raises(CooperativeVectorUnsupportedError, match=said):
+        crosstl.translate(str(path), backend="wgsl")
+
+
+def test_slang_has_no_long_vectors(tmp_path):
+    path = tmp_path / "s.slang"
+    path.write_text(
+        "RWStructuredBuffer<float> o;\n[numthreads(1, 1, 1)] void main() { vector<float, 6> a = 1; o[0] = a[5]; }"
+    )
+    with pytest.raises(SlangImportRefused, match="1 to 4 components"):
         crosstl.translate(str(path), backend="wgsl")
