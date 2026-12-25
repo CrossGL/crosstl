@@ -91,6 +91,19 @@ class OpenCLCallMixin:
         text, source = self.expression(argument)
         if source != t:
             refuse(f"function: an argument of '{name}' is not its array type")
+        root = argument
+        while isinstance(root, (A.ArrayAccessNode, A.MemberAccessNode)):
+            root = (
+                root.array_expr
+                if isinstance(root, A.ArrayAccessNode)
+                else root.object_expr
+            )
+        symbol = self.lookup(root.name) if isinstance(root, A.IdentifierNode) else None
+        if symbol is not None and symbol.kind in ("constant", "uniform"):
+            # An array parameter is a pointer to private memory, which __constant memory is not.
+            refuse(
+                f"function: an array in __constant memory is passed to '{name}' by value"
+            )
         return text
 
     def _reference_argument(self, name, argument, t, mode, space, before, after):

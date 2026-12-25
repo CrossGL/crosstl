@@ -90,7 +90,7 @@ def test_a_kernel_buffer_carries_the_layout_of_opencl(tmp_path, declaration, lay
         "typedef struct { float4 a; } __attribute__((aligned(sizeof(float8)))) T;",
         "typedef struct { float a; float b __attribute__((aligned(16))); } T;",
         "typedef struct { float a; float8 b; } T;",
-        "typedef union { float a; int b; } T;",
+        "typedef union { float a[3]; int b; } T;",
     ],
 )
 def test_an_element_without_a_crossgl_layout_is_refused(tmp_path, declaration):

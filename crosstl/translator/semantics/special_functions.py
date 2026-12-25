@@ -1,8 +1,8 @@
 """CrossGL definitions of the C math functions that no shading language has, in binary32.
 
-``cbrt``, ``expm1``, ``log1p``, ``erf``, ``erfc``, ``lgamma``, ``tgamma``, ``hypot``, ``remainder`` and ``tanpi`` come
-from CUDA, HIP, OpenCL C and Mojo, and the functions of a multiple of pi from OpenCL C and (``tanpi``, ``sinpi`` and
-``cospi``) MSL. :mod:`.builtin_definitions` adds a definition where the target has no such function, and marks it
+``cbrt``, ``expm1``, ``log1p``, ``erf``, ``erfc``, ``lgamma``, ``tgamma``, ``hypot``, ``remainder``, ``remquo``,
+``sincospi`` and ``tanpi`` come from CUDA, HIP, OpenCL C and Mojo, and the functions of a multiple of pi from OpenCL C
+and (``tanpi``, ``sinpi`` and ``cospi``) MSL. :mod:`.builtin_definitions` adds a definition where the target has no such function, and marks it
 ``precise`` where the target has a form of that.
 
 The definitions compute in binary32 with the operations every target rounds alike, and use the target's own ``sqrt``
@@ -22,7 +22,8 @@ positive operands, ``hypot`` 2, ``remainder`` 0, ``tanpi`` 5, ``asinpi`` 4, ``si
 - ``tgamma`` reduces to the interval from 1 to 2 by the recurrence, whose steps are exact and whose products round
   once each. ``lgamma`` has a polynomial at each of its zeros 1 and 2, Stirling's series from 8 on and the reflection
   below zero; there it is accurate in absolute terms near its other zeros, as C's own implementations are.
-- ``remainder`` divides the significands bit by bit, so it is exact, with the quotient rounded to even at a tie.
+- ``remainder`` divides the significands bit by bit, so it is exact, with the quotient rounded to even at a tie. ``remquo``
+  also gives the sign and the low seven bits of that quotient, as OpenCL C asks.
 - ``asinpi``, ``acospi``, ``atanpi`` and ``atan2pi`` multiply by ``1 / pi`` in two parts.
 - ``tanpi``, ``sinpi`` and ``cospi`` reduce exactly, so the zeros and infinities at integers and half-integers are
   exact and have the signs C23 gives them.
@@ -203,6 +204,70 @@ _F = "f32"
 _INFINITY = "uintBitsToFloat(0x7F800000u)"
 _NAN = "uintBitsToFloat(0x7FC00000u)"
 _SIGN = "(floatBitsToUint(x) & 0x80000000u)"
+
+
+def _remainder(start="", ending=""):
+    """The body of ``remainder``. ``count`` holds the low bits of the quotient's size when ``ending`` runs."""
+    return f"""{start}
+    uint m = floatBitsToUint(x) & 0x7FFFFFFFu;
+    uint d = floatBitsToUint(y) & 0x7FFFFFFFu;
+    if (m >= 0x7F800000u || d == 0u || d > 0x7F800000u) {{
+        return {_NAN};
+    }}
+    if (m == 0u || d == 0x7F800000u) {{
+        return x;
+    }}
+    int e = max(int(m >> 23u), 1);
+    int f = max(int(d >> 23u), 1);
+    m = (m & 0x007FFFFFu) | (m >= 0x00800000u ? 0x00800000u : 0u);
+    d = (d & 0x007FFFFFu) | (d >= 0x00800000u ? 0x00800000u : 0u);
+    for (int i = 0; i < 23; i++) {{
+        if (m < 0x00800000u) {{
+            m = m << 1u;
+            e = e - 1;
+        }}
+        if (d < 0x00800000u) {{
+            d = d << 1u;
+            f = f - 1;
+        }}
+    }}
+    if (e < f - 1) {{
+        return x;
+    }}
+    bool negative = false;
+    uint count = 0u;
+    if (e < f) {{
+        if (m > d) {{
+            m = 2u * d - m;
+            negative = true;
+            count = 1u;
+        }}
+    }} else {{
+        for (int i = 0; i < 280; i++) {{
+            count = 2u * count + (m >= d ? 1u : 0u);
+            m = m >= d ? m - d : m;
+            if (e <= f) {{
+                break;
+            }}
+            m = m << 1u;
+            e = e - 1;
+        }}
+        if (2u * m > d || (2u * m == d && (count & 1u) == 1u)) {{
+            m = d - m;
+            negative = true;
+            count = count + 1u;
+        }}
+    }}
+    float value = float(m);
+    if (e > 127) {{
+        value = value * uintBitsToFloat(uint(e - 23) << 23u);
+    }} else {{
+        value = value * 7.8886090522e-31 * uintBitsToFloat(uint(e + 77) << 23u);
+    }}
+{ending}    uint sign = negative ? 0x80000000u : 0u;
+    return uintBitsToFloat(floatBitsToUint(value) ^ sign ^ {_SIGN});"""
+
+
 # Function -> (the kinds of ``T``, the result type, the parameters, the body), as in :mod:`.builtin_definitions`.
 SPECIAL_FUNCTIONS = {
     "cbrt": (
@@ -401,66 +466,18 @@ SPECIAL_FUNCTIONS = {
     float wave = abs({{p}}sine(a - floor(a + 0.5)));
     return log(3.1415927410125732 / (a * wave)) - value;""",
     ),
-    "remainder": (
+    "remainder": (_F, "T", "T x, T y", _remainder()),
+    "remquo": (
         _F,
         "T",
-        "T x, T y",
-        f"""
-    uint m = floatBitsToUint(x) & 0x7FFFFFFFu;
-    uint d = floatBitsToUint(y) & 0x7FFFFFFFu;
-    if (m >= 0x7F800000u || d == 0u || d > 0x7F800000u) {{
-        return {_NAN};
-    }}
-    if (m == 0u || d == 0x7F800000u) {{
-        return x;
-    }}
-    int e = max(int(m >> 23u), 1);
-    int f = max(int(d >> 23u), 1);
-    m = (m & 0x007FFFFFu) | (m >= 0x00800000u ? 0x00800000u : 0u);
-    d = (d & 0x007FFFFFu) | (d >= 0x00800000u ? 0x00800000u : 0u);
-    for (int i = 0; i < 23; i++) {{
-        if (m < 0x00800000u) {{
-            m = m << 1u;
-            e = e - 1;
-        }}
-        if (d < 0x00800000u) {{
-            d = d << 1u;
-            f = f - 1;
-        }}
-    }}
-    if (e < f - 1) {{
-        return x;
-    }}
-    bool negative = false;
-    if (e < f) {{
-        if (m > d) {{
-            m = 2u * d - m;
-            negative = true;
-        }}
-    }} else {{
-        uint odd = 0u;
-        for (int i = 0; i < 280; i++) {{
-            odd = m >= d ? 1u : 0u;
-            m = m >= d ? m - d : m;
-            if (e <= f) {{
-                break;
-            }}
-            m = m << 1u;
-            e = e - 1;
-        }}
-        if (2u * m > d || (2u * m == d && odd == 1u)) {{
-            m = d - m;
-            negative = true;
-        }}
-    }}
-    float value = float(m);
-    if (e > 127) {{
-        value = value * uintBitsToFloat(uint(e - 23) << 23u);
-    }} else {{
-        value = value * 7.8886090522e-31 * uintBitsToFloat(uint(e + 77) << 23u);
-    }}
-    uint sign = negative ? 0x80000000u : 0u;
-    return uintBitsToFloat(floatBitsToUint(value) ^ sign ^ {_SIGN});""",
+        "T x, T y, out I quotient",
+        _remainder(
+            "\n    quotient = 0;",
+            "    quotient = int(count & 0x7Fu);\n"
+            "    if (((floatBitsToUint(x) ^ floatBitsToUint(y)) >> 31u) == 1u) {\n"
+            "        quotient = -quotient;\n"
+            "    }\n",
+        ),
     ),
     "sinpi": (
         _F,
@@ -583,3 +600,16 @@ SPECIAL_FUNCTIONS = {
     return uintBitsToFloat(floatBitsToUint(value) ^ {_SIGN});""",
     ),
 }
+# ``sincospi`` calls both functions as shared ones. The names with an ``f`` are the binary32 ones of CUDA and HIP.
+for _name in ("sinpi", "cospi"):
+    CORE_FUNCTIONS[f"{_name}_value"] = (
+        f"float {{p}}{_name}_value(float x) {{\n{SPECIAL_FUNCTIONS[_name][3]}\n}}"
+    )
+SPECIAL_FUNCTIONS["sincospi"] = (
+    _F,
+    "void",
+    "T x, out T s, out T c",
+    "\n    s = {p}sinpi_value(x);\n    c = {p}cospi_value(x);",
+)
+for _name in ("remquo", "sincospi"):
+    SPECIAL_FUNCTIONS[f"{_name}f"] = SPECIAL_FUNCTIONS[_name]

@@ -600,9 +600,10 @@ native inclusive range ``0`` through ``65535``; GLSL ``constant_id`` values use
 ``0`` through ``2147483647``. Consequently, ``1``, ``01``, and ``0x1`` all
 select the canonical configuration key ``"1"`` and collide if used by separate
 declarations. A non-canonical source form is retained as ``idSpelling`` beside
-the numeric ``id`` in artifact specialization records. Invalid digits, negative
-values, constant expressions, and values outside the applicable source range
-produce ``project.translate.specialization-constant-id-invalid`` with the source
+the numeric ``id`` in artifact specialization records. An ID may be a constant
+expression of literals and macros, such as ``FC_BASE + 1`` or ``(1 << 4) | 3``.
+Invalid digits, negative values, other expressions, and values outside the
+applicable source range produce ``project.translate.specialization-constant-id-invalid`` with the source
 span, original spelling, and a structured reason.
 
 ``[project.variants.<name>.specialization_constants]`` applies after the

@@ -118,7 +118,7 @@ class OpenCLAggregateMixin:
                 *copy_lines(target, "cgl_value", t, pad + _INDENT),
                 f"{pad}}}",
             ]
-        text, source, _space = self.lvalue(node)
+        text, source = self.expression(node)
         if source != t:
             refuse("assignment: an array of another type")
         return copy_lines(target, text, t, pad)
