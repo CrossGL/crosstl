@@ -620,6 +620,13 @@ class MetalStaticAggregateMixin:
         lookup_position: Optional[int] = None,
         member: str = "",
     ) -> bool:
+        if any(
+            value != parameter and re.search(rf"\b{re.escape(parameter)}\b", value)
+            for parameter, value in bindings.items()
+        ):
+            # ``T`` bound to ``Pair<T>`` still names the ``T`` of a template around the call, which has no value yet.
+            # Every use of the binding would wrap the argument once more.
+            raise self._UnrecognizedConstraint(name)
         visible = self._visible_boolean_variable_templates(
             name, definitions, position, namespace_visibility, lookup_position
         )

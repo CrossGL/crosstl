@@ -554,6 +554,8 @@ class _MetalSourceAnalysis:
     comment_and_literal_spans: Optional[List[Tuple[int, int]]] = None
     lexical_brace_scopes: Optional[List[Tuple[int, int]]] = None
     template_declaration_spans: Optional[List[Tuple[int, int]]] = None
+    # Where the text sets the constant of each name, in order (local_template_arguments.py).
+    constant_values: Optional[Dict[str, List[int]]] = None
     namespace_spans: Optional[List[Tuple[int, int, str]]] = None
     anonymous_namespace_spans: List[Tuple[int, int]] = field(default_factory=list)
     receiver_declarations: Optional[Dict[str, List[_MetalReceiverDeclaration]]] = None

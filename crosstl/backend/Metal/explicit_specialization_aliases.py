@@ -11,7 +11,7 @@ The struct-template pass replaces ``typename key_of<float>::type`` with ``uint``
 template. An explicit specialization is a struct of the source already ([temp.expl.spec]/1), which that pass leaves
 alone, so ``typename key_of<half>::type`` stayed as text: a constraint over it could not be decided, and an expression
 such as ``typename key_of<half>::type(0)`` is no expression the parser reads. This pass replaces the name of a member
-type whose target is a built-in scalar or vector type. Any other target needs the lookup of its scope and is left to
+type whose target is a built-in scalar, vector or matrix type. Any other target needs the lookup of its scope and is left to
 the passes that have it.
 """
 
@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .name_patterns import any_name
+
 __all__ = ["resolve_explicit_specialization_aliases"]
 
 _SPECIALIZATION_RE = re.compile(
@@ -27,11 +29,17 @@ _SPECIALIZATION_RE = re.compile(
 )
 _BUILTIN_TYPE = (
     r"(?:(?:bool|char|uchar|short|ushort|int|uint|long|ulong|half|float|bfloat)[2-4]?"
-    r"|u?int(?:8|16|32|64)_t|size_t|ptrdiff_t)"
+    r"|u?int(?:8|16|32|64)_t|size_t|ptrdiff_t"
+    r"|(?:float|half)[2-4]x[2-4]|simdgroup_b?(?:float|half)8x8"
+    r"|simdgroup_matrix\s*<\s*(?:float|half|bfloat)\s*,\s*8\s*,\s*8\s*>)"
 )
 _MEMBER_ALIAS_RE = re.compile(
     rf"\busing\s+(?P<name>[A-Za-z_]\w*)\s*=\s*(?:metal\s*::\s*)?(?P<target>{_BUILTIN_TYPE})\s*;"
     rf"|\btypedef\s+(?:metal\s*::\s*)?(?P<old_target>{_BUILTIN_TYPE})\s+(?P<old_name>[A-Za-z_]\w*)\s*;"
+)
+_SCOPE = (
+    r"(?:(?!(?:constant|const|device|thread|threadgroup|typename|volatile|return)\b)"
+    r"[A-Za-z_]\w*\s*::\s*)*"
 )
 _MEMBER_RE = re.compile(r"\s*::\s*([A-Za-z_]\w*)\b(?!\s*(?:::|<))")
 
@@ -66,7 +74,20 @@ def _specialization_aliases(preprocessor: Any, masked: str) -> dict[Any, dict]:
             for alias in _MEMBER_ALIAS_RE.finditer(body)
             if body.count("{", 0, alias.start()) == body.count("}", 0, alias.start())
         }
-    return {key: members for key, members in aliases.items() if members}
+    return {
+        key: members
+        for key, members in aliases.items()
+        if members and _is_one_template(masked, key[0])
+    }
+
+
+def _is_one_template(masked: str, name: str) -> bool:
+    """Whether ``name`` has at most one definition besides its specializations: another namespace may reuse it."""
+
+    definitions = re.findall(
+        rf"\b(?:struct|class)\s+{re.escape(name)}\s*(?:\{{|:(?!:))", masked
+    )
+    return len(definitions) <= 1
 
 
 def resolve_explicit_specialization_aliases(preprocessor: Any, code: str) -> str:
@@ -78,10 +99,12 @@ def resolve_explicit_specialization_aliases(preprocessor: Any, code: str) -> str
     aliases = _specialization_aliases(preprocessor, masked)
     if not aliases:
         return code
-    names = "|".join(sorted({re.escape(name) for name, _arguments in aliases}))
+    names = any_name(sorted({name for name, _arguments in aliases}))
     replacements = []
     for match in re.finditer(
-        rf"(?<![\w:.])(?:typename\s+)?({names})\s*<", masked, re.ASCII
+        rf"(?<![\w:.])(?:typename\s+)?(?:(?:::\s*)?{_SCOPE})({names})\s*<",
+        masked,
+        re.ASCII,
     ):
         angle_end = preprocessor._find_matching_angle(masked, match.end() - 1)
         if angle_end is None:

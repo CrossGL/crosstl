@@ -271,7 +271,7 @@ class MetalLocalAggregateMixin:
         # initializer is an integer; floating initializers do not fold below.
         if (
             not name
-            or "constexpr" not in qualifiers
+            or not qualifiers & {"const", "constexpr"}
             or not (
                 str(declared_type or "").strip() == "auto"
                 or self.is_integral_constexpr_type(declared_type)
@@ -562,6 +562,7 @@ class MetalLocalAggregateMixin:
         concrete_struct_alias = (
             mapped_alias_type in self.struct_name_map.values()
             or mapped_alias_type in local_aggregate_type_names
+            or self.metal_cooperative_matrix_type_parts(alias_type) is not None
         )
         if (
             set(alias_qualifiers) - {"const", "volatile"}

@@ -19,6 +19,7 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal
 from ..resource_identity import RESOURCE_IDENTITY_ATTRIBUTE
+from ..semantics.switched_off_constants import switched_off_reason
 from ..validation import expression_debug_name
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -26,7 +27,10 @@ from .array_utils import (
 )
 from .enum_utils import sanitize_type_name
 from .glsl_specialization_dependents import runtime_specialization_dependents
-from .glsl_specialization_macros import glsl_specialization_macro_name
+from .glsl_specialization_macros import (
+    glsl_specialization_macro_name,
+    switched_off_constant_declaration,
+)
 from .glsl_stage_entries import GLSL_STAGE_ENTRY_TYPES
 from .opengl_values import (
     GLSL_SPIRV_GUARD,
@@ -785,6 +789,11 @@ class OpenGLSpecializationConstantMixin:
                 "required_override=true; "
                 f"encoding_default={value_code}; source_macro={macro} */\n"
             )
+            off_reason = switched_off_reason(node)
+            if off_reason:
+                return switched_off_constant_declaration(
+                    name, macro, metadata, off_reason
+                )
             # A driver compiling the source has no specialization, so the host supplies the value the way OpenGL
             # programs select variants: as a macro defined after #version, like MTLFunctionConstantValues for MSL.
             fallback = (

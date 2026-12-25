@@ -47,6 +47,7 @@ from ..vote_masks import (
     render_vote_mask_conversion,
     render_vote_mask_method,
 )
+from .source_overloads import names_template_parameter
 from .support import (
     MetalDivisionProfileError,
     MetalStructMethodCallResolutionError,
@@ -214,6 +215,10 @@ class MetalExpressionMixin:
                     self.metal_scalar_arithmetic_type_info(vtype) is not None
                     for vtype in operand_types
                 )
+                and not any(
+                    self.compares_template_parameter(operand)
+                    for operand in (expr.left, expr.right)
+                )
             ):
                 # C++ scalar bool arithmetic promotes to signed int before
                 # the operation, not back to bool after each subexpression.
@@ -222,6 +227,19 @@ class MetalExpressionMixin:
                 if operand_types[1] == "bool":
                     right = f"int({right})"
         return f"{left} {expr.op} {right}"
+
+    def compares_template_parameter(self, expression):
+        """Whether ``expression`` compares values of a type a template leaves open, so that a vector gives a ``bool3``."""
+        if not isinstance(expression, BinaryOpNode):
+            return False
+        if expression.op not in {"==", "!=", "<", "<=", ">", ">="}:
+            return False
+        return any(
+            names_template_parameter(
+                self.expression_metal_type(operand), self.current_function
+            )
+            for operand in (expression.left, expression.right)
+        )
 
     def generate_function_call_expression(self, expr, is_main=False):
         """Render a Metal free function or constructor call as CrossGL syntax."""
