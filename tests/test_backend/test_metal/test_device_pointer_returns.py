@@ -235,5 +235,8 @@ kernel void probe(device float* results [[buffer(0)]], uint tid [[thread_positio
 """
     metal = _translate(tmp_path, source, "weights.metal", "metal")
     assert re.search(r"constant half3 weights = half3\(0?\.25, 0?\.5, 0?\.25\);", metal)
-    values = kernel_values(tmp_path, source, "directx", [("f", [0.0])], 1)
+    assert re.search(r"constant float ?\* ?row\(uint i\)", metal)
+    direct = source.replace("*row(1)", "table[1]")
+    direct = re.sub(r"constant float\* row.*", "", direct)
+    values = kernel_values(tmp_path, direct, "directx", [("f", [0.0])], 1)
     assert values == [[6.0]]
