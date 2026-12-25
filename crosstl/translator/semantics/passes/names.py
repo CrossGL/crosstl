@@ -20,6 +20,7 @@ from ..descriptor_heaps import lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
+from ..function_shadows import rename_function_shadows
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
 from ..inferred_locals import type_inferred_locals
@@ -110,6 +111,7 @@ def run(program, report, entry_point=None) -> None:
     lower_rectangle_textures(program, report.target)
     widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)
+    rename_function_shadows(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
     distribute_block_matrix_orders(program, report.target)
     if report.may_use(STATIC_ASSERTIONS):
