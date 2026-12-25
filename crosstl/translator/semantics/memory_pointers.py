@@ -226,6 +226,7 @@ class PointerLowering:
         blocks=(),
         several=None,
         read=None,
+        float_words=False,
     ):
         self.program, self.target = program, target
         self.viewed = (
@@ -233,9 +234,7 @@ class PointerLowering:
         )
         self.as_words = words  # The names of the ones declared as ``uint``.
         self.views = ViewWords(program, *views, blocks)
-        self.float_words = floats_need_words(
-            program, target, program.annotations.get(WORD_VIEWS)
-        )
+        self.float_words = float_words
         self.pass_buffers = pass_buffers
         self.several = several or {}  # Pointer variable -> the memories it points into.
         self.groups = {}  # The name of several memories -> their names.
@@ -1748,6 +1747,9 @@ class _Attempts:
         self.viewed, self.words = {(None, name) for name in blocks}, set(blocks)
         self.views = layout_rules(source), packs_vectors(source)
         self.read = {}
+        self.float_words = floats_need_words(
+            work, target, source, work.annotations.get(WORD_VIEWS)
+        )
 
     def lowering(self):
         return PointerLowering(
@@ -1760,6 +1762,7 @@ class _Attempts:
             self.blocks,
             self.several,
             self.read,
+            self.float_words,
         )
 
     def _forget(self, function):
@@ -1919,7 +1922,7 @@ def lower_memory_pointers(program, target, source="") -> None:
                 or any(pointer_array(node) for node in program.walk())
                 or _passes_null_pointers(program)
                 or (pointers and not views_only)
-                or floats_need_words(program, target)
+                or floats_need_words(program, target, source)
             )
         if not needed and lost is None:
             if (pointers or opened) and views_only:

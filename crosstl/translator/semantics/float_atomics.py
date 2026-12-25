@@ -16,13 +16,15 @@ from .scoped_walk import ScopedWalker
 
 __all__ = ["floats_need_words"]
 
+_HLSL = frozenset({"hlsl", "directx"})
 _INTEGERS_ONLY = frozenset({"vulkan", "spirv", "wgsl", "slang"})
 
 
 class _FloatAtomics(ScopedWalker):
-    def __init__(self, program, defined):
+    def __init__(self, program, defined, exchanges_only):
         super().__init__(program)
         self.defined, self.found = defined, False
+        self.exchanges_only = exchanges_only
 
     def _walk(self, node):
         if isinstance(node, A.VariableNode):
@@ -36,15 +38,18 @@ class _FloatAtomics(ScopedWalker):
             if self.found or not isinstance(child, A.FunctionCallNode):
                 continue
             name = str(call_name(child) or "")
+            if self.exchanges_only and name != "atomicExchange":
+                continue
             if name.startswith("atomic") and name not in self.defined:
                 value = child.arguments and self.scope.infer(child.arguments[0])
                 self.found = bool(value and value.kind == "f" and value.bits == 32)
 
 
-def floats_need_words(program, target, asked=False):
+def floats_need_words(program, target, source="", asked=False):
     """Whether ``program`` changes a ``float`` atomically that output for ``target`` keeps in a ``uint`` word.
 
-    ``asked`` is whether the target's own form was refused.
+    ``asked`` is whether the target's own form was refused. HLSL as ``source`` exchanges floats only: DXC rejects its
+    other interlocked functions on them, and so do the generators.
     """
     if target not in _INTEGERS_ONLY and not asked:
         return False
@@ -55,6 +60,6 @@ def floats_need_words(program, target, asked=False):
     ):
         return False
     defined = {str(function.name) for function in iter_functions(program)}
-    walker = _FloatAtomics(program, defined)
+    walker = _FloatAtomics(program, defined, str(source).lower() in _HLSL)
     walker.run_program()
     return walker.found
