@@ -8,6 +8,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import HipRefusal
+from ..semantics.unsized_arrays import is_launch_sized
 from .cuda_constant_folding import (
     device_constant_declaration,
     device_variable_declaration,
@@ -168,6 +169,8 @@ class HipDeclarationMixin:
             elif qualifier_name == "static":
                 qualifiers.append("static")
             elif "workgroup" in qualifier_name or "shared" in qualifier_name:
+                if is_launch_sized(node):
+                    qualifiers.append("extern")
                 qualifiers.append("__shared__")
             elif "uniform" in qualifier_name:
                 qualifiers.append("__constant__")

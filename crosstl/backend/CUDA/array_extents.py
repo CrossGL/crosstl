@@ -26,9 +26,12 @@ from ..common_ast import (
     CastNode,
     DesignatedInitializerNode,
     FunctionCallNode,
+    IfNode,
     InitializerListNode,
+    ReturnNode,
     TernaryOpNode,
     UnaryOpNode,
+    VariableNode,
 )
 
 __all__ = [
@@ -74,7 +77,7 @@ _DECLARATION_QUALIFIERS = frozenset(
 _TOKEN = re.compile(
     r"\s*(?:(?P<number>0[xX][0-9A-Fa-f]+|0[bB][01]+|\d+)(?P<suffix>[uUlL]*)"
     r"|(?P<name>(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)"
-    r"|(?P<op><<|>>|<=|>=|==|!=|&&|\|\||[-+*/%&|^~!<>()?:]))"
+    r"|(?P<op><<|>>|<=|>=|==|!=|&&|\|\||[-+*/%&|^~!<>()?:,]))"
 )
 _BINARY_PRECEDENCE = {
     "||": 1,
@@ -107,8 +110,14 @@ _MAX_EXTENT = 2**31 - 1
 class IntegerConstants:
     """The integral constants in scope where the importer is, by name; ``None`` marks a name that is not one."""
 
-    def __init__(self):
+    def __init__(self, functions=()):
         self.scopes = [{}]
+        # The ``constexpr`` functions of the program by their unqualified name, ``None`` for an overloaded one.
+        self.functions = {}
+        for function in functions or ():
+            if "constexpr" in (getattr(function, "qualifiers", None) or ()):
+                name = str(getattr(function, "name", "")).rsplit("::", 1)[-1]
+                self.functions[name] = None if name in self.functions else function
 
     def push(self):
         self.scopes.append({})
@@ -284,6 +293,16 @@ class _TextEvaluator:
         name = token.group("name")
         if name is None:
             raise _NotConstant
+        function = getattr(self.constants, "functions", {}).get(
+            name.rsplit("::", 1)[-1]
+        )
+        if function is not None and self.take_op("("):
+            arguments = []
+            while not self.take_op(")"):
+                if arguments and not self.take_op(","):
+                    raise _NotConstant
+                arguments.append(self.conditional())
+            return _call_value(function, arguments, self.constants)
         value = self.constants.lookup(name) if self.constants is not None else None
         if value is None:
             raise _NotConstant
@@ -295,6 +314,66 @@ def _cast_unsigned(type_text):
     if not words or not words <= (_INTEGRAL_WORDS | {"static_cast"}) - {"auto"}:
         raise _NotConstant
     return bool(words & _UNSIGNED_WORDS)
+
+
+def _call_value(function, arguments, constants):
+    """The value a ``constexpr`` function returns for constant ``arguments``, nodes or values ([dcl.constexpr]).
+
+    Its body may declare constants, test them with ``if`` and return. Anything else is not evaluated.
+    """
+    parameters = function.params or []
+    if len(parameters) != len(arguments) or function.body is None:
+        raise _NotConstant
+    inner = IntegerConstants()
+    inner.functions = constants.functions
+    # A name of the program that the parameters do not hide keeps its value.
+    inner.scopes = [constants.scopes[0], {}]
+    for parameter, argument in zip(parameters, arguments):
+        value = (
+            argument
+            if isinstance(argument, tuple)
+            else _evaluate_node(argument, constants)
+        )[0]
+        inner.declare(parameter.name, _converted(value, parameter.vtype))
+    result = _returned(function.body, inner)
+    if result is None:
+        raise _NotConstant
+    return _converted(result[0], function.return_type)
+
+
+def _converted(value, type_text):
+    words = [
+        word for word in str(type_text).split() if word not in _DECLARATION_QUALIFIERS
+    ]
+    if words == ["bool"]:
+        return int(bool(value)), False
+    unsigned = _cast_unsigned(" ".join(words))
+    if not (0 if unsigned else -_MAX_EXTENT) <= value <= _MAX_EXTENT:
+        raise _NotConstant
+    return value, unsigned
+
+
+def _returned(statements, constants):
+    """The value the first ``return`` that ``statements`` reach gives, or ``None`` where they reach none."""
+    for statement in statements if isinstance(statements, list) else [statements]:
+        if isinstance(statement, ReturnNode):
+            return _evaluate_node(statement.value, constants)
+        if isinstance(statement, VariableNode):
+            value = integral_constant_declaration_value(statement, constants)
+            if value is None:
+                raise _NotConstant
+            constants.declare(statement.name, value)
+        elif isinstance(statement, IfNode) and not statement.if_chain:
+            taken = _evaluate_node(statement.condition, constants)[0]
+            branch = statement.if_body if taken else statement.else_body
+            constants.push()
+            value = None if branch is None else _returned(branch, constants)
+            constants.pop()
+            if value is not None:
+                return value
+        else:
+            raise _NotConstant
+    return None
 
 
 def _evaluate_node(node, constants):
@@ -322,11 +401,14 @@ def _evaluate_node(node, constants):
         if unsigned and value < 0:
             raise _NotConstant
         return value, unsigned
-    if (
-        isinstance(node, FunctionCallNode)
-        and isinstance(node.name, str)
-        and len(node.args) == 1
-    ):
+    if isinstance(node, FunctionCallNode) and isinstance(node.name, str):
+        function = getattr(constants, "functions", {}).get(
+            node.name.strip().rsplit("::", 1)[-1]
+        )
+        if function is not None:
+            return _call_value(function, node.args or [], constants)
+        if len(node.args or []) != 1:
+            raise _NotConstant
         match = _CAST_CALLS.fullmatch(node.name.strip())
         if match is None:
             raise _NotConstant

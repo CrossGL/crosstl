@@ -730,7 +730,7 @@ class HipToCrossGLConverter(
             ast_node, self.cooperative_group_metadata_from_type
         )
         self.variable_type_scopes = [{}]
-        self.integer_constants = IntegerConstants()
+        self.integer_constants = IntegerConstants(getattr(ast_node, "functions", None))
         self.device_property_source_scopes = [{}]
         self.device_attribute_source_scopes = [{}]
         self.device_query_source_scopes = [{}]

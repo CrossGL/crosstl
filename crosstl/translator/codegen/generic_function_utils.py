@@ -1254,7 +1254,9 @@ def _collect_type_parameter_bindings(
     expected_pointee = _pointer_pointee_type(expected_type)
     actual_pointee = _pointer_pointee_type(actual_type)
     if expected_pointee is not None and actual_pointee is None:
-        actual_pointee = structured_buffer_element_type(actual_type)
+        actual_pointee = structured_buffer_element_type(
+            actual_type
+        ) or _array_element_type(actual_type)
     if expected_pointee is not None and actual_pointee is not None:
         _collect_type_parameter_bindings(
             expected_pointee,
@@ -1798,8 +1800,20 @@ def _strip_reference_wrappers(type_text):
     return type_text
 
 
+def _array_element_type(type_text):
+    """The element type of an array, which it is a pointer to where a function takes one, or ``None``."""
+    array = _ARRAY_SPELLING.fullmatch(_bracketed_array_type(type_text).strip())
+    if array is None:
+        return None
+    inner = array.group(2)[array.group(2).index("]") + 1 :]
+    return f"{array.group(1).strip()}{inner}"
+
+
 def _pointer_pointee_type(type_text):
     type_text = _strip_reference_wrappers(type_text)
+    base, arguments = generic_type_parts(type_text)
+    if base == "ptr" and len(arguments) == 1:
+        return arguments[0]
     if not type_text.endswith("*"):
         return None
     pointee_type = type_text[:-1].strip()

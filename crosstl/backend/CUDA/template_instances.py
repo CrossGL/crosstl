@@ -1,6 +1,6 @@
 """Concrete functions for the CUDA and HIP templates that CrossGL's generic functions cannot stand for.
 
-An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Six kinds
+An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Seven kinds
 of template have no such form, and a program that used one was refused:
 
 * a kernel template, ``template <typename T> __global__ void scale(T* d)``: CrossGL has no generic entry point. The
@@ -9,6 +9,7 @@ of template have no such form, and a program that used one was refused:
 * a template with explicit specializations, ``template <> constexpr uint32_t limit<uint32_t>()`` ([temp.expl.spec]);
 * a template that takes a function, ``template <int N, load_t load>``, or a value parameter with a default;
 * a template that names a limit of its parameter, ``std::numeric_limits<T>::max()``;
+* a template that sizes an array by a constant it computes from a value parameter, ``constexpr int n = rows(N);``;
 * a template that calls one of those with its own parameters, and one whose argument is an 8-bit floating-point type,
   which :mod:`.minifloats` rewrites by its uses.
 
@@ -36,7 +37,12 @@ from ..common_ast import (
     TypeAliasNode,
     UnaryOpNode,
 )
-from .array_extents import _UNSIGNED_WORDS, IntegerConstants, fold_integer_constant
+from .array_extents import (
+    _UNSIGNED_WORDS,
+    IntegerConstants,
+    fold_integer_constant,
+    integral_constant_declaration_value,
+)
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
 from .minifloats import MINIFLOAT
@@ -176,7 +182,7 @@ class _Instances:
             and not getattr(node, "array_sizes", None)
             and not getattr(node, "declarator_type_suffix", "")
         }
-        self.constants = IntegerConstants()
+        self.constants = IntegerConstants(getattr(program, "functions", None))
         self.templates, self.special = {}, {}
         self.requested = list(getattr(program, "explicit_instantiations", None) or [])
         for item in self.functions:
@@ -213,7 +219,10 @@ class _Instances:
                 for function in functions
             ):
                 needed.add(name)
-            elif any(self.reads_limits(function) for function in functions):
+            elif any(
+                self.reads_limits(function) or self.sizes_by_constants(function)
+                for function in functions
+            ):
                 needed.add(name)
         calls = {
             name: {
@@ -242,6 +251,32 @@ class _Instances:
             for text in (value if isinstance(value, list) else [value])
             if isinstance(text, str) and "numeric_limits" in text
             for match in NUMERIC_LIMITS.finditer(text)
+        )
+
+    def sizes_by_constants(self, function):
+        """Whether ``function`` sizes an array by a constant of its own that its value parameters give a value.
+
+        ``constexpr int rows = rows_for(N); float t[rows];`` has an extent in a copy for one ``N`` only.
+        """
+        nodes = [node for node in _walk(function.body) if hasattr(node, "vtype")]
+        words = {
+            str(node.name)
+            for node in nodes
+            if "constexpr" in (getattr(node, "qualifiers", None) or [])
+            or {"const", "constexpr"} & set(str(node.vtype).split())
+        }
+        open_names = {
+            str(node.name)
+            for node in nodes
+            if str(node.name) in words
+            and getattr(node, "value", None) is not None
+            and fold_integer_constant(node.value, self.constants) is None
+        }
+        open_names |= {name for name, item in self.constants.functions.items() if item}
+        return any(
+            open_names & set(re.findall(r"[A-Za-z_]\w*", extent))
+            for node in nodes
+            for extent in re.findall(r"\[([^\]]*)\]", str(node.vtype))
         )
 
     def run(self):
@@ -283,6 +318,31 @@ class _Instances:
 
     def rewrite(self, function):
         """Name the instance in each call and launch of ``function`` that takes one."""
+        self.constants.push()
+        try:
+            self.declare_locals(function)
+            self.rewrite_calls(function)
+        finally:
+            self.constants.pop()
+
+    def declare_locals(self, function):
+        """Record the integral constants of ``function``, which its template arguments may name (``f<rows>(x)``)."""
+        values = {}
+        for parameter in function.params or []:
+            values[_parameter(parameter)[0]] = None
+        for node in _walk(function.body):
+            if not hasattr(node, "vtype") or not isinstance(node.name, str):
+                continue
+            value = integral_constant_declaration_value(node, self.constants)
+            # The walk does not follow blocks: a name declared again with another value is not known.
+            if node.name in values and values[node.name] != value:
+                value = None
+            values[node.name] = value
+            self.constants.declare(node.name, value)
+        for name in values:
+            self.constants.declare(name, values[name])
+
+    def rewrite_calls(self, function):
         for node in _walk(function.body):
             name = _callee(node)
             base = None if name is None else _base(name)
@@ -395,6 +455,11 @@ class _Instances:
         return result
 
     def value(self, parameter, text):
+        match = _TEMPLATED.fullmatch(text)
+        if match is not None and match["base"] in self.templates:
+            # A function template as the argument, ``load<4>``.
+            made = self.instance(match["base"], self.explicit(match), [], None)
+            return text if made is None else made
         folded = fold_integer_constant(text, self.constants)
         if folded is None or not set(parameter.kind.split()) <= _VALUE_WORDS:
             return text

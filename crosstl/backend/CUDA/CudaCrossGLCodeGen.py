@@ -378,7 +378,7 @@ class CudaToCrossGLConverter(
         )
         self.cuda_async_sync_scopes = [{}]
         self.variable_type_scopes = [{}]
-        self.integer_constants = IntegerConstants()
+        self.integer_constants = IntegerConstants(getattr(ast_node, "functions", None))
         self.warp_mask_value_scopes = [{}]
         self.namespace_aliases = getattr(ast_node, "namespace_aliases", {}) or {}
         self.global_resource_binding_count = 0

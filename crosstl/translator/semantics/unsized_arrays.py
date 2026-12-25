@@ -37,6 +37,10 @@ Stage interface arrays that GLSL sizes implicitly (geometry inputs, tessellation
 ``pervertex`` inputs, ``gl_ClipDistance`` and ``gl_CullDistance``) first get the count their stage implies, and
 tessellation inputs, which the pipeline sizes, are kept unsized (:mod:`.stage_io_arrays`).
 
+An unsized workgroup array in a function is CUDA's and HIP's dynamic shared memory, ``extern __shared__ T name[]``: the
+host sets its size when it launches the kernel, and all of them in a kernel start at the same address (CUDA C++
+Programming Guide, "__shared__"). Those two targets keep it.
+
 Every other unsized array of values has no size any target can give it, and is refused with
 :class:`UnsizedArrayUnsupportedError`: a global, stage or local variable without an initializer, a parameter, an
 unsized struct member other than the last, and a struct ending in an unsized member that is used other than as a
@@ -73,6 +77,9 @@ _ARRAY_CONSTRUCTOR = re.compile(r"\w+\s*\[\s*\d*\s*\]")
 _MATRIX = re.compile(
     r"(?:d?mat[234](?:x[234])?|(?:float|half|double|int|uint)[234]x[234])"
 )
+
+
+_LAUNCH_SIZED_TARGETS = frozenset({"cuda", "hip"})
 
 
 class UnsizedArrayUnsupportedError(TranslationDiagnostic):
@@ -139,6 +146,20 @@ def _unsized(type_node):
 
 def _qualifiers(node):
     return {str(q).lower() for q in getattr(node, "qualifiers", None) or []}
+
+
+def is_launch_sized(variable) -> bool:
+    """Whether ``variable`` is workgroup memory without an extent, which CUDA's and HIP's host sizes at the launch."""
+    var_type = getattr(variable, "var_type", None)
+    if isinstance(var_type, A.ArrayType):
+        unsized = var_type.size is None
+    else:  # A generator spells the types of a generic function's copy as text.
+        unsized = re.match(r"[^\[]+\[\]", str(var_type or "")) is not None
+    return (
+        unsized
+        and getattr(variable, "initial_value", None) is None
+        and bool({"workgroup", "shared", "groupshared"} & _qualifiers(variable))
+    )
 
 
 def _attribute_names(node):
@@ -571,6 +592,8 @@ class _Legalizer:
                     )
             for node in _walk(function.body):
                 if isinstance(node, A.VariableNode):
+                    if self.target in _LAUNCH_SIZED_TARGETS and is_launch_sized(node):
+                        continue
                     self.check_declaration(
                         node, f"is a local variable of '{function.name}'"
                     )
