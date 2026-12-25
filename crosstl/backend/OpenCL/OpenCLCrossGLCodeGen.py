@@ -57,9 +57,11 @@ from .sizeof_scopes import OpenCLSizeofScopeMixin
 from .vector_components import (  # noqa: F401 - re-exported diagnostic
     OpenCLVectorComponentMixin,
     OpenCLVectorComponentUnsupportedError,
+    selected_components,
 )
 from .vector_memory import OpenCLVectorMemoryMixin
 from .vector_relations import OpenCLVectorRelationMixin
+from .wide_vectors import expand_wide_vectors
 from .work_items import format_work_item_query
 
 _DYNAMIC_LOCAL_MEMORY_FALLBACK_SIZE = 1024
@@ -486,7 +488,7 @@ class OpenCLToCrossGLConverter(
         self.reset_opencl_pointer_results()
         self.reset_opencl_compare_exchanges()
         self.reset_opencl_vector_memory()
-        text = super().generate(ast_node)
+        text = super().generate(expand_wide_vectors(ast_node))
         helpers = self.opencl_pointer_result_helper_text()
         if helpers:
             # The helpers use only scalar and vector types, so they can precede every declaration.
@@ -1241,7 +1243,7 @@ class OpenCLToCrossGLConverter(
         return vector_types.pop() if len(vector_types) == 1 else None
 
     def opencl_swizzle_type(self, expression):
-        """The CrossGL type of a ``.xyzw``, ``.rgba`` or ``.s0123`` swizzle of a vector, or ``None``."""
+        """The CrossGL type of a component selection, such as ``.xyzw``, ``.s0123`` or ``.lo``, of a vector, or ``None``."""
         vector = re.fullmatch(
             r"vec(\d)<(\w+)>",
             self.opencl_expression_vector_type(expression.object) or "",
@@ -1249,15 +1251,12 @@ class OpenCLToCrossGLConverter(
         if vector is None:
             return None
         width, element = int(vector.group(1)), vector.group(2)
-        member = str(expression.member)
-        if re.fullmatch(r"[sS][0-9a-fA-F]+", member):
-            indices = [int(digit, 16) for digit in member[1:]]
-        elif re.fullmatch(r"[xyzw]+|[rgba]+", member):
-            letters = "xyzw" if member[0] in "xyzw" else "rgba"
-            indices = [letters.index(letter) for letter in member]
-        else:
+        try:
+            indices = selected_components(str(expression.member), width)
+        except OpenCLVectorComponentUnsupportedError:
+            # The selection itself is refused where it is written.
             return None
-        if max(indices) >= width or len(indices) > 4:
+        if indices is None or None in indices or len(indices) > 4:
             return None
         return element if len(indices) == 1 else f"vec{len(indices)}<{element}>"
 

@@ -306,6 +306,8 @@ MOJO_SCALAR_DTYPES = {
     "uint64_t": "DType.uint64",
     "ulong": "DType.uint64",
     "bool": "DType.bool",
+    "uchar": "DType.uint8",
+    "char": "DType.int8",
 }
 MOJO_RESOURCE_TYPE_MAPPING = {
     "sampler1D": "Texture1D",

@@ -12,7 +12,7 @@ Each entry defines a function of the CUDA Math API with the arithmetic of the on
 - ``cyl_bessel_i0f`` and ``cyl_bessel_i1f`` are the approximations 9.8.1 to 9.8.4 of Abramowitz and Stegun;
 - ``jnf`` uses the recurrence of the Bessel functions, upwards while the order is below the argument and downwards from a
   higher order (J. Miller's method) otherwise. ``ynf`` uses it upwards, where it is stable;
-- ``__mulhi`` and its variants call CrossGL's ``mulhi``, with operands of the types that the names give;
+- ``__mul64hi`` and ``__umul64hi`` call CrossGL's ``mulhi``, with operands of the types that the names give;
 - ``__fns`` is the loop that the PTX manual gives for its ``fns`` instruction.
 """
 
@@ -164,16 +164,6 @@ def _modified_bessel(centre, tail, sign):
 _FUNCTIONS = {
     "rcbrtf": ("float", "float x", "return 1.0f / cbrtf(x);"),
     "rcbrt": ("double", "double x", "return 1.0 / cbrt(x);"),
-    "sincospif": (
-        "void",
-        "float x, float* s, float* c",
-        "*s = sinpif(x); *c = cospif(x);",
-    ),
-    "sincospi": (
-        "void",
-        "double x, double* s, double* c",
-        "*s = sinpi(x); *c = cospi(x);",
-    ),
     "erfinvf": (
         "float",
         "float x",
@@ -252,12 +242,6 @@ _FUNCTIONS = {
         "for (; at >= 0 && at < 32; at += step) { if (((mask >> at) & 1u) != 0u) { left -= 1; "
         "if (left == 0) return (unsigned int)at; } } return 0xffffffffu;",
     ),
-    "__mulhi": ("int", "int a, int b", "return mulhi(a, b);"),
-    "__umulhi": (
-        "unsigned int",
-        "unsigned int a, unsigned int b",
-        "return mulhi(a, b);",
-    ),
     "__mul64hi": (
         "long long int",
         "long long int a, long long int b",
@@ -267,24 +251,6 @@ _FUNCTIONS = {
         "unsigned long long int",
         "unsigned long long int a, unsigned long long int b",
         "return mulhi(a, b);",
-    ),
-    "__popcll": (
-        "int",
-        "unsigned long long int x",
-        "return __popc((unsigned int)x) + __popc((unsigned int)(x >> 32));",
-    ),
-    "__ffsll": (
-        "int",
-        "long long int x",
-        "unsigned long long int u = (unsigned long long int)x; unsigned int low = (unsigned int)u; "
-        "unsigned int high = (unsigned int)(u >> 32); "
-        "return low != 0u ? __ffs((int)low) : (high != 0u ? 32 + __ffs((int)high) : 0);",
-    ),
-    "__brevll": (
-        "unsigned long long int",
-        "unsigned long long int x",
-        "return ((unsigned long long int)__brev((unsigned int)x) << 32) "
-        "| (unsigned long long int)__brev((unsigned int)(x >> 32));",
     ),
 }
 for _stem, _parts in _BOTH.items():

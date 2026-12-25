@@ -412,6 +412,10 @@ class CudaImportIntrinsicMixin:
             return f"({left} * {right})"
         if function_name == "__umul24" and len(args) == 2:
             return f"(({args[0]} & 0x00ffffffu) * ({args[1]} & 0x00ffffffu))"
+        if function_name == "__mulhi" and len(args) == 2:
+            return f"i32((i64({args[0]}) * i64({args[1]})) >> 32)"
+        if function_name == "__umulhi" and len(args) == 2:
+            return f"u32((u64({args[0]}) * u64({args[1]})) >> 32u)"
         if function_name == "__dp4a" and len(args) == 3:
             if self.is_unsigned_operand(args[0]):
                 return f"dot4add_u8packed({', '.join(args)})"

@@ -75,6 +75,7 @@ _SPECIAL = f"cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder logb {_PART
 _BESSEL = "j0 j1 y0 y1"
 _LONG_BITS = "doubleBitsToLong longBitsToDouble"
 _WORD_PAIRS = "packDouble2x32 unpackDouble2x32"
+_WIDE_BITS = "findLSB.64 findMSB.64 bitfieldReverse.64"
 _ARC = "asinpi acospi atanpi atan2pi"
 _HALF_CASTS = "asuint16 asint16 asfloat16"
 _LONG_BITS_VECTORS = "doubleBitsToLong.v longBitsToDouble.v"
@@ -85,7 +86,8 @@ def _names(text):
     return frozenset(text.split())
 
 
-# Target -> the functions it lacks. ``.v`` stands for the calls with vector operands only.
+# Target -> the functions it lacks. ``.v`` stands for the calls with vector operands only,
+# and ``.64`` for those with 64-bit integers.
 MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
@@ -118,6 +120,9 @@ MISSING = {
 
 for _target in ("mojo", "opencl", "rust"):
     MISSING[_target] |= {"fabs"}
+for _target in ("metal", "mojo", "opengl", "rust", "vulkan"):
+    MISSING[_target] |= _names(f"bitCount.64 {_WIDE_BITS}")
+MISSING["opencl"] |= _names(_WIDE_BITS)
 for _target in MISSING:
     if _target != "metal":
         MISSING[_target] |= _names(_METAL)
@@ -281,6 +286,42 @@ _COMPONENTS = {
     bits = ((bits >> 8u) & 0x00FF00FFu) | ((bits & 0x00FF00FFu) << 8u);
     return T((bits >> 16u) | (bits << 16u));""",
     ),
+    "bitCount.64": (
+        "w",
+        "I",
+        "T x",
+        "return int(bitCount(uint(x))) + int(bitCount(uint(uint64_t(x) >> 32u)));",
+    ),
+    "findLSB.64": (
+        "w",
+        "I",
+        "T x",
+        """
+    uint64_t bits = uint64_t(x);
+    uint64_t below = (bits & (~bits + uint64_t(1))) - uint64_t(1);
+    return x == T(0) ? -1 : int(bitCount(uint(below))) + int(bitCount(uint(below >> 32u)));""",
+    ),
+    "findMSB.64": (
+        "w",
+        "I",
+        "T x",
+        """
+    uint64_t folded = $FOLDED;
+    uint high = uint(folded >> 32u);
+    uint bits = high != 0u ? high : uint(folded);
+    bits = bits | (bits >> 1u);
+    bits = bits | (bits >> 2u);
+    bits = bits | (bits >> 4u);
+    bits = bits | (bits >> 8u);
+    bits = bits | (bits >> 16u);
+    return int(bitCount(bits)) + (high != 0u ? 31 : -1);""",
+    ),
+    "bitfieldReverse.64": (
+        "w",
+        "T",
+        "T x",
+        "return T((uint64_t({p}reversed_word(uint(x))) << 32u) | uint64_t({p}reversed_word(uint(uint64_t(x) >> 32u))));",
+    ),
     "bitfieldExtract": (
         "iu",
         "T",
@@ -421,6 +462,15 @@ _SHARED_FUNCTIONS = {
     **CORE_FUNCTIONS,
     "half_bits": _HALF_BITS,
     "half_value": _HALF_VALUE,
+    "reversed_word": (
+        """uint {p}reversed_word(uint x) {
+    uint bits = ((x >> 1u) & 0x55555555u) | ((x & 0x55555555u) << 1u);
+    bits = ((bits >> 2u) & 0x33333333u) | ((bits & 0x33333333u) << 2u);
+    bits = ((bits >> 4u) & 0x0F0F0F0Fu) | ((bits & 0x0F0F0F0Fu) << 4u);
+    bits = ((bits >> 8u) & 0x00FF00FFu) | ((bits & 0x00FF00FFu) << 8u);
+    return (bits >> 16u) | (bits << 16u);
+}"""
+    ),
 }
 
 
@@ -486,6 +536,7 @@ _SCALAR_SPELLINGS = {
     ("f", 64): "double",
     ("i", 32): "int",
     ("i", 64): "int64_t",
+    ("u", 64): "uint64_t",
     ("u", 16): "uint16_t",
     ("i", 16): "int16_t",
     ("u", 32): "uint",
@@ -497,6 +548,7 @@ _VECTOR_SPELLINGS = {
     ("f", 64): "dvec",
     ("i", 32): "ivec",
     ("i", 64): "i64vec",
+    ("u", 64): "u64vec",
     ("u", 16): "u16vec",
     ("i", 16): "i16vec",
     ("u", 32): "uvec",
@@ -554,8 +606,12 @@ def _component_definitions(name, value):
     prefix = _WRITING_PREFIX if "out " in parameters else PREFIX
     helper = f"{prefix}{name.replace('.', '_')}_{value.kind}{value.bits}"
     scalar = value_spelling(value.scalar)
-    if name == "findMSB":
-        folded = "uint(x < 0 ? ~x : x)" if value.kind == "i" else "x"
+    if name.startswith("findMSB"):
+        folded = "x"
+        if value.kind == "i":
+            word = "uint64_t" if value.bits == 64 else "uint"
+            zero = "int64_t(0)" if value.bits == 64 else "0"
+            folded = f"{word}(x < {zero} ? ~x : x)"
         body = body.replace("$FOLDED", folded)
     # A zero result keeps the sign of ``x``, from the bits, which no compiler folds as it does ``x * 0.0``.
     body = re.sub(
@@ -694,6 +750,8 @@ def parsed_function(text):
 def _takes(kinds, value):
     if kinds == "n16":
         return value.kind in "iu" and value.bits == 16
+    if kinds == "w":
+        return value.kind in "iu" and value.bits == 64
     if kinds[1:].isdigit():
         return value.scalar == HubType(kinds[0], int(kinds[1:]))
     if value.kind not in kinds:
@@ -719,7 +777,7 @@ class _Calls(ScopedWalker):
         name = call_name(node)
         if name in self.user_names:
             return
-        if not {name, f"{name}.v", f"{name}.b"} & self.missing:
+        if not {name, *(f"{name}.{form}" for form in ("v", "b", "64"))} & self.missing:
             return
         arguments = list(node.arguments or [])
         types = [self.scope.infer(argument) for argument in arguments]
@@ -729,6 +787,8 @@ class _Calls(ScopedWalker):
             name = "mix.b" if types[-1].kind == "b" else name
         if f"{name}.v" in _COMPONENTS and f"{name}.v" in self.missing:
             name = f"{name}.v" if types[0].lanes > 1 else name
+        if f"{name}.64" in self.missing and types[0].bits == 64:
+            name = f"{name}.64"
         if name not in self.missing and not (
             f"{name}.v" in self.missing and any(value.lanes > 1 for value in types)
         ):
