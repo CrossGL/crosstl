@@ -42,6 +42,7 @@ SCALAR_BUILTINS = frozenset(
         "sample_index",
         "primitive_index",
         "draw_index",
+        "view_index",
         "subgroup_size",
         "subgroup_invocation_id",
         "num_subgroups",

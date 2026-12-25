@@ -31,11 +31,13 @@ shader main {
         vec2 texCoord @ TEXCOORD0;
     };
     struct VSOutput {
+        vec4 position @ gl_Position;
         vec4 color @ COLOR;
     };
     vertex {
         VSOutput main(VSInput input) {
             VSOutput output;
+            output.position = vec4(input.texCoord, 0.0, 1.0);
             output.color = vec4(input.texCoord, 0.0, 1.0);
             return output;
         }

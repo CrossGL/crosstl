@@ -402,8 +402,9 @@ void main(uint3 id : SV_DispatchThreadID) { outp[id.x] = outp[id.x] * scale + bi
 
 @pytest.mark.parametrize("layout", ["std140", "scalar"])
 def test_slang_refuses_a_push_constant_block_with_another_layout(tmp_path, layout):
+    source = LAYOUT_CBUFFER.replace("float scale;", "float list[2]; float scale;")
     with pytest.raises(PushConstantBlockError) as raised:
-        _translate(tmp_path, LAYOUT_CBUFFER % layout, "slang")
+        _translate(tmp_path, source % layout, "slang")
     assert (
         raised.value.code == "project.translate.slang-push-constant-block-unsupported"
     )

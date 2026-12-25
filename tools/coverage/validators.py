@@ -655,14 +655,16 @@ def naga_source(source: str) -> str:
 
 
 # The extensions of wgpu, which only naga compiles. A module that enables one says so in its first lines, so Tint would
-# report nothing but the unknown name.
-_NAGA_EXTENSION = re.compile(r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;", re.M)
+# report nothing but the unknown name. naga's view index needs no directive.
+_NAGA_EXTENSION = re.compile(
+    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)", re.M
+)
 
 
 def _wgsl(name: str, source: str, scratch: str) -> Verdict:
     """Check WGSL with naga, and then with Tint where it is installed (the coverage run requires both).
 
-    A module that enables an extension of wgpu is checked with naga alone.
+    A module that uses an extension of wgpu is checked with naga alone.
     """
     folder = Path(scratch, "naga")
     folder.mkdir()
