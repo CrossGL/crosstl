@@ -493,7 +493,10 @@ class PointerLowering:
         members = self.several.get((id(info.function), name))
         if members is None or place is None:
             return place
-        return self._one_of(instance, place, members)
+        shared = self._one_of(instance, place, members)
+        if not set(_members(place)) <= set(members):
+            raise _OneOfSeveral(info.function, name, {*members, *_members(place)})
+        return shared
 
     def _null(self, place):
         """The null pointer among the pointers to ``place``'s memories."""

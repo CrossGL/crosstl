@@ -127,6 +127,30 @@ class MetalStructuredBufferMixin:
             next_binding += 1
         return snapshots
 
+    def standard_array_of_pointers(self, var):
+        """Whether ``var`` is an ``array<device T*, N>`` or a reference to one, of any number of dimensions."""
+        declared = self.resolve_type_alias(getattr(var, "vtype", None))
+        element = self.reference_element_type(declared) or declared
+        parts = self.metal_array_type_parts(element)
+        while parts is not None:
+            element = self.resolve_type_alias(parts[0])
+            parts = self.metal_array_type_parts(element)
+            if parts is None:
+                return element.rstrip().endswith("*")
+        return False
+
+    def refuse_buffer_pointer_array(self, var):
+        """Raise for ``array<device T*, N> p [[buffer(0)]]``, which Metal has in argument buffers only."""
+        dimensions = list(getattr(var, "array_sizes", None) or [])
+        pointers = str(getattr(var, "vtype", "") or "").rstrip().endswith("*")
+        if self.standard_array_of_pointers(var) or (dimensions and pointers):
+            raise MetalStageEntryArrayResourceError(
+                getattr(var, "name", None),
+                dimensions,
+                "a buffer argument holds one pointer, and only an argument buffer holds an array of them",
+                getattr(var, "source_location", None),
+            )
+
     def structured_buffer_element_source_type(self, var):
         """The Metal element type of a buffer resource declaration that becomes a structured buffer."""
         if not (
@@ -134,6 +158,7 @@ class MetalStructuredBufferMixin:
             or id(var) in self.current_stage_entry_resource_parameter_ids
         ):
             return None
+        self.refuse_buffer_pointer_array(var)
 
         qualifiers = set(self.effective_declaration_qualifiers(var))
         if not qualifiers.intersection({"device", "constant"}):

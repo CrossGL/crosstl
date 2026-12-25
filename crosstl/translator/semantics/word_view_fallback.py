@@ -74,7 +74,7 @@ _SPIRV_POINTER_FEATURES = frozenset(
 )
 _SPIRV_POINTER_REFUSAL = re.compile(
     r"requires a storage buffer argument for parameter|^Unknown variable nullptr$"
-    r"|^Unknown type [^,]*\*, using"
+    r"|^Unknown type [^,]*\*, using|^cannot point SPIR-V pointer \S+ into another resource"
 )
 
 

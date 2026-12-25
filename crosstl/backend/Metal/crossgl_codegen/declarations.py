@@ -409,6 +409,9 @@ class MetalDeclarationMixin:
         if self.structured_buffer_pointer_type(var):
             return ""
 
+        if self.standard_array_of_pointers(var):
+            # The pointers' own type names the memory they point into, not where the array itself is.
+            return ""
         qualifiers = self.effective_declaration_qualifiers(var)
         address_spaces = []
         for qualifier in (
@@ -641,6 +644,10 @@ class MetalDeclarationMixin:
                 else (mapped_type, "")
             )
             type_str = f"{element_base}{type_array_suffix}{element_suffix}"
+            pointers, dimensions = split_array_type_suffix(type_str)
+            if dimensions and pointers.rstrip().endswith("*"):
+                # ``array<device T*, N> p`` declares what ``device T* p[N]`` does.
+                type_str, name_array_suffix = pointers, dimensions
         address_space = self.address_space_qualifier_prefix(var)
         qualifiers = set(self.effective_declaration_qualifiers(var))
         alias_name = str(getattr(var, "vtype", ""))
@@ -731,6 +738,7 @@ class MetalDeclarationMixin:
             )
             and lowered_buffer_type is None
             and address_space.strip() != "constant"
+            and not self.standard_array_of_pointers(var)
             else ""
         )
         semantic = (
@@ -971,6 +979,8 @@ class MetalDeclarationMixin:
             return f"inout {declaration}"
         if is_reference and is_readonly_reference:
             declaration = re.sub(r"(?<=\S)&(?=\s)", "", declaration, count=1)
+            if self.standard_array_of_pointers(var):
+                return declaration  # ``const`` elements would point to other types than the argument's.
             return f"in {declaration}"
         if self.writable_c_array_parameter(var, semantic_context):
             return f"inout {declaration}"
@@ -1022,7 +1032,8 @@ class MetalDeclarationMixin:
 
         raw_type = str(getattr(var, "vtype", "")).strip()
         if raw_type.endswith("*"):
-            return False
+            # ``device T* p[2]`` is a pointer to the caller's pointers; ``const`` ones cannot be replaced.
+            return "const" not in (getattr(var, "indirection_qualifiers", None) or ())
 
         qualifiers = {
             str(qualifier).lower() for qualifier in getattr(var, "qualifiers", []) or []
