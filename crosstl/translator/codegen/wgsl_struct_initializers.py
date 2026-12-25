@@ -30,6 +30,7 @@ from .wgsl_clip_distances import scalar_clip_distance_value
 __all__ = [
     "WGSLStructInitializerError",
     "wgsl_converted_value",
+    "wgsl_same_lanes",
     "wgsl_struct_array_initializer",
     "wgsl_struct_initializer",
 ]
@@ -155,12 +156,17 @@ def _lanes(codegen, vtype):
     return 1 if codegen.scalar_type_name(vtype) is not None else None
 
 
+def wgsl_same_lanes(codegen, source_type, target_type):
+    """Whether both are scalars, or vectors with the same number of components, so one converts to the other."""
+    lanes = _lanes(codegen, target_type)
+    return lanes is not None and lanes == _lanes(codegen, source_type)
+
+
 def wgsl_converted_value(codegen, value, member_type):
     """Return WGSL for ``value`` converted to ``member_type``, the member, component or column it initializes."""
     if not isinstance(value, ArrayLiteralNode):
-        lanes = _lanes(codegen, member_type)
         source_type = codegen.expression_type(value)
-        if lanes is not None and lanes == _lanes(codegen, source_type):
+        if wgsl_same_lanes(codegen, source_type, member_type):
             member = codegen.type_name_string(member_type)
             if codegen.type_name_string(source_type) != member:
                 rendered = codegen.generate_expression(value)

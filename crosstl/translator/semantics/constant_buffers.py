@@ -30,6 +30,7 @@ __all__ = [
     "BLOCK_ARRAY_FLAG",
     "LOWERED_FLAG",
     "constant_buffer_element",
+    "declare_uniform_constant_buffers",
     "is_constant_buffer_array",
     "is_lowered_constant_buffer",
     "lower_constant_buffer_resources",
@@ -38,6 +39,10 @@ __all__ = [
 # Python attributes of a lowered declaration: it was a constant buffer, and it declares one descriptor per element.
 LOWERED_FLAG = "lowered_constant_buffer"
 BLOCK_ARRAY_FLAG = "constant_buffer_descriptor_array"
+# Targets without a constant buffer type, whose generators declare a uniform of a structure type.
+_UNIFORM_TARGETS = frozenset({"cuda", "hip", "mojo", "opencl", "rust"})
+# C++ targets, where the host fills one variable and an array of buffers is an array of structures.
+_ARRAY_TARGETS = frozenset({"cuda", "hip"})
 
 
 def constant_buffer_element(type_node):
@@ -141,3 +146,23 @@ def lower_constant_buffer_resources(ast, refuse=None, *, block_arrays=False):
     if stages_changed:
         result.stages = lowered_stages
     return result
+
+
+def declare_uniform_constant_buffers(program, target):
+    """Declare the constant buffers of ``program`` as uniforms, in place, where ``target`` has no type for them."""
+    from .hub_types import iter_functions  # hub_types imports this module.
+
+    target = str(target or "").lower()
+    if target not in _UNIFORM_TARGETS:
+        return
+    lowered = lower_constant_buffer_resources(
+        program, block_arrays=target in _ARRAY_TARGETS
+    )
+    if lowered is not program:
+        program.global_variables = lowered.global_variables
+        program.stages = lowered.stages
+    for function in iter_functions(program):
+        for parameter in function.parameters or []:
+            element = constant_buffer_element(parameter.param_type)
+            if element is not None:
+                parameter.param_type = element

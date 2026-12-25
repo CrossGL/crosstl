@@ -11,6 +11,7 @@ from ..ast import (
     FunctionType,
     GenericParameterNode,
     IdentifierNode,
+    LiteralNode,
     MatrixType,
     MemberAccessNode,
     PointerType,
@@ -430,6 +431,15 @@ class ParserTypeArgumentMixin:
                 "Expected ',' or '>' after generic argument, "
                 f"got {self.current_token[0]} '{self.current_token[1]}'"
             )
+        if (
+            isinstance(argument, UnaryOpNode)
+            and argument.operator == "-"
+            and isinstance(argument.operand, LiteralNode)
+            and type(argument.operand.value) is int
+        ):
+            # `Int<-3>`: one value, so that the type has one name.
+            argument.operand.value = -argument.operand.value
+            return argument.operand
         return argument
 
     def current_token_starts_qualified_identifier(self):

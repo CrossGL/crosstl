@@ -4,15 +4,17 @@ The interface reads them from the kernel, the request encodes them as the worker
 portable request parser (``--validate``) accepts every request the harness writes and refuses malformed views.
 """
 
+import os
 import shutil
 import struct
 
+import numpy as np
 import pytest
 
 from . import directx_resources, native
 from .interface import InterfaceChanged, interface
 from .process import run
-from .runtimes import REPOSITORY
+from .runtimes import REPOSITORY, RUNTIMES, provision
 
 SHADER = b"DXBC" + bytes(60)
 _BUFFERS = (
@@ -124,18 +126,44 @@ def test_contents_fill_every_texel_and_differ_between_resources(tmp_path):
         ),
     )["extras"]
     cubes, volume, line, queue = found
-    assert len(directx_resources.contents(cubes)) == 16 * 4 * 4 * 12
-    assert len(directx_resources.contents(volume)) == 8 * 4 * 4 * 4
+    assert len(directx_resources.contents(cubes)) == 16 * (4 * 4 + 2 * 2) * 12
+    assert len(directx_resources.contents(volume)) == 8 * (4 * 4 * 4 + 2 * 2 * 2)
     assert len(directx_resources.contents(line)) == 4 * 64
     words = struct.unpack("<128f", directx_resources.contents(queue))
     # Every element of a consume buffer is the same, so the order threads consume in does not matter.
     assert words[0::2] == (words[0],) * 64 and words[1::2] == (words[1],) * 64
-    texels = struct.unpack("<768f", directx_resources.contents(cubes))
+    texels = struct.unpack("<960f", directx_resources.contents(cubes))
     assert all(texels) and len(set(texels)) > 200
     assert volume["ordinal"] == 1
     assert directx_resources.contents(volume) != directx_resources.contents(
         dict(volume, ordinal=0)
     )
+
+
+def test_the_second_level_differs_at_every_coordinate(tmp_path):
+    declared = {
+        "Texture1D<uint4>": (1, 64),
+        "Texture1DArray<uint4>": (2, 64),
+        "Texture2D<uint4>": (1, 4, 4),
+        "Texture2DArray<uint4>": (2, 4, 4),
+        "TextureCubeArray<uint4>": (12, 4, 4),
+    }
+    for kind, (layers, *side) in declared.items():
+        [record] = _interface(tmp_path, _kernel(f"{kind} tex : register(t1);\n"))[
+            "extras"
+        ]
+        texels = np.frombuffer(directx_resources.contents(record), "<u4")
+        # Direct3D orders the subresources by array slice, then by level.
+        slices = texels.reshape(layers, -1, 4)
+        full = slices[:, : np.prod(side)].reshape(layers, *side, 4)
+        half = slices[:, np.prod(side) :].reshape(layers, *(n // 2 for n in side), 4)
+        for axis in range(1, 1 + len(side)):
+            half = half.repeat(2, axis)
+        assert full.shape == half.shape and (full != half).all(), kind
+    [record] = _interface(tmp_path, _kernel("RWTexture2D<uint4> img : register(u2);"))[
+        "extras"
+    ]
+    assert record["levels"] == 1 and len(directx_resources.contents(record)) == 256
 
 
 def test_a_comparison_sampler_makes_float_textures_single_channel(tmp_path):
@@ -301,6 +329,19 @@ def _view(kind, slot, allocation, stride, length, *trailer):
             [_view(1 | 8, 0, 0, 0, 256, 0, 0, 0, 0, 0, 0, 0, 7)],
             "invalid view extension",
         ),
+        # Two levels of a 4 x 4 texture hold 20 texels, and it has no more than three.
+        (
+            [_view(1 | 8, 0, 0, 0, 256, 2, 16, 3, 4, 4, 1, 0, 2)],
+            "length does not match",
+        ),
+        (
+            [_view(1 | 8, 0, 0, 0, 352, 2, 16, 3, 4, 4, 1, 0, 4)],
+            "invalid texture mip levels",
+        ),
+        (
+            [_view(2 | 8, 0, 0, 0, 320, 2, 16, 3, 4, 4, 1, 0, 2)],
+            "invalid texture mip levels",
+        ),
     ],
 )
 def test_the_worker_refuses_malformed_resource_views(tmp_path, views, message):
@@ -310,3 +351,49 @@ def test_the_worker_refuses_malformed_resource_views(tmp_path, views, message):
     checked = run([worker, request, "--validate"])
     assert checked.status != "accepted"
     assert message in checked.log
+
+
+_LEVELS_READ = "outp[id.x] = tex.SampleLevel(smp, float2(fin[id.x], 0.5), 1.0);"
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="set CROSSTL_CONFORMANCE_NATIVE=1 to execute on native runtimes",
+)
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (_LEVELS_READ, "supported"),
+        (_LEVELS_READ.replace("1.0)", "0.0)"), "wrong"),
+        (
+            "outp[id.x] = tex.Load(int3(int(frac(fin[id.x]) * 2.0), 1, 1));",
+            "supported",
+        ),
+    ],
+    ids=["same", "other-level", "load"],
+)
+def test_coverage_compares_the_levels_of_textures_on_warp(body, expected):
+    from tools.coverage import execution
+    from tools.coverage.model import Feature, Result
+
+    runtime = RUNTIMES["d3d12-warp"]
+    provided = provision(runtime)
+    if not provided.available:
+        pytest.skip(provided.reason)
+    textures = (
+        "Texture2D<float4> tex : register(t0);\nSamplerState smp : register(s0);\n"
+    )
+    sources = (_kernel(textures, _LEVELS_READ), _kernel(textures, body))
+    [result], used = execution.run(
+        [
+            Result(
+                Feature("hlsl", "construct", "sampled-texture", None),
+                "output",
+                "supported",
+                sources=sources,
+            )
+        ],
+        runtimes=runtime.id,
+    )
+    assert used == [runtime.id]
+    assert result.outcome == expected, result

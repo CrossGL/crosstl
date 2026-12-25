@@ -7,6 +7,7 @@ from ..ast import (
     ArrayLiteralNode,
     BinaryOpNode,
     BlockNode,
+    CommaExpressionNode,
     ConstructorNode,
     FunctionCallNode,
     IdentifierNode,
@@ -22,6 +23,7 @@ from ..ast import (
     WaveOpNode,
 )
 from .rust_gpu_ray_queries import (
+    rust_gpu_ray_query_column_type,
     rust_gpu_ray_query_constant,
     rust_gpu_ray_query_result_type,
 )
@@ -91,7 +93,12 @@ class RustResultTypeMixin:
         if isinstance(expr, float):
             return "float"
         if isinstance(expr, ArrayAccessNode):
-            return self.array_access_element_type(expr)
+            column_type = rust_gpu_ray_query_column_type(
+                self,
+                getattr(expr, "array_expr", None),
+                getattr(expr, "index_expr", None),
+            )
+            return column_type or self.array_access_element_type(expr)
         if isinstance(expr, (IdentifierNode, VariableNode)):
             name = self.get_expression_name(expr)
             variable_type = self.variable_types.get(name)
@@ -116,6 +123,8 @@ class RustResultTypeMixin:
             if isinstance(expr.value, int):
                 return "int"
             return None
+        if isinstance(expr, CommaExpressionNode):
+            return self.expression_result_type(expr.expressions[-1])
         if isinstance(expr, BlockNode):
             return self.block_expression_result_type(expr)
         if isinstance(expr, ArrayLiteralNode):

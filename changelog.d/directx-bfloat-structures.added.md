@@ -1,0 +1,1 @@
+HLSL output stores `bfloat` vectors, and structures and arrays that hold `bfloat` values, in 16-bit buffer elements, and keeps them in threadgroup memory. It refused them before, and read a constant `bfloat3` as 32-bit lanes.

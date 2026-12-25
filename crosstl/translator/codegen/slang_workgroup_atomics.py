@@ -7,7 +7,7 @@ writes ``InterlockedAdd(target, value, original)``, which stores that value in
 an ``original`` output. A statement keeps the call; any other use declares an
 ``original`` temporary in the enclosing statement's prelude and reads it.
 
-Only ``int`` and ``uint`` scalars, and elements of arrays of them, have Slang
+Only ``int``, ``uint`` and ``float`` scalars, and elements of arrays of them, have Slang
 ``Interlocked*`` operations; atomics on other workgroup values are refused.
 """
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from ..ast import ArrayAccessNode, ArrayNode, IdentifierNode, VariableNode
 from .ast_walk import walk_ast_values
+from .slang_structured_atomics import FLOAT_ATOMICS
 
 __all__ = ["SlangWorkgroupAtomics", "workgroup_variable_names"]
 
@@ -90,7 +91,9 @@ class SlangWorkgroupAtomics:
                 f"takes a target and {value_count} value(s), not {len(args) - 1}",
             )
         element_type = self.element_type(args[0])
-        if element_type not in {"int", "uint"}:
+        if element_type not in {"int", "uint"} and not (
+            element_type == "float" and func_name in FLOAT_ATOMICS
+        ):
             return self.refuse(
                 func_name,
                 f"needs an int or uint target, not '{element_type or 'an aggregate'}'",

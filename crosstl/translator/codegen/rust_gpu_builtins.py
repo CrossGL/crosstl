@@ -264,17 +264,21 @@ def _vector_call(name, shapes, values):
     floating = scalars <= _FLOATS and len(scalars) == 1
     integral = len(scalars) == 1 and scalars <= _SIGNED | _UNSIGNED
     boolean = scalars == {"bool"}
+    every_vector = all(size for _scalar, size in shapes)
     if boolean:
         if name in {"any", "all"} and len(values) == 1:
             return _method(values[0], name)
         if name == "not" and len(values) == 1:
             return f"(!({values[0]}))"
+        if name in {"equal", "notEqual"} and len(values) == 2 and every_vector:
+            # glam compares numeric vectors lane by lane, and boolean ones only as a whole.
+            different = f"(({values[0]}) ^ ({values[1]}))"
+            return different if name == "notEqual" else f"(!{different})"
         return None
     if integral and name not in _INTEGER_VECTOR_METHODS:
         return None
     if not (floating or integral):
         return None
-    every_vector = all(size for _scalar, size in shapes)
     if len(values) == 1 and name in _GLAM_UNARY:
         return _method(values[0], _GLAM_UNARY[name])
     if len(values) == 2 and name in _GLAM_BINARY and every_vector:

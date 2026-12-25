@@ -4,11 +4,11 @@ A Metal helper that takes ``thread float*`` may be called with ``x[r]`` for a lo
 decays to a pointer to its first element. DirectX and OpenGL lower private pointer parameters to ``inout`` arrays with
 a base offset, and both refused such calls with ``missing-view-backing`` because only whole local arrays could back a
 view. The row is now passed in place as an ``inout`` array of its own extent, and views into the row add their
-offset. A side-effecting row index, a view past the end of the row and two views of one array in one call (whose
-``inout`` copies would lose each other's writes) fail closed.
+offset. A view past the end of the row fails closed.
 """
 
 import re
+import struct
 
 import pytest
 
@@ -28,6 +28,7 @@ from crosstl.translator.codegen.private_array_rows import (
     array_row_shape,
     array_row_view,
 )
+from tests.test_translator.test_memory_views import _results
 from tests.test_translator.test_metal_builtin_ownership import _compile
 
 PRELUDE = """#include <metal_stdlib>
@@ -143,32 +144,35 @@ def test_innermost_rows_of_higher_rank_arrays_pass_in_place(tmp_path, target):
 
 
 @pytest.mark.parametrize(("target", "error_type"), TARGETS)
-@pytest.mark.parametrize(
-    "body, reason",
-    (
-        (
-            "float x[2][2]; bump_two(&x[gid % 2][1]); out[0] = x[0][0];",
-            "view-out-of-bounds",
-        ),
-        (
-            "float x[2][2]; pair(x[gid % 2], x[0]); out[0] = x[0][0];",
-            "aliased-view-backing",
-        ),
-        (
-            "float x[2][2]; pair(x[0], &x[0][1]); out[0] = x[0][0];",
-            "aliased-view-backing",
-        ),
-        (
-            "float x[4][2]; uint r = gid; mix_pair(x[r++ % 4]); out[0] = x[0][0];",
-            "side-effecting-view-offset",
-        ),
-    ),
-)
-def test_unsafe_row_views_fail_closed(tmp_path, target, error_type, body, reason):
+def test_a_row_view_past_its_row_is_refused(tmp_path, target, error_type):
     kernel = (
         "kernel void run(device float* out [[buffer(0)]], "
-        f"uint gid [[thread_position_in_grid]]) {{ {body} }}\n"
+        "uint gid [[thread_position_in_grid]]) "
+        "{ float x[2][2]; bump_two(&x[gid % 2][1]); out[0] = x[0][0]; }\n"
     )
     with pytest.raises(error_type) as error:
         _translate(tmp_path, kernel, target)
-    assert error.value.reason == reason
+    assert error.value.reason == "view-out-of-bounds"
+
+
+ALIASED_ROWS = """
+kernel void run(device float* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {
+    float x[2][2] = {{0.0f, 0.0f}, {0.0f, 0.0f}};
+    pair(x[gid % 2], x[0]);
+    out[0] = x[0][0];
+    pair(x[0], &x[0][1]);
+    out[1] = x[0][0] * 10.0f + x[0][1];
+    float y[4][2] = {{1.0f, 2.0f}, {3.0f, 5.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}};
+    uint r = gid + 1;
+    mix_pair(y[r++ % 4]);
+    out[2] = y[1][0] * 100.0f + y[1][1] * 10.0f + float(r);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+def test_rows_of_one_array_and_row_indices_with_side_effects(tmp_path, target):
+    """Two views of one array share it, since ``inout`` parameters are copies, and ``r++`` runs once."""
+    source = PRELUDE + ALIASED_ROWS
+    (out,) = _results(tmp_path, target, source, ".metal", [[0] * 3])
+    assert struct.unpack("<3f", struct.pack("<3I", *out)) == (2.0, 12.0, 782.0)

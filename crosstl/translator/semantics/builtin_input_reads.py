@@ -58,6 +58,10 @@ so a helper that reads it takes it as a trailing parameter, and the entry point 
 MSL delivers the threadgroup size and the SIMD-group values only as kernel parameters, and WGSL the subgroup values and
 (as a local the entry point writes) the workgroup size, so for those targets a helper's read of them is passed as well.
 
+A GLSL vertex or fragment shader's inputs import as one structure parameter of the entry point, which helpers read by
+its name, and its outputs as one local structure that helpers write. WGSL output wrote those names in the helper, where
+nothing declares them, and Rust output the second one, so there the structures are passed to the helper as well.
+
 For Metal, :mod:`..codegen.metal_builtin_reads` first writes the built-ins MSL reads with a query (``gl_SamplePosition``
 becomes ``get_sample_position`` of ``gl_SampleID``, which is then passed here) and refuses the ones MSL lacks.
 """
@@ -75,7 +79,7 @@ from .rewrite import child_slots, get_child, set_child
 from .warp import inline_cuda_warp_helpers
 from .wave_lane_inputs import name_wave_lane_inputs
 
-__all__ = ["pass_builtin_inputs"]
+__all__ = ["pass_builtin_inputs", "stage_entries"]
 
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # Targets whose fragment generators bind only gl_FragCoord (HLSL, Metal) or no built-in read by name (the rust-gpu
@@ -132,6 +136,9 @@ _VERTEX_INPUTS = {
     "gl_BaseInstance": "int",
     "gl_DrawID": "int",
 }
+# Vulkan's names. Every generator binds an entry point's read of these, and Metal and Slang output a helper's as well.
+_VULKAN_VERTEX_INPUTS = {"gl_VertexIndex": "int", "gl_InstanceIndex": "int"}
+_VULKAN_VERTEX_TARGETS = _HLSL_TARGETS | {"wgsl", "rust"}
 _STAGE_INPUTS = {
     "fragment": _FRAGMENT_INPUTS,
     "pixel": _FRAGMENT_INPUTS,
@@ -143,6 +150,7 @@ _INPUT_TYPES = {
     **_COMPUTE_INPUTS,
     **_METAL_COMPUTE_INPUTS,
     **_VERTEX_INPUTS,
+    **_VULKAN_VERTEX_INPUTS,
 }
 
 
@@ -152,6 +160,12 @@ _INPUT_TYPES = {
 # ``@workgroup_size`` (``codegen.wgsl_workgroup_size_inputs``), and passes that on. A helper's wave operations that read
 # the lane number or count read them by name first (:mod:`.wave_lane_inputs`).
 _WGSL_COMPUTE_INPUTS = dict(_METAL_COMPUTE_INPUTS)
+# A WGSL fragment shader has these two as well, and no other subgroup value.
+_WGSL_FRAGMENT_INPUTS = {
+    **_FRAGMENT_INPUTS,
+    "gl_SubgroupSize": "uint",
+    "gl_SubgroupInvocationID": "uint",
+}
 
 
 def _stage_inputs(target, kind):
@@ -162,6 +176,10 @@ def _stage_inputs(target, kind):
             return {**_COMPUTE_INPUTS, **_WGSL_COMPUTE_INPUTS}
         if target in _HLSL_TARGETS:
             return {**_COMPUTE_INPUTS, _WORKGROUP_SIZE: _INPUT_TYPES[_WORKGROUP_SIZE]}
+    if kind == "vertex" and target in _VULKAN_VERTEX_TARGETS:
+        return {**_VERTEX_INPUTS, **_VULKAN_VERTEX_INPUTS}
+    if target == "wgsl" and kind in {"fragment", "pixel"}:
+        return _WGSL_FRAGMENT_INPUTS
     return _STAGE_INPUTS.get(kind)
 
 
@@ -174,6 +192,8 @@ _UNSIGNED = frozenset(
         "gl_PrimitiveID",
         "gl_VertexID",
         "gl_InstanceID",
+        "gl_VertexIndex",
+        "gl_InstanceIndex",
         "gl_BaseInstance",
         "gl_DrawID",
         "gl_ShadingRateEXT",
@@ -204,7 +224,7 @@ def _function_stage(function):
     return None
 
 
-def _entries(program):
+def stage_entries(program):
     """``(kind, entry, helpers, stage)`` for each stage block and each function-form stage entry of ``program``."""
     functions = list(getattr(program, "functions", None) or [])
     function_entries = [
@@ -267,25 +287,40 @@ def _walk(node, seen=None):
 
 
 class _NameIndex:
-    """Per function, the names its body declares and the identifiers it reads, each walked once.
+    """Per function, the names its body declares, the identifiers it reads and the functions it calls.
 
     Every stage of a module sees the module's helper functions, so walking them again for each entry point costs
-    entries times module size. :meth:`clear` drops the index after a rewrite changes a function.
+    entries times module size. :meth:`forget` drops the functions a rewrite changed, and :meth:`clear` everything.
     """
 
-    def __init__(self):
+    def __init__(self, program):
+        self.program = program
         self._names = {}
+        self._taken = None
+
+    def taken(self):
+        """The names in use in the program; :func:`_fresh` adds the ones it makes."""
+        if self._taken is None:
+            self._taken = _all_names(self.program)
+        return self._taken
 
     def _entry(self, function):
         key = id(function)
         entry = self._names.get(key)
         if entry is None or entry[0] is not function:
-            identifiers = {
-                node.name
-                for node in _walk(getattr(function, "body", None))
-                if isinstance(node, A.IdentifierNode)
+            declared = {
+                getattr(parameter, "name", None)
+                for parameter in function.parameters or []
             }
-            entry = (function, _declared(function), identifiers)
+            identifiers, calls = set(), set()
+            for node in _walk(getattr(function, "body", None)):
+                if isinstance(node, A.IdentifierNode):
+                    identifiers.add(node.name)
+                elif isinstance(node, A.VariableNode):
+                    declared.add(node.name)
+                elif isinstance(node, A.FunctionCallNode):
+                    calls.add(call_name(node))
+            entry = (function, declared, identifiers, calls)
             self._names[key] = entry
         return entry
 
@@ -295,8 +330,16 @@ class _NameIndex:
     def reads(self, function, names):
         return self._entry(function)[2] & names
 
+    def calls(self, function):
+        return self._entry(function)[3]
+
+    def forget(self, functions):
+        for function in functions:
+            self._names.pop(id(function), None)
+
     def clear(self):
         self._names.clear()
+        self._taken = None
 
 
 def _declared(function):
@@ -407,6 +450,30 @@ def _copy(expression):
     return A.IdentifierNode(expression.name)
 
 
+def _entry_structures(program, entry, program_names, target):
+    """The entry point's structures that a GLSL import's helpers use by name: its inputs and its ``output``.
+
+    The other generators pass them to such a helper themselves, and Rust's passes the inputs.
+    """
+    structs = {struct.name for struct in getattr(program, "structs", None) or []}
+    found = {}
+    if target == "wgsl":
+        for parameter in entry.parameters or []:
+            if getattr(parameter.param_type, "name", None) in structs:
+                found[parameter.name] = A.VariableNode(
+                    parameter.name, parameter.param_type
+                )
+    for node in entry.body.statements:
+        if (
+            isinstance(node, A.VariableNode)
+            and getattr(node.var_type, "name", None) in structs
+        ):
+            found[node.name] = A.VariableNode(
+                node.name, node.var_type, qualifiers=["inout"]
+            )
+    return {name: node for name, node in found.items() if name not in program_names}
+
+
 def _declared_inputs(stage, inputs):
     """The stage's variables that declare one of its built-in inputs, by name."""
     declared = {}
@@ -468,6 +535,8 @@ def _read_sample_mask_word(functions, index, target, program_names):
 def _passes(target, kind, builtin, helper_reads):
     if builtin in _UNBOUND_FRAGMENT_INPUTS:
         return True
+    if builtin in _VULKAN_VERTEX_INPUTS:
+        return builtin in helper_reads
     if kind == "vertex" and target in _FRAGMENT_BINDING_TARGETS:
         # The HLSL and Metal vertex generators bind none of the OpenGL vertex inputs.
         return True
@@ -479,6 +548,15 @@ def _passes(target, kind, builtin, helper_reads):
     if target == "metal" and builtin == "gl_FragCoord":
         return builtin in helper_reads
     return True
+
+
+def _declares_lane_input(entry):
+    """Whether a parameter of ``entry`` is the lane number or count, which WGSL allows once and under one name."""
+    return any(
+        attribute.name in {"gl_SubgroupInvocationID", "gl_SubgroupSize"}
+        for parameter in entry.parameters or []
+        for attribute in getattr(parameter, "attributes", None) or []
+    )
 
 
 def pass_builtin_inputs(program, target, entry_point=None) -> int:
@@ -493,24 +571,29 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     program_names = _program_names(program)
-    index = _NameIndex()
+    index = _NameIndex(program)
     # id(helper) -> {built-in: parameter} for the helpers an earlier stage threaded. A module-scope helper is shared
     # by every stage, so a later stage that reads the same built-in passes it to the parameter already there.
     threaded = {}
     changed = 0
-    for kind, entry, helpers, stage in _entries(program):
+    for kind, entry, helpers, stage in stage_entries(program):
         inputs = _stage_inputs(target, kind)
         if inputs is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue
-        if target == "wgsl" and kind == "compute":
-            for helper in helpers:
-                if name_wave_lane_inputs(helper):
+        if target == "wgsl" and kind in {"compute", "fragment", "pixel"}:
+            named = [entry] if _declares_lane_input(entry) else []
+            for function in [*named, *helpers]:
+                if name_wave_lane_inputs(function):
                     index.clear()
         candidates = set(inputs) - program_names
         if "gl_SampleMaskIn" in candidates:
             _read_sample_mask_word([entry, *helpers], index, target, program_names)
         # gather_stage_interface_variables turns a vertex or fragment stage's declared inputs into parameters.
         declared_inputs = _declared_inputs(stage, inputs) if kind == "compute" else {}
+        if target in {"wgsl", "rust"}:
+            declared_inputs.update(
+                _entry_structures(program, entry, program_names, target)
+            )
         direct = {
             function.name: (
                 index.reads(function, candidates - index.declared(function))
@@ -542,25 +625,29 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
         )
         if not builtins and not declared:
             continue
-        _thread(
+        rewritten = _thread(
             program,
             entry,
             helpers,
             direct,
             (builtins, {name: declared_inputs[name] for name in declared}),
-            _all_names(program),
+            index,
             threaded,
             target,
         )
-        # Threading adds parameters and replaces reads, so later stages see the functions afresh.
-        index.clear()
+        # Threading adds parameters and replaces reads, so later stages see these functions afresh.
+        index.forget(rewritten)
         changed += 1
     return changed
 
 
-def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
-    """Pass ``inputs``, the built-ins and the declared stage inputs ``(builtins, {name: variable})``, as parameters."""
+def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
+    """Pass ``inputs``, the built-ins and the declared stage inputs ``(builtins, {name: variable})``, as parameters.
+
+    Returns the functions it changed.
+    """
     builtins, declared = inputs
+    taken = index.taken()
     hlsl_size_input = _WORKGROUP_SIZE if target in _HLSL_TARGETS else None
     earlier = set(threaded)
     sources, conversions = {}, []
@@ -611,14 +698,7 @@ def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
     }
 
     # The built-ins each helper needs: the ones it reads, and the ones the helpers it calls need.
-    calls = {
-        function.name: {
-            call_name(node)
-            for node in _walk(function.body)
-            if isinstance(node, A.FunctionCallNode)
-        }
-        for function in [entry, *helpers]
-    }
+    calls = {function.name: index.calls(function) for function in helpers}
     needs = {helper.name: set(direct[helper.name]) & set(keys) for helper in helpers}
     changed = True
     while changed:
@@ -641,12 +721,17 @@ def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
             if key in needs[helper.name]:
                 names[key] = _fresh(prefixes[key], taken)
                 helper.parameters = list(helper.parameters or []) + [
-                    A.ParameterNode(names[key], copy.deepcopy(types[key]))
+                    A.ParameterNode(
+                        names[key],
+                        copy.deepcopy(types[key]),
+                        qualifiers=list(getattr(declared.get(key), "qualifiers", ())),
+                    )
                 ]
         parameter_names[helper.name] = names
         if names:
             threaded[id(helper)] = names
 
+    rewritten = [entry]
     for function in [entry, *helpers]:
         if id(function) in earlier:
             # An earlier stage already passes the built-ins through this helper's body and calls.
@@ -659,7 +744,11 @@ def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
                 key: A.IdentifierNode(name)
                 for key, name in parameter_names[function.name].items()
             }
+            if not local:
+                # It reads none of the inputs, and calls no function that takes one.
+                continue
             replaced = local
+            rewritten.append(function)
         for call in [
             node
             for node in _walk(function.body)
@@ -673,3 +762,4 @@ def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
                 # ``args`` aliases ``arguments`` on call nodes.
                 call.arguments = call.args = arguments
         _replace_reads(function, replaced)
+    return rewritten

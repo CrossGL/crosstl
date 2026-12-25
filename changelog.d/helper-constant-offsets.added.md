@@ -1,0 +1,1 @@
+Translate helper functions that take a texel offset as a parameter to HLSL, GLSL, SPIR-V and WGSL when their calls pass constants: each constant gets a copy of the helper, and project reports list the copies as `helperSpecializations`. `texelFetchOffset` takes an offset that varies in every target.

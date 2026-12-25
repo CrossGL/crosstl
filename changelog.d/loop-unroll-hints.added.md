@@ -1,0 +1,1 @@
+CrossGL loops take the hints `@unroll`, `@unroll(4)` and `@loop` (do not unroll). They are read from Metal, HLSL, Slang, GLSL, SPIR-V, CUDA and HIP source, where they were dropped before, and written to every target that has a spelling for them.

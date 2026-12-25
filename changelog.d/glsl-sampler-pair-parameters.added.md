@@ -1,1 +1,0 @@
-GLSL output accepts functions that sample a texture parameter through several samplers, or a module texture through a sampler parameter that callers bind to different samplers: the function takes one combined sampler per pair. A sampler selected at run time now also works through a function's sampler parameter and for an element of a texture array.

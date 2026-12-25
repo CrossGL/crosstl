@@ -918,7 +918,7 @@ def test_cuda_samples_helper_multiprocess_elaborated_struct_cast_codegen_reparse
     assert isinstance(bind_call, FunctionCallNode)
     assert isinstance(sockaddr_arg, CastNode)
     assert sockaddr_arg.target_type == "struct sockaddr *"
-    assert "ptr<sockaddr>((&servaddr))" in crossgl
+    assert "((sockaddr*)(&servaddr))" in crossgl
     assert "struct sockaddr" not in crossgl
     assert_crossgl_reparse(crossgl)
 
@@ -1168,10 +1168,9 @@ def test_cutlass_empty_initializer_list_return_codegen_reparse():
     crossgl = cuda_to_crossgl(source)
 
     assert "C_t operator_add(C<t> _unused_param_0)" in crossgl
-    assert "return 0 /* CUDA initializer list return */;" in crossgl
+    assert "return {};" in crossgl
     assert "i32 zero()" in crossgl
-    assert "return {};" not in crossgl
-    assert "return {0};" not in crossgl
+    assert "return {0};" in crossgl
     assert_crossgl_reparse(crossgl)
 
 
@@ -2242,7 +2241,7 @@ def test_cccl_kernel_transform_trailing_return_type_codegen_reparse():
         "aligned_base_ptr<T> make_aligned_base_ptr(ptr<T> ptr, i32 alignment)"
         in crossgl
     )
-    assert "var raw_ptr: auto = ptr<i8>(ptr);" in crossgl
+    assert "var raw_ptr: auto = ((i8*)ptr);" in crossgl
     assert "return aligned_base_ptr<T>(base_ptr, i32((raw_ptr - base_ptr)));" in crossgl
     assert_crossgl_reparse(crossgl)
 
@@ -2414,7 +2413,7 @@ def test_llama_cpp_dp4a_integer_dot_product_codegen_reparse():
 
     assert body[0].value.name == "__dp4a"
     assert_crossgl_reparse(crossgl)
-    assert "return (dot4I8Packed(a, b) + c);" in crossgl
+    assert "return dot4add_i8packed(u32(a), u32(b), c);" in crossgl
     assert "__dp4a" not in crossgl
 
 

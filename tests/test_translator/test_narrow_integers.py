@@ -8,7 +8,6 @@ import pytest
 import crosstl
 from crosstl.translator import ast as A
 from crosstl.translator.semantics import (
-    NarrowIntegerUnsupportedError,
     legalize_narrow_integers,
 )
 from crosstl.translator.semantics.narrow import (
@@ -271,15 +270,21 @@ def test_narrow_increment_statement_wraps(tmp_path, target):
 
 
 @pytest.mark.parametrize("target", TARGETS)
-def test_narrow_increment_used_as_a_value_is_refused(tmp_path, target):
+def test_narrow_increment_used_as_a_value_wraps(tmp_path, target):
     body = """    uchar v = uchar(a[i]);
-    o[i] = int(v++);"""
-    with pytest.raises(NarrowIntegerUnsupportedError) as raised:
-        translate(
-            tmp_path, METAL_KERNEL.format(helpers="", body=body), target, ".metal"
-        )
-    assert raised.value.code == f"project.translate.{target}-narrow-integer-unsupported"
-    assert raised.value.reason_code == "step-value"
+    o[i] = int(v++);
+    o[i] += int(--v);"""
+    output = translate(
+        tmp_path, METAL_KERNEL.format(helpers="", body=body), target, ".metal"
+    )
+    if target == "wgsl":
+        # The store comes first, and the old value is one less, wrapped again.
+        assert "v = (i32((v + 1)) & 255);" in output
+        assert "(i32((v - 1)) & 255)" in wgsl_line(output, "o[i] =")
+        assert "v = (i32((v - 1)) & 255);" in output
+    else:
+        # The initializer, both steps and the old value of the first.
+        assert spirv_masks(output, 255) == 4
 
 
 @pytest.mark.parametrize("target", TARGETS)

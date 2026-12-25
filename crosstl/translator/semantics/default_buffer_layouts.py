@@ -47,6 +47,7 @@ _TARGET_RULES = {
     "metal": "metal",
     **{target: "hlsl" for target in sorted(HLSL_TARGETS)},
     **{target: "mojo" for target in sorted(MOJO_TARGETS)},
+    "opencl": "opencl",
     **{target: "rust" for target in sorted(RUST_TARGETS)},
 }
 TARGETS = frozenset(_TARGET_RULES)
@@ -84,6 +85,9 @@ def _element_type(declaration, rules):
     type_node = getattr(declaration, "var_type", None) or getattr(
         declaration, "param_type", None
     )
+    while isinstance(type_node, A.ArrayType):
+        # Every buffer of an array holds the same elements.
+        type_node = type_node.element_type
     if isinstance(type_node, A.PointerType):
         space = str(getattr(type_node, "address_space", None) or "")
         if "buffer" in _qualifiers(declaration) or space == "device":

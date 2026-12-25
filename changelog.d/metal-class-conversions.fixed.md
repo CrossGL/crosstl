@@ -1,0 +1,1 @@
+Metal classes that convert to scalars work in every place that needs a scalar. A class used as a condition, a function argument, a subscript or a value stored in a buffer was written as the structure itself, which no target compiles, and a conversion operator template (`template <typename T> operator T() const`) was refused.

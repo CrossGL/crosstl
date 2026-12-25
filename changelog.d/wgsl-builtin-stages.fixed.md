@@ -1,1 +1,0 @@
-- WGSL output refuses a built-in value in a stage where WGSL does not have it, and names the parameter or member.

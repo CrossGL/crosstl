@@ -424,9 +424,12 @@ class MetalTypeMappingMixin:
                 pointer_operand, self.expression_result_type(pointer_operand)
             )
         if isinstance(expression, PointerReinterpretNode):
-            # A nested view is lowered with its own constness proof.
+            # A nested view is lowered with its own constness proof, and is const where its source is.
+            viewed = expression.expression
             return not getattr(
                 getattr(expression, "target_type", None), "is_mutable", True
+            ) or self.metal_storage_pointer_reinterpret_source_is_readonly(
+                viewed, self.expression_result_type(viewed)
             )
         member = self.metal_storage_pointer_reinterpret_member_node(expression)
         if member is not None:

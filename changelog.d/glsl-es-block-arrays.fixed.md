@@ -1,0 +1,1 @@
+GLSL ES and WebGL output selects a run-time element of a uniform or storage block array with comparisons, since those languages index such arrays with constants only. The output used to be rejected by the compiler.

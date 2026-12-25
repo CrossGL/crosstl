@@ -251,6 +251,9 @@ class SlangDeclarationsMixin:
                 seen.add(mapped)
                 qualifiers.append(mapped)
 
+        if slang_precise_prefix(node):
+            qualifiers.append("precise")
+
         if not qualifiers:
             return ""
         return " ".join(qualifiers) + " "

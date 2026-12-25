@@ -77,6 +77,8 @@ FUNCTIONS = {
     "asinh": (hyperbolic.ASINH, 1),
     "acosh": (hyperbolic.ACOSH, 1),
     "atanh": (hyperbolic.ATANH, 1),
+    "expm1": (hyperbolic.EXPM1, 1),
+    "log1p": (hyperbolic.LOG1P, 1),
     "sin": (trig.SIN, 1),
     "cos": (trig.COS, 1),
     "tan": (trig.TAN, 1),

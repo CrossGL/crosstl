@@ -1,5 +1,6 @@
 """Atomics, geometry emission, ray queries, group non-uniform reductions and vector shuffles in the SPIR-V parser."""
 
+from ..ray_query_import import ray_query_call
 from ..VulkanAst import (
     ArrayAccessNode,
     FunctionCallNode,
@@ -154,7 +155,8 @@ class VulkanAtomicMixin:
         decorations,
         constants,
     ):
-        return FunctionCallNode(
+        return ray_query_call(
+            opcode,
             self.SPIRV_RAY_QUERY_STATEMENT_FUNCTIONS[opcode],
             [
                 self.spirv_assembly_operand_expression(
@@ -176,8 +178,10 @@ class VulkanAtomicMixin:
         names,
         decorations,
         constants,
+        types,
     ):
-        return FunctionCallNode(
+        return ray_query_call(
+            opcode,
             self.SPIRV_RAY_QUERY_EXPRESSION_FUNCTIONS[opcode],
             [
                 self.spirv_assembly_operand_expression(
@@ -189,6 +193,7 @@ class VulkanAtomicMixin:
                 )
                 for operand in operands[1:]
             ],
+            types.get(operands[0]),
         )
 
     def spirv_assembly_atomic_compare_exchange_expression(

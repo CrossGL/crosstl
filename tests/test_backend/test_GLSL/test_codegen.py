@@ -1593,10 +1593,10 @@ def test_codegen_double_float_suffix_literals_from_glslang_numeral_reparse():
     crossgl = assert_roundtrip(code, "fragment", ShaderStage.FRAGMENT)
 
     assert "lf" not in crossgl.lower()
-    assert "double gf1 = 1.0;" in crossgl
-    assert "double gf2 = 2.;" in crossgl
-    assert "double gf3 = .3e1;" in crossgl
-    assert "double gf4 = .4e1;" in crossgl
+    assert "double gf1 = double(1.0);" in crossgl
+    assert "double gf2 = double(2.);" in crossgl
+    assert "double gf3 = double(.3e1);" in crossgl
+    assert "double gf4 = double(.4e1);" in crossgl
 
     glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
     assert "double gf1 = 1.0lf;" in glsl
@@ -2666,9 +2666,7 @@ def test_codegen_uniform_blocks_keep_their_names_from_glslang():
 
 
 def test_codegen_image_rect_format_metadata_reparse_from_glslang():
-    # Reduced from KhronosGroup/glslang Test/spv.atomicFloat.comp. CrossGL
-    # preserves the rectangle image resource but cannot validate format
-    # attributes on image2DRect resource types yet.
+    # Reduced from KhronosGroup/glslang Test/spv.atomicFloat.comp.
     code = textwrap.dedent("""
         #version 450 core
         #extension GL_EXT_shader_atomic_float : enable
@@ -2686,7 +2684,7 @@ def test_codegen_image_rect_format_metadata_reparse_from_glslang():
 
     assert "image2DRect fimage2DRect" in crossgl
     assert "@binding(4)" in crossgl
-    assert "@r32f" not in crossgl
+    assert "@r32f" in crossgl
     parse_crossgl(crossgl)
 
 

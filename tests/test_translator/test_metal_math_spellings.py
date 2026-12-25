@@ -4,6 +4,7 @@
 See :mod:`crosstl.translator.semantics.metal_math_spellings`.
 """
 
+import re
 import shutil
 import subprocess
 
@@ -102,24 +103,31 @@ def test_metal_keeps_powr_and_exp10(tmp_path):
 
 def test_a_user_function_named_powr_is_kept(tmp_path):
     code = _translate(tmp_path, USER_POWR, "directx")
-    assert "powr(" in code
+    assert "= powr__metal_overload_1(values.Load(tid), 2.0);" in code
     assert "pow(" not in code
 
 
-# sinpi and cospi lower to exact CrossGL helpers (crosstl/translator/semantics/portable_math.py).
 @pytest.mark.parametrize("function", ["tanpi", "asinpi", "atanpi"])
 @pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan"])
-def test_pi_functions_are_refused_until_they_reduce_exactly(
-    tmp_path, function, backend
-):
-    source = POWERS.replace("exp10(x)", f"{function}(x)")
+def test_pi_functions_are_defined(tmp_path, function, backend):
+    # semantics/special_functions.py reduces them exactly; test_special_functions.py pins the definitions.
+    code = _translate(tmp_path, POWERS.replace("exp10(x)", f"{function}(x)"), backend)
+    if backend != "vulkan":
+        assert f"cgl_rule_builtin_{function}_f32" in code
+        assert not re.search(rf"(?<!\w){function}\(", code)
+
+
+def test_a_binary64_pi_function_is_refused(tmp_path):
+    path = tmp_path / "probe.cgl"
+    probe = re.sub("(?:cospi|sinpi)\\(", "asinpi(", PI_PROBE).replace("float", "double")
+    path.write_text(probe, encoding="utf-8")
     with pytest.raises(MetalMathFunctionUnsupportedError) as raised:
-        _translate(tmp_path, source, backend)
+        crosstl.translate(str(path), backend="opengl")
     assert (
         raised.value.project_diagnostic_code
-        == f"project.translate.{backend}-metal-math-function-unsupported"
+        == "project.translate.opengl-metal-math-function-unsupported"
     )
-    assert function in str(raised.value)
+    assert "asinpi" in str(raised.value)
 
 
 PI_PROBE = """
@@ -165,15 +173,11 @@ def test_cuda_and_hip_keep_sinpi_and_cospi(
 
 @pytest.mark.parametrize("function", ["tanpi", "asinpi", "acospi", "atanpi"])
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
-def test_cuda_and_hip_still_refuse_the_pi_functions_they_lack(
-    tmp_path, function, backend
-):
+def test_cuda_and_hip_define_the_pi_functions_they_lack(tmp_path, function, backend):
     path = tmp_path / "probe.cgl"
     path.write_text(PI_PROBE.replace("cospi(", f"{function}("), encoding="utf-8")
-    with pytest.raises(MetalMathFunctionUnsupportedError) as raised:
-        crosstl.translate(str(path), backend=backend)
-    assert function in str(raised.value)
-    assert not str(raised.value).startswith("MSL ")
+    code = crosstl.translate(str(path), backend=backend)
+    assert f"cgl_rule_builtin_{function}_f32(" in code
 
 
 OPENCL_MATH = """

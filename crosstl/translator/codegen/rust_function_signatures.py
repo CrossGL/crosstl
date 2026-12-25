@@ -8,6 +8,7 @@ from ..ast import (
     AssignmentNode,
     BinaryOpNode,
     BlockNode,
+    CommaExpressionNode,
     ConstructorNode,
     DoWhileNode,
     ExpressionStatementNode,
@@ -32,7 +33,10 @@ from ..refusals import RustRefusal
 from .rust_exact_lookups import call_names_resolving_to
 from .rust_gpu_images import rust_gpu_image_parameter_type
 from .rust_gpu_math_calls import rust_gpu_math_mutated_roots
-from .rust_gpu_ray_queries import rust_gpu_ray_query_mutated_roots
+from .rust_gpu_ray_queries import (
+    rust_gpu_ray_query_mutated_roots,
+    rust_gpu_ray_query_parameter_type,
+)
 from .rust_memory_atomics import rust_memory_atomic_location_roots
 
 
@@ -314,6 +318,10 @@ class RustFunctionSignatureMixin:
                     if root_name:
                         names.add(root_name)
                 collect(current.operand)
+                return
+
+            if isinstance(current, CommaExpressionNode):
+                collect(current.expressions)
                 return
 
             if isinstance(current, BinaryOpNode):
@@ -960,6 +968,9 @@ class RustFunctionSignatureMixin:
         image_type = rust_gpu_image_parameter_type(self, param_type)
         if image_type is not None:
             return image_type
+        ray_query_type = rust_gpu_ray_query_parameter_type(param_type)
+        if ray_query_type is not None:
+            return ray_query_type
         rust_type = self.map_type(param_type)
         if self.callable_signature_parts(rust_type) is None:
             return rust_type

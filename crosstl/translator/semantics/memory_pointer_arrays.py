@@ -19,6 +19,7 @@ import copy
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from .compute_entry_values import _global_names, _unique
+from .memory_places import is_zero_literal
 from .rewrite import call, child_slots, get_child, set_child
 
 __all__ = ["index_pointer_arrays"]
@@ -145,7 +146,22 @@ def _index_array(program, body, nodes, declaration, fixed):
             else A.PointerReinterpretNode(moved, copy.deepcopy(cast))
         )
 
+    def subscripted(node):
+        """Write ``pointers[k][i]`` as ``base[offsets[k] + int(i)]``: a generator cannot subscript a sum."""
+        node.array_expr.array_expr.name = offsets
+        place = node.array_expr
+        if not is_zero_literal(node.index_expr):
+            place = A.BinaryOpNode(place, "+", call("int", [node.index_expr]))
+        set_child(node, "array_expr", None, copy.deepcopy(base))
+        set_child(node, "index_expr", None, place)
+
     def rewrite(node):
+        if (
+            cast is None
+            and isinstance(node, A.ArrayAccessNode)
+            and _element_of(node.array_expr, name)
+        ):
+            subscripted(node)
         for field, key in list(child_slots(node)):
             child = get_child(node, field, key)
             if not isinstance(child, A.ASTNode):

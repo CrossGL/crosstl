@@ -1,1 +1,0 @@
-GLSL ES output accepts images whose source leaves the format to the bound view, such as HLSL and Slang `RWTexture2D<float4>` and Metal textures: they take the 32-bit format of their texel type, as in WGSL output. They were refused. A format GLSL ES lacks, such as `rg32f`, gets a typed refusal instead of a declaration that does not compile.

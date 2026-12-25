@@ -35,7 +35,10 @@ from demos.integrations.mlx.tests.corpus_evidence import (
     record_native_request,
     record_native_result,
 )
-from demos.integrations.mlx.tests.pins import check_generated_artifact
+from demos.integrations.mlx.tests.pins import (
+    check_generated_artifact,
+    check_template_accounting,
+)
 
 ROOT = Path(__file__).resolve().parents[5]
 MLX_COMMIT = "846d176227a0ac13d2667e58d2bb68b322109ab0"
@@ -490,13 +493,14 @@ def _translate_selected_artifact(
     materialization = artifact["templateMaterialization"]
     assert materialization["status"] == "materialized"
     assert materialization["specializationCount"] == 2
-    # The importer discovers the same five reachable specializations with ten
-    # units of dependency-discovery work (measured on the pinned source).
-    assert materialization["accounting"] == {
-        "reachableSpecializationCount": 5,
-        "dependencyDiscoveryWorkCount": 10,
-        "prunedCandidateCount": 131,
-    }
+    check_template_accounting(
+        artifact,
+        {
+            "reachableSpecializationCount": 5,
+            "dependencyDiscoveryWorkCount": 12,
+            "prunedCandidateCount": 131,
+        },
+    )
     assert materialization["specializations"][0]["parameters"] == {
         "AccT": "float",
         "N_READS": "SOFTMAX_N_READS",

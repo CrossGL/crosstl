@@ -24,8 +24,9 @@ Members keep their location, interpolation and built-in attributes; a fragment o
 attachment, ``gl_FragData[N]``, which both emitters map to ``SV_TargetN`` or ``[[color(N)]]``. Built-in inputs that
 GLSL types ``int`` but HLSL and MSL deliver as ``uint`` (vertex, instance, primitive and sample indices) arrive in a
 ``uint`` parameter and are converted once at the start of the entry point. An entry point that already takes
-parameters keeps them when the stage-level variables are only outputs and built-ins. A stage whose entry point
-returns a value besides stage-level variables, or takes parameters besides stage-level user inputs, or whose
+parameters keeps them when the stage-level variables are only outputs and built-ins, or when each parameter carries a
+built-in. A stage whose entry point
+returns a value besides stage-level variables, or takes other parameters besides stage-level user inputs, or whose
 functions declare a name that is also an interface variable, is refused with :class:`StageInterfaceUnsupportedError`.
 """
 
@@ -148,7 +149,11 @@ class _Gatherer:
             _direction(variable) == "input" and _builtin_name(variable) is None
             for variable in self.variables
         )
-        if not _is_void(entry.return_type) or (entry.parameters and reads_stage_inputs):
+        # Parameters that carry a built-in (``pass_builtin_inputs`` adds them for helpers) stand beside the structure.
+        takes_inputs = any(
+            _builtin_name(parameter) is None for parameter in entry.parameters or []
+        )
+        if not _is_void(entry.return_type) or (takes_inputs and reads_stage_inputs):
             self.refuse(
                 f"the {self.stage_name} entry point '{entry.name}' takes parameters or returns a value as well as "
                 "reading and writing stage-level interface variables",

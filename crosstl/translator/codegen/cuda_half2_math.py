@@ -1,4 +1,4 @@
-"""CUDA and HIP output: CrossGL math built-ins on the native ``half2``.
+"""CUDA and HIP output: CrossGL math built-ins on half vectors.
 
 ``vector_type_info`` leaves the native ``half2`` (``half2``, ``f16vec2``, ``vec2<f16>``) undescribed so that its
 arithmetic stays native, so ``abs``, ``min``, ``clamp`` and the other built-ins below reached the scalar rules and
@@ -9,8 +9,9 @@ over the vector, which hipcc accepts but evaluates with HIP's ``operator<(const 
 
 The generators write these calls through ``__device__`` helpers that compute each lane in ``float`` and build the
 result with ``__floats2half2_rn``, as the ``cgl_half2_*`` helpers of ``sin`` or ``pow`` do. The lanes are read with
-``__low2float`` and ``__high2float``: HIP's ``amd_hip_fp16.h`` (ROCm 5.7) declares ``__half2``'s ``x`` and ``y`` as
-``unsigned short`` bit patterns, which ``__half2float`` would convert as numbers (#4474). A scalar operand next to the
+``__low2float`` and ``__high2float``. HIP output writes a two-component vector as the structure ``cgl_half2``, because
+HIP's ``amd_hip_fp16.h`` (ROCm 5.7) declares ``__half2``'s ``x`` and ``y`` as ``unsigned short`` bit patterns, which
+convert to a half as numbers (#4474). A scalar operand next to the
 vector applies to both lanes, as GLSL's ``genType`` functions with a ``float`` parameter do. ``fma`` of three
 ``half2`` values is ``__hfma2``, which both headers declare and which rounds each lane once.
 
@@ -75,10 +76,26 @@ def _lane_expression(generator, func_name, lanes):
     return f"({lanes[0]} + ({lanes[1]} - {lanes[0]}) * {lanes[2]})"
 
 
+def _half_vector(generator, value_type):
+    """``(type, lane reads, constructor from floats)`` of a vector of half values, or ``None`` for another type."""
+    if value_type is None:
+        return None
+    if generator.native_vector_component_type(value_type) == "half":
+        return "half2", ("__low2float({})", "__high2float({})"), "__floats2half2_rn"
+    info = generator.vector_type_info(value_type)
+    if info is None or info["component_type"] not in {"half", "__half"}:
+        return None
+    if len(info["components"]) != 2:
+        # The rules for every vector write the lanes of a longer one.
+        return None
+    reads = tuple(f"__half2float({{}}.{c})" for c in info["components"])
+    return info["type"], reads, info["constructor"]
+
+
 def _operand_shape(generator, raw_arg):
-    """``"v"`` for a native half2, ``"h"`` for a scalar half, ``"f"`` for another scalar, ``None`` otherwise."""
+    """``"v"`` for a half vector, ``"h"`` for a scalar half, ``"f"`` for another scalar, ``None`` otherwise."""
     arg_type = generator.expression_result_type(raw_arg)
-    if generator.native_vector_component_type(arg_type) == "half":
+    if _half_vector(generator, arg_type) is not None:
         return "v"
     if arg_type is None or generator.vector_type_info(arg_type) is not None:
         return None
@@ -94,7 +111,7 @@ def _operand_shape(generator, raw_arg):
 
 
 def _shapes(generator, func_name, raw_args, args):
-    """The operand shapes of a call this module writes, or ``None``."""
+    """``(operand shapes, half vector)`` of a call this module writes, or ``None``."""
     if not isinstance(func_name, str) or len(raw_args or []) != len(args or []):
         return None
     if func_name in _FUSED:
@@ -109,41 +126,52 @@ def _shapes(generator, func_name, raw_args, args):
     shapes = [_operand_shape(generator, raw_arg) for raw_arg in raw_args]
     if None in shapes or "v" not in shapes:
         return None
-    if func_name in _FUSED and shapes != ["v", "v", "v"]:
+    vectors = {
+        _half_vector(generator, generator.expression_result_type(raw_arg))
+        for raw_arg, shape in zip(raw_args, shapes)
+        if shape == "v"
+    }
+    if len(vectors) != 1:
+        return None
+    [vector] = vectors
+    if func_name in _FUSED and (shapes != ["v", "v", "v"] or vector[0] != "half2"):
         return None
     if func_name in {"mix", "lerp"} and shapes[2] == "v":
         return None
-    return shapes
+    return shapes, vector
 
 
 def half2_math_result_type(generator, func_name, raw_args):
-    """``half2`` for a call this module writes, else ``None``."""
-    if _shapes(generator, func_name, raw_args, raw_args) is None:
-        return None
-    return "half2"
+    """The type of a call this module writes, else ``None``."""
+    found = _shapes(generator, func_name, raw_args, raw_args)
+    return None if found is None else found[1][0]
 
 
 def generate_half2_math_call(generator, func_name, raw_args, args):
-    """The CUDA or HIP text of a math built-in on a native ``half2``, or ``None`` when another rule writes it."""
-    shapes = _shapes(generator, func_name, raw_args, args)
-    if shapes is None:
+    """The CUDA or HIP text of a math built-in on a half vector, or ``None`` when another rule writes it."""
+    found = _shapes(generator, func_name, raw_args, args)
+    if found is None:
         return None
+    shapes, (vector_type, lane_reads, constructor) = found
     if func_name in _FUSED:
         return f"__hfma2({', '.join(args)})"
     canonical = _CANONICAL[func_name]
+    helper_prefix = (
+        vector_type if vector_type.startswith("cgl_") else f"cgl_{vector_type}"
+    )
     suffix = "" if all(shape == "v" for shape in shapes) else "_" + "".join(shapes)
-    helper_name = f"cgl_half2_{canonical}{suffix}"
+    helper_name = f"{helper_prefix}_{canonical}{suffix}"
     if helper_name not in generator.helper_functions:
         names = _PARAMETERS[canonical]
-        parameter_types = {"v": "half2", "h": "__half", "f": "float"}
+        parameter_types = {"v": vector_type, "h": "__half", "f": "float"}
         parameters = ", ".join(
             f"{parameter_types[shape]} {name}" for name, shape in zip(names, shapes)
         )
         lanes = []
-        for lane_read in ("__low2float", "__high2float"):
+        for lane_read in lane_reads:
             operands = [
                 (
-                    f"{lane_read}({name})"
+                    lane_read.format(name)
                     if shape == "v"
                     else f"__half2float({name})" if shape == "h" else name
                 )
@@ -151,9 +179,9 @@ def generate_half2_math_call(generator, func_name, raw_args, args):
             ]
             lanes.append(_lane_expression(generator, canonical, operands))
         generator.helper_functions[helper_name] = (
-            f"__device__ inline half2 {helper_name}({parameters})\n"
+            f"__device__ inline {vector_type} {helper_name}({parameters})\n"
             "{\n"
-            f"    return __floats2half2_rn({lanes[0]}, {lanes[1]});\n"
+            f"    return {constructor}({', '.join(lanes)});\n"
             "}"
         )
     return f"{helper_name}({', '.join(args)})"

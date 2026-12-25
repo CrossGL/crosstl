@@ -11,7 +11,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.lowering_refusals import LoweringRefused
 
 BACKENDS = ["cuda", "hip"]
 
@@ -78,7 +77,7 @@ def test_leading_type_arguments_select_the_specialization(tmp_path, backend):
 def test_reference_checks_count_the_value_arguments(tmp_path, backend):
     """The inout operand is the first value argument, not the type argument before it."""
     source = PROGRAM.replace("bump(vec2, w, w);", "bump(vec2, w.yx, w);")
-    with pytest.raises(
-        LoweringRefused, match=r"bump_vec2 receives '\.yx' as argument 1"
-    ):
-        _translate(tmp_path, backend, source)
+    code = _translate(tmp_path, backend, source)
+    assert "float2 cgl_out_0 = make_float2(w.y, w.x);" in code
+    assert "bump_vec2(cgl_out_0, w);" in code
+    _compile(tmp_path, code, backend)

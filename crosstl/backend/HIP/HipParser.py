@@ -3,6 +3,7 @@
 from typing import List
 
 from crosstl.translator.diagnostics import SourceSpan
+from crosstl.translator.loop_controls import hinted_loop, pragma_loop_attribute
 from crosstl.translator.refusals import HipSyntaxError
 
 from ..CUDA.namespace_qualifiers import (
@@ -425,6 +426,10 @@ class HipParser(
         "cluster_group",
         "__half",
         "__half2",
+        "__hip_bfloat16",
+        "hip_bfloat16",
+        "__hip_bfloat162",
+        "hip_bfloat162",
         "half",
         "half2",
         "grid_group",
@@ -610,7 +615,18 @@ class HipParser(
             return None
 
         if self.match("HASH"):
-            return self.parse_preprocessor()
+            directive = self.parse_preprocessor()
+            hint = (
+                pragma_loop_attribute(directive.content)
+                if directive.directive == "pragma"
+                else None
+            )
+            if hint is None:
+                return directive
+            self.skip_newlines()
+            if self.match("RBRACE"):
+                return directive
+            return hinted_loop(hint, self.parse_statement())
 
         if self.is_cpp_attribute_start():
             self.skip_cpp_attributes()

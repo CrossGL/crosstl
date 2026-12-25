@@ -288,16 +288,21 @@ def test_flattened_output_declaration_and_assignment_store_each_member(tmp_path)
 @pytest.mark.parametrize(
     "body",
     [
-        "VSOutput o = VSOutput(vec4(p, 1.0), p.xy); o = VSOutput(vec4(o.UV, 0.0, 1.0), o.Pos.xy); return o;",
+        "VSOutput o = VSOutput(vec4(p, 1.0), p.xy);"
+        " o = VSOutput(vec4(o.UV, 0.0, 1.0), o.Pos.xy); return o;",
         "VSOutput o = make(p); return o;",
+        "VSOutput a = VSOutput(vec4(p, 1.0), p.xy); VSOutput b; b.Pos = a.Pos;"
+        " b.UV = p.yz; return a;",
     ],
+    ids=["reads-itself", "call", "two-locals"],
 )
-def test_output_values_that_cannot_be_split_are_kept_in_a_variable(tmp_path, body):
+def test_output_values_that_cannot_be_split_stay_structures(tmp_path, body):
     source = _stage_output_cgl(body).replace(
         "    vertex {",
         "    VSOutput make(vec3 q) { return VSOutput(vec4(q, 1.0), q.xy); }\n    vertex {",
     )
     code = _cgl_to_glsl(tmp_path, source)
-    assert "VSOutput o = " in _main_body(code)
-    assert re.search(r"gl_Position = \w+\.Pos;", _main_body(code))
+    main = _main_body(code)
+    assert re.search(r"VSOutput \w+ = (VSOutput|make)\(", main)
+    assert re.search(r"gl_Position = \w+\.Pos;", main)
     _validate_glsl(code, "vert")

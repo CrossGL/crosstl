@@ -76,6 +76,8 @@ __all__ = ["GlslMeshStageUnsupportedError", "raise_glsl_mesh_stages"]
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # Slang declares mesh and task stages as HLSL does (out vertices/indices/primitives, DispatchMesh).
 _TARGETS = _HLSL_TARGETS | {"metal", "slang"}
+# rust-gpu output writes a mesh stage from the same form; it declares a task payload as SPIR-V does.
+_MESH_TARGETS = _TARGETS | {"rust"}
 _TASK_STAGES = frozenset({"task", "amplification", "object"})
 _MESH_ROLES = frozenset({"vertices", "indices", "primitives"})
 _TASK_PAYLOAD = frozenset({"taskpayloadsharedext", "taskpayloadsharednv"})
@@ -133,7 +135,7 @@ class GlslMeshStageUnsupportedError(TranslationDiagnostic):
 def raise_glsl_mesh_stages(program, target) -> int:
     """Rewrite the GLSL-style mesh and task stages of ``program`` for HLSL or Metal; returns how many changed."""
     target = str(target or "").lower()
-    if not isinstance(program, A.ShaderNode) or target not in _TARGETS:
+    if not isinstance(program, A.ShaderNode) or target not in _MESH_TARGETS:
         return 0
     payload_users = _payload_users(program)
     changed = 0
@@ -142,6 +144,8 @@ def raise_glsl_mesh_stages(program, target) -> int:
         if entry is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue
         name = _stage_name(stage)
+        if name in _TASK_STAGES and target not in _TARGETS:
+            continue
         if name == "mesh" and not any(
             _names(parameter) & _MESH_ROLES for parameter in entry.parameters or []
         ):
@@ -240,7 +244,7 @@ def _layout_sizes(stage, target):
 
 
 def _label(target):
-    return {"metal": "Metal", "slang": "Slang"}.get(target, "HLSL")
+    return {"metal": "Metal", "slang": "Slang", "rust": "Rust"}.get(target, "HLSL")
 
 
 def _refuse(target, detail, reason):
@@ -322,9 +326,17 @@ def _payload_users(program):
 def _single_payload(program, stage, target, payload_users):
     variables = _payload_variables(program, stage)
     if len(variables) > 1:
+        # Each stage of a program may have a payload variable of its own; this stage's is the one it uses.
+        name = _stage_name(stage)
+        variables = [
+            variable
+            for variable in variables
+            if name in payload_users.get(id(variable), ())
+        ]
+    if len(variables) > 1:
         _refuse(
             target,
-            f"the {_stage_name(stage)} stage declares {len(variables)} taskPayloadSharedEXT variables",
+            f"the {_stage_name(stage)} stage uses {len(variables)} taskPayloadSharedEXT variables",
             "payload-count",
         )
     if not variables:
@@ -548,7 +560,7 @@ class _MeshRaising:
                 "outputtopology",
                 [A.LiteralNode(_TOPOLOGIES[topology][0], A.PrimitiveType("string"))],
             ),
-            A.AttributeNode("numthreads", sizes),
+            *([A.AttributeNode("numthreads", sizes)] if sizes else []),
         ]
         self.program.structs = list(getattr(self.program, "structs", None) or []) + [
             A.StructNode(vertex_struct, vertex_nodes)
@@ -592,10 +604,15 @@ class _MeshRaising:
                 "the mesh stage declares no output primitive, max_vertices and max_primitives layout",
                 "output-layout",
             )
-        numthreads = [
-            copy.deepcopy(sizes[name]) if name in sizes else int_literal(1)
-            for name in _LOCAL_SIZES
-        ]
+        # Written on the entry point already, as the Rust and Metal importers do.
+        numthreads = (
+            None
+            if _attribute_arguments(self.stage.entry_point, "numthreads")
+            else [
+                copy.deepcopy(sizes[name]) if name in sizes else int_literal(1)
+                for name in _LOCAL_SIZES
+            ]
+        )
         return (
             topology,
             _TOPOLOGIES[topology][2],

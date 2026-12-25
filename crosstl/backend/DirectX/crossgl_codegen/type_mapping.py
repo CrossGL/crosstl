@@ -7,7 +7,7 @@ from crosstl.translator.codegen.stage_distance_layout import distance_semantic_s
 from crosstl.translator.ray_query_vocabulary import canonical_ray_query_type
 
 from ..hlsl_matrix_import import crossgl_matrix_type_name
-from ..import_tables import CONSERVATIVE_DEPTH_LAYOUTS
+from ..import_tables import CONSERVATIVE_DEPTH_LAYOUTS, CROSSGL_ATTRIBUTE_SEMANTICS
 
 
 class TypeMappingMixin:
@@ -529,5 +529,8 @@ class TypeMappingMixin:
                             crossgl_semantic, int(suffix or 0)
                         )
                         break
-        mapped = mapped or semantic
+        if mapped is None:
+            mapped = semantic
+            if str(semantic).upper() in CROSSGL_ATTRIBUTE_SEMANTICS:
+                mapped = f"{semantic}0"
         return f"@ {mapped}"

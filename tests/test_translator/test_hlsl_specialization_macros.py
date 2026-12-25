@@ -189,3 +189,56 @@ def test_dxc_requires_the_macros_and_uses_their_values(tmp_path):
     # 0.5 * 3 + 0.25 stored at index 2: the macros, not zero or a default, reach the program.
     assert "float 1.750000e+00" in text
     assert "$Globals" not in text
+
+
+NARROW_AND_WIDE = """#include <metal_stdlib>
+using namespace metal;
+constant short op [[function_constant(0)]];
+constant ushort count [[function_constant(1)]];
+constant half scale [[function_constant(2)]];
+constant long bias [[function_constant(3)]];
+constant short step_value [[function_constant(4)]];
+constant short step = is_function_constant_defined(step_value) ? step_value : 5;
+constant short twice = step * 2;
+kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    float t[count]; t[0] = scale;
+    switch (op) { case 1: o[i] = t[0] + float(bias); break; default: o[i] = twice; }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("op", "stored"), [(1, "float 4.500000e+00"), (2, "float 1.000000e+01")]
+)
+def test_metal_constants_of_16_and_64_bits(tmp_path, op, stored):
+    path = tmp_path / "kernel.metal"
+    path.write_text(NARROW_AND_WIDE, encoding="utf-8")
+    hlsl = crosstl.translate(str(path), backend="directx", format_output=False)
+    for name, value_type in (
+        ("op", "int16_t"),
+        ("count", "uint16_t"),
+        ("scale", "float16_t"),
+        ("bias", "int64_t"),
+    ):
+        macro = f"CROSSGL_SPECIALIZE_{name}"
+        assert f"static const {value_type} {name} = ({value_type})({macro});" in hlsl
+    assert "static const int16_t step = int16_t(5);" in hlsl
+    artifact, listing = tmp_path / "out.hlsl", tmp_path / "out.ll"
+    artifact.write_text(hlsl, encoding="utf-8")
+    reflected = reflect_target_host_interface(
+        artifact, target="directx", stage="compute"
+    )
+    names = {record["name"] for record in reflected["specializationConstants"]}
+    assert names == {"op", "count", "scale", "bias"}
+    assert "step" in {constant["name"] for constant in reflected["constants"]}
+    if shutil.which("dxc") is None:
+        pytest.skip("dxc is not available")
+    values = {"op": op, "count": 3, "scale": 1.5, "bias": 3}
+    command = ["dxc", "-T", "cs_6_2", "-enable-16bit-types", "-E", "CSMain"]
+    command += [f"-DCROSSGL_SPECIALIZE_{key}={value}" for key, value in values.items()]
+    command += [f"-DCROSSGL_WORKGROUP_SIZE_{axis}=1" for axis in "XYZ"]
+    built = subprocess.run(
+        [*command, str(artifact), "-Fc", str(listing)], capture_output=True, text=True
+    )
+    assert built.returncode == 0, built.stderr
+    assert stored in listing.read_text(encoding="utf-8")

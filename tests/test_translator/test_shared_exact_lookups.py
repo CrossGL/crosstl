@@ -207,7 +207,8 @@ def test_minimum_precision_counters_are_bounded_by_sixteen_bits():
         ("mat3", "mat3"),
         ("float4", "float4"),
         ("Particle", None),
-        ("double", None),
+        ("double", "double"),
+        ("long double", None),
     ],
 )
 def test_std430_layout_names_are_read_exactly(type_name, layout_name):

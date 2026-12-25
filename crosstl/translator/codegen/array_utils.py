@@ -112,6 +112,7 @@ def format_c_style_array_declaration(type_name: str, variable_name: str) -> str:
 
     Converts "float[4]", "vec3[]", or "float[3][4]" into
     "float name[4]", "vec3 name[]", or "float name[3][4]".
+    A reference to an array, "float[4]&", becomes "float (&name)[4]".
     Non-array type strings are returned as "type name".
     """
     if not type_name or "[" not in type_name:
@@ -121,7 +122,9 @@ def format_c_style_array_declaration(type_name: str, variable_name: str) -> str:
     if open_bracket < 0:
         return f"{type_name} {variable_name}"
     base_type = type_name[:open_bracket]
-    array_suffix = type_name[open_bracket:]
+    array_suffix = type_name[open_bracket:].rstrip()
+    if array_suffix.endswith("]&"):
+        return f"{base_type} (&{variable_name}){array_suffix[:-1]}"
     return f"{base_type} {variable_name}{array_suffix}"
 
 
@@ -373,16 +376,29 @@ def evaluate_literal_int_expression(
     return None
 
 
+_UNSIGNED_DECIMAL = re.compile(r"\b(\d+)[uU]\b")
+
+
 def _evaluate_literal_int_text_expression(
     expression: str, constants: Dict[str, int]
 ) -> Optional[int]:
-    """Evaluate a parsed integer expression without executing source text."""
+    """Evaluate a parsed integer expression without executing source text.
+
+    An expression with an unsigned literal (``N * 2u``) has a value only when no step leaves the range of ``uint``.
+    """
+    expression, unsigned = _UNSIGNED_DECIMAL.subn(r"\1", expression)
     try:
         root = ast.parse(expression, mode="eval").body
     except (SyntaxError, ValueError):
         return None
 
     def evaluate(node):
+        value = evaluate_step(node)
+        if unsigned and value is not None and not 0 <= value <= 0xFFFFFFFF:
+            return None
+        return value
+
+    def evaluate_step(node):
         if isinstance(node, ast.Constant):
             if isinstance(node.value, bool) or not isinstance(node.value, int):
                 return None

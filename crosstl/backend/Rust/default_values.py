@@ -56,6 +56,9 @@ class RustDefaultValueMixin:
         type_name, method_name = function_name.rsplit("::", 1)
         if method_name != "default" or not type_name or "<" in type_name:
             return None
+        variant = self.variant_type(type_name)
+        if variant is not None and variant.kind != "Option":
+            return None
         if self.crossgl_zero_value(type_name) is None:
             return None
         return type_name
@@ -77,7 +80,15 @@ class RustDefaultValueMixin:
         resolved = self.resolve_struct_type(type_name)
         if resolved is not None:
             return self._struct_zero_value(type_name, resolved, depth)
+        elements = self.tuple_type_elements(type_name)
+        if elements is not None:
+            values = [self.crossgl_zero_value(item, depth + 1) for item in elements]
+            if None in values:
+                return None
+            return f"{self.map_type(type_name)}({', '.join(values)})"
         mapped = self.map_type(type_name)
+        if mapped in self.unit_enums:
+            return f"{mapped}(0)"
         array_parts = self.split_array_type(mapped)
         if array_parts is not None:
             return self._array_zero_value(array_parts, depth)

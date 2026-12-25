@@ -237,6 +237,7 @@ class DirectXImageArgumentMixin:
                     rendered_args.append("")
                     continue
                 refuse_hlsl_buffer_block_reference_argument(self, arg)
+                self.refuse_hlsl_union_reference(arg)
                 byte = self.hlsl_byte_integer_shape(expected_type) is not None
                 assignments, arg = self.hlsl_stabilize_inout_lvalue(
                     call_node or arg,

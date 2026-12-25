@@ -25,7 +25,10 @@ from crosstl.project import (
     translate_project,
     validate_project_report,
 )
-from demos.integrations.mlx.tests.pins import check_generated_artifact
+from demos.integrations.mlx.tests.pins import (
+    check_generated_artifact,
+    check_template_accounting,
+)
 
 MLX_COMMIT = "846d176227a0ac13d2667e58d2bb68b322109ab0"
 MLX_QUANTIZED_SOURCE = "mlx/backend/metal/kernels/quantized.metal"
@@ -163,11 +166,14 @@ def _translate_affine_artifact(mlx_root: Path, work_dir: Path) -> Path:
     materialization = artifact["templateMaterialization"]
     assert materialization["status"] == "materialized"
     assert materialization["specializationCount"] == 3
-    assert materialization["accounting"] == {
-        "reachableSpecializationCount": 8,
-        "dependencyDiscoveryWorkCount": 0,
-        "prunedCandidateCount": 104702,
-    }
+    check_template_accounting(
+        artifact,
+        {
+            "reachableSpecializationCount": 8,
+            "dependencyDiscoveryWorkCount": 0,
+            "prunedCandidateCount": 104702,
+        },
+    )
     assert {
         (item["name"], item["materializedName"])
         for item in materialization["specializations"]

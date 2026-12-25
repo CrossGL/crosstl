@@ -177,6 +177,8 @@ _NAMED_BUILTINS = {
     "gl_HitTEXT": ("ray_tmax", "float", _HIT_STAGES),
     "gl_IncomingRayFlagsEXT": ("incoming_ray_flags", "uint", _TRAVERSAL | {"ray_miss"}),
     "gl_HitKindEXT": ("hit_kind", "uint", _HIT_STAGES),
+    "gl_PrimitiveID": ("primitive_id", "int", _TRAVERSAL),
+    "gl_InstanceID": ("instance_id", "int", _TRAVERSAL),
     "gl_InstanceCustomIndexEXT": ("instance_custom_index", "int", _TRAVERSAL),
     "gl_GeometryIndexEXT": ("ray_geometry_index", "int", _TRAVERSAL),
 }
@@ -193,6 +195,13 @@ _INTRINSIC_BUILTINS = {
     "RayTCurrent": "gl_RayTmaxEXT",
     "RayFlags": "gl_IncomingRayFlagsEXT",
     "HitKind": "gl_HitKindEXT",
+}
+# DXR index intrinsic -> the built-in variable of the same value. The intrinsic is a uint and the variable an int.
+_INDEX_INTRINSIC_BUILTINS = {
+    "PrimitiveIndex": "gl_PrimitiveID",
+    "InstanceIndex": "gl_InstanceID",
+    "InstanceID": "gl_InstanceCustomIndexEXT",
+    "GeometryIndex": "gl_GeometryIndexEXT",
 }
 # Entry parameter semantic (lower case) -> built-in variable.
 _SEMANTIC_BUILTINS = {name.lower(): name for name in _NAMED_BUILTINS}
@@ -339,10 +348,13 @@ class _StagePlan:
             name = _call_name(node)
             if (
                 isinstance(node, FunctionCallNode)
-                and name in _INTRINSIC_BUILTINS
+                and (name in _INTRINSIC_BUILTINS or name in _INDEX_INTRINSIC_BUILTINS)
                 and not getattr(node, "arguments", None)
                 and not self.generator.is_user_defined_function(name)
             ):
+                if name in _INDEX_INTRINSIC_BUILTINS:
+                    variable = IdentifierNode(_INDEX_INTRINSIC_BUILTINS[name])
+                    return FunctionCallNode(IdentifierNode("uint"), [variable])
                 return IdentifierNode(_INTRINSIC_BUILTINS[name])
             if isinstance(node, IdentifierNode) and node.name in self.renames:
                 return IdentifierNode(self.renames[node.name])
@@ -439,7 +451,9 @@ class _StagePlan:
             name = _call_name(node)
             if isinstance(
                 node, FunctionCallNode
-            ) and name in _RAY_STATE_INTRINSICS - set(_INTRINSIC_BUILTINS):
+            ) and name in _RAY_STATE_INTRINSICS - set(_INTRINSIC_BUILTINS) - set(
+                _INDEX_INTRINSIC_BUILTINS
+            ):
                 if not self.generator.is_user_defined_function(name):
                     self.refuse(
                         f"'{name}()' reads ray state, which the rust-gpu ray tracing entry points do not bind"
@@ -481,6 +495,7 @@ class _StagePlan:
                 isinstance(node, MemberAccessNode)
                 and isinstance(node.object, IdentifierNode)
                 and node.object.name == name
+                and node.member == "barycentrics"
             ):
                 return IdentifierNode(name)
             return None
