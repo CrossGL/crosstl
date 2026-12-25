@@ -25,11 +25,20 @@ from __future__ import annotations
 
 import re
 
+from ..ast import (
+    FunctionCallNode,
+    FunctionNode,
+    ParameterNode,
+    StructMemberNode,
+    VariableNode,
+)
+
 __all__ = [
     "GLSL_BUILTIN_FUNCTION_NAMES",
     "GLSL_CORE_BUILTIN_FUNCTIONS",
     "GLSL_EXTENSION_BUILTIN_FUNCTIONS",
     "called_builtin_spellings",
+    "drop_uncalled_predictions",
     "glsl_builtin_name_reserved",
     "reset_builtin_spellings",
 ]
@@ -126,10 +135,17 @@ GLSL_BUILTIN_FUNCTION_NAMES = (
 _CALLED_NAME = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\(")
 
 
-def reset_builtin_spellings(codegen):
-    """Forget the built-in spellings of an earlier program before ``codegen`` renders a new one."""
+def reset_builtin_spellings(codegen, ast=None):
+    """Forget the built-in spellings of an earlier program before ``codegen`` renders ``ast``.
+
+    The rendering starts with the names reserved that ``ast`` both declares and calls, because it would find most of
+    them in its text and have to be repeated. :func:`drop_uncalled_predictions` corrects a wrong guess.
+    """
     codegen.glsl_builtin_spelled_identifiers = set()
-    codegen.glsl_shadowed_builtin_names = frozenset()
+    codegen.glsl_predicted_builtin_names = (
+        frozenset() if ast is None else predicted_builtin_spellings(codegen, ast)
+    )
+    codegen.glsl_shadowed_builtin_names = codegen.glsl_predicted_builtin_names
 
 
 def glsl_builtin_name_reserved(codegen, name):
@@ -159,3 +175,41 @@ def called_builtin_spellings(codegen, code):
     return frozenset(
         pending & {match.group(1) for match in _CALLED_NAME.finditer(code)}
     )
+
+
+# Functions of other languages that GLSL output writes as a built-in call, beside the generator's ``function_map``.
+_NUMBER_FUNCTIONS = {"fabs": "abs", "fmax": "max", "fmin": "min"}
+
+
+def predicted_builtin_spellings(codegen, ast):
+    """The built-in names that ``ast`` declares for a variable, parameter or member and also calls."""
+    if getattr(codegen, "GLSL_RESERVES_BUILTIN_FUNCTION_NAMES", True):
+        return frozenset()
+    declared, called, functions = set(), set(), set()
+    for node in codegen.walk_ast(ast):
+        if isinstance(node, FunctionCallNode):
+            name = codegen.function_call_name(node)
+            called.add(
+                _NUMBER_FUNCTIONS.get(name) or codegen.function_map.get(name, name)
+            )
+        elif isinstance(node, FunctionNode):
+            functions.add(node.name)
+        elif isinstance(node, (VariableNode, ParameterNode, StructMemberNode)):
+            declared.add(node.name)
+    return frozenset((declared & called & GLSL_BUILTIN_FUNCTION_NAMES) - functions)
+
+
+def drop_uncalled_predictions(codegen, code):
+    """Whether ``code``, the program's first rendering, reserved a predicted name it had no reason to.
+
+    A name stays reserved only when a program identifier spelled it and ``code`` calls it. The other predictions
+    are given back, so that the program keeps the identifiers a host may look up by name.
+    """
+    predicted = codegen.glsl_predicted_builtin_names
+    codegen.glsl_predicted_builtin_names = frozenset()
+    if not predicted:
+        return False
+    called = {match.group(1) for match in _CALLED_NAME.finditer(code)}
+    unneeded = predicted - (codegen.glsl_builtin_spelled_identifiers & called)
+    codegen.glsl_shadowed_builtin_names -= unneeded
+    return bool(unneeded)

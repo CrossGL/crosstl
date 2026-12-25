@@ -71,7 +71,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .assignment_values import assignment_value_expression
-from .ast_walk import walk_ast_values
+from .ast_walk import WalkedProgram, walk_ast_values
 from .builtin_result_types import GLSL_FAMILY, component_access_type
 from .call_effects import builtin_argument_write_indices
 from .comma_expressions import (
@@ -636,6 +636,7 @@ class GLSLCodeGen(
         self.current_glsl_extensions = set()
         self.glsl_vulkan_memory_model = False
         self.current_glsl_version_line = None
+        self.glsl_lowered_program = None
         self.glsl_version_line_is_default = False
         self.current_glsl_resource_binding_layouts_supported = True
         self.glsl_emission_requirements = []
@@ -2830,6 +2831,7 @@ class GLSLCodeGen(
         return name == "wavesize"
 
     def _generate_program_attempt(self, ast, target_stage, early_exits):
+        self.glsl_lowered_program = None
         ast = lower_resource_aggregates(
             ast,
             storage_pointer_parameters=True,
@@ -2879,6 +2881,8 @@ class GLSLCodeGen(
                 self.walk_ast,
                 self.map_operator,
             )
+        # No pass changes the program from here on.
+        self.glsl_lowered_program = WalkedProgram(ast)
         target_stage = requested_stage_name(target_stage)
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
             ast, target_stage

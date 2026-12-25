@@ -71,7 +71,11 @@ from .generic_struct_utils import (
     generic_struct_specialized_type_name,
 )
 from .glsl_buffer_references import buffer_reference_forward_declarations
-from .glsl_builtin_functions import called_builtin_spellings, reset_builtin_spellings
+from .glsl_builtin_functions import (
+    called_builtin_spellings,
+    drop_uncalled_predictions,
+    reset_builtin_spellings,
+)
 from .glsl_call_helpers import reset_glsl_call_helpers
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
 from .glsl_float_atomic_storage import FloatAtomicStorage
@@ -1261,7 +1265,7 @@ class OpenGLProgramStructureMixin:
         recorded = list(self.refusals.reasons)
         self.glsl_required_version_line = None
         # A later rendering keeps the names that an earlier one reserved, which saves finding them again.
-        reset_builtin_spellings(self)
+        reset_builtin_spellings(self, ast)
         try:
             code = self.render_program(ast, target_stage)
             for _ in range(self.GLSL_VERSION_RESOLUTION_PASSES - 1):
@@ -1274,6 +1278,7 @@ class OpenGLProgramStructureMixin:
             return code
         finally:
             self.glsl_required_version_line = None
+            self.glsl_lowered_program = None
 
     def render_program(self, ast, target_stage=None):
         region = codegen_dispatch_region(
@@ -1359,8 +1364,9 @@ class OpenGLProgramStructureMixin:
             reset_glsl_call_helpers(self)
             self.float_atomic_storage.restart()
             code = self._generate_program_attempt(ast, target_stage, early_exits)
+            unneeded = drop_uncalled_predictions(self, code)
             shadowed = called_builtin_spellings(self, code)
-            if shadowed:
+            if shadowed or unneeded:
                 self.glsl_shadowed_builtin_names = (
                     self.glsl_shadowed_builtin_names | shadowed
                 )

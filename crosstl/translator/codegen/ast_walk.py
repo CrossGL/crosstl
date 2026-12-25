@@ -84,3 +84,21 @@ def walk_ast_values(root: Any) -> Iterator[Any]:
                 break
         else:
             stack.pop()
+
+
+class WalkedProgram:
+    """A program that no longer changes, walked once for all of its readers.
+
+    A generator asks some forty questions of a whole program before it writes the first line (which extensions,
+    which resources, which called functions), and each of them walks every node.
+    """
+
+    def __init__(self, root: Any):
+        self.root = root
+        self._nodes = None
+
+    def nodes(self) -> Iterator[Any]:
+        """What :func:`walk_ast_values` yields for the program, in the same order."""
+        if self._nodes is None:
+            self._nodes = list(walk_ast_values(self.root))
+        return iter(self._nodes)
