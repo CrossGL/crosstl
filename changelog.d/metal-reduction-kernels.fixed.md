@@ -3,3 +3,5 @@
 - `S(value)`, `(S)value` and `S{value}` of a structure value `S` copy it in every target. They wrote `value` into the first member and zero into the others.
 - Metal output keeps the address space of `inout threadgroup` parameters, so they can be passed on by reference.
 - A generic structure that holds an instance of itself, which has no finite size, is refused where a program uses it and left out where nothing does. Such a program made a translation run forever.
+- Functions that only a member function of a structure calls can build and call functors, also after an earlier step has moved that member function out. The calls stayed as `next(i)` and were refused.
+- A generic function that passes a member of type `T` on to an overload of its own name is no longer refused as recursive, and an unused function template no longer counts as used because a local variable has its name.

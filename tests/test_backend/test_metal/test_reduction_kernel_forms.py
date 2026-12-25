@@ -325,3 +325,79 @@ def test_instantiations_that_only_an_unused_member_calls_are_left_out(tmp_path):
         'template [[host_name("fill_float")]] [[kernel]] void fill<float, Sum<float>>(device float*, uint);\n',
     )
     assert "store" not in code and "update" not in code
+
+
+def test_a_local_functor_is_no_use_of_the_template_it_is_named_like(tmp_path):
+    """`reduce(value)` calls the local object, so the unused template `reduce` may stay out of the output."""
+    code = translate(
+        tmp_path,
+        """
+        template <typename T> struct Sum { static constexpr T init() { return 0; } T operator()(T a, T b) { return a + b; } };
+        template <typename T, typename OP> struct Reducer { T total; T operator()(T value) { OP op; return op(total, value); } };
+        template <typename T, typename OP> void reduce(device T *out, T value) {
+          Reducer<T, OP> reduce{OP::init()};
+          out[0] = reduce(value);
+        }
+        kernel void k(device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+          Reducer<float, Sum<float>> reduce{1.0f};
+          out[i] = reduce(float(i));
+        }
+        """,
+    )
+    assert "Reducer_float_Sum_float__operator_call(reduce, float(i))" in code
+    assert "OP" not in code
+
+
+def test_functions_that_only_a_member_function_calls_build_functors(tmp_path):
+    """`strided_index` is reached through `load(...)`, whose body calls `indexer(i)`."""
+    code = translate(
+        tmp_path,
+        """
+        template <ushort D, typename I> struct strided {
+          constant const I *dims; constant const I *strides;
+          strided<D - 1, I> next {dims, strides};
+          I operator()(I idx) const { I dim = dims[D - 1]; I i = (idx % dim) * strides[D - 1]; idx /= dim; return i + next(idx); }
+        };
+        template <typename I> struct strided<1, I> {
+          constant const I *dims; constant const I *strides;
+          I operator()(I idx) const { return idx * strides[0]; }
+        };
+        template <ushort D, typename I> I strided_index(I idx, constant const I *dims, constant const I *strides) {
+          strided<D, I> next {dims, strides};
+          return next(idx);
+        }
+        template <typename I, bool S> struct indexer_t {};
+        template <typename I> struct indexer_t<I, true> {
+          constant const I *dims; constant const I *strides;
+          I operator()(I i) const { return strided_index<2>(i, dims, strides); }
+        };
+        template <typename T, typename Indexer, typename I> struct loader {
+          T operator()(Indexer indexer, I count, device const T *src) { T v = 0; for (I i = 0; i < count; i++) v += src[indexer(i)]; return v; }
+        };
+        template <typename T, ushort N, typename Indexer, typename I = uint> void reduce(Indexer indexer, constant I &count, device const T *src, device T *dst) {
+          loader<T, Indexer, I> load;
+          dst[0] = load(indexer, count, src) * N;
+        }
+        kernel void k(device float *out [[buffer(0)]], device const float *src [[buffer(1)]], constant uint *dims [[buffer(2)]],
+                      constant uint *strides [[buffer(3)]], constant uint &count [[buffer(4)]]) {
+          indexer_t<uint, true> indexer {dims, strides};
+          reduce<float, 1>(indexer, count, src, out);
+        }
+        """,
+    )
+    assert "return strided_2_uint__operator_call(next, idx);" in code
+    assert "return i + strided_1_uint__operator_call(self.next, idx);" in code
+
+
+def test_a_call_with_a_member_of_the_template_argument_type_is_no_recursion(tmp_path):
+    """Each instantiation of `pass_on` calls the one for the smaller type `T`, or the overload for `int`."""
+    shader = tmp_path / "pass_on.cgl"
+    shader.write_text("""shader main {
+          generic<T> struct Indexed { uint i; T val; }
+          int pass_on(int x, uint delta) { return x + int(delta); }
+          generic<T> Indexed<T> pass_on(Indexed<T> iv, uint delta) {
+            return Indexed<T>(pass_on(iv.i, delta), pass_on(iv.val, delta));
+          }
+          compute { layout(local_size_x = 1) in; void main() { int x = pass_on(1, 2u); } }
+        }""")
+    assert "pass_on(1, 2u)" in crosstl.translate(str(shader), "metal")

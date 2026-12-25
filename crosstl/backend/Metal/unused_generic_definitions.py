@@ -108,12 +108,33 @@ def render_generic_definition(
         return ""
 
 
-def _uses(name: str, code: str) -> bool:
-    """Whether ``code`` names ``name`` other than to define an overload of it."""
+def _hidden_spans(name: str, code: str) -> list[tuple[int, int]]:
+    """Where a local variable of a function hides the function ``name`` ([basic.scope.hiding])."""
 
+    spans = []
+    declaration_re = re.compile(
+        rf"(?<![A-Za-z0-9_])(?!(?:return|else|case)\b)[A-Za-z_]\w*(?:<[^;{{}}()]*>)?\s+{re.escape(name)}\s*(?=[=;])"
+    )
+    for declaration in declaration_re.finditer(code):
+        depth = 0
+        for brace in re.finditer(r"[{}]", code[declaration.end() :]):
+            depth += 1 if brace.group(0) == "{" else -1
+            if depth < 0:
+                end = declaration.end() + brace.start()
+                spans.append((declaration.start(), end))
+                break
+    return spans
+
+
+def _uses(name: str, code: str) -> bool:
+    """Whether ``code`` names the function ``name`` other than to define an overload of it."""
+
+    hidden = _hidden_spans(name, code)
     for match in re.finditer(
         rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", code
     ):
+        if any(start <= match.start() < end for start, end in hidden):
+            continue
         opening = _OPENING_RE.match(code, match.end())
         if opening is None:
             return True

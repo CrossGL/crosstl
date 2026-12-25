@@ -33,9 +33,11 @@ _DEFERRED_ATTRIBUTE = "_deferred_receiver_structs"
 _MEMBER_CALL_RE = re.compile(
     r"(?:\.|->)\s*(?:template\s+)?[A-Za-z_]\w*\s*(?:<[^;{}()]*>\s*)?\("
 )
-# `Op op;` or `apply_helper<T, Op> helper;`: a local whose call `op(a, b)` is a call of its operator().
+# `Op op;`, `apply_helper<T, Op> helper;` or `Indexer<T> next {dims};`: a local whose call `op(a, b)` is a call of its
+# operator().
 _LOCAL_DECLARATION_RE = re.compile(
-    r"(?:^|[;{}])\s*(?:thread\s+)?[A-Za-z_][\w:]*\s*(?:<[^;{}()]*>)?\s+([A-Za-z_]\w*)\s*;"
+    r"(?:^|[;{}])\s*(?:const\s+)?(?:thread\s+)?(?!(?:struct|class|union|enum|return|else)\b)"
+    r"[A-Za-z_][\w:]*\s*(?:<[^;{}()]*>)?\s+([A-Za-z_]\w*)\s*(?=[;{=])"
 )
 # `Dequantize<4, float>{}(w)`, `Op()(a, b)`: a call of a temporary's operator().
 _TEMPORARY_CALL_RE = re.compile(

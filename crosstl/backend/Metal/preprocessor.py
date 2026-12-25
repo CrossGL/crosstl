@@ -66,6 +66,7 @@ from .explicit_specialization_aliases import (
     resolve_explicit_specialization_aliases,
 )
 from .floating_point import NO_CONTRACTION_PRAGMA, contraction_requirement
+from .free_template_overloads import binding_references
 from .function_arguments import (
     names_function_argument,
     static_member_function_argument,
@@ -217,6 +218,7 @@ from .static_member_constants import (
 from .struct_homonyms import distinct_struct_homonyms
 from .struct_instance_parameters import struct_instance_parameter_template_names
 from .struct_packing import mark_pragma_packed_structs
+from .structure_callees import functions_called_by_structures, structures_that_call
 from .swizzle_types import infer_swizzle_type
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
@@ -1128,6 +1130,15 @@ class MetalPreprocessor(
                 enabled = most_specialized_templates(
                     self,
                     without_void_pointer_conversions(self, enabled, argument_types),
+                )
+            if len(enabled) > 1:
+                enabled = binding_references(
+                    self,
+                    enabled,
+                    call.arguments,
+                    argument_types,
+                    buffer_view,
+                    local_view,
                 )
             if len(enabled) > 1:
                 self._raise_constrained_free_function_error(
@@ -3835,6 +3846,9 @@ class MetalPreprocessor(
 
         known_names = set(by_name)
         known_owners = set(by_owner)
+        # A structure whose member functions are not lowered yet calls functions from its own body.
+        member_bodies = structures_that_call(self, code, known_names)
+        visited_structs: Set[str] = set()
         member_type_context: Optional[_MetalReachabilityTypeContext] = None
         reachable: Set[Tuple[int, int]] = set()
         pending = list(roots)
@@ -3851,6 +3865,10 @@ class MetalPreprocessor(
             ):
                 pending.extend(by_name.get(referenced, ()))
             function_source = code[function.span[0] : function.span[1]]
+            for referenced in functions_called_by_structures(
+                self, function_source, member_bodies, visited_structs
+            ):
+                pending.extend(by_name.get(referenced, ()))
             for owner in self._find_identifier_references(
                 function_source,
                 known_owners,

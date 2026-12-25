@@ -137,6 +137,12 @@ def _declared_key(node):
     return None
 
 
+def _generic_arguments(node):
+    if isinstance(node, A.ReferenceType):
+        node = node.referenced_type
+    return list(getattr(node, "generic_args", None) or [])
+
+
 def _arity(function):
     parameters = list(getattr(function, "parameters", None) or [])
     required = sum(
@@ -225,7 +231,11 @@ class CallGraph:
         if isinstance(node, A.VariableNode):
             self.scope.declare(node.name, node.var_type)
         elif isinstance(node, A.FunctionCallNode):
-            callees = self._callees(node)
+            callees = [
+                callee
+                for callee in self._callees(node)
+                if not self._unwraps(self.functions[caller], callee, node)
+            ]
             self.resolutions[id(node)] = tuple(callees)
             for callee in callees:
                 self.edges[caller].setdefault(callee, node)
@@ -267,6 +277,48 @@ class CallGraph:
                 ]
                 return declared or matching
         return candidates
+
+    def _unwraps(self, caller, callee, call):
+        """Whether ``call`` passes a ``T`` out of the caller's ``Pair<T>`` for a parameter that is a ``Pair<T>`` too.
+
+        ``shuffle(Pair<T> p)`` that calls ``shuffle(p.value)`` reaches another instantiation, or overload, with every
+        call: the type gets smaller each time, so this is no recursion.
+        """
+        names = {
+            str(getattr(parameter, "name", parameter))
+            for parameter in getattr(caller, "generic_params", None) or []
+        }
+        if not names:
+            return False
+        wrapped = set()
+        for parameter in caller.parameters or []:
+            for argument in _generic_arguments(_parameter_type(parameter)):
+                if getattr(argument, "name", None) in names:
+                    wrapped.add(argument.name)
+        if not wrapped:
+            return False
+        for parameter, argument in zip(
+            self.functions[callee].parameters or [], call.arguments or []
+        ):
+            if not _generic_arguments(_parameter_type(parameter)):
+                continue
+            passed = self._argument_node(argument) or self._generic_member(argument)
+            if type_from_node(passed) is not None or (
+                getattr(passed, "name", None) in wrapped
+                and not _generic_arguments(passed)
+            ):
+                return True
+        return False
+
+    def _generic_member(self, expression):
+        """The type that a structure template declares for the member ``expression`` reads, or ``None``."""
+        if not isinstance(expression, A.MemberAccessNode):
+            return None
+        owner = self.scope.node_type(expression.object_expr)
+        if not _generic_arguments(owner):
+            return None
+        members = self.scope.structs.get(getattr(owner, "name", None)) or {}
+        return members.get(expression.member)
 
     def _argument_node(self, argument):
         """The declared type of an argument; ``Pair(x, y)`` constructs a ``Pair``."""

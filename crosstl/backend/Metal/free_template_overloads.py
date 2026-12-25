@@ -267,6 +267,54 @@ def _function_arguments_fit(
     return True
 
 
+def binding_references(
+    pre: Any,
+    enabled: Sequence[tuple[Any, Mapping[str, str]]],
+    call_arguments: Sequence[str],
+    argument_types: Sequence[str | None],
+    buffers: Mapping[str, Any],
+    variables: Mapping[str, str],
+) -> list[tuple[Any, Mapping[str, str]]]:
+    """The candidates whose reference parameters bind the arguments, or all of them when none does.
+
+    ``buffers`` and ``variables`` have the types of the pointers and of the other names visible at the call.
+    """
+    environment = {}
+    for argument in call_arguments:
+        match = _OBJECT_RE.fullmatch(argument.strip())
+        if match is not None:
+            name = match["name"]
+            pointer = getattr(buffers.get(name), "pointer_type", None)
+            declared = pointer or variables.get(name)
+            if declared is not None:
+                environment[name] = declared
+    argument_types = [
+        _with_address_space(argument, type_text, environment)
+        for argument, type_text in zip(call_arguments, argument_types)
+    ]
+    binding = [
+        candidate
+        for candidate in enabled
+        if all(
+            map(
+                _accepts,
+                pre._split_top_level_commas(
+                    _named_reference_text(
+                        pre._template_function_parameter_text(candidate[0]) or ""
+                    )
+                ),
+                argument_types,
+            )
+        )
+    ]
+    return binding or list(enabled)
+
+
+def _named_reference_text(parameters: str) -> str:
+    """``parameters`` without the names that follow a ``&``."""
+    return re.sub(r"&\s*[A-Za-z_]\w*(?=\s*(?:,|$))", "&", parameters)
+
+
 def select_template_matches(
     pre: Any,
     matches: Sequence[tuple[Any, list[str], list[tuple[str, str, bool]]]],

@@ -66,13 +66,20 @@ def without_self_aliases(preprocessor: Any, code: str) -> str:
     """Drop aliases that name themselves.
 
     ``typedef Params<long> Params_long;`` becomes one when the specialization is given the name ``Params_long``; it
-    declares nothing then ([dcl.typedef]/3).
+    declares nothing then ([dcl.typedef]/3). An alias of a name that no structure has stays, for its own diagnostic.
     """
 
     masked = preprocessor._mask_comments_and_literals(code)
     return preprocessor._apply_text_replacements(
         code,
-        [(*match.span(), "") for match in _SELF_ALIAS_RE.finditer(masked)],
+        [
+            (*match.span(), "")
+            for match in _SELF_ALIAS_RE.finditer(masked)
+            if re.search(
+                rf"\b(?:struct|class|union|enum)\s+(?:class\s+)?{match.group('name') or match.group('alias')}\b",
+                masked,
+            )
+        ],
     )
 
 
