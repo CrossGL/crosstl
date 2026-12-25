@@ -68,8 +68,8 @@ def run(program, report, entry_point=None) -> None:
     Lowerer(program, report.target, report).run()
     if report.may_use_part("_rte"):
         # A conversion that rounds to even calls a function that some targets lack.
-        define_builtin_functions(program, report.target)
-    lower_binary64_math(program, report.target)
+        define_builtin_functions(program, report.target, report.source)
+    lower_binary64_math(program, report.target, report.source)
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
