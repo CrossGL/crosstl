@@ -6,6 +6,7 @@ free function, and that each type, function and identifier a body names exists.
 
 from __future__ import annotations
 
+from .. import declared_types
 from ..atomic_counter_buffers import lower_atomic_counters
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
@@ -18,6 +19,7 @@ from ..device_pointers import write_pointers_as_references
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
+from ..host_functions import drop_host_functions
 from ..inferred_locals import type_inferred_locals
 from ..lane_bit_casts import lower_lane_bit_casts
 from ..leading_type_arguments import name_leading_type_arguments
@@ -41,6 +43,7 @@ from ..tuple_fields import refuse_tuple_fields
 from ..untyped_declarations import type_untyped_declarations
 from ..void_casts import lower_void_casts
 from ..void_values import refuse_void_values
+from ..warp import refuse_returning_cuda_warp_helpers
 from ..work_graph_nodes import check_work_graph_nodes, refuse_work_graph_nodes
 from ..workgroup_collectives import lower_workgroup_collectives
 
@@ -49,6 +52,8 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    drop_host_functions(program, report.target)
+    refuse_returning_cuda_warp_helpers(program, report.target, entry_point)
     lower_metal_half_unpacks(program, report.target)
     lower_render_target_samples(program, report.target)
     hoist_local_structs(program, report.target)
@@ -79,9 +84,10 @@ def run(program, report, entry_point=None) -> None:
     lower_lane_bit_casts(program, report.target)
     # These passes do not change what is reachable in the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
-        refuse_undeclared_types(program, report.target, entry_point)
-        record_undeclared_identifiers(program, report.target, entry_point)
-        refuse_undeclared_functions(program, report.target, entry_point)
+        with declared_types.shared_child_lists():
+            refuse_undeclared_types(program, report.target, entry_point)
+            record_undeclared_identifiers(program, report.target, entry_point)
+            refuse_undeclared_functions(program, report.target, entry_point)
         resolve_external_functions(program, report.target, entry_point)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
