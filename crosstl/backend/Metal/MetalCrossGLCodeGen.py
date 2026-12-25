@@ -109,6 +109,7 @@ from .crossgl_codegen.value_templates import MetalValueTemplateMixin
 from .crossgl_codegen.vector_types import MetalVectorTypeMixin
 from .explicit_specialization_annotations import explicit_specialization_annotation
 from .external_functions import declare_external_functions
+from .free_operator_names import OPERATOR_HELPER_PREFIX
 from .function_arguments import bind_function_arguments
 from .function_constants import import_function_constant_defaults
 from .intersection_import import MetalIntersectionImport
@@ -227,25 +228,7 @@ class MetalToCrossGLConverter(
         r"^(?:0[xX][0-9a-fA-F]+u?|0[bB][01]+u?|"
         r"(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fF]?|\d+u?)$"
     )
-    metal_free_operator_helper_labels = {
-        "+": "add",
-        "-": "subtract",
-        "*": "multiply",
-        "/": "divide",
-        "%": "modulo",
-        "==": "equal",
-        "!=": "not_equal",
-        "<": "less",
-        ">": "greater",
-        "<=": "less_equal",
-        ">=": "greater_equal",
-        "+=": "add_assign",
-        "-=": "subtract_assign",
-        "*=": "multiply_assign",
-        "/=": "divide_assign",
-        "%=": "modulo_assign",
-    }
-    metal_free_operator_helper_prefix = "crosstl_metal_operator_"
+    metal_free_operator_helper_prefix = OPERATOR_HELPER_PREFIX
     binary_precedence = {
         "||": 1,
         "&&": 2,

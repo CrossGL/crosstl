@@ -43,6 +43,8 @@ _BUFFERS = frozenset(
     "StructuredBuffer RWStructuredBuffer ByteAddressBuffer RWByteAddressBuffer".split()
 )
 _LOAD = "buffer_load"
+# The words that each load of a byte address buffer gives.
+_LOADS = {_LOAD: 1, "buffer_load2": 2, "buffer_load3": 3, "buffer_load4": 4}
 _DIMENSIONS = "buffer_dimensions"
 # Calls that write to a buffer they are given, by the start of their names, and the ones with an output after the first.
 _WRITING_CALLS = ("atomic", "interlocked", "buffer_", "imageatomic")
@@ -86,7 +88,16 @@ def _is_read(node):
     if not isinstance(node, A.FunctionCallNode):
         return False
     count = len(node.arguments or [])
-    return (call_name(node), count) in ((_LOAD, 2), (_DIMENSIONS, 1))
+    name = call_name(node)
+    return (name in _LOADS and count == 2) or (name, count) == (_DIMENSIONS, 1)
+
+
+def _loaded_type(access, buffer_type):
+    """The type of an element of ``buffer_type`` that ``access`` reads: words, for a byte address buffer."""
+    if "ByteAddressBuffer" not in str(getattr(buffer_type, "name", None)):
+        return element_type_node(buffer_type)
+    words = _LOADS.get(call_name(access)) if _is_read(access) else None
+    return A.VectorType(clone(_UINT), words) if (words or 0) > 1 else words and _UINT
 
 
 def _is_length(node):
@@ -363,7 +374,7 @@ class _BlockArrays(ConstantIndexWalker):
                 members = self.scope.structs.get(getattr(kind, "name", None)) or {}
                 following, index = members.get(outer.member), None
             else:
-                following = element_type_node(kind)
+                following = _loaded_type(outer, kind)
                 index = (
                     outer.arguments[1]
                     if isinstance(outer, A.FunctionCallNode)
@@ -381,7 +392,7 @@ class _BlockArrays(ConstantIndexWalker):
                 parameters.append(A.ParameterNode(name, clone(_INT)))
                 passed.append(self.integer(index))
                 read = (
-                    call(_LOAD, [read, A.IdentifierNode(name)])
+                    call(call_name(outer), [read, A.IdentifierNode(name)])
                     if isinstance(outer, A.FunctionCallNode)
                     else A.ArrayAccessNode(read, A.IdentifierNode(name))
                 )
@@ -414,6 +425,18 @@ class _BlockArrays(ConstantIndexWalker):
             count += 1
             name = f"{_PREFIX}{array}_{count}"
         self.taken.add(name)
+        function = A.FunctionNode(
+            name,
+            clone(kind),
+            [A.ParameterNode("element", clone(_INT)), *parameters],
+            A.BlockNode(self.selection(size, read, first)),
+        )
+        function.annotations[HELPER_MARK] = _MARK
+        self.added[(array, shape)] = function
+        return name
+
+    def selection(self, size, read, first):
+        """The body of the function that gives ``read``, made of ``first``, for its parameter ``element``."""
         statements = [
             A.IfNode(
                 A.BinaryOpNode(A.IdentifierNode("element"), "==", _literal(element)),
@@ -422,13 +445,4 @@ class _BlockArrays(ConstantIndexWalker):
             for element in range(1, size)
         ]
         # An index past the end reads element 0 as well.
-        statements.append(A.ReturnNode(read))
-        function = A.FunctionNode(
-            name,
-            clone(kind),
-            [A.ParameterNode("element", clone(_INT)), *parameters],
-            A.BlockNode(statements),
-        )
-        function.annotations[HELPER_MARK] = _MARK
-        self.added[(array, shape)] = function
-        return name
+        return [*statements, A.ReturnNode(read)]

@@ -1,0 +1,1 @@
+SPIR-V and WGSL output translate arrays of 8- and 16-bit integer vectors that are written in braces, such as `const ushort4 masks[2] = {{1, 2, 4, 8}, {16, 32, 64, 128}}`. SPIR-V refused them, and WGSL output did not compile.

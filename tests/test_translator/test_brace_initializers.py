@@ -13,6 +13,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tools.coverage import validators
 
 HLSL = """
@@ -200,3 +201,49 @@ def test_hlsl_keeps_a_matrix_written_as_scalars(tmp_path):
     assert "M m = {x, 1.0, 2.0, 3.0, 4.0};" in code
     with pytest.raises(Exception, match="'M' expects at most 5 elements, got 6"):
         translate(tmp_path, body.replace("4.0}", "4.0, x}"), "directx", module=module)
+
+
+# Vectors of 8- and 16-bit integers, which some targets compute in 32-bit ones.
+NARROW_TABLES = """
+#include <metal_stdlib>
+using namespace metal;
+constant ushort4 table[2] = {{1, 2, 3, 4}, {500, 600, 700, 65535}};
+struct S { ushort4 a; uchar b[2]; short2 c[2]; };
+kernel void run(device const int* a [[buffer(0)]], device int* o [[buffer(1)]]) {
+    ushort4 v = {1, 2, 3, 40000};
+    o[0] = v[a[0]] + v.w;
+    char3 c[2] = {{-1, 2, 3}, {4, -5, 6}};
+    o[1] = c[a[0]].x * c[1].y;
+    ushort m[2][3] = {{1, 2, 3}, {4, 50000, 6}};
+    o[2] = m[a[0]][a[1]] + m[1][2];
+    uchar4 w[2] = {};
+    w[1].y = 200;
+    o[3] = w[a[0]].y + w[0].x;
+    ushort2 p = ushort2(a[2], a[3]);
+    ushort4 q[2] = {{p, 7, 8}, {9, p, 10}};
+    o[4] = q[a[0]].y * 100 + q[0].y;
+    S s = {{1, 2, 3, 4}, {250, 6}, {{7, -8}, {9, 10}}};
+    o[5] = s.a[a[0]] * 10000 + s.b[a[0]] * 10 + s.c[a[0]].y + s.c[0].y;
+    const short2 t[2][2] = {{{1, 2}, {3, 4}}, {{5, 6}, {-7, 8}}};
+    o[6] = t[a[0]][1].x * t[1][a[1]].y;
+    ushort z = {65535};
+    o[7] = z + 1;
+    o[8] = table[a[0]].w;
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_brace_lists_of_narrow_vectors_keep_their_values(tmp_path, target):
+    buffers = [("i", [1, 1, 20, 30]), ("i", [0] * 9)]
+    assert kernel_values(tmp_path, NARROW_TABLES, target, buffers, 1)[1] == [
+        40002,
+        -20,
+        50006,
+        200,
+        2030,
+        20062,
+        -56,
+        65536,
+        65535,
+    ]

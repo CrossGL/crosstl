@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from typing import Any, Iterator, Sequence
 
 from .method_struct_carriers import method_struct_template_uses
+from .value_receiver_calls import deduces_receiver_type
 
 _DEFERRAL_ATTRIBUTE = "_defer_pending_receiver_structs"
 _DEFERRED_ATTRIBUTE = "_deferred_receiver_structs"
@@ -432,10 +433,16 @@ def keeps_members_for_a_later_pass(preprocessor: Any, struct_name: str) -> bool:
 
 
 def receiver_keeps_members(preprocessor: Any, declaration: Any) -> bool:
-    """Whether ``declaration`` declares an object of a struct whose members a later pass lowers."""
+    """Whether a later pass lowers the member calls on the object that ``declaration`` declares.
 
-    return declaration is not None and keeps_members_for_a_later_pass(
-        preprocessor, declaration.raw_type_text.strip().rsplit(maxsplit=1)[-1]
+    Its structure is kept whole, or its type is ``auto`` (value_receiver_calls.py).
+    """
+
+    return declaration is not None and (
+        deduces_receiver_type(declaration)
+        or keeps_members_for_a_later_pass(
+            preprocessor, declaration.raw_type_text.strip().rsplit(maxsplit=1)[-1]
+        )
     )
 
 
