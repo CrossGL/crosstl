@@ -22,6 +22,7 @@ of CUDA, HIP, OpenCL C, Rust and Mojo convert to one another only by an explicit
 from __future__ import annotations
 
 from .. import ast as A
+from .compound_values import CompoundValueHoister
 from .hub_types import (
     HubType,
     arithmetic_result,
@@ -74,12 +75,15 @@ class _Conversions(ScopedWalker):
         self.converts_values = target in TARGETS
         self.converted = 0
         self.result = None
+        self.values = CompoundValueHoister(program)
+        self.function = None
         self.functions = {}
         for function in iter_functions(program):
             self.functions.setdefault(function.name, []).append(function)
 
     def run(self, function, stage):
         self.result = function.return_type
+        self.function = function
         super().run(function, stage)
 
     def _to(self, value, declared):
@@ -194,7 +198,10 @@ class _Conversions(ScopedWalker):
             return
         if target.lanes == 1 and not self.converts_scalars:
             return
-        if not is_pure(node.target):
+        if not is_pure(node.target) or self.values.may_write(
+            node.value, node.target, self.function
+        ):
+            # :mod:`.compound_conversions` keeps the value in a local first: ``x *= f(x)`` where ``f`` changes ``x``.
             return
         operation = A.BinaryOpNode(clone(node.target), operator, node.value)
         if target.lanes > 1:

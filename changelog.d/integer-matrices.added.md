@@ -1,0 +1,1 @@
+HLSL and Slang `int`, `uint` and `bool` matrices translate to SPIR-V, WGSL, Slang, CUDA, HIP, Rust and Mojo as arrays of their columns, with the operators, casts and buffer layouts of the source. Most programs that used one were refused.

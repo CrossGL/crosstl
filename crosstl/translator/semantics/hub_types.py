@@ -448,6 +448,11 @@ class TypeScope:
             return expr.target_type
         if self._loads_an_element(expr):
             return element_type_node(self.node_type(expr.arguments[0]))
+        if isinstance(expr, A.FunctionCallNode):
+            returned = self.functions.get(call_name(expr))
+            return (
+                returned if isinstance(returned, (A.ArrayType, A.MatrixType)) else None
+            )
         if isinstance(expr, A.BinaryOpNode) and expr.op in ("+", "-"):
             # ``p + n`` and ``n + p`` point into the memory of ``p``, a pointer or a buffer or array that decays to
             # one. The difference of two pointers is a number.

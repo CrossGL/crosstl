@@ -273,6 +273,12 @@ def _instance(node, name, bound):
                 return copy.deepcopy(bound[item.name])
         elif isinstance(item, A.IdentifierNode) and item.name in bound:
             return A.IdentifierNode(_callee_name(bound[item.name]))
+        elif isinstance(item, A.IdentifierNode) and "<" in str(item.name):
+            # ``other<T>(x)`` names the types of the call.
+            base, given = _arguments(item.name)
+            if given:
+                given = _replace_types(given, rewrite, set())
+                return A.IdentifierNode(f"{base}<{', '.join(map(spelling, given))}>")
         return item
 
     return _replace_types(clone, rewrite, set())

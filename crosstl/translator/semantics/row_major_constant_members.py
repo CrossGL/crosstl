@@ -7,6 +7,7 @@ keeps the target's own layout (ADR 0005), and the Metal generator declared its r
 ``floatCxR`` matrices: every read used the matrix's transpose, and a non-square matrix took the size of the wrong
 shape, which moved the members after it. CUDA, HIP and Mojo output declares every member of a block as a value of its
 own, in the target's column-major matrix type whatever the block's marker, and read row-major members the same way.
+So do the integer matrices of every block in SPIR-V, WGSL, GLSL, Slang and Rust output, which has none.
 
 MSL has no row-major matrices. A row-major ``matCxR`` is laid out as ``R`` row vectors of ``C`` components, which is
 the layout of its column-major transpose ``matRxC``, so for these targets :func:`store_row_major_constant_members_transposed`
@@ -28,6 +29,7 @@ from .row_major_members import (
     _Member,
     _Rewriter,
     _transposed,
+    is_integer_matrix,
 )
 from .scoped_walk import ScopedWalker
 
@@ -35,7 +37,12 @@ __all__ = ["TARGETS", "store_row_major_constant_members_transposed"]
 
 # Targets that declare the members of every block, marked or not, as plain values.
 _PLAIN_VALUE_TARGETS = frozenset({"cuda", "hip", "mojo"})
-TARGETS = _PLAIN_VALUE_TARGETS | {"metal"}
+# Targets whose generators read row-major floating-point matrices themselves, and for which :mod:`.integer_matrices`
+# or the GLSL generator writes the integer ones as columns.
+_ARRAY_TARGETS = frozenset(
+    {"glsl", "opengl", "rust", "slang", "spirv", "vulkan", "wgsl"}
+)
+TARGETS = _PLAIN_VALUE_TARGETS | _ARRAY_TARGETS | {"metal"}
 
 _LAYOUT_ATTRIBUTES = frozenset({"row_major", "column_major"})
 
@@ -57,7 +64,7 @@ def _plain_blocks(program, target):
     return [
         cbuffer
         for cbuffer in getattr(program, "cbuffers", None) or []
-        if target in _PLAIN_VALUE_TARGETS
+        if target in _PLAIN_VALUE_TARGETS | _ARRAY_TARGETS
         or declared_buffer_layout(getattr(cbuffer, "attributes", None)) is None
     ]
 
@@ -70,7 +77,9 @@ def _collect_members(program, target):
             if not member_is_row_major(member):
                 continue
             matrix, dims = _matrix_dims(_member_type(member))
-            if matrix is None:
+            if matrix is None or (
+                target in _ARRAY_TARGETS and not is_integer_matrix(matrix)
+            ):
                 continue
             transposed = _transposed(_member_type(member))
             _set_member_type(member, transposed)

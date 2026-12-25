@@ -799,7 +799,6 @@ def test_half_matrices_convert_from_pointed_at_matrices(tmp_path):
             "    o[i] = float(modf(h, whole)) + float(whole);",
             "remainder",
         ),
-        ("    half2 h = half2(a[i]);\n    o[i] = float(as_type<uint>(h));", "bitcast"),
     ],
 )
 @pytest.mark.parametrize("target", TARGETS)

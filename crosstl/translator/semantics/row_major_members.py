@@ -22,7 +22,8 @@ a matrix or column passed to an ``out``, ``inout`` or reference parameter, an ar
 one matrix, and a write through an object or index with side effects. Constant buffer members keep the row-major
 handling of each generator and are left alone, except on Metal, whose unmarked constant blocks
 :mod:`.row_major_constant_members` stores the same way. HLSL and Slang declare ``row_major`` themselves, so for them only the
-types of GLSL buffer blocks, which their generators lower to byte-address buffers read column by column, change.
+types of GLSL buffer blocks, which their generators lower to byte-address buffers read column by column, change. In
+Slang output integer matrices change too, since :mod:`.integer_matrices` writes them as arrays.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ __all__ = [
     "BLOCK_ONLY_TARGETS",
     "RowMajorMemberError",
     "TARGETS",
+    "is_integer_matrix",
     "store_row_major_members_transposed",
 ]
 
@@ -70,6 +72,7 @@ BLOCK_ONLY_TARGETS = frozenset(
 )
 
 _SWIZZLE = re.compile(r"[xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4}")
+_INTEGER_MATRIX = re.compile(r"(int|uint|bool)([234])x([234])")
 _LAYOUT_ATTRIBUTES = frozenset({"row_major", "column_major"})
 
 
@@ -88,6 +91,11 @@ class _Member:
         self.dims = dims
 
 
+def is_integer_matrix(node):
+    """Whether ``node`` is the type of an integer or boolean matrix, which CrossGL names as HLSL does."""
+    return isinstance(node, A.NamedType) and bool(_INTEGER_MATRIX.fullmatch(node.name))
+
+
 def _matrix_dims(member_type):
     """``(matrix, dims)`` for a matrix or an array of matrices, else ``(None, 0)``."""
     dims = 0
@@ -95,7 +103,7 @@ def _matrix_dims(member_type):
     while isinstance(node, A.ArrayType):
         node = node.element_type
         dims += 1
-    if isinstance(node, A.MatrixType):
+    if isinstance(node, A.MatrixType) or is_integer_matrix(node):
         return node, dims
     return None, 0
 
@@ -105,6 +113,9 @@ def _transposed(member_type):
         duplicate = clone(member_type)
         duplicate.element_type = _transposed(member_type.element_type)
         return duplicate
+    if is_integer_matrix(member_type):
+        scalar, rows, columns = _INTEGER_MATRIX.fullmatch(member_type.name).groups()
+        return A.NamedType(f"{scalar}{columns}x{rows}")
     return A.MatrixType(
         member_type.element_type, rows=member_type.cols, cols=member_type.rows
     )
@@ -169,19 +180,18 @@ def _block_type_names(program, source=""):
 def _collect_members(program, only=None):
     """Declare every row-major matrix member transposed; returns ``{struct: {member: _Member}}``.
 
-    ``only``, when given, limits the structs to those names.
+    ``only``, when given, limits the floating-point matrices to the structs of those names.
     """
     found = {}
     for struct in _program_structs(program):
-        if only is not None and struct.name not in only:
-            continue
+        changes = only is None or struct.name in only
         for member in getattr(struct, "members", None) or []:
             if not isinstance(member, A.StructMemberNode) or not member_is_row_major(
                 member
             ):
                 continue
             matrix, dims = _matrix_dims(member.member_type)
-            if matrix is None:
+            if matrix is None or not (changes or is_integer_matrix(matrix)):
                 continue
             member.member_type = _transposed(member.member_type)
             member.attributes = [
@@ -515,7 +525,7 @@ def store_row_major_members_transposed(program, target, source="") -> int:
         only = None
     elif target in BLOCK_ONLY_TARGETS:
         only = _block_type_names(program, source)
-        if not only:
+        if not only and target != "slang":
             return 0
     else:
         return 0

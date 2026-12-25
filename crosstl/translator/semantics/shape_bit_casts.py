@@ -34,6 +34,7 @@ _VECTORS = {
 # Targets that write bit casts of any shape, once the type has their own name.
 _WRITES_EVERY_CAST = frozenset({"metal", "slang", "mojo"})
 _WRITES_WIDE_PAIRS = frozenset({"directx", "opengl", "vulkan"})
+_COPIES_SCALARS = frozenset({"cuda", "hip"})
 _WRITES_NARROW_SCALARS = frozenset({"directx", "opengl", "vulkan"})
 
 
@@ -170,6 +171,8 @@ def keeps_shape_cast(target, source, result) -> bool:
         return True
     narrow = min(source.bits, result.bits)
     same_shape = source.bits == result.bits
+    if target in _COPIES_SCALARS and same_shape and source.lanes == 1:
+        return True
     if same_shape and narrow == 32:
         return True
     if same_shape and narrow == 16 and source.lanes == 1:
@@ -179,6 +182,10 @@ def keeps_shape_cast(target, source, result) -> bool:
         )
     if same_shape and narrow == 64:
         return target in _WRITES_WIDE_PAIRS
+    if target == "opengl" and narrow == 16 and max(source.bits, result.bits) == 32:
+        # The generator keeps every bit of the pair, which ``packHalf2x16`` does not for a NaN.
+        half, word = sorted((source, result), key=lambda type_: type_.bits)
+        return half.kind == "f" and word.kind in "iu" and word.lanes == 1
     if target == "directx":
         return narrow >= 16 and max(source.lanes, result.lanes) <= 2
     return (

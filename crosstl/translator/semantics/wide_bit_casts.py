@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from .hub_types import HubType
 
-__all__ = ["WIDE_BIT_CASTS"]
+__all__ = ["DOUBLE_WORDS", "WIDE_BIT_CASTS"]
 
 _PAIR = HubType("u", 32, 2)
 _SIGNED_PAIR = HubType("i", 32, 2)
@@ -19,6 +19,25 @@ _ULONG = HubType("u", 64)
 
 _JOIN = "(uint64_t({0}.y) << 32) | uint64_t({0}.x)"
 _SPLIT = "uvec2(uint({0} & 4294967295ul), uint({0} >> 32))"
+
+# GLSL 4.60's functions between a double and its two words, for the C++ targets that only copy a double's bits into a
+# 64-bit integer.
+DOUBLE_WORDS = {
+    "packDouble2x32": (
+        _PAIR,
+        _DOUBLE,
+        "double",
+        "uvec2 v",
+        f"return longBitsToDouble(int64_t({_JOIN.format('v')}));",
+    ),
+    "unpackDouble2x32": (
+        _DOUBLE,
+        _PAIR,
+        "uvec2",
+        "double v",
+        f"uint64_t w = uint64_t(doubleBitsToLong(v));\n    return {_SPLIT.format('w')};",
+    ),
+}
 
 # Name -> (the operand's type, the result's type, the result's spelling, the parameter, the body).
 WIDE_BIT_CASTS = {

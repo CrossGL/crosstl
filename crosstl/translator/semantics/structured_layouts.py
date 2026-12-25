@@ -125,6 +125,8 @@ _QUEUE_CALLS = {
     "buffer_append": "AppendStructuredBuffer",
     "buffer_consume": "ConsumeStructuredBuffer",
 }
+# An array read or written whole takes one expression for each word.
+_MAX_ARRAY_WORDS = 256
 _KINDS = {"f": "float", "i": "int", "u": "uint", "b": "bool"}
 _VECTOR_PREFIX = {"f": "vec", "i": "ivec", "u": "uvec", "b": "bvec"}
 # The scalar and vector spellings of the other widths, by kind and bits.
@@ -239,6 +241,8 @@ class _Shape:
                 if self.count == self.lanes
                 else f"mat{self.count}x{self.lanes}"
             )
+        if self.element.form != "array" and self.words <= _MAX_ARRAY_WORDS:
+            return f"{self.element.type_text()}[{self.count}]"
         raise StructuredLayoutUnsupportedError(
             "an array value of a structured-buffer element cannot be read or written whole"
         )

@@ -49,7 +49,7 @@ from .metal_packed_colors import METAL_PACKS, metal_pack_definition
 from .rewrite import call, clone
 from .scoped_walk import ScopedWalker
 from .special_functions import CORE_FUNCTIONS, SPECIAL_FUNCTIONS
-from .wide_bit_casts import WIDE_BIT_CASTS
+from .wide_bit_casts import DOUBLE_WORDS, WIDE_BIT_CASTS
 
 __all__ = ["BuiltinDefinitionError", "MISSING", "PREFIX", "define_builtin_functions"]
 
@@ -72,6 +72,7 @@ _THREE = "min3 max3 median3 fmin3 fmax3 fmedian3 divide"
 _SPECIAL = "cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder"
 _ARC = "asinpi acospi atanpi atan2pi"
 _CUDA = f"{_THREE} degrees radians rcp smoothstep.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
+_CUDA += " packDouble2x32 unpackDouble2x32"
 
 
 def _names(text):
@@ -650,15 +651,14 @@ class _Calls(ScopedWalker):
             return
         if name in _PACK_NAMES:
             self._write_pack(node, name, arguments, types)
-        elif name in WIDE_BIT_CASTS:
-            operand, result, spelling, parameter, body = WIDE_BIT_CASTS[name]
+        elif name in WIDE_BIT_CASTS or name in DOUBLE_WORDS:
+            cast = WIDE_BIT_CASTS.get(name) or DOUBLE_WORDS[name]
+            operand, result, _spelling, parameter, _body = cast
             if len(types) == 1 and types[0].lanes == operand.lanes:
                 if types != [operand]:
                     # ``doubleBitsToInt64(2.5)`` takes the operand as a double.
                     arguments = [call(parameter.split()[0], arguments)]
-                helper = PREFIX + name
-                text = f"{spelling} {helper}({parameter}) {{\n    {body}\n}}"
-                self._write(node, (helper, {helper: text}), arguments, result)
+                self._write(node, self._wide_bit_cast(name), arguments, result)
         elif name in METAL_PACKS:
             self._write_metal_pack(node, name, arguments, types)
         elif name in _GEOMETRIC:
@@ -679,6 +679,23 @@ class _Calls(ScopedWalker):
         if result is not None:
             replacement.annotations["cgl_rule_type"] = result
         replace_call(node, replacement)
+
+    def _wide_bit_cast(self, name):
+        """The helper of a function of :mod:`.wide_bit_casts` and the texts of those it calls."""
+        texts, pending = {}, [name]
+        while pending:
+            name = pending.pop()
+            table = WIDE_BIT_CASTS if name in WIDE_BIT_CASTS else DOUBLE_WORDS
+            _operand, _result, spelling, parameter, body = table[name]
+            for called in DOUBLE_WORDS:
+                if called in self.missing and re.search(rf"\b{called}\b", body):
+                    body = re.sub(rf"\b{called}\b", PREFIX + called, body)
+                    pending.append(called)
+            texts[PREFIX + name] = (
+                f"{spelling} {PREFIX}{name}({parameter}) {{\n    {body}\n}}"
+            )
+        root = next(iter(texts))
+        return root, dict(reversed(list(texts.items())))
 
     def _write_pack(self, node, name, arguments, types):
         lanes = int(re.search(r"([24])x", name).group(1))
