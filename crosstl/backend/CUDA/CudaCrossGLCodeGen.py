@@ -70,6 +70,7 @@ from .static_functions import hoist_static_functions
 from .static_local_memory import hoist_static_locals
 from .static_members import hoist_static_members
 from .struct_methods import lower_struct_methods
+from .structured_bindings import lower_structured_bindings
 from .surface_formats import (
     SurfaceAccessMixin,
     SurfaceElementKey,
@@ -346,6 +347,7 @@ class CudaToCrossGLConverter(
         drop_generated_matrix_functions(self, ast_node.functions)
         instantiate_templates(ast_node)
         fold_record_sizes(ast_node, TypeReader(ast_node))
+        lower_structured_bindings(ast_node, TypeReader(ast_node), self.refuse_import)
         drop_unreferenced_functions(ast_node)
         resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)

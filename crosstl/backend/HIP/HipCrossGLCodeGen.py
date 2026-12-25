@@ -38,6 +38,7 @@ from ..CUDA.reference_parameters import ReferenceParameters
 from ..CUDA.static_functions import hoist_static_functions_of_statements
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
 from ..CUDA.static_members import hoist_static_members_of_statements
+from ..CUDA.structured_bindings import lower_structured_bindings
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
 from ..CUDA.template_instances import TypeReader, instantiate_templates
 from ..CUDA.unreferenced_functions import drop_unreferenced_functions
@@ -697,6 +698,9 @@ class HipToCrossGLConverter(
         drop_generated_matrix_functions(self, ast_node.statements)
         instantiate_templates(ast_node)
         fold_record_sizes(ast_node, TypeReader(ast_node))
+        lower_structured_bindings(
+            ast_node, TypeReader(ast_node), self.refuse_import, "HIP"
+        )
         drop_unreferenced_functions(ast_node)
         resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)

@@ -36,10 +36,17 @@ from ..common_ast import (
     FunctionCallNode,
     FunctionNode,
     MemberAccessNode,
+    PostfixOpNode,
     StructNode,
     TernaryOpNode,
     TypeAliasNode,
     UnaryOpNode,
+)
+from .arithmetic_types import (
+    arithmetic_type,
+    function_type,
+    literal_type,
+    promoted_type,
 )
 from .array_extents import (
     _UNSIGNED_WORDS,
@@ -62,8 +69,8 @@ _INSTANTIATED = re.compile(
     r"\b(?P<base>[A-Za-z_]\w*)\s*<(?P<arguments>.*?)>\s*\(", re.S
 )
 _ARRAY_SUFFIX = re.compile(r"\[[^\[\]]*\]\s*$")
-_FLOAT_LITERAL = re.compile(r"(?:\d+\.\d*|\.\d+|\d+(?=[eE]))(?:[eE][-+]?\d+)?")
-_INTEGER_LITERAL = re.compile(r"(?:0[xX][0-9A-Fa-f]+|\d+)")
+_TRUTH_OPERATORS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
+_ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^"})
 _VALUE_WORDS = frozenset(
     {
         *_UNSIGNED_WORDS,
@@ -770,14 +777,7 @@ class TypeReader:
         """The type of the operand ``node`` in ``caller``, or ``None``."""
         if isinstance(node, str):
             text = node.strip()
-            if _INTEGER_LITERAL.fullmatch(text):
-                return "int"
-            if text in ("true", "false"):
-                return "bool"
-            number = text.rstrip("fF")
-            if _FLOAT_LITERAL.fullmatch(number):
-                return "double" if number == text else "float"
-            return self.declared_type(text, caller)
+            return literal_type(text) or self.declared_type(text, caller)
         if isinstance(node, CastNode):
             return str(node.target_type)
         if isinstance(node, ArrayAccessNode):
@@ -800,13 +800,35 @@ class TypeReader:
                 return _pointee(inner)
             if node.op == "&":
                 return None if inner is None else f"{inner} *"
-            return inner if node.op == "-" else None
-        if isinstance(node, BinaryOpNode) and node.op in ("+", "-"):
-            left = self.type_of(node.left, caller)
-            right = self.type_of(node.right, caller)
-            if left is not None and _pointee(left) is not None and right != left:
+            if node.op == "!":
+                return "bool"
+            if str(node.op).startswith(("++", "--")):
+                return inner
+            return (
+                (promoted_type(inner) or inner) if node.op in ("-", "+", "~") else None
+            )
+        if isinstance(node, PostfixOpNode):
+            return self.type_of(node.operand, caller)
+        if isinstance(node, BinaryOpNode):
+            return self.operation_type(node, caller)
+        return None
+
+    def operation_type(self, node, caller):
+        """The type of the operator ``node`` on values that are not structures, or ``None``."""
+        if node.op in _TRUTH_OPERATORS:
+            return "bool"
+        left = self.type_of(node.left, caller)
+        if node.op in ("<<", ">>"):
+            return promoted_type(left)
+        right = self.type_of(node.right, caller)
+        if node.op in ("+", "-"):
+            pointer = _pointee(left) is not None and left is not None
+            if pointer:
+                return "long long" if right == left else left
+            if left == right and promoted_type(left) is None:
                 return left
-            return left if left == right else None
+        if node.op in _ARITHMETIC_OPERATORS:
+            return arithmetic_type(left, right)
         return None
 
     def declared_type(self, name, caller):
@@ -852,7 +874,9 @@ class TypeReader:
         finally:
             self._deducing.discard(id(item))
         words = _type_words(text or "")
-        return words[0] if len(words) == 1 and words[0] in self.members else None
+        if len(words) == 1 and words[0] in self.members:
+            return words[0]
+        return promoted_type(text) and " ".join(words)
 
     def result_type(self, node, caller):
         """The type of a call of a function of the program, or of a conversion such as ``float(x)``."""
@@ -877,6 +901,10 @@ class TypeReader:
             for item in self.functions.get(name, ())
             if len(item.params or []) == len(node.args or [])
         ]
+        if name not in self.functions:
+            return function_type(
+                name, [self.type_of(item, caller) for item in node.args or []]
+            )
         results = {str(item.return_type) for item in functions}
         if len(results) > 1:
             given = [self.type_of(item, caller) for item in node.args]
