@@ -103,11 +103,13 @@ def test_glsl_block_lengths_reach_hlsl_spirv_and_wgsl(tmp_path):
 
 
 @pytest.mark.parametrize("source", [LENGTH, GLSL_LENGTH])
-def test_metal_refuses_runtime_array_length(source):
-    # MSL buffer arguments are pointers and carry no size (MSL 3.2 section 2.8).
-    with pytest.raises(BufferLengthUnsupportedError) as raised:
-        translate(source, "metal")
-    assert raised.value.code == "project.translate.metal-buffer-length-unsupported"
+def test_metal_reads_runtime_array_lengths_from_a_size_buffer(tmp_path, source):
+    # MSL buffer arguments are pointers and carry no size (MSL 3.2 section 2.8), so the host passes it.
+    code = translate(source, "metal")
+    assert ".length()" not in code
+    assert re.search(r"constant uint ?\* ?\w+Size \[\[buffer\(\d+\)\]\]", code)
+    assert re.search(r"int\(\(\w+Size\[0\] - 16u\) / 4u\)", code)
+    check_natively(tmp_path, "metal", code)
 
 
 def test_metal_translates_blocks_without_length_queries(tmp_path):
