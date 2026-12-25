@@ -166,10 +166,15 @@ texCUBElod texCUBEproj transpose trunc unpack_s8s16 unpack_s8s32 unpack_u8u16 un
 """) | HLSL_PREVIEW_FUNCTION_NAMES
 
 # Free functions only Slang's core module declares (hlsl.meta.slang, Slang v2026.20): motion blur, NVIDIA's spheres and
-# linear swept spheres, OptiX's hit report, the conversion to half and the debugger's break point.
+# linear swept spheres, OptiX's hit report, half-float atomics, cooperative vectors, descriptor-handle lookups, the
+# conversion to half and the debugger's break point.
 SLANG_FUNCTION_NAMES = _names("""
-GetClusterID GetLssPositionsAndRadii GetSpherePositionAndRadius HitTriangleVertexPosition IsLssHit IsSphereHit
-RayCurrentTime ReportHitOptix TraceMotionRay debugBreak f32tof16_
+GetClusterID GetLssPositionsAndRadii GetSpherePositionAndRadius HitTriangleVertexPosition InterlockedAddF16Emulated
+InterlockedAddF16x2 IsLssHit IsSphereHit RayCurrentTime ReportHitOptix TraceMotionRay coopVecLoad coopVecLoadCoherent
+coopVecLoadGroupshared coopVecMatMul coopVecMatMulAdd coopVecMatMulAddPacked coopVecMatMulPacked
+coopVecOuterProductAccumulate coopVecReduceSumAccumulate debugBreak defaultGetDescriptorFromHandle f32tof16_
+getDescriptorFromDescriptorHeapEXT getDescriptorFromDynamicResourceHeap getDescriptorFromExplicitHeapIndex nonuniform
+usesNativeSpirvDescriptorHandle
 """)
 
 # Metal Shading Language 4.1 chapter 6 standard library functions, unqualified
@@ -373,10 +378,11 @@ CROSSGL_FUNCTION_NAMES = (
 )
 
 # Type templates a call constructs or converts to with explicit arguments: CrossGL's and MSL's ``vec<T, N>`` and
-# ``matrix<T, C, R>`` (MSL 4.1 sections 2.2 and 2.3), HLSL's ``vector<T, N>`` and ``matrix<T, R, C>``, and the alias
-# templates of MSL's ``metal_type_traits`` header (``static_cast<remove_cv_t<U>>(x)``).
+# ``matrix<T, C, R>`` (MSL 4.1 sections 2.2 and 2.3), HLSL's ``vector<T, N>`` and ``matrix<T, R, C>``, Slang's
+# ``CoopVec<T, N>``, and the alias templates of MSL's ``metal_type_traits`` header
+# (``static_cast<remove_cv_t<U>>(x)``).
 TYPE_TEMPLATE_NAMES = _names("""
-vec vector matrix add_const_t add_pointer_t common_type_t conditional_t enable_if_t make_scalar_t make_signed_t
+CoopVec vec vector matrix add_const_t add_pointer_t common_type_t conditional_t enable_if_t make_scalar_t make_signed_t
 make_unsigned_t remove_addrspace_t remove_coherent_t remove_const_t remove_cv_t remove_extent_t remove_pointer_t
 remove_reference_t remove_volatile_t underlying_type_t
 """)

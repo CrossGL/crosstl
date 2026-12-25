@@ -108,8 +108,12 @@ _TYPE_DECLARATIONS = (
     re.compile(r"\busing\s+([A-Za-z_]\w*)\s*="),
     re.compile(r"\btypedef\b[^;{}]*?\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*;"),
 )
-# An unqualified call: an identifier, not after ``.``, ``->`` or ``::``, followed by an argument list.
-_CALL = re.compile(r"(?<![\w.:])(?<!->)([A-Za-z_]\w*)[ \t]*\(")
+# An unqualified call: an identifier, not after ``.``, ``->`` or ``::``, optionally with explicit template arguments,
+# followed by an argument list.
+_TEMPLATE_ARGS = r"<(?:[^<>()=;{}&|]|<(?:[^<>()=;{}&|]|<[^<>()=;{}&|]*>)*>)*>"
+_CALL = re.compile(
+    rf"(?<![\w.:])(?<!->)([A-Za-z_]\w*)(?:[ \t]*{_TEMPLATE_ARGS})?[ \t]*\("
+)
 # Words that may stand before a call at the start of a statement without making it a declaration.
 _STATEMENT_WORDS = frozenset(
     {"return", "else", "do", "case", "default", "goto", "throw", "co_return", "new"}
