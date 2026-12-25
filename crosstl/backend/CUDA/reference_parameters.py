@@ -54,7 +54,6 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
-
 from .reference_inlining import inline_reference_call
 
 __all__ = ["ReferenceParameterError", "ReferenceParameters", "reference_kind"]

@@ -28,7 +28,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
 from .declared_types import _nodes
 from .enum_values import scalar_enum_names
-from .hub_types import call_name, type_from_node
+from .hub_types import call_name, iter_functions, type_from_node
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker, parameter_type
 
@@ -150,6 +150,7 @@ class _AggregateEquality(ScopedWalker):
             if self.target.lower() in _POINTER_BUFFER_TARGETS:
                 return None
             self._refuse_null(node)
+            return None
         left_type, right_type = self._operand_type(node.left), self._operand_type(
             node.right
         )
@@ -200,6 +201,14 @@ class _AggregateEquality(ScopedWalker):
                 self._refuse_null(node)
 
     def _refuse_null(self, node):
+        """Refuse ``node`` unless it compares a local pointer, whose null value :mod:`.memory_pointers` lowers."""
+        compared = node.right if _is_null(node.left) else node.left
+        if isinstance(compared, A.IdentifierNode) and any(
+            isinstance(item, A.VariableNode) and item.name == compared.name
+            for function in iter_functions(self.program)
+            for item in _nodes(getattr(function, "body", None))
+        ):
+            return
         self._refuse(
             f"'{node.op}' compares with nullptr, but the target's buffers are always bound and have no null state",
             getattr(node, "source_location", None),
