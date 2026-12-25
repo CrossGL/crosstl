@@ -5,6 +5,7 @@ import re
 from ...translator.precise_power import binary32_power_support
 from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBUTE
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
+from ..switch_scope_declarations import share_switch_declarations
 from .alignment_specifiers import MetalAlignmentSpecifiers
 from .array_pointers import lower_array_pointers
 from .buffer_layout_import import MetalBufferLayoutImport
@@ -490,6 +491,7 @@ class MetalToCrossGLConverter(
         :class:`.array_pointers.MetalArrayPointerError` for a use of a pointer to an array CrossGL has no form for.
         """
         resolve_namespace_scope_variables(ast)
+        share_switch_declarations(ast)
         declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
         lower_array_pointers(ast)

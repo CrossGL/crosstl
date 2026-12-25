@@ -12,10 +12,12 @@ from typing import (
 
 from ..atomic_handle_parameters import is_library_atomic_type
 from ..class_argument_precedence import class_identity_template_outranks
+from ..class_scope_calls import with_class_scope_spans
 from ..function_specialization import (
     deducible_template_parameters,
     unique_specialization_identifier,
 )
+from ..local_lambdas import instantiate_lambda_templates
 from ..namespaced_specializations import (
     place_in_namespace,
     specialization_reference,
@@ -263,8 +265,10 @@ class MetalTemplateCallMaterializationMixin:
                 and template_name_counts[template.name] == 1
             }
             template_spans = self._find_template_declaration_spans(working)
-            reachable_function_spans = self._reachable_function_spans(
-                working, template_spans
+            reachable_function_spans = with_class_scope_spans(
+                self,
+                working,
+                self._reachable_function_spans(working, template_spans),
             )
             explicit_specialization_keys = (
                 self._find_explicit_template_specialization_keys(working)
@@ -404,6 +408,13 @@ class MetalTemplateCallMaterializationMixin:
     def _materialize_constrained_template_calls_in_source(
         self, code: str, *, simd_group_overloads: bool = False
     ) -> str:
+        code = instantiate_lambda_templates(
+            self,
+            code,
+            lambda source, names: self._materialize_constrained_template_calls_in_scope(
+                source, simd_group_overloads=simd_group_overloads, only_names=names
+            ),
+        )
         # Arguments that call source functions are typed from this source, which includes the
         # instantiations an earlier round appended.
         with self._call_result_scope.active(code):
