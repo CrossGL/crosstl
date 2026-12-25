@@ -6,6 +6,8 @@ and exchange compares the bits of the values, as HLSL's ``InterlockedCompareExch
 
 from __future__ import annotations
 
+from .opencl_generic_atomics import atomic_function
+
 __all__ = ["FLOAT_WORD_ATOMICS", "float_atomic"]
 
 _UPDATES = {
@@ -26,31 +28,37 @@ FLOAT_WORD_ATOMICS = frozenset(
 
 
 def float_atomic(gen, name, space):
-    """The helper that performs ``name`` on a ``float`` in ``space``, ``__global`` or ``__local``."""
+    """The helper that performs ``name`` on a ``float`` in ``space``, ``__global``, ``__local`` or, for generic memory, empty."""
     return gen.require_built_helper(
-        ("float_atomic", name, space), lambda: _helper(name, space)
+        ("float_atomic", name, space),
+        lambda: _helper(
+            name,
+            space,
+            atomic_function(gen, "atomic_or", "int", space),
+            atomic_function(gen, "atomic_cmpxchg", "int", space),
+        ),
     )
 
 
-def _helper(name, space):
-    function = f"cgl_{name}_{space.strip('_')}_float"
-    word = f"(volatile {space} int*)object"
-    head = f"float {function}(volatile {space} float* object"
+def _helper(name, space, combine, exchange):
+    function = f"cgl_{name}_{space.strip('_') or 'generic'}_float"
+    word = f"(volatile {f'{space} '.lstrip()}int*)object"
+    head = f"float {function}(volatile {f'{space} '.lstrip()}float* object"
     if name == "atomicLoad":
-        return function, f"{head}) {{\n    return as_float(atomic_or({word}, 0));\n}}"
+        return function, f"{head}) {{\n    return as_float({combine}({word}, 0));\n}}"
     if name == "atomicCompSwap":
         return (
             function,
             f"{head}, float compare, float desired) {{\n"
-            f"    return as_float(atomic_cmpxchg({word}, as_int(compare), as_int(desired)));\n}}",
+            f"    return as_float({exchange}({word}, as_int(compare), as_int(desired)));\n}}",
         )
     return (
         function,
         f"{head}, float operand) {{\n"
-        f"    int seen = atomic_or({word}, 0);\n"
+        f"    int seen = {combine}({word}, 0);\n"
         "    while (true) {\n"
         "        float held = as_float(seen);\n"
-        f"        int found = atomic_cmpxchg({word}, seen, as_int({_UPDATES[name]}));\n"
+        f"        int found = {exchange}({word}, seen, as_int({_UPDATES[name]}));\n"
         "        if (found == seen) {\n"
         "            return held;\n"
         "        }\n"

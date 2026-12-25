@@ -30,6 +30,8 @@ from ..codegen.glsl_float_atomic_storage import OpenGLFloatAtomicStorageError
 from ..codegen.glsl_refusals import OpenGLLoweringRefused
 from ..codegen.glsl_union_storage import OpenGLUnionLayoutError
 from ..codegen.hlsl_refusals import DirectXLoweringRefused
+from ..codegen.opencl_memory import BLOCK_ADDRESS
+from ..codegen.opencl_refusals import OpenCLLoweringRefused
 from ..codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
     OpenGLScalarConversionError,
@@ -89,6 +91,8 @@ def _refuses_a_pointer(error):
         return error.feature in _SPIRV_POINTER_FEATURES
     if isinstance(error, OpenGLScalarConversionError):
         return "*" in str(error.source_type)  # The truth of a pointer.
+    if isinstance(error, OpenCLLoweringRefused):
+        return any(reason.startswith(BLOCK_ADDRESS) for reason in error.reasons)
     if isinstance(error, (DirectXLoweringRefused, OpenGLLoweringRefused)):
         return all(reason.startswith("generic pointer:") for reason in error.reasons)
     return isinstance(error, _POINTER_REFUSALS) and not _PROGRAM_FAULT.search(

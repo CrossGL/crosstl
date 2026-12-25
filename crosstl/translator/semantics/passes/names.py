@@ -23,6 +23,7 @@ from ..host_functions import drop_host_functions
 from ..inferred_locals import type_inferred_locals
 from ..lane_bit_casts import lower_lane_bit_casts
 from ..lane_matrices import lower_lane_matrices
+from ..launch_sized_memory import pass_launch_sized_memory
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
 from ..metal_half_unpacks import lower_metal_half_unpacks
@@ -49,6 +50,7 @@ from ..void_values import refuse_void_values
 from ..warp import refuse_returning_cuda_warp_helpers
 from ..work_graph_nodes import check_work_graph_nodes, refuse_work_graph_nodes
 from ..workgroup_collectives import lower_workgroup_collectives
+from ..wrapping_counters import lower_wrapping_counters
 
 __all__ = ["run"]
 
@@ -69,6 +71,7 @@ def run(program, report, entry_point=None) -> None:
     bind_stage_functions(program)
     lower_struct_methods(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
+    pass_launch_sized_memory(program, report.target)
     point_into_arrays(program)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
@@ -76,6 +79,7 @@ def run(program, report, entry_point=None) -> None:
     lower_subgroup_matrices(program, report.target)
     specialize_block_parameters(program, report.target)
     lower_atomic_counters(program, report.target)
+    lower_wrapping_counters(program, report.target)
     lower_rectangle_textures(program, report.target)
     widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)

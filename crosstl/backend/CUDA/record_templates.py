@@ -429,6 +429,9 @@ class RecordTemplates:
         name, patterns = _split_name(pattern)
         if name not in self.templates or "<" not in pattern:
             return None
+        if re.search(r">\s*::", pattern):
+            # Nothing is deduced from ``typename Vec<T>::Type`` (C++17 [temp.deduct.type]p5).
+            return []
         text, own = strip_declarator(str(given or ""))
         text = self.owner.canonical(text)
         origin = self.origins.get(text)

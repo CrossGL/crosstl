@@ -1195,6 +1195,7 @@ class OpenCLCodeGen(
                 "set",
                 "restrict",
                 "buffer_layout",
+                "threadgroup",
             ) and not (
                 image_kind(parameter.param_type) and is_image_attribute(attribute.name)
             ):

@@ -275,6 +275,10 @@ class PointerLowering:
             for block in getattr(self.program, "cbuffers", None) or []
             if block.members and block.members[0].name in self.views.blocks
         }
+        for block in getattr(self.program, "cbuffers", None) or []:
+            for member in block.members or []:
+                if isinstance(member.member_type, A.ArrayType):
+                    storage.setdefault(member.name, member.member_type)
         for declaration in declarations:
             buffer = storage_buffer(declaration, "var_type")
             declared = buffer or getattr(declaration, "var_type", None)

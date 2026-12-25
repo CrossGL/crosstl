@@ -123,6 +123,15 @@ def _is_pointer_array_type(type_node):
     )
 
 
+def _is_generic_view(node):
+    """Whether ``node`` is a cast to a pointer without an address space, ``(float*)p``."""
+    return (
+        isinstance(node, A.PointerReinterpretNode)
+        and isinstance(node.target_type, A.PointerType)
+        and not node.target_type.address_space
+    )
+
+
 def _contains_generic_pointer(type_node):
     if type_node is None or isinstance(type_node, str):
         return False
@@ -298,7 +307,7 @@ class _Context:
             return "pointer"
         if isinstance(declared, A.ReferenceType):
             return "reference"
-        if self.program.pointer_arrays and _is_pointer_array_type(declared):
+        if self.program.typed_pointers and _is_pointer_array_type(declared):
             return "pointer array"
         if isinstance(declared, A.ArrayType):
             return "array"
@@ -523,10 +532,10 @@ class _Context:
 class _Program:
     """The whole-program specialization of the functions that use generic pointers."""
 
-    def __init__(self, ast, refuse, pointer_arrays):
+    def __init__(self, ast, refuse, typed_pointers):
         self.ast = ast
         self.refuse = refuse
-        self.pointer_arrays = pointer_arrays
+        self.typed_pointers = typed_pointers
         self.spaces = {}
         self.where = {}
         self.specs = {}
@@ -725,14 +734,21 @@ class _Program:
         for node in _body_nodes(spec.function):
             if isinstance(node, A.FunctionCallNode):
                 self.call_spec(node, context)
-            elif isinstance(
-                node, (A.CastNode, A.PointerReinterpretNode)
-            ) and is_generic_pointer_type(node.target_type):
+            elif (
+                isinstance(node, (A.CastNode, A.PointerReinterpretNode))
+                and is_generic_pointer_type(node.target_type)
+            ) or (self.typed_pointers and _is_generic_view(node)):
                 space = context.cast_pointee(node, False)
                 if space is None:
                     self.refuse(
                         f"generic pointer: the address space a pointer cast in "
                         f"'{spec.function.name}' points into is unknown"
+                    )
+                elif _is_generic_view(node):
+                    node.target_type = A.PointerType(
+                        node.target_type.pointee_type,
+                        is_mutable=node.target_type.is_mutable and not space.readonly,
+                        address_space=space.name,
                     )
                 else:
                     node.target_type = _typed_pointer(node.target_type, space)
@@ -747,7 +763,7 @@ class _Program:
             if isinstance(node, A.VariableNode)
             and is_generic_pointer_type(
                 node.var_type.element_type
-                if self.pointer_arrays and _is_pointer_array_type(node.var_type)
+                if self.typed_pointers and _is_pointer_array_type(node.var_type)
                 else node.var_type
             )
         ]
@@ -1077,18 +1093,27 @@ def _program_mentions_generic_pointer(ast):
     return any(_mentions_generic_pointer(f) for f in program_function_nodes(ast))
 
 
-def assign_generic_pointer_spaces(ast, refuse, pointer_arrays=False):
+def assign_generic_pointer_spaces(ast, refuse, typed_pointers=False):
     """Return ``ast``, or a copy whose generic pointers name the address spaces they point into.
 
     ``refuse(reason)`` records each generic pointer whose space cannot be derived; the copy then still spells it.
-    With ``pointer_arrays`` local arrays of pointers (``ptr<T> p[2]``) get a space too, for an output that has them.
+    With ``typed_pointers`` local arrays of pointers (``ptr<T> p[2]``) and casts such as ``(float*)p`` get a space too,
+    for an output that has them.
     """
-    if not isinstance(
-        getattr(ast, "functions", None), list
-    ) or not _program_mentions_generic_pointer(ast):
+    if not isinstance(getattr(ast, "functions", None), list) or not (
+        _program_mentions_generic_pointer(ast)
+        or (
+            typed_pointers
+            and any(
+                _is_generic_view(node)
+                for function in program_function_nodes(ast)
+                for node in _body_nodes(function)
+            )
+        )
+    ):
         return ast
     program = deepcopy(ast)
-    _Program(program, refuse, pointer_arrays).run()
+    _Program(program, refuse, typed_pointers).run()
     return program
 
 

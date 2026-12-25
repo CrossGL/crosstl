@@ -54,6 +54,12 @@ _BEFORE_TYPE = _DECLARING | _ALIASING | frozenset("""
         nointerpolation centroid linear noperspective sample point line triangle lineadj triangleadj row_major
         column_major unorm snorm globallycoherent indirect payload vertices indices primitives
         """.split())
+# ``typedef unsigned int uint;`` in C and C++ declares what the CrossGL keyword means.
+_SAME_TYPES = {
+    "uchar": ("unsigned char",),
+    "ushort": ("unsigned short", "unsigned short int"),
+    "uint": ("unsigned", "unsigned int"),
+}
 _AFTER_NAME = frozenset({";", ",", "=", "[", ")", ":"})
 
 
@@ -131,7 +137,10 @@ def _declarations(tokens, texts):
             add(index + 1)
         elif text == "typedef":
             for name in _typedef_names(texts, index + 1):
-                add(name)
+                if " ".join(texts[index + 1 : name]) not in _SAME_TYPES.get(
+                    texts[name], ()
+                ):
+                    add(name)
     return found
 
 

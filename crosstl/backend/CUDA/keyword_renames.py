@@ -8,6 +8,7 @@ does not use: ``struct let`` next to ``struct let_`` would declare ``let_`` twic
 
 import re
 
+from ...translator.semantics.hub_types import type_from_name
 from .complex_functions import COMPLEX_TYPES
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -173,3 +174,9 @@ def order_memory_spaces(tokens, value):
             ordered[start : end + 1] = [*ordered[start + 1 : end + 1], ordered[start]]
             index = end + 1
     return ordered
+
+
+def spells_built_in_type(name, crossgl_type):
+    """Whether ``typedef unsigned int uint;`` declares what the CrossGL type ``name`` is anyway."""
+    named = type_from_name(name)
+    return named is not None and named == type_from_name(crossgl_type)

@@ -9,6 +9,7 @@ from ..CudaAst import (
     MemberAccessNode,
     VariableNode,
 )
+from ..keyword_renames import spells_built_in_type
 
 
 class CudaImportStatementMixin:
@@ -142,6 +143,8 @@ class CudaImportStatementMixin:
                 and not getattr(node, "declarator_type_suffix", "")
             ):
                 layouts.alias(alias_name, alias_type)
+            if spells_built_in_type(alias_name, alias_type):
+                return
         self.emit(f"typedef {alias_type} {alias_name};")
 
     def format_atomic_argument(self, arg, index):

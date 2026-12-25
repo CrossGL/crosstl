@@ -1,0 +1,1 @@
+Pointers into `__constant__` tables of CUDA and HIP programs, as in `unsigned int* d = &c[row][0]`, translate to HLSL, GLSL, SPIR-V, Slang, Rust and OpenCL C. Rust output holds two-dimensional tables of a constant block.
