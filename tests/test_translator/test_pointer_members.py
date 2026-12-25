@@ -153,6 +153,17 @@ float take(thread Cursor* c) { float v = c->src[0]; *c = skip(*c, 1); return v; 
   out[i] = s;""",
         [4260.0, 3656.0, 4263.0],
     ),
+    "static members beside it": (
+        "metal",
+        """
+struct Tag { static constant constexpr int value = 4; };
+struct Both { static constant constexpr int value = 2; float scale; };
+struct Copy { const device float* src; threadgroup float* dst; };
+void copy(Copy c, Tag tag, Both both) { c.dst[tag.value - 3] = c.src[both.value] * both.scale; }""",
+        """threadgroup float t[2]; Copy c{in + i, t};
+  copy(c, {}, {3}); out[i] = t[1] + Tag::value;""",
+        [13.0, 16.0, 19.0],
+    ),
     "only a pointer": (
         "metal",
         """
