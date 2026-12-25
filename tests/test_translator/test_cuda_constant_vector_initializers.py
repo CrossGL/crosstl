@@ -50,9 +50,7 @@ def _round_trip(tmp_path, source):
 
 
 def test_cuda_vector_brace_list_with_wrong_length_raises(tmp_path):
-    source = PROBE.replace(
-        "{1.0f * S, 2.0f * S}", "{1.0f * S, 2.0f * S, 3.0f * S}"
-    )
+    source = PROBE.replace("{1.0f * S, 2.0f * S}", "{1.0f * S, 2.0f * S, 3.0f * S}")
     with pytest.raises(SpecializationConstantError, match="one value per component"):
         _round_trip(tmp_path, source)
 
