@@ -25,7 +25,7 @@ from .hub_types import call_name, iter_functions
 from .rewrite import clone
 from .scoped_walk import ScopedWalker
 
-__all__ = ["select_sampler_array_elements"]
+__all__ = ["ConstantIndexWalker", "select_sampler_array_elements"]
 
 _PREFIX = "cgl_select_"
 _MARK = "webgl_sampler_arrays"
@@ -72,22 +72,16 @@ def _parsed(source):
     return function
 
 
-class _Calls(ScopedWalker):
+class ConstantIndexWalker(ScopedWalker):
+    """Knows which indices are constant expressions in GLSL ES."""
+
     def __init__(self, program):
         super().__init__(program)
-        self.added = {}
-        self.kept = set()
-        self.globals = {
-            variable.name
-            for variable in getattr(program, "global_variables", None) or []
-            if getattr(variable, "name", None)
-        }
         self.constants = {
             constant.name for constant in getattr(program, "constants", None) or []
         }
         for variable in getattr(program, "global_variables", None) or []:
             self.note_constant(variable)
-        self.taken = {str(function.name) for function in iter_functions(program)}
 
     def note_constant(self, node):
         if "const" in {
@@ -102,6 +96,19 @@ class _Calls(ScopedWalker):
             or (isinstance(node, A.IdentifierNode) and node.name in self.constants)
             for node in expr.walk()
         )
+
+
+class _Calls(ConstantIndexWalker):
+    def __init__(self, program):
+        super().__init__(program)
+        self.added = {}
+        self.kept = set()
+        self.globals = {
+            variable.name
+            for variable in getattr(program, "global_variables", None) or []
+            if getattr(variable, "name", None)
+        }
+        self.taken = {str(function.name) for function in iter_functions(program)}
 
     def run(self, function, stage):
         self.locals = {parameter.name for parameter in function.parameters or []}
