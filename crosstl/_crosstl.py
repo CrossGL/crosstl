@@ -376,6 +376,7 @@ def _target_program(
             include_paths=include_paths or (),
             defines=defines,
             source_options=source_options,
+            entry_point=None if len(entry_points or ()) > 1 else entry_point,
         )
         if materialized_source is not None:
             shader_code = materialized_source.text
