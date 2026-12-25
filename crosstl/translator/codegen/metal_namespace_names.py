@@ -277,8 +277,11 @@ def _set_identifier(node, name):
     node.identifier = name
 
 
-def rename_metal_namespace_names(ast):
-    """``ast``, or a copy whose functions, constants and structures named like ``metal`` names are renamed."""
+def rename_metal_namespace_names(ast, in_place=False):
+    """``ast``, or a copy whose functions, constants and structures named like ``metal`` names are renamed.
+
+    ``in_place`` renames in ``ast`` itself, for a caller that owns it.
+    """
     if not isinstance(ast, A.ShaderNode):
         return ast
     functions = user_function_names(ast) & METAL_NAMESPACE_NAMES
@@ -290,7 +293,8 @@ def rename_metal_namespace_names(ast):
     }
     if not (functions or values or structs):
         return ast
-    ast = deepcopy(ast)
+    if not in_place:
+        ast = deepcopy(ast)
     if functions:
         rename_functions(ast, functions, by_arity=True)
     taken = _all_names(ast)

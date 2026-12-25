@@ -30,6 +30,7 @@ from ..metadata_preconditions import (
     validate_codegen_metadata_preconditions,
     with_metadata_precondition_header,
 )
+from ..semantics.buffer_references import is_buffer_reference
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..semantics.declared_types import declared_type_names
 from ..semantics.structured_buffer_counters import (
@@ -41,6 +42,7 @@ from .array_utils import (
     format_c_style_array_declaration,
     split_array_type_suffix,
 )
+from .call_graph import end_guarded_recursion
 from .counter_loops import (
     any_start_counter_loop_terminates,
     any_start_counter_loops,
@@ -73,6 +75,7 @@ from .glsl_builtin_functions import called_builtin_spellings, reset_builtin_spel
 from .glsl_call_helpers import reset_glsl_call_helpers
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
 from .glsl_float_atomic_storage import FloatAtomicStorage
+from .glsl_framebuffer_fetch import write_framebuffer_fetch
 from .glsl_refusals import stageless_entry_refusal_reason
 from .glsl_string_literals import string_literal_reasons
 from .glsl_target_builtins import unavailable_builtin_reasons
@@ -976,6 +979,12 @@ class OpenGLProgramStructureMixin:
                 }
             )
 
+        # Every reference type is declared ahead, so a structure that names one does not wait for its block.
+        references = {n.name for n in data_struct_nodes if is_buffer_reference(n)}
+        for entry in entries:
+            entry["dependencies"] = [
+                name for name in entry["dependencies"] if name not in references
+            ]
         code = buffer_reference_forward_declarations(self, data_struct_nodes)
         for entry in self.order_struct_declaration_entries(entries):
             code += entry["code"]
@@ -1131,11 +1140,19 @@ class OpenGLProgramStructureMixin:
                 )
         return code
 
+    def is_glsl_reference_type(self, type_value):
+        """Whether ``type_value`` names a buffer reference, the address of a block."""
+        return type_value is not None and is_buffer_reference(
+            self.glsl_struct_node(type_value)
+        )
+
     def default_value_expression_for_type(self, type_value):
         mapped_type = self.map_type(type_value)
         base_type, array_suffix = split_array_type_suffix(str(mapped_type or ""))
         if array_suffix:
             return None
+        if self.is_glsl_reference_type(base_type):
+            return f"{base_type}(uint64_t(0))"
 
         fields = self.default_value_struct_field_types(base_type)
         if fields is None:
@@ -1188,6 +1205,7 @@ class OpenGLProgramStructureMixin:
 
         Raises the emitter's ``LOWERING_REFUSAL_TYPE`` listing every construct that has no faithful lowering.
         """
+        end_guarded_recursion(ast)
         self.glsl_tessellation_control_sources = program_control_sources(self, ast)
         with self.opengl_descriptor_set_plan_for(ast):
             return self.refusals.run(
@@ -1216,6 +1234,7 @@ class OpenGLProgramStructureMixin:
         finally:
             self.written_foreign_type_names = None
         code = lower_view_index(self, ast, target_stage, code)
+        code = write_framebuffer_fetch(self, ast, code)
         for reason in unavailable_builtin_reasons(
             code,
             self.GLSL_UNAVAILABLE_BUILTINS,
@@ -1286,6 +1305,7 @@ class OpenGLProgramStructureMixin:
             fixed_sampler_records(ast),
             getattr(self, "combined_sampler_pairs", ()),
             ast,
+            self.stage_function_names(ast, target_stage),
         )
         return with_dispatch_region_header(code, region)
 

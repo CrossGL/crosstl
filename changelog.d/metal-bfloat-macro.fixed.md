@@ -1,0 +1,1 @@
+- Metal input defines `__HAVE_BFLOAT__` for Metal 3.1 and later, as the Metal compiler does. Without it, kernels such as candle's attention fell back to a software `bfloat` structure.

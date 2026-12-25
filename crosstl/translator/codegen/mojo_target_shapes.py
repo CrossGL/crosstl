@@ -1,5 +1,7 @@
 """Result-shape checks of the Mojo generator: target shapes of resource-size, image, buffer and reinterpret results, and scalar conversions."""
 
+import re
+
 from ..ast import (
     ArrayLiteralNode,
     AtomicOpNode,
@@ -19,6 +21,9 @@ from .mojo_tables import (
     MOJO_IMAGE_ATOMIC_BUILTINS,
     MojoScalarConversionError,
 )
+from .mojo_texture_helpers import mojo_type_lanes
+
+_NUMBER = re.compile(r"\(?-?[\d.]+(?:[eE][+-]?\d+)?\)?")
 
 
 class MojoTargetShapeMixin:
@@ -26,6 +31,7 @@ class MojoTargetShapeMixin:
 
     def generate_user_function_call_arguments(self, func_name, args):
         parameter_types = self.selected_function_parameter_types(func_name, args)
+        overloaded = len(self.function_overload_signatures.get(func_name) or []) > 1
         generated_args = []
         for index, arg in enumerate(args):
             target_type = (
@@ -36,13 +42,14 @@ class MojoTargetShapeMixin:
                 target_type,
                 f"argument {index + 1} for {func_name}",
             )
-            generated_args.append(
-                self.generate_expression(
-                    arg,
-                    target_type,
-                    f"argument {index + 1} for {func_name}",
-                )
+            code = self.generate_expression(
+                arg, target_type, f"argument {index + 1} for {func_name}"
             )
+            if overloaded and _NUMBER.fullmatch(code):
+                # A Mojo literal converts to every numeric type, so it does not select an overload.
+                scalar = self.map_type(target_type or self.expression_result_type(arg))
+                code = f"{scalar}({code})"
+            generated_args.append(code)
         for extra_name, _extra_type in self.stage_local_function_extra_params.get(
             func_name, []
         ):
@@ -82,6 +89,15 @@ class MojoTargetShapeMixin:
 
         source_type = self.expression_result_type(expr)
         if self.vector_type_info(source_type) is None:
+            return
+
+        image_info = self.image_result_expression_info(expr)
+        if (
+            image_info is not None
+            and image_info[0] == "image_load"
+            and self.image_load_shorthand_width(image_info[2], target_type) == 1
+        ):
+            # A texel loaded where a scalar is wanted gives its first component.
             return
 
         source_name = self.type_name(source_type)
@@ -269,10 +285,19 @@ class MojoTargetShapeMixin:
             return
         if self.image_result_target_matches(expected_type, target_type):
             return
+        if self.image_load_shorthand_width(expected_type, target_type) is not None:
+            return
         if self.explicit_scalar_conversion_context(context) and (
             self.is_scalar_type_name(expected_type)
             and self.is_scalar_type_name(target_type)
         ):
+            return
+        if (
+            helper_name == "image_load"
+            and context is not None
+            and context.startswith("scalar constructor ")
+        ):
+            # A scalar constructor takes the first component of a vector.
             return
 
         raise MojoRefusal(
@@ -658,7 +683,7 @@ class MojoTargetShapeMixin:
         return helper_name, resource_type, expected_type
 
     def image_atomic_result_type_name(self, resource_type):
-        value_type = self.image_value_type(resource_type)
+        value_type = self.image_atomic_value_type(resource_type)
         if value_type == "Int32":
             return "int"
         if value_type == "UInt32":
@@ -674,6 +699,28 @@ class MojoTargetShapeMixin:
         if expected_info is None or target_info is None:
             return False
         return expected_info[0] == target_info[0] and expected_info[1] == target_info[1]
+
+    def image_load_shorthand_width(self, loaded_type, target_type):
+        """How many leading components of a loaded texel a narrower target of its component type takes, or None."""
+        loaded = mojo_type_lanes(self.map_type(loaded_type))
+        target = self.vector_type_info(target_type)
+        if target is None:
+            dtype, width = mojo_type_lanes(self.map_type(target_type))
+        else:
+            dtype, width = target[0], target[1]
+        if dtype is None or dtype != loaded[0] or not width < loaded[1] == 4:
+            return None
+        return width
+
+    def loads_whole_texel(self, expr, target_type):
+        """Whether ``expr`` loads a texel of four components, of another type than ``target_type``."""
+        info = self.image_result_expression_info(expr)
+        return (
+            info is not None
+            and info[0] == "image_load"
+            and mojo_type_lanes(self.map_type(info[2]))[1] == 4
+            and self.image_load_shorthand_width(info[2], target_type) is None
+        )
 
     def image_result_target_matches(self, expected_type, target_type):
         if self.map_type(expected_type) == self.map_type(target_type):

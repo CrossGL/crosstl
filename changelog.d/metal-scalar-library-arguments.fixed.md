@@ -1,0 +1,1 @@
+- Metal's `min(c, n)` with a `half3 c` and a `float n` converts `n` to `half` before it compares. The translation compared with the unrounded `n`. The same holds for the other library functions that take a scalar beside a vector, such as `max`, `clamp`, `mix`, `fmod`, `step` and `smoothstep`, and for integer vectors.

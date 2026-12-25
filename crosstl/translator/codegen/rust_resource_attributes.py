@@ -11,6 +11,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import RustRefusal
+from ..semantics.block_tails import block_of_tail
 from .array_utils import prepend_array_dimension
 from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .push_constant_blocks import is_push_constant
@@ -524,7 +525,12 @@ class RustResourceAttributeMixin:
         return binding
 
     def rust_resources_meet(self, first, second):
-        """Whether an entry point may bind both resources, so that they need two slots."""
+        """Whether an entry point may bind both resources, so that they need two slots.
+
+        The two parts of one storage block share its slot (:mod:`~crosstl.translator.semantics.block_tails`).
+        """
+        if frozenset((first, second)) in self.rust_split_blocks:
+            return False
         resources = getattr(self, "rust_entry_resources", None)
         return resources is None or resources.meet(first, second)
 
@@ -802,6 +808,9 @@ class RustResourceAttributeMixin:
         binding = self.explicit_rust_resource_binding_index(node)
         if not name or resource_kind is None or binding is None:
             return None
+        block = block_of_tail(node)
+        if block is not None:
+            self.rust_split_blocks |= {frozenset((name, block))}
         _base_type, count = self.rust_resource_base_type_and_count(type_name)
         validation_count = self.rust_resource_binding_validation_count(
             node, resource_kind, count

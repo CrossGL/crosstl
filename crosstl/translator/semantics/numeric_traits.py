@@ -13,7 +13,9 @@ from .rewrite import child_slot_list, get_child, set_child
 
 __all__ = ["TARGETS", "lower_numeric_traits"]
 
-TARGETS = frozenset({"opencl", "wgsl", "slang", "vulkan", "spirv"})
+TARGETS = frozenset(
+    {"opencl", "wgsl", "slang", "vulkan", "spirv", "cuda", "hip", "mojo", "rust"}
+)
 _OPERATORS = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
 _CONSTANTS = {"zero": 0, "one": 1}
 

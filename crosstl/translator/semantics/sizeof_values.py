@@ -20,7 +20,8 @@ their member layout is the target's.
 Other types are refused with :class:`SizeofUnsupportedError`. ``metal_sizeof`` is ``sizeof`` with MSL's layout
 (MSL specification, tables 2.2 to 2.4), which the Metal importer emits for the operands it cannot size itself because
 they name a template parameter: ``bool`` is one byte, a 3-component vector has the size of four components, and a
-``floatCxR`` or ``halfCxR`` matrix is ``C`` columns of ``R``-component vectors. Its structures are still refused.
+``floatCxR`` or ``halfCxR`` matrix is ``C`` columns of ``R``-component vectors. A structure of the program has the size
+that MSL's alignment rules give its members.
 
 This pass replaces each foldable call with an ``int`` literal. A value operand whose type involves an enclosing
 generic function's type parameter is rewritten to name that type, so the Metal, HLSL and GLSL generators fold it
@@ -89,6 +90,9 @@ _EXTRA_VECTOR = re.compile(r"(bfloat16vec|bfloat|i8vec|u8vec|i16vec|u16vec)([234
 _GENERIC_EXTRA_VECTOR = re.compile(
     r"vec([234])<(" + "|".join(map(re.escape, _EXTRA_SCALARS)) + r")>"
 )
+_BFLOAT = re.compile(
+    r"(?:bfloat(?:16(?:_t|vec(?=[234]))?)?([234])?|vec([234])<bfloat(?:16(?:_t)?)?>)"
+)
 _EXTRA_VECTOR_BYTES = {
     "bfloat16vec": 2,
     "bfloat": 2,
@@ -143,6 +147,12 @@ def _spelling(type_value):
         arguments = ", ".join(_spelling(arg) for arg in type_value.generic_args)
         return f"{type_value.name}<{arguments}>"
     return str(getattr(type_value, "name", type_value))
+
+
+def bfloat_lanes(type_value):
+    """1 for a bfloat16 type, N for an N-lane bfloat16 vector, else ``None``."""
+    match = _BFLOAT.fullmatch(_spelling(type_value).replace(" ", ""))
+    return int(match.group(1) or match.group(2) or 1) if match else None
 
 
 def _scalar_or_vector_bytes(type_value, operand, layout):
@@ -324,6 +334,9 @@ class _Folder:
         self.aliases = ProgramTypeAliases(program)
         self.constants = {}
         self.generic_names = []
+        self.views = (
+            None  # The layouts of the program's structures, once one is asked for.
+        )
         self.folded = 0
 
     def run(self):
@@ -471,9 +484,27 @@ class _Folder:
         except SizeofUnsupportedError:
             if native:
                 return call
-            raise
+            size = self.structure_bytes(type_value) if layout == "metal" else None
+            if size is None:
+                raise
         self.folded += 1
         return A.LiteralNode(size, A.PrimitiveType("int"))
+
+    def structure_bytes(self, type_value):
+        """The size that MSL gives a structure of the program, or ``None`` for another type."""
+        # Imported here because the layouts of structures are built on the sizes in this module.
+        from .memory_views import ViewWords, _ViewError
+
+        if self.aliases is not None:
+            type_value = self.aliases.resolve_type(type_value)
+        if not isinstance(type_value, (A.NamedType, A.ArrayType)):
+            return None
+        if self.views is None:
+            self.views = ViewWords(self.program, "metal")
+        try:
+            return self.views.stride(self.views.shape(type_value))
+        except _ViewError:
+            return None
 
 
 def fold_sizeof_values(program, target) -> int:

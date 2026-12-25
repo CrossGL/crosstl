@@ -1,1 +1,0 @@
-WGSL input keeps its wrapping signed `i32` addition, subtraction, multiplication and negation in CUDA, HIP, Metal, DirectX, Slang, Mojo and SPIR-V output, as GLSL, HLSL and SPIR-V input already did. The rule table had no WGSL source entry, so `x + 1 > x` was written as plain signed arithmetic, whose overflow those targets leave undefined, and nvcc 13.0 folded it to `true`.

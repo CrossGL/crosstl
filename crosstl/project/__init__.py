@@ -1,5 +1,6 @@
 """Project scanning, translation, validation, and reporting APIs."""
 
+from .cuda_hip_runtime import CudaComputeRuntime, HipComputeRuntime
 from .dispatch_contracts import (
     DISPATCH_CONTRACT_EVALUATION_KIND,
     DISPATCH_CONTRACT_KIND,
@@ -190,7 +191,9 @@ from .runtime_variant_dispatch import (
     build_runtime_variant_dispatch_request,
 )
 from .runtime_verification import (
+    CudaRuntimeParityAdapter,
     DirectXRuntimeParityAdapter,
+    HipRuntimeParityAdapter,
     MetalRuntimeParityAdapter,
     NativeRuntimeBufferBinding,
     NativeRuntimeConstantBinding,
@@ -275,6 +278,8 @@ from .uniform_layout import pack_uniform_block
 from .webgpu_runtime import WebGPUComputeRuntime
 
 __all__ = [
+    "CudaComputeRuntime",
+    "CudaRuntimeParityAdapter",
     "DISPATCH_ARTIFACT_PLAN_KIND",
     "DISPATCH_ARTIFACT_PLAN_SCHEMA_VERSION",
     "DISPATCH_CONTRACT_EVALUATION_KIND",
@@ -337,6 +342,8 @@ __all__ = [
     "ReflectionDiagnostic",
     "DirectXComputeRuntime",
     "DirectXRuntimeParityAdapter",
+    "HipComputeRuntime",
+    "HipRuntimeParityAdapter",
     "IsolatedComputeRuntime",
     "MetalComputeRuntime",
     "MetalRuntimeParityAdapter",

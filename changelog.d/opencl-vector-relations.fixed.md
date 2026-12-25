@@ -1,1 +1,0 @@
-OpenCL C comparisons, logical operators and relational functions on vectors are now -1 in each true lane instead of 1, and `select`, `?:`, `any` and `all` test the top bit of each lane, as OpenCL C defines. `as_<type>` takes any typed expression.

@@ -1,1 +1,0 @@
-Loops over the elements of an array (`for e in a`, Metal's `for (float e : a)`) now work in SPIR-V, WGSL, Slang, CUDA, HIP, OpenCL C, Rust and Mojo output, which compared a counter with the array or refused the loop. WGSL and OpenCL C output also accepts `for i in n` and `for i in a..b`.

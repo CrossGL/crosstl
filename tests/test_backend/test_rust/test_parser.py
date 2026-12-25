@@ -789,14 +789,14 @@ def test_rust_gpu_ray_query_parenthesized_statement_macro_parsing():
 
     ast = parse_code(code)
     unsafe_block = ast.functions[0].body[0]
-    macro_call = unsafe_block.block.statements[0]
+    query = unsafe_block.block.statements[0]
     origin = unsafe_block.block.statements[2]
 
     assert isinstance(unsafe_block, UnsafeBlockNode)
-    assert isinstance(macro_call, FunctionCallNode)
-    assert macro_call.name == "spirv_std::ray_query!"
-    assert macro_call.args == ["let mut handle"]
-    assert macro_call.macro_delimiter == "LPAREN"
+    # The macro declares the local it names.
+    assert isinstance(query, LetNode)
+    assert (query.name, query.vtype, query.value) == ("handle", "RayQuery", None)
+    assert query.is_mutable
     assert origin.name == "origin"
     assert origin.vtype == "glam::Vec3"
 

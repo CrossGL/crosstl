@@ -152,10 +152,11 @@ def test_metal_round_trip_compiles(tmp_path):
     assert compiled.returncode == 0, compiled.stderr
 
 
-# Direct3D, Vulkan and OpenGL bind fixed state as host samplers instead (test_fixed_sampler_bindings.py).
+# Direct3D, Vulkan, OpenGL and WebGL bind fixed state as host samplers instead (test_fixed_sampler_bindings.py), and
+# WebGL has no sampler with a border.
 @pytest.mark.parametrize(
     ("backend", "code", "cites"),
-    [("webgl", "webgl", "GLSL 4.60 section 4.1.7")],
+    [("webgl", "webgl", "samplers address no border")],
 )
 def test_targets_without_shader_declared_sampler_state_refuse_it(
     tmp_path, backend, code, cites

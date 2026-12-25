@@ -316,6 +316,10 @@ class RustExpressionMixin:
 
     def generate_expression(self, expr):
         """Render a Rust backend expression node as CrossGL syntax."""
+        variant = self.format_variant_constructor(expr)
+        if variant is not None:
+            return variant
+        expr = self.variant_match(expr) or expr
         if isinstance(expr, str):
             value = self.resolve_imported_module_path(self.normalize_rust_literal(expr))
             associated_const = self.format_impl_associated_const(value)
@@ -330,6 +334,9 @@ class RustExpressionMixin:
             vector_constant = self.format_vector_associated_constant(value)
             if vector_constant is not None:
                 return vector_constant
+            category = self.format_float_category(value)
+            if category is not None:
+                return category
             glam_constant = self.format_glam_library_constant(value)
             if glam_constant is not None:
                 return glam_constant
@@ -337,6 +344,13 @@ class RustExpressionMixin:
         elif isinstance(expr, VariableNode):
             return self.resolve_name_alias(expr.name)
         elif isinstance(expr, BinaryOpNode):
+            comparison = self.generate_tuple_comparison(expr)
+            if comparison is not None:
+                return comparison
+            if expr.op in {"==", "!="}:
+                self.expect_type(expr.left, self.infer_value_type(expr.right))
+                self.expect_type(expr.right, self.infer_value_type(expr.left))
+            self.match_operand_widths(expr)
             left = self.generate_expression(expr.left)
             right = self.generate_expression(expr.right)
             return self.format_crossgl_binary(expr, left, right)
@@ -349,7 +363,7 @@ class RustExpressionMixin:
                 return method_call
 
             if isinstance(expr.name, str) and expr.name.endswith("!"):
-                func_name = self.map_function(expr.name)
+                func_name = self.call_function_name(expr)
                 special_macro = self.generate_reparseable_macro_call(func_name, expr)
                 if special_macro is not None:
                     return special_macro
@@ -403,7 +417,12 @@ class RustExpressionMixin:
                 )
                 if unresolved_associated_call is not None:
                     return unresolved_associated_call
-                func_name = self.map_function(expr.name)
+                func_name = self.call_function_name(expr)
+                if func_name == "discard" and not self.is_user_defined_function(
+                    expr.name
+                ):
+                    # The statement ``kill()`` is: GLSL and HLSL have no function of the name.
+                    return func_name
                 self.refuse_workgroup_helper_arguments(func_name, expr.args)
                 args = ", ".join(arg_values)
             else:
@@ -415,7 +434,7 @@ class RustExpressionMixin:
             axis = self.format_glam_matrix_axis(expr.object, obj, expr.member)
             if axis is not None:
                 return axis
-            member_name = self.resolve_member_access_name(obj, expr.member)
+            member_name = self.resolve_member_access_name(obj, expr.member, expr.object)
             return f"{obj}.{member_name}"
         elif isinstance(expr, AwaitNode):
             return self.generate_expression(expr.expression)
@@ -425,6 +444,9 @@ class RustExpressionMixin:
                 return element
             array = self.generate_expression(expr.array)
             index = self.generate_expression(expr.index)
+            spelling = self.entry_element_spellings.get(array)
+            if spelling is not None:
+                return spelling.format(index)
             return f"{array}[{index}]"
         elif isinstance(expr, RangeNode):
             start = "" if expr.start is None else self.generate_expression(expr.start)
@@ -470,6 +492,9 @@ class RustExpressionMixin:
             # Dereferences are typically not needed in CrossGL
             return self.generate_expression(expr.expression)
         elif isinstance(expr, TupleNode):
+            tuple_value = self.format_tuple(expr)
+            if tuple_value is not None:
+                return tuple_value
             # ``(a, b,)``: without the trailing comma CrossGL reads the comma operator.
             return crossgl_tuple_literal(
                 self.generate_expression(elem) for elem in expr.elements
@@ -487,11 +512,14 @@ class RustExpressionMixin:
             )
             return f"{{{elements}}}"
         elif isinstance(expr, StructInitializationNode):
+            struct_name = self.format_struct_initialization_name(expr.struct_name)
+            union_value = self.format_union_value(struct_name, expr)
+            if union_value is not None:
+                return union_value
             fields = ", ".join(
                 f"{field_name}: {self.generate_expression(field_value)}"
                 for field_name, field_value in expr.fields
             )
-            struct_name = self.format_struct_initialization_name(expr.struct_name)
             return f"{struct_name} {{ {fields} }}"
         elif isinstance(expr, (int, float, bool)):
             return str(expr).lower() if isinstance(expr, bool) else str(expr)
@@ -505,7 +533,9 @@ class RustExpressionMixin:
 
     def format_struct_initialization_name(self, struct_name):
         if struct_name == "Self":
-            return struct_name
+            if not self.current_impl_type:
+                return struct_name
+            struct_name = self.normalize_receiver_type("Self", self.current_impl_type)
         return self.map_type(struct_name)
 
     def generate_global_initializer(self, value):
@@ -795,6 +825,9 @@ class RustExpressionMixin:
             return body
         if suffix == "u32":
             return f"{body}u"
+        if suffix in {"i64", "u64"}:
+            # A bare CrossGL literal is a 32-bit integer, so ``1u64 << 40`` would shift out every bit.
+            return f"{'uint64_t' if suffix == 'u64' else 'int64_t'}({body})"
         if not suffix and I32_MAX < int(body) <= U32_MAX:
             # Too large for an i32, so the literal is unsigned (or wider, which keeps the value).
             return f"{body}u"

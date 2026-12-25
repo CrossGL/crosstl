@@ -14,8 +14,9 @@ word and ``Load<float4>(a)`` into one word, so every target read different value
 scalar or vector ``T`` of ``float``, ``int``, ``uint`` or ``bool`` components as word accesses of ``T``'s width
 plus a bit cast: ``Load<float4>(a)`` is ``uintBitsToFloat(buffer_load4(b, a))``, ``Store(a, f)`` for a ``float f``
 is ``buffer_store(b, a, floatBitsToUint(f))``. A ``bool`` is stored as ``0u`` or ``1u`` and loaded as the word
-compared with zero, as DXC does. Other ``T`` (16- or 64-bit components, matrices, structures, arrays) and stored
-values whose type is not known are refused.
+compared with zero, as DXC does. A structure goes through a helper function
+(:mod:`~crosstl.backend.DirectX.byte_address_structs`). Other ``T`` (16- or 64-bit components, matrices, arrays) and
+stored values whose type is not known are refused.
 """
 
 from __future__ import annotations
@@ -23,8 +24,14 @@ from __future__ import annotations
 import re
 
 from ..common_ast import BinaryOpNode, FunctionCallNode, TernaryOpNode, UnaryOpNode
+from .min_precision_storage import child_values, stored_type_name
 
-__all__ = ["byte_address_method_expression", "word_shape"]
+__all__ = [
+    "byte_address_method_expression",
+    "typed_load",
+    "word_shape",
+    "word_store",
+]
 
 _FAMILIES = {
     "float": "float",
@@ -137,11 +144,30 @@ def _binary_shape(importer, expression):
     return None
 
 
+def _raw_type(importer, expression):
+    return importer.resolve_integer_alias(
+        importer.expression_value_raw_type(expression)
+    )
+
+
+def _computes_in_minimum_precision(importer, expression):
+    """Whether a value may have fewer bits than the ones it is stored with."""
+    if isinstance(expression, (list, tuple)):
+        parts = expression
+    elif expression is None or isinstance(expression, (bool, int, float)):
+        return False
+    else:
+        # A variable may be a plain name here.
+        name = _raw_type(importer, expression)
+        if name != stored_type_name(name):
+            return True
+        parts = () if isinstance(expression, str) else child_values(expression)
+    return any(_computes_in_minimum_precision(importer, part) for part in parts)
+
+
 def _value_shape(importer, expression):
     """``(family, lanes)`` of a stored value, for ``Store(a, v)``, which moves the bytes of ``v``'s type."""
-    shape = word_shape(
-        importer.resolve_integer_alias(importer.expression_value_raw_type(expression))
-    )
+    shape = word_shape(stored_type_name(_raw_type(importer, expression)))
     if shape is not None:
         return shape
     if isinstance(expression, FunctionCallNode) and isinstance(expression.name, str):
@@ -171,7 +197,7 @@ def _suffix(lanes):
     return "" if lanes == 1 else str(lanes)
 
 
-def _typed_load(shape, buffer, address):
+def typed_load(shape, buffer, address):
     family, lanes = shape
     words = f"buffer_load{_suffix(lanes)}({buffer}, {address})"
     if family == "uint":
@@ -182,7 +208,7 @@ def _typed_load(shape, buffer, address):
     return f"{_crossgl_type(family, lanes)}({words})"
 
 
-def _word_store(shape, buffer, address, value, value_shape):
+def word_store(shape, buffer, address, value, value_shape):
     family, lanes = shape
     converted = (
         value if value_shape == shape else f"{_crossgl_type(family, lanes)}({value})"
@@ -215,6 +241,12 @@ def byte_address_method_expression(
         if template is None:
             return None
         shape = word_shape(template)
+        if shape is None and len(rendered_args) == 1:
+            loaded = importer.byte_address_struct_access(
+                "load", template, buffer, rendered_args
+            )
+            if loaded is not None:
+                return loaded
         if shape is None:
             return importer.refuse_import(
                 f"DirectX ByteAddressBuffer Load<{template}>: only 32-bit scalar and vector types of float, int, "
@@ -227,15 +259,25 @@ def byte_address_method_expression(
             return importer.refuse_import(
                 f"DirectX ByteAddressBuffer Load<{template}> with a tiled-resource status output"
             )
-        return _typed_load(shape, buffer, rendered_args[0])
+        return typed_load(shape, buffer, rendered_args[0])
 
     if len(rendered_args) != 2:
         return None
     value_shape = _value_shape(importer, raw_args[1])
     shape = word_shape(template) if template is not None else value_shape
+    if _computes_in_minimum_precision(importer, raw_args[1]):
+        value_shape = None
     if shape == ("uint", 1) and value_shape == shape:
         return None
     if shape is None:
+        stored = importer.byte_address_struct_access(
+            "store",
+            template or importer.expression_value_raw_type(raw_args[1]),
+            buffer,
+            rendered_args,
+        )
+        if stored is not None:
+            return stored
         if template is not None:
             described = f"Store<{template}>"
         else:
@@ -246,4 +288,4 @@ def byte_address_method_expression(
             "scalar and vector types of float, int, uint or bool components are imported",
             f"buffer_store({buffer}, {rendered_args[0]}, 0u)",
         )
-    return _word_store(shape, buffer, rendered_args[0], rendered_args[1], value_shape)
+    return word_store(shape, buffer, rendered_args[0], rendered_args[1], value_shape)

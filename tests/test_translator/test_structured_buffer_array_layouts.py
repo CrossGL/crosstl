@@ -18,9 +18,6 @@ import sys
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.structured_layouts import (
-    StructuredLayoutUnsupportedError,
-)
 
 REQUIRE_ENV = "CROSSTL_REQUIRE_BUFFER_ARRAY_LAYOUT_EXECUTION"
 
@@ -119,23 +116,51 @@ def test_arrays_whose_layout_matches_are_kept(tmp_path):
     assert re.search(r"buffer wideBuffer \{\s*vec4 data\[\];", glsl)
 
 
+PASSED = """
+RWStructuredBuffer<float3> vecs[2] : register(u0);
+RWStructuredBuffer<float4> wide[2] : register(u2);
+void consume(RWStructuredBuffer<float3> b) { b[0] = float3(1.0, 2.0, 3.0); }
+void consume_all(RWStructuredBuffer<float3> b[2]) { b[1][0] = float3(1.0, 2.0, 3.0); }
+void nested(float wide, RWStructuredBuffer<float4> v[2], uint i) {
+    v[1][i] = wide;
+    v[0][i].x = 2.0;
+    consume(vecs[1]);
+}
+void outer(RWStructuredBuffer<float4> v[2]) { nested(3.0, v, 1u); }
+[numthreads(1, 1, 1)]
+void main() { %s }
+"""
+
+
+@pytest.mark.parametrize("backend", ["opengl", "vulkan", "directx"])
 @pytest.mark.parametrize(
     "body",
-    [
-        "consume(vecs[0]);",
-        "consume_all(vecs);",
-    ],
+    ["consume(vecs[0]);", "consume_all(vecs);", "outer(wide);"],
+    ids=["one", "all", "nested"],
 )
-def test_passing_buffers_of_an_array_is_refused(tmp_path, body):
-    source = f"""
-    RWStructuredBuffer<float3> vecs[2] : register(u0);
-    void consume(RWStructuredBuffer<float3> b) {{ b[0] = float3(1.0, 2.0, 3.0); }}
-    void consume_all(RWStructuredBuffer<float3> b[2]) {{ b[1][0] = float3(1.0, 2.0, 3.0); }}
-    [numthreads(1, 1, 1)]
-    void main() {{ {body} }}
-    """
-    with pytest.raises(StructuredLayoutUnsupportedError):
-        translate(tmp_path, "opengl", source)
+def test_buffers_of_an_array_can_be_passed(tmp_path, body, backend):
+    code = translate(tmp_path, backend, PASSED % body)
+    tools = {
+        "opengl": ("shader.comp", ["glslangValidator"]),
+        "vulkan": ("shader.spvasm", ["spirv-as", "--target-env", "vulkan1.1"]),
+        "directx": ("out.hlsl", ["dxc", "-T", "cs_6_0", "-E", "CSMain"]),
+    }
+    name, command = tools[backend]
+    if shutil.which(command[0]) is None:
+        pytest.skip(f"{command[0]} is not installed")
+    artifact = tmp_path / name
+    artifact.write_text(code, encoding="utf-8")
+    output = ["-o", tmp_path / "shader.spv"] if backend == "vulkan" else []
+    run([*command, artifact, *output])
+
+
+def test_glsl_names_the_array_in_a_function_that_takes_it(tmp_path):
+    glsl = translate(tmp_path, "opengl", PASSED % "outer(wide);")
+    assert "void outer_wide()" in glsl
+    assert "void nested_wide(float wide_1, uint i)" in glsl
+    assert "nested_wide(3.0, 1u);" in glsl
+    assert "wide[1].data[i] = vec4(wide_1);" in glsl
+    assert "consume_all" not in glsl
 
 
 def test_arrays_execute_on_opengl(tmp_path):

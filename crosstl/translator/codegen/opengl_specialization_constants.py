@@ -201,12 +201,17 @@ class OpenGLSpecializationConstantMixin:
                 )
                 continue
             if binding.get("kind") == "workgroup-pointer":
+                extent = binding["array_size"]
+                if extent is None and binding.get("host_sized_extent"):
+                    extent = sanitize_type_name(
+                        binding.get("extent_macro") or "host_sized"
+                    )
                 suffix_parts.append(
                     "{}_{}_{}_{}".format(
                         sanitize_type_name(param_name),
                         sanitize_type_name(binding["root"]),
                         sanitize_type_name(binding["element_type"]),
-                        binding["array_size"],
+                        extent,
                     )
                 )
                 continue

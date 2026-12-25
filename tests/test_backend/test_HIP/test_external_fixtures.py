@@ -1556,7 +1556,7 @@ def test_external_hip_examples_histogram_dynamic_shared_crossgl_reparse():
     _, crossgl = assert_crossgl_reparses(source)
 
     assert "var<workgroup> sharedArray: array<u8>;" in crossgl
-    assert "var input: ptr<vec4<u8>> = ptr<vec4<u8>>(sharedArray);" in crossgl
+    assert "var input: ptr<vec4<u8>> = ((vec4<u8>*)sharedArray);" in crossgl
     assert "workgroupBarrier();" in crossgl
     assert "var binCount: vec4<u32> = vec4<u32>(0, 0, 0, 0);" in crossgl
 
@@ -1574,7 +1574,7 @@ def test_external_hip_examples_histogram_newline_split_c_style_cast_reparse():
 
     _, crossgl = assert_crossgl_reparses(source)
 
-    assert "var input: ptr<vec4<u8>> = ptr<vec4<u8>>(sharedArray);" in crossgl
+    assert "var input: ptr<vec4<u8>> = ((vec4<u8>*)sharedArray);" in crossgl
     assert "sharedArray;" not in crossgl
 
 
@@ -1679,7 +1679,7 @@ def test_external_hpc_training_double2_launch_codegen():
     assert launch.kernel_name == "kernel_5"
     assert "// HIP launch bounds: (256, 1)" in crossgl
     assert "array<vec2<f64>>" in crossgl
-    assert "ptr<vec2<f64>>(d_x)" in crossgl
+    assert "((vec2<f64>*)d_x)" in crossgl
 
 
 def test_external_llvm_amdgpu_attribute_before_global_codegen_reparse():
@@ -2916,10 +2916,12 @@ def test_external_llvm_amdgpu_numeric_template_kernel_name_codegen_reparse():
     template __global__ void template_flat_work_group_size_32_64<32, 64>();
     """
 
-    ast, crossgl = assert_crossgl_reparses(source)
+    _ast, crossgl = assert_crossgl_reparses(source)
+    # Writing the CrossGL replaces the template and its instantiation by the instance.
+    ast = parse_hip_source(source)
 
-    assert ast.statements[0].name == "template_flat_work_group_size_32_64"
+    assert ast.statements[0].name.startswith("template_flat_work_group_size_32_64")
     assert ast.statements[1].name == "template_flat_work_group_size_32_64<32, 64>"
-    # The explicit instantiation has no body, so it adds no second entry point of the same name.
-    assert crossgl.count("fn template_flat_work_group_size_32_64(") == 1
+    # The one instantiation is the one entry point, named after its arguments.
+    assert crossgl.count("fn template_flat_work_group_size_32_64") == 1
     assert "fn template_flat_work_group_size_32_64<32, 64>" not in crossgl

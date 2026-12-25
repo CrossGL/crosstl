@@ -1,0 +1,1 @@
+Row-major matrices in an array of GLSL uniform blocks are no longer read transposed in GLSL and SPIR-V output, nor in HLSL output when another structure has a member of the same name. GLSL output also writes the explicit member offsets of such an array, which it refused.

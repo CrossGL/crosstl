@@ -2,6 +2,7 @@
 
 import re
 from typing import (
+    Any,
     Dict,
     List,
     Optional,
@@ -10,20 +11,27 @@ from typing import (
     Tuple,
 )
 
+from ..atomic_handle_parameters import is_library_atomic_type
 from ..class_argument_precedence import class_identity_template_outranks
+from ..class_scope_calls import with_class_scope_spans
+from ..constrained_call_references import allow_written_specializations
 from ..function_specialization import (
     deducible_template_parameters,
     unique_specialization_identifier,
 )
+from ..function_type_parameters import FunctionTypeOverloads
+from ..local_lambdas import instantiate_lambda_templates
 from ..namespaced_specializations import (
     place_in_namespace,
     specialization_reference,
 )
 from ..overload_precedence import exact_declaration_outranks, exact_template_outranks
+from ..simd_group_template_overloads import overloads_simd_group_function
 from ..template_overloads import (
     declared_type_names,
     select_instantiated_overload,
 )
+from ..template_prototypes import declares_template
 from ..unreachable_constrained_callers import (
     materialize_with_unreachable_callers,
     unreachable_caller_scope,
@@ -261,9 +269,17 @@ class MetalTemplateCallMaterializationMixin:
                 if template.name not in excluded_template_names
                 and template_name_counts[template.name] == 1
             }
+            overloads = FunctionTypeOverloads(self, working, templates)
+            templates_by_name.update(
+                (name, candidates[0])
+                for name, candidates in overloads.by_name.items()
+                if name not in excluded_template_names
+            )
             template_spans = self._find_template_declaration_spans(working)
-            reachable_function_spans = self._reachable_function_spans(
-                working, template_spans
+            reachable_function_spans = with_class_scope_spans(
+                self,
+                working,
+                self._reachable_function_spans(working, template_spans),
             )
             explicit_specialization_keys = (
                 self._find_explicit_template_specialization_keys(working)
@@ -277,9 +293,15 @@ class MetalTemplateCallMaterializationMixin:
             )
             if not calls:
                 return working
+            allow_written_specializations(self, working, [span for *_, span in calls])
 
             placements = self._template_specialization_placements(
-                working, templates_by_name.values()
+                working,
+                [
+                    template
+                    for template in templates
+                    if template.name in templates_by_name
+                ],
             )
             replacements: List[Tuple[int, int, str]] = []
             new_materializations: List[str] = []
@@ -293,6 +315,10 @@ class MetalTemplateCallMaterializationMixin:
                     function_name, template_arguments
                 )
                 template = templates_by_name[function_name]
+                if function_name in overloads.by_name:
+                    template = overloads.select(function_name, template_arguments)
+                    if template is None:
+                        continue
                 if not self._template_arguments_satisfy_parameters(
                     template,
                     template_arguments,
@@ -403,6 +429,13 @@ class MetalTemplateCallMaterializationMixin:
     def _materialize_constrained_template_calls_in_source(
         self, code: str, *, simd_group_overloads: bool = False
     ) -> str:
+        code = instantiate_lambda_templates(
+            self,
+            code,
+            lambda source, names: self._materialize_constrained_template_calls_in_scope(
+                source, simd_group_overloads=simd_group_overloads, only_names=names
+            ),
+        )
         # Arguments that call source functions are typed from this source, which includes the
         # instantiations an earlier round appended.
         with self._call_result_scope.active(code):
@@ -437,6 +470,9 @@ class MetalTemplateCallMaterializationMixin:
             if len(visited) > 256:
                 return None
             if type_name in self._METAL_SCALAR_VECTOR_TYPES or type_name == "void":
+                continue
+            if is_library_atomic_type(type_name):
+                namespaces.add("metal")
                 continue
             specialization = self._materialized_struct_specializations.get(type_name)
             primary = None
@@ -569,31 +605,99 @@ class MetalTemplateCallMaterializationMixin:
         happens after materialization, and references in other template bodies,
         function-pointer expressions and declarations conservatively retain it.
 
-        Pruning repeats until nothing changes: a primary named only by another
-        pruned primary (a helper called from a default template argument such as
-        ``uint W = work_per_thread<T>()``) loses its last reference with it.
+        A primary named only by other primaries that go is dropped with them: a
+        helper called from a default template argument such as ``uint W =
+        work_per_thread<T>()``, or two overloads that call each other.
+
+        A template named like a SIMD-group function (``simd_shuffle`` for a struct
+        template) has been chosen or not for every concrete call by now, so only
+        another template keeps it: the calls that still have its name call the
+        library function or an ordinary overload.
         """
         if not self._materialized_function_templates:
             return code
-        while True:
-            masked = self._mask_comments_and_literals(code)
-            replacements = []
-            for template in self._find_template_functions(code):
-                if (
-                    template.namespace,
-                    template.source,
-                ) not in self._materialized_function_templates:
+        templates = self._find_template_functions(code)
+        instantiated = [
+            template
+            for template in templates
+            if (template.namespace, template.source)
+            in self._materialized_function_templates
+        ]
+        if not instantiated:
+            return code
+        masked = self._mask_comments_and_literals(code)
+        spans = sorted(template.span for template in instantiated)
+        template_spans = sorted(template.span for template in templates)
+        names = "|".join(
+            re.escape(name) for name in sorted({t.name for t in instantiated})
+        )
+        # The template a name is written in, or None outside every instantiated one.
+        uses: Dict[str, List[Tuple[Optional[Tuple[int, int]], bool]]] = {}
+        name_re = re.compile(rf"\b(?:{names})\b")
+        hidden = self._local_variables_named(
+            code, masked, name_re, templates, template_spans
+        )
+        for match in name_re.finditer(masked):
+            if any(
+                start <= match.start() < end
+                for start, end in hidden.get(match.group(0), ())
+            ):
+                continue
+            uses.setdefault(match.group(0), []).append(
+                (
+                    self._containing_span(match.start(), spans),
+                    self._containing_span(match.start(), template_spans) is None,
+                )
+            )
+        kept: Set[Tuple[int, int]] = set()
+        changed = True
+        while changed:
+            changed = False
+            for template in instantiated:
+                if template.span in kept:
                     continue
-                start, end = template.span
+                bound = overloads_simd_group_function(template)
                 if any(
-                    not start <= match.start() < end
-                    for match in re.finditer(rf"\b{re.escape(template.name)}\b", masked)
+                    not (bound and concrete) if owner is None else owner in kept
+                    for owner, concrete in uses[template.name]
                 ):
-                    continue
-                replacements.append((start, end, ""))
-            if not replacements:
-                return code
-            code = self._apply_text_replacements(code, replacements)
+                    kept.add(template.span)
+                    changed = True
+        return self._apply_text_replacements(
+            code, [(*span, "") for span in spans if span not in kept]
+        )
+
+    def _local_variables_named(
+        self,
+        code: str,
+        masked: str,
+        name_re: "re.Pattern[str]",
+        templates: Sequence[Any],
+        template_spans: List[Tuple[int, int]],
+    ) -> Dict[str, List[Tuple[int, int]]]:
+        """Where a local variable of a function hides each name ([basic.scope.hiding]).
+
+        In ``reducer<float> reduce; ... reduce(value)`` neither ``reduce`` names the function template.
+        """
+        hidden: Dict[str, List[Tuple[int, int]]] = {}
+        bodies = [
+            function.body_span
+            for function in self._find_non_template_function_definitions(
+                code, template_spans
+            )
+        ]
+        bodies += [(template.body_start, template.span[1]) for template in templates]
+        for start, end in bodies:
+            names = set(name_re.findall(masked, start, end))
+            if not names:
+                continue
+            shadows = self._local_variable_shadow_scopes(masked[start:end])
+            for name in names.intersection(shadows):
+                hidden.setdefault(name, []).extend(
+                    (start + declared, start + scope_end)
+                    for declared, _scope_start, scope_end in shadows[name]
+                )
+        return hidden
 
     def _find_free_function_overload_declarations(
         self,
@@ -739,6 +843,10 @@ class MetalTemplateCallMaterializationMixin:
                 )
                 for namespace in namespaces
             ):
+                if lexical_namespace == template.namespace and declares_template(
+                    self, code, declaration, template
+                ):
+                    continue
                 if (
                     call.template_arguments is None
                     and self._containing_span(declaration.span[0], template_spans)

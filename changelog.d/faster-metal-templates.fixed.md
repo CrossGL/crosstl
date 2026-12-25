@@ -1,1 +1,0 @@
-Metal input: large kernel libraries translate faster, with the same output. Passes that walked the whole source, or typed every variable of it, once per template, struct or call now look up only what they need. MLX's `binary.metal` and `scan.metal`, which ran past the corpus time limit, now translate.

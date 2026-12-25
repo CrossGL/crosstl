@@ -1,0 +1,1 @@
+- Slang input reads `Append`, `Consume`, `IncrementCounter` and `DecrementCounter`. Metal output used to copy the calls, and GLSL and WGSL output refused them.

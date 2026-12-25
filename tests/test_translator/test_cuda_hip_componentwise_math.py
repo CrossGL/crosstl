@@ -224,17 +224,15 @@ def test_bit_counts_casts_zero_vectors_and_case_scopes(tmp_path, backend):
 def test_vectors_of_another_component_type_convert_implicitly(tmp_path, backend):
     code = _flat(_generate(tmp_path, backend, CONVERSIONS))
 
-    assert "uint3 u = cgl_convert_to_uint3(s);" in code
-    assert "float3 f = cgl_convert_to_float3(s);" in code
-    assert "double2 d = cgl_convert_to_double2(make_float2(0.5f, 1.5f));" in code
-    assert "u = cgl_convert_to_uint3(" in code
+    assert "uint3 u = make_uint3(s.x, s.y, s.z);" in code
+    assert "float3 f = make_float3(s.x, s.y, s.z);" in code
+    assert (
+        "double2 d = cgl_double2_construct_float2_xy(make_float2(0.5f, 1.5f));" in code
+    )
+    assert "u = cgl_uint3_construct_int3_xyz(cgl_int3_mul_scalar(s, 2));" in code
     # A value of the target type is written as it is.
     assert "uint3 same = make_uint3(1u, 2u, 3u);" in code
-    assert (
-        "template <typename T> __device__ inline float3 cgl_convert_to_float3(T value)"
-        in code
-    )
-    assert "static_cast<float>(value.x)" in code
+    assert "__device__ inline uint3 cgl_uint3_construct_int3_xyz(int3 arg0)" in code
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

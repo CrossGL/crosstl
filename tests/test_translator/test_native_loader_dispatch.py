@@ -1,5 +1,6 @@
 import copy
 import hashlib
+import json
 
 import pytest
 
@@ -12,10 +13,12 @@ from crosstl.project.native_loader_dispatch import (
     build_native_loader_dispatch_request,
 )
 from crosstl.project.runtime_verification import (
+    PASSED,
     RuntimeAllocationView,
     RuntimeDispatchGeometry,
     RuntimeExecutionRequest,
     RuntimeValue,
+    compare_runtime_outputs,
     prepare_runtime_execution,
 )
 
@@ -1544,8 +1547,74 @@ def test_accepts_json_safe_nonfinite_float32_runtime_inputs(tmp_path, target):
             "values": special_values,
         }
     }
+    output_request = _build(tmp_path / "output-parity", target, output_values=outputs)
+    runtime_output = next(
+        value
+        for value in output_request.fixture.expected_outputs
+        if value.name == "output_values"
+    )
+    assert runtime_output.values == special_values
+    assert json.dumps(output_request.fixture.to_json(), allow_nan=False)
+
+    comparisons = compare_runtime_outputs(
+        output_request.fixture.expected_outputs,
+        {
+            "output_values": {
+                "dtype": "float32",
+                "shape": [4],
+                "values": [float("nan"), float("inf"), float("-inf"), 1.25],
+            }
+        },
+    )
+    assert comparisons[0]["status"] == PASSED
+    assert comparisons[0]["nonFinitePolicy"] == "signed-infinity-and-nan-class"
+    assert json.dumps(comparisons, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "NaN",
+        "inf",
+        "-inf",
+        "+inf",
+        "infinity",
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+    ],
+)
+def test_rejects_noncanonical_or_bare_nonfinite_float32_expected_outputs(
+    tmp_path, value
+):
+    outputs = {
+        "output_values": {
+            "dtype": "float32",
+            "shape": [4],
+            "values": [value, 1.0, 2.0, 3.0],
+        }
+    }
     with pytest.raises(NativeLoaderDispatchError) as caught:
-        _build(tmp_path / "output-rejection", target, output_values=outputs)
+        _build(tmp_path, output_values=outputs)
+    assert caught.value.code.endswith(".value-data-invalid")
+
+
+@pytest.mark.parametrize(
+    ("dtype", "token"),
+    [
+        ("float16", "+infinity"),
+        ("float16", "-infinity"),
+        ("float16", "nan"),
+        ("int32", "+infinity"),
+    ],
+)
+def test_rejects_nonfinite_tokens_for_non_float32_expected_outputs(dtype, token):
+    from crosstl.project.native_loader_dispatch import _validate_buffer_values
+
+    with pytest.raises(NativeLoaderDispatchError) as caught:
+        _validate_buffer_values(
+            [token], dtype=dtype, path="$.values", name="result", role="output"
+        )
     assert caught.value.code.endswith(".value-data-invalid")
 
 

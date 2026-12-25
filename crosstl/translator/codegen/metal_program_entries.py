@@ -5,6 +5,7 @@ import re
 from ..ast import (
     ArrayLiteralNode,
     ArrayNode,
+    AttributeNode,
     CooperativeMatrixOpNode,
     CooperativeMatrixType,
     FunctionCallNode,
@@ -40,11 +41,14 @@ from .generic_pointer_spaces import (
     refuse_written_generic_pointers,
 )
 from .generic_struct_utils import generic_struct_specialized_fields
+from .hlsl_buffer_layout import HLSL_CBUFFER_LAYOUT
 from .metal_argument_tables import (
     assign_metal_argument_tables,
     drop_other_entry_arguments,
 )
+from .metal_buffer_sizes import declare_metal_buffer_sizes
 from .metal_combined_samplers import bind_combined_samplers
+from .metal_const_views import widen_const_views
 from .metal_double_refusal import refuse_metal_double_values
 from .metal_draw_base_indices import offset_metal_draw_base_indices
 from .metal_fragment_interlock import (
@@ -353,6 +357,7 @@ class MetalProgramEntryMixin:
         Raises :class:`MetalLoweringRefused` listing every construct that has no faithful Metal lowering.
         """
         lower_relational_builtins(ast)
+        widen_const_views(ast)
         select_narrowing_constructor_components(ast)
         self.unbounded_resource_arrays = frozenset()
         while True:
@@ -368,7 +373,9 @@ class MetalProgramEntryMixin:
 
     def render_checked_program(self, ast, target_stage=None):
         """Render the program and refuse the types the Metal language does not have."""
-        ast = assign_generic_pointer_spaces(ast, self.refuse_lowering)
+        ast = assign_generic_pointer_spaces(
+            ast, self.refuse_lowering, pointer_arrays=True
+        )
         self.program_type_names = declared_type_names(ast)
         self.written_foreign_type_names = set()
         self.metal_safe_math = metal_safe_math_requested(ast)
@@ -408,6 +415,7 @@ class MetalProgramEntryMixin:
         ast = lower_byte_address_buffers(ast, self.refuse_lowering)
         ast = lower_metal_typed_buffers(ast, self.refuse_lowering)
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
+        ast = declare_metal_buffer_sizes(ast)
         ast = lower_runtime_texture_arrays(ast)
         ast = lower_unbounded_resource_arrays(ast, self.unbounded_resource_arrays)
         ast = canonicalize_separate_textures(ast, "Metal", depth_for_compares=True)
@@ -419,8 +427,9 @@ class MetalProgramEntryMixin:
         ast = lower_metal_fragment_interlocks(ast)
         ast = rename_metal_keyword_members(ast)
         ast = self.rename_metal_reserved_program_identifiers(ast)
+        original = ast
         ast = rename_msl_library_functions(ast)
-        ast = rename_metal_namespace_names(ast)
+        ast = rename_metal_namespace_names(ast, in_place=ast is not original)
         ast = rename_metal_keyword_parameters(ast)
         ast = lower_metal_post_tessellation(ast, self)
         ast = assign_metal_argument_tables(ast, self)
@@ -1149,6 +1158,9 @@ class MetalProgramEntryMixin:
         cbuffer = StructNode(
             self.unique_hlsl_program_constants_cbuffer_name(ast),
             members,
+            attributes=[
+                AttributeNode("buffer_layout", [IdentifierNode(HLSL_CBUFFER_LAYOUT)])
+            ],
         )
         cbuffer.is_cbuffer = True
         cbuffer.buffer_kind = "cbuffer"

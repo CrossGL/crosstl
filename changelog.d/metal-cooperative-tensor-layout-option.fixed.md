@@ -1,1 +1,0 @@
-Metal source translated through `translate` or `translate_artifacts` now receives the `cooperative_tensor_layout` source option. The option was dropped on the way into the Metal preprocessor, so a kernel that indexes cooperative tensors by a fixed lane layout refused with the layout diagnostic even when the caller had named the layout it assumes.

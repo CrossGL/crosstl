@@ -3,7 +3,7 @@
 DirectX stores each byte of a root ``device uchar*`` buffer in its own 32-bit
 carrier, while a byte view cast from a ``device uint*`` buffer keeps four bytes
 per word. Helper pointer parameters must read the layout their callers pass
-(#2145) and reject helpers that receive both layouts.
+(#2145), and a helper that receives both layouts is written once for each.
 """
 
 import os
@@ -14,12 +14,9 @@ import sys
 import pytest
 
 from crosstl import translate
-from crosstl.project import ProjectConfig, translate_project
-from crosstl.translator.codegen.directx_codegen import (
-    DirectXResourcePointerParameterError,
-)
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values, _request
 from tests.test_translator.test_loop_updates import _execute
+from tests.test_translator.test_memory_views import _results
 from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_software_subgroup_product import _package
 
@@ -191,15 +188,17 @@ def test_packed_helper_reads_keep_word_lanes(tmp_path):
         _compile(generated, "directx", tmp_path)
 
 
+@pytest.mark.parametrize("target", ("directx", "opengl"))
 @pytest.mark.parametrize("case", sorted(MIXED_SOURCES))
-def test_mixed_narrow_helper_layouts_are_rejected(tmp_path, case):
-    with pytest.raises(DirectXResourcePointerParameterError) as error:
-        _translate(tmp_path, MIXED_SOURCES[case])
-
-    assert error.value.reason == "mixed-narrow-storage-layout"
-    assert error.value.function_name == "read_byte"
-    assert error.value.parameter_name == "bytes"
-    assert "both widened narrow-element storage and packed words" in str(error.value)
+def test_mixed_narrow_helper_layouts_read_what_each_caller_passes(
+    tmp_path, target, case
+):
+    # The byte buffer has a 32-bit slot for each element, and the view reads the second byte of the first word.
+    buffers = [[10, 20, 30], [0x04030201], [0, 0]]
+    _values, _words, output = _results(
+        tmp_path, target, MIXED_SOURCES[case], ".metal", buffers
+    )
+    assert output == [20, 2]
 
 
 def widened_store_source(scalar):
@@ -253,39 +252,12 @@ def test_widened_helper_stores_write_one_carrier_per_element(tmp_path, scalar):
         _compile(generated, "directx", tmp_path)
 
 
-def test_packed_helper_store_still_requires_byte_address_storage(tmp_path):
-    from crosstl.translator.codegen.pointer_reinterpret import (
-        PointerReinterpretationError,
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+def test_packed_helper_store_writes_one_byte_of_a_word(tmp_path, target):
+    (words,) = _results(
+        tmp_path, target, PACKED_STORE_SOURCE, ".metal", [[0xFFFFFFFF, 5]]
     )
-
-    # The hypothesis cannot be proven when the only caller passes packed
-    # words, so the write keeps its original diagnostic.
-    with pytest.raises(PointerReinterpretationError) as error:
-        _translate(tmp_path, PACKED_STORE_SOURCE)
-
-    assert error.value.reason == "write-requires-byte-address-storage"
-
-
-@pytest.mark.parametrize("case", sorted(MIXED_SOURCES))
-def test_mixed_narrow_helper_layout_is_a_project_diagnostic(tmp_path, case):
-    (tmp_path / "mixed.metal").write_text(MIXED_SOURCES[case], encoding="utf-8")
-    report = translate_project(
-        ProjectConfig(
-            root=tmp_path,
-            include_patterns=("mixed.metal",),
-            targets=("directx",),
-            output_dir="out",
-        ),
-        format_output=False,
-    ).to_json()
-
-    assert report["summary"]["translatedCount"] == 0
-    assert report["summary"]["failedCount"] == 1
-    codes = {diagnostic["code"] for diagnostic in report["diagnostics"]}
-    assert "project.translate.directx-resource-pointer-parameter-unsupported" in codes
-    assert not (tmp_path / "out").exists() or not any(
-        (tmp_path / "out").rglob("*.hlsl")
-    )
+    assert words == [0xFFFFFF00, 5]
 
 
 @pytest.mark.parametrize(

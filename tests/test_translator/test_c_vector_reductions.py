@@ -107,9 +107,11 @@ def test_float_half_and_scalar_operands(tmp_path, backend):
     assert "cgl_float3_all(c)" in code
     assert "((iin[i]) != 0)" in code
     assert "cgl_half2_any(h) && cgl_half3_all(h3)" in code
+    # HIP output writes f16vec2 as a structure of its own.
+    half2 = "cgl_half2" if backend == "hip" else "half2"
     # __half compares with __half only, so each lane is tested as float.
     assert (
-        "__device__ inline bool cgl_half2_any(half2 value)\n{\n"
+        f"__device__ inline bool cgl_half2_any({half2} value)\n{{\n"
         "    return (static_cast<float>(value.x) != 0.0f) || "
         "(static_cast<float>(value.y) != 0.0f);\n}"
     ) in code

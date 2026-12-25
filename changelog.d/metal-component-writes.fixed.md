@@ -1,1 +1,0 @@
-A write to one component of a vector in device or threadgroup memory from Metal, such as `p[i / 4][i % 4] = x`, writes only that component in the output of every target. The whole vector was read and written back, so threads that write other components of it at the same time lost their values. Such programs also translate to WGSL, Slang, CUDA, HIP and Rust now.

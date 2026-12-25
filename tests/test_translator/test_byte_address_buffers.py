@@ -124,17 +124,37 @@ def test_typed_accesses_import_as_word_accesses(tmp_path, statement, expected):
     [
         ("half v = src.Load<half>(0);", "Load<half>"),
         ("float4x4 v = src.Load<float4x4>(0);", "Load<float4x4>"),
-        ("Item item = src.Load<Item>(0);", "Load<Item>"),
-        ("Item item; item.value = 1.0; dst.Store(0, item);", "Store of a Item"),
-        ("Item item; item.value = 1.0; dst.Store<Item>(0, item);", "Store<Item>"),
         ("double v = 1.0; dst.Store(0, v);", "Store of a double"),
     ],
 )
 def test_other_byte_address_types_are_refused(tmp_path, statement, message):
-    source = _kernel(statement, "struct Item { float value; };")
+    source = _kernel(statement)
 
     with pytest.raises(TranslationDiagnostic, match=re.escape(message)):
         _translate(tmp_path, source, "cgl")
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        (
+            "Item item = src.Load<Item>(0);",
+            "value.value = uintBitsToFloat(buffer_load(src, address));",
+        ),
+        (
+            "Item item; item.value = 1.0; dst.Store(0, item);",
+            "buffer_store(dst, address, floatBitsToUint(value.value));",
+        ),
+        (
+            "Item item; item.value = 1.0; dst.Store<Item>(0, item);",
+            "buffer_store(dst, address, floatBitsToUint(value.value));",
+        ),
+    ],
+)
+def test_structures_are_loaded_and_stored_by_member(tmp_path, statement, expected):
+    source = _kernel(statement, "struct Item { float value; };")
+
+    assert expected in _translate(tmp_path, source, "cgl")
 
 
 def test_byte_address_atomics_keep_their_three_operand_form():

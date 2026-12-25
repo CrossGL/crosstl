@@ -1402,7 +1402,7 @@ def test_generic_typealias_declaration_from_slang_neural_modules():
 
     assert ast.implementing_modules == ["neural"]
     assert [(node.original_type, node.new_type) for node in ast.typedefs] == [
-        ("Array<uint32_t, Dim>", "uvec<int Dim>"),
+        ("Array<uint, Dim>", "uvec<int Dim>"),
         (
             "WaveMatrix<half, linalg.CoopMatMatrixUse.MatrixA, Rows, Cols>",
             "MatrixA<int Rows, int Cols>",

@@ -2641,7 +2641,7 @@ def test_codegen_texture_sample_compare_array_options_roundtrip():
     )
 
 
-def test_codegen_depth_array_sample_compare_bias_option_from_msl_spec_is_diagnostic():
+def test_codegen_depth_array_sample_compare_bias_option_from_msl_spec():
     # Provenance: Apple Metal Shading Language Specification, section 6.13.10
     # "2D depth texture array", version 2025-10-23. The documented overload is
     # sample_compare(sampler, float2 coord, uint array, float compare, lod_options).
@@ -2656,15 +2656,12 @@ def test_codegen_depth_array_sample_compare_bias_option_from_msl_spec_is_diagnos
             shadowSampler, uv, layer, compare, bias(lodBias));
     }
     """
-    crossgl, message = metal_import_partial_output(convert, code)
+    crossgl = convert(code)
 
     assert (
-        "Metal depth compare LOD option bias on shadowMap: CrossGL depth compares "
-        "have no bias operand"
-    ) in message
-    assert "textureCompare(shadowMap, shadowSampler, uv, layer, compare" not in crossgl
-    assert "bias(lodBias)" not in crossgl
-    assert "unsupported" not in crossgl
+        "textureCompare(shadowMap, shadowSampler, vec3(uv, layer), compare, lodBias)"
+        in crossgl
+    )
 
 
 def test_codegen_texture_sample_bias_and_gradient_options_roundtrip():
@@ -6975,7 +6972,8 @@ def test_codegen_sizeof_and_cast():
     """
     result = convert(code)
     assert "int a = 4;" in result
-    assert "alignof(float4)" in result
+    assert "int b = 16;" in result
+    assert "alignof(" not in result
     assert "int c = 16;" in result
     assert "int d = 2;" in result
     assert "int e = 32;" in result
@@ -6986,7 +6984,7 @@ def test_codegen_sizeof_and_cast():
 def test_codegen_rejects_sizeof_known_aggregate_without_layout_contract():
     code = """
     struct Payload {
-        alignas(16) float value;
+        device float* value;
     };
 
     int payload_size() {
@@ -7597,8 +7595,8 @@ def test_codegen_rejects_unresolved_function_local_struct_extent():
             "default initializer",
         ),
         (
-            "typedef struct alignas(16) { uint value; } LocalValue;",
-            "alignment or attributes",
+            "typedef struct alignas(UNKNOWN) { uint value; } LocalValue;",
+            "alignment does not fold",
         ),
         (
             "typedef struct { volatile uint value; } LocalValue;",
@@ -8905,7 +8903,7 @@ def test_codegen_preserves_native_address_space_qualifiers():
     crossgl = convert(code)
 
     assert "void update(inout threadgroup Payload scratch" in crossgl
-    assert "inout device float[] values" in crossgl
+    assert "device float* values" in crossgl
     assert "in constant uint count" in crossgl
     assert "inout thread float localValue" in crossgl
     assert "threadgroup Payload scratch;" in crossgl
@@ -8915,7 +8913,7 @@ def test_codegen_preserves_native_address_space_qualifiers():
 
     metal = MetalCodeGen().generate(parse_crossgl(crossgl))
     assert "void update(threadgroup Payload& scratch" in metal
-    assert "device float values[]" in metal
+    assert "device float* values" in metal
     assert "constant uint& count" in metal
     assert "thread float& localValue" in metal
     assert "threadgroup Payload scratch;" in metal

@@ -1,7 +1,8 @@
 """``match`` statements and enumerations that carry data, for targets without either.
 
 WGSL has integer constants and ``if``, and neither enumerations nor pattern matching. This pass runs before the other
-rules, on the targets in :data:`TARGETS`:
+rules, on the targets in :data:`TARGETS`. The ones in :data:`NATIVE_MATCHES` keep the matches of a program without such
+an enumeration:
 
 - An enumeration with data becomes a structure of the variant's number and the data of every variant::
 
@@ -26,10 +27,13 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .bfloat16_values import BFLOAT16_WORD_TARGETS, mentions_bfloat16
+from .declared_types import _nodes
 from .hub_types import (
     HubType,
     TypeScope,
     arithmetic_result,
+    element_type_node,
     iter_functions,
     type_from_node,
 )
@@ -44,9 +48,21 @@ from .rewrite import (
 
 __all__ = ["TARGETS", "MatchUnsupportedError", "lower_match_statements"]
 
-TARGETS = frozenset({"opencl", "wgsl", "slang", "vulkan", "spirv"})
+# The targets whose generator writes a match over numbers and enumerators, but no enumeration with data in every place.
+NATIVE_MATCHES = frozenset({"cuda", "hip", "mojo", "rust"})
+TARGETS = NATIVE_MATCHES | {"opencl", "wgsl", "slang", "vulkan", "spirv"}
 # The targets whose generator makes the concrete structures and functions of generic ones.
 GENERIC_TARGETS = frozenset({"wgsl"})
+# The targets without generic functions or structures, whose generator does not make the concrete ones either.
+CONCRETE_TARGETS = frozenset({"opencl"})
+# The targets whose generator does not find every structure that a generic function or a buffer names.
+CONCRETE_STRUCTURE_TARGETS = frozenset({"cuda", "hip", "rust"})
+# The targets without pointers into buffers: :mod:`.memory_pointers` needs the types their functions point at.
+CONCRETE_POINTER_TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
+# The targets that take no array size computed from the value parameters of a generic function.
+NUMBER_EXTENT_TARGETS = (
+    CONCRETE_TARGETS | CONCRETE_STRUCTURE_TARGETS | {"vulkan", "spirv"}
+)
 _OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
@@ -105,6 +121,13 @@ def bind_type(parameter, argument, names, found):
         return
     if isinstance(parameter, A.ReferenceType):
         parameter = parameter.referenced_type
+    pointee = _pointee(parameter)
+    if pointee is not None:
+        # A buffer or an array passed for a pointer points at its first element.
+        bind_type(
+            pointee, _pointee(argument) or element_type_node(argument), names, found
+        )
+        return
     arguments = getattr(parameter, "generic_args", None) or []
     name = getattr(parameter, "name", None)
     if name in names and not arguments:
@@ -115,6 +138,9 @@ def bind_type(parameter, argument, names, found):
             arguments, getattr(argument, "generic_args", None) or []
         ):
             bind_type(inner, given, names, found)
+    elif isinstance(argument, A.ArrayType) and (name == "ptr" and len(arguments) == 1):
+        # An array or a buffer passed to a pointer parameter decays to a pointer to its first element.
+        bind_type(arguments[0], argument.element_type, names, found)
     elif type(parameter) is type(argument):
         for field in ("element_type", "pointee_type"):
             bind_type(
@@ -125,8 +151,28 @@ def bind_type(parameter, argument, names, found):
             )
 
 
+def _pointee(declared):
+    """The type that the pointer type ``declared`` (``T*``, ``ptr<T>``) points at, or ``None``."""
+    if isinstance(declared, A.PointerType):
+        return declared.pointee_type
+    if getattr(declared, "name", None) == "ptr":
+        arguments = declared.generic_args or []
+        return arguments[0] if len(arguments) == 1 else None
+    return None
+
+
+def _has_generic_pointer(function):
+    """Whether a parameter of the generic ``function`` is a pointer."""
+    return bool(getattr(function, "generic_params", None)) and any(
+        _pointee(parameter.param_type) is not None
+        for parameter in function.parameters or []
+    )
+
+
 def spelling(node):
-    """The CrossGL spelling of the type ``node``."""
+    """The CrossGL spelling of the type ``node``, or of a number in place of one."""
+    if isinstance(node, A.LiteralNode):
+        return str(node.value).lower()
     if isinstance(node, A.VectorType):
         return f"vec{node.size}<{spelling(node.element_type)}>"
     if isinstance(node, A.ArrayType):
@@ -365,10 +411,18 @@ class Lowering:
             declared = self.scope.node_type(expr)
             if declared is not None:
                 return declared
+        elif isinstance(expr, A.UnaryOpNode) and expr.operator in ("&", "*"):
+            operand = self.type_of(expr.operand)
+            if operand is not None and expr.operator == "&":
+                return A.PointerType(operand)
+            return _pointee(operand) or element_type_node(operand)
         elif isinstance(expr, A.BinaryOpNode) and expr.operator in ("+", "-", "*", "/"):
             # Arithmetic on members of a generic structure, or on values of a type parameter's type.
             operands = [self.type_of(expr.left), self.type_of(expr.right)]
             for declared in operands:
+                pointee = _pointee(declared) or element_type_node(declared)
+                if pointee is not None:
+                    return A.PointerType(pointee)
                 if getattr(declared, "name", None) in self.parameters:
                     return declared
             inferred = self.scope.infer(expr) or arithmetic_result(
@@ -684,6 +738,12 @@ class Lowering:
         target = self.value(node.target)
         return self.match(node.value, _Assign(target, self.type_of(target)))
 
+    def is_generic_instance(self, declared):
+        """Whether ``declared`` is a structure with type arguments, such as ``Result<float, int>``."""
+        return bool(getattr(declared, "generic_args", None)) and (
+            getattr(declared, "name", None) in self.structs
+        )
+
     def declaration(self, node):
         value = node.initial_value
         if not isinstance(value, A.MatchNode):
@@ -695,6 +755,9 @@ class Lowering:
                 if node.var_type is None:
                     # The value may name its type arguments only now.
                     declared = self.type_of(node.initial_value) or declared
+                    if self.is_generic_instance(declared):
+                        # Only this pass knows the result of a function it made concrete.
+                        node.var_type = node.vtype = copy.deepcopy(declared)
                 self.scope.declare(node.name, declared)
             else:
                 self.scope.declare(node.name, node.var_type)
@@ -995,7 +1058,39 @@ def lower_match_statements(program, target) -> None:
                 structs[index] = enum.structure(node)
             elif isinstance(node, A.EnumNode):
                 plain[node.name] = {variant.name for variant in node.variants or []}
-    if not enums and not any(
+    # Words of bfloat16 values take no type argument: ``x * y`` of a ``T`` would multiply integers. WGSL and Slang
+    # output, which holds them in a ``float``, would not round the product.
+    words = (
+        target in BFLOAT16_WORD_TARGETS | {"slang", "wgsl"}
+        and any(
+            getattr(item, "generic_params", None) for item in iter_functions(program)
+        )
+        and mentions_bfloat16(program)
+    )
+    generic = (
+        words
+        or (target in NUMBER_EXTENT_TARGETS and _sizes_generic_arrays(program, target))
+        or target in CONCRETE_STRUCTURE_TARGETS
+        and any(
+            getattr(node, "generic_params", None)
+            for structs in declared
+            for node in structs
+            if isinstance(node, A.StructNode)
+        )
+    ) or (
+        target in CONCRETE_TARGETS
+        and any(
+            getattr(node, "generic_params", None)
+            for node in (*iter_functions(program), *(program.structs or []))
+        )
+    )
+    pointers = target in CONCRETE_POINTER_TARGETS and any(
+        map(_has_generic_pointer, iter_functions(program))
+    )
+    generic = generic or pointers
+    if not enums and not generic and target in NATIVE_MATCHES:
+        return
+    if not (enums or generic) and not any(
         isinstance(node, A.MatchNode)
         for function in iter_functions(program)
         if getattr(function, "body", None) is not None
@@ -1003,13 +1098,34 @@ def lower_match_statements(program, target) -> None:
     ):
         return
     lowering = Lowering
-    if target not in GENERIC_TARGETS:
+    if pointers or words or target not in GENERIC_TARGETS:
         from .concrete_generics import ConcreteLowering as lowering
     lowering(program, target, declared, enums, plain).run_program()
     program.constants = [
         *(constant for enum in enums.values() for constant in enum.constants()),
         *(program.constants or []),
     ]
+
+
+def _sizes_generic_arrays(program, target):
+    """Whether a generic function sizes an array by its parameters in a form ``target`` does not take.
+
+    Each target in :data:`NUMBER_EXTENT_TARGETS` refuses ``float s[n + 1]``, and Rust ``float s[n]`` too.
+    """
+    for function in iter_functions(program):
+        names = {item.name for item in getattr(function, "generic_params", None) or []}
+        if names and any(
+            isinstance(node, A.ArrayType)
+            and isinstance(node.size, A.ExpressionNode)
+            and (target == "rust" or not isinstance(node.size, A.IdentifierNode))
+            and any(
+                isinstance(item, A.IdentifierNode) and item.name in names
+                for item in _nodes(node.size)
+            )
+            for node in _nodes(function)
+        ):
+            return True
+    return False
 
 
 def _declare_builtin_option(program, target):

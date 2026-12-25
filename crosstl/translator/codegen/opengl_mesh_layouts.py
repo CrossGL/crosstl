@@ -110,7 +110,27 @@ class OpenGLMeshLayoutMixin:
             return "layout(row_major) "
         return ""
 
-    def generate_cbuffers(self, ast, target_stage=None):
+    def reserve_explicit_cbuffer_bindings(self, ast, target_stage, used_bindings):
+        """Reserve the bindings the constant buffers state, so that no resource without one of its own takes them.
+
+        A binding that another resource states as well is left to the checks of the declarations.
+        """
+        namespace = "uniform buffer binding"
+        for node in self.glsl_cbuffer_nodes(ast, target_stage):
+            binding = self.explicit_resource_binding_index(node)
+            if binding is None or self.is_hlsl_tbuffer_block(node):
+                continue
+            if not self.resource_binding_range_conflicts(
+                used_bindings, namespace, binding, 1
+            ):
+                self.reserve_resource_binding_range(
+                    used_bindings, "OpenGL", namespace, binding, 1, node.name
+                )
+
+    def generate_cbuffers(self, ast, target_stage=None, resource_bindings=None):
+        """The uniform blocks of the constant buffers; ``resource_bindings`` holds the bindings the program's other
+        resources took, ``ConstantBuffer<T>`` variables among them, which a block without one of its own avoids.
+        """
         code = ""
         cbuffers = self.glsl_cbuffer_nodes(ast, target_stage)
         duplicate_names = collect_duplicate_cbuffer_names(cbuffers)
@@ -194,11 +214,15 @@ class OpenGLMeshLayoutMixin:
                 else:
                     resource_binding = explicit_binding
             else:
+                namespace = "uniform buffer binding"
+                taken = {
+                    namespace: [
+                        *(resource_bindings or {}).get(namespace, []),
+                        *used_cbuffer_bindings.get(namespace, []),
+                    ]
+                }
                 resource_binding = self.next_available_resource_binding(
-                    used_cbuffer_bindings,
-                    cbuffer_binding_cursors,
-                    "uniform buffer binding",
-                    1,
+                    taken, cbuffer_binding_cursors, namespace, 1
                 )
             self.reserve_resource_binding_range(
                 used_cbuffer_bindings,

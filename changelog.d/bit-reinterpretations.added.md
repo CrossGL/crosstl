@@ -1,1 +1,0 @@
-GLSL input supports the bit casts and packing functions of 16- and 64-bit values, such as `packInt2x32`, `doubleBitsToInt64`, `float16BitsToInt16`, `pack32` and `unpack16`, for every target that has the types. CUDA, OpenCL and Rust casts between doubles and 64-bit integers now translate to GLSL, HLSL, SPIR-V and Slang too.

@@ -84,14 +84,9 @@ _SUB_GROUP_RENAMES = {
     "sub_group_ballot_find_lsb": "subgroupBallotFindLSB",
     "sub_group_ballot_find_msb": "subgroupBallotFindMSB",
 }
-# DXC declares HLSL's WaveActiveBitAnd, WaveActiveBitOr and WaveActiveBitXor for unsigned integers only, and the HLSL
-# output does not yet convert a signed operand, so the bitwise sub-group reductions of cl_khr_subgroup_non_uniform_arithmetic
-# stay refused until it does; their scans and clustered reductions are lowered otherwise and keep their mapping.
-_UNCONVERTED_REDUCTIONS = frozenset({"and", "or", "xor"})
 for _op, _crossgl in _GROUP_OPERATIONS.items():
     for _kind in ("", "non_uniform_"):
-        if _op not in _UNCONVERTED_REDUCTIONS:
-            _SUB_GROUP_RENAMES[f"sub_group_{_kind}reduce_{_op}"] = f"subgroup{_crossgl}"
+        _SUB_GROUP_RENAMES[f"sub_group_{_kind}reduce_{_op}"] = f"subgroup{_crossgl}"
         _SUB_GROUP_RENAMES[f"sub_group_{_kind}scan_inclusive_{_op}"] = (
             f"subgroupInclusive{_crossgl}"
         )

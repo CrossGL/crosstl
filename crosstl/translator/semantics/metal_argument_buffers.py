@@ -47,6 +47,7 @@ from .constant_extents import fold_constant_extents
 from .hub_types import call_name, iter_functions, iter_structs
 from .metal_runtime_types import refuse_metal_runtime_types
 from .rewrite import child_slots, clone, get_child
+from .unused_pointer_structs import drop_unused_pointer_structs
 
 __all__ = [
     "ArgumentBufferUnsupportedError",
@@ -444,7 +445,10 @@ def legalize_metal_argument_buffers(program, target) -> int:
     target = str(target or "").lower()
     if target in _CARRYING or not isinstance(program, A.ShaderNode):
         return 0
-    count = _Flattener(program, target).run() if target in TARGETS else 0
+    count = 0
+    if target in TARGETS:
+        count = _Flattener(program, target).run()
+        drop_unused_pointer_structs(program)
     _drop_member_marks(program, target)
     return count
 

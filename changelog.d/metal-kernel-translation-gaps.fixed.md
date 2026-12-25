@@ -1,2 +1,0 @@
-Four gaps in translating Metal kernels are closed: template helpers declared after the member function that calls them are kept with the structures they call, a constructor's unqualified static constants are typed, HLSL output resolves a typedef element type in a pointer reinterpretation, and OpenGL output ignores calls in a loop it has proven never to run when it checks that storage is only read.
-Host reflection keeps the device layout of `volatile` and `coherent` Metal buffers.

@@ -140,6 +140,8 @@ def test_written_in_arrays_are_received_under_another_name(backend):
     assert _signature(code, "written") == "float v_crosstl_input[2]"
     assert _signature(code, "grid") == "float m_crosstl_input[2][3]"
     assert _signature(code, "bumped") == "int c_crosstl_input[2]"
+    # A parameter without a qualifier is an ``in`` parameter.
+    assert _signature(code, "unqualified") == "float p_crosstl_input[2]"
     # Passing the array to an inout parameter writes it.
     assert _signature(code, "through_inout") == "float n_crosstl_input[2]"
     assert "float m[2][3];" in code
@@ -158,10 +160,8 @@ def test_other_array_parameters_keep_their_declaration(backend):
     # out and inout arrays bind the caller's array (C++ reference to array).
     assert _signature(code, "fill").endswith("(&w)[2]")
     assert _signature(code, "reset").endswith("(&o)[2]")
-    assert _signature(code, "unqualified") == "float p[2]"
     assert "crosstl_input" not in "".join(
-        _signature(code, name)
-        for name in ("unwritten", "through_in", "fill", "reset", "unqualified")
+        _signature(code, name) for name in ("unwritten", "through_in", "fill", "reset")
     )
 
 

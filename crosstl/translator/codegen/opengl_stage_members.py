@@ -3,6 +3,7 @@
 import re
 
 from ..ast import (
+    ArrayLiteralNode,
     ArrayNode,
     BlockNode,
     ConstructorNode,
@@ -917,6 +918,11 @@ class OpenGLStageMemberMixin:
             if len(args) != len(members):
                 return None
             return list(zip(members, args))
+
+        if isinstance(expr, ArrayLiteralNode):
+            if len(expr.elements) != len(members):
+                return None
+            return list(zip(members, expr.elements))
 
         if isinstance(expr, ConstructorNode):
             constructor_type = self.type_name_string(
