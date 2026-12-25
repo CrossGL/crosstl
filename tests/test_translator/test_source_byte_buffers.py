@@ -140,7 +140,8 @@ def _filled(layout):
     return data
 
 
-@pytest.mark.parametrize("target", VALUE_TARGETS)
+# Rust output refuses these layouts: rust-gpu places members and elements at its own offsets.
+@pytest.mark.parametrize("target", [t for t in VALUE_TARGETS if t != "rust"])
 @pytest.mark.parametrize("program", PROGRAMS)
 def test_kernels_read_and_write_the_bytes_of_the_source(tmp_path, program, target):
     source, suffix, layout, apply = PROGRAMS[program]
