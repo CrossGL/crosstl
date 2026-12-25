@@ -5,6 +5,7 @@ import shutil
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
 from tools.coverage import execution
 
@@ -101,3 +102,17 @@ def test_null_pointers_compute_what_the_source_does(tmp_path, name):
         _read, written = _run(tmp_path, env, assembly, buffers, groups=3)
         results[target] = written[:3]
     assert results == dict.fromkeys(results, expected)
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_choice_of_numbers_read_from_a_buffer_is_not_one_of_pointers(
+    tmp_path, target
+):
+    source = """__kernel void run(__global const float* in, __global float* out) {
+    uint i = get_global_id(0);
+    out[i] = i > 1u ? 5.0f + in[i] : i > 0u ? in[i] - 0.5f : 1.0f;
+}
+"""
+    buffers = [("f", [10.0, 20.0, 30.0, 40.0]), ("f", [0.0] * 4)]
+    _read, written = kernel_values(tmp_path, source, target, buffers, 4, suffix=".cl")
+    assert written == [1.0, 19.5, 35.0, 45.0]
