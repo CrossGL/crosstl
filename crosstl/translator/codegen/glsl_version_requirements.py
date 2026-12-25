@@ -133,6 +133,8 @@ _BUILTIN_FUNCTION_GROUPS = (
         ),
         (None, None, ("GL_ARB_sparse_texture_clamp",), ()),
     ),
+    # The extension is written against GLSL 4.50 and names no GLSL ES.
+    (("clockARB", "clock2x32ARB"), (None, None, ("GL_ARB_shader_clock",), ())),
     # Vertex streams (GLSL 4.00 section 8.15); GLSL ES geometry shaders have one stream.
     (("EmitStreamVertex", "EndStreamPrimitive"), (400, None, _GPU_SHADER5, ())),
     (("textureQueryLod",), (400, None, ("GL_ARB_texture_query_lod",), ())),

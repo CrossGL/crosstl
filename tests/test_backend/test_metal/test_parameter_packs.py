@@ -101,11 +101,13 @@ def test_a_message_of_strings_and_numbers_keeps_its_address_spaces(tmp_path):
     signatures = re.findall(r"void print_all\w*\(([^)]*)\)", output)
     assert len(signatures) == 3
     for signature in signatures:
-        # A string literal is an array of `constant char` (MSL 4.2), the destination is in the buffer.
+        # A string literal is a constant array of `const char` (MSL 4.2), the destination is in the buffer.
         assert signature.startswith("device char* dst, uint len, ")
-        assert not re.search(r"(?<!constant )(?<!device )\bchar\*", signature)
+        assert not re.search(r"(?<!constant const )(?<!device )\bchar\*", signature)
         assert "string" not in signature
-    assert any("constant char* arg, int64_t args_0" in text for text in signatures)
+    assert any(
+        "constant const char* arg, int64_t args_0" in text for text in signatures
+    )
 
 
 def test_the_name_of_the_enclosing_function_in_members_and_templates(tmp_path):

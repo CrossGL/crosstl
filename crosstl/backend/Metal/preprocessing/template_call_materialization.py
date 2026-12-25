@@ -21,6 +21,7 @@ from ..function_specialization import (
 )
 from ..function_type_parameters import FunctionTypeOverloads
 from ..local_lambdas import instantiate_lambda_templates
+from ..name_patterns import any_name
 from ..namespaced_specializations import (
     place_in_namespace,
     specialization_reference,
@@ -628,9 +629,7 @@ class MetalTemplateCallMaterializationMixin:
         masked = self._mask_comments_and_literals(code)
         spans = sorted(template.span for template in instantiated)
         template_spans = sorted(template.span for template in templates)
-        names = "|".join(
-            re.escape(name) for name in sorted({t.name for t in instantiated})
-        )
+        names = any_name(sorted({t.name for t in instantiated}))
         # The template a name is written in, or None outside every instantiated one.
         uses: Dict[str, List[Tuple[Optional[Tuple[int, int]], bool]]] = {}
         name_re = re.compile(rf"\b(?:{names})\b")

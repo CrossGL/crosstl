@@ -15,7 +15,7 @@ instantiation defines its own union of concrete members ([temp.inst]/1), which i
 other function.
 
 A body that subscripts or sizes a vector by a template parameter, ``vec<T, N> v; v[i] = ...``, is another: CrossGL
-vectors have a fixed width.
+vectors have a fixed width. So is one that names ``matrix<T, 3, 2>`` at a parameter (matrix_template_types.py).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ __all__ = ["dependent_vector_template_names", "local_aggregate_template_names"]
 
 _AGGREGATE_RE = re.compile(r"\b(?:struct|class|union)\b[^;{}()]*\{")
 _VECTOR_WIDTH_RE = re.compile(r"\bvec\s*<[^<>;{}]*,\s*([A-Za-z_]\w*)\s*>")
+_MATRIX_RE = re.compile(r"\bmatrix\s*<([^<>;{}]*)>")
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 
 
@@ -55,18 +56,29 @@ def local_aggregate_template_names(
             if parameters & set(_IDENTIFIER_RE.findall(masked[opening:closing])):
                 names.add(template.name)
                 break
+        if "matrix" in template.source and any(
+            not parameters.isdisjoint(_IDENTIFIER_RE.findall(match.group(1)))
+            for match in _MATRIX_RE.finditer(template.source)
+        ):
+            names.add(template.name)
     return names
 
 
 def dependent_vector_template_names(
     preprocessor: Any, code: str, templates: Sequence[Any]
 ) -> set[str]:
-    """Names of the templates in ``templates`` that name a vector whose width is one of their parameters."""
+    """Names of the templates in ``templates`` that name a vector whose width is one of their parameters, or a matrix at one."""
 
     names: set[str] = set()
     for template in templates:
+        parameters = set(filter(None, template.template_parameters))
         for match in _VECTOR_WIDTH_RE.finditer(template.source):
-            if match.group(1) in template.template_parameters:
+            if match.group(1) in parameters:
                 names.add(template.name)
                 break
+        if "matrix" in template.source and any(
+            not parameters.isdisjoint(_IDENTIFIER_RE.findall(match.group(1)))
+            for match in _MATRIX_RE.finditer(template.source)
+        ):
+            names.add(template.name)
     return names

@@ -113,13 +113,19 @@ class HlslEntryResources:
     def _references(self, function):
         """The names in the body of ``function`` that no local variable hides there.
 
-        A resource can be a parameter of an entry point. A parameter of any other function hides the resource.
+        A resource can be a parameter of an entry point, which the generator may declare under another name because an
+        entry point before it has a different resource of that name. A parameter of any other function hides the
+        resource.
         """
         names = set()
         _read_names(getattr(function, "body", None), set(), names)
         parameters = {parameter.name for parameter in function.parameters or []}
         if function in self.entries:
-            return names | parameters
+            declared = self.codegen.hlsl_promoted_entry_resource_parameter_names
+            return (names - parameters) | {
+                declared.get(id(parameter), parameter.name)
+                for parameter in function.parameters or []
+            }
         return names - parameters
 
     def _initializer_references(self):

@@ -1,0 +1,1 @@
+- A constant of the calling Metal function works as a template argument in front of deduced ones (`const int n = 3; scaled<n>(x)`), and `const` integers count as constants like `constexpr` ones.
