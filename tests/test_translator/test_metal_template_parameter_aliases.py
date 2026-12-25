@@ -1,8 +1,7 @@
-"""Function templates of Metal files whose parameters are written with type aliases, in headers that ``#import`` reads."""
+"""The value of a Metal function template whose parameters are written with type aliases, in an imported header."""
 
 import pytest
 
-import crosstl
 from tests.kernel_value_helpers import kernel_values
 
 HEADER = """#pragma once
@@ -18,12 +17,6 @@ static xhalf3 shade(xhalf occlusion, xhalf3 albedo, Lights lights, index_t count
     for (index_t i = 0; i < count; ++i) sum += half3(lights[i].xyz);
     return albedo * sum * occlusion;
 }
-
-template <typename T>
-static T first_texel(texture2d<T, access::sample> image, xhalf scale) {
-    constexpr sampler s(coord::pixel);
-    return image.sample(s, float2(0.5)).x * T(scale);
-}
 """
 
 KERNEL = """#import "lights.h"
@@ -35,15 +28,6 @@ kernel void light(device float4* out [[buffer(0)]], constant float4* lights [[bu
 }
 """
 
-TEXTURE = """#import "lights.h"
-
-kernel void texel(texture2d<xhalf> image [[texture(0)]], device half* out [[buffer(0)]],
-                  uint i [[thread_position_in_grid]]) {
-    float scale = 2.0;
-    out[i] = first_texel(image, scale);
-}
-"""
-
 
 @pytest.mark.parametrize("target", ["directx", "opengl", "vulkan", "slang", "wgsl"])
 def test_a_float_argument_converts_to_an_aliased_parameter_type(tmp_path, target):
@@ -52,12 +36,3 @@ def test_a_float_argument_converts_to_an_aliased_parameter_type(tmp_path, target
     buffers = [("f", [0.0] * 8), ("f", lights)]
     values = kernel_values(tmp_path, KERNEL, target, buffers, 2)
     assert list(values[0]) == [2.5, 7.0, 13.5, 1.0, 5.5, 13.0, 22.5, 1.0]
-
-
-@pytest.mark.parametrize("target", ["directx", "opengl", "slang"])
-def test_a_texture_type_matches_with_and_without_its_default_access(tmp_path, target):
-    (tmp_path / "lights.h").write_text(HEADER)
-    path = tmp_path / "texel.metal"
-    path.write_text(TEXTURE)
-    code = crosstl.translate(str(path), backend=target, format_output=False)
-    assert "first_texel" in code

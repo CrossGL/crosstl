@@ -39,6 +39,7 @@ from ..inout_stage_parameters import (
     split_inout_stage_parameters,
 )
 from ..interface_block_instances import declare_interface_block_instances
+from ..linked_varyings import locate_tessellation_varyings
 from ..memory_pointers import lower_memory_pointers
 from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
@@ -125,6 +126,8 @@ def run(program, report, entry_point=None) -> None:
     expand_struct_scalar_splats(program, report.source, report.target)
     convert_metal_vector_scalar_operands(program, report.source)
     convert_struct_constructor_arguments(program)
+    if entry_point is None:
+        locate_tessellation_varyings(program, report.target)
     lower_tessellation_patches(program, report.target)
     drop_builtin_declarations(program, report.target)
     lower_geometry_streams(program, report.target)

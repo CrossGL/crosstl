@@ -18263,9 +18263,6 @@ def _infer_plain_template_helper_arguments(
         argument = inference_arguments[argument_index]
         actual_type = inferred_actual_type(argument)
         argument_index += 1
-        if template_parameters.isdisjoint(re.findall(r"[A-Za-z_]\w*", expected_type)):
-            # Nothing is deduced from this parameter; the argument converts to the type its alias names.
-            expected_type = resolve_type(expected_type)
         expected_clean = _strip_metal_type_qualifiers(expected_type)
         explicit_expected_type = explicit_parameter_bindings.get(expected_clean)
         if not actual_type:
