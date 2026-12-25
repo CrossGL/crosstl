@@ -19,6 +19,7 @@ import re
 
 from .. import ast as A
 from ..semantics.hub_types import HubType, type_from_name
+from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
 
@@ -105,6 +106,7 @@ _BITCASTS = {
 _BIT_CAST = re.compile(r"(?:as_type|bitcast)<(.+)>")
 _ATOMICS = {
     "atomicAdd": ("atomic_add", 1),
+    "atomicSub": ("atomic_sub", 1),
     "atomicMin": ("atomic_min", 1),
     "atomicMax": ("atomic_max", 1),
     "atomicAnd": ("atomic_and", 1),
@@ -113,7 +115,7 @@ _ATOMICS = {
     "atomicExchange": ("atomic_xchg", 1),
     "atomicCompSwap": ("atomic_cmpxchg", 2),
 }
-# OpenCL C exchanges ``float`` values, and no other operation takes one (section 6.15.12.7.1 of OpenCL C 1.2).
+# OpenCL C exchanges ``float`` values (section 6.15.12.7.1 of OpenCL C 1.2); :mod:`.opencl_float_atomics` has the rest.
 _FLOAT_ATOMICS = frozenset({"atomicExchange", "atomicStore"})
 _COMPARE_EXCHANGES = frozenset(
     {
@@ -500,6 +502,8 @@ def _atomic(gen, name, arguments):
     if len(arguments) != operands + 1:
         refuse(f"function: {name} takes {operands + 1} arguments, not {len(arguments)}")
     target, t, values = _atomic_operands(gen, name, arguments)
+    if t.is_float and name not in _FLOAT_ATOMICS:
+        cl = float_atomic(gen, name, _space_of(gen, arguments[0]))
     text = f"{cl}(&{target}, {', '.join(values)})"
     if result is None:
         return text, t
@@ -511,7 +515,7 @@ def _atomic_operands(gen, name, arguments):
     target, t, space = gen.lvalue(arguments[0])
     if space not in ("__global", "__local"):
         refuse(f"function: {name} of a value outside a buffer or workgroup variable")
-    floating = t.is_float and name in _FLOAT_ATOMICS
+    floating = t.is_float and (name in _FLOAT_ATOMICS or name in FLOAT_WORD_ATOMICS)
     if not (t.is_scalar and (t.is_integer or floating) and t.value.bits == 32):
         refuse(
             f"function: {name} of a {spell(t) if t.is_value else t.kind} value has no OpenCL C atomic"
@@ -531,7 +535,8 @@ def _atomic_access(gen, name, arguments):
     if name == "atomicStore":
         return f"atomic_xchg(&{target}, {values[0]})", CLType("void")
     if t.is_float:
-        refuse("function: atomicLoad of a float value has no OpenCL C atomic")
+        load = float_atomic(gen, name, _space_of(gen, arguments[0]))
+        return f"{load}(&{target})", t
     return f"atomic_or(&{target}, {convert('0', INT, t)})", t
 
 
@@ -551,7 +556,7 @@ def _compare_exchange(gen, name, arguments):
         )
     helper = gen.require_built_helper(
         ("compare_exchange", spell(t), "object" + _space_of(gen, arguments[0])),
-        lambda: _compare_exchange_helper(t, _space_of(gen, arguments[0])),
+        lambda: _compare_exchange_helper(gen, t, _space_of(gen, arguments[0])),
     )
     return f"{helper}(&{target}, &{expected}, {values[0]})", BOOL
 
@@ -560,14 +565,18 @@ def _space_of(gen, node):
     return gen.lvalue(node)[2]
 
 
-def _compare_exchange_helper(t, space):
+def _compare_exchange_helper(gen, t, space):
     scalar = spell(t)
+    exchange, equal = "atomic_cmpxchg", "old == *expected"
+    if t.is_float:
+        exchange = float_atomic(gen, "atomicCompSwap", space)
+        equal = "as_int(old) == as_int(*expected)"
     name = f"cgl_compare_exchange_{space.strip('_')}_{scalar}"
     return name, "\n".join(
         [
             f"bool {name}(volatile {space} {scalar}* object, {scalar}* expected, {scalar} desired) {{",
-            f"    {scalar} old = atomic_cmpxchg(object, *expected, desired);",
-            "    bool exchanged = old == *expected;",
+            f"    {scalar} old = {exchange}(object, *expected, desired);",
+            f"    bool exchanged = {equal};",
             "    *expected = old;",
             "    return exchanged;",
             "}",

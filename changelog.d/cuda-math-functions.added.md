@@ -1,0 +1,1 @@
+CUDA and HIP input reads `norm3df`, `norm4df`, `rhypotf`, `erfinvf`, `erfcinvf`, `normcdff`, `normcdfinvf`, `erfcxf`, `rcbrtf`, `scalbnf`, `lrintf`, `lroundf`, `jnf`, `ynf`, `cyl_bessel_i0f`, `cyl_bessel_i1f`, `__fns`, `__mul64hi` and `__umul64hi`, and writes them out for every target. OpenCL C output accepts constants such as `INFINITY`, `FLT_MAX` and `M_PI_F`.

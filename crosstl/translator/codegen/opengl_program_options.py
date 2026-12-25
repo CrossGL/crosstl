@@ -26,6 +26,7 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import OpenGLRefusal, TranslatorArgumentError
+from ..semantics.mesh_primitive_inputs import reads_primitive_inputs
 from .apple_sdk_includes import is_apple_sdk_include
 from .array_utils import evaluate_literal_int_expression
 from .entry_selection import entry_function_names, entry_type_references
@@ -753,9 +754,10 @@ class OpenGLProgramOptionMixin:
         if self.uses_nonuniform_ext(ast):
             lines.append("#extension GL_EXT_nonuniform_qualifier : require")
         # A program written against GL_NV_mesh_shader keeps it: glslang refuses both extensions together.
-        if stage_names & self.MESH_STAGE_NAMES and not self.glsl_extension_enabled(
-            "GL_NV_mesh_shader"
-        ):
+        if (
+            stage_names & self.MESH_STAGE_NAMES
+            or reads_primitive_inputs(ast, stage_names)
+        ) and not self.glsl_extension_enabled("GL_NV_mesh_shader"):
             lines.append("#extension GL_EXT_mesh_shader : require")
         uses_ray_stage = bool(stage_names & self.RAY_STAGE_NAMES)
         if uses_ray_stage:

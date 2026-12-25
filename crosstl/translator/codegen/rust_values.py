@@ -14,6 +14,7 @@ from ..float_limit_constants import float_limit_constant
 from ..refusals import RustRefusal
 from ..standard_constants import standard_math_constant
 from .char_literals import char_literal_code
+from .rust_integer_casts import integer_cast
 from .rust_narrow_integers import (
     RUST_EXACT_WIDTH_INTEGER_TYPES,
     RUST_SCALAR_RANKS,
@@ -889,7 +890,7 @@ class RustValueMixin:
 
         if source_type == "bool" and target_type in {"f16", "f32", "f64"}:
             return f"(({generated_expr} as u32) as {target_type})"
-        return f"({generated_expr} as {target_type})"
+        return integer_cast(generated_expr, source_type, target_type)
 
     def is_integer_literal_expression(self, expr):
         if isinstance(expr, int) and not isinstance(expr, bool):

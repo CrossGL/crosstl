@@ -763,7 +763,7 @@ def test_external_opencv_morph3x3_vector_scalar_cast_codegen_reparse():
 
     ternary = ast.statements[0].body[0].right
     assert ternary.true_expr.target_type == "uchar16"
-    assert "array<u8, 16>(0)" in crossgl
+    assert "cgl_make16_uchar(0)" in crossgl
 
 
 def test_external_pocl_noinline_function_specifier_codegen_reparse():
