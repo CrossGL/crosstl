@@ -1,1 +1,4 @@
 - Metal functions passed as template arguments, as in PyTorch's `index_reduce` kernels, no longer leave the program when only their name is used, a function pointer parameter may be called `Op`, and HLSL output accepts kernels whose buffers share a name but not a type.
+- Function templates that a member of a template structure passes by name (`At<T>::bin(o, at, v, largest<T>)`) are instantiated.
+- Metal files in which several hundred kernels call the same helpers with their own buffers, as PyTorch's scatter kernels do, translate to the targets that write pointers as indices.
+- `atomic<ulong>` operations on a buffer of `long` values translate to HLSL, GLSL and SPIR-V: the buffer takes the type of the atomics when nothing else reads it.

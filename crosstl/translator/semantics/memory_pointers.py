@@ -87,6 +87,7 @@ from .memory_views import (
     _ViewError,
     _WordsNeeded,
     declare_block_words,
+    declare_wide,
     declare_words,
     lanes_of,
     layout_rules,
@@ -122,7 +123,10 @@ _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 WORD_VIEWS = "word_views"
 # A Slang pointer has no address space, so the generators that write other pointers cannot tell what one points into.
 _INDEXED_FROM_SLANG = _GLSL_TARGETS | {"directx", "hlsl", "metal"}
+# How many copies of functions a program may need: each entry point calls its helpers with its own buffers.
 _MAX_INSTANCES = 512
+_MAX_INSTANCES_PER_FUNCTION = 8
+_MAX_INSTANCES_PER_ENTRY = 64
 _BUFFER_SPACES = frozenset({"device", "constant", "storage", "global"})
 _WORKGROUP_SPACES = frozenset({"threadgroup", "workgroup", "groupshared"})
 
@@ -260,8 +264,19 @@ class PointerLowering:
         for info in self.functions:
             self.by_name.setdefault(info.function.name, []).append(info)
         self.instances, self._by_key, self._region = [], {}, {}
+        self.most_instances = max(
+            _MAX_INSTANCES,
+            _MAX_INSTANCES_PER_FUNCTION * len(self.functions),
+            _MAX_INSTANCES_PER_ENTRY * sum(info.entry for info in self.functions),
+        )
         self.index_definitions = {}  # Slot -> the terms each definition gives it.
         self.moved = set()  # Slots a step changes.
+        self.wide = (
+            {}
+        )  # Buffer -> the kind of its 64-bit atomics, where that is not the declared one.
+        self.in_words = (
+            set()
+        )  # The buffers that some access reads or writes as words of 32 bits.
 
     def _module_storage(self):
         declarations = list(getattr(self.program, "global_variables", None) or [])
@@ -314,7 +329,7 @@ class PointerLowering:
         key = (id(info), tuple(sorted(bindings.items(), key=lambda item: item[0])))
         found = self._by_key.get(key)
         if found is None:
-            if len(self.instances) >= max(_MAX_INSTANCES, 8 * len(self.functions)):
+            if len(self.instances) >= self.most_instances:
                 raise _Unlowerable(info.function.name)
             found = Instance(len(self.instances), info, bindings, types)
             self._by_key[key] = found
@@ -1493,10 +1508,16 @@ def _declare_words(lowering):
     owners = [program, *_stages(program)]
     fields = ["global_variables", *["local_variables"] * len(owners[1:])]
     holders = {}
+    accessed = lowering.in_words | {root for root, _ in lowering.views.functions()}
     for owner, field in zip(owners, fields):
         for declaration in getattr(owner, field, None) or []:
             holders[declaration.name] = owner
             if (None, declaration.name) not in lowering.viewed:
+                continue
+            if declaration.name in lowering.wide:
+                if declaration.name in accessed:
+                    raise _ViewError(declaration.name)
+                declare_wide(declaration, lowering.wide[declaration.name])
                 continue
             memory = lowering.globals[declaration.name]
             if lowering.word_kind(declaration.name, memory) == word_kind(memory):

@@ -84,6 +84,9 @@ from crosstl.backend.Metal.orphaned_explicit_specializations import (
 from crosstl.backend.Metal.parenthesized_receivers import (
     unwrap_parenthesized_receivers,
 )
+from crosstl.backend.Metal.passed_function_templates import (
+    materialize_passed_functions,
+)
 from crosstl.backend.Metal.post_member_helpers import (
     lower_members_before_post_member_helpers,
 )
@@ -20370,6 +20373,8 @@ def _lower_metal_members_before_post_member_helpers(
     work_budget: Any,
     decay_local_array_arguments: bool,
     known_materializations: Mapping[tuple[str, tuple[str, ...], tuple[str, ...]], str],
+    function_names: Mapping[tuple[str, tuple[str, ...]], str],
+    overloaded_names: Collection[str],
 ) -> tuple[
     str,
     list[dict[str, Any]],
@@ -20385,6 +20390,13 @@ def _lower_metal_members_before_post_member_helpers(
             text,
             work_budget=work_budget,
             rematerialize=True,
+        )
+        lowered = materialize_passed_functions(
+            preprocessor,
+            lowered,
+            function_names,
+            excluded=overloaded_names,
+            work_budget=work_budget,
         )
         return preprocessor._materialize_inferred_constrained_template_function_calls(
             lowered
@@ -23085,6 +23097,8 @@ def _project_template_materialization_for_artifact(
             work_budget=explicit_work_budget,
             decay_local_array_arguments=target in _METAL_ARRAY_DECAY_TEMPLATE_TARGETS,
             known_materializations=inferred_plain_materialized_names,
+            function_names=explicit_materialized_names,
+            overloaded_names=overloaded_template_names,
         )
         specializations.extend(struct_field_specializations)
         inferred_plain_template_names = struct_field_template_names

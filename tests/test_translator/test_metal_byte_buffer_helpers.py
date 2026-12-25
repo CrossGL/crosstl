@@ -78,6 +78,20 @@ kernel void add(device uint* result [[buffer(0)]], device const float* a [[buffe
     assert _results(tmp_path, target, source, ".metal", buffers)[0] == [123]
 
 
+@pytest.mark.parametrize("target", ("directx", "vulkan"))
+def test_one_lane_of_a_bfloat_vector_that_a_cast_pointer_reads(tmp_path, target):
+    source = HELPERS + """
+kernel void read(const device bfloat* base [[buffer(0)]], device float* result [[buffer(1)]],
+                 constant uint* at [[buffer(2)]]) {
+  const device vec<bfloat, 4>* values = (const device vec<bfloat, 4>*)(base + at[0]);
+  result[0] = float((*values)[at[1] & 3u]);
+}
+"""
+    data = _words("8H", *map(_bfloat, (1.0, 2.0, 3.0, 4.0, 5.0, -6.0, 7.0, 8.0)))
+    _, result, _ = _results(tmp_path, target, source, ".metal", [data, [0], [4, 5]])
+    assert result == _words("f", -6.0)
+
+
 @pytest.mark.parametrize("target", ("directx", "opengl", "vulkan"))
 def test_a_bfloat_element_indexed_by_a_buffer_accumulates(tmp_path, target):
     source = """#include <metal_stdlib>

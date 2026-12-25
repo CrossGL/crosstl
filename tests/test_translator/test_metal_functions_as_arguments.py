@@ -76,6 +76,49 @@ template [[host_name("run_f")]] kernel void run<float, Ops::least<float>>(device
     assert result == _floats(3, 4)
 
 
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_member_of_a_template_passes_a_function_by_name(tmp_path, target):
+    source = HEADER + """
+enum class Kind { Sum, Largest };
+namespace lib {
+template <typename T, ::metal::enable_if_t<is_same_v<T, float>, bool> = true>
+inline T larger(T a, T b) { return a < b ? b : a; }
+template <typename T, ::metal::enable_if_t<!is_same_v<T, float>, bool> = true>
+inline T larger(T a, T b) { return max(a, b); }
+}
+template <typename T> inline T largest(T a, T b) { return ::lib::larger(a, b); }
+template <typename T> struct At {};
+template <> struct At<float> {
+  static inline void bin(device float* data, long at, float v, float (*op)(float, float)) { data[at] = op(data[at], v); }
+};
+template <> struct At<int> {
+  static inline void bin(device int* data, long at, int v, int (*op)(int, int)) { data[at] = op(data[at], v); }
+};
+template <typename T, Kind K> struct Apply;
+template <typename T> struct Apply<T, Kind::Largest> {
+  static inline void apply(device T* o, long at, T v) { At<T>::bin(o, at, v, largest<T>); }
+};
+template <typename T, Kind K>
+kernel void run(device T* o [[buffer(0)]], device const T* v [[buffer(1)]]) {
+  Apply<T, K>::apply(o, 0, v[0]);
+  Apply<T, K>::apply(o, 1, v[0]);
+}
+template [[host_name("run_f")]] kernel void run<TYPE, Kind::Largest>(device TYPE*, device const TYPE*);
+"""
+    result, _ = _results(
+        tmp_path,
+        target,
+        source.replace("TYPE", "float"),
+        ".metal",
+        [_floats(3, 5), _floats(4)],
+    )
+    assert result == _floats(4, 5)
+    result, _ = _results(
+        tmp_path, target, source.replace("TYPE", "int"), ".metal", [[3, 5], [4]]
+    )
+    assert result == [4, 5]
+
+
 def test_kernels_with_a_buffer_of_one_name_and_two_types(tmp_path):
     source = HEADER + """
 kernel void copy(device uchar* output [[buffer(0)]], device const uchar* input [[buffer(1)]],
