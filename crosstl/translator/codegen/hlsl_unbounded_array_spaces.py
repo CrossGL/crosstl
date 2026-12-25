@@ -48,17 +48,21 @@ def is_hlsl_unbounded_resource_array(codegen, node):
     return codegen.hlsl_resource_array_size_expression(node, vtype) is None
 
 
-def _combined_sampler(node, only_samplers):
-    """Whether ``node`` is a combined image sampler, written as a texture and a ``SamplerState``.
+def _has_register(node):
+    """Whether the source gives ``node`` an HLSL register, which names one class: an HLSL texture has no sampler."""
+    return any(
+        getattr(attribute, "name", None) == "register"
+        for attribute in getattr(node, "attributes", None) or []
+    )
 
-    ``only_samplers`` leaves out the names that also spell a texture alone.
-    """
+
+def _combined_sampler(node):
+    """Whether ``node`` is a combined image sampler, written as a texture and a ``SamplerState``."""
     var_type = getattr(node, "var_type", None)
     while getattr(var_type, "element_type", None) is not None:
         var_type = var_type.element_type
     name = str(getattr(var_type, "name", var_type) or "").strip().lower()
-    prefixes = ("sampler",) if only_samplers else _COMBINED_SAMPLER_PREFIXES
-    return name.startswith(prefixes) and not name.startswith(
+    return name.startswith(_COMBINED_SAMPLER_PREFIXES) and not name.startswith(
         ("samplerstate", "samplercomparisonstate")
     )
 
@@ -82,8 +86,7 @@ def _resources(codegen, global_vars, cbuffers):
         explicit = codegen.explicit_resource_binding_index(
             node, attribute_names, (prefix,)
         )
-        # A texture with a register of its own has its sampler beside it, with another register.
-        if prefix == "t" and _combined_sampler(node, explicit is not None):
+        if prefix == "t" and _combined_sampler(node) and not _has_register(node):
             classes.add("s")
         resources.append(
             (
