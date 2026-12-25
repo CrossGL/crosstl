@@ -52,6 +52,17 @@ from .support import (
 )
 
 
+def _is_structure_scope(code, scope_start):
+    """Whether the braces whose text starts at ``scope_start`` hold the members of a structure."""
+    opening = code.rfind("{", 0, scope_start + 1)
+    start = max(code.rfind(mark, 0, max(opening, 0)) for mark in ";{}")
+    header = code[start + 1 : max(opening, 0)].rstrip()
+    return (
+        re.search(r"\b(?:struct|class|union)\b", header) is not None
+        and re.search(r"\)(?:\s*const)?$", header) is None
+    )
+
+
 class MetalLocalDeclarationMixin:
     """Members of ``MetalPreprocessor``: local integral constants, data members and type aliases, struct-scoped template arguments and struct body parsing."""
 
@@ -224,9 +235,12 @@ class MetalLocalDeclarationMixin:
                 [token for token in type_tokens if token not in ignored_type_tokens]
             )
             auto_type = None
-            # A local ``const int n = 3;`` is a constant expression as well (C++14 [expr.const]/2.7.1).
+            # A local ``const int n = 3;`` is a constant expression as well (C++14 [expr.const]/2.7.1), unlike a
+            # ``const`` member, which each object holds.
             is_constant = "constexpr" in type_tokens or (
-                "const" in type_tokens and not file_scope_only
+                "const" in type_tokens
+                and not file_scope_only
+                and not _is_structure_scope(code, scope_start)
             )
             if (
                 value_type_tokens == ["auto"]
