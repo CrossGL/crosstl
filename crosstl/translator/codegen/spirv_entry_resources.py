@@ -14,8 +14,10 @@ it. The generator then
 
 - checks a declaration's descriptor slot only against the declarations its entries can also see
   (:func:`spirv_entry_scopes_meet`), so ``a``'s ``o`` and ``b``'s ``p`` may both be set 0, binding 0;
-- resolves the member names of an entry's constant blocks only inside that entry, so ``a_Args`` and ``b_Args``
-  may both declare ``n``.
+- gives the parameters of an entry the slots that only the declarations of other entries take
+  (:func:`release_bindings_of_other_entries`);
+- resolves the member names of an entry's constant blocks only inside that entry and the functions that it calls
+  (:func:`scoped_block_members`), so ``a_Args`` and ``b_Args`` may both declare ``n``.
 
 Declarations of several entries that agree in name, type and binding become one declaration that all of them take.
 One that has the name of another entry's declaration but differs from it is renamed, together with the references
@@ -29,7 +31,9 @@ from copy import deepcopy
 
 from .. import ast as A
 from ..refusals import VulkanRefusal
+from ..semantics.hub_types import call_name
 from ..semantics.scoped_walk import program_stages
+from .hlsl_entry_arguments import entry_argument_owners
 from .metal_argument_tables import (
     ENTRY_ARGUMENT_ANNOTATION,
     _fresh_name,
@@ -41,7 +45,9 @@ from .stage_utils import function_stage_name
 
 __all__ = [
     "SPIRV_ENTRY_SCOPE_ANNOTATION",
+    "release_bindings_of_other_entries",
     "scope_spirv_entry_resources",
+    "scoped_block_members",
     "spirv_entry_scope",
     "spirv_entry_scopes_meet",
 ]
@@ -66,6 +72,67 @@ class _FunctionStage:
     def __init__(self, function):
         self.entry_point = function
         self.local_functions = []
+
+
+def release_bindings_of_other_entries(codegen, entry_name):
+    """Let the parameters of the entry ``entry_name`` have the slots that only declarations of other entries take."""
+    free = {
+        key
+        for key, claims in codegen.binding_occupants.items()
+        if not any(
+            spirv_entry_scopes_meet(scope, {entry_name}) for _half, _id, scope in claims
+        )
+    }
+    codegen.reserved_resource_bindings -= free
+    codegen.used_resource_bindings -= free
+
+
+def scoped_block_members(codegen, function, is_entry_point):
+    """The members of the constant blocks that belong to the entries ``function`` is, or is called from.
+
+    A name that means different members in two of these entries is left out.
+    """
+    if not codegen.entry_cbuffer_members:
+        return {}
+    entries = {function.name} if is_entry_point else spirv_entry_scope(function) or ()
+    members, ambiguous = {}, set()
+    for entry in sorted(entries):
+        for name, member in codegen.entry_cbuffer_members.get(entry, {}).items():
+            if members.setdefault(name, member) != member:
+                ambiguous.add(name)
+    return {name: member for name, member in members.items() if name not in ambiguous}
+
+
+def _scope_functions(ast, entries):
+    """Note at each function of ``ast`` the entries that reach it through calls."""
+    functions = {}
+    for stage, _entry in entries:
+        for function in getattr(stage, "local_functions", None) or []:
+            functions.setdefault(function.name, []).append(function)
+    for function in getattr(ast, "functions", None) or []:
+        functions.setdefault(function.name, []).append(function)
+    called = {}
+
+    def calls(function):
+        if id(function) not in called:
+            called[id(function)] = {
+                call_name(node)
+                for node in function.walk()
+                if isinstance(node, A.FunctionCallNode)
+            } & functions.keys()
+        return called[id(function)]
+
+    reached = {}
+    for _stage, entry in entries:
+        waiting = [entry]
+        while waiting:
+            for name in calls(waiting.pop()):
+                if entry.name not in reached.setdefault(name, set()):
+                    reached[name].add(entry.name)
+                    waiting.extend(functions[name])
+    for name, scope in reached.items():
+        for function in functions[name]:
+            function.add_annotation(SPIRV_ENTRY_SCOPE_ANNOTATION, frozenset(scope))
 
 
 def _entries(ast):
@@ -102,6 +169,16 @@ def _owned_declarations(ast, entries):
     return owned
 
 
+def _shared_declarations(ast, entries):
+    """``(node, entry names)`` for each declaration that several entries share."""
+    names = [entry.name for _stage, entry in entries]
+    for field in ("global_variables", "cbuffers"):
+        for node in getattr(ast, field, None) or []:
+            owners = set(entry_argument_owners(node))
+            if len(owners) > 1 and all(names.count(owner) == 1 for owner in owners):
+                yield node, frozenset(owners)
+
+
 def _program_names(ast):
     names = set()
     for field in ("global_variables", "cbuffers", "functions", "structs", "constants"):
@@ -121,13 +198,18 @@ def _program_names(ast):
 def scope_spirv_entry_resources(ast):
     """Return ``ast``, or a copy whose entry-owned declarations carry the entries that take them."""
     entries = _entries(ast)
-    if len(entries) < 2 or not _owned_declarations(ast, entries):
+    if len(entries) < 2 or not (
+        _owned_declarations(ast, entries) or any(_shared_declarations(ast, entries))
+    ):
         return ast
     ast = deepcopy(ast)
     entries = _entries(ast)
     stages = {entry.name: stage for stage, entry in entries}
     used_names = _program_names(ast)
     kept_by_name = {}
+    for node, owners in _shared_declarations(ast, entries):
+        node.add_annotation(SPIRV_ENTRY_SCOPE_ANNOTATION, owners)
+        kept_by_name.setdefault(node.name, []).append((node, _shape(node)))
     for node, container, kernel in _owned_declarations(ast, entries):
         source_name = node.name
         kept = kept_by_name.setdefault(source_name, [])
@@ -165,4 +247,6 @@ def scope_spirv_entry_resources(ast):
             node.name = renamed
         node.add_annotation(SPIRV_ENTRY_SCOPE_ANNOTATION, frozenset({kernel}))
         kept.append((node, shape))
+    if any(spirv_entry_scope(block) for block in getattr(ast, "cbuffers", None) or []):
+        _scope_functions(ast, entries)
     return ast
