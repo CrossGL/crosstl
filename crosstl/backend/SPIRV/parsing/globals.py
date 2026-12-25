@@ -18,6 +18,7 @@ from ..ray_tracing_import import (
     SpirvInstructionUnsupportedError,
     ray_variable_locations,
 )
+from ..special_floats import special_float_literal
 from ..type_declaration_names import declarable_struct_name
 from ..VulkanAst import (
     ArrayAccessNode,
@@ -785,13 +786,7 @@ class VulkanGlobalMixin:
         if not stripped.lower().startswith("0x") or "p" not in stripped.lower():
             return literal
 
-        try:
-            float.fromhex(text)
-        except OverflowError:
-            return "-1e+309" if text.startswith("-") else "1e+309"
-        except ValueError:
-            return literal
-        return literal
+        return special_float_literal(type_info["name"], text) or literal
 
     def spirv_integer_constant_operand(self, operand, constants):
         value = constant_or_literal(constants, operand)

@@ -1,0 +1,1 @@
+- Infinite and NaN constants of a SPIR-V module keep their values. They became finite numbers too large for their type.
