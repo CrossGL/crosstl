@@ -13,12 +13,13 @@ from crosstl.translator.codegen.buffer_block_diagnostics import (
 
 SOURCE = """#version 450
 layout(local_size_x = 1) in;
+struct Cell { uint n; uint words[3]; };
 layout(std430, binding = 0) buffer Data {
     uint n;
     float f;
     vec3 v;
     mat3 m;
-    vec4 items[];
+    %s
 } b;
 float changes(inout float x) { x += 1.0; return x; }
 void main() {
@@ -30,7 +31,8 @@ void main() {
 
 def _translate(tmp_path, statement, target):
     path = tmp_path / "shader.comp"
-    path.write_text(SOURCE % statement)
+    last = "Cell cells[];" if "cells" in statement else "vec4 items[];"
+    path.write_text(SOURCE % (last, statement))
     return crosstl.translate(str(path), backend=target, format_output=False)
 
 
@@ -45,6 +47,10 @@ def _flat(code):
         (
             "b.items[b.n++] = vec4(1.0);",
             "uintstepped_value_0=b.Load(0);b.Store(0,(stepped_value_0+1));b.Store4((80+stepped_value_0*16),",
+        ),
+        (
+            "b.cells[i].words[b.cells[i].n++] = 7u;",
+            "uintstepped_value_0=b.Load((80+i*16));",
         ),
         (
             "uint k = --b.n;",
@@ -66,6 +72,7 @@ def test_hlsl_loads_and_stores_the_element(tmp_path, statement, expected):
     "statement",
     [
         "uint k = b.n++ + b.n;",
+        "float x = b.v.x++ + b.v.yx.y;",
         "uint k = i > 1u ? b.n++ : 0u;",
         "bool k = i > 1u && b.n++ > 1u;",
         "while (b.n++ < 3u) { }",

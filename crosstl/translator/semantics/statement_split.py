@@ -55,8 +55,8 @@ class StatementSplitter:
         self._names = None
 
     def parts(self, statement):
-        """The statements that replace ``statement``, or ``None`` to keep it."""
-        raise NotImplementedError
+        """The statements that replace ``statement``, or ``None`` to keep it; for a subclass to decide."""
+        return None
 
     def run(self) -> int:
         """Split the statements of every function; returns how many were replaced."""

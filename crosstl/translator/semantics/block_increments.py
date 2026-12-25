@@ -16,12 +16,13 @@ Two more forms need the types that this pass knows:
   loop then runs the update at the start of every pass but the first and tests its condition after it.
 
 The step moves to the front of its statement. It stays where it is when it would not always run (the right side of
-``&&`` and ``||``, a branch of ``?:``), or when the rest of the statement could tell: it names the same buffer again
-other than in a store to another element, calls a function with side effects or changes a variable of the operand. The
-generators refuse what stays.
+``&&`` and ``||``, a branch of ``?:``), or when the rest of the statement could tell: it names the same member again,
+calls a function with side effects or changes a variable of the operand. The generators refuse what stays.
 """
 
 from __future__ import annotations
+
+import re
 
 from .. import ast as A
 from .hub_types import INT32, call_name, is_pure_callee, iter_functions
@@ -42,6 +43,7 @@ __all__ = ["split_block_increments"]
 TARGETS = frozenset(
     {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "slang", "metal"}
 )
+_SWIZZLE = re.compile(r"[xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4}")
 _STEPS = {"++": "+", "--": "-"}
 _VALUE, _FIRST = "stepped_value", "first_pass"
 # The expression that a statement evaluates once, before anything it contains runs.
@@ -86,19 +88,53 @@ def _block_types(program):
 
 
 def _path(place):
-    """``(root, member)``: the variable ``place`` is rooted at and the member of it that is read first."""
-    member = None
+    """``(root, members)``: the variable ``place`` is rooted at and the members it selects, outermost first."""
+    members = []
     while True:
         if isinstance(place, A.IdentifierNode):
-            return place.name, member
+            return place.name, tuple(reversed(members))
         if isinstance(place, A.ArrayAccessNode):
             place = place.array_expr
         elif isinstance(place, A.MemberAccessNode):
-            place, member = place.object_expr, place.member
+            members.append(str(place.member))
+            place = place.object_expr
         elif isinstance(place, A.SwizzleNode):
+            members.append(str(place.components))
             place = place.vector_expr
         else:
-            return None, None
+            return None, ()
+
+
+def _may_overlap(first, second):
+    """Whether two paths can name the same bytes, whatever their indices are."""
+    if first[0] != second[0]:
+        return False
+    for left, right in zip(first[1], second[1]):
+        if left != right:
+            return bool(_SWIZZLE.fullmatch(left) and _SWIZZLE.fullmatch(right))
+    return True
+
+
+def _places(node, skipped):
+    """The paths of the places that ``node`` names, outside the subtree ``skipped``."""
+    pending = [node]
+    while pending:
+        node = pending.pop()
+        if node is skipped or not isinstance(node, A.ASTNode):
+            continue
+        path = _path(node)
+        if path[0] is None:
+            pending.extend(get_child(node, *slot) for slot in child_slot_list(node))
+            continue
+        yield path
+        while not isinstance(node, A.IdentifierNode):
+            if isinstance(node, A.ArrayAccessNode):
+                pending.append(node.index_expr)
+                node = node.array_expr
+            elif isinstance(node, A.MemberAccessNode):
+                node = node.object_expr
+            else:
+                node = node.vector_expr
 
 
 class _Steps(ScopedWalker):
@@ -302,26 +338,22 @@ class _Splitter(StatementSplitter):
         return None
 
     def can_move(self, step, root):
+        """Whether running ``step`` before the rest of ``root`` changes nothing that the rest reads or writes."""
         if not is_pure(step.operand):
             return False
-        own = {id(node) for node in subtree(step)}
-        used = {
+        place = _path(step.operand)
+        if any(_may_overlap(place, other) for other in _places(root, step)):
+            return False
+        indices = {
             node.name
             for node in subtree(step.operand)
             if isinstance(node, A.IdentifierNode)
-        }
-        place = _path(step.operand)
-        qualified = set()
+        } - {place[0]}
+        own = {id(node) for node in subtree(step)}
         for node in subtree(root):
             if id(node) in own:
                 continue
-            if isinstance(node, A.MemberAccessNode) and isinstance(
-                node.object_expr, A.IdentifierNode
-            ):
-                if (node.object_expr.name, node.member) == place:
-                    return False
-                qualified.add(id(node.object_expr))
-            elif isinstance(node, A.FunctionCallNode):
+            if isinstance(node, A.FunctionCallNode):
                 name = call_name(node)
                 if not (is_pure_callee(name) or name in self.pure_functions):
                     return False
@@ -330,17 +362,9 @@ class _Splitter(StatementSplitter):
                 written = node.target
             elif isinstance(node, A.UnaryOpNode) and node.op in _STEPS:
                 written = node.operand
-            if written is not None:
-                name, member = _path(written)
-                if name is None or (name in used and name != place[0]):
-                    return False
-        return not any(
-            isinstance(node, A.IdentifierNode)
-            and node.name == place[0]
-            and id(node) not in qualified
-            and id(node) not in own
-            for node in subtree(root)
-        )
+            if written is not None and _path(written)[0] in indices | {None}:
+                return False
+        return True
 
 
 def _lanes(value_type):
