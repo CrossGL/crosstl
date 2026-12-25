@@ -17,6 +17,7 @@ from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..inferred_locals import type_inferred_locals
+from ..lane_bit_casts import lower_lane_bit_casts
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
 from ..metal_half_unpacks import lower_metal_half_unpacks
@@ -63,6 +64,7 @@ def run(program, report, entry_point=None) -> None:
     check_work_graph_nodes(program, report.target)
     name_leading_type_arguments(program)
     lower_bit_reinterpretations(program, report.target)
+    lower_lane_bit_casts(program, report.target)
     # These passes do not change what is reachable in the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
         refuse_undeclared_types(program, report.target, entry_point)
