@@ -369,7 +369,7 @@ class HipBufferMetadataMixin:
 
             param = params[index]
             param_name = getattr(param, "name", None)
-            if param_name in query_params:
+            if param_name in query_params and self.takes_query_metadata(param):
                 metadata_arg = self.query_metadata_expression(raw_args[index])
                 if metadata_arg:
                     expanded_args.append(metadata_arg)

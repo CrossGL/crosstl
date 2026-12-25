@@ -3073,7 +3073,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     def generate_function_call(self, node):
         structured_length = self.structured_buffer_length_call(node)
         if structured_length is not None:
-            return f"buffer_dimensions({structured_length})"
+            # length() is an int (GLSL 4.60 section 4.1.9), a buffer's element count a uint.
+            return f"int(buffer_dimensions({structured_length}))"
 
         name = node.name
         if isinstance(name, MemberAccessNode):
