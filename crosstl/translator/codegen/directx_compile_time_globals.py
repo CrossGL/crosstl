@@ -1158,12 +1158,16 @@ class DirectXCompileTimeGlobalMixin:
             member_is_packed(member),
         )
 
-    def generate_hlsl_cbuffer_member_declaration(self, member, packoffset=None):
+    def generate_hlsl_cbuffer_member_declaration(
+        self, member, packoffset=None, storage_type=None
+    ):
+        """``member``'s declaration; ``storage_type`` maps a type that may hold bfloat16, as a buffer does without it."""
+        storage_type = storage_type or self.hlsl_bfloat16_storage_type
         if isinstance(member, ArrayNode):
             element_type = getattr(
                 member, "element_type", getattr(member, "vtype", "float")
             )
-            member_type = self.hlsl_bfloat16_storage_type(
+            member_type = storage_type(
                 element_type,
                 operation=f"cbuffer member '{member.name}'",
                 source_location=getattr(member, "source_location", None),
@@ -1179,7 +1183,7 @@ class DirectXCompileTimeGlobalMixin:
             if (getattr(member, "annotations", {}) or {}).get("directx.half_storage"):
                 member_type = self.hlsl_half_storage.physical_type(source_member_type)
             else:
-                member_type = self.hlsl_bfloat16_storage_type(
+                member_type = storage_type(
                     source_member_type,
                     operation=f"cbuffer member '{member.name}'",
                     source_location=getattr(member, "source_location", None),

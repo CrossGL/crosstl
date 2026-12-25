@@ -50,6 +50,7 @@ HLSL_SCALAR_SIZES = {
     **{name: bits // 8 for (_kind, bits), name in NARROW_SCALARS.items()},
     "int": 4,
     "uint": 4,
+    "bfloat16": 2,
     "float": 4,
     "double": 8,
     "long": 8,

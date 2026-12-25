@@ -58,6 +58,7 @@ from ..codegen.hlsl_buffer_layout import (
 )
 from ..codegen.hlsl_entry_arguments import entry_argument_owners
 from ..codegen.push_constant_blocks import is_push_constant
+from .bfloat16 import bfloat16_type
 from .compute_entry_values import _global_names, _unique
 from .constant_buffers import constant_buffer_element
 from .half_matrices import matrix_shape
@@ -72,13 +73,18 @@ TARGETS = frozenset({"rust", "slang", "spirv", "vulkan", "wgsl"})
 _WITHOUT_BYTE_BOOLS = frozenset({"rust", "slang", "wgsl"})
 # Sources whose 16-bit uniform members Slang declares as they are.
 _SLANG_SPELLS = frozenset({"slang", "hlsl", "directx"})
-_NARROW = {name: kind_bits for kind_bits, name in NARROW_SCALARS.items()}
+_BFLOAT16 = "bfloat16"
+_NARROW = {
+    **{name: kind_bits for kind_bits, name in NARROW_SCALARS.items()},
+    _BFLOAT16: (_BFLOAT16, 16),
+}
 _SCALAR_NAMES = {
     "int8": "int8_t",
     "uint8": "uint8_t",
     "int16": "int16_t",
     "uint16": "uint16_t",
     "float16": "float16_t",
+    _BFLOAT16: _BFLOAT16,
     "long": "int64_t",
     "ulong": "uint64_t",
 }
@@ -94,6 +100,7 @@ _VECTOR_NAMES = {
     "int16": "i16vec",
     "uint16": "u16vec",
     "float16": "f16vec",
+    _BFLOAT16: "bfloat16vec",
     "long": "i64vec",
     "ulong": "u64vec",
 }
@@ -142,8 +149,11 @@ def _layout_ready(type_node, row_major=False):
     shape = matrix_shape(type_node)
     if shape is not None:
         return oriented_matrix_type("float16", *shape, row_major)
-    value = type_from_node(type_node)
-    scalar = NARROW_SCALARS.get((value.kind, value.bits)) if value else None
+    value = bfloat16_type(type_node)
+    scalar = _BFLOAT16 if value else None
+    if value is None:
+        value = type_from_node(type_node)
+        scalar = NARROW_SCALARS.get((value.kind, value.bits)) if value else None
     if scalar is None:
         return type_node
     return scalar_type(scalar) if value.lanes == 1 else vector_type(scalar, value.lanes)
@@ -279,6 +289,8 @@ class _Reader:
         word, shift = self.word(place, byte)
         if scalar in _NARROW:
             kind, bits = _NARROW[scalar]
+            if kind == _BFLOAT16:
+                return self._bfloat16(word, shift)
             if getattr(shift, "value", None) != 0:
                 word = A.BinaryOpNode(word, ">>", shift)
             if kind == "f":
@@ -312,6 +324,19 @@ class _Reader:
             call("uint64_t", [word]),
         )
         return joined if scalar == "ulong" else call("int64_t", [joined])
+
+    def _bfloat16(self, word, shift):
+        """The bfloat16 value ``shift`` bits into ``word``: the high half of a binary32 number."""
+        if getattr(shift, "value", None) == 16:
+            high = A.BinaryOpNode(word, "&", _uint(0xFFFF0000))
+        else:
+            low = (
+                A.BinaryOpNode(word, ">>", shift)
+                if getattr(shift, "value", None) != 0
+                else word
+            )
+            high = A.BinaryOpNode(low, "<<", _uint(16))
+        return call(_BFLOAT16, [call("uintBitsToFloat", [high])])
 
     def value(self, place):
         """The whole value at ``place``."""
