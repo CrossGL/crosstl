@@ -305,7 +305,8 @@ class SlangResourceBindingsMixin:
 
         The array takes one Vulkan binding but a register for every element
         from its number on, so it runs into resources with later bindings.
-        slangc then picks registers for it.
+        slangc then picks registers for it.  A sampler array of a known length
+        keeps its register, since later samplers move behind it.
         """
         spaces = {}
         for declaration, type_name, forced_prefix in declarations:
@@ -320,9 +321,10 @@ class SlangResourceBindingsMixin:
                 continue
             space = self.slang_resource_register_space_key(descriptor_set, written[3])
             count = self.slang_resource_array_count(declaration, type_name)
-            if count is None:
-                end = float("inf") if written[1] is None else number
-            else:
+            end = number
+            if written[1] is None and count is None:
+                end = float("inf")
+            elif written[1] is None and prefix != "s":
                 end = number + max(count, 1) - 1
             spaces.setdefault((prefix, space), []).append((number, end, declaration))
         return {
