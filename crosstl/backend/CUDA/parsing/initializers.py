@@ -8,6 +8,7 @@ from ..CudaAst import (
     FunctionCallNode,
     InitializerListNode,
     NewNode,
+    TernaryOpNode,
     UnaryOpNode,
 )
 
@@ -301,6 +302,10 @@ class CudaInitializerMixin:
             left = self.expression_to_text(expr.left)
             right = self.expression_to_text(expr.right)
             return f"({left} {expr.op} {right})"
+        if isinstance(expr, TernaryOpNode):
+            parts = (expr.condition, expr.true_expr, expr.false_expr)
+            condition, chosen, other = map(self.expression_to_text, parts)
+            return f"({condition} ? {chosen} : {other})"
         if isinstance(expr, UnaryOpNode):
             if expr.op.startswith("post"):
                 return f"{self.expression_to_text(expr.operand)}{expr.op[4:]}"

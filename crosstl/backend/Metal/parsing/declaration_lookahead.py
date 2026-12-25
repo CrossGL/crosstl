@@ -264,6 +264,10 @@ class MetalDeclarationLookaheadParsingMixin:
             idx += 1
             type_name = self.tokens[idx][1]
             idx = self.skip_scoped_type_name_at(idx)
+        elif tok_type == "SCOPE" and idx + 1 < len(self.tokens):
+            # ``::metal::float2 f(...)``: the name is looked up from the global scope.
+            type_name = self.tokens[idx + 1][1]
+            idx = self.skip_scoped_type_name_at(idx + 1)
         elif tok_type not in TYPE_TOKENS:
             return False
         else:

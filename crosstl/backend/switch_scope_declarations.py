@@ -286,8 +286,8 @@ def _shared_declarations(function, switch, taken: set[str]) -> list:
     return moved
 
 
-def _holds_switch(root) -> bool:
-    """Whether ``root`` holds a switch: most programs have none, and this walk is far cheaper than :func:`_walk`."""
+def _nodes(root):
+    """Every node under ``root``, once and in order: this walk needs no slots, and is far cheaper than :func:`_walk`."""
     seen = set()
     stack = [root]
     while stack:
@@ -296,12 +296,14 @@ def _holds_switch(root) -> bool:
             continue
         seen.add(id(value))
         if isinstance(value, (list, tuple)):
-            stack.extend(value)
+            stack.extend(reversed(value))
         elif _is_node(value):
-            if _kind(value) == "SwitchNode":
-                return True
-            stack.extend(vars(value).values())
-    return False
+            yield value
+            stack.extend(reversed(vars(value).values()))
+
+
+def _holds_switch(root) -> bool:
+    return any(_kind(node) == "SwitchNode" for node in _nodes(root))
 
 
 def share_switch_declarations(ast) -> None:
@@ -310,9 +312,8 @@ def share_switch_declarations(ast) -> None:
         return
     functions = [
         node
-        for node in _walk(ast)
-        if _kind(node) in _FUNCTION_KINDS
-        and any(_kind(inner) == "SwitchNode" for inner in _walk(node))
+        for node in _nodes(ast)
+        if _kind(node) in _FUNCTION_KINDS and _holds_switch(node)
     ]
     if not functions:
         return
