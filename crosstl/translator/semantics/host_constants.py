@@ -231,7 +231,8 @@ def _constructor(type_node):
         return None if prefix is None else f"{prefix}{type_node.size}"
     if type_from_node(type_node) is None or getattr(type_node, "generic_args", None):
         return None
-    return _SCALARS.get(type_node.name, type_node.name)
+    alias = _SCALARS.get(type_node.name, None)
+    return type_node.name if alias is None else alias
 
 
 def _zero_literal(hub_type):
