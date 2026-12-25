@@ -1141,9 +1141,16 @@ class OpenGLWorkgroupPointerMixin:
         )
 
     def generate_glsl_declared_threadgroup_extents(self, ast):
-        """The guards of the threadgroup arguments that :mod:`..semantics.host_threadgroup_memory` has declared."""
-        macros = getattr(ast, "annotations", {}).get(EXTENT_MACROS, {})
-        return "".join(map(self.glsl_threadgroup_extent_guard, macros, macros.values()))
+        """The guards of the threadgroup arguments of the kernels in ``ast`` that :mod:`..semantics` has declared."""
+        macros = getattr(ast, "annotations", {}).get(EXTENT_MACROS)
+        if not macros:
+            return ""
+        used = {n.name for n in self.walk_ast(ast) if isinstance(n, IdentifierNode)}
+        return "".join(
+            self.glsl_threadgroup_extent_guard(macro, alias)
+            for macro, alias in macros.items()
+            if macro in used
+        )
 
     def glsl_threadgroup_extent_guard(self, macro, alias):
         """The lines that make the host define ``macro``, the element count of a threadgroup argument."""

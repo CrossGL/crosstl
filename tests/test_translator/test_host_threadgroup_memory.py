@@ -181,3 +181,17 @@ def test_glsl_reads_the_memory_as_other_types(tmp_path):
     )
     # Ten times the row of the opposite lane, the third component of the lane's own, and the opposite pair.
     assert struct.unpack("<4f", out) == (382.0, 272.0, 162.0, 52.0)
+
+
+def test_each_glsl_kernel_asks_for_its_own_memory(tmp_path):
+    """The program of one kernel does not make the host size the memory of the others."""
+    path = tmp_path / "kernels.metal"
+    head, kernel = VIEWED.split("kernel void run(", 1)
+    kernels = [f"kernel void {name}({kernel}" for name in ("first", "second")]
+    path.write_text(head + "\n".join(kernels), encoding="utf-8")
+    programs = crosstl.translate_artifacts(str(path), "opengl", format_output=False)
+    asked = [re.findall(r"#ifndef (CROSSGL_THREADGROUP_\w+)", p.code) for p in programs]
+    assert sorted(asked) == [
+        ["CROSSGL_THREADGROUP_FIRST_SCRATCH_EXTENT"],
+        ["CROSSGL_THREADGROUP_SECOND_SCRATCH_EXTENT"],
+    ]
