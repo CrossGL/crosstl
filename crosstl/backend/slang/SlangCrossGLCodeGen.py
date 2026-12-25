@@ -152,7 +152,7 @@ class SlangToCrossGLConverter(
         "/": 10,
         "%": 10,
     }
-    ASSOCIATIVE_BINARY_OPS = {"+", "*", "&&", "||", "&", "|", "^"}
+    ASSOCIATIVE_BINARY_OPS = {"&&", "||", "&", "|", "^"}
     DECIMAL_NUMERIC_LITERAL = re.compile(
         r"^(?P<body>(?:\d+\.\d*|\.\d+|\d+)"
         r"(?:[eE][+-]?\d+)?)(?P<suffix>[fFhHuUlL]*)$"

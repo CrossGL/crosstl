@@ -133,6 +133,8 @@ class GenericCopies:
             # ``T.Element`` once ``T`` is a structure of the module.
             struct = self.struct_of(member[1])
             target = alias_target(struct, member[2]) if struct is not None else None
+            if target is None and member[2] == "Differential":
+                target = self.differential(member[1])
             if target is not None:
                 return self.lower_type(target + member[3])
         if "<" not in name:
@@ -182,6 +184,7 @@ class GenericCopies:
             self.declare_builtin_struct(
                 OPTIONAL, "<T>", [("bool", "hasValue"), ("T", "value")]
             )
+        self.declare_pairs(base)
         struct = self.generic_structs.get(base)
         if struct is None:
             return f"{base}<{', '.join(arguments)}>"
@@ -306,7 +309,15 @@ class GenericCopies:
                 split_generic(getattr(item, "constraint_type", ""))[0]
                 for item in getattr(function, "generic_constraints", None) or []
             ]
-            wanted = {*self.generic_structs, OPTIONAL, "Tuple", "sizeof", *TYPE_QUERIES}
+            wanted = {
+                *self.generic_structs,
+                OPTIONAL,
+                "Tuple",
+                "sizeof",
+                "dzero",
+                "dadd",
+                *TYPE_QUERIES,
+            }
             if generic_parameters_of(function):
                 # A generic argument decides the assertion.
                 wanted.add("static_assert")
@@ -461,6 +472,7 @@ class GenericCopies:
             made = self.substituted(function, values)
             made.copies = {}
             made.is_copy = True
+            self.mark_differentials(function, made)
             self.take_captured(made)
             made.name = self.unique(type_identifier(function.name, flat(key)))
             made.generic_parameters = None

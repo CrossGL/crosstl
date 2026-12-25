@@ -55,7 +55,7 @@ RWStructuredBuffer<float> o; RWStructuredBuffer<Leaf> l;
 }
 """
 
-TARGETS = ["spirv", "wgsl", "opengl", "directx", "slang"]
+TARGETS = ["vulkan", "wgsl", "opengl", "directx", "slang"]
 
 
 @pytest.mark.parametrize("target", TARGETS)

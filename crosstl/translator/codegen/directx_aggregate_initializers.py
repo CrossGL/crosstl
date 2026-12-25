@@ -520,7 +520,7 @@ class DirectXAggregateInitializerMixin:
         arguments.extend((getattr(expr, "named_arguments", {}) or {}).values())
         if any(
             self.hlsl_expression_has_observable_side_effects(
-                arg, allow_numeric_constructors=True
+                arg, allow_numeric_constructors=True, allow_buffer_loads=True
             )
             for arg in arguments
         ):

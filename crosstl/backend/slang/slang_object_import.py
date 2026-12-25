@@ -29,6 +29,7 @@ from .slang_atomic_type_import import (
     atomic_element,
 )
 from .slang_byte_address_import import ByteAddressImport
+from .slang_derivatives import DERIVATIVE_NAMES, Derivatives
 from .slang_expression_types import ExpressionTypes
 from .slang_function_values import FunctionValues
 from .slang_generic_copies import GenericCopies, needs_values
@@ -67,6 +68,7 @@ from .SlangAst import (
     AssignmentNode,
     ASTNode,
     BinaryOpNode,
+    CallNode,
     CastNode,
     FunctionCallNode,
     FunctionNode,
@@ -194,7 +196,7 @@ def _uses_objects(ast) -> bool:
     if uses_interface_values(ast, declarations):
         return True
     found = set(texts(declarations, set()))
-    if any(_POINTER.search(text) for text in found):
+    if any(_POINTER.search(text) or DERIVATIVE_NAMES.search(text) for text in found):
         return True
     if any(
         getattr(function, "generic_parameters", None)
@@ -219,6 +221,7 @@ class _Importer(
     StatementImport,
     FunctionValues,
     Inheritance,
+    Derivatives,
     ValueImport,
     ExpressionTypes,
 ):
@@ -261,6 +264,12 @@ class _Importer(
         self.statics = []
         self.special_extensions = {}  # generic structure -> (arguments, extension)
         self.in_copy = False
+        self.differentials = {}  # structure -> the type of its differential
+        self.derived = {}  # (mode, function) -> the derivative
+        self.unfilled = {}  # derivatives without a body yet
+        self.derivatives_of = None
+        self.derivative_sources = {}
+        self.free_methods = {}
         self.lambdas = {}  # function -> the names of the values it captures
 
     # ------------------------------------------------------------ declarations
@@ -322,9 +331,15 @@ class _Importer(
             if not getattr(item, "is_declaration", False)
         ]:
             self.pending.append((self.lower_function, function))
-        while self.pending:
+        while self.pending or self.unfilled:
+            if not self.pending:
+                self.fill_derivatives()
+                continue
             work, argument = self.pending.pop(0)
             work(argument)
+        self.drop_detached([*self.written_functions, *ast.functions])
+        for struct in ast.structs:
+            self.drop_detached(getattr(struct, "methods", None) or [])
         self.refuse_interface_resources()
         if self.is_library():
             # Nothing here calls the generic declarations, so another module may: they stay as they are.
@@ -541,6 +556,10 @@ class _Importer(
             return node
         if getattr(node, "is_finished", False):
             return node
+        if isinstance(node, (CallNode, FunctionCallNode, MethodCallNode)):
+            made = self.derivative_call(node, expected)
+            if made is not None:
+                return self.made(made) if isinstance(made, ASTNode) else made
         handler = {
             ArrayAccessNode: self.read_path,
             AssignmentNode: self.nested_assignment,
@@ -635,6 +654,7 @@ class _Importer(
             found = self.declare_accessors(self.receiver).get(node.name)
             return (reference("this"), found, []) if found else None
         if isinstance(node, MemberAccessNode):
+            self.name_pair_member(node)
             self.through_base(node)
             kind = self.type_of(node.object)
             struct = self.struct_of(self.container_element(kind))

@@ -2971,8 +2971,14 @@ class SlangParser:
 
     def parse_statement(self):
         if self.current_token[0] == "LBRACKET":
-            hint = source_loop_attribute(self.parse_attribute_list())
+            attributes = self.parse_attribute_list()
+            hint = source_loop_attribute(attributes)
             statement = self.parse_statement()
+            for attribute in attributes:
+                if attribute["name"] in ("MaxIters", "ForceUnroll") and isinstance(
+                    statement, (ForNode, WhileNode, DoWhileNode)
+                ):
+                    statement.max_iters = (attribute["arguments"] or [None])[0]
             return hinted_loop(hint, statement) if hint else statement
 
         if self.current_token[0] == "SEMICOLON":
@@ -3791,8 +3797,13 @@ class SlangParser:
             operand = self.parse_unary()
             return UnaryOpNode(op, operand)
         if self.current_token == ("IDENTIFIER", "no_diff"):
+            # In front of a call it only allows a function without a derivative.
             self.eat("IDENTIFIER")
-            return self.parse_unary()
+            node = self.parse_unary()
+            if isinstance(node, ArrayAccessNode):
+                return FunctionCallNode("detach", [node])
+            node.is_constant = True
+            return node
         if self.is_try_expression_start():
             self.eat("IDENTIFIER")
             return TryNode(self.parse_unary())

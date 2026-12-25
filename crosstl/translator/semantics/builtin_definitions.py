@@ -72,7 +72,7 @@ _THREE = "min3 max3 median3 fmin3 fmax3 fmedian3 divide"
 _SPECIAL = "cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder"
 _ARC = "asinpi acospi atanpi atan2pi"
 _CUDA = f"{_THREE} degrees radians rcp smoothstep.v isfinite.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
-_CUDA += " packDouble2x32 unpackDouble2x32"
+_CUDA += " packDouble2x32 unpackDouble2x32 select"
 
 
 def _names(text):
@@ -84,7 +84,7 @@ MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
     "opencl": _names(
-        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} modf frexp sincos"
+        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} modf frexp sincos select"
     ),
     "rust": _names(
         f"{_THREE} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
@@ -98,7 +98,7 @@ MISSING = {
     "metal": _names(f"rcp mad {_ARC} {_SPECIAL}"),
     "mojo": _names(
         f"{_THREE} sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
-        f"sincos smoothstep.v mix.b tanpi {_ARC}"
+        f"sincos smoothstep.v mix.b select tanpi {_ARC}"
     ),
 }
 
@@ -234,6 +234,8 @@ _COMPONENTS = {
     return value * uintBitsToFloat(uint(clamp(left, -126, 127) + 127) << 23u);""",
     ),
     "mix.b": ("fiu", "T", "T x, T y, B a", "return a ? y : x;"),
+    # The value for ``true`` is the second operand, as in Metal.
+    "select": ("fiub", "T", "T x, T y, B a", "return a ? y : x;"),
     "findLSB": (
         "iu",
         "I",
@@ -645,6 +647,8 @@ class _Calls(ScopedWalker):
             return
         if name == "mix":
             name = "mix.b" if types[-1].kind == "b" else name
+        if name == "select" and types[-1].kind != "b":
+            return
         if name not in self.missing and not (
             f"{name}.v" in self.missing and any(value.lanes > 1 for value in types)
         ):

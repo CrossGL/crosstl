@@ -1198,6 +1198,11 @@ class DirectXTypedBufferAtomicMixin:
                             and (
                                 self.value_component_count(name) is not None
                                 or self.hlsl_matrix_dimensions(name) is not None
+                                or (
+                                    name not in self.function_return_types
+                                    and self.hlsl_struct_constructor_fields(name)
+                                    is not None
+                                )
                             )
                         )
                         or (

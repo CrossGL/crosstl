@@ -1,0 +1,1 @@
+- Slang's automatic differentiation: `fwd_diff` and `bwd_diff`, their derivatives of each other, `DifferentialPair`, `no_diff`, and derivatives a program writes itself translate to every target.
