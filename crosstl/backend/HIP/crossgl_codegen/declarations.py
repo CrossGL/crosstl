@@ -121,6 +121,7 @@ class HipDeclarationMixin:
                     f"{var_type} = {value};"
                 )
             else:
+                self.report_constant_memory(raw_name, var_type)
                 self.emit(
                     f"@group(0) @binding({binding}) var<uniform> {output_name}: {var_type};"
                 )
@@ -260,6 +261,13 @@ class HipDeclarationMixin:
         else:
             self.emit(f"var<workgroup> {output_name}: {var_type};")
 
+    def report_constant_memory(self, name, var_type):
+        """Have ``__constant__`` memory, which the host fills with a C++ object, placed like that object."""
+        layouts = getattr(self, "emitted_buffer_layouts", None)
+        if layouts is not None:
+            context = f"{self.SOURCE_LANGUAGE_NAME} constant memory '{name}'"
+            layouts.kernel_arguments(context, [(var_type, len(self.output))])
+
     def visit_ConstantMemoryNode(self, node):
         var_type = self.convert_hip_variable_type_to_crossgl(node.vtype, node.name)
         output_name = self.register_identifier_name(node.name)
@@ -272,6 +280,7 @@ class HipDeclarationMixin:
                 f"{var_type} = {value};"
             )
         else:
+            self.report_constant_memory(node.name, var_type)
             self.emit(
                 f"@group(0) @binding({binding}) var<uniform> {output_name}: {var_type};"
             )

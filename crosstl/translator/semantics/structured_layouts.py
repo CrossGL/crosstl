@@ -488,7 +488,7 @@ class _Shapes:
                 self.structs.setdefault(struct.name, struct)
         # The aliases that the MSL, HLSL and GLSL generators declare themselves.
         self.aliases = resolve_program_alias_types(program)
-        # A target with C's enums declares one as its number.
+        # A target with C's enums declares one as its number, whose size `sized_enums` has checked.
         self.aliases |= {
             enum.name: enum.underlying_type or A.PrimitiveType("int")
             for enum in iter_structs(program)

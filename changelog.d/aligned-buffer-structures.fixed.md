@@ -1,0 +1,1 @@
+CUDA, HIP and OpenCL C structures with `alignas`, `__align__` or `aligned` keep their size and offsets in kernel buffers on every target: the gaps that the alignment leaves are declared as members. HIP and OpenCL C programs with such structures were refused.

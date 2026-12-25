@@ -67,17 +67,35 @@ _ARITHMETIC = (
 )
 
 
+# The values that end a walk, most of those a node holds.
+_PLAIN = frozenset({str, int, float, bool, type(None)})
+
+
 def walk(node):
     """Every node with fields under ``node``, once."""
     pending, seen = [node], set()
     while pending:
         current = pending.pop()
         if isinstance(current, (list, tuple)):
-            pending.extend(reversed(current))
+            values = [item for item in current if type(item) not in _PLAIN]
         elif hasattr(current, "__dict__") and id(current) not in seen:
             seen.add(id(current))
             yield current
-            pending.extend(reversed(list(vars(current).values())))
+            values = [
+                item for item in vars(current).values() if type(item) not in _PLAIN
+            ]
+        else:
+            continue
+        values.reverse()
+        pending += values
+
+
+def base_names(struct):
+    """The names of the base structures of ``struct``: the HIP parser keeps each with its access."""
+    return [
+        str(base["type"] if isinstance(base, dict) else base)
+        for base in getattr(struct, "base_classes", None) or []
+    ]
 
 
 def base_names(struct):

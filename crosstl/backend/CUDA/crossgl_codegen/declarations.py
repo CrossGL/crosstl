@@ -677,9 +677,17 @@ class CudaImportDeclarationMixin:
                 f"@group(0) @binding({binding}) var<uniform> {node.name}: {var_type} = {value};"
             )
         else:
+            self.report_constant_memory(node.name, var_type)
             self.emit(
                 f"@group(0) @binding({binding}) var<uniform> {node.name}: {var_type};"
             )
+
+    def report_constant_memory(self, name, var_type):
+        """Have ``__constant__`` memory, which the host fills with a C++ object, placed like that object."""
+        layouts = getattr(self, "emitted_buffer_layouts", None)
+        if layouts is not None:
+            context = f"CUDA constant memory '{name}'"
+            layouts.kernel_arguments(context, [(var_type, len(self.output))])
 
     def allocate_global_resource_binding(self):
         binding = self.global_resource_binding_count

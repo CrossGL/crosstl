@@ -104,6 +104,7 @@ from .memory_views import (
 from .pointer_addresses import address_conversion, byte_terms, refuse_addresses
 from .reference_targets import aim_references
 from .rewrite import child_slots, get_child, is_pure, set_child
+from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
 
@@ -1959,6 +1960,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
                 lowering.build()
                 _write(lowering)
                 _declare_words(lowering)
+                declare_shared_memory_first(work, target)
                 drop_unused_unions(work)
                 return work
             except _Needs as needed:
