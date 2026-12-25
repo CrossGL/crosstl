@@ -14,7 +14,9 @@ from .. import ast as A
 
 __all__ = [
     "ATOMIC_WORDS",
+    "MATRIX_TYPE_WORDS",
     "ProgramWords",
+    "STATIC_ASSERTIONS",
     "TEXTURE_WORDS",
     "WAVE_WORDS",
     "program_words",
@@ -24,6 +26,10 @@ __all__ = [
 WAVE_WORDS = ("wave", "simd", "quad", "subgroup")
 # Parts of the names of every texture, image and sampler type, of the operations on them, and of their nodes.
 TEXTURE_WORDS = ("tex", "sampler", "image", "gather", "subpass")
+# Parts of the names of every matrix type, ``float4x4``, ``mat3`` or ``matrix<T, 2, 2>``, and of the nodes for one.
+MATRIX_TYPE_WORDS = ("matrix", "mat2", "mat3", "mat4", "2x", "3x", "4x")
+# The node that every static assertion of a program is.
+STATIC_ASSERTIONS = frozenset({"StaticAssertNode"})
 # Parts of the names of every atomic type and operation, and of the buffer counters that become atomics.
 ATOMIC_WORDS = (
     "atomic",

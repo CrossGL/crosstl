@@ -29,6 +29,7 @@ from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
 from ..pointer_places import point_into_arrays
+from ..program_words import STATIC_ASSERTIONS
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..render_target_samples import lower_render_target_samples
@@ -87,7 +88,8 @@ def run(program, report, entry_point=None) -> None:
     rename_resource_shadows(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
     distribute_block_matrix_orders(program, report.target)
-    resolve_template_assertions(program, report.target)
+    if report.may_use(STATIC_ASSERTIONS):
+        resolve_template_assertions(program, report.target)
     if report.may_use(WORK_GRAPH_NAMES):
         refuse_work_graph_nodes(program, report.target)
         check_work_graph_nodes(program, report.target)

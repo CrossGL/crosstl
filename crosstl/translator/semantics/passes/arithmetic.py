@@ -23,7 +23,7 @@ from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
-from ..program_words import WAVE_WORDS
+from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
 from ..rule_table import source_families
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
@@ -50,7 +50,8 @@ def run(program, report, entry_point=None) -> None:
     narrow_double_arithmetic(program, report.target)
     legalize_bfloat16(program, report.source, report.target)
     legalize_half_floats(program, report.source, report.target)
-    round_half_matrices(program, report.target)
+    if report.may_use_part(*MATRIX_TYPE_WORDS):
+        round_half_matrices(program, report.target)
     legalize_bit_functions(program, report.source, report.target)
     legalize_narrow_integers(program, report.source, report.target)
     wrap_narrow_arithmetic(program, report.source, report.target)

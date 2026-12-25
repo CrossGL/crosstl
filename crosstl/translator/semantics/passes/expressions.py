@@ -34,7 +34,7 @@ from ..output_argument_copies import copy_output_arguments
 from ..packed_functions import lower_packed_functions
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
-from ..program_words import ATOMIC_WORDS, TEXTURE_WORDS
+from ..program_words import ATOMIC_WORDS, MATRIX_TYPE_WORDS, TEXTURE_WORDS
 from ..runtime_global_initializers import lower_runtime_global_initializers
 from ..scalar_brace_values import zero_empty_scalar_initializers
 from ..scalar_swizzles import expand_scalar_swizzles
@@ -94,7 +94,8 @@ def run(program, report, entry_point=None) -> None:
     lower_vector_selections(program, report.target)
     lower_boolean_reductions(program, report.target)
     write_bool_number_conversions(program, report.target)
-    convert_matrix_scalar_operands(program, report.target)
+    if report.may_use_part(*MATRIX_TYPE_WORDS):
+        convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
     if report.may_use_part(*ATOMIC_WORDS):
