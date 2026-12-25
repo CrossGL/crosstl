@@ -188,6 +188,11 @@ _MATRICES = frozenset(
         "CommittedWorldToObject4x3",
     }
 )
+# The matrices rust-gpu's Matrix4x3 holds: one three-component column for each index.
+_COLUMN_MATRICES = {
+    "CandidateObjectToWorld": "get_candidate_intersection_object_to_world",
+    "CommittedObjectToWorld": "get_committed_intersection_object_to_world",
+}
 _ARITIES = {
     **{name: (0,) for name in _GETTERS},
     **{name: (0,) for name in _COMMANDS},
@@ -375,7 +380,8 @@ def generate_rust_gpu_ray_query_op(generator, operation, query, arguments):
         )
     if operation in _MATRICES:
         return generator.refuse_lowering(
-            f"ray query: '{operation}' returns a 4x3 or 3x4 matrix, and glam has no non-square matrix type",
+            f"ray query: '{operation}' returns a 4x3 or 3x4 matrix, and glam has no non-square matrix type; "
+            "only a column of an object-to-world matrix at a literal index is a value",
             "()",
         )
     arities = _ARITIES.get(operation)
@@ -409,6 +415,43 @@ def generate_rust_gpu_ray_query_op(generator, operation, query, arguments):
         return f"{{ let hit_t: f32 = {hit_t}; {generate} }}"
     method, _result_type, form = _GETTERS[operation]
     return form.format(_unsafe(f"{receiver}.{method}()"))
+
+
+def _matrix_column(generator, matrix, index):
+    """``(query, method, column)`` of ``query.CommittedObjectToWorld()[2]``, or ``None`` for any other access."""
+    if isinstance(matrix, RayQueryOpNode):
+        operation, query = matrix.operation, matrix.query_expr
+    elif isinstance(matrix, FunctionCallNode):
+        parts = _member_call_parts(generator, matrix)
+        if parts is None:
+            return None
+        operation, query, _arguments = parts
+    else:
+        return None
+    column = index.value if isinstance(index, LiteralNode) else index
+    if operation not in _COLUMN_MATRICES or str(column) not in ("0", "1", "2", "3"):
+        return None
+    if not _is_query(generator, query):
+        return None
+    return query, _COLUMN_MATRICES[operation], "xyzw"[int(column)]
+
+
+def rust_gpu_ray_query_column(generator, matrix, index):
+    """The ``Vec3`` column that ``matrix[index]`` reads of an object-to-world matrix, else ``None``.
+
+    glam has no matrix of four three-component columns, so only its columns are values.
+    """
+    found = _matrix_column(generator, matrix, index)
+    if found is None:
+        return None
+    query, method, axis = found
+    receiver = generator.generate_expression(query)
+    return f"({_unsafe(f'{receiver}.{method}()')}).{axis}_axis"
+
+
+def rust_gpu_ray_query_column_type(generator, matrix, index):
+    """``"vec3"`` when ``matrix[index]`` is a column of an object-to-world matrix, else ``None``."""
+    return None if _matrix_column(generator, matrix, index) is None else "vec3"
 
 
 def _member_call_parts(generator, call):
