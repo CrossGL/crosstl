@@ -8,6 +8,7 @@ from __future__ import annotations
 from ..array_element_loops import index_array_element_loops
 from ..bit_fields import lower_bit_fields
 from ..flat_arrays import flatten_walked_arrays
+from ..integer_matrices import lower_integer_matrices
 from ..intersection_results import lower_intersection_results
 from ..match_values import lower_match_values
 from ..memory_dereferences import index_memory_dereferences
@@ -41,6 +42,7 @@ def run(program, report, entry_point=None) -> None:
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
+    lower_integer_matrices(program, report.target)
     inline_pointer_functions(program, report.target)
     flatten_walked_arrays(program, report.target)
     index_array_element_loops(program, report.target)

@@ -31,6 +31,7 @@ from ..warp import legalize_cuda_warp_intrinsics
 from ..webgl_bit_functions import lower_webgl_bit_functions
 from ..webgl_nested_arrays import wrap_nested_arrays
 from ..wide_integers import legalize_wide_integers
+from ..wide_switches import lower_wide_switches
 
 __all__ = ["run"]
 
@@ -58,6 +59,7 @@ def run(program, report, entry_point=None) -> None:
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
+    lower_wide_switches(program, report.target)
     legalize_wide_integers(program, report.target)
     legalize_bool_storage(program, report.source, report.target)
     round_suffixed_double_literals(program, report.target)

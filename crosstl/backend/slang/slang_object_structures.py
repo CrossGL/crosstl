@@ -80,7 +80,12 @@ class StructureImport:
             ]
 
     def static_name(self, struct, name):
-        return getattr(struct, "statics", {}).get(name) if struct is not None else None
+        if struct is None:
+            return None
+        for owner in (struct, *(base for _, base in self.bases(struct))):
+            if name in getattr(owner, "statics", {}):
+                return owner.statics[name]
+        return None
 
     def fields(self, struct):
         return [
@@ -121,8 +126,6 @@ class StructureImport:
     def declare_constructors(self, struct):
         """``S S_init(...)`` and the member function with its body, for each ``__init``."""
         for index, constructor in enumerate(self.constructors(struct)):
-            if getattr(constructor, "generic_parameters", None):
-                raise ObjectProblem(f"a generic constructor of '{struct.name}'")
             name = self.constructor_name(struct)
             body_name = self.unique(f"{struct.name}_construct_{index}")
             parameters = copy.deepcopy(constructor.params)
@@ -144,6 +147,15 @@ class StructureImport:
                 ),
                 ReturnNode(reference(made)),
             ]
+            if getattr(constructor, "generic_parameters", None):
+                free.generic_parameters = constructor.generic_parameters
+                free.generic_constraints = copy.deepcopy(
+                    getattr(constructor, "generic_constraints", None) or []
+                )
+                free.needs_copies = True
+                free.body[0].right.is_finished = True
+                self.generic_functions.setdefault(name, []).append(free)
+                continue
             self.functions.setdefault(name, []).append(free)
             self.written_functions.append(free)
             self.pending.append((self.lower_function, free))
@@ -188,8 +200,6 @@ class StructureImport:
                 )
         for method in subscripts:
             key = "[]", len(method.params)
-            if getattr(method, "generic_parameters", None):
-                raise ObjectProblem(f"the generic __subscript of '{struct.name}'")
             if key in struct.accessors:
                 raise ObjectProblem(
                     f"two subscripts of '{struct.name}' with as many indices"
@@ -217,7 +227,8 @@ class StructureImport:
             accessors["set"] = [
                 AssignmentNode(copy.deepcopy(location[0].value), reference("newValue"))
             ]
-        made = {"type": value_type}
+        generic = getattr(node, "generic_parameters", None)
+        made = {"type": value_type, "generic": struct if generic else None}
         incoming = getattr(node, "setter_parameter", None) or "newValue"
         for kind, body in accessors.items():
             if kind not in ("get", "set"):
@@ -236,6 +247,11 @@ class StructureImport:
             if kind == "set":
                 method.params.append(VariableNode(value_type, incoming))
                 method.attributes = [{"name": "mutating", "arguments": []}]
+            if generic:
+                method.generic_parameters = generic
+                method.generic_constraints = copy.deepcopy(
+                    getattr(node, "generic_constraints", None) or []
+                )
             struct.methods.append(method)
             made[kind] = method_name
         return made

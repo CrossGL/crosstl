@@ -6,12 +6,13 @@ component by its own lane (HLSL "Ternary Operator"). HLSL's ``select`` means the
 condition last, as MSL and WGSL do.
 
 - GLSL's ``?:`` takes a scalar ``bool`` only (GLSL 4.60 section 5.9), so the operator becomes ``select``.
+- HLSL 2021, DXC's default, takes a scalar condition only as well, so ``?:`` on a vector becomes ``select`` there.
 - Apple's compiler accepts a vector condition only with values whose components have the size of the condition's:
   ``bool3 ? bool3 : bool3``. With other values the operator becomes ``select``.
 - MSL and WGSL ``select`` and SPIR-V's ``OpSelect`` need two values of one vector type, so
   :func:`lower_vector_selections` writes the repetition and the conversion out: ``select(vec3(0), colour, mask)``.
 
-HLSL and Slang do both themselves. A value whose type cannot be inferred stays as it is.
+Slang does both itself, and so does HLSL's own ``select``. A value whose type cannot be inferred stays as it is.
 """
 
 from __future__ import annotations
@@ -24,9 +25,12 @@ from .scoped_walk import ScopedWalker
 
 __all__ = ["lower_vector_selections"]
 
-_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "directx", "hlsl", "slang"})
+_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "slang"})
+_HLSL_TARGETS = frozenset({"directx", "hlsl"})
 # Targets without a component-wise ``?:``.
-_SCALAR_CONDITION_TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl"})
+_SCALAR_CONDITION_TARGETS = frozenset(
+    {"opengl", "glsl", "webgl", "gles", "essl", *_HLSL_TARGETS}
+)
 _CONSTRUCTORS = {
     ("b", 1): ("bool", "bvec"),
     ("i", 32): ("int", "ivec"),
@@ -85,6 +89,7 @@ class _VectorSelections(ScopedWalker):
             node.condition, (node.true_expr, node.false_expr) = condition[0], values
         elif (
             isinstance(node, A.FunctionCallNode)
+            and self.target not in _HLSL_TARGETS
             and call_name(node) == "select"
             and "select" not in self.scope.functions
             and len(node.arguments or []) == 3
