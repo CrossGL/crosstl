@@ -1,11 +1,12 @@
-"""Storage blocks that hold members before a runtime array, in Rust output: two buffers at one binding.
+"""Storage blocks that hold members before a runtime array, in Rust and Mojo output: two buffers at one binding.
 
 GLSL 4.60 section 4.3.9 lets the last member of a storage block be an array without a size, behind other members:
 ``buffer C { uint count; vec4 items[]; } c;``. A rust-gpu entry point binds a storage buffer as a reference to a sized
 structure or as a slice, and neither is both. Vulkan lets two variables of one shader have the same binding (Vulkan 1.3
 section 15.5.3), so :func:`split_block_tails` declares the members before the array as one block and the array as
 another one at the same binding. The second starts at the first byte of the buffer, so ``c.items[i]`` becomes
-``c_items.items[i + k]`` for an array that starts ``k`` elements into the block, and its length is ``k`` smaller.
+``c_items.items[i + k]`` for an array that starts ``k`` elements into the block, and its length is ``k`` smaller. A Mojo kernel receives a buffer as a pointer, so its host passes
+the address of the buffer for both.
 
 A block whose array does not start at a multiple of its stride keeps its form, which the generator refuses, and so does
 one whose array the program uses other than by element or length. A block of which only the array is used is that array.
@@ -31,7 +32,7 @@ from .storage_blocks import _ends_in_runtime_array, _parents, _replace, _walk
 
 __all__ = ["block_of_tail", "split_block_tails"]
 
-TARGETS = frozenset({"rust"})
+TARGETS = frozenset({"mojo", "rust"})
 _TAIL = "tail_of_block"
 
 
@@ -55,7 +56,9 @@ def split_block_tails(program, target) -> int:
         struct = structs[variable.var_type.name]
         if len(struct.members) < 2 or not _ends_in_runtime_array(struct):
             continue
-        if not any(attribute.name == "binding" for attribute in variable.attributes):
+        if str(target) == "rust" and not any(
+            attribute.name == "binding" for attribute in variable.attributes
+        ):
             # The generator assigns the bindings of other blocks, one for each variable.
             continue
         first = _first_element(program, struct)

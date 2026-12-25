@@ -172,8 +172,12 @@ def _uses(tokens, texts, names, declared):
             continue
         if index in declared:
             yield index
-        elif attribute or before in (".", "->"):
+        elif attribute or before == ".":
             continue
+        elif before == "->":
+            # ``p->hull`` is a member, and ``fn f() -> hull {`` returns the type.
+            if texts[index + 1 : index + 2] in (["{"], ["where"]):
+                yield index
         elif not (
             _is_word(before)
             and before not in _BEFORE_TYPE
