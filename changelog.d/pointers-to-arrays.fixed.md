@@ -1,1 +1,2 @@
 CUDA and HIP kernels that take a pointer to arrays, `float (*x)[3]` or `float x[][3]`, read a buffer of arrays, and functions that take such a pointer work with buffers and with local arrays on every target, also from OpenCL C. Rust, OpenCL C and WGSL output write buffers whose elements are arrays, HIP functions that take a pointer to a structure translate to SPIR-V, and OpenCL C output accepts `array + n`.
+A member or a row of an array passes as a pointer in GLSL, SPIR-V and Metal output too.

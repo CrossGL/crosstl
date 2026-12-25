@@ -430,10 +430,7 @@ def _target_program(
             "vulkan",
         }:
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
-        if source_spec.name == "hip" and normalized_backend in {
-            "directx",
-            "vulkan",
-        }:
+        if source_spec.name == "hip" and normalized_backend == "directx":
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
         program = cgl_ast
     if word_views:
