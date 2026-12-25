@@ -889,7 +889,10 @@ class OpenGLGlobalInitializerMixin:
             )
         initializer = ""
         initial_value = getattr(node, "initial_value", None)
-        if initial_value is not None and not runtime_initializer:
+        if initial_value is not None and qualifier.strip() == "shared":
+            # The null initializer of GL_EXT_null_initializer, the only one that shared memory takes.
+            initializer = " = {}"
+        elif initial_value is not None and not runtime_initializer:
             initializer_type = (
                 mapped_type_for_layout if mapped_type_for_layout is not None else vtype
             )

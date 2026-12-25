@@ -27,7 +27,9 @@ def finish_glsl_program_requirements(codegen, code: str) -> str:
         code = omit_implicit_es_builtin_blocks(code)
     code = require_conservative_depth_extension(code, es)
     code = require_es_extensions(
-        code, getattr(codegen, "GLSL_ES_VENDOR_EXTENSIONS", False)
+        code,
+        getattr(codegen, "GLSL_ES_VENDOR_EXTENSIONS", False),
+        webgl=codegen.GLSL_TARGET_DISPLAY_NAME == "WebGL",
     )
     code = codegen.ensure_glsl_version_supports_generated_layouts(code)
     if getattr(codegen, "glsl_shadow_lod_extension_used", False):

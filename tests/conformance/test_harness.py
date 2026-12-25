@@ -1082,7 +1082,7 @@ def test_host_sized_hlsl_is_compiled_with_one_invocation(tmp_path):
     ]
 
 
-def test_default_less_hlsl_specialization_constants_are_compiled_as_zero(tmp_path):
+def test_default_less_hlsl_specialization_constants_are_compiled_with_a_value(tmp_path):
     from crosstl.translator.codegen.hlsl_specialization_macros import (
         render_hlsl_required_specialization_constant,
     )
@@ -1096,10 +1096,10 @@ def test_default_less_hlsl_specialization_constants_are_compiled_as_zero(tmp_pat
         + render_hlsl_required_specialization_constant("has_w", 20, "bool")
         + "[numthreads(1, 1, 1)]\nvoid CSMain() {}\n"
     )
-    # Each macro once, in a stable order, as the zero of the constant's type.
+    # Each macro once, in a stable order: a flag is off, and a number is one, since loops may step by it.
     assert hlsl_arguments(required) == [
         "-D",
-        "CROSSGL_SPECIALIZE_count=0",
+        "CROSSGL_SPECIALIZE_count=1",
         "-D",
         "CROSSGL_SPECIALIZE_has_w=0",
     ]

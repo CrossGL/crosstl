@@ -211,10 +211,8 @@ class _Layouts(ViewWords):
     def _merged(self, scalar, written):
         """The new value of ``scalar``, whose bytes the scalars ``written`` cover in whole or in part."""
         if scalar.bits == 64:
-            if {w.bits for w in written} != {32}:
-                raise _ViewError("a part of a 64-bit value")
             words = [
-                self._word_of([scalar, *written][::-1], scalar.offset + step)
+                self._written_word(scalar, written, scalar.offset + step)
                 for step in (0, 4)
             ]
             if scalar.kind == "f":
@@ -242,6 +240,20 @@ class _Layouts(ViewWords):
         if scalar.bits == 32:
             return _from_bits(scalar.kind, text)
         return _narrow(scalar, text, 0)
+
+    def _written_word(self, scalar, written, start):
+        """The ``uint`` text of the four bytes of ``scalar`` at ``start`` after the store of ``written``."""
+        parts = [w for w in written if w.end > start and w.offset < start + 4]
+        if not parts:
+            return self._word_of([scalar], start)
+        text = self._word_of(parts, start)
+        if any(w.bits == 64 for w in parts):
+            return text
+        mask = sum(((1 << w.bits) - 1) << (8 * (w.offset - start)) for w in parts)
+        if mask == 0xFFFFFFFF:
+            return text
+        kept = self._word_of([scalar], start)
+        return f"(({kept} & {0xFFFFFFFF ^ mask}u) | {text})"
 
     def step(self, memory_shape, shape, offset, operator, postfix):
         """The function that adds or takes one at byte ``offset`` and returns the value before or after that."""
@@ -305,6 +317,8 @@ def _bits_text(scalar):
         return {"f": "asuint({})", "i": "uint({})", "u": "{}"}[kind].format(text)
     if kind == "f":
         return f"(packHalf2x16(vec2(float({text}), 0.0)) & 65535u)"
+    if kind == "bf":
+        return f"uint(as_type<ushort>({text}))"
     return f"(uint({text}) & {(1 << bits) - 1}u)"
 
 
@@ -325,6 +339,8 @@ def _narrow(scalar, word, shift):
         return f"({part} != 0u)"
     if kind == "f":
         return f"float16(unpackHalf2x16({part}).x)"
+    if kind == "bf":
+        return f"as_type<bfloat>(uint16({part}))"
     return f"{name}({part})"
 
 
@@ -379,7 +395,9 @@ class _Views(ScopedWalker):
             if _is_step(child) and _is_statement(node, field):
                 child = self._step_statement(child)
                 set_child(node, field, key, child)
-            replacement = self._lowered(child)
+            # An assignment that has no form keeps its target: a value read there cannot be assigned to.
+            assigned = isinstance(node, A.AssignmentNode) and field == "target"
+            replacement = None if assigned else self._lowered(child)
             if replacement is not None:
                 replacement.source_location = getattr(child, "source_location", None)
                 set_child(node, field, key, replacement)
