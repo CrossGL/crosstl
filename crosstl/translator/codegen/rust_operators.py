@@ -140,7 +140,11 @@ class RustOperatorMixin:
             left = self.normalize_binary_scalar_operand(
                 left_expr, left, left_type, promoted_operand_type(scalar, operator)
             )
-        return f"({left} {operator} {self.generate_expression(right_expr)})"
+        right = self.generate_expression(right_expr)
+        if scalar is None and right.isdigit():
+            # glam implements the shift of a vector for every integer type, so nothing else types the literal.
+            right = f"{right}i32"
+        return f"({left} {operator} {right})"
 
     def generate_scalar_mul_add_call(self, func_name, args):
         if func_name != "fma" or len(args or []) != 3:
@@ -1188,6 +1192,6 @@ class RustOperatorMixin:
                 return f"{self.integer_literal_expression_value(expr)}.0"
             if target_type == "f16":
                 return f"({generated_expr} as f16)"
-            return generated_expr
+            return self.retyped_integer_literal(expr, generated_expr, target_type)
 
         return f"({generated_expr} as {target_type})"
