@@ -61,7 +61,10 @@ native probe runs as HLSL that calls ``frexp``, a translated word also matches w
 argument (:func:`mantissas`). rust-gpu sets the overflow flag of a signed add or subtract when its other operand is
 0, so its ``i32::saturating_add_unsigned`` and ``saturating_sub_unsigned``, and glam's vector methods that call them,
 saturate where the sum is exact. Where a Rust native probe calls one of them, a translated word also matches when it
-is the exact saturated sum or difference (:func:`saturations`). Any other word still differs.
+is the exact saturated sum or difference (:func:`saturations`). rust-gpu also lowers ``f32``'s ``cbrt``, ``exp_m1``,
+``ln_1p`` and ``powi`` to less precise instructions that are undefined for a negative base, so a translated word matches
+there when it is the function's exact value within :data:`_FUNCTION_ERROR` (:func:`functions`). Any other word still
+differs.
 
 The two probes of a translation matrix cell come from different compilers, which may compute a function that need not
 round correctly, such as ``normalize``, in other steps, and may lose the sign of a zero. Vulkan allows both, so a cell's
@@ -181,6 +184,12 @@ _DXIL_MANTISSA = re.compile(r"\bfrexp\s*\(")
 # is 0. So i32's saturating_add_unsigned and saturating_sub_unsigned, which glam's methods of the same names call per
 # component, return i32::MAX and i32::MIN where the unsigned operand is 0. The sign each one adds that operand with.
 _RUST_GPU_SATURATIONS = {"saturating_add_unsigned": 1, "saturating_sub_unsigned": -1}
+# The f32 functions rust-gpu 0.11 lowers to GLSL.std.450 Exp, Log and Pow (rustc_codegen_spirv,
+# builder/libm_intrinsics.rs), which lose the precision near zero that expm1 and log1p exist for, and give NaN for a
+# negative base, where Rust defines cbrt and powi. How far from the exact value, relative to it, a translation's may be:
+# powi multiplies up to 15 times, and each product rounds.
+_RUST_GPU_FUNCTIONS = frozenset({"cbrt", "exp_m1", "ln_1p", "powi"})
+_FUNCTION_ERROR = 1e-6
 DIVERGED = "computes different results from the native probe"
 REBOUND = "binds other resources than the native probe"
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
@@ -489,7 +498,7 @@ def saturations(feature: Feature):
 
     The probe reads the signed receiver from ``iin[i]`` on and the unsigned operand from ``uin[i]`` on, one element
     per component, and stores the result as a 4-vector when it has three components: a storage buffer of glam's
-    3-vectors lacks the 16-byte stride, so :class:`.rust.Rust` extends it with a 0.
+    3-vectors lacks the 16-byte stride, so :class:`.rust.Rust` extends it with the element that the buffer holds.
     """
     import numpy as np
 
@@ -515,9 +524,38 @@ def saturations(feature: Feature):
     rhs = inputs("uin")[elements].astype(np.int64)
     bounds = np.iinfo(np.int32)
     exact = np.clip(lhs + sign * rhs, bounds.min, bounds.max).astype(np.int32)
+    words = exact.view(np.uint32)
     if width == 3:
-        exact = np.pad(exact, ((0, 0), (0, 1)))
-    return exact.reshape(-1).view(np.uint32)
+        words = np.pad(words, ((0, 0), (0, 1)), constant_values=_UNWRITTEN)
+    return words.reshape(-1)
+
+
+def functions(feature: Feature):
+    """The output words a Rust probe of ``feature`` writes when it computes the function's exact value, rounded to a
+    float, or ``None`` when ``feature`` is not one of :data:`_RUST_GPU_FUNCTIONS` of an ``f32``.
+
+    The probe reads the receiver from ``fin[i]`` and ``powi``'s exponent from ``iin[i]``, and stores the result in the
+    word ``i``.
+    """
+    import numpy as np
+
+    signature = feature.signature
+    name = feature.name.rpartition("::")[2]
+    if (
+        feature.language != "rust"
+        or name not in _RUST_GPU_FUNCTIONS
+        or signature is None
+        or signature.result != Type("float")
+    ):
+        return None
+    x = inputs("fin")[:THREADS].astype(np.float64)
+    if name == "powi":
+        exact = x ** inputs("iin")[:THREADS]
+    else:
+        exact = {"cbrt": np.cbrt, "exp_m1": np.expm1, "ln_1p": np.log1p}[name](
+            np.where((name == "ln_1p") & (x < -1.0), np.nan, x)
+        )
+    return exact.astype(np.float32).view(np.uint32)
 
 
 def _elementwise_float(kind: Type) -> bool:
@@ -552,7 +590,8 @@ def exact_words(feature: Feature, runs_as: str, native: str):
         return mantissas(feature)
     if runs_as == "spirv" and feature.language == "rust":
         # rust-gpu lowered the native probe (:data:`_RUST_GPU_SATURATIONS`).
-        return saturations(feature)
+        words = saturations(feature)
+        return functions(feature) if words is None else words
     return None
 
 
@@ -570,12 +609,18 @@ def rounding(texts: list[str]) -> float | None:
     return _ROUNDING if any(_INEXACT.search(text) for text in texts) else 0.0
 
 
-def difference(native, translated, exact=None, within: float | None = None) -> str:
+def difference(
+    native,
+    translated,
+    exact=None,
+    within: float | None = None,
+    exact_within: float = 0.0,
+) -> str:
     """How the output words ``translated`` differ from ``native``, or an empty string when they match.
 
     Two words that are both NaN as 32-bit floats match, whatever their payload. ``exact``, when given, holds the words
     the exact result writes at the start of the output (:func:`exact_words`); a translated word there also matches
-    when it is the exact one. ``within``, when given, is the relative distance of :func:`rounding` at which two floats
+    when it is the exact one, or a float at most ``exact_within`` times the exact one from it. ``within``, when given, is the relative distance of :func:`rounding` at which two floats
     still match; 0 lets only zeros of either sign match.
     """
     import numpy as np
@@ -587,6 +632,10 @@ def difference(native, translated, exact=None, within: float | None = None) -> s
         written = translated[:count]
         nan = np.isnan(written.view(np.float32)) & np.isnan(exact.view(np.float32))
         differ[:count] &= (written != exact) & ~nan
+        if exact_within:
+            values = exact.view(np.float32).astype(np.float64)
+            error = np.abs(written.view(np.float32) - values)
+            differ[:count] &= ~(error <= exact_within * np.abs(values))
     if within is not None:
         wide = [np.where(np.isfinite(f), f, np.nan).astype(np.float64) for f in floats]
         largest = np.fmax(np.fmax(np.abs(wide[0]), np.abs(wide[1])), _LARGEST_DOT)
@@ -863,6 +912,7 @@ def _judge(
         outputs[f"{index:05d}-translated"],
         exact,
         within,
+        _FUNCTION_ERROR if functions(result.feature) is not None else 0.0,
     )
     if found:
         first, _, rest = found.partition("\n")

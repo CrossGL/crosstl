@@ -126,7 +126,10 @@ def test_a_runtime_arrays_length_is_the_buffers(tmp_path, target):
 @pytest.mark.parametrize(
     "block, value",
     [
-        ("layout(std430, binding = 0) buffer In { uint n; float v[]; } i;", "i.v[2]"),
+        (
+            "layout(std430, binding = 0) buffer In { uint n; vec4 v[]; } i[2];",
+            "i[1].v[2].x",
+        ),
         ("layout(std140, binding = 0) buffer In { float v[4]; } i;", "i.v[2]"),
         ("layout(std140, binding = 0) buffer In { float v[]; } i;", "i.v[2]"),
         ("layout(std430, binding = 0) buffer In { vec4 v; } i[2];", "i[1].v.x"),
