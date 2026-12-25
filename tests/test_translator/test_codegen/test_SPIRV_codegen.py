@@ -11547,7 +11547,7 @@ kernel void k(device float* o [[buffer(0)]],
             "Cannot assign 2-component vector to 3-component swizzle xyz"
             in spv_code_refused
         )
-        assert "Cannot assign scalar value to vector swizzle xy" in spv_code_refused
+        assert "swizzle xy " not in spv_code_refused + " "
         assert "Invalid vector swizzle xq for v3float" in spv_code_refused
         assert "Unsupported LHS type" not in spv_code_refused
         assert "Could not find member" not in spv_code_refused

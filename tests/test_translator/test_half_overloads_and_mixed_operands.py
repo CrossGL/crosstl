@@ -54,6 +54,28 @@ def test_spirv_output_calls_each_overload(tmp_path):
     assert code.count("OpFunction %mat2") >= 2
 
 
+FILLED = """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device float4* o [[buffer(0)]]) {
+    float4 c = o[1];
+    half3 h = half3(o[2].xyz);
+    int3 i = int3(1);
+    c.gb = 1;
+    h.gb = 0;
+    h.rb = 2.0;
+    i.xz = 3u;
+    o[0] = c + float4(float3(h), i.x + i.z);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "wgsl", "opengl", "directx"])
+def test_a_scalar_fills_the_named_components(tmp_path, target):
+    code = _translate(tmp_path, FILLED, target)
+    if target == "vulkan":
+        assert code.count("OpCompositeInsert") == 8
+
+
 @pytest.mark.parametrize(
     "target",
     ["metal", "directx", "opengl", "vulkan", "wgsl", "slang", "cuda", "hip", "opencl"],
