@@ -599,6 +599,9 @@ class SpirvGroupOperationMixin:
 
     def can_emit_workgroup_synchronization(self) -> bool:
         execution_models = self.current_synchronization_execution_models()
+        if not execution_models and self.current_stage is None:
+            # No entry point calls the function, so it may hold what every entry point of the module may.
+            execution_models = set().union(*self.function_execution_models.values())
         workgroup_execution_models = {
             "GLCompute",
             "MeshEXT",

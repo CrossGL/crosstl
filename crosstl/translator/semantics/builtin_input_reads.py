@@ -75,7 +75,7 @@ from .rewrite import child_slots, get_child, set_child
 from .warp import inline_cuda_warp_helpers
 from .wave_lane_inputs import name_wave_lane_inputs
 
-__all__ = ["pass_builtin_inputs"]
+__all__ = ["pass_builtin_inputs", "stage_entries"]
 
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # Targets whose fragment generators bind only gl_FragCoord (HLSL, Metal) or no built-in read by name (the rust-gpu
@@ -212,7 +212,7 @@ def _function_stage(function):
     return None
 
 
-def _entries(program):
+def stage_entries(program):
     """``(kind, entry, helpers, stage)`` for each stage block and each function-form stage entry of ``program``."""
     functions = list(getattr(program, "functions", None) or [])
     function_entries = [
@@ -506,7 +506,7 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
     # by every stage, so a later stage that reads the same built-in passes it to the parameter already there.
     threaded = {}
     changed = 0
-    for kind, entry, helpers, stage in _entries(program):
+    for kind, entry, helpers, stage in stage_entries(program):
         inputs = _stage_inputs(target, kind)
         if inputs is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue

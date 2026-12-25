@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..aliased_references import point_aliased_references
+from ..barrier_exits import keep_barriers_in_step
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
     convert_signed_builtin_outputs,
@@ -100,5 +101,6 @@ def run(program, report, entry_point=None) -> None:
     declare_task_payload_storage(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
     adapt_ray_queries(program, report.target)
+    keep_barriers_in_step(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)
