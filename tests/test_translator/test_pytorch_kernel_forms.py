@@ -414,6 +414,31 @@ def test_a_value_read_behind_a_barrier_may_steer_the_next(tmp_path, target):
     assert result[1] == [6]
 
 
+OVERLOADS = METAL + """
+inline uint64_t next(uint64_t v, uint16_t d) {
+  return as_type<uint64_t>(simd_shuffle_and_fill_up(as_type<uint2>(v), as_type<uint2>(v), d)) + 1;
+}
+inline int64_t next(int64_t v, uint16_t d) { return v - d; }
+inline float next(float v, uint16_t d) { return v + d; }
+kernel void run(device long* s [[buffer(0)]], device ulong* u [[buffer(1)]], device float* f [[buffer(2)]]) {
+  s[0] = next(s[0], 2);
+  u[0] = next(u[0], 0);
+  f[0] = fmax(next(fabs(f[0]), 1), fabs(f[1]));
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_overloads_for_both_signs_of_64_bits(tmp_path, target):
+    floats = [_word(-4.0), _word(-3.0)]
+    result = _results(
+        tmp_path, target, OVERLOADS, ".metal", [[1, 0], [0xFFFFFFFF, 6], floats]
+    )
+    assert result[0] == [0xFFFFFFFF, 0xFFFFFFFF]
+    assert result[1] == [0, 7]
+    assert _floats(result[2])[0] == 5.0
+
+
 PRECISE = METAL + """
 kernel void run(device float* a [[buffer(0)]], device float* b [[buffer(1)]], device float* o [[buffer(2)]]) {
   for (uint k = 0; k < 64; k++) {
