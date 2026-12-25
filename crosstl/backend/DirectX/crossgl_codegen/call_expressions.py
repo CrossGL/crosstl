@@ -300,4 +300,7 @@ class CallExpressionMixin:
         ):
             # Member access binds tighter than any operator.
             obj = f"({obj})"
+        spread = self.spread_member_type(expr)
+        if spread is not None:
+            return self._spread_vector(spread, f"{obj}.{expr.member}")
         return f"{obj}.{expr.member}"

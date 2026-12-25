@@ -841,6 +841,7 @@ class HLSLToCrossGLConverter(
             for struct in ast.structs
             if isinstance(struct, StructNode) and getattr(struct, "name", None)
         }
+        self.spread_struct_members(ast)
         self.global_variable_types = {}
         self.global_resource_array_dims = {}
         for cbuffer in getattr(ast, "cbuffers", []) or []:
@@ -930,6 +931,9 @@ class HLSLToCrossGLConverter(
                     if member_offset is not None:
                         attributes += f" @offset({member_offset})"
                     qualifier_prefix = self.format_precise_qualifier_prefix(member)
+                    spread = self.spread_struct_member(node.name, member)
+                    if spread is not None:
+                        member_type, array_suffix = spread
                     code += self.format_matrix_layout_attributes(member, 2)
                     code += (
                         f"        {qualifier_prefix}{member_type} "
@@ -1076,8 +1080,14 @@ class HLSLToCrossGLConverter(
                             member.value, expected_type=member.vtype
                         )
                         initializer = f" = {initializer_value}"
+                    member_type = self.map_variable_type(member)
+                    spread = self.spread_constant_declaration(
+                        member, self.global_variable_types
+                    )
+                    if spread is not None:
+                        member_type, array_suffix = spread
                     code += (
-                        f"        {qualifier_prefix}{self.map_variable_type(member)} "
+                        f"        {qualifier_prefix}{member_type} "
                         f"{self.render_identifier(member.name)}{array_suffix}"
                         f"{initializer};\n"
                     )
@@ -1099,9 +1109,10 @@ class HLSLToCrossGLConverter(
             receiver_member = self.struct_method_context_identifier(expr)
             if receiver_member is not None:
                 return receiver_member
-            return self.render_identifier(expr)
+            return self.spread_constant_value(expr) or self.render_identifier(expr)
         elif isinstance(expr, VariableNode):
-            return self.render_identifier(expr.name)
+            spread = self.spread_constant_value(expr.name)
+            return spread or self.render_identifier(expr.name)
         elif isinstance(expr, BinaryOpNode):
             comma = crossgl_comma_expression(
                 expr, lambda operand: self.generate_expression(operand, is_main)

@@ -3,13 +3,25 @@
 CrossGL matrices have two to four rows and columns, so ``float1x3`` and ``float3x1`` import as ``vec3`` and
 ``float1x1`` as ``float``. A subscript of such a matrix still names a row first: ``m[0][2]`` is component 2 of a
 ``float1x3`` and ``m[2][0]`` is component 2 of a ``float3x1``. The product of a column and a row is a matrix.
+
+A constant buffer gives each column of a matrix, or each row of a ``row_major`` one, a register of its own, so
+``float1x3 m`` takes 36 bytes there: ``m[0][1]`` is the first number of the second register (DXC's reflection). Such a
+member is imported as ``float m[3]``, whose elements CrossGL's constant buffers place the same way, and read as
+``vec3(m[0], m[1], m[2])``. A structure in a constant buffer has such members too. An array of such matrices is refused.
 """
 
 from __future__ import annotations
 
 import re
 
-from ..common_ast import ArrayAccessNode, FunctionCallNode
+from crosstl.translator.refusals import DirectXSourceRefusal
+
+from ..common_ast import (
+    ArrayAccessNode,
+    FunctionCallNode,
+    MemberAccessNode,
+    VariableNode,
+)
 
 __all__ = ["HLSLThinMatrixMixin"]
 
@@ -17,6 +29,10 @@ _THIN_MATRIX = re.compile(
     r"(float|half|fixed|double|min16float|min10float|float16_t|int|uint|bool|"
     r"min16int|min12int|int16_t|min16uint|uint16_t)([1-4])x([1-4])"
 )
+
+
+class _SpreadType(str):
+    """The type of a constant whose components are in registers of their own."""
 
 
 class HLSLThinMatrixMixin:
@@ -39,6 +55,124 @@ class HLSLThinMatrixMixin:
                 return None
             shape = (match[1], int(match[2]), int(match[3]))
         return shape if 1 in shape[1:] else None
+
+    def spread_component_count(self, node):
+        """How many registers the components of a constant take, one each, or 0 for a member that is one vector."""
+        shape = self.thin_matrix_type_shape(getattr(node, "vtype", None))
+        if shape is None or shape[1] == shape[2]:
+            return 0
+        qualifiers = {str(q).lower() for q in getattr(node, "qualifiers", []) or []}
+        by_rows = "row_major" in qualifiers or (
+            self.matrix_packing == "row_major" and "column_major" not in qualifiers
+        )
+        components = shape[1] if by_rows else shape[2]
+        return components if components > 1 else 0
+
+    def spread_constant_declaration(self, node, type_map):
+        """``(type, array suffix)`` of a constant whose components take a register each, else ``None``."""
+        count = self.spread_component_count(node)
+        if not count:
+            return None
+        if getattr(node, "array_sizes", None):
+            raise DirectXSourceRefusal(
+                f"constant '{node.name}' is an array of {node.vtype}, whose components take a register each"
+            )
+        type_map[node.name] = _SpreadType(node.vtype)
+        scalar, _rows, _columns = self.thin_matrix_type_shape(node.vtype)
+        return self.map_type(scalar), f"[{count}]"
+
+    def spread_struct_members(self, ast):
+        """Mark the members with registers of their own in the structures that constant buffers hold.
+
+        Such a member is an array of numbers in every value of the structure, so a structure that a structured buffer
+        holds as well, where the member is one vector, is refused.
+        """
+        constants = [
+            member
+            for cbuffer in ast.cbuffers or []
+            for member in getattr(cbuffer, "members", None) or []
+        ]
+        others = []
+        for node in ast.global_variables or []:
+            text = str(getattr(node, "vtype", ""))
+            if id(node) in self.hlsl_program_constant_global_ids:
+                constants.append(node)
+            elif text.startswith("ConstantBuffer<"):
+                constants.append(node)
+            elif "StructuredBuffer<" in text:
+                others.append(node)
+        stored = self._held_structs(others)
+        for name in self._held_structs(constants):
+            for member in self.structs_by_name[name].members:
+                if not isinstance(
+                    member, VariableNode
+                ) or not self.spread_component_count(member):
+                    continue
+                if name in stored or getattr(member, "array_sizes", None):
+                    raise DirectXSourceRefusal(
+                        f"{name}.{member.name} is a {member.vtype} in a constant buffer, where its components take a "
+                        "register each, and an array or a member of a structured buffer as well"
+                    )
+                self.struct_member_types[name][member.name] = _SpreadType(member.vtype)
+
+    def _held_structs(self, nodes):
+        """The names of the structures in the types of ``nodes``, with those of their members."""
+        held = set()
+        waiting = [str(getattr(node, "vtype", "")) for node in nodes]
+        while waiting:
+            for name in re.findall(r"[A-Za-z_]\w*", waiting.pop()):
+                if name in self.structs_by_name and name not in held:
+                    held.add(name)
+                    waiting += [
+                        str(getattr(member, "vtype", ""))
+                        for member in self.structs_by_name[name].members
+                    ]
+        return held
+
+    def spread_struct_member(self, struct_name, member):
+        """``(type, array suffix)`` of a member that :meth:`spread_struct_members` marked, else ``None``."""
+        declared = self.struct_member_types.get(struct_name, {}).get(member.name)
+        if not isinstance(declared, _SpreadType):
+            return None
+        scalar, rows, columns = self.thin_matrix_type_shape(declared)
+        return self.map_type(scalar), f"[{rows * columns}]"
+
+    def spread_member_type(self, expr):
+        """The declared type of ``s.m`` for a marked member, else ``None``."""
+        owner = self.member_owner_type(self.expression_raw_type(expr.object) or "")
+        declared = self.struct_member_types.get(owner, {}).get(expr.member)
+        return declared if isinstance(declared, _SpreadType) else None
+
+    def refuse_spread_assignment(self, target):
+        while isinstance(target, (ArrayAccessNode, MemberAccessNode)):
+            if isinstance(target, MemberAccessNode) and self.spread_member_type(target):
+                raise DirectXSourceRefusal(
+                    f"the member '{target.member}' of a constant buffer's structure takes a register for each "
+                    "component, and CrossTL does not write such a member of a variable"
+                )
+            target = getattr(target, "object", None) or getattr(target, "array", None)
+
+    def _spread_vector(self, declared, spelled):
+        scalar, rows, columns = self.thin_matrix_type_shape(declared)
+        count = rows * columns
+        components = ", ".join(f"{spelled}[{index}]" for index in range(count))
+        return f"{self.map_type(f'{scalar}{count}')}({components})"
+
+    def spread_constant_count(self, name):
+        """The number of components of the constant ``name`` with a register each, else 0."""
+        declared = self.current_variable_types.get(name)
+        if not isinstance(declared, _SpreadType):
+            return 0
+        _scalar, rows, columns = self.thin_matrix_type_shape(declared)
+        return rows * columns
+
+    def spread_constant_value(self, name):
+        """``vec3(m[0], m[1], m[2])`` for such a constant, else ``None``."""
+        if not self.spread_constant_count(name):
+            return None
+        return self._spread_vector(
+            self.current_variable_types[name], self.render_identifier(name)
+        )
 
     def thin_matrix_shape(self, expr):
         if isinstance(expr, FunctionCallNode) and isinstance(expr.name, str):
@@ -85,6 +219,9 @@ class HLSLThinMatrixMixin:
         _scalar, rows, columns = shape
         if rows == columns == 1:
             return rendered
+        name = matrix.name if isinstance(matrix, VariableNode) else matrix
+        if isinstance(name, str) and self.spread_constant_count(name):
+            rendered = self.render_identifier(name)
         return f"{rendered}[{column if rows == 1 else row}]"
 
     def thin_matrix_index_expression(self, expr, is_main):

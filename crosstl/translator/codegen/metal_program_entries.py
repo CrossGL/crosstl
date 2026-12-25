@@ -5,6 +5,7 @@ import re
 from ..ast import (
     ArrayLiteralNode,
     ArrayNode,
+    AttributeNode,
     CooperativeMatrixOpNode,
     CooperativeMatrixType,
     FunctionCallNode,
@@ -40,6 +41,7 @@ from .generic_pointer_spaces import (
     refuse_written_generic_pointers,
 )
 from .generic_struct_utils import generic_struct_specialized_fields
+from .hlsl_buffer_layout import HLSL_CBUFFER_LAYOUT
 from .metal_argument_tables import (
     assign_metal_argument_tables,
     drop_other_entry_arguments,
@@ -1154,6 +1156,9 @@ class MetalProgramEntryMixin:
         cbuffer = StructNode(
             self.unique_hlsl_program_constants_cbuffer_name(ast),
             members,
+            attributes=[
+                AttributeNode("buffer_layout", [IdentifierNode(HLSL_CBUFFER_LAYOUT)])
+            ],
         )
         cbuffer.is_cbuffer = True
         cbuffer.buffer_kind = "cbuffer"
