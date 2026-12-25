@@ -8,7 +8,7 @@ target without a size, so that the members behind it moved and the elements of `
 place of each enumerator, ``uint8(1)``. A ``case`` label and an array extent take the plain number. The passes for
 narrow storage and arithmetic then treat the values as those of any other ``uint8``.
 
-SPIR-V, WGSL, Slang and Rust output place the members of a constant block themselves, and have no place for an enum. One
+SPIR-V, HLSL, WGSL, Slang and Rust output place the members of a constant block themselves, and have no place for an enum. One
 that the host fills there, as a kernel's argument ``Mode mode``, becomes an ``int`` in the same way. So does one in a
 buffer whose elements have a layout of the source language, on every target.
 """
@@ -24,7 +24,9 @@ from .warp import _entries
 
 __all__ = ["lower_sized_enums"]
 
-_PLACING_TARGETS = frozenset({"rust", "slang", "spirv", "vulkan", "wgsl"})
+_PLACING_TARGETS = frozenset(
+    {"directx", "hlsl", "rust", "slang", "spirv", "vulkan", "wgsl"}
+)
 # Their output keeps the source's own layout, with its enums.
 _NATIVE_TARGETS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "mojo"})
 _INT = A.PrimitiveType("int")

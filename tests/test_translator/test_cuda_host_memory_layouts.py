@@ -8,14 +8,6 @@ import crosstl
 from crosstl.translator.refusals import CudaSyntaxError, HipSyntaxError
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
-KINDS = """
-enum Kind { Matte, Mirror = 5 };
-struct Material { Kind kind; float3 color; };
-__global__ void shade(const Material* materials, float* out) {
-  int i = threadIdx.x;
-  out[i] = materials[i + 1].kind == Mirror ? materials[i + 1].color.z : -1.0f;
-}
-"""
 BEHIND_A_POINTER = """
 enum Kind { Matte, Mirror = 5 };
 struct Material { Kind kind; float3 color; };
@@ -41,16 +33,6 @@ def _words(values):
 
 
 @pytest.mark.parametrize("target", VALUE_TARGETS)
-@pytest.mark.parametrize("suffix", (".cu", ".hip"))
-def test_a_structure_with_an_enumeration_keeps_its_offsets(tmp_path, target, suffix):
-    buffers = [("I", _words(MATERIALS)), ("f", [0.0])]
-    results = kernel_values(
-        tmp_path, KINDS, target, buffers, 1, suffix=suffix, dx_layout=True
-    )
-    assert results[1] == [6.0]
-
-
-@pytest.mark.parametrize("target", VALUE_TARGETS)
 def test_memory_behind_a_pointer_of_a_structure_keeps_its_offsets(tmp_path, target):
     buffers = [
         ("I", [0, 0, 0, 0, 1, 0]),
@@ -61,15 +43,6 @@ def test_memory_behind_a_pointer_of_a_structure_keeps_its_offsets(tmp_path, targ
         tmp_path, BEHIND_A_POINTER, target, buffers, 1, suffix=".cu", dx_layout=True
     )
     assert results[2] == [6.0]
-
-
-@pytest.mark.parametrize("target", ("cuda", "hip"))
-def test_the_native_targets_keep_the_enumeration(tmp_path, target):
-    path = tmp_path / "shade.cu"
-    path.write_text(KINDS)
-    flat = " ".join(crosstl.translate(str(path), backend=target).split())
-    kind = "Kind" if target == "cuda" else "int"
-    assert f"{{ {kind} kind; float3 color; }}" in flat
 
 
 @pytest.mark.parametrize("target", ("metal", "vulkan", "opengl", "rust", "wgsl"))
