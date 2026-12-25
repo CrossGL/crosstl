@@ -1,4 +1,4 @@
-"""HLSL-style geometry stages rewritten into GLSL's geometry interface for GLSL and SPIR-V targets.
+"""HLSL-style geometry stages rewritten into GLSL's geometry interface for GLSL, SPIR-V and Rust targets.
 
 An HLSL geometry shader, and the CrossGL the HLSL importer writes for it, receives its primitive as an entry-point
 array parameter qualified with its topology and writes vertices into a stream object::
@@ -125,10 +125,10 @@ class GeometryStreamUnsupportedError(TranslationDiagnostic):
 
 
 def lower_geometry_streams(program, target) -> int:
-    """Rewrite HLSL-style geometry stages of ``program`` for GLSL or SPIR-V; returns how many stages changed."""
+    """Rewrite HLSL-style geometry stages of ``program`` for GLSL, SPIR-V or Rust; returns how many stages changed."""
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in (
-        _GLSL_TARGETS | _SPIRV_TARGETS
+        _GLSL_TARGETS | _SPIRV_TARGETS | {"rust"}
     ):
         return 0
     changed = 0

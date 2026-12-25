@@ -203,6 +203,11 @@ def generate_rust_gpu_math_call(generator, name, args):
     if not args or any(scalar is None for scalar, _size in shapes):
         return None
     values = [generator.generate_expression(arg) for arg in args]
+    return math_value_call(name, shapes, values)
+
+
+def math_value_call(name, shapes, values):
+    """The math function ``name`` of operands written in Rust, each with its ``(Rust scalar, vector size or 0)``."""
     if name in _PACKING or name in DOUBLE_WORDS:
         return _packing_call(name, shapes, values)
     if name == "select":
