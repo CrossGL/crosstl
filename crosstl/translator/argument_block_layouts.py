@@ -61,6 +61,8 @@ def take_argument_marks(parameters, members):
     """Mark ``members`` packed as their ``parameters`` are; returns the attributes of the block that holds them."""
     layout = []
     for parameter, member in zip(parameters, members, strict=True):
+        if not isinstance(parameter, A.ParameterNode):
+            continue
         for attribute in parameter.get_annotation(_ANNOTATION) or []:
             if _name(attribute) == _PACKED:
                 member.attributes = [*(member.attributes or []), attribute]

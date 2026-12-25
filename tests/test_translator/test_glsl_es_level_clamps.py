@@ -1,4 +1,4 @@
-"""Samples with a lowest level of detail are limited by a function in GLSL ES and WebGL output."""
+"""Samples with a lowest level of detail are limited by a function in GLSL ES, WebGL and desktop GLSL output."""
 
 import json
 import os
@@ -101,10 +101,11 @@ HEADS = (
     "#version 450\\nlayout(location = 0) out vec4 cgl_location_0;",
     "#version 300 es\\nprecision highp float;\\nout vec4 cgl_location_0;",
 )
+shaders = json.load(sys.stdin)
 worst, seen = 0.0, set()
 programs = [
-    context.program(vertex_shader=head + VERTEX, fragment_shader=fragment)
-    for head, fragment in zip(HEADS, json.load(sys.stdin))
+    context.program(vertex_shader=HEADS["300 es" in fragment] + VERTEX, fragment_shader=fragment)
+    for fragment in shaders
 ]
 for draw in range(8):
     scale = 2.0 ** (draw - 5)
@@ -148,11 +149,12 @@ def test_clamped_samples_are_written_as_functions(tmp_path, backend, name, sourc
     accepted(backend, generated)
 
 
-def test_clamped_samples_read_the_limited_level(tmp_path):
+@pytest.mark.parametrize("backend", ["webgl", "opengl"])
+def test_clamped_samples_read_the_limited_level(tmp_path, backend):
     provision = runtimes.provision("opengl-llvmpipe")
     if not provision.available or provision.container:
         pytest.skip(provision.reason or "needs a host OpenGL")
-    shaders = (DESKTOP, translate(tmp_path, CROSSGL, "s.cgl", "webgl"))
+    shaders = (DESKTOP, translate(tmp_path, CROSSGL, "s.cgl", backend))
     run = subprocess.run(
         [sys.executable, "-c", RUN],
         input=json.dumps(shaders),
@@ -181,3 +183,42 @@ def test_what_has_no_such_form_is_refused(tmp_path, backend, sample, reason):
     )
     with pytest.raises(TextureLodClampUnsupportedError, match=reason):
         translate(tmp_path, source, "s.cgl", backend)
+
+
+EXTENSION = "GL_ARB_sparse_texture_clamp"
+PLAIN = f"#version 450 core\n#extension {EXTENSION} : require\n"
+
+
+@pytest.mark.parametrize(("name", "source"), [("s.metal", METAL), ("s.cgl", CROSSGL)])
+def test_desktop_output_defines_the_functions_a_driver_lacks(tmp_path, name, source):
+    generated = translate(tmp_path, source, name, "opengl")
+    assert PLAIN not in generated
+    assert (
+        f"#ifdef {EXTENSION}\n#extension {EXTENSION} : require\n#endif\n" in generated
+    )
+    accepted("glsl", generated)
+    # glslang has the extension. Under another name it compiles the functions.
+    missing = generated.replace(EXTENSION, "GL_missing").replace("ClampARB", "Missing")
+    accepted("glsl", missing)
+
+
+def test_a_vertex_shader_of_the_same_file_has_no_derivatives(tmp_path):
+    source = METAL.replace("struct I {", "struct I { float w;") + (
+        "vertex I v(uint i [[vertex_id]]) { I o; o.p = o.uv = float4(i); o.w = 1; return o; }\n"
+    )
+    generated = translate(tmp_path, source, "s.metal", "opengl")
+    assert f"#ifndef {EXTENSION}\n#ifdef GL_FRAGMENT_SHADER\nvec4 texture" in generated
+    missing = generated.replace(EXTENSION, "GL_missing").replace("ClampARB", "Missing")
+    if validators.available("glsl"):
+        for stage in ("vertex", "fragment"):
+            verdict = validators.validate("glsl", missing, stage)
+            assert verdict.accepted, verdict.log
+
+
+def test_an_offset_needs_the_extension(tmp_path):
+    source = CROSSGL.replace(
+        "textureClamp(s, p.xy, 1.5, 0.5)",
+        "textureOffsetClamp(s, p.xy, ivec2(1, 2), 1.5, 0.5)",
+    )
+    generated = translate(tmp_path, source, "s.cgl", "opengl")
+    assert generated.startswith(PLAIN)
