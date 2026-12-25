@@ -291,6 +291,7 @@ class MojoCodeGen(
         self.reset_mojo_private_globals()
         self.variable_types = {}
         self.enum_types = {}
+        self.enum_constant_types = {}
         self.enum_variant_aliases = {}
         self.enum_variant_values = {}
         self.enum_variant_constructors = {}
@@ -618,6 +619,7 @@ class MojoCodeGen(
         self.reset_mojo_kernel_arguments(ast)
         self.reset_mojo_private_globals()
         self.enum_types = {}
+        self.enum_constant_types = {}
         self.enum_variant_aliases = {}
         self.enum_variant_values = {}
         self.enum_variant_constructors = {}

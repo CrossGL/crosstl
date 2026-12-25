@@ -58,6 +58,7 @@ from .slice_byte_buffers import RustSliceByteBufferMixin
 from .spirv_arch_calls import RustSpirvArchCallMixin
 from .stage_interfaces import RustStageInterfaceMixin
 from .struct_updates import lower_struct_updates
+from .trait_defaults import provide_trait_items
 from .try_operator import RustTryOperatorMixin
 from .tuple_values import RustTupleMixin
 from .type_mapping import RustTypeMappingMixin
@@ -436,6 +437,7 @@ class RustToCrossGLConverter(
 
         add_image_aliases(ast, program_words(ast), parse)
         add_affine_types(ast, parse)
+        provide_trait_items(ast)
         inline_closure_calls(ast)
         separate_pattern_names(ast)
         lower_struct_updates(ast, parse, self.refuse_import)
@@ -994,10 +996,25 @@ class RustToCrossGLConverter(
         if hidden is not None:
             self.block_local_names[-1].add(hidden)
 
-    def local_alias(self, name):
+    def declare_hiding_alias(self, name, value):
+        """The CrossGL name of the binding ``name``, which hides a name that ``value`` reads: C would read the new one."""
+        words = set(re.findall(r"(?<![\w.])[A-Za-z_]\w*", value))
+        if not self.local_aliasing_enabled() or not isinstance(name, str):
+            return name
+        if name not in words:
+            if self.resolve_name_alias(name) != name:
+                self.current_name_alias_scope()[name] = name
+            return name
+        alias = self.local_alias(name, words)
+        self.current_name_alias_scope()[name] = alias
+        self.block_local_names[-1].add(alias)
+        return alias
+
+    def local_alias(self, name, taken=()):
         """A CrossGL name for the local ``name`` that nothing in the function has."""
         forbidden = set(self.local_binding_name_scopes[-1])
         forbidden.discard(name)
+        forbidden.update(taken)
         for scope in self.name_alias_scopes:
             forbidden.update(scope.values())
 

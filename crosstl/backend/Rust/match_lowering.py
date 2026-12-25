@@ -22,6 +22,8 @@ from .variant_values import PLACE
 class RustMatchMixin:
     """Match and pattern members of ``RustToCrossGLConverter``."""
 
+    binding_declares_local = False
+
     def generate_match_statement(self, node, indent, loop_contexts=None):
         if self.match_requires_if_chain(node):
             return self.generate_match_if_chain(
@@ -533,6 +535,14 @@ class RustMatchMixin:
         )
         code += f"{indent_str}}}\n"
         return code
+
+    def generate_scoped_pattern_match(self, subject, pattern, indent, success):
+        """What :meth:`generate_nested_pattern_match` writes, with the names of the pattern for ``success`` alone."""
+        self.push_name_alias_scope()
+        try:
+            return self.generate_nested_pattern_match(subject, pattern, indent, success)
+        finally:
+            self.pop_name_alias_scope()
 
     def generate_nested_pattern_match(self, subject, pattern, indent, success):
         indent_str = "    " * indent
@@ -1198,6 +1208,10 @@ class RustMatchMixin:
             self.current_name_alias_scope()[name] = value
             self.add_value_type(name, subject_type)
             return ""
+        if self.binding_declares_local:
+            name = self.declare_local_alias(name)
+        else:
+            name = self.declare_hiding_alias(name, value)
         if subject_type:
             self.add_value_type(name, subject_type)
         declarator = self.result_declarator(subject_type, name)
