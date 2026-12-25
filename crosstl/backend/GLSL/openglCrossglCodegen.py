@@ -12,6 +12,7 @@ from crosstl.translator.parsing.vocabulary import WAVE_INTRINSICS
 from crosstl.translator.refusals import OpenGLSourceRefusal
 from crosstl.translator.wave_operations import GLSL_SUBGROUP_FUNCTIONS
 
+from ...translator.ray_query_vocabulary import GLSL_HIT_METHODS, GLSL_QUERY_METHODS
 from ..switch_clauses import ordered_switch_clauses
 from ..switch_scope_declarations import share_switch_declarations
 from . import atomic_counter_offsets
@@ -211,73 +212,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         "ray_miss",
         "ray_callable",
     }
-    RAY_QUERY_SIMPLE_METHODS = {
-        # TraceRayInline with the seven rayQueryInitializeEXT operands in place
-        # of DXR's RayDesc.
-        "rayQueryInitializeEXT": "TraceRayInline",
-        "rayQueryProceedEXT": "Proceed",
-        "rayQueryTerminateEXT": "Abort",
-        "rayQueryGenerateIntersectionEXT": "CommitProceduralPrimitiveHit",
-        "rayQueryConfirmIntersectionEXT": "CommitNonOpaqueTriangleHit",
-        "rayQueryGetRayTMinEXT": "RayTMin",
-        "rayQueryGetRayFlagsEXT": "RayFlags",
-        "rayQueryGetWorldRayOriginEXT": "WorldRayOrigin",
-        "rayQueryGetWorldRayDirectionEXT": "WorldRayDirection",
-    }
-    RAY_QUERY_COMMITTED_METHODS = {
-        "rayQueryGetIntersectionTypeEXT": ("CandidateType", "CommittedStatus"),
-        "rayQueryGetIntersectionPrimitiveIndexEXT": (
-            "CandidatePrimitiveIndex",
-            "CommittedPrimitiveIndex",
-        ),
-        # CrossGL follows HLSL: InstanceIndex is the instance's position in the
-        # top-level structure, InstanceID its application-defined custom index.
-        "rayQueryGetIntersectionInstanceIdEXT": (
-            "CandidateInstanceIndex",
-            "CommittedInstanceIndex",
-        ),
-        "rayQueryGetIntersectionGeometryIndexEXT": (
-            "CandidateGeometryIndex",
-            "CommittedGeometryIndex",
-        ),
-        "rayQueryGetIntersectionInstanceCustomIndexEXT": (
-            "CandidateInstanceID",
-            "CommittedInstanceID",
-        ),
-        "rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT": (
-            "CandidateInstanceContributionToHitGroupIndex",
-            "CommittedInstanceContributionToHitGroupIndex",
-        ),
-        "rayQueryGetIntersectionObjectRayOriginEXT": (
-            "CandidateObjectRayOrigin",
-            "CommittedObjectRayOrigin",
-        ),
-        "rayQueryGetIntersectionObjectRayDirectionEXT": (
-            "CandidateObjectRayDirection",
-            "CommittedObjectRayDirection",
-        ),
-        "rayQueryGetIntersectionTEXT": ("CandidateTriangleRayT", "CommittedRayT"),
-        "rayQueryGetIntersectionBarycentricsEXT": (
-            "CandidateTriangleBarycentrics",
-            "CommittedTriangleBarycentrics",
-        ),
-        "rayQueryGetIntersectionFrontFaceEXT": (
-            "CandidateTriangleFrontFace",
-            "CommittedTriangleFrontFace",
-        ),
-        "rayQueryGetIntersectionTriangleVertexPositionsEXT": (
-            "CandidateTriangleVertexPositions",
-            "CommittedTriangleVertexPositions",
-        ),
-        "rayQueryGetIntersectionObjectToWorldEXT": (
-            "CandidateObjectToWorld",
-            "CommittedObjectToWorld",
-        ),
-        "rayQueryGetIntersectionWorldToObjectEXT": (
-            "CandidateWorldToObject",
-            "CommittedWorldToObject",
-        ),
-    }
+    RAY_QUERY_SIMPLE_METHODS = GLSL_QUERY_METHODS
+    RAY_QUERY_COMMITTED_METHODS = GLSL_HIT_METHODS
     SHADOW_TEXTURE_COMPARE_FUNCTIONS = {
         "texture": "textureCompare",
         "textureLod": "textureCompareLod",

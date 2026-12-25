@@ -25,6 +25,7 @@ from ..ast import (
     NamedType,
     PointerType,
     RangeNode,
+    RayQueryOpNode,
     ReturnNode,
     StructMemberNode,
     StructNode,
@@ -146,6 +147,7 @@ from .wgsl_program_collection import WGSLProgramCollectionMixin
 from .wgsl_program_sections import WGSLProgramSectionMixin
 from .wgsl_projective_textures import divide_projective_coordinates
 from .wgsl_rasterizer_ordered import refuse_rasterizer_ordered_resources
+from .wgsl_ray_queries import generate_ray_query_operation, ray_query_operation_type
 from .wgsl_reference_argument_copies import WGSLReferenceArgumentCopiesMixin
 from .wgsl_resource_arrays import WGSLResourceArrayMixin
 from .wgsl_specialization_constants import WGSLSpecializationPlan
@@ -1008,6 +1010,7 @@ class WGSLCodeGen(
         self._generic_function_specializer = None
         self._uses_primitive_index = False
         self._blends_two_sources = False
+        self._uses_ray_queries = False
         self._uses_clip_distances = False
         self._clip_distance_members = set()
         self._scalar_clip_distance_members = set()
@@ -1615,6 +1618,8 @@ class WGSLCodeGen(
             raise WGSLRefusal("WGSL target does not support range expressions")
         if isinstance(expr, WaveOpNode):
             return wgsl_wave_operation(self, expr)
+        if isinstance(expr, RayQueryOpNode):
+            return generate_ray_query_operation(self, expr)
         if isinstance(expr, AssignmentNode):
             self.reject_unordered_side_effect(expr)
         raise WGSLRefusal(
@@ -2038,6 +2043,8 @@ class WGSLCodeGen(
     def expression_type(self, expr):
         if isinstance(expr, WaveOpNode):
             return wgsl_wave_result_type(self, expr)
+        if isinstance(expr, RayQueryOpNode):
+            return ray_query_operation_type(expr)
         if isinstance(expr, IdentifierNode):
             if expr.name in self._enum_variant_constants:
                 return "i32"

@@ -48,6 +48,7 @@ from .webgl_sampler_arrays import (
 __all__ = [
     "ARRAY_BASE",
     "ResourceArrayIndexError",
+    "declare_entry_parameters",
     "lower_buffer_arrays",
     "lower_resource_arrays",
 ]
@@ -305,11 +306,23 @@ def _is_resource(node):
     return is_resource_type(node) or _needs_variables(node)
 
 
-def _declare_entry_arrays(program):
-    """Declare the textures and samplers of an entry point that takes an array of them, as Metal does, at program scope.
+def _textures_beside_arrays(entry):
+    """The textures and samplers of an entry point that takes an array of them, as Metal's do.
 
     A function that chooses an element has to name them.
     """
+    resources = [
+        parameter
+        for parameter in entry.parameters or []
+        if _is_resource(parameter_type(parameter))
+    ]
+    if any(isinstance(parameter_type(item), A.ArrayType) for item in resources):
+        return resources
+    return []
+
+
+def declare_entry_parameters(program, chosen):
+    """Declare the parameters that ``chosen`` lists for an entry point at program scope."""
     declared = collections.Counter(
         node.name
         for node in program.walk()
@@ -320,13 +333,7 @@ def _declare_entry_arrays(program):
         entry = getattr(stage, "entry_point", None)
         if not isinstance(entry, A.FunctionNode):
             continue
-        resources = [
-            parameter
-            for parameter in entry.parameters or []
-            if _is_resource(parameter_type(parameter))
-        ]
-        if not any(isinstance(parameter_type(item), A.ArrayType) for item in resources):
-            continue
+        resources = chosen(entry)
         for parameter in resources:
             name = parameter.name
             if declared[name] > 1:
@@ -344,9 +351,12 @@ def _declare_entry_arrays(program):
             )
             variable.source_location = parameter.source_location
             program.global_variables.append(variable)
-        entry.parameters = [
-            parameter for parameter in entry.parameters if parameter not in resources
-        ]
+        if resources:
+            entry.parameters = [
+                parameter
+                for parameter in entry.parameters
+                if not any(parameter is moved for moved in resources)
+            ]
 
 
 class _Elements(ScopedWalker):
@@ -438,7 +448,7 @@ def lower_resource_arrays(program, target) -> None:
         return
     if not isinstance(getattr(program, "functions", None), list):
         return
-    _declare_entry_arrays(program)
+    declare_entry_parameters(program, _textures_beside_arrays)
     if not any(
         isinstance(getattr(variable, "var_type", None), A.ArrayType)
         for variable in program.global_variables or []

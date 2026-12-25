@@ -4925,11 +4925,13 @@ def test_wgsl_codegen_refuses_texel_fetches_on_cube_textures(sampler_type, fetch
     assert raised.value.function_name == fetch.split("(")[0]
 
 
-def test_wgsl_codegen_refuses_array_texture_coordinate_from_a_user_function():
+def test_wgsl_codegen_refuses_array_texture_coordinate_from_a_function_that_writes():
     shader = """
     shader WGSLArrayTextureCallCoordinate {
         uniform sampler2DArray tex;
+        int calls;
         ivec3 nextCoord() {
+            calls += 1;
             return ivec3(0, 0, 1);
         }
         fragment {
