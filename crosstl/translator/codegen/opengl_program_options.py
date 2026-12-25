@@ -36,6 +36,7 @@ from .glsl_invocation_reorder import invocation_reorder_extension_lines
 from .glsl_scalar_block_layout import scalar_block_layout_extension_line
 from .glsl_source_directives import glsl_target_profile_is_es
 from .glsl_tessellation_modes import remember_scoped_control_sources
+from .glsl_version_choices import compared_version
 from .glsl_version_floor import (
     LOWEST_DESKTOP_VERSION_LINE,
     RAY_TRACING_VERSION_LINE,
@@ -48,6 +49,7 @@ from .glsl_version_requirements import (
     with_es_default_precisions,
 )
 from .glsl_vulkan_descriptor_sets import descriptor_binding_qualifier
+from .hlsl_entry_arguments import entry_argument_names
 from .opengl_values import OpenGLEntryPointSelectionError
 from .stage_utils import (
     collect_stage_entry_records,
@@ -259,6 +261,7 @@ class OpenGLProgramOptionMixin:
             )
         referenced_names.difference_update(function_names)
         referenced_names.update(referenced_types)
+        referenced_names |= entry_argument_names(ast, entry_function.name)
 
         # GLSL keeps struct declarations, so their field types must remain available.
         structs = list(getattr(ast, "structs", []) or [])
@@ -501,7 +504,7 @@ class OpenGLProgramOptionMixin:
             # The binding layout raises the version line to one that has it.
             return True
 
-        version_number = self.glsl_version_number(version_line)
+        version_number = compared_version(self, self.glsl_version_number(version_line))
         if version_number is None:
             return True
         # layout(binding) arrived in GLSL 4.20 and GLSL ES 3.10 (section 4.4.5 and 4.4.6).
@@ -666,7 +669,7 @@ class OpenGLProgramOptionMixin:
     def glsl_version_supports_bit_casts(self):
         """Return whether floatBitsToUint exists: GLSL 3.30 or GLSL ES 3.00."""
         version_line = getattr(self, "current_glsl_version_line", None)
-        version_number = self.glsl_version_number(version_line)
+        version_number = compared_version(self, self.glsl_version_number(version_line))
         if version_number is None:
             return True
         return version_number >= (300 if self.glsl_version_is_es(version_line) else 330)

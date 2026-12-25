@@ -22,7 +22,9 @@ from ..forwarding_reference_accessors import (
     selected_constexpr_body,
 )
 from ..function_parameter_lists import parameter_list_start
+from ..library_arrays import names_subscripted_storage
 from ..method_arity import named_parameter_arguments
+from ..receiver_visibility import parameter_scope_end
 from ..reference_alias_arguments import call_argument_designates
 from ..text_scanners import call_name_start, declares_function
 from .support import (
@@ -727,9 +729,9 @@ class MetalReferenceAliasMixin:
             or "*" in member.type_text
             or "&" in member.type_text
             or "static" in member_qualifiers
-            or (member.array_suffix and not indices)
-            or (not member.array_suffix and indices)
-            or len(indices) != member.array_suffix.count("[")
+            or not names_subscripted_storage(
+                self, member.type_text, member.array_suffix, len(indices)
+            )
             or any(
                 not self._direct_reference_expression_is_safe(index)
                 for index in indices
@@ -826,13 +828,27 @@ class MetalReferenceAliasMixin:
         if re.search(r"\breturn\s*$", prefix) is None:
             return False
         if enclosing_return_type is None:
-            return True
+            return self._enclosing_function_returns_reference(code, call_start)
         return bool(
             re.search(
                 r"(?<!&)\&\s*$",
                 self._normalize_template_argument_text(enclosing_return_type),
             )
         )
+
+    def _enclosing_function_returns_reference(self, code: str, position: int) -> bool:
+        """Whether the free function around ``position`` returns a reference; ``True`` when there is none."""
+        for function in self._find_non_template_function_definitions(
+            code, self._find_template_declaration_spans(code)
+        ):
+            start, end = function.body_span
+            if start <= position < end:
+                header = code[function.span[0] : start]
+                named = re.search(
+                    rf"(?P<reference>&\s*)?\b{re.escape(function.name)}\s*\(", header
+                )
+                return named is None or named["reference"] is not None
+        return True
 
     def _build_instance_call_rewrite(
         self,
@@ -1192,6 +1208,7 @@ class MetalReferenceAliasMixin:
         self, code: str
     ) -> Dict[str, List[_MetalReceiverDeclaration]]:
         ignored_spans = self._find_comment_and_literal_spans(code)
+        masked = self._mask_comments_and_literals(code)
         ordered_scopes = sorted(
             self._find_lexical_brace_scopes(code),
             key=lambda scope: (scope[0], -scope[1]),
@@ -1224,6 +1241,11 @@ class MetalReferenceAliasMixin:
 
             scope_start, scope_end = (
                 active_scopes[-1] if active_scopes else (0, len(code))
+            )
+            scope_end = min(
+                scope_end,
+                parameter_scope_end(masked, match, ordered_scopes, scope_index)
+                or scope_end,
             )
             raw_type_text = "".join(
                 (

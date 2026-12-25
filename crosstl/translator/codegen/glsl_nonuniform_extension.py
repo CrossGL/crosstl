@@ -38,13 +38,15 @@ _USE = re.compile(r"\bnonuniformEXT\s*\(")
 
 
 _BRANCHES = re.compile(
-    rf"^[ \t]*if [^\n]*\b{NATIVE_INDEX}\b[^\n]*\{{\n(?P<vulkan>.*?)^[ \t]*\}}\n(?P<opengl>.*?)(?=^\}})",
+    rf"^(?P<indent>[ \t]+)if [^\n]*\b{NATIVE_INDEX}\b[^\n]*\{{\n(?P<vulkan>.*?)^(?P=indent)\}}\n"
+    # Up to the end of the block around them.
+    r"(?P<opengl>.*?)(?=^(?!(?P=indent))[ \t]*\})",
     re.M | re.S,
 )
 
 
 def write_nonuniform_branches(code: str) -> str:
-    """Write the two branches of the functions of :mod:`~crosstl.translator.semantics.opengl_nonuniform_elements`."""
+    """Write the two branches of the blocks of :mod:`~crosstl.translator.semantics.opengl_nonuniform_elements`."""
 
     if NATIVE_INDEX not in code:
         return code

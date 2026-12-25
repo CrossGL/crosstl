@@ -6314,7 +6314,7 @@ def test_preprocessor_leaves_unknown_struct_member_calls_unchanged():
                 thread int& element() { return value; }
                 const thread int& element() const { return value; }
             };
-            int inspect(thread const State& state) { return state.element(); }
+            const thread int& inspect(thread const State& state) { return state.element(); }
             """,
             "State",
             "element",

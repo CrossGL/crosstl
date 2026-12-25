@@ -11,8 +11,9 @@ of the element and the path inside it. This module writes the accesses:
   so a store clears and sets its own bits with ``atomicAnd`` and ``atomicOr``.
 
 A buffer whose elements are not 32-bit scalars becomes a buffer of ``uint``, which binds the same memory, and its own
-elements are then read as a view too. Types are laid out by the rules of the source language. As in C, an address must
-be a multiple of the type's alignment.
+elements are then read as a view too. One of 8- or 16-bit scalars keeps them while every view reads the same scalars, as
+``(half4*)halves`` does (:func:`own_elements`): the host then fills it as it would without the view. Types are laid out
+by the rules of the source language. As in C, an address must be a multiple of the type's alignment.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ __all__ = [
     "declare_block_words",
     "declare_words",
     "layout_rules",
+    "own_elements",
     "packs_vectors",
     "spelling",
     "lanes_of",
@@ -373,7 +375,10 @@ class ViewWords:
         text = spelling(shape)
         key = (root, action, text)
         if key not in self.helpers:
-            if action == "store" and kind != "u" and self._writes_parts(shape):
+            if isinstance(kind, _Shape):
+                if not self._consists_of(shape, kind):
+                    raise _WordsNeeded(root)
+            elif action == "store" and kind != "u" and self._writes_parts(shape):
                 raise _WordsNeeded(root)
             base = f"cgl_{action}_{_word(text)}_{root}"
             name, suffix = base, 1
@@ -479,18 +484,37 @@ class ViewWords:
             for key, (_name, text) in self.helpers.items()
         ]
 
+    def _consists_of(self, shape, element):
+        """Whether every scalar of ``shape`` is one like the narrow scalar ``element``."""
+        if shape.form in ("struct", "union"):
+            return False
+        if shape.form == "array":
+            return self._consists_of(shape.element, element)
+        return _scalar_of(shape) == _scalar_of(element)
+
+    def _element_text(self, root, element, offset):
+        """The element of ``root``, which holds the narrow scalar ``element``, at the byte ``at + offset``."""
+        address = f"at + {offset}u" if offset else "at"
+        if self.stride(element) == 1:
+            return f"{root}[{address}]"
+        return f"{root}[({address}) >> 1u]" if offset else f"{root}[at >> 1u]"
+
     def _load_text(self, name, root, kind, shape):
+        own = isinstance(kind, _Shape)
+
         def word(offset):
+            if own:
+                return self._element_text(root, kind, offset)
             if root in self.blocks:
                 index = f"({_index_text(offset)})"
                 return f"{root}[{index} >> 2u][{index} & 3u]"
             return _word_text(root, kind, offset)
 
         if lanes_of(shape) is not None:
-            body = f"return {self._value(shape, 0, word)};"
+            body = f"return {self._value(shape, 0, word, own)};"
         else:
             parts = [
-                f"loaded{path} = {self._value(part, offset, word)};"
+                f"loaded{path} = {self._value(part, offset, word, own)};"
                 for part, offset, path in self._vectors(shape, 0, "")
             ]
             body = f"{spelling(shape)} loaded; {' '.join(parts)} return loaded;"
@@ -510,15 +534,18 @@ class ViewWords:
                     part, offset + index * stride, f"{path}[{index}]"
                 )
 
-    def _value(self, shape, offset, word):
-        """The text of the scalar or vector at ``at + offset``."""
+    def _value(self, shape, offset, word, own=False):
+        """The text of the scalar or vector at ``at + offset``. ``word`` gives the word there, or the scalar itself
+        where the buffer has its ``own`` elements."""
         if lanes_of(shape) != 1:
             lane, stride, lanes = self._parts(shape)
             values = [
-                self._value(lane, offset + index * stride, word)
+                self._value(lane, offset + index * stride, word, own)
                 for index in range(lanes)
             ]
             return f"{spelling(shape)}({', '.join(values)})"
+        if own:
+            return word(offset)
         kind, bits = _scalar_of(shape)
         if bits == 32:
             return word(offset) if kind == "u" else f"{_CAST[kind]}({word(offset)})"
@@ -593,6 +620,12 @@ class ViewWords:
         return any(not whole for _offset, whole, _pieces in self._words(shape))
 
     def _store_text(self, name, root, kind, shape):
+        if isinstance(kind, _Shape):
+            body = " ".join(
+                f"{self._element_text(root, kind, offset)} = {text};"
+                for _kind, _bits, offset, text in self._scalars(shape, 0, "value")
+            )
+            return f"void {name}(uint at, {spelling(shape)} value) {{ {body} }}"
         lines = []
         for offset, whole, pieces in self._words(shape):
             word = f"{root}[{_index_text(offset)}]"
@@ -665,6 +698,22 @@ def word_kind(value_type):
     if scalar is None or scalar.bits != 32 or scalar.lanes != 1:
         return None
     return scalar.kind
+
+
+def own_elements(views, value_type):
+    """The shape of the 8- or 16-bit scalars that ``value_type``, a buffer or an array, holds, or ``None``."""
+    if isinstance(value_type, Buffer):
+        element = value_type.element
+    elif isinstance(value_type, A.ArrayType):
+        element = value_type.element_type
+    else:
+        return None
+    try:
+        shape = views.shape(element)
+    except _ViewError:
+        return None
+    narrow = lanes_of(shape) == 1 and _scalar_of(shape)[1] in (8, 16)
+    return shape if narrow else None
 
 
 def converted(shape_kind, kind, value):

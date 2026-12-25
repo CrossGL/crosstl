@@ -103,9 +103,11 @@ def test_equal_reads_share_a_function(tmp_path):
     assert "u[1].v[2]" in generated
 
 
-def test_desktop_output_keeps_the_index(tmp_path):
+def test_desktop_output_keeps_an_index_that_is_not_marked(tmp_path):
     generated = translate(tmp_path, FRAGMENT, backend="opengl")
-    assert "cgl_element" not in generated
+    # The one with nonuniformEXT is chosen with a loop: see test_opengl_nonuniform_blocks.py.
+    assert generated.count("cgl_element_u(") == 3
+    assert "u[candidate].m" in generated
     assert "u[i.x].l[(i.y + 1)].w[1]" in generated
 
 

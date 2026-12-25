@@ -1,0 +1,1 @@
+GLSL output with several stages in one source compiles with glslang and glslc without a macro from the host for its tessellation and ray generation stages too, and declares ray payloads, hit attributes and task payloads only for the stages that use them.
