@@ -992,14 +992,19 @@ def test_unsupported_half_matrix_constructs_are_refused(tmp_path, target, body, 
     assert raised.value.reason_code == reason
 
 
-def test_half_matrices_in_buffers_and_unshaped_spellings_are_refused(tmp_path):
+def test_half_matrices_in_buffers_are_float_ones(tmp_path):
     source = METAL_KERNEL.replace(
         "uint i [[thread_position_in_grid]]",
         "device half2x2* p [[buffer(2)]], uint i [[thread_position_in_grid]]",
-    ).format(helpers="", body="    o[i] = float(p[0][0][0]);")
-    with pytest.raises(HalfFloatUnsupportedError) as raised:
-        translate(tmp_path, source, "wgsl", ".metal")
-    assert raised.value.reason_code == "matrix-storage"
+    ).format(
+        helpers="", body="    p[1] = p[0] * half(a[i]);\n    o[i] = float(p[0][0][0]);"
+    )
+    wgsl = translate(tmp_path, source, "wgsl", ".metal")
+    assert "p: array<mat2x2<f32>>;" in wgsl
+    assert "p[1] = cgl_half_round2x2((p[0] * cgl_half_round(f32(a[i]))));" in wgsl
+
+
+def test_unshaped_half_matrices_are_refused():
     # ``half3x3`` has three columns in MSL and three rows in HLSL; CrossGL spells half matrices f16matCxR.
     register_default_sources()
     program = SOURCE_REGISTRY.get("cgl").parse(

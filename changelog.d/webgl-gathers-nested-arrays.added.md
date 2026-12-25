@@ -1,0 +1,1 @@
+WebGL output writes texture gathers, with offsets and depth comparisons too, as single samples of the same texels, and arrays of arrays as arrays of structures. WebGL 2 has neither, so such programs were refused.
