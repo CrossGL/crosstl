@@ -25,6 +25,7 @@ from .enum_utils import (
 from .generic_struct_utils import (
     generate_struct_constructor_expression,
 )
+from .hlsl_buffer_block_increments import metal_buffer_block_increment
 from .metal_comparison_signs import (
     metal_sign_matched_comparison_operands,
 )
@@ -255,6 +256,8 @@ class MetalExpressionFormMixin:
             if getattr(expr, "is_postfix", False):
                 return f"int({storage}{operator})"
             return f"int({operator}{storage})"
+        if operator in {"++", "--"}:
+            metal_buffer_block_increment(self, expr.operand)
         operand = self.generate_unary_operand(expr.operand)
         if operator in {"++", "--"}:
             byte_update = self.metal_narrow_integer_update_expression(
