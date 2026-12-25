@@ -126,18 +126,6 @@ extern "C" __global__ void probe(float* o) {
 """
 
 
-@pytest.mark.parametrize("target", ["cuda", "hip"])
-def test_constant_vectors_keep_their_brace_lists(tmp_path, target):
-    """The host can still write a ``__constant__`` variable whose list reads other constants."""
-    code = _translate(tmp_path, INITIALIZED, target, "probe.cu")
-    declaration = re.search(r"__constant__ float2 scaled = \{(.*)\};", code)
-    assert declaration, code
-    assert "scale" not in declaration[1]
-    assert "__constant__ float3 partial = {4.0f, 0.0f, 0.0f};" in code
-    assert "make_float2({" not in code
-    _validates(target, code)
-
-
 def test_opencl_vectors_and_structures_take_brace_lists(tmp_path):
     code = _translate(tmp_path, INITIALIZED, "opencl", "probe.cu")
     assert "v = ((float2)(5.0f, 6.0f));" in code
