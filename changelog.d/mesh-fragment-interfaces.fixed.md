@@ -1,0 +1,1 @@
+OpenGL and Vulkan output of a mesh shader wrote its position to an ordinary output when the fragment shader's input structure contains the vertex structure, as Metal programs nest it, so nothing was drawn. Fragment inputs that a mesh shader writes per primitive now have `perprimitiveEXT`, and GLSL mesh outputs no longer clash with locals, constants or each other.

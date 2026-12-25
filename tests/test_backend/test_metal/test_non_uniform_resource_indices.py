@@ -137,7 +137,8 @@ def test_glsl_keeps_the_non_uniform_qualifier(tmp_path):
     glsl = _translate(tmp_path, PROBE, "opengl")
 
     assert "#extension GL_EXT_nonuniform_qualifier : require" in glsl
-    assert "tex[nonuniformEXT(k)]" in glsl
+    assert "cgl_nonuniform_tex(int(k), " in glsl
+    assert "tex[nonuniformEXT(element)]" in glsl
     assert "tex[1]" in glsl
     if shutil.which("glslangValidator"):
         source = tmp_path / "probe.comp"

@@ -32,10 +32,11 @@ from functools import cached_property
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..stage_utils import normalize_stage_name
+from .argument_buffer_data import _type_names
 from .compute_entry_values import _unique
 from .hub_types import call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, set_child
-from .stage_varyings import explicit_location, literal_int, location_span
+from .stage_varyings import explicit_location, literal_int, location_span, stages
 from .written_stage_inputs import (
     _declared_names,
     _entries,
@@ -77,6 +78,7 @@ _MODIFIERS = frozenset(
         "sample",
         "precise",
         "invariant",
+        "perprimitive",
     }
 )
 
@@ -309,13 +311,24 @@ class _Interfaces:
 
     def release_members(self):
         """Remove the semantics of the structures that were flattened, where no entry point takes them any more."""
+        entries = [
+            getattr(stage, "entry_point", None) for stage in stages(self.program)
+        ]
+        entries += [
+            function
+            for function in getattr(self.program, "functions", None) or []
+            if isinstance(function, A.FunctionNode) and _function_stage(function)
+        ]
+        # A mesh, hull, domain or geometry entry point takes its structures in arrays, patches and streams.
         taken = {
-            getattr(kind, "name", None)
-            for function, _functions, _structs in _entries(self.program)
+            name
+            for function in entries
+            if isinstance(function, A.FunctionNode)
             for kind in [
                 function.return_type,
                 *(parameter.param_type for parameter in function.parameters or []),
             ]
+            for name in _type_names(kind)
         }
         for struct in self.visited.values():
             if struct.name not in taken:

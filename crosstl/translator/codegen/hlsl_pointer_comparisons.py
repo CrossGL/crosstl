@@ -172,6 +172,12 @@ def hlsl_pointer_comparison(codegen, expression, mapped_op):
                 "as an element offset into the buffer",
                 "false",
             )
+        if getattr(other, "operator", None) == "&":
+            return codegen.refuse_lowering(
+                f"generic pointer: {_describe(codegen, pointer)} compared with an "
+                f"address in function '{codegen.current_function_name}'",
+                "false",
+            )
         return codegen.refuse_lowering(
             f"buffer pointer {_describe(codegen, pointer)} compared with a non-pointer "
             f"value in function '{codegen.current_function_name}': an HLSL resource is "
