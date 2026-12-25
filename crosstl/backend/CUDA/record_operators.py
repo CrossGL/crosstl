@@ -1037,6 +1037,11 @@ class _Operators:
                     self.as_value(item, self.cast_type(callee)) for item in arguments
                 ]
             return node
+        if isinstance(callee, FunctionCallNode):
+            # ``Op()(a, b)`` calls an object that has no name.
+            return self.operator(
+                node, "()", {"()": "call"}, [callee, *arguments], unread
+            )
         if not isinstance(callee, MemberAccessNode):
             return node
         receiver = callee.object

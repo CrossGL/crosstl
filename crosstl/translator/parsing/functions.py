@@ -292,8 +292,7 @@ class ParserFunctionMixin:
                 self.eat("COMMA")
             self.eat_type_greater_than()
 
-        name = self.current_token[1]
-        self.eat("IDENTIFIER")
+        name = self.parse_binding_identifier()
         self.eat("COLON")
         param_type = self.parse_resource_parameter_type()
 
