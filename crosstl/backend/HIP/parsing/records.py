@@ -540,7 +540,7 @@ class HipRecordMixin:
             self.skip_post_function_qualifiers()
             marker.struct_method_is_const = self.post_function_const
             marker.body = self.parse_block()
-        except HipSyntaxError:
+        except SyntaxError:
             marker.body = None
             self.pos = start
             self.current_token = self.tokens[self.pos]

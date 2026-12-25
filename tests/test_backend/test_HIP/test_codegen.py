@@ -18545,7 +18545,7 @@ class TestHipCodeGen:
         code = """
         class State {
         public:
-            static constexpr int Value = true ? 3 : 4;
+            static constexpr int Value = computed(3);
         };
         int host() { return State::Value; }
         """

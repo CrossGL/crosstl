@@ -10032,7 +10032,8 @@ class TestCudaCodeGen:
         assert "var weights: array<f32, 4> = {1.0f, 2.0f, 3.0f, 4.0f};" in result
         assert "array<f32, 3> taps;" in result
         assert "array<array<f32, 2>, 2> matrix;" in result
-        assert "array<f32, 4> input" in result
+        # A kernel parameter ``float input[4]`` is a pointer: the host decides how long the buffer is.
+        assert "input: array<f32>" in result
         assert "var local: array<f32, 2> = {1.0f, 2.0f};" in result
 
     def test_designated_initializer_conversion(self):

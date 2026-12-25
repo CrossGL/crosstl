@@ -17,14 +17,27 @@ VALUE_TARGETS = {
 }
 
 
-def kernel_values(tmp_path, source, target, buffers, groups, suffix=".metal"):
-    """The contents of ``buffers``, ``(struct format, values)`` each, after ``groups`` workgroups of ``source``."""
+def kernel_values(
+    tmp_path,
+    source,
+    target,
+    buffers,
+    groups,
+    suffix=".metal",
+    dx_layout=False,
+    **options,
+):
+    """The contents of ``buffers``, ``(struct format, values)`` each, after ``groups`` workgroups of ``source``.
+
+    ``dx_layout`` gives HLSL output's buffers Direct3D's layout, where DXC otherwise takes Vulkan's. ``options`` go to
+    ``crosstl.translate``.
+    """
     from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
     from tools.coverage import execution, validators
 
     path = tmp_path / f"kernel{suffix}"
     path.write_text(source)
-    code = crosstl.translate(str(path), backend=target, format_output=False)
+    code = crosstl.translate(str(path), backend=target, format_output=False, **options)
     tools = ("spirv-as", "dxc", "glslangValidator")
     env = _vulkan_runtime() if all(map(shutil.which, tools)) else None
     if env is None:
@@ -34,5 +47,7 @@ def kernel_values(tmp_path, source, target, buffers, groups, suffix=".metal"):
     language = VALUE_TARGETS[target]
     if language and not validators.available(language):
         pytest.skip(f"needs the {language} compiler")
-    assembly = execution.as_spirv(language, code) if language else code
+    assembly = code
+    if language:
+        assembly = execution.as_spirv(language, code, dx_layout=dx_layout)
     return _run(tmp_path, env, assembly, buffers, groups)

@@ -304,3 +304,41 @@ def test_metal_patch_function_translates_to_hlsl_domain_shader(tmp_path):
     assert '[domain("quad")]' in hlsl
     assert "OutputPatch<ControlPoint, 4>" in hlsl
     assert "SV_DomainLocation" in hlsl
+
+
+UNREAD = """#include <metal_stdlib>
+using namespace metal;
+struct Corner { float4 position [[position]]; float height; };
+[[patch(quad, 4)]] vertex Corner terrain(float2 uv [[position_in_patch]], uint id [[patch_id]],
+                                         constant float2* corners [[buffer(0)]]) {
+    Corner corner;
+    corner.position = float4(corners[id] + uv, 0.0, 1.0);
+    corner.height = uv.x;
+    return corner;
+}
+"""
+
+
+def test_a_patch_function_that_reads_no_control_points_keeps_their_number(tmp_path):
+    # Direct3D compares the numbers of control points of the hull and domain shaders when it creates the pipeline.
+    path = tmp_path / "terrain.metal"
+    path.write_text(UNREAD)
+    hlsl = crosstl.translate(str(path), backend="directx", format_output=False)
+    assert "struct UnreadControlPoint {\n};" in hlsl
+    assert "const OutputPatch<UnreadControlPoint, 4> unread_patch" in hlsl
+    slang = crosstl.translate(str(path), backend="slang", format_output=False)
+    assert "const OutputPatch<UnreadControlPoint, 4> unread_patch" in slang
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert "[[patch(quad, 4)]]" in metal and "UnreadControlPoint" not in metal
+    if shutil.which("dxc"):
+        (tmp_path / "out.hlsl").write_text(hlsl)
+        command = ["dxc", "-T", "ds_6_0", "-E", "DSMain", "out.hlsl"]
+        ran = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+        assert ran.returncode == 0, ran.stderr
+        assert "InputControlPointCount=4" in ran.stdout
+    if shutil.which("slangc"):
+        (tmp_path / "out.slang").write_text(slang)
+        command = ["slangc", "-target", "spirv-asm", "-stage", "domain"]
+        command += ["-entry", "terrain", "out.slang"]
+        ran = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+        assert ran.returncode == 0, ran.stderr

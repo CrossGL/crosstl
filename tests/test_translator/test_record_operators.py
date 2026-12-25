@@ -5,6 +5,7 @@ import pytest
 import crosstl
 from crosstl.backend.CUDA.record_operators import lower_record_operators
 from crosstl.backend.CUDA.record_types import RecordTypes, best_overload
+from crosstl.translator.diagnostics import TranslationDiagnostic
 from tests.kernel_value_helpers import kernel_values
 from tools.coverage import validators
 
@@ -325,3 +326,69 @@ def test_an_ambiguous_conversion_is_refused(tmp_path, suffix):
     )
     with pytest.raises(ValueError, match="several conversion functions|conversion"):
         translate(tmp_path, source, "cgl", suffix)
+
+
+BRACE_LISTS = """
+struct P { float a = 2.0f; float b = 3.0f; };
+struct O { P p; float c; P q; };
+struct V { int n; float x = 4.0f; };
+float sum(P p) { return p.a * 10.0f + p.b; }
+P one() { return {1.0f}; }
+P none() { return P{}; }
+__global__ void k(float* o) {
+  P p = {.b = 5.0f}; P q = P{7.0f}; P r; P s{8.0f}; P t = (P){9.0f};
+  o[0] = sum(p); o[1] = sum(q); o[2] = sum(r); o[3] = sum(s); o[4] = sum(t);
+  O a = {{1.0f}, 6.0f}; O b = {.p = {.a = 1.0f}, .c = 2.0f}; O c = {.p.a = 1.0f};
+  o[5] = sum(a.p) + sum(a.q) + a.c; o[6] = sum(b.p) + b.c + sum(b.q); o[7] = sum(c.p) + c.c + sum(c.q);
+  o[8] = sum({1.0f}); p = {4.0f}; o[9] = sum(p); o[10] = sum(P{}); o[11] = sum(one()) + sum(none());
+  P m[3] = {{1.0f}, P{.b = 1.0f}}; o[12] = sum(m[0]); o[13] = sum(m[1]); o[14] = sum(m[2]);
+  V v = {.n = 3}; V w = V{2}; V u = {}; o[15] = v.n + v.x + w.n + w.x + u.n + u.x;
+  V z = {.x = 1.0f}; o[16] = z.n + z.x; V y = V{.x = 2.0f}; o[17] = y.n + y.x;
+  P d[2]; o[18] = sum(d[0]) + sum(d[1]);
+}
+"""
+
+PARTLY_LISTED = """
+struct W { float3 d; int n[2]; bool f; float x = 4.0f; float2 e; };
+struct C { unsigned char u; W w; float t = 1.0f; };
+float sum(W w) { return w.d.x + w.d.y*2.0f + w.d.z + w.n[0]*3.0f + w.n[1] + (w.f ? 100.0f : 0.0f) + w.x + w.e.y; }
+__global__ void k(float* o) {
+  W a = {.f = true}; o[0] = sum(a);
+  W b = W{.n = {1, 2}}; o[1] = sum(b);
+  C c = {}; o[2] = sum(c.w) + c.t + c.u;
+  C e = {.t = 3.0f}; o[3] = sum(e.w) + e.t + e.u;
+  W g = {}; o[4] = sum(g); W h = {{1.0f, 2.0f, 3.0f}}; o[5] = sum(h);
+}
+"""
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+@pytest.mark.parametrize("target", ["opengl", "vulkan", "wgsl", "directx"])
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # The values that clang++ -std=c++20 computes.
+        (
+            BRACE_LISTS,
+            [25, 73, 23, 83, 93, 42, 38, 36, 13, 43, 23, 36, 13, 21, 23, 17, 1, 2, 46],
+        ),
+        (PARTLY_LISTED, [104, 9, 5, 7, 4, 12]),
+    ],
+    ids=["defaults", "zeros"],
+)
+def test_a_brace_list_leaves_members_to_their_own_values(
+    tmp_path, source, expected, target, suffix
+):
+    buffers = [("f", [float("nan")] * len(expected))]
+    written = kernel_values(tmp_path, source, target, buffers, 1, suffix=f".{suffix}")
+    assert written[0] == expected
+
+
+def test_an_array_whose_list_skips_elements_with_default_values_is_refused(tmp_path):
+    path = tmp_path / "kernel.cu"
+    path.write_text(
+        "struct P { float a = 2.0f; };\n"
+        "__global__ void k(float* o) { P m[2] = {[1] = {1.0f}}; o[0] = m[0].a; }\n"
+    )
+    with pytest.raises(TranslationDiagnostic, match="have default values"):
+        crosstl.translate(str(path), backend="opengl", format_output=False)
