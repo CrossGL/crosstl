@@ -136,6 +136,40 @@ def test_each_pixel_of_an_hlsl_shader_reads_its_own_texture(tmp_path, name):
     assert _draw(code) == EXPECTED
 
 
+METAL = """
+#include <metal_stdlib>
+using namespace metal;
+fragment float4 pixel(float4 p [[position]], array<texture2d<float>, 4> textures [[texture(1)]],
+                      sampler state [[sampler(0)]]) {
+    int k = int(p.x) & 3;
+    VALUE
+}
+"""
+
+
+def test_each_pixel_of_a_metal_shader_reads_its_own_texture(tmp_path):
+    value = "return 1 + textures[k].sample(state, p.xy / 8.0).x;"
+    code = _translate(tmp_path, METAL.replace("VALUE", value), "metal")
+    _compile(tmp_path, code)
+    assert _draw(code) == EXPECTED
+
+
+def test_the_counter_of_a_loop_stays_an_index(tmp_path):
+    value = """float sum = k;
+    for (int n = 0; n < 4; n++) sum += textures[3 - n].sample(state, p.xy / 8.0, level(0)).x;
+    return sum;"""
+    code = _translate(tmp_path, METAL.replace("VALUE", value), "metal")
+    assert "cgl_nonuniform" not in code
+    changed = value.replace(
+        "return", "for (int n = 0; n < 4; n++) { n += k; VALUE } return"
+    )
+    read = "sum += textures[n & 3].sample(state, p.xy / 8.0, level(0)).x;"
+    code = _translate(
+        tmp_path, METAL.replace("VALUE", changed.replace("VALUE", read)), "metal"
+    )
+    assert "cgl_nonuniform_textures" in code
+
+
 def test_an_implicit_sample_takes_its_gradients_before_the_loop(tmp_path):
     source = GLSL.replace("SIZE", "4").replace("VALUE", CASES["bias"])
     code = _translate(tmp_path, source)

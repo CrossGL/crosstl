@@ -25,19 +25,29 @@ without such a form is made for every element. An index past the end reads zero 
 writes the two branches (:mod:`crosstl.translator.codegen.glsl_nonuniform_extension`), and there an array whose
 length the generator chooses gets its ``length()`` as the end of the loop.
 
+Metal marks no index, so its reader marks each one. An index of literals and counters of enclosing ``for`` loops is the
+same for every invocation that reads with it, and stays; the loop would otherwise go through the array for each step.
+
 A call with an operand whose type is not known, or with two marked elements, keeps its marked indices.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
-from .hub_types import call_name
+from .annotate import _counter_step, _writes
+from .hub_types import call_name, iter_functions
 from .implicit_lod import IMPLICIT_FORM_NAMES
 from .non_uniform_indices import NON_UNIFORM_INDEX_FUNCTIONS
 from .rewrite import clone
+from .scoped_walk import parameter_type
 from .webgl_sampler_arrays import ElementCalls, array_size
 from .webgl_unsized_arrays import texture_array_sizes
-from .wgsl_resource_arrays import _GRADIENT_FORMS, ArrayElementCalls
+from .wgsl_resource_arrays import (
+    _GRADIENT_FORMS,
+    ArrayElementCalls,
+    _is_resource,
+    declare_entry_parameters,
+)
 
 __all__ = [
     "ARRAY_LENGTH",
@@ -63,11 +73,73 @@ def _is_marked(index):
     )
 
 
+def _uniform_indices(node, counters):
+    """The marked indices in ``node`` of literals and ``counters``, which have one value in each step of their loops."""
+    if isinstance(node, A.ForNode):
+        counter, _step, _update = _counter_step(node.update)
+        written = counter is None or _writes(node.body, counter)
+        if not written and _starts_with_literal(node.init, counter):
+            counters = counters | {counter}
+    if _is_marked(node):
+        names = {
+            item.name
+            for item in node.arguments[0].walk()
+            if isinstance(item, A.IdentifierNode)
+        }
+        plain = all(
+            isinstance(
+                item, (A.LiteralNode, A.BinaryOpNode, A.UnaryOpNode, A.IdentifierNode)
+            )
+            for item in node.arguments[0].walk()
+            if isinstance(item, A.ExpressionNode)
+        )
+        if plain and names <= counters:
+            yield node
+        return
+    for child in node.child_nodes():
+        yield from _uniform_indices(child, counters)
+
+
+def _starts_with_literal(init, counter):
+    if isinstance(init, A.VariableNode):
+        name, value = init.name, init.initial_value
+    else:
+        node = getattr(init, "expression", init)
+        if not isinstance(node, A.AssignmentNode) or node.operator != "=":
+            return False
+        name, value = getattr(node.target, "name", None), node.value
+    return name == counter and isinstance(value, A.LiteralNode)
+
+
+def _marked_parameters(entry):
+    """The textures and samplers of an entry point that reads an element of one with a marked index, as Metal's do."""
+    resources = [
+        parameter
+        for parameter in entry.parameters or []
+        if _is_resource(parameter_type(parameter))
+    ]
+    arrays = {
+        parameter.name
+        for parameter in resources
+        if isinstance(parameter_type(parameter), A.ArrayType)
+    }
+    calls = _marked_arrays(entry) if arrays else set()
+    return resources if arrays & calls else []
+
+
 class _Calls(ArrayElementCalls):
     """The calls that read an element with a marked index, each moved to a function."""
 
     prefix = NONUNIFORM_HELPER_PREFIX
     mark = "opengl_nonuniform_elements"
+
+    def __init__(self, program):
+        super().__init__(program)
+        self.uniform = {
+            id(node)
+            for function in iter_functions(program)
+            for node in _uniform_indices(function.body, frozenset())
+        }
 
     def dynamic_argument(self, node):
         if not isinstance(node, A.FunctionCallNode) or call_name(node) in self.taken:
@@ -78,6 +150,7 @@ class _Calls(ArrayElementCalls):
                 isinstance(argument, A.ArrayAccessNode)
                 and isinstance(argument.array_expr, A.IdentifierNode)
                 and _is_marked(argument.index_expr)
+                and id(argument.index_expr) not in self.uniform
             ):
                 declared = self.scope.node_type(argument.array_expr)
                 if isinstance(declared, A.ArrayType) and self.is_resource(
@@ -203,6 +276,7 @@ def select_nonuniform_elements(program, target) -> None:
     marked = _marked_arrays(program)
     if not marked:
         return
+    declare_entry_parameters(program, _marked_parameters)
     # The loop hides the range of the index from the generator, which would size the array by it.
     unsized, sizes, _unbounded = texture_array_sizes(program, target, marked)
     for name in marked & sizes.keys():
