@@ -25,7 +25,7 @@ _GENERIC = re.compile(
 
 
 def glam_spelling(code: str) -> str:
-    """``code`` with every generator vector and matrix type written as glam's type; refuses one glam lacks."""
+    """``code`` with every generator vector and matrix type written as glam's type; refuses a scalar glam lacks."""
 
     def replace(match: re.Match[str]) -> str:
         kind, shape, scalar = match["kind"], match["shape"], match["scalar"]
@@ -38,10 +38,10 @@ def glam_spelling(code: str) -> str:
                 )
         else:
             prefix = _MATRIX_PREFIXES.get(scalar)
-            if prefix is None or "x" in shape:
+            if prefix is None:
                 raise RustRefusal(
                     f"type: glam has no {shape} matrix of {scalar} (Mat{shape}<{scalar}>); rust-gpu shaders have "
-                    "square f32 and f64 matrices"
+                    "f32 and f64 matrices"
                 )
         return f"{prefix}{kind}{shape}"
 

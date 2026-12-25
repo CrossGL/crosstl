@@ -18,13 +18,9 @@ class RustResourceCallMixin:
     def generate_ray_tracing_op_expression(self, expr):
         operation = getattr(expr, "operation", "")
         if operation in self.user_function_names:
-            args = ", ".join(
-                self.generate_user_function_call_args(
-                    operation,
-                    getattr(expr, "arguments", []),
-                )
+            return self.rust_user_function_call(
+                operation, operation, getattr(expr, "arguments", [])
             )
-            return f"{self.rust_callable_name(operation)}({args})"
 
         return self.generate_ray_tracing_call_expression(
             operation,
