@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..aggregate_equality import lower_aggregate_equality
+from ..atomic_fences import lower_atomic_fences
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
@@ -88,5 +89,6 @@ def run(program, report, entry_point=None) -> None:
     lower_float_bit_atomics(program, report.target)
     canonicalize_atomic_calls(program, report.target)
     lower_weak_compare_exchange(program, report.target)
+    lower_atomic_fences(program, report.target)
     hlsl_out_argument_atomics(program, report.target)
     copy_output_arguments(program, report.target)

@@ -57,6 +57,8 @@ class MojoMathHelperMixin:
             return (
                 "def power(a: Float32, b: Float32) -> Float32:\n"
                 "    return pow(a, b)\n\n"
+                "def power(a: Float64, b: Float64) -> Float64:\n"
+                "    return pow(a, b)\n\n"
                 "def power(a: SIMD[DType.float32, 2], b: SIMD[DType.float32, 2]) -> SIMD[DType.float32, 2]:\n"
                 "    return SIMD[DType.float32, 2](pow(a[0], b[0]), pow(a[1], b[1]))\n\n"
                 "def power(a: SIMD[DType.float32, 4], b: SIMD[DType.float32, 4]) -> SIMD[DType.float32, 4]:\n"

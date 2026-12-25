@@ -119,12 +119,22 @@ class MojoArithmeticConversionMixin:
         """The operand code of a scalar binary operation, each converted to the operands' common type."""
         dtypes = self.mojo_binary_operand_dtypes(expr, op)
         if dtypes is None:
+            if op in _SHIFT_OPERATORS:
+                right_code = self.mojo_shift_count(expr, right_code)
             return left_code, right_code
         left, right, common = dtypes
         return (
             self.mojo_converted_operand(expr.left, left, common, left_code),
             self.mojo_converted_operand(expr.right, right, common, right_code),
         )
+
+    def mojo_shift_count(self, expr, code):
+        """The count of a vector shift with the element type of the value, which ``SIMD.__lshift__`` takes."""
+        value = self.vector_type_info(self.expression_result_type(expr.left))
+        count = self.vector_type_info(self.expression_result_type(expr.right))
+        if value is None or count is None or value[0] == count[0]:
+            return code
+        return f"({code}).cast[{value[0]}]()"
 
     def mojo_converted_conditional_branches(self, expr, target_type):
         """The code of the numeric scalar operands of ``c ? a : b``, both of one type, or ``None`` for other operands.

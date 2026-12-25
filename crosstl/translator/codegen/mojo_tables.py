@@ -699,6 +699,10 @@ MOJO_SCALAR_ATOMIC_TYPES = {
     "u32",
     "i64",
     "u64",
+    "int64_t",
+    "uint64_t",
+    "int64",
+    "uint64",
 }
 MOJO_TYPED_BUFFER_RESOURCE_TYPES = {
     "Buffer",

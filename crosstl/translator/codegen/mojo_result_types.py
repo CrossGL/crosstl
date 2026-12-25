@@ -19,6 +19,7 @@ from .generic_function_utils import (
     generic_function_call_name,
     numeric_trait_method_result_type,
 )
+from .mojo_bit_functions import MOJO_BIT_FUNCTIONS
 from .mojo_min_max import mojo_min_max_result_type
 from .mojo_numeric_functions import mojo_numeric_function_result_type
 from .mojo_tables import (
@@ -332,6 +333,9 @@ class MojoResultTypeMixin:
             numeric_type = mojo_numeric_function_result_type(self, func_name, expr.args)
             if numeric_type is not None:
                 return numeric_type
+            if func_name in MOJO_BIT_FUNCTIONS and len(expr.args) == 1:
+                if not self.is_user_defined_function(func_name):
+                    return self.bit_function_result_type(func_name, expr.args[0])
             if (
                 func_name in _PER_LANE_SAME_TYPE_BUILTINS
                 and expr.args
@@ -412,6 +416,14 @@ class MojoResultTypeMixin:
                 return self.texture_result_type_name(resource_type)
             return "vec4"
         return UNHANDLED
+
+    def bit_function_result_type(self, func_name, operand):
+        """``bitfieldReverse`` keeps the type of its operand, and the counts and positions are ``int`` values."""
+        operand_type = self.expression_result_type(operand)
+        if func_name == "bitfieldReverse":
+            return operand_type
+        vector = self.vector_type_info(operand_type)
+        return "int" if vector is None else f"ivec{vector[1]}"
 
     def per_lane_builtin_result_type(self, args):
         """The type of a per-lane built-in call: its first vector operand's type, else its first operand's."""

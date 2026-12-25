@@ -1,0 +1,1 @@
+CUDA and HIP programs that call `erff`, `erfcf`, `cbrtf`, `expm1f`, `log1pf`, `hypotf`, `lgammaf`, `tgammaf`, `remainderf`, `logbf`, `nanf` or the Bessel functions `j0f`, `j1f`, `y0f` and `y1f` translate to every target. `expm1` and `log1p` of double-precision values work in GLSL, HLSL, SPIR-V, Slang and Rust.

@@ -25,6 +25,7 @@ from .mojo_exact_lookups import (
 from .mojo_shared_memory import pointee_type_text
 from .mojo_tables import (
     MOJO_DTYPE_INFO,
+    MOJO_MATH_HELPERS,
     MOJO_MATRIX_TYPES,
     MOJO_RESOURCE_TYPE_MAPPING,
     MOJO_VECTOR_ARITHMETIC_OPS,
@@ -309,7 +310,8 @@ class MojoValueMixin:
     def mojo_reserved_identifiers(self):
         # A lone '_' is Mojo's discard pattern, so it cannot name an argument or a value, and an argument convention
         # (read, mut, out, ref, var, deinit) cannot name an argument.
-        return {
+        # A local variable would hide a helper function of the same name.
+        return MOJO_MATH_HELPERS | {
             "_",
             "False",
             "None",

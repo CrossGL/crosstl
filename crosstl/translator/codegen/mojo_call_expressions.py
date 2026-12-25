@@ -1,5 +1,7 @@
 """Mojo rendering of CrossGL function-call expressions."""
 
+import re
+
 from ..ast import (
     MemberAccessNode,
 )
@@ -66,6 +68,13 @@ class MojoCallExpressionMixin:
             callee = func_expr
         else:
             callee = self.generate_expression(func_expr)
+            nested = re.fullmatch(r"([A-Za-z_]\w*)((?:\[\d+\])+)", str(callee))
+            if nested is not None:
+                # ``float[2][3](...)`` has two elements of type ``float[3]``; a type name puts the outer extent last.
+                extents = "".join(reversed(re.findall(r"\[\d+\]", nested[2])))
+                return self.generate_mojo_array_constructor_call(
+                    nested[1] + extents, expr.args
+                )
 
         if func_name in SHADER_CLOCK_BUILTINS and not self.is_user_defined_function(
             func_name
@@ -304,7 +313,10 @@ class MojoCallExpressionMixin:
             )
 
         args = ", ".join(self.generate_expression(arg) for arg in expr.args)
-        call_name = self.mojo_identifier(func_name) if func_name is not None else callee
+        if func_name is None or func_name in MOJO_MATH_HELPERS:
+            call_name = callee if func_name is None else func_name
+        else:
+            call_name = self.mojo_identifier(func_name)
         return f"{call_name}({args})"
 
     def generate_mojo_array_constructor_call(self, type_name, args):

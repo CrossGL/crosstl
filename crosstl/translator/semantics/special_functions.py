@@ -124,7 +124,105 @@ _ARC_SINE = [
 ]
 
 # The functions the definitions share: name -> CrossGL source. ``{p}`` is the prefix of the helpers.
+_BESSEL = {
+    "j0": [
+        0.015625,
+        -0.0004340274027,
+        6.781336651e-06,
+        -6.766792637e-08,
+        4.406567611e-10,
+    ],
+    "j1": [
+        -0.0625,
+        0.002604163717,
+        -5.425018026e-05,
+        6.765053513e-07,
+        -5.267847047e-09,
+    ],
+    "y0": [
+        -0.07380429655,
+        0.1776059866,
+        -0.01607389189,
+        0.0005385217373,
+        -9.45570082e-06,
+        9.472469031e-08,
+    ],
+    "y1": [
+        -0.1960570961,
+        0.05434868485,
+        -0.002955299802,
+        7.163669943e-05,
+        -9.897676136e-07,
+        8.27793567e-09,
+    ],
+}
+# Modulus times ``sqrt(x)`` and phase over ``1 / x`` of the Bessel functions of order 0 and 1 from 2 on, as
+# polynomials of ``1 / (x * x)``, and the phase at infinity.
+_BESSEL_WAVES = (
+    (
+        [
+            0.7978844643,
+            -0.04982286692,
+            0.07866109908,
+            -0.2845540941,
+            1.03109169,
+            -2.411645889,
+            2.474870205,
+        ],
+        [
+            -0.1249979362,
+            0.06469433755,
+            -0.1841762811,
+            0.8049365878,
+            -2.968299627,
+            6.707051754,
+            -6.578240871,
+        ],
+        -0.7853981634,
+    ),
+    (
+        [
+            0.7978847027,
+            0.1495426446,
+            -0.1490209252,
+            0.4470914304,
+            -1.515759587,
+            3.45217514,
+            -3.497252464,
+        ],
+        [
+            0.3749971688,
+            -0.1635028422,
+            0.3366927505,
+            -1.270537496,
+            4.432868958,
+            -9.779348373,
+            9.473611832,
+        ],
+        -2.3561944902,
+    ),
+)
+
+
+def _bessel_wave(order):
+    """The Bessel function of the first or second kind for ``x >= 2``, from its modulus and phase."""
+    modulus, phase, turn = _BESSEL_WAVES[order]
+    return f"""float {{p}}bessel_wave{order}(float x, bool second) {{
+    float r = 1.0 / x;
+    float w = r * r;
+    float turn = r * {_polynomial("w", phase)} - {-turn!r};
+    float a = __cgl_libm_sin(x);
+    float b = __cgl_libm_cos(x);
+    float s = __cgl_libm_sin(turn);
+    float c = __cgl_libm_cos(turn);
+    float wave = second ? a * c + b * s : b * c - a * s;
+    return sqrt(r) * {_polynomial("w", modulus)} * wave;
+}}"""
+
+
 CORE_FUNCTIONS = {
+    "bessel_wave0": _bessel_wave(0),
+    "bessel_wave1": _bessel_wave(1),
     # exp(x), scaled in two steps, so that a subnormal result rounds once.
     "exponential": (
         f"""float {{p}}exponential(float x) {{
@@ -205,6 +303,83 @@ _NAN = "uintBitsToFloat(0x7FC00000u)"
 _SIGN = "(floatBitsToUint(x) & 0x80000000u)"
 # Function -> (the kinds of ``T``, the result type, the parameters, the body), as in :mod:`.builtin_definitions`.
 SPECIAL_FUNCTIONS = {
+    "j0": (
+        _F,
+        "T",
+        "T x",
+        f"""
+    float a = uintBitsToFloat(floatBitsToUint(x) & 0x7FFFFFFFu);
+    if (floatBitsToUint(a) >= 0x7F800000u) {{
+        return floatBitsToUint(a) == 0x7F800000u ? 0.0 : {_NAN};
+    }}
+    float q = a * a;
+    return a < 2.0 ? 1.0 - q * (0.25 - q * {_polynomial("q", _BESSEL["j0"])}) : {{p}}bessel_wave0(a, false);""",
+    ),
+    "j1": (
+        _F,
+        "T",
+        "T x",
+        f"""
+    float a = uintBitsToFloat(floatBitsToUint(x) & 0x7FFFFFFFu);
+    if (floatBitsToUint(a) >= 0x7F800000u) {{
+        return floatBitsToUint(a) == 0x7F800000u ? 0.0 : {_NAN};
+    }}
+    float q = a * a;
+    float value = a < 2.0 ? a * (0.5 + q * {_polynomial("q", _BESSEL["j1"])}) : {{p}}bessel_wave1(a, false);
+    return uintBitsToFloat(floatBitsToUint(value) ^ {_SIGN});""",
+    ),
+    "y0": (
+        _F,
+        "T",
+        "T x",
+        f"""
+    uint size = floatBitsToUint(x);
+    if (size == 0u || size == 0x80000000u) {{
+        return -{_INFINITY};
+    }}
+    if (size >= 0x7F800000u) {{
+        return size == 0x7F800000u ? 0.0 : {_NAN};
+    }}
+    if (x >= 2.0) {{
+        return {{p}}bessel_wave0(x, true);
+    }}
+    float q = x * x;
+    float first = 1.0 - q * (0.25 - q * {_polynomial("q", _BESSEL["j0"])});
+    return 0.6366197724 * log(x) * first + {_polynomial("q", _BESSEL["y0"])};""",
+    ),
+    "y1": (
+        _F,
+        "T",
+        "T x",
+        f"""
+    uint size = floatBitsToUint(x);
+    if (size == 0u || size == 0x80000000u) {{
+        return -{_INFINITY};
+    }}
+    if (size >= 0x7F800000u) {{
+        return size == 0x7F800000u ? 0.0 : {_NAN};
+    }}
+    if (x >= 2.0) {{
+        return {{p}}bessel_wave1(x, true);
+    }}
+    float q = x * x;
+    float first = x * (0.5 + q * {_polynomial("q", _BESSEL["j1"])});
+    return 0.6366197724 * (log(x) * first - 1.0 / x) + x * {_polynomial("q", _BESSEL["y1"])};""",
+    ),
+    "logb": (
+        _F,
+        "T",
+        "T x",
+        f"""
+    uint size = floatBitsToUint(x) & 0x7FFFFFFFu;
+    if (size >= 0x7F800000u) {{
+        return size == 0x7F800000u ? {_INFINITY} : {_NAN};
+    }}
+    if (size == 0u) {{
+        return -{_INFINITY};
+    }}
+    return size < 0x00800000u ? float(int(floatBitsToUint(float(size)) >> 23u) - 276) : float(int(size >> 23u) - 127);""",
+    ),
     "cbrt": (
         _F,
         "T",

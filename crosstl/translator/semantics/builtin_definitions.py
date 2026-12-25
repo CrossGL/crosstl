@@ -46,7 +46,8 @@ from .hub_types import (
 )
 from .integer_types import replace_call
 from .metal_packed_colors import METAL_PACKS, metal_pack_definition
-from .rewrite import call, clone
+from .rewrite import _iter_subtree_nodes, call, clone
+from .rule_table import LIBM_INTRINSICS
 from .scoped_walk import ScopedWalker
 from .special_functions import CORE_FUNCTIONS, SPECIAL_FUNCTIONS
 from .wide_bit_casts import WIDE_BIT_CASTS
@@ -69,7 +70,8 @@ _RELATIONS = "lessThan lessThanEqual greaterThan greaterThanEqual equal notEqual
 # Metal has these alone, and Metal and Slang the three-operand functions.
 _METAL = f"distance_squared length_squared signbit {' '.join(METAL_PACKS)}"
 _THREE = "min3 max3 median3 fmin3 fmax3 fmedian3 divide"
-_SPECIAL = "cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder"
+_SPECIAL = "cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder logb"
+_BESSEL = "j0 j1 y0 y1"
 _LONG_BITS = "doubleBitsToLong longBitsToDouble"
 _WORD_PAIRS = "packDouble2x32 unpackDouble2x32"
 _ARC = "asinpi acospi atanpi atan2pi"
@@ -87,28 +89,34 @@ MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
     "opencl": _names(
-        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos"
+        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos {_BESSEL}"
     ),
     "rust": _names(
         f"{_THREE} {_LONG_BITS_VECTORS} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
-        f"fmin fmax tanpi {_ARC} {_SPECIAL}"
+        f"fmin fmax tanpi {_ARC} {_SPECIAL} {_BESSEL}"
     ),
-    "slang": _names(f"{_LONG_BITS} sinpi cospi tanpi {_ARC} {_EXTENDED} {_SPECIAL}"),
-    "wgsl": _names(f"{_THREE} rcp rint mad sincos tanpi {_ARC} {_EXTENDED} {_SPECIAL}"),
+    "slang": _names(
+        f"{_LONG_BITS} sinpi cospi tanpi {_ARC} {_EXTENDED} {_SPECIAL} {_BESSEL}"
+    ),
+    "wgsl": _names(
+        f"{_THREE} rcp rint mad sincos tanpi {_ARC} {_EXTENDED} {_SPECIAL} {_BESSEL}"
+    ),
     "vulkan": _names(
-        f"{_THREE} {_LONG_BITS} rcp rint mad sincos tanpi {_ARC} {_SPECIAL}"
+        f"{_THREE} {_LONG_BITS} rcp rint mad sincos tanpi {_ARC} {_SPECIAL} {_BESSEL}"
     ),
     "opengl": _names(
-        f"{_THREE} {_HALF_CASTS} {_LONG_BITS} sincos tanpi {_ARC} {_SPECIAL}"
+        f"{_THREE} {_HALF_CASTS} {_LONG_BITS} sincos tanpi {_ARC} {_SPECIAL} {_BESSEL}"
     ),
-    "directx": _names(f"{_THREE} {_LONG_BITS} tanpi {_ARC} {_SPECIAL}"),
-    "metal": _names(f"rcp mad {_ARC} {_SPECIAL}"),
+    "directx": _names(f"{_THREE} {_LONG_BITS} tanpi {_ARC} {_SPECIAL} {_BESSEL}"),
+    "metal": _names(f"rcp mad {_ARC} {_SPECIAL} {_BESSEL}"),
     "mojo": _names(
         f"{_THREE} sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
-        f"sincos smoothstep.v mix.b tanpi {_ARC} {_WORD_PAIRS}"
+        f"sincos smoothstep.v mix.b tanpi {_ARC} {_WORD_PAIRS} {_SPECIAL} {_BESSEL}"
     ),
 }
 
+for _target in ("mojo", "opencl", "rust"):
+    MISSING[_target] |= {"fabs"}
 for _target in MISSING:
     if _target != "metal":
         MISSING[_target] |= _names(_METAL)
@@ -724,7 +732,11 @@ class _Calls(ScopedWalker):
             f"{name}.v" in self.missing and any(value.lanes > 1 for value in types)
         ):
             return
-        if name in _PACK_NAMES:
+        if name == "fabs":
+            # C's name of the floating-point absolute value, which these targets have under CrossGL's.
+            if len(types) == 1 and types[0].kind == "f":
+                node.function = A.IdentifierNode("abs")
+        elif name in _PACK_NAMES:
             self._write_pack(node, name, arguments, types)
         elif name in WIDE_BIT_CASTS:
             operand, result, spelling, parameter, body = WIDE_BIT_CASTS[name]
@@ -892,6 +904,10 @@ def define_builtin_functions(program, target) -> int:
         if name not in names:
             function = clone(parsed_function(text))
             function.annotations[HELPER_MARK] = _MARK
+            for node in _iter_subtree_nodes(function):
+                if call_name(node) in LIBM_INTRINSICS:
+                    # Helpers are not annotated again, and these compute in binary32 only.
+                    node.annotations["cgl_rule_type"] = HubType("f", 32)
             added.append(function)
     program_functions[0:0] = added
     return len(added)
