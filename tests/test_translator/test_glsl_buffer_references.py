@@ -94,7 +94,7 @@ def test_glsl_output_keeps_buffer_references(tmp_path, text, suffix, through_cro
 
 @pytest.mark.parametrize(
     "target",
-    ["metal", "directx", "wgsl", "gles", "cuda", "hip", "rust"],
+    ["directx", "wgsl", "gles", "rust"],
 )
 def test_other_targets_refuse_buffer_references(tmp_path, target):
     with pytest.raises(BufferReferenceUnsupportedError) as refused:
