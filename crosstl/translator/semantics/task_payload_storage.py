@@ -2,8 +2,8 @@
 
 An HLSL amplification shader, and the CrossGL the HLSL importer writes for it, declares its payload as
 ``groupshared`` storage at module scope and passes it to ``DispatchMesh(x, y, z, payload)`` (HLSL shader model 6.5).
-GLSL and SPIR-V declare a task payload in its own storage class instead, ``taskPayloadSharedEXT`` and
-``TaskPayloadWorkgroupEXT``, which the invocations of a task workgroup share and which ``EmitMeshTasksEXT`` hands
+GLSL, SPIR-V and WGSL declare a task payload in its own storage class instead, ``taskPayloadSharedEXT``,
+``TaskPayloadWorkgroupEXT`` and ``task_payload``, which the invocations of a task workgroup share and which ``EmitMeshTasksEXT`` hands
 to the mesh workgroups it launches (GL_EXT_mesh_shader, SPV_EXT_mesh_shader). The GLSL and SPIR-V emitters declare a
 payload in that storage when it is a local of the task entry (:mod:`..codegen.task_payload_variables`) or carries
 the ``taskPayloadSharedEXT`` attribute, as the GLSL importer writes it; a module-scope ``groupshared`` payload was
@@ -27,7 +27,7 @@ from .stage_varyings import stages as _stages
 
 __all__ = ["declare_task_payload_storage"]
 
-_TARGETS = GLSL_TARGETS | SPIRV_TARGETS | {"rust"}
+_TARGETS = GLSL_TARGETS | SPIRV_TARGETS | {"rust", "wgsl", "webgpu"}
 _SHARED = frozenset({"groupshared", "shared"})
 _TASK_STAGES = frozenset({"task", "amplification", "object"})
 

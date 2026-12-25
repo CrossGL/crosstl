@@ -4,8 +4,7 @@
 generators, although each target can express them: HLSL ``InterlockedMax``/``InterlockedMin`` on
 ``RWStructuredBuffer<uint64_t>`` (shader model 6.6) and SPIR-V ``OpAtomicUMax``/``OpAtomicUMin``
 on a 64-bit integer with the ``Int64Atomics`` capability. GLSL and Metal already lower the same
-calls (``GL_NV_shader_atomic_int64`` and ``atomic_max_explicit`` on ``atomic_ulong``); the other
-64-bit atomic operations and signed 64-bit targets stay refused here.
+calls (``GL_NV_shader_atomic_int64`` and ``atomic_max_explicit`` on ``atomic_ulong``).
 """
 
 from __future__ import annotations
@@ -15,11 +14,7 @@ import shutil
 import subprocess
 import textwrap
 
-import pytest
-
 import crosstl
-from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
-from crosstl.translator.refusals import DirectXRefusal
 
 CROSSGL = textwrap.dedent("""\
     shader Max64 {
@@ -144,33 +139,24 @@ def test_spirv_wide_atomic_result_is_the_original_value(tmp_path):
     _spirv_val(tmp_path, spirv)
 
 
-@pytest.mark.parametrize(
-    ("replacement", "backend", "error"),
-    [
-        (
-            "atomicAdd(result[0], uint64_t(values[i]));",
-            "directx",
-            DirectXRefusal,
-        ),
-        (
-            "atomicAdd(result[0], uint64_t(values[i]));",
-            "vulkan",
-            SpirvLoweringRefused,
-        ),
-    ],
-)
-def test_other_wide_atomics_stay_refused(tmp_path, replacement, backend, error):
-    source = CROSSGL.replace("atomicMax(result[0], uint64_t(values[i]));", replacement)
-    with pytest.raises(error, match="atomicAdd"):
-        _translate(tmp_path, source, backend)
+def test_wide_atomic_add_is_written(tmp_path):
+    source = CROSSGL.replace("atomicMax(", "atomicAdd(")
+
+    assert "InterlockedAdd(result[0], uint64_t(values[i]));" in _translate(
+        tmp_path, source, "directx"
+    )
+    spirv = _translate(tmp_path, source, "vulkan")
+    assert "OpAtomicIAdd" in spirv
+    _spirv_val(tmp_path, spirv)
 
 
-@pytest.mark.parametrize(
-    ("backend", "error"),
-    [("directx", DirectXRefusal), ("vulkan", SpirvLoweringRefused)],
-)
-def test_signed_wide_atomic_max_stays_refused(tmp_path, backend, error):
+def test_signed_wide_atomic_max_compares_signed_values(tmp_path):
     source = CROSSGL.replace("buffer uint64_t* result;", "buffer int64_t* result;")
     source = source.replace("uint64_t(values[i])", "int64_t(values[i])")
-    with pytest.raises(error, match="atomicMax"):
-        _translate(tmp_path, source, backend)
+
+    assert "InterlockedMax(result[0], int64_t(values[i]));" in _translate(
+        tmp_path, source, "directx"
+    )
+    spirv = _translate(tmp_path, source, "vulkan")
+    assert "OpAtomicSMax" in spirv
+    _spirv_val(tmp_path, spirv)

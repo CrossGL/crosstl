@@ -9,6 +9,10 @@ from ..import_exact_lookups import (
     constant_or_literal,
     keyword_safe_identifier,
 )
+from ..integer_signedness_import import (
+    spirv_integer_binary_expression,
+    spirv_integer_conversion_expression,
+)
 from ..matrix_order_import import ROW_MAJOR_ATTRIBUTE, stored_rows
 from ..ray_tracing_import import (
     SpirvInstructionUnsupportedError,
@@ -489,7 +493,7 @@ class VulkanGlobalMixin:
                     ]
                 members.append(member_node)
 
-            if members:
+            if members or not type_info.get("member_types"):
                 signature = (
                     type_info["name"],
                     tuple((member.vtype, member.name) for member in members),
@@ -648,13 +652,26 @@ class VulkanGlobalMixin:
     @staticmethod
     def spirv_name_struct_constants(constants, types):
         """Name the struct constructors of constant composites after their now-registered struct types."""
-        for value in constants.values():
+        waiting = list(constants.values())
+        while waiting:
+            value = waiting.pop()
             type_id = getattr(value, "spirv_struct_type_id", None)
-            if isinstance(value, FunctionCallNode) and type_id is not None:
-                value.name = types[type_id]["name"]
+            if isinstance(value, FunctionCallNode):
+                if type_id is not None:
+                    value.name = types[type_id]["name"]
+                waiting.extend(value.args)
+            elif isinstance(value, InitializerListNode):
+                waiting.extend(value.elements)
 
     def spirv_spec_constant_op_expression(
-        self, operation, operands, names, constants, types
+        self,
+        operation,
+        operands,
+        names,
+        constants,
+        types,
+        result_type_id=None,
+        constant_types=None,
     ):
         if (
             operation in {
@@ -672,7 +689,31 @@ class VulkanGlobalMixin:
             self.spirv_constant_operand_expression(operand, names, constants)
             for operand in operands
         ]
+        operand_types = [(constant_types or {}).get(operand) for operand in operands]
+        if operation in {"SConvert", "UConvert", "FConvert"} and len(args) == 1:
+            return spirv_integer_conversion_expression(
+                operation,
+                result_type_id,
+                args[0],
+                operand_types[0],
+                types,
+                self.spirv_vector_type_name,
+            ) or FunctionCallNode(
+                self.spirv_type_name(result_type_id, types) or result_type_id, args
+            )
         if operation in self.SPIRV_SPEC_CONSTANT_BINARY_OPS and len(args) == 2:
+            signed = spirv_integer_binary_expression(
+                operation,
+                result_type_id,
+                args[0],
+                operand_types[0],
+                args[1],
+                operand_types[1],
+                types,
+                self.spirv_vector_type_name,
+            )
+            if signed is not None:
+                return signed
             return BinaryOpNode(
                 args[0], self.SPIRV_SPEC_CONSTANT_BINARY_OPS[operation], args[1]
             )
@@ -714,6 +755,9 @@ class VulkanGlobalMixin:
     def spirv_constant_operand_expression(self, operand, names, constants):
         value = constants.get(operand)
         if self.spirv_is_generated_constant_expression(value):
+            return value
+        if value is not None and operand not in self.spirv_module_spec_constants:
+            # Only a specialization constant is declared under its name.
             return value
         if names and operand in names:
             return names[operand]

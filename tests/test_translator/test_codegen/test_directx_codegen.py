@@ -6109,7 +6109,7 @@ def test_glsl_pervertex_position_output_lowers_to_hlsl_sv_position(tmp_path):
         source_backend="opengl",
     )
 
-    assert "float4 gl_Position: SV_Position;" in generated_code
+    assert "float4 gl_Position: SV_POSITION;" in generated_code
     assert "float4 gl_Position: TEXCOORD" not in generated_code
     assert "float3 outColor: TEXCOORD0;" in generated_code
     assert generated_code.count(": TEXCOORD0") == 1
@@ -10834,7 +10834,7 @@ def test_hlsl_metal_device_pointer_array_offsets_run_once(
     assert "output[i] = (input[rows_at[i]] + float(counter));" in hlsl
 
 
-def test_hlsl_metal_device_pointer_array_parameter_rejects_element_escape(
+def test_hlsl_metal_device_pointer_array_parameter_gives_an_element(
     tmp_path,
 ):
     shader = """
@@ -10861,15 +10861,17 @@ def test_hlsl_metal_device_pointer_array_parameter_rejects_element_escape(
     shader_path = tmp_path / "pointer_array_parameter_escape.metal"
     shader_path.write_text(shader)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    assert excinfo.value.reason == "pointer-element-escape"
+    assert "rows_at[i] = int((i * 2));" in hlsl
+    assert "int selected = int(rows_at[1]);" in hlsl
+    assert "output[0] = input[uint(selected)];" in hlsl
+    assert_directx_warnings_clean_if_available(hlsl, tmp_path)
 
 
 def test_hlsl_metal_device_pointer_array_parameter_expands_resource_and_offsets(
@@ -11803,7 +11805,7 @@ def test_hlsl_metal_transitively_mutated_pointer_array_writes_back_on_early_retu
     ],
     ids=("direct", "typedef-alias"),
 )
-def test_hlsl_metal_multidimensional_pointer_array_parameter_fails_closed(
+def test_hlsl_metal_multidimensional_pointer_array_parameter_is_an_array_of_indices(
     tmp_path,
     alias_definition,
     row_type,
@@ -11837,18 +11839,17 @@ def test_hlsl_metal_multidimensional_pointer_array_parameter_fails_closed(
         shader_path, tmp_path / "multidimensional_pointer_array_parameter.air"
     )
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    assert excinfo.value.function_name == "read_matrix"
-    assert excinfo.value.array_name == "rows"
-    assert excinfo.value.address_space == "device"
-    assert excinfo.value.reason == "multidimensional-pointer-array-unsupported"
+    assert "void read_matrix(int rows_at[2][2])" in hlsl
+    assert "output[0] = input[rows_at[1][1]];" in hlsl
+    assert "rows_at[1][1] = int(3);" in hlsl
+    assert_directx_warnings_clean_if_available(hlsl, tmp_path)
 
 
 def test_hlsl_metal_multidimensional_pointer_array_local_fails_closed(tmp_path):
@@ -14787,8 +14788,12 @@ def test_hlsl_structured_buffer_array_helpers_propagate_nested_fixed_sizes():
 
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
-    assert "RWStructuredBuffer<uint16_t> counts[] : register(u3);" in generated_code
-    assert "RWStructuredBuffer<uint16_t> afterCounts : register(u4);" in generated_code
+    # An array without a size takes every register after its first one, so it gets a space of its own.
+    assert (
+        "RWStructuredBuffer<uint16_t> counts[] : register(u3, space1);"
+        in generated_code
+    )
+    assert "RWStructuredBuffer<uint16_t> afterCounts : register(u0);" in generated_code
     assert (
         "uint16_t readLeaf(RWStructuredBuffer<uint16_t> leafCounts[3], uint index)"
         in generated_code

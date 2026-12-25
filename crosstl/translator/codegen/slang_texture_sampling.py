@@ -144,7 +144,8 @@ class SlangTextureSamplingMixin:
         ):
             return None
         result_type = self.convert_type(result_type)
-        if expected_type == result_type:
+        # Metal's texture2d<half> reads halves; Slang converts the floats of a texel to them.
+        if expected_type in {result_type, result_type.replace("float", "half")}:
             return None
         return f"returns {result_type} but target expects {expected_type}"
 

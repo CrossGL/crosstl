@@ -80,7 +80,12 @@ _OUTPUTS = frozenset({"out", "inout"})
 class _RepeatableCalls:
     """The calls in an address that only read memory or convert a value."""
 
+    def __init__(self, references=()):
+        self.references = references
+
     def __contains__(self, name):
+        if name in self.references:
+            return True
         found = DEVICE_CALL.fullmatch(name)
         if found is not None:
             return found["verb"] == "load"
@@ -306,6 +311,11 @@ class _Lowering(ScopedWalker):
             child = get_child(node, field, key)
             if isinstance(child, A.TypeNode):
                 continue
+            copies = self.array_copies(child) if scoped else None
+            if copies is not None:
+                set_child(node, field, key, copies)
+                self._walk(copies)
+                continue
             if isinstance(child, (A.StatementNode, A.VariableNode)) and not isinstance(
                 child, A.AssignmentNode
             ):
@@ -323,6 +333,32 @@ class _Lowering(ScopedWalker):
             self.scope.declare(node.name, node.var_type)
         if scoped:
             self.scope.pop()
+
+    def array_copies(self, statement):
+        """The assignments of the elements for one of a whole array through a reference, else ``None``."""
+        node = getattr(statement, "expression", statement)
+        if not isinstance(node, A.AssignmentNode) or node.operator != "=":
+            return None
+        count = 0
+        for side in (node.target, node.value):
+            place = self.place(clone(side))
+            if place is not None and place.layout.form == "array":
+                count = place.layout.count
+        if not count or not all(
+            is_pure(side, _RepeatableCalls(self.blocks))
+            for side in (node.target, node.value)
+        ):
+            return None
+        copies = []
+        for index in range(count):
+            target, value = (
+                A.ArrayAccessNode(
+                    clone(side), A.LiteralNode(index, A.PrimitiveType("int"))
+                )
+                for side in (node.target, node.value)
+            )
+            copies.append(A.ExpressionStatementNode(A.AssignmentNode(target, value)))
+        return A.BlockNode(copies)
 
     def effect(self, node):
         """Rewrite an expression whose value is not used."""
