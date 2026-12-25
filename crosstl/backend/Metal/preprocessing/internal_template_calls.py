@@ -1061,7 +1061,7 @@ class MetalInternalTemplateCallMixin:
             positioned_buffer_types,
             positioned_local_types,
             positioned_local_types,
-            {struct.name: struct},
+            {**rewrite_structs_by_name, struct.name: struct},
             allow_template_fallback=bool(template_overloads),
             template_overloads=template_overloads,
             require_static=False,

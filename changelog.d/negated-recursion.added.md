@@ -1,0 +1,1 @@
+A function that calls itself with the sign of its argument turned, `if (x < 0) { return -f(-x); }`, is translated for every target: the inner call runs a copy without that branch. HLSL and GLSL output now unroll recursion that a guard ends as the other targets do, and a constrained Metal function template may call itself.

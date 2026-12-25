@@ -1,0 +1,1 @@
+HLSL domain shaders in a file without their hull shader now translate to OpenGL with the source options `domain_partitioning` and `domain_output_topology`, which name the hull's `[partitioning]` and `[outputtopology]`.

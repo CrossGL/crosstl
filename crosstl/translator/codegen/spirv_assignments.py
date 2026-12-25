@@ -10,6 +10,7 @@ from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
     AssignmentNode,
+    BinaryOpNode,
     ConstructorNode,
     CooperativeMatrixOpNode,
     FunctionCallNode,
@@ -477,6 +478,9 @@ class SpirvAssignmentMixin:
                 )
             return access
         if isinstance(expr, ArrayAccessNode):
+            if isinstance(expr.array, BinaryOpNode):
+                moved = BinaryOpNode(expr.array, "+", expr.index)
+                return self.dereference_pointer_from_expression(moved)
             index = evaluate_subscript_index(self, expr.index)
             if index is None:
                 return None
