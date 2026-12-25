@@ -157,6 +157,9 @@ class MetalIdentifierMixin:
             name
         ):
             return render_narrow_float_constant(self, narrow_constant)
+        if name == "NULL" and not self.unscoped_enumerator_is_shadowed(name):
+            # The null pointer constant of <metal_stddef>.
+            return "nullptr"
         return self.sanitize_identifier(name)
 
     def unscoped_enumerator_is_shadowed(self, name):
