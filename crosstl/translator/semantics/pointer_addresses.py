@@ -223,6 +223,7 @@ def address_conversion(program, target, source):
     """
     if _language(target) is None or str(source).lower() == "slang":
         return None
+    members = _pointer_members(program)
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
@@ -236,7 +237,7 @@ def address_conversion(program, target, source):
             continue
         pointers = _pointer_names(function)
         for node, value in conversions:
-            if _is_pointer(value, pointers):
+            if _is_pointer(value, pointers, members):
                 return node
     return None
 
@@ -261,6 +262,16 @@ def _language(target):
     return _LANGUAGES.get(name)
 
 
+def _pointer_members(program):
+    """The names of structure members that hold pointers in every structure with a member of that name."""
+    pointers, others = set(), set()
+    for structure in getattr(program, "structs", None) or []:
+        for member in getattr(structure, "members", None) or []:
+            is_pointer = isinstance(getattr(member, "member_type", None), A.PointerType)
+            (pointers if is_pointer else others).add(member.name)
+    return pointers - others
+
+
 def _pointer_names(function):
     names, others = set(), set()
     for parameter in function.parameters or []:
@@ -275,13 +286,17 @@ def _pointer_names(function):
     return names - others
 
 
-def _is_pointer(node, pointers):
+def _is_pointer(node, pointers, members):
     if isinstance(node, A.IdentifierNode):
         return node.name in pointers
+    if isinstance(node, A.MemberAccessNode):
+        return node.member in members
     if isinstance(node, A.PointerReinterpretNode):
         return True
     if isinstance(node, A.UnaryOpNode):
         return node.operator == "&"
     if isinstance(node, A.BinaryOpNode) and node.operator in ("+", "-"):
-        return _is_pointer(node.left, pointers) != _is_pointer(node.right, pointers)
+        return _is_pointer(node.left, pointers, members) != _is_pointer(
+            node.right, pointers, members
+        )
     return False

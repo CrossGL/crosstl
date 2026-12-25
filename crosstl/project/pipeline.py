@@ -17944,7 +17944,7 @@ def _metal_template_reference_names(
     template_names: set[str],
     excluded_spans: Sequence[tuple[int, int]],
     included_spans: Sequence[tuple[int, int]],
-    library_extensions: set[str],
+    library_extensions: Collection[str] = frozenset(),
 ) -> set[str]:
     """``library_extensions``: templates that the program itself declares in ``::metal``."""
     references: set[str] = set()

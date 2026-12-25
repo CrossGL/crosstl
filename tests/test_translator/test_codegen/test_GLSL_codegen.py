@@ -6646,10 +6646,7 @@ def _assert_glsl_mixed_compound_assignments_before_writeback(tmp_path):
     assert "signedValue = int((uint(signedValue) - (lane * 2u)));" in generated
     assert "signedValue = int((uint(signedValue) * lane));" in generated
     assert "wideSigned = (wideSigned * int64_t(lane));" in generated
-    assert (
-        "narrow = bitfieldExtract(uint((int(narrow) + "
-        "bitfieldExtract(int(2), 0, 16))), 0, 16);" in generated
-    )
+    assert "narrow = bitfieldExtract(uint((int(narrow) + 2)), 0, 16);" in generated
     assert "+=" not in generated
     assert "-=" not in generated
     assert "*=" not in generated
@@ -21697,7 +21694,7 @@ def test_glsl_narrow_integer_aliases_lower_to_standard_glsl_integer_types():
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
     assert "int signedScalar(int input_)" in generated_code
-    assert "int one = bitfieldExtract(int(1), 0, 8);" in generated_code
+    assert "int one = bitfieldExtract(1, 0, 8);" in generated_code
     assert "uint unsignedScalar(uint input_)" in generated_code
     assert "uint one = bitfieldExtract(uint(1u), 0, 8);" in generated_code
     assert "ivec2 signedPair(ivec2 input_)" in generated_code
