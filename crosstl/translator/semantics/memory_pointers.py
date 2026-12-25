@@ -474,6 +474,9 @@ class PointerLowering:
         members = self.several.get((id(info.function), name))
         if members is None or place is None:
             return place
+        if place.members and not set(members).issuperset(place.members):
+            # The pointer that this one takes has come to point into more memories since.
+            self._point_at_several(instance, name, (place,))
         return self._one_of(instance, place, members)
 
     def _null(self, place):
@@ -1931,15 +1934,14 @@ def lower_memory_pointers(program, target, source="") -> None:
     opened = _opened_unions(program)
     asked = program.annotations.get(WORD_VIEWS)
     if not asked and not any(_is_view(node) for node in program.walk()):
-        pointers = _mentions_pointers(program, target not in _PASSES_BUFFERS)
+        moved = any(_moved_buffers(program, f) for f in program_function_nodes(program))
+        pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
             needed = _writes_shared_references(program)
         else:
             needed = (
                 opened
-                or any(
-                    _moved_buffers(program, f) for f in program_function_nodes(program)
-                )
+                or moved
                 or any(_reads_a_sum(node) for node in program.walk())
                 or any(pointer_array(node) for node in program.walk())
                 or _passes_null_pointers(program)
