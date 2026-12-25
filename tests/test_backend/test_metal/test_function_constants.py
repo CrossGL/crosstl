@@ -129,3 +129,14 @@ def test_metal_round_trip_keeps_the_function_constant(tmp_path):
 def test_other_queries_stay_refused(tmp_path, declarations, body):
     with pytest.raises(UndeclaredFunctionError, match="is_function_constant_defined"):
         crosstl.translate(_source(tmp_path, declarations, body), backend="metal")
+
+
+@pytest.mark.parametrize("index", ["0x41", "(BASE << 1) | 1", "BASE + 33"])
+def test_a_default_is_kept_for_every_spelling_of_the_index(tmp_path, index):
+    source = _source(
+        tmp_path, f"#define BASE 0x20u\n{SCALE.replace('(0)', f'({index})')}"
+    )
+
+    code = crosstl.translate(source, backend="opengl", format_output=False)
+
+    assert "layout(constant_id = 65) const int scale = 3;" in code
