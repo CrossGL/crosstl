@@ -7,6 +7,7 @@ from ..ast import (
     ArrayLiteralNode,
     BinaryOpNode,
     BlockNode,
+    CommaExpressionNode,
     ConstructorNode,
     FunctionCallNode,
     IdentifierNode,
@@ -116,6 +117,8 @@ class RustResultTypeMixin:
             if isinstance(expr.value, int):
                 return "int"
             return None
+        if isinstance(expr, CommaExpressionNode):
+            return self.expression_result_type(expr.expressions[-1])
         if isinstance(expr, BlockNode):
             return self.block_expression_result_type(expr)
         if isinstance(expr, ArrayLiteralNode):

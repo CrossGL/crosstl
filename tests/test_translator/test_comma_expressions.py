@@ -272,7 +272,7 @@ def test_wgsl_drops_a_pure_discarded_operand_in_a_ternary_arm(tmp_path):
 
 @pytest.mark.parametrize(
     ("backend", "code"),
-    [("rust", "rust-lowering-unsupported"), ("mojo", "mojo-lowering-unsupported")],
+    [("mojo", "mojo-lowering-unsupported")],
 )
 def test_targets_without_a_lowering_refuse_with_a_typed_diagnostic(
     tmp_path, backend, code

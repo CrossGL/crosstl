@@ -10,18 +10,19 @@ refused as an atomic on the element structure.
 from __future__ import annotations
 
 import shutil
+import struct
 import subprocess
 
 import pytest
 
 import crosstl
 from crosstl.translator.codegen.slang_codegen import SlangCodeGen
-from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from crosstl.translator.codegen.slang_storage_instances import (
     lower_slang_storage_instances,
 )
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
+from tests.kernel_value_helpers import kernel_values
 
 INSTANCES = """
 shader Instances {
@@ -188,13 +189,18 @@ def test_member_atomics_of_structured_buffer_elements(tmp_path):
     assert "InterlockedOr(bins[before].mask,4u," in compact
 
 
-def test_a_float_member_atomic_is_still_refused(tmp_path):
+def test_a_float_member_atomic_changes_the_float(tmp_path):
     source = MEMBER_ATOMICS.replace(
-        "atomicOr(bins[before].mask, 4u);", "atomicAdd(bins[before].weight, 1.0);"
+        "atomicOr(bins[before].mask, 4u);", "atomicAdd(bins[before].weight, 1.5);"
     )
+    # Three bins of an int, a uint and a float; the third counts from 1.
+    bins = [0, 0, 0, 0, 0, _bits(2.25), 1, 7, _bits(0.5)]
+    [after] = kernel_values(tmp_path, source, "slang", [("I", bins)], 1, ".cgl")
+    assert after == [0, 0, 0, 0, 0, _bits(3.75), 2, 7, _bits(0.5)]
 
-    with pytest.raises(SlangLoweringRefused, match="int or uint"):
-        _translate(tmp_path, "float_atomic", source)
+
+def _bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
 
 
 @pytest.mark.parametrize(

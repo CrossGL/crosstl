@@ -19,8 +19,8 @@ from ..ast import (
 from ..semantics.builtin_type_names import BUILTIN_TYPE_NAMES
 from .assignment_values import is_reevaluable_place
 from .comma_expressions import (
+    block_comma_expression,
     is_comma_expression,
-    refuse_comma_expression,
 )
 from .rust_exact_lookups import rust_foreign_call_reason
 from .rust_gpu_builtins import generate_rust_gpu_builtin_call
@@ -36,6 +36,7 @@ from .rust_gpu_ray_stages import generate_rust_ray_call
 from .rust_gpu_shader_clock import RUST_SHADER_CLOCKS, generate_rust_shader_clock_call
 from .rust_gpu_tessellation import generate_rust_tessellation_call
 from .rust_memory_atomics import generate_rust_memory_atomic_call
+from .rust_workgroup_references import indexed_workgroup_reference
 
 
 class RustExpressionMixin:
@@ -46,7 +47,7 @@ class RustExpressionMixin:
         if expr is None:
             return ""
         elif is_comma_expression(expr):
-            return refuse_comma_expression("Rust", expr)
+            return block_comma_expression(expr, self.generate_expression)
         elif isinstance(expr, str):
             return expr
         elif isinstance(expr, (int, float, bool)):
@@ -126,7 +127,7 @@ class RustExpressionMixin:
                 is not None
             ):
                 return f"unsafe {{ *({array}).add({index}) }}"
-            access = f"{array}[{index}]"
+            access = f"{indexed_workgroup_reference(array)}[{index}]"
             if self.should_clone_array_access_value(expr):
                 return self.clone_value_expression(access)
             return access
@@ -175,10 +176,7 @@ class RustExpressionMixin:
 
             user_function = self.rust_user_function_of_call(func_name)
             if user_function is not None:
-                args_str = ", ".join(
-                    self.generate_user_function_call_args(user_function, args)
-                )
-                return f"{self.rust_callable_name(callee)}({args_str})"
+                return self.rust_user_function_call(callee, user_function, args)
 
             zero_structure = self.generate_zero_structure(func_name, args)
             if zero_structure is not None:
@@ -502,7 +500,7 @@ class RustExpressionMixin:
         )
         if scalar_type not in {"f16", "f32", "f64"}:
             return "1"
-        matrix = self.square_matrix_type_info(operand_type)
+        matrix = self.matrix_type_info(operand_type)
         if matrix is None:
             return "1.0"
         count = matrix["columns"] * matrix["rows"]

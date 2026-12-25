@@ -443,8 +443,11 @@ class OpenCLExpressionMixin:
 
     def _expr_ConstructorNode(self, node):
         t = convert_type(node.constructor_type, self.structs, self.constant_values)
-        if getattr(node, "named_arguments", None):
-            refuse("constructor: named constructor arguments have no OpenCL C lowering")
+        named = getattr(node, "named_arguments", None)
+        if named:
+            if t.kind != "struct" or node.arguments:
+                refuse("constructor: only a structure's members can be named")
+            return self._named_struct_constructor(t.name, named)
         if t.kind == "struct":
             return self._struct_constructor(t.name, list(node.arguments or []))
         if t.is_value:
@@ -505,6 +508,16 @@ class OpenCLExpressionMixin:
         values = [
             self.typed(argument, t) for argument, (_, t) in zip(arguments, members)
         ]
+        return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
+            "struct", name=name
+        )
+
+    def _named_struct_constructor(self, name, named):
+        """A C99 compound literal with designators; members without a value are zero (section 6.7.8)."""
+        values = []
+        for source_name, value in named.items():
+            member, t = self.struct_member(name, source_name)
+            values.append(f".{member} = {self.typed(value, t)}")
         return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
             "struct", name=name
         )

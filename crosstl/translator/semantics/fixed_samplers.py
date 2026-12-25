@@ -48,9 +48,13 @@ from .sampler_states import SamplerState, decode_sampler_state, is_sampler_const
 
 __all__ = [
     "ANNOTATION",
+    "BINDING_TARGETS",
     "FixedSamplerCoordinatesUnsupportedError",
     "bind_fixed_samplers",
+    "fixed_declaration_state",
     "fixed_sampler_header",
+    "is_sampler_type",
+    "ordered_nodes",
 ]
 
 ANNOTATION = "fixed_samplers"
@@ -91,13 +95,13 @@ class FixedSamplerCoordinatesUnsupportedError(TranslationDiagnostic):
         )
 
 
-def _is_sampler_type(var_type) -> bool:
+def is_sampler_type(var_type) -> bool:
     return getattr(var_type, "name", None) == "sampler" or str(var_type) == "sampler"
 
 
-def _fixed_declaration_state(node):
+def fixed_declaration_state(node):
     """The state a fixed sampler declaration fixes, or ``None`` for any other node."""
-    if not isinstance(node, A.VariableNode) or not _is_sampler_type(
+    if not isinstance(node, A.VariableNode) or not is_sampler_type(
         getattr(node, "var_type", None)
     ):
         return None
@@ -114,7 +118,7 @@ def _fixed_declaration_state(node):
 _UNREAD = object()
 
 
-def _ordered_nodes(node, owner=None, field=None, key=None):
+def ordered_nodes(node, owner=None, field=None, key=None):
     """``(node, owner, field, key)`` for every node under ``node`` in source order.
 
     The walk keeps the slots still to visit on a stack and reads each when it reaches it, as a recursive walk does;
@@ -152,7 +156,7 @@ def _declared_names(program):
         if name:
             counts[name] = counts.get(name, 0) + 1
 
-    for node, *_ in _ordered_nodes(program):
+    for node, *_ in ordered_nodes(program):
         if isinstance(node, (A.VariableNode, A.FunctionNode, A.StructNode)):
             count(getattr(node, "name", None))
         for parameter in getattr(node, "parameters", None) or []:
@@ -175,7 +179,7 @@ def _slot_number(attribute):
 
 
 def _attributes(program):
-    for node, *_ in _ordered_nodes(program):
+    for node, *_ in ordered_nodes(program):
         for holder in [node, *(getattr(node, "parameters", None) or [])]:
             yield from getattr(holder, "attributes", None) or []
 
@@ -213,7 +217,7 @@ def _globals(program):
 
 
 def _rename(body, old, new):
-    for node, *_ in _ordered_nodes(body):
+    for node, *_ in ordered_nodes(body):
         if isinstance(node, A.IdentifierNode) and node.name == old:
             node.name = new
             node.identifier = new
@@ -264,7 +268,7 @@ class _Binder:
     def run(self):
         for declarations in _globals(self.program):
             for node in declarations:
-                state = _fixed_declaration_state(node)
+                state = fixed_declaration_state(node)
                 if state is not None:
                     node.attributes = [
                         *node.attributes,
@@ -279,7 +283,7 @@ class _Binder:
         constants = getattr(self.program, "constants", None) or []
         for node in list(constants):
             value = getattr(node, "value", None)
-            if _is_sampler_type(getattr(node, "const_type", None)) and (
+            if is_sampler_type(getattr(node, "const_type", None)) and (
                 is_sampler_constructor(value)
             ):
                 constants.remove(node)
@@ -291,9 +295,9 @@ class _Binder:
     def bind_function(self, function):
         removals = []
         for node, owner, field, key in list(
-            _ordered_nodes(function.body, function, "body")
+            ordered_nodes(function.body, function, "body")
         ):
-            state = _fixed_declaration_state(node)
+            state = fixed_declaration_state(node)
             if state is not None and owner is not None and key is not None:
                 name = self.name_for(node.name)
                 self.declare(state, name, f"'{node.name}'")
