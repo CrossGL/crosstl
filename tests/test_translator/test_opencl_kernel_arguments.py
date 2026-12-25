@@ -215,3 +215,29 @@ kernel void k(device int* d [[buffer(0)]], uint i [[thread_position_in_threadgro
         "def shift(a: UnsafePointer[Int32, MutUntrackedOrigin, address_space=AddressSpace.SHARED], i: UInt32)"
         in code
     )
+
+
+def test_a_constant_structure_with_padding_between_its_members(tmp_path):
+    path = tmp_path / "kernel.cu"
+    path.write_text(
+        "struct Params { float radius, damping; uint3 grid; uint cells; float3 origin, cell; };\n"
+        "__constant__ Params params;\n"
+        "__global__ void k(float* o) {\n"
+        "  o[0] = params.radius + params.grid.y + params.cells + params.origin.z + params.cell.x;\n"
+        "}\n"
+    )
+    code = crosstl.translate(str(path), backend="opencl", format_output=False)
+    # A uint3 of OpenCL C takes 16 bytes, so ``grid`` has a type of 12, which needs padding before it.
+    offsets = "".join(
+        f'_Static_assert(__builtin_offsetof(Params, {member}) == {offset}, "{member}");\n'
+        for member, offset in (
+            ("damping", 4),
+            ("grid", 16),
+            ("cells", 28),
+            ("origin", 32),
+            ("cell", 48),
+        )
+    )
+    if validators.available("opencl"):
+        verdict = validators.validate("opencl", f"{code}\n{offsets}")
+        assert verdict.accepted, verdict.log

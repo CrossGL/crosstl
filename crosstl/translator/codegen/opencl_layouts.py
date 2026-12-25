@@ -198,10 +198,11 @@ class OpenCLLayoutMixin:
         if t.kind != "struct":
             refuse(f"layout: a {t.kind} has no bytes in a buffer")
         cursor, alignment, offsets = 0, 1, []
-        for _source, _cl, member in self.struct_fields[t.name]:
+        for source, _cl, member in self.struct_fields[t.name]:
             inner = self.shape(member)
             cursor = _align(cursor, inner.align)
-            offsets += [cursor + o for o in inner.offsets]
+            if source is not None:  # Padding holds no value.
+                offsets += [cursor + o for o in inner.offsets]
             cursor += inner.size
             alignment = max(alignment, inner.align)
         return _Shape(_align(cursor, alignment), alignment, tuple(offsets))
