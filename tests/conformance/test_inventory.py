@@ -600,13 +600,13 @@ def test_download_retries_transient_failures(monkeypatch, transient):
 
 def test_download_raises_the_last_transient_failure(monkeypatch):
     last = _http_error(502)
-    calls, _ = _scripted_urlopen(
-        monkeypatch, [_http_error(503), _http_error(500), last]
-    )
+    earlier = [_http_error(503)] * (inventory.DOWNLOAD_ATTEMPTS - 1)
+    calls, sleeps = _scripted_urlopen(monkeypatch, [*earlier, last])
     with pytest.raises(type(last)) as raised:
         inventory.download("https://example.test/x")
     assert raised.value is last
     assert len(calls) == inventory.DOWNLOAD_ATTEMPTS
+    assert 60 <= sum(sleeps) <= 120
 
 
 def test_download_does_not_retry_client_errors(monkeypatch):
