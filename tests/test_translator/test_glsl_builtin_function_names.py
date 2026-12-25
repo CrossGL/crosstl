@@ -330,3 +330,29 @@ def test_a_builtin_the_program_calls_is_reserved_at_once(
     }}"""))
     assert ("float max_ =" in glsl) == renamed, glsl
     assert len(written) == renderings
+
+
+@pytest.mark.parametrize("count, renderings", [("3", 2), ("3u", 1)])
+def test_a_raised_version_is_rendered_again_only_for_another_form(
+    monkeypatch, count, renderings
+):
+    """``mix`` of integers raises the version to 450, where an ``int`` literal converts to ``uint``."""
+    render, written = GLSLCodeGen._generate_program_attempt, []
+    monkeypatch.setattr(
+        GLSLCodeGen,
+        "_generate_program_attempt",
+        lambda self, *args: written.append(render(self, *args)) or written[-1],
+    )
+    glsl = GLSLCodeGen().generate(crosstl.translator.parse(f"""shader S {{
+        struct In {{ float2 uv @TEXCOORD0; }};
+        fragment {{
+            float4 main(In input) @gl_FragColor {{
+                uint count = {count};
+                int chosen = mix(1, 2, input.uv.x > 0.5);
+                return float4(float(count), float(chosen), 0.0, 1.0);
+            }}
+        }}
+    }}"""))
+    assert glsl.startswith("#version 450 core")
+    assert f"uint count = {count};" in glsl
+    assert len(written) == renderings
