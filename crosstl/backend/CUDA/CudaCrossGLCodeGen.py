@@ -16,6 +16,7 @@ from ..thread_hierarchy import (
     kernel_workgroup_size_attribute,
     normalize_threadgroup_size_option,
 )
+from ..union_initializers import construct_unions
 from .array_extents import IntegerConstants
 from .block_votes import BlockVoteLibrary, insert_block_vote_functions
 from .buffer_layout_import import EmittedBufferLayouts
@@ -341,6 +342,12 @@ class CudaToCrossGLConverter(
             ast_node.global_variables,
             lambda variable, _function: ast_node.global_variables.append(variable),
             self.refuse_import,
+        )
+        ast_node.functions[0:0] = construct_unions(
+            [*ast_node.structs, *(getattr(ast_node, "typedefs", None) or [])],
+            [*ast_node.functions, *ast_node.kernels],
+            source_identifier_names(ast_node),
+            variables=ast_node.global_variables,
         )
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]

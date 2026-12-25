@@ -15,7 +15,8 @@ and adds the helper to the program once, ahead of the program's functions.
 - Common functions: ``degrees``, ``radians``, ``smoothstep``, ``sign``, ``faceforward``, ``distance``, ``modf``,
   ``frexp``, ``ldexp``, ``mix`` with a ``bool`` selector, and MSL's and HLSL's ``rcp``, ``mad``, ``sincos``,
   ``fmin``, ``fmax`` and ``rint``. ``fmin`` and ``fmax`` return the other operand where one is NaN. ``ldexp`` scales
-  in steps that do not round before the last one.
+  in steps that do not round before the last one. Metal's and Slang's ``min3``, ``max3``, ``median3``, their ``fmin3``
+  forms and ``divide`` are defined as MSL 4.1 sections 6.4 and 6.5 do.
 - C's math functions that no shading language has, from ``cbrt`` to ``tgamma`` (:mod:`.special_functions`).
 - Vector relations: ``lessThan`` to ``notEqual`` and ``not``.
 - ``outerProduct``, a matrix from its columns.
@@ -44,9 +45,11 @@ from .hub_types import (
     iter_functions,
 )
 from .integer_types import replace_call
+from .metal_packed_colors import METAL_PACKS, metal_pack_definition
 from .rewrite import call, clone
 from .scoped_walk import ScopedWalker
 from .special_functions import CORE_FUNCTIONS, SPECIAL_FUNCTIONS
+from .wide_bit_casts import WIDE_BIT_CASTS
 
 __all__ = ["BuiltinDefinitionError", "MISSING", "PREFIX", "define_builtin_functions"]
 
@@ -63,13 +66,17 @@ _PACKS = (
     "unpackSnorm2x16 unpackUnorm2x16 unpackSnorm4x8 unpackUnorm4x8"
 )
 _RELATIONS = "lessThan lessThanEqual greaterThan greaterThanEqual equal notEqual"
-_SPECIAL = "cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder"
+# Metal has these alone, and Metal and Slang the three-operand functions.
+_METAL = f"distance_squared length_squared signbit {' '.join(METAL_PACKS)}"
+_THREE = "min3 max3 median3 fmin3 fmax3 fmedian3 divide"
+_PARTS = "remquo remquof sincospi sincospif"
+_SPECIAL = f"cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder {_PARTS}"
 _LONG_BITS = "doubleBitsToLong longBitsToDouble"
 _WORD_PAIRS = "packDouble2x32 unpackDouble2x32"
 _ARC = "asinpi acospi atanpi atan2pi"
 _HALF_CASTS = "asuint16 asint16 asfloat16"
 _LONG_BITS_VECTORS = "doubleBitsToLong.v longBitsToDouble.v"
-_CUDA = f"{_HALF_CASTS} {_LONG_BITS_VECTORS} {_WORD_PAIRS} degrees radians rcp smoothstep.v isfinite.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
+_CUDA = f"{_HALF_CASTS} {_LONG_BITS_VECTORS} {_WORD_PAIRS} {_THREE} degrees radians rcp smoothstep.v isfinite.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
 
 
 def _names(text):
@@ -81,23 +88,35 @@ MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
     "opencl": _names(
-        f"rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos"
+        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos {_PARTS}"
     ),
     "rust": _names(
-        f"{_LONG_BITS_VECTORS} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
+        f"{_THREE} {_LONG_BITS_VECTORS} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
         f"fmin fmax tanpi {_ARC} {_SPECIAL}"
     ),
     "slang": _names(f"{_LONG_BITS} sinpi cospi tanpi {_ARC} {_EXTENDED} {_SPECIAL}"),
-    "wgsl": _names(f"rcp rint mad sincos tanpi {_ARC} {_EXTENDED} {_SPECIAL}"),
-    "vulkan": _names(f"{_LONG_BITS} rcp rint mad sincos tanpi {_ARC} {_SPECIAL}"),
-    "opengl": _names(f"{_HALF_CASTS} {_LONG_BITS} sincos tanpi {_ARC} {_SPECIAL}"),
-    "directx": _names(f"{_LONG_BITS} tanpi {_ARC} {_SPECIAL}"),
+    "wgsl": _names(f"{_THREE} rcp rint mad sincos tanpi {_ARC} {_EXTENDED} {_SPECIAL}"),
+    "vulkan": _names(
+        f"{_THREE} {_LONG_BITS} rcp rint mad sincos tanpi {_ARC} {_SPECIAL}"
+    ),
+    "opengl": _names(
+        f"{_THREE} {_HALF_CASTS} {_LONG_BITS} sincos tanpi {_ARC} {_SPECIAL}"
+    ),
+    "directx": _names(f"{_THREE} {_LONG_BITS} tanpi {_ARC} {_SPECIAL}"),
     "metal": _names(f"rcp mad {_ARC} {_SPECIAL}"),
     "mojo": _names(
-        f"sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
-        f"sincos smoothstep.v mix.b tanpi {_ARC} {_WORD_PAIRS}"
+        f"{_THREE} sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
+        f"sincos smoothstep.v mix.b tanpi {_ARC} {_WORD_PAIRS} {_PARTS}"
     ),
 }
+
+for _target in MISSING:
+    if _target != "metal":
+        MISSING[_target] |= _names(_METAL)
+    if _target != "opengl":
+        MISSING[_target] |= WIDE_BIT_CASTS.keys()
+# The WGSL generator writes these itself, the sign bit as a test of one bit.
+MISSING["wgsl"] -= _names("signbit fmin3 fmax3")
 
 # Targets with a way to compute a function in the order it is written, which the error bounds of
 # :mod:`.special_functions` rest on. WGSL and Mojo have none.
@@ -116,6 +135,10 @@ _ROUND_EVEN = """
         whole = whole + T(1.0);
     }
     return $SIGNED(whole);"""
+# The least or greatest of three operands, without the NaNs among them.
+_NUMBER = """
+    T rest = y != y ? z : (z != z ? y : {0}(y, z));
+    return x != x ? rest : (rest != rest ? x : {0}(x, rest));"""
 _COMPONENTS = {
     "degrees": (_F, "T", "T x", "return x * T(57.29577951308232);"),
     "radians": (_F, "T", "T x", "return x * T(0.017453292519943295);"),
@@ -148,6 +171,32 @@ _COMPONENTS = {
         "return x != x ? y : (y != y ? x : (x < y ? y : x));",
     ),
     "isfinite": (_F, "B", "T x", "return !isnan(x) && !isinf(x);"),
+    "min3": ("fiu", "T", "T x, T y, T z", "return min(x, min(y, z));"),
+    "max3": ("fiu", "T", "T x, T y, T z", "return max(x, max(y, z));"),
+    "median3": (
+        "fiu",
+        "T",
+        "T x, T y, T z",
+        "return max(min(x, y), min(max(x, y), z));",
+    ),
+    # ``fmedian3`` is ``fmax(fmin(x, y), fmin(fmax(x, y), z))`` with a NaN too.
+    "fmin3": (_F, "T", "T x, T y, T z", _NUMBER.format("min")),
+    "fmax3": (_F, "T", "T x, T y, T z", _NUMBER.format("max")),
+    "fmedian3": (
+        _F,
+        "T",
+        "T x, T y, T z",
+        """
+    if (x != x) {
+        return y != y ? z : y;
+    }
+    if (y != y) {
+        return x;
+    }
+    return z != z ? max(x, y) : max(min(x, y), min(max(x, y), z));""",
+    ),
+    "divide": (_F, "T", "T x, T y", "return x / y;"),
+    "signbit": ("f32", "B", "T x", "return (floatBitsToUint(x) >> 31u) != 0u;"),
     "sincos": (_F, "void", "T x, out T s, out T c", "s = sin(x);\n    c = cos(x);"),
     "modf": (
         _F,
@@ -447,7 +496,7 @@ _VECTOR_SPELLINGS = {
 }
 
 
-def _spelling(value):
+def value_spelling(value):
     key = (value.kind, value.bits)
     if value.lanes == 1:
         return _SCALAR_SPELLINGS[key]
@@ -496,7 +545,7 @@ def _component_definitions(name, value):
     _kinds, result, parameters, body = _COMPONENTS[name]
     prefix = _WRITING_PREFIX if "out " in parameters else PREFIX
     helper = f"{prefix}{name.replace('.', '_')}_{value.kind}{value.bits}"
-    scalar = _spelling(value.scalar)
+    scalar = value_spelling(value.scalar)
     if name == "findMSB":
         folded = "uint(x < 0 ? ~x : x)" if value.kind == "i" else "x"
         body = body.replace("$FOLDED", folded)
@@ -515,7 +564,7 @@ def _component_definitions(name, value):
     def spelled(letter, lanes):
         if letter == "void":
             return "void"
-        return _spelling(_letter_type(letter, value, lanes))
+        return value_spelling(_letter_type(letter, value, lanes))
 
     def signature(function, lanes):
         listed = ", ".join(
@@ -571,10 +620,28 @@ def _component_definitions(name, value):
     return lift, definitions
 
 
+# Function -> its number of operands.
+_GEOMETRIC = {
+    "distance": 2,
+    "faceforward": 3,
+    "distance_squared": 2,
+    "length_squared": 1,
+}
+
+
 def _geometric(name, value):
-    """``distance`` and ``faceforward``, which take whole vectors."""
+    """``distance``, ``faceforward`` and MSL's squared lengths, which take whole vectors."""
     helper = f"{PREFIX}{name}_{value.kind}{value.bits}_v{value.lanes}"
-    vector, scalar = _spelling(value), _spelling(value.scalar)
+    vector, scalar = value_spelling(value), value_spelling(value.scalar)
+    if name.endswith("_squared"):
+        two = name == "distance_squared"
+        parameters = f"{vector} a, {vector} b" if two else f"{vector} a"
+        product = "d * d" if value.lanes == 1 else "dot(d, d)"
+        text = (
+            f"{scalar} {helper}({parameters}) {{\n"
+            f"    {vector} d = {'a - b' if two else 'a'};\n    return {product};\n}}"
+        )
+        return helper, {helper: text}
     if name == "distance":
         text = f"{scalar} {helper}({vector} a, {vector} b) {{\n    return length(a - b);\n}}"
         return helper, {helper: text}
@@ -597,7 +664,7 @@ def _outer_product(column, row):
     columns = ", ".join(f"c * r.{lane}" for lane in _LANES[: row.lanes])
     return helper, {
         helper: (
-            f"{shape} {helper}({_spelling(column)} c, {_spelling(row)} r) {{\n"
+            f"{shape} {helper}({value_spelling(column)} c, {value_spelling(row)} r) {{\n"
             f"    return {shape}({columns});\n}}"
         )
     }
@@ -660,13 +727,24 @@ class _Calls(ScopedWalker):
             return
         if name in _PACK_NAMES:
             self._write_pack(node, name, arguments, types)
+        elif name in WIDE_BIT_CASTS:
+            operand, result, spelling, parameter, body = WIDE_BIT_CASTS[name]
+            if len(types) == 1 and types[0].lanes == operand.lanes:
+                if types != [operand]:
+                    # ``doubleBitsToInt64(2.5)`` takes the operand as a double.
+                    arguments = [call(parameter.split()[0], arguments)]
+                helper = PREFIX + name
+                text = f"{spelling} {helper}({parameter}) {{\n    {body}\n}}"
+                self._write(node, (helper, {helper: text}), arguments, result)
+        elif name in METAL_PACKS:
+            self._write_metal_pack(node, name, arguments, types)
         elif name in _WORD_PAIR_DEFINITIONS:
             pair, double = UINT32.with_lanes(2), HubType("f", 64)
             operand, result = (pair, double) if name[0] == "p" else (double, pair)
             if types == [operand]:
                 definition = {PREFIX + name: _WORD_PAIR_DEFINITIONS[name]}
                 self._write(node, (PREFIX + name, definition), arguments, result)
-        elif name in ("distance", "faceforward"):
+        elif name in _GEOMETRIC:
             self._write_geometric(node, name, arguments, types)
         elif name == "outerProduct":
             if len(types) == 2 and all(
@@ -694,15 +772,34 @@ class _Calls(ScopedWalker):
         if types == [operand]:
             self._write(node, (PREFIX + name, _pack(name)), arguments, result)
 
+    def _write_metal_pack(self, node, name, arguments, types):
+        packs, scalar, _form, _layout = METAL_PACKS[name]
+        helper, sources, lanes = metal_pack_definition(name)
+        vector = HubType("f", 16 if scalar == "half" else 32, lanes)
+        if types != [vector if packs else UINT32]:
+            return
+        wide = vector.scalar == HubType("f", 32)
+        if packs and not wide:
+            arguments = [call(f"vec{lanes}", arguments)]
+        self._write(
+            node, (helper, sources), arguments, UINT32 if packs or not wide else vector
+        )
+        if not packs and not wide:
+            inner = clone(node)
+            inner.annotations["cgl_rule_type"] = HubType("f", 32, lanes)
+            outer = call(f"f16vec{lanes}", [inner])
+            outer.annotations["cgl_rule_type"] = vector
+            replace_call(node, outer)
+
     def _write_geometric(self, node, name, arguments, types):
         value = types[0]
         if (
-            len(types) != (2 if name == "distance" else 3)
+            len(types) != _GEOMETRIC[name]
             or len(set(types)) != 1
             or not _takes("f", value)
         ):
             return
-        result = value.scalar if name == "distance" else value
+        result = value if name == "faceforward" else value.scalar
         self._write(node, _geometric(name, value), arguments, result)
 
     def _write_components(self, node, name, arguments, types):
@@ -741,7 +838,7 @@ class _Calls(ScopedWalker):
             if value != wanted:
                 if is_out or value.lanes not in (1, wanted.lanes):
                     return
-                argument = call(_spelling(wanted), [argument])
+                argument = call(value_spelling(wanted), [argument])
                 argument.annotations["cgl_rule_type"] = wanted
             operands.append(argument)
         helper, definitions = _component_definitions(name, common)
@@ -758,7 +855,7 @@ class _Calls(ScopedWalker):
         if narrow is not None:
             wide = call(call_name(node), node.arguments)
             wide.annotations.update(node.annotations)
-            replacement = call(_spelling(narrow), [wide])
+            replacement = call(value_spelling(narrow), [wide])
             replacement.annotations["cgl_rule_type"] = narrow
             replace_call(node, replacement)
 

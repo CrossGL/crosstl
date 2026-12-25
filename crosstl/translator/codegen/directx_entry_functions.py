@@ -38,6 +38,7 @@ from .directx_values import DirectXMappedOverloadError
 from .enum_utils import sanitize_type_name
 from .hlsl_expression_type_scope import expression_scoped_type_query
 from .hlsl_host_workgroup_size import hlsl_entry_local_size
+from .hlsl_program_functions import HlslProgramFunctions
 from .hlsl_sample_positions import (
     HLSL_SAMPLE_POSITION,
     hlsl_explicit_sample_position,
@@ -277,6 +278,17 @@ class DirectXEntryFunctionMixin:
             if self.hlsl_stage_entry_functions(ast, stage_name):
                 return True
         return False
+
+    def keep_program_functions(self, ast):
+        """Keep each function's calls and variable types until :meth:`finish_sampler_analysis`."""
+        self.hlsl_program_functions = HlslProgramFunctions(
+            ast, self.collect_functions(ast)
+        )
+
+    def finish_sampler_analysis(self, implicit_member_samplers):
+        """Record the samplers of texture members and end the phase whose functions were kept."""
+        self.implicit_member_texture_samplers = implicit_member_samplers
+        self.hlsl_program_functions = None
 
     def collect_functions(self, root):
         kept = getattr(self, "hlsl_program_functions", None)

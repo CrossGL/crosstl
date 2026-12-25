@@ -741,6 +741,7 @@ class _MetalStructMethod:
     body: str
     span: Tuple[int, int]
     is_conversion_operator: bool = False
+    is_explicit: bool = False
     is_const: bool = False
     is_volatile: bool = False
     ref_qualifier: str = ""

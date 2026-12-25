@@ -1816,9 +1816,7 @@ class HLSLCodeGen(
 
         self.hlsl_atomic_resources.prepare(ast)
         self.storage_parameter_texels.prepare(ast)
-        self.hlsl_program_functions = HlslProgramFunctions(
-            ast, self.collect_functions(ast)
-        )
+        self.keep_program_functions(ast)
         comparison_texture_names, comparison_sampler_names = (
             self.collect_comparison_resources(ast)
         )
@@ -1870,8 +1868,7 @@ class HLSLCodeGen(
             )
         )
         implicit_member_samplers = self.collect_implicit_member_texture_samplers(ast)
-        self.implicit_member_texture_samplers = implicit_member_samplers
-        self.hlsl_program_functions = None
+        self.finish_sampler_analysis(implicit_member_samplers)
 
         # Buffers, textures and constant buffers take their implicit registers from one slot sequence.
         texture_registers = uav_registers = cbuffer_registers = SharedResourceSlots()

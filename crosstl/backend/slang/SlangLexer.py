@@ -171,6 +171,19 @@ KEYWORDS = {
 }
 
 
+# The core module's aliases of the basic types (core.meta.slang), each with its vectors and matrices. ``intptr_t`` and
+# its unsigned form have a pointer's 64 bits on every target Slang has pointers for.
+_TYPE_ALIASES = {
+    "int32_t": "int",
+    "uint32_t": "uint",
+    "float32_t": "float",
+    "float64_t": "double",
+    "intptr_t": "int64_t",
+    "uintptr_t": "uint64_t",
+}
+_ALIASED_TYPE = re.compile(rf"({'|'.join(_TYPE_ALIASES)})([1-4](?:x[1-4])?)?")
+
+
 class SlangLexer:
     """Tokenize Slang source for the Slang backend parser."""
 
@@ -213,6 +226,14 @@ class SlangLexer:
                 )
             new_pos, token_type, text = token
 
+            alias = _ALIASED_TYPE.fullmatch(text)
+            if alias is not None:
+                text = _TYPE_ALIASES[alias[1]] + (alias[2] or "")
+                token_type = next(
+                    name
+                    for name, pattern in self._token_patterns
+                    if pattern.fullmatch(text)
+                )
             if token_type == "IDENTIFIER" and text in KEYWORDS:
                 token_type = KEYWORDS[text]
             elif token_type == "NUMBER":

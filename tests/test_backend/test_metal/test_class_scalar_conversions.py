@@ -1,0 +1,210 @@
+"""Metal classes that convert to scalars: conversion operator templates, conditions, arguments and subscripts."""
+
+import re
+import shutil
+
+import pytest
+
+import crosstl
+from crosstl.backend.Metal.MetalCrossGLCodeGen import MetalSourceOverloadResolutionError
+from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
+from tools.coverage import execution, lowering
+
+VALUE = """
+struct Value {
+  float real;
+  float imag;
+  template <typename T>
+  constexpr operator T() const { return static_cast<T>(real); }
+};
+"""
+FLAG = """
+struct Flag {
+  uint id;
+  explicit operator bool() const { return id != 0u; }
+  operator uint() const { return id * 4u; }
+};
+"""
+
+
+def _translate(tmp_path, declarations, body, target="cgl"):
+    path = tmp_path / "convert.metal"
+    path.write_text(f"""#include <metal_stdlib>
+using namespace metal;
+{declarations}
+kernel void convert(device float* out [[buffer(0)]], device const float* in [[buffer(1)]],
+                    uint i [[thread_position_in_grid]]) {{
+{body}
+}}
+""")
+    return crosstl.translate(str(path), backend=target, format_output=False)
+
+
+def test_a_conversion_template_gives_the_type_each_use_asks_for(tmp_path):
+    code = _translate(
+        tmp_path,
+        VALUE,
+        "Value v{in[i], 0.0f}; int n = v; out[i] = static_cast<float>(v) + float(n); if (v) out[i] += 1.0f;",
+    )
+    assert "int n = Value__operator_int(v);" in code
+    assert "Value__operator_float(v) + float(n)" in code
+    assert "if (Value__operator_bool(v))" in code
+    assert set(re.findall(r"(\w+) Value__operator_\w+\(in", code)) == {
+        "bool",
+        "float",
+        "int",
+    }
+
+
+def test_only_the_conversions_in_use_are_written(tmp_path):
+    code = _translate(
+        tmp_path, VALUE, "Value v{in[i], 0.0f}; uint n = i; out[i] = v; out[n] = 0.0f;"
+    )
+    assert re.findall(r"(\w+) Value__operator_\w+\(in", code) == ["float"]
+
+
+def test_a_buffer_element_converts(tmp_path):
+    code = _translate(
+        tmp_path,
+        VALUE,
+        "device const Value* values = (device const Value*)in; out[i] = static_cast<bool>(values[i]) ? 1.0f : 2.0f;",
+    )
+    assert "Value__operator_bool(" in code
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        "typename T, typename = metal::enable_if_t<metal::is_floating_point_v<T>>",
+        "typename T, typename = typename metal::enable_if<metal::is_floating_point_v<T>>::type",
+        "typename T, metal::enable_if_t<metal::is_floating_point_v<T>, bool> = true",
+    ],
+)
+def test_an_ordinary_operator_covers_what_the_constraints_exclude(tmp_path, parameters):
+    value = (
+        f"struct Value {{ float real; template <{parameters}> operator T() const {{ return T(real); }} "
+        "operator int() const { return int(real) + 1; } };"
+    )
+    code = _translate(
+        tmp_path, value, "Value v{in[i]}; float f = v; int n = v; out[i] = f + n;"
+    )
+    assert "float f = Value__operator_float(v);" in code
+    assert "int n = Value__operator_int(v);" in code
+    assert "return int(self.real) + 1;" in code
+    assert "return int(self.real);" not in code
+
+
+@pytest.mark.parametrize(
+    "statement, expected",
+    [
+        ("if (flag) out[i] = 1.0f;", "if (Flag__operator_bool(flag))"),
+        ("while (!flag) flag.id++;", "while ((!Flag__operator_bool(flag)))"),
+        ("do { flag.id--; } while (flag);", "while (Flag__operator_bool(flag))"),
+        ("for (; flag;) flag.id--;", "; Flag__operator_bool(flag); "),
+        ("if (i > 2u && flag) out[i] = 1.0f;", "i > 2u && Flag__operator_bool(flag)"),
+        ("out[i] = flag ? 1.0f : 2.0f;", "Flag__operator_bool(flag) ? 1.0f : 2.0f"),
+        (
+            "thread Flag* at = &flag; if (*at) out[i] = 1.0f;",
+            "if (Flag__operator_bool(",
+        ),
+        # Only the operator that is not explicit converts without a cast.
+        ("float x = flag; out[i] = x;", "float x = float(Flag__operator_uint(flag));"),
+        ("out[i] = in[flag];", "Flag__operator_uint(flag))"),
+        ("out[i] = -flag;", "(-Flag__operator_uint(flag))"),
+        ("out[i] = twice(flag);", "twice(float(Flag__operator_uint(flag)))"),
+        ("out[i] = flag + 1u;", "Flag__operator_uint(flag) + 1u"),
+        ("out[i] = flag;", "buffer_store(out_, i, float(Flag__operator_uint(flag)))"),
+        ("out[i] += flag;", "out_[i] += Flag__operator_uint(flag)"),
+        (
+            "float4 w = 0.0f; w[i] = flag; out[i] = w.x;",
+            "float(Flag__operator_uint(flag))",
+        ),
+    ],
+)
+def test_a_class_converts_where_the_source_needs_a_scalar(
+    tmp_path, statement, expected
+):
+    code = _translate(
+        tmp_path,
+        FLAG + "float twice(float x) { return x * 2.0f; }",
+        f"Flag flag{{i}}; {statement}",
+    )
+    assert expected in code
+
+
+def test_a_conversion_that_c_plus_plus_ranks_is_refused(tmp_path):
+    value = (
+        "struct Value { float real; operator int() const { return int(real); } "
+        "operator float() const { return real; } };"
+    )
+    with pytest.raises(
+        MetalSourceOverloadResolutionError, match="none returns the target type exactly"
+    ):
+        _translate(tmp_path, value, "Value v{in[i]}; half h = v; out[i] = h;")
+
+
+EVERYWHERE = """
+struct Value {
+  float real;
+  float imag;
+  template <typename T, typename = metal::enable_if_t<metal::is_floating_point_v<T> || metal::is_same_v<T, bool>>>
+  constexpr operator T() const { return static_cast<T>(real); }
+  constexpr operator int() const { return int(imag); }
+};
+template <typename S> struct Box {
+  S v;
+  template <typename U> operator U() const { return U(v) + U(1); }
+};
+float half_of(float x) { return x * 0.5f; }
+float give(thread const Value& v) { return v; }
+""" + FLAG
+BODY = """
+  Value v{in[i], in[i] + 3.0f};
+  Box<float> b{in[i] * 2.0f};
+  Flag h{i % 3u};
+  float a = v;
+  int k = v;
+  float r = give(v) + half_of(v);
+  r += static_cast<float>(b) + float(int(b));
+  if (h) r += 10.0f;
+  if (!h) r += 20.0f;
+  r += h ? 0.25f : 0.5f;
+  if (v && i > 1u) r += 100.0f;
+  float table[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+  r += table[h];
+  uint n = 0u;
+  while (h) { h.id -= 1u; n++; }
+  float4 w = float4(0.0f);
+  w.x = v;
+  out[i] = r + a * 1000.0f + float(k) * 7.0f + float(n) + w.x;
+"""
+
+
+def _expected(index, value):
+    flag, box = index % 3, value * 2
+    result = value + value * 0.5 + (box + 1) + (int(box) + 1)
+    result += (10 if flag else 20) + (0.25 if flag else 0.5)
+    result += 100 if value and index > 1 else 0
+    return result + flag * 4 + value * 1000 + int(value + 3) * 7 + flag + value
+
+
+LANGUAGES = {"directx": "hlsl", "opengl": "glsl", "wgsl": "wgsl", "vulkan": None}
+
+
+@pytest.mark.parametrize("target", LANGUAGES)
+def test_the_conversions_compute_what_their_bodies_say(tmp_path, target):
+    language = LANGUAGES[target]
+    if not shutil.which("spirv-as") or language and not lowering.can_lower(language):
+        pytest.skip(f"the {target} compiler or spirv-as is not installed")
+    env = _vulkan_runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    assembly = _translate(tmp_path, EVERYWHERE, BODY, target)
+    if language:
+        assembly = execution.as_spirv(language, assembly)
+    values = [0.0, 1.5, 2.0, -1.0, 0.25, -7.5]
+    buffers = [("f", [0.0] * 6), ("f", values)]
+    written, _ = _run(tmp_path, env, assembly, buffers, groups=6)
+    assert written == pytest.approx(
+        [_expected(index, value) for index, value in enumerate(values)]
+    )

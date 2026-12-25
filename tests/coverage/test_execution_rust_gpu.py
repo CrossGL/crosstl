@@ -138,3 +138,27 @@ def test_a_translation_may_write_the_exact_value_of_a_function_rust_gpu_approxim
     translated[: len(exact)][finite] += 100
     assert execution.difference(native, translated, exact, None, 1e-6)
     assert execution.functions(method(f"Vec3::{name}", INT3, INT3)) is None
+
+
+@pytest.mark.parametrize(
+    "name, second, sign",
+    [
+        ("checked_add", INT3, 1),
+        ("checked_sub", INT3, -1),
+        ("checked_add_unsigned", UINT3, 1),
+    ],
+)
+def test_a_translation_may_write_the_checked_sum_where_rust_gpu_returns_none(
+    name, second, sign
+):
+    feature = method(f"IVec3::{name}", Type.other("Option<IVec3>"), INT3, second)
+    words = execution.exact_words(feature, "spirv", "")
+    signed = execution.inputs("iin")
+    other, start = (signed, 3) if second == INT3 else (execution.inputs("uin"), 0)
+    for i in (0, 9, 63):
+        for k in range(3):
+            exact = int(signed[i + k]) + sign * int(other[i + start + k])
+            assert words[4 * i + k].astype(np.int32) == exact
+        assert words[4 * i + 3] == execution._UNWRITTEN
+    unsigned = method(f"UVec3::{name}", Type.other("Option<UVec3>"), UINT3, second)
+    assert execution.exact_words(unsigned, "spirv", "") is None

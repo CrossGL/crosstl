@@ -1,0 +1,1 @@
+Slang output has sparse texture reads (`sparseTextureARB`, HLSL's `Status` operand) and samples with a minimum level of detail. A texel offset on a multisampled texture (`Texture2DMS.Load(P, sample, offset)`) is added to the coordinate in every language but HLSL; it was refused.

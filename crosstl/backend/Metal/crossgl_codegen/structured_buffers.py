@@ -1,5 +1,6 @@
 """Buffer attributes, stage entry buffer bindings and structured buffer access."""
 
+from ..aggregate_scalar_conversions import render_aggregate_scalar_conversion
 from ..atomic_result_conversions import (
     convert_atomic_result,
     is_atomic_result_call,
@@ -222,21 +223,21 @@ class MetalStructuredBufferMixin:
         buffer = self.generate_without_structured_buffer_index_lowering(
             access.array, is_main
         )
-        index = self.generate_expression(access.index, is_main)
+        index = self.generate_index(access.index, is_main)
         return f"{buffer}[{index}]"
 
     def generate_structured_buffer_load(self, access, is_main=False):
         buffer = self.generate_without_structured_buffer_index_lowering(
             access.array, is_main
         )
-        index = self.generate_expression(access.index, is_main)
+        index = self.generate_index(access.index, is_main)
         return f"buffer_load({buffer}, {index})"
 
     def generate_structured_buffer_store(self, access, value, operator, is_main=False):
         buffer = self.generate_without_structured_buffer_index_lowering(
             access.array, is_main
         )
-        index = self.generate_expression(access.index, is_main)
+        index = self.generate_index(access.index, is_main)
         converted = (
             converting_constructor_value(
                 self,
@@ -250,7 +251,9 @@ class MetalStructuredBufferMixin:
         )
         if converted is not None:
             return f"buffer_store({buffer}, {index}, {converted})"
-        rendered_value = self.generate_expression(value, is_main)
+        rendered_value = render_aggregate_scalar_conversion(
+            self, self.expression_metal_type(access), value, operator, is_main
+        ) or self.generate_expression(value, is_main)
         if operator == "=" and is_atomic_result_call(self, value):
             rendered_value = convert_atomic_result(
                 self, value, rendered_value, self.expression_metal_type(access)

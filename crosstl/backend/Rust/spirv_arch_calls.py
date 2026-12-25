@@ -248,6 +248,7 @@ _KNOWN = (
         "emit_stream_vertex",
         "end_stream_primitive",
         "vector_extract_dynamic",
+        "vector_insert_dynamic",
         "atomic_compare_exchange",
     }
 )
@@ -364,6 +365,16 @@ class RustSpirvArchCallMixin:
             return None
         if name == "report_intersection":
             args = self.report_intersection_arguments(args)
+        if name == "vector_insert_dynamic":
+            vector = arg_nodes and self.glam_library_type(
+                self.infer_value_type(arg_nodes[0])
+            )
+            inserted = self._glam_function(vector, "insert_dynamic", args, arg_nodes)
+            if inserted is None:
+                return self.refuse_spirv_arch_call(
+                    name, "its vector's type is not known"
+                )
+            return self._glam_call(inserted)
         if name in RENAMES:
             return f"{RENAMES[name]}({', '.join(args)})"
         if (

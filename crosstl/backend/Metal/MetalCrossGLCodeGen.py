@@ -6,6 +6,10 @@ from ...translator.precise_power import binary32_power_support
 from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBUTE
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
 from ..switch_scope_declarations import share_switch_declarations
+from .aggregate_scalar_conversions import (
+    drop_unused_conversions,
+    mark_conversion_operators,
+)
 from .alignment_specifiers import MetalAlignmentSpecifiers
 from .array_pointers import lower_array_pointers
 from .buffer_layout_import import MetalBufferLayoutImport
@@ -105,6 +109,7 @@ from .crossgl_codegen.value_templates import MetalValueTemplateMixin
 from .crossgl_codegen.vector_types import MetalVectorTypeMixin
 from .explicit_specialization_annotations import explicit_specialization_annotation
 from .external_functions import declare_external_functions
+from .function_arguments import bind_function_arguments
 from .function_constants import import_function_constant_defaults
 from .intersection_import import MetalIntersectionImport
 from .library_structs import declare_referenced_library_structs
@@ -118,6 +123,7 @@ from .simd_aliases import SIMD_TYPE_ALIASES
 from .sparse_color import (
     refuse_sparse_color_reference,
 )
+from .unreachable_recursion import drop_unused_recursive_functions
 
 __all__ = [
     "MetalAtomicCompareExchangeLoweringError",
@@ -491,6 +497,8 @@ class MetalToCrossGLConverter(
         :class:`.array_pointers.MetalArrayPointerError` for a use of a pointer to an array CrossGL has no form for.
         """
         resolve_namespace_scope_variables(ast)
+        bind_function_arguments(ast)
+        drop_unused_recursive_functions(ast)
         share_switch_declarations(ast)
         declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
@@ -512,6 +520,7 @@ class MetalToCrossGLConverter(
             "    // __crossgl_metal_function_local_aggregates__\n"
         )
         self.reset_program_render_state()
+        mark_conversion_operators(ast.functions)
         self.plan_metal_post_tessellation_functions(ast)
         typedefs, functions = self.prepare_program_declarations(ast)
         code = self.render_program_header(ast, wide_vector_support_marker)
@@ -530,6 +539,7 @@ class MetalToCrossGLConverter(
         )
 
         code = self.render_program_functions(code, functions)
+        code = drop_unused_conversions(code, self.deduced_conversion_text)
 
         return self.finish_program_render(
             code,
