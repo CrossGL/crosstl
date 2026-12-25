@@ -39,6 +39,7 @@ from .statement_split import StatementSplitter, subtree
 __all__ = ["run_atomics_ahead"]
 
 _TARGETS = frozenset({"directx", "slang"})
+_SCALARS = frozenset({"bool", "int", "uint", "float"})
 _ANY_ATOMIC = re.compile(r"(?:atomic|imageAtomic)[A-Z]\w*")
 _SHORT_CIRCUITS = frozenset({"&&", "||", "and", "or"})
 _ATOMIC = re.compile(
@@ -150,6 +151,10 @@ def _is_conditional(node):
     return isinstance(node, A.TernaryOpNode) or (
         isinstance(node, A.BinaryOpNode) and node.op in _SHORT_CIRCUITS
     )
+
+
+def _is_conversion(node):
+    return isinstance(node, A.FunctionCallNode) and call_name(node) in _SCALARS
 
 
 def _slots_that_run(node):
@@ -265,7 +270,8 @@ class _Splitter(StatementSplitter):
                 self.move_operands(node, *slot, before)
             return
         is_step = isinstance(node, A.UnaryOpNode) and node.op in ("++", "--")
-        if isinstance(node, (A.BinaryOpNode, A.UnaryOpNode)) and not is_step:
+        calculates = isinstance(node, (A.BinaryOpNode, A.UnaryOpNode))
+        if calculates and not is_step or _is_conversion(node):
             for slot in _slots_that_run(node):
                 self.move_operands(node, *slot, before)
         elif id(node) not in self.types and not isinstance(node, A.TernaryOpNode):
