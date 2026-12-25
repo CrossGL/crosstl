@@ -1481,7 +1481,7 @@ EXTERNAL_FIXTURES = [
         "source_path": "aten/src/ATen/native/mps/kernels/Embedding.h",
         "roundtrip": True,
         "contains": [
-            "idx_type_t[c10_u3a_u3ametal_u3a_u3amax_ndim] outer_sizes;",
+            "idx_type_t[16] outer_sizes;",
             "int64 padding_idx;",
         ],
         "not_contains": ["c10::metal::array", "::c10::metal::max_ndim"],
