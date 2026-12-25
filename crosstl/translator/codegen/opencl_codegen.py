@@ -1195,6 +1195,8 @@ class OpenCLCodeGen(
                 "set",
                 "restrict",
                 "buffer_layout",
+            ) and not (
+                image_kind(parameter.param_type) and is_image_attribute(attribute.name)
             ):
                 refuse(
                     f"stage: the parameter '{parameter.name}' of '{entry.name}' has the attribute @{attribute.name}"

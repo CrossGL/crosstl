@@ -943,7 +943,7 @@ def test_cuda_samples_matrix_mul_drv_multiword_integer_cast_codegen_reparse():
     assert isinstance(outer_cast, CastNode)
     assert outer_cast.target_type == "double"
     assert isinstance(outer_cast.expression, CastNode)
-    assert outer_cast.expression.target_type == "long long unsigned int"
+    assert outer_cast.expression.target_type == "unsigned long long int"
     assert "f64(u64(totalGlobalMem))" in crossgl
     assert_crossgl_reparse(crossgl)
 

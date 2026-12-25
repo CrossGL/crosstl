@@ -48,6 +48,7 @@ from .translator.semantics.rule_pragmas import rule_pragma
 from .translator.semantics.subgroup_matrices import keep_native_matrices
 from .translator.semantics.word_view_fallback import (
     generate_or_view_words,
+    import_or_view_words,
     request_word_views,
 )
 from .translator.semantics.written_stage_inputs import copy_written_uniform_arguments
@@ -524,7 +525,7 @@ def _translate_with_codegen(
         narrow_buffer_layout=narrow_buffer_layout,
     )
     check_index_ranges(index_ranges)
-    target = import_target()
+    target = import_or_view_words(import_target)
     target.index_ranges = index_ranges
     codegen = None
     if target.code is not None:
@@ -575,7 +576,7 @@ def translate_entries(
             word_views=word_views,
         )
     )
-    target = import_target()
+    target = import_or_view_words(import_target)
     copies = callable(
         getattr(get_codegen(target.requested_backend), "entry_scoped_ast", None)
     )

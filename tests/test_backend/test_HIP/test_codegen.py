@@ -16927,8 +16927,8 @@ class TestHipCodeGen:
         assert "var h: array<f32, 4> = {1.0f, 2.0f, 3.0f, 4.0f};" in result
         assert "var zeros: array<f32, 4> = {};" in result
         assert (
-            "// HIP memory copy: h.data() -> d, bytes: "
-            "(h.size() * 4), kind: hipMemcpyHostToDevice"
+            "// HIP memory copy: (&h[0]) -> d, bytes: "
+            "(4u * 4), kind: hipMemcpyHostToDevice"
         ) in result
 
     def test_host_index_fill_scalar_constructor_conversion(self):
@@ -19659,7 +19659,7 @@ class TestHipCodeGen:
                 "struct State { bool flag; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].flag ? 1 : 0; }",
-                "bool storage",
+                None,
             ),
             (
                 "sizeof-record",
@@ -19894,28 +19894,28 @@ class TestHipCodeGen:
                 "struct State { char value; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].value; }",
-                "narrow integer storage",
+                None,
             ),
             (
                 "external-aliased-byte-record",
                 "using Byte = unsigned char; struct State { Byte value; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].value; }",
-                "narrow integer storage",
+                None,
             ),
             (
                 "external-short-record",
                 "struct State { short value; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].value; }",
-                "narrow integer storage",
+                None,
             ),
             (
                 "external-narrow-array-record",
                 "struct State { unsigned short values[3]; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].values[2]; }",
-                "narrow integer storage",
+                None,
             ),
             (
                 "external-narrow-enum-record",
@@ -19923,7 +19923,7 @@ class TestHipCodeGen:
                 "struct State { Tiny value; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=int(states[1].value); }",
-                "narrow integer storage",
+                None,
             ),
             (
                 "external-recursive-aliased-array-record",
@@ -19931,7 +19931,7 @@ class TestHipCodeGen:
                 "struct Inner { Words values; }; struct State { Inner inner; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].inner.values[1]; }",
-                "narrow integer storage",
+                None,
             ),
             (
                 "external-nested-std-array-narrow-record",
@@ -19940,7 +19940,7 @@ class TestHipCodeGen:
                 "std::array<std::array<unsigned short, 2>, 2> values; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].values[0][0]; }",
-                "narrow integer storage",
+                None,
             ),
             (
                 "external-generic-vector-narrow-record",
@@ -19948,7 +19948,7 @@ class TestHipCodeGen:
                 "struct State { vec2<short> value; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].value.x; }",
-                "narrow integer storage",
+                None,
             ),
             (
                 "external-nested-std-array-bool-record",
@@ -19956,21 +19956,21 @@ class TestHipCodeGen:
                 "struct State { std::array<std::array<bool, 2>, 2> values; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].values[0][0] ? 1 : 0; }",
-                "bool storage",
+                None,
             ),
             (
                 "external-signed-short-int-record",
                 "struct State { signed short int value; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].value; }",
-                "narrow integer storage",
+                None,
             ),
             (
                 "external-reordered-narrow-integer-record",
                 "struct State { short unsigned int first; char signed second; }; "
                 "__global__ void probe(const State* states, int* output) "
                 "{ output[0]=states[1].first+states[1].second; }",
-                "narrow integer storage",
+                None,
             ),
             (
                 "external-postfix-aligned-record",
@@ -20043,7 +20043,8 @@ class TestHipCodeGen:
         )
         HLSLParser(HLSLLexer(hlsl).tokenize()).parse()
         glslang = shutil.which("glslangValidator")
-        if glslang is None:
+        if glslang is None or "int16_t" in hlsl:
+            # glslang's HLSL has no 16-bit integers. test_cuda_bool_buffers.py runs such members through DXC.
             return
         hlsl_path = tmp_path / f"{name}.hlsl"
         spirv_path = tmp_path / f"{name}.spv"

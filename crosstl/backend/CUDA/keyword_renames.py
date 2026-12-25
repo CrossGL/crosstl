@@ -91,3 +91,85 @@ def rename_crossgl_types(tokens, value, renamed_token):
         renamed_token(token, names[value(token)]) if value(token) in names else token
         for token in tokens
     ]
+
+
+def name_array_parameters(tokens, value, lexed):
+    """``tokens`` with a name for each parameter ``T (&)[N]`` that has none, so that the parsers read its size.
+
+    ``template <typename T, int N> int count(T (&)[N]) { return N; }`` only asks for the size of its argument.
+    ``value(token)`` is the text of a token and ``lexed(text)`` the tokens of a text.
+    """
+    at = [index for index, token in enumerate(tokens) if value(token).strip()]
+    text = [value(tokens[index]) for index in at]
+    found = [
+        at[index + 1]
+        for index, item in enumerate(text)
+        if item in ("&", "&&") and text[index - 1 : index + 3] == ["(", item, ")", "["]
+    ]
+    if not found:
+        return tokens
+    used, named, start = set(text), [], 0
+    for index in found:
+        name = unused_identifier_name("array", used)
+        used.add(name)
+        named += [*tokens[start:index], *lexed(name)]
+        start = index
+    return [*named, *tokens[start:]]
+
+
+_INTEGER_WORDS = frozenset({"signed", "unsigned", "char", "short", "int", "long"})
+
+
+_SIGNS = ("signed", "unsigned")
+
+
+def order_integer_words(tokens, value):
+    """``tokens`` with the sign of each integer type in front and ``int`` behind, ``unsigned short int`` for
+    ``int short unsigned``.
+
+    C++ allows any order (C++17 [dcl.type.simple]p3), and the parsers read the usual one.
+    """
+    ordered, index = list(tokens), 0
+    while index < len(ordered):
+        run = [index] if value(ordered[index]) in _INTEGER_WORDS else []
+        index += 1
+        while run and index < len(ordered):
+            text = value(ordered[index])
+            if text.strip() and text not in _INTEGER_WORDS:
+                break
+            if text.strip():
+                run.append(index)
+            index += 1
+        words = [ordered[at] for at in run]
+        words.sort(
+            key=lambda token: (value(token) not in _SIGNS) + (value(token) == "int")
+        )
+        for at, token in zip(run, words):
+            ordered[at] = token
+    return ordered
+
+
+_MEMORY_SPACES = frozenset(
+    {"__device__", "__constant__", "__shared__", "__managed__", "__host__"}
+)
+
+
+def order_memory_spaces(tokens, value):
+    """``tokens`` with ``const`` behind the memory spaces it precedes, ``__device__ const T`` for ``const __device__ T``."""
+    ordered, index = list(tokens), 0
+    while index < len(ordered):
+        start = index
+        index += 1
+        if value(ordered[start]) != "const":
+            continue
+        end = start
+        for at in range(index, len(ordered)):
+            text = value(ordered[at])
+            if text in _MEMORY_SPACES:
+                end = at
+            elif text.strip() and text not in ("static", "inline"):
+                break
+        if end != start:
+            ordered[start : end + 1] = [*ordered[start + 1 : end + 1], ordered[start]]
+            index = end + 1
+    return ordered

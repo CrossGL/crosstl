@@ -13,7 +13,13 @@ from __future__ import annotations
 import re
 
 from .friend_functions import place_friend_functions
-from .keyword_renames import rename_crossgl_types, spell_complex_types
+from .keyword_renames import (
+    name_array_parameters,
+    order_integer_words,
+    order_memory_spaces,
+    rename_crossgl_types,
+    spell_complex_types,
+)
 from .member_definitions import Tokens, place_member_definitions, split_list
 
 __all__ = ["place_nested_records", "place_records"]
@@ -247,8 +253,10 @@ def place_nested_records(tokens, value, renamed_token, lexed, chosen=lambda text
 
 def place_records(tokens, value, renamed_token, lexed, chosen=lambda text: True):
     """``tokens`` with member functions defined in their class, and with no structure inside another one."""
+    tokens = order_memory_spaces(order_integer_words(tokens, value), value)
     tokens = spell_complex_types(tokens, value, lexed)
     tokens = rename_crossgl_types(tokens, value, renamed_token)
+    tokens = name_array_parameters(tokens, value, lexed)
     placed = place_member_definitions(tokens, value, renamed_token)
     moved = place_nested_records(placed, value, renamed_token, lexed, chosen)
     if moved is not placed:

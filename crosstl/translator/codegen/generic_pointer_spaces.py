@@ -175,6 +175,16 @@ def _is_readonly(names):
     return bool(names & _READONLY_QUALIFIERS) and not names & _WRITABLE_QUALIFIERS
 
 
+def _element(type_node):
+    """What an array, a pointer or a reference holds, or ``None``."""
+    for field in ("element_type", "pointee_type", "referenced_type"):
+        held = getattr(type_node, field, None)
+        if held is not None:
+            return held
+    arguments = getattr(type_node, "generic_args", None) or []
+    return arguments[0] if len(arguments) == 1 else None
+
+
 def _walk(node):
     """Pre-order walk of the structural nodes under ``node``, not entering nested functions."""
     stack = [node]
@@ -457,7 +467,32 @@ class _Context:
         if isinstance(expression, A.FunctionCallNode):
             spec = self.program.call_spec(expression, self, tentative)
             return None if spec is None else spec.return_space
+        if isinstance(self.object_type(expression), A.ArrayType):
+            # ``c->rows`` and ``m[1]`` name arrays, which decay to pointers to their first elements.
+            return self.storage(expression, tentative)
         return None
+
+    def object_type(self, expression):
+        """The declared type of the object that ``expression`` names by members and indices, or ``None``."""
+        if isinstance(expression, A.IdentifierNode):
+            declaration = self.resolve(expression)
+            return None if declaration is None else _declared_type(declaration)
+        if isinstance(expression, A.UnaryOpNode) and expression.operator in ("*", "&"):
+            held = self.object_type(expression.operand)
+            return _element(held) if expression.operator == "*" else held
+        if isinstance(expression, A.ArrayAccessNode):
+            return _element(self.object_type(expression.array_expr))
+        if isinstance(expression, A.PointerAccessNode):
+            owner, member = expression.pointer_expr, expression.member
+        elif isinstance(expression, A.MemberAccessNode):
+            owner, member = expression.object_expr, expression.member
+        else:
+            return None
+        owner = self.object_type(owner)
+        if not isinstance(owner, A.NamedType):
+            owner = _element(owner)
+        name = getattr(owner, "name", None)
+        return self.program.members.get(str(name), {}).get(str(member))
 
     def cast_pointee(self, expression, tentative):
         target = expression.target_type
@@ -503,6 +538,13 @@ class _Program:
             [(ast.functions, None)] if isinstance(ast.functions, list) else []
         )
         self.entries = []
+        self.members = {
+            str(struct.name): {
+                str(member.name): _declared_type(member)
+                for member in getattr(struct, "members", None) or []
+            }
+            for struct in getattr(ast, "structs", None) or []
+        }
         for constant in getattr(ast, "constants", None) or []:
             self.declare_module(self.module, constant, "constant")
         for variable in getattr(ast, "global_variables", None) or []:

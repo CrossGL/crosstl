@@ -63,6 +63,7 @@ from .minifloats import MINIFLOAT
 from .numeric_limits import NUMERIC_LIMITS
 from .parameter_packs import expanded, pack_length
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
+from .std_array_types import array_parts, extents_spelling
 
 __all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
 
@@ -71,6 +72,7 @@ _TEMPLATED = re.compile(r"\s*(?P<base>[A-Za-z_]\w*)\s*<(?P<arguments>.*)>\s*", r
 _INSTANTIATED = re.compile(
     r"\b(?P<base>[A-Za-z_]\w*)\s*<(?P<arguments>.*?)>\s*\(", re.S
 )
+_EXTENT = re.compile(r"\[\s*([^\]]*?)\s*\]")
 _ARRAY_SUFFIX = re.compile(r"\[[^\[\]]*\]\s*$")
 _TRUTH_OPERATORS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
 _ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^"})
@@ -280,6 +282,7 @@ class _Instances:
                 self.reads_limits(function)
                 or self.sizes_by_constants(function)
                 or self.asks_for_sizes(function)
+                or takes_sized_arrays(function)
                 or self.records.mentions(function)
                 or names_deduced_types(function)
                 for function in functions
@@ -694,6 +697,17 @@ class _Instances:
                     types.add(name)
                 if pairs is not None:
                     continue
+            pairs = _array_arguments(declared, self.types.type_of(argument, caller))
+            if pairs is not None:
+                own = {item.name for item in parameters}
+                pairs = {name: pairs[name] for name in own & set(pairs)}
+                for name, value in pairs.items():
+                    if name not in bound and self.canonical(
+                        deduced.setdefault(name, value)
+                    ) != self.canonical(value):
+                        return None
+                types |= set(pairs)
+                continue
             name, value = self.deduce(declared, argument, caller)
             if name is not None and name not in bound and value is not None:
                 if self.canonical(deduced.setdefault(name, value)) != self.canonical(
@@ -743,6 +757,58 @@ class _Instances:
             return None, None
         given = [word for word in given if word not in ("&", "&&")]
         return names[0], " ".join(given[: len(given) - levels]) or None
+
+
+def takes_sized_arrays(function):
+    """Whether a value parameter of ``function`` is the size of an array it takes: ``const T (&values)[N]``."""
+    values = {item.name for item in template_parameters(function) if not item.is_type}
+    return any(
+        values & set(re.findall(r"[A-Za-z_]\w*", extent))
+        for parameter in function.params or []
+        for extent in _EXTENT.findall(_array_spelling(_parameter(parameter)[1]))
+    )
+
+
+def _array_spelling(text):
+    """``text``, or ``T[N]`` where it is the type ``std::array<T, N>``."""
+    whole = " ".join(_record_words(text))
+    spelled = extents_spelling(whole)
+    return text if spelled == whole else spelled
+
+
+def _array_arguments(declared, given):
+    """``{"T": "float", "N": "8"}`` for a parameter ``const T (&)[N]`` and an argument of type ``float[8]``.
+
+    ``None`` where the parameter takes no array by reference and no pointer to one ([temp.deduct.type]p8), or where
+    the argument is no such array.
+    """
+    spelled = _array_spelling(declared)
+    if spelled != declared:
+        # ``std::array<T, N>`` takes such an array only, by value or by reference.
+        if _array_spelling(given or "") == (given or ""):
+            return None
+        declared, given = f"{spelled} &", _array_spelling(given)
+    is_pointer = "(*)" in declared.replace(" ", "")
+    if "[" not in declared or not (is_pointer or "&" in declared):
+        return None
+    extents = _EXTENT.findall(declared)
+    found = _EXTENT.findall(given or "")
+    if is_pointer and "(" not in (given or ""):
+        found = found[1:]  # An array of arrays decays to a pointer to its first one.
+    base, element = (
+        [
+            word
+            for word in _type_words(_EXTENT.sub("", text or ""))
+            if word not in ("&", "&&", "(", ")", "(*)")
+        ]
+        for text in (declared, given)
+    )
+    if len(extents) != len(found) or not element:
+        return None
+    pairs = {name: size for name, size in zip(extents, found) if name.isidentifier()}
+    if len(base) == 1 and base[0].isidentifier():
+        pairs[base[0]] = " ".join(element)
+    return pairs
 
 
 # The macros of <math.h>.
@@ -924,6 +990,8 @@ class TypeReader:
         words = _type_words(text or "")
         if len(words) == 1 and words[0] in self.members:
             return words[0]
+        if array_parts(" ".join(_record_words(text))) is not None:
+            return " ".join(_record_words(text))
         return promoted_type(text) and " ".join(words)
 
     def returned_type(self, function):
@@ -1003,7 +1071,8 @@ def _pointee(text):
         return text[:-1].strip()
     if _ARRAY_SUFFIX.search(text):
         return _ARRAY_SUFFIX.sub("", text).strip()
-    return None
+    held = array_parts(" ".join(_record_words(text)))
+    return None if held is None else held[0]
 
 
 def _replace_words(text, bound):

@@ -74,6 +74,7 @@ from .single_precision_calls import narrow_single_precision_arguments
 from .static_functions import hoist_static_functions
 from .static_local_memory import hoist_static_locals
 from .static_members import hoist_static_members
+from .std_arrays import lower_std_arrays
 from .struct_methods import lower_struct_methods
 from .structured_bindings import lower_structured_bindings
 from .surface_formats import (
@@ -352,7 +353,9 @@ class CudaToCrossGLConverter(
         drop_generated_matrix_functions(self, ast_node.functions)
         separate_local_types(ast_node)
         lower_lambdas(ast_node, TypeReader(ast_node))
+        lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
+        lower_std_arrays(ast_node, TypeReader(ast_node))
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
         lower_memory_calls(ast_node, TypeReader(ast_node))

@@ -43,6 +43,7 @@ from ..CUDA.single_precision_calls import narrow_single_precision_arguments
 from ..CUDA.static_functions import hoist_static_functions_of_statements
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
 from ..CUDA.static_members import hoist_static_members_of_statements
+from ..CUDA.std_arrays import lower_std_arrays
 from ..CUDA.structured_bindings import lower_structured_bindings
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
 from ..CUDA.template_instances import TypeReader, instantiate_templates
@@ -593,37 +594,6 @@ class HipToCrossGLConverter(
             "f64",
         }
     )
-    HIP_EXTERNAL_RECORD_NARROW_INTEGER_TYPES = frozenset(
-        {
-            "char",
-            "char8_t",
-            "char16_t",
-            "signed char",
-            "unsigned char",
-            "short",
-            "short int",
-            "signed short",
-            "signed short int",
-            "unsigned short",
-            "unsigned short int",
-            "__int8",
-            "unsigned __int8",
-            "__int16",
-            "unsigned __int16",
-            "i8",
-            "u8",
-            "i16",
-            "u16",
-            "int8",
-            "uint8",
-            "int16",
-            "uint16",
-            "int8_t",
-            "uint8_t",
-            "int16_t",
-            "uint16_t",
-        }
-    )
 
     def __init__(self, threadgroup_size=None):
         # The host picks a HIP kernel's block size at launch time; this option names it.
@@ -703,7 +673,9 @@ class HipToCrossGLConverter(
         drop_generated_matrix_functions(self, ast_node.statements)
         separate_local_types(ast_node)
         lower_lambdas(ast_node, TypeReader(ast_node))
+        lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
+        lower_std_arrays(ast_node, TypeReader(ast_node))
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
         lower_memory_calls(ast_node, TypeReader(ast_node), self.SOURCE_LANGUAGE_NAME)

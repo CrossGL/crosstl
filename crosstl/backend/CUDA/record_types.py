@@ -21,6 +21,7 @@ from ..common_ast import (
     VariableNode,
 )
 from .parameter_defaults import parameter_default
+from .std_array_types import array_parts
 
 __all__ = [
     "RecordTypes",
@@ -200,7 +201,10 @@ class RecordTypes:
         if _ARRAY_SUFFIX.search(text):
             # The first extent is the outer one: an element of ``V[2][3]`` is a ``V[3]``.
             return re.sub(r"\s*\[[^\[\]]*\]", "", text, count=1)
-        return text[:-1].strip() if text.endswith("*") else None
+        if text.endswith("*"):
+            return text[:-1].strip()
+        held = array_parts(text)
+        return None if held is None else held[0]
 
     def type_of(self, node, scope):
         """The type of the expression ``node`` without qualifiers, or ``None`` when it cannot be told."""

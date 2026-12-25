@@ -24,6 +24,7 @@ from ..common_ast import (
 )
 from .keyword_renames import source_identifier_names
 from .record_types import RecordTypes, walk
+from .std_array_types import extents_spelling
 
 # The first extent, which is the outer one.
 _EXTENT = re.compile(r"\[\s*(\w+)\s*\]")
@@ -121,7 +122,7 @@ def _lowered(node, types, scope, used):
     given = str(types.type_of(node.iterable, scope) or "")
     record = types.record_of(given)
     if record is None:
-        extent = _EXTENT.search(given)
+        extent = _EXTENT.search(extents_spelling(given))
         if extent is None or not _is_written_through(node):
             return node
         return _indexed(node, node.iterable, types.element(given), extent[1], used)

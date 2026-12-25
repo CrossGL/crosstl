@@ -13,12 +13,17 @@ variable as its underlying integer type, but these uses of an enum still reached
 :func:`lower_enum_values` folds each such enumerator and extent to its integer, following C's rules (an enumerator without an
 initializer is one more than the previous one, C++17 section 10.2), and rewrites each conversion to a conversion to
 the underlying type (``int`` unless the enum names one). An extent whose value cannot be computed keeps its spelling.
+
+The generators give every enum the size of ``int``. ``enum class Kind : unsigned char`` takes one byte, so a buffer of
+a structure that holds it has other offsets. Such an enum becomes its underlying type everywhere, and its enumerators
+numbers of that type (:mod:`.sized_enums`). OpenCL C output declares the underlying type itself.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
 from .rewrite import child_slots, get_child, set_child
+from .sized_enums import lower_sized_enums
 
 __all__ = [
     "enum_values",
@@ -147,6 +152,9 @@ def lower_enum_values(program, target) -> int:
                 variant.value = A.LiteralNode(int(value), A.PrimitiveType("int"))
     values = enum_values(program)
     always = str(target or "").lower() in _UNNAMED
+    if str(target or "").lower() != "opencl":
+        for enum in lower_sized_enums(program, enums.values(), values):
+            del enums[enum.name]
     changed = sum(_fold_enumerators(enum, values, always) for enum in enums.values())
 
     def visit(node):
