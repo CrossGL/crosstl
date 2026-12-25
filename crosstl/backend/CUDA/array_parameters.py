@@ -28,6 +28,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .array_pointers import index_array_pointers
 from .reference_parameters import (
     _STORAGE_QUALIFIERS,
     _parameter_name,
@@ -268,8 +269,9 @@ class _ArrayParameters:
                     _set_type(parameter, f"{element} {reference}{dimensions}")
 
 
-def adjust_array_parameters(program):
+def adjust_array_parameters(program, keep_buffers=False):
     """Give the array parameters of ``program``'s functions the references or pointers they stand for."""
+    index_array_pointers(program, keep_buffers)
     parameters = _ArrayParameters(program)
     if parameters.found:
         parameters.respell()

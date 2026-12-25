@@ -11324,6 +11324,7 @@ class TestHipCodeGen:
                 float oldAdd = atomicAdd(values[index], value);
                 float oldExchange = atomicExchange(values[index], value);
                 float oldMin = atomicMin(values[index], value);
+                float oldAnd = atomicAnd(values[index], value);
             }
 
             compute {
@@ -11342,8 +11343,8 @@ class TestHipCodeGen:
         assert "float oldAdd = atomicAdd(&values[index], value);" in hip_code
         assert "float oldExchange = atomicExch(&values[index], value);" in hip_code
         assert (
-            "float oldMin = /* unsupported HIP structured buffer atomic: "
-            "atomicMin on RWStructuredBuffer<float> requires supported scalar "
+            "float oldAnd = /* unsupported HIP structured buffer atomic: "
+            "atomicAnd on RWStructuredBuffer<float> requires supported scalar "
             "int/uint/i64/u64 target */ 0.0f;" in hip_code
         )
         assert "float oldAdd = /* unsupported HIP structured buffer atomic" not in (

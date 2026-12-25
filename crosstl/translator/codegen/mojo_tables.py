@@ -306,6 +306,8 @@ MOJO_SCALAR_DTYPES = {
     "uint64_t": "DType.uint64",
     "ulong": "DType.uint64",
     "bool": "DType.bool",
+    "uchar": "DType.uint8",
+    "char": "DType.int8",
 }
 MOJO_RESOURCE_TYPE_MAPPING = {
     "sampler1D": "Texture1D",
@@ -687,6 +689,8 @@ MOJO_SCALAR_ATOMIC_OPS = {
     "InterlockedExchange": "exchange",
     "InterlockedCompareExchange": "compare_exchange",
 }
+# Floats have every operation but the bitwise ones; a compare-and-exchange compares their bits.
+MOJO_FLOAT_ATOMIC_TYPES = frozenset({"float", "f32", "double", "f64"})
 MOJO_SCALAR_ATOMIC_TYPES = {
     "int",
     "uint",

@@ -97,9 +97,12 @@ class MojoExpressionNodeMixin:
         )
         if numeric_vector_binary is not None:
             return numeric_vector_binary
+        op = self.map_operator(expr.op)
+        sequenced = self.generate_mojo_short_circuit(expr, op)
+        if sequenced is not None:
+            return sequenced
         left = self.generate_expression(expr.left)
         right = self.generate_expression(expr.right)
-        op = self.map_operator(expr.op)
         if op in C_PROMOTING_BINARY_OPERATORS:
             left = promoted_operand(self, expr.left, left)
             right = promoted_operand(self, expr.right, right)
@@ -121,7 +124,8 @@ class MojoExpressionNodeMixin:
         obj_type = self.expression_result_type(expr.object)
         obj_struct_type, obj_fields = self.struct_type_name_and_fields(obj_type)
         if obj_struct_type is not None and expr.member in obj_fields:
-            return f"{obj}.{self.mojo_identifier(expr.member)}"
+            member = f"{obj}.{self.mojo_identifier(expr.member)}"
+            return self.mojo_member_pointer_read(member, obj_fields[expr.member])
         swizzle_indices = self.get_swizzle_indices(expr.member)
         if swizzle_indices is not None:
             if obj_type is None and any(
@@ -153,6 +157,11 @@ class MojoExpressionNodeMixin:
         branch_context = target_context or "ternary expression"
         condition = self.generate_expression(expr.condition)
         self.validate_condition_scalar(expr.condition, "ternary condition")
+        sequenced = self.generate_mojo_conditional_statement(
+            expr, condition, target_type
+        )
+        if sequenced is not None:
+            return sequenced
         scalars = self.mojo_converted_conditional_branches(expr, target_type)
         if scalars is not None:
             return f"({scalars[0]} if {condition} else {scalars[1]})"
