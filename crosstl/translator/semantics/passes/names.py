@@ -21,6 +21,7 @@ from ..local_structs import hoist_local_structs
 from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..overloaded_functions import rename_overloaded_functions
 from ..rectangle_textures import lower_rectangle_textures
+from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
@@ -42,6 +43,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_metal_half_unpacks(program, report.target)
+    lower_render_target_samples(program, report.target)
     hoist_local_structs(program, report.target)
     refuse_conflicting_structs(program, report.target)
     fill_generic_struct_defaults(program, report.target)

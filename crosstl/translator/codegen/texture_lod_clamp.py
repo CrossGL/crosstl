@@ -131,6 +131,10 @@ TEXTURE_SAMPLE_LOD_CLAMP_INTRINSIC_NAMES = (
 )
 
 GLSL_LOD_CLAMP_EXTENSION = "GL_ARB_sparse_texture_clamp"
+# Shadow samplers whose clamped comparisons take no bias.
+_GLSL_CLAMPED_COMPARES_WITHOUT_BIAS = frozenset(
+    {"sampler2DArrayShadow", "samplerCubeArrayShadow"}
+)
 # The GLSL call an unclamped operation renders to, and the GL_ARB_sparse_texture_clamp function that adds a clamp.
 GLSL_LOD_CLAMP_FUNCTIONS = {
     "texture": "textureClampARB",
@@ -516,6 +520,20 @@ def metal_texture_lod_clamp_call(codegen, operation, args, call_node=None):
 def glsl_texture_lod_clamp_call(codegen, operation, args, call_node=None):
     """GLSL for a clamped CrossGL texture operation (the GL_ARB_sparse_texture_clamp functions)."""
     call, base_text = _lowered_base(codegen, "GLSL", operation, args, call_node)
+    texture_type = codegen.resource_base_type(
+        codegen.texture_argument_resource_type(args[0])
+    )
+    if (
+        call.has_bias
+        and call.form.compare
+        and texture_type in _GLSL_CLAMPED_COMPARES_WITHOUT_BIAS
+    ):
+        raise TextureLodClampUnsupportedError(
+            "opengl",
+            operation,
+            f"GL_ARB_sparse_texture_clamp compares {texture_type} without a level-of-detail bias",
+            source_location=getattr(call_node, "source_location", None),
+        )
     return _clamped(
         codegen,
         call_node,

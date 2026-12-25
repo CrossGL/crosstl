@@ -21,13 +21,14 @@ import re
 from .glsl_version_requirements import GLSLRequirement
 
 __all__ = [
+    "ES_EXTENSION_VERSION_FLOORS",
     "EXTENSION_VERSION_FLOORS",
     "extension_floor_requirements",
     "typed_overload_requirements",
 ]
 
-# Extension -> the lowest desktop version at which glslang declares its built-ins. GLSL ES output is not
-# constrained here: these extensions are desktop-only in glslang, so their GLSL ES uses are refused elsewhere.
+# Extension -> the lowest desktop version at which glslang declares its built-ins. Except for those in
+# ES_EXTENSION_VERSION_FLOORS these extensions are desktop-only in glslang, so their GLSL ES uses are refused elsewhere.
 EXTENSION_VERSION_FLOORS = {
     "GL_AMD_shader_explicit_vertex_parameter": 450,
     "GL_ARB_derivative_control": 400,
@@ -42,11 +43,14 @@ EXTENSION_VERSION_FLOORS = {
     "GL_EXT_nonuniform_qualifier": 400,
     "GL_EXT_shader_atomic_float": 440,
     "GL_EXT_shader_realtime_clock": 450,
+    "GL_EXT_texture_shadow_lod": 330,
     "GL_NV_conservative_raster_underestimation": 430,
     "GL_NV_fragment_shader_barycentric": 450,
 }
 # Satisfied by every GLSL ES version this generator writes.
 _ANY_ES = 300
+# Extension -> the lowest GLSL ES version, where glslang wants a later one than the extension says.
+ES_EXTENSION_VERSION_FLOORS = {"GL_EXT_texture_shadow_lod": 320}
 
 
 def extension_floor_requirements(extensions):
@@ -56,7 +60,7 @@ def extension_floor_requirements(extensions):
             f"the built-ins of {name}, which glslang declares from GLSL "
             f"{EXTENSION_VERSION_FLOORS[name] // 100}.{EXTENSION_VERSION_FLOORS[name] % 100 // 10}0",
             EXTENSION_VERSION_FLOORS[name],
-            _ANY_ES,
+            ES_EXTENSION_VERSION_FLOORS.get(name, _ANY_ES),
         )
         for name in sorted(extensions)
         if name in EXTENSION_VERSION_FLOORS

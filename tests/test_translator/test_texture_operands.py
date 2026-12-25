@@ -57,6 +57,8 @@ SAMPLE_POSITION = "return vec4(textureSamplePosition(msTexture, 1), textureSampl
 TARGETS = ["directx", "metal", "opengl", "vulkan", "slang", "wgsl"]
 # HLSL output writes SampleCmpBias and GatherCmpGreen/Blue/Alpha (hlsl_texture_operands.py).
 UNREGISTERED_TARGETS = [target for target in TARGETS if target != "directx"]
+# GLSL and Metal output write the bias of a comparison too (glsl_shadow_lod.py, metal_texture_operands.py).
+UNBIASED_TARGETS = ["vulkan", "slang", "wgsl"]
 
 
 def _write(tmp_path, body, name="probe.cgl"):
@@ -107,7 +109,7 @@ def test_crossgl_output_keeps_the_operands(tmp_path, body):
     assert body.removeprefix("return ").removesuffix(";") in out
 
 
-@pytest.mark.parametrize("target", UNREGISTERED_TARGETS)
+@pytest.mark.parametrize("target", UNBIASED_TARGETS)
 @pytest.mark.parametrize("form", sorted(COMPARE_BIAS_CALLS))
 def test_unregistered_targets_refuse_compare_bias(tmp_path, target, form):
     path = _write(tmp_path, COMPARE_BIAS_CALLS[form])

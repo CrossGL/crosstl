@@ -5,13 +5,19 @@ from ..ast import (
     ArrayLiteralNode,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.rewrite import is_pure
+from ..semantics.texture_operands import split_compare_bias
 from ..validation import (
     expression_debug_name,
     texture_offset_argument_indices,
 )
 from .array_utils import split_array_type_suffix
 from .glsl_shadow_lod import (
+    GLSL_SHADOW_LOD_EXTENSION,
+    SHADOW_BIAS_EXTENSION_SAMPLERS,
     SHADOW_LOD_EXTENSION_SAMPLERS,
+    biased_compare_text,
+    gradient_biased_compare_text,
     is_zero_lod_literal,
     zero_lod_compare_gradient_call,
 )
@@ -251,6 +257,38 @@ class OpenGLImageOperationMixin:
                 call = f"textureLodOffset({texture_name}, {compare_coord}, {lod}, {offset})"
         self.glsl_shadow_lod_extension_used = True
         return call
+
+    def biased_texture_compare_call(self, func_name, args):
+        """A comparison whose last operand is a level-of-detail bias (glsl_shadow_lod)."""
+        texture_type = self.resource_base_type(
+            self.texture_argument_resource_type(args[0])
+        )
+        if texture_type in SHADOW_BIAS_EXTENSION_SAMPLERS:
+            if not self.GLSL_SHADOW_LOD_EXTENSION_SUPPORTED:
+                return self.gradient_biased_compare_call(func_name, args, texture_type)
+            self.glsl_shadow_lod_extension_used = True
+        unbiased = self.generate_texture_compare_call(func_name, args[:-1])
+        biased = biased_compare_text(unbiased, self.generate_expression(args[-1]))
+        # An unbiased call that was refused is no texture call, and its refusal is recorded.
+        return unbiased if biased is None else biased
+
+    def gradient_biased_compare_call(self, func_name, args, texture_type):
+        """A biased comparison in a texture array, as one with scaled gradients (glsl_shadow_lod)."""
+        place = args[2 if self.is_explicit_sampler_argument(args) else 1]
+        biased = None
+        if is_pure(place) and is_pure(args[-1]):
+            biased = gradient_biased_compare_text(
+                self.generate_texture_compare_call(func_name, args[:-1]),
+                texture_type,
+                self.generate_expression(place),
+                self.generate_expression(args[-1]),
+            )
+        if biased is None:
+            return self.unsupported_texture_compare_call(
+                func_name,
+                f"a level-of-detail bias on {texture_type} needs {GLSL_SHADOW_LOD_EXTENSION}",
+            )
+        return biased
 
     def zero_lod_compare_gradient_call(
         self, texture_type, texture_name, coord, compare, lod_arg, offset=None
@@ -727,6 +765,8 @@ class OpenGLImageOperationMixin:
             return self.unsupported_texture_compare_call(
                 func_name, texture_compare_argument_error()
             )
+        if split_compare_bias(func_name, extra_args)[1] is not None:
+            return self.biased_texture_compare_call(func_name, args)
 
         # Struct members and other non-identifier resources resolve through their expression type.
         texture_type = self.texture_argument_resource_type(args[0])

@@ -13,6 +13,13 @@ GL_EXT_texture_shadow_lod, which adds ``textureLod`` on ``sampler2DArrayShadow``
 ``samplerCubeArrayShadow`` (``textureLod(samplerCubeArrayShadow, vec4 P, float compare, float lod)``) and
 ``textureLodOffset`` on ``sampler2DArrayShadow``, for OpenGL 3.0 and OpenGL ES 3.0 and later. The GLSL emitter
 requires the extension when it emits one of those overloads; WebGL 2 exposes no such extension, so it refuses them.
+
+A depth comparison with a level-of-detail bias (HLSL ``SampleCmpBias``, the ``bias`` option of MSL's
+``sample_compare``) is the ``bias`` operand of ``texture``, ``textureOffset``, ``textureProj`` and their relatives,
+which GLSL defines for 1D, 1D array, 2D and cube shadow samplers. On ``sampler2DArrayShadow`` and
+``samplerCubeArrayShadow`` the operand comes from the same extension. The clamped forms of
+GL_ARB_sparse_texture_clamp have none for those two. WebGL 2 compares in a ``sampler2DArrayShadow`` through
+``textureGrad``: gradients scaled by ``exp2(bias)`` move the level of detail, their base 2 logarithm, by ``bias``.
 """
 
 from __future__ import annotations
@@ -20,10 +27,19 @@ from __future__ import annotations
 import re
 
 from ..ast import LiteralNode
+from ..semantics.texture_operands import (
+    COMPARE_BIAS,
+    register_texture_operand_target,
+)
+from .texture_lod_clamp import join_call_text, split_call_text
 
 __all__ = [
     "GLSL_SHADOW_LOD_EXTENSION",
     "SHADOW_LOD_EXTENSION_SAMPLERS",
+    "SHADOW_BIAS_EXTENSION_SAMPLERS",
+    "SHADOW_BIAS_TARGETS",
+    "biased_compare_text",
+    "gradient_biased_compare_text",
     "require_shadow_lod_extension",
     "is_zero_lod_literal",
     "zero_lod_compare_gradient_call",
@@ -37,11 +53,44 @@ SHADOW_LOD_EXTENSION_SAMPLERS = {
     "samplerCubeArrayShadow": False,
 }
 
+# Shadow samplers whose bias operand the extension adds.
+SHADOW_BIAS_EXTENSION_SAMPLERS = frozenset(
+    {"sampler2DArrayShadow", "samplerCubeArrayShadow"}
+)
+SHADOW_BIAS_TARGETS = ("opengl", "glsl", "gles", "essl", "webgl")
+register_texture_operand_target(COMPARE_BIAS, *SHADOW_BIAS_TARGETS)
+
+# The calls an unbiased comparison is written as that take a bias as their last operand.
+_BIASED_CALLS = ("texture(", "textureOffset(", "textureProj(", "textureProjOffset(")
+
 # Shadow sampler: (gradient vector type, whether textureGradOffset is defined for it).
 _GRADIENT_SHADOWS = {
     "samplerCubeShadow": ("vec3", False),
     "sampler2DArrayShadow": ("vec2", True),
 }
+
+
+def biased_compare_text(text, bias):
+    """The unbiased comparison ``text`` with the operand ``bias``, or ``None`` when it takes none."""
+    if not text.startswith(_BIASED_CALLS) or not text.endswith(")"):
+        return None
+    return f"{text[:-1]}, {bias})"
+
+
+def gradient_biased_compare_text(text, texture_type, place, bias):
+    """``text``, an unbiased comparison at ``place``, as ``textureGrad[Offset]`` with a bias, or ``None``."""
+    parts = split_call_text(text)
+    if parts is None or texture_type != "sampler2DArrayShadow":
+        return None
+    callee, arguments = parts
+    gradient = {"texture": "textureGrad", "textureOffset": "textureGradOffset"}.get(
+        callee
+    )
+    if gradient is None:
+        return None
+    for derivative in ("dFdy", "dFdx"):
+        arguments.insert(2, f"{derivative}(({place}).xy) * exp2({bias})")
+    return join_call_text(gradient, arguments)
 
 
 def is_zero_lod_literal(node) -> bool:
