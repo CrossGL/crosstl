@@ -46,6 +46,7 @@ from ..codegen.union_layout import union_size
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
+from .float_atomics import floats_need_words
 from .hub_types import call_name, element_type_node, iter_structs, type_from_node
 from .memory_places import (
     INDEX,
@@ -81,6 +82,7 @@ from .memory_view_constants import constant_words
 from .memory_view_unions import drop_unused_unions
 from .memory_views import (
     ViewWords,
+    _NeedsView,
     _ViewError,
     _WordsNeeded,
     declare_block_words,
@@ -132,14 +134,6 @@ class _Unlowerable(Exception):
 
 class _Unsettled(_Unlowerable):
     """A pointer expression reads a pointer variable whose memory is not known yet."""
-
-
-class _NeedsView(Exception):
-    """A pointer to another type reaches the memory ``key``, whose accesses all have to be views."""
-
-    def __init__(self, key):
-        super().__init__(key)
-        self.key = key
 
 
 class _NeedsLocal(Exception):
@@ -239,6 +233,9 @@ class PointerLowering:
         )
         self.as_words = words  # The names of the ones declared as ``uint``.
         self.views = ViewWords(program, *views, blocks)
+        self.float_words = floats_need_words(
+            program, target, program.annotations.get(WORD_VIEWS)
+        )
         self.pass_buffers = pass_buffers
         self.several = several or {}  # Pointer variable -> the memories it points into.
         self.groups = {}  # The name of several memories -> their names.
@@ -1481,10 +1478,13 @@ def _declare_words(lowering):
             if lowering.word_kind(declaration.name, memory) == word_kind(memory):
                 continue
             element = lowering.types.element(memory)
+            value = getattr(declaration, "initial_value", None)
+            if element is None and word_kind(memory) is not None and value is None:
+                declaration.var_type = A.PrimitiveType("uint")
+                continue
             if element is None:
                 raise _ViewError(declaration.name)
             shape = lowering.views.shape(element)
-            value = getattr(declaration, "initial_value", None)
             if value is not None:
                 count = literal_int(getattr(declaration.var_type, "size", None))
                 if count is None:
@@ -1919,6 +1919,7 @@ def lower_memory_pointers(program, target, source="") -> None:
                 or any(pointer_array(node) for node in program.walk())
                 or _passes_null_pointers(program)
                 or (pointers and not views_only)
+                or floats_need_words(program, target)
             )
         if not needed and lost is None:
             if (pointers or opened) and views_only:

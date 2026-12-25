@@ -1,4 +1,4 @@
-"""Pointer parameters and locals of functions, which the Slang generator has no lowering for.
+"""Pointer members, and pointer parameters and locals of functions, which the Slang generator has no lowering for.
 
 A Slang pointer ``T*`` is ``Ptr<T, Access.ReadWrite, AddressSpace.Device>``: the address of device memory, as a
 buffer device address or a pointer-typed shader parameter supplies it (Slang User's Guide, "Pointers (limited)").
@@ -14,13 +14,15 @@ The guide's limitations rule out the other memories a CrossGL pointer can point 
 
 The Slang generator wrote such a pointer as ``T*``, which slangc rejected or miscompiled.
 :func:`refuse_slang_pointer_declarations` refuses each function parameter and local declared with a pointer type,
-naming the memory it points into. Storage buffers declared as ``buffer T* name``, at module or stage scope or as a
+naming the memory it points into, and each structure member whose pointer names an address space. A member without one
+is a device address, as Slang's own structures hold it. Storage buffers declared as ``buffer T* name``, at module or stage scope or as a
 helper parameter that receives one, are buffers, not pointers, and are not affected.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from ..semantics.hub_types import iter_structs
 from .generic_pointer_spaces import (
     function_body_nodes,
     is_generic_pointer_type,
@@ -83,6 +85,20 @@ def refuse_slang_pointer_declarations(ast, refuse):
 
     The pointer parameters of an entry point bind buffers, which the generator declares as buffer resources.
     """
+
+    def refuse_pointer(name, memory, why):
+        refuse(
+            f"pointer declaration: '{name}' points into {memory}, and {why} "
+            '(Slang User\'s Guide, "Pointers (limited)")'
+        )
+
+    for struct in iter_structs(ast):
+        for member in getattr(struct, "members", None) or []:
+            declared = getattr(member, "member_type", None)
+            if getattr(declared, "address_space", None) in _WHY_NOT:
+                refuse_pointer(
+                    f"{struct.name}.{member.name}", *_pointed_memory(declared)
+                )
     functions = program_function_nodes(ast)
     entries = _entry_ids(ast, functions)
     for function in functions:
@@ -100,10 +116,5 @@ def refuse_slang_pointer_declarations(ast, refuse):
             if _is_buffer_declaration(declaration):
                 continue
             pointed = _pointed_memory(declared)
-            if pointed is None:
-                continue
-            memory, why = pointed
-            refuse(
-                f"pointer declaration: '{function.name}.{declaration.name}' points into {memory}, and {why} "
-                '(Slang User\'s Guide, "Pointers (limited)")'
-            )
+            if pointed is not None:
+                refuse_pointer(f"{function.name}.{declaration.name}", *pointed)

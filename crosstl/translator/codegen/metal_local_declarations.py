@@ -1290,7 +1290,7 @@ class MetalLocalDeclarationMixin:
             # In `const device T* values[N]`, prefix const/constant qualifies
             # the pointee. The thread-local array slots and their pointer values
             # remain assignable (MLX initializes and advances those slots).
-            qualifiers -= {"const", "constant"}
+            qualifiers -= {"const", "constant", "readonly"}
         if not (is_address_space_alias or is_array_alias):
             if "const" in qualifiers:
                 return "const-qualified local"

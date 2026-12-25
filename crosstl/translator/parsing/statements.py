@@ -40,6 +40,13 @@ _NUMBER_TOKENS = frozenset(
     {"NUMBER", "FLOAT_NUMBER", "HEX_NUMBER", "BIN_NUMBER", "OCT_NUMBER"}
 )
 
+# What follows ``(a)`` in a longer expression, and starts no statement.
+_CONTINUES_AN_EXPRESSION = frozenset(
+    "EQUAL NOT_EQUAL LESS_THAN LESS_EQUAL GREATER_THAN GREATER_EQUAL SPACESHIP LOGICAL_AND LOGICAL_OR LOGICAL_XOR "
+    "BITWISE_AND BITWISE_OR BITWISE_XOR BITWISE_SHIFT_LEFT BITWISE_SHIFT_RIGHT PLUS MINUS DIVIDE MOD POWER DOT ARROW "
+    "QUESTION ELVIS".split()
+)
+
 
 def untyped_binding_error(keyword, name):
     """The refusal of ``let name;`` or ``var name;``, which writes neither a type nor a value to infer one from."""
@@ -115,14 +122,7 @@ class ParserStatementMixin:
         elif self.is_variable_declaration():
             return self.parse_variable_declaration()
         else:
-            expr = self.parse_expression()
-            if self.current_token[0] == "COMMA":
-                # ``a(), b();``: the comma operator at statement level, the same node as ``(a(), b());``.
-                operands = [expr]
-                while self.current_token[0] == "COMMA":
-                    self.eat("COMMA")
-                    operands.append(self.parse_expression())
-                expr = CommaExpressionNode(operands)
+            expr = self.parse_comma_expression()
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
                 return ExpressionStatementNode(expr)
@@ -305,11 +305,19 @@ class ParserStatementMixin:
             ),
         )
 
+    def parse_comma_expression(self):
+        """``a(), b()`` as the node of ``(a(), b())``; a single expression is itself."""
+        operands = [self.parse_expression()]
+        while self.current_token[0] == "COMMA":
+            self.eat("COMMA")
+            operands.append(self.parse_expression())
+        return operands[0] if len(operands) == 1 else CommaExpressionNode(operands)
+
     def parse_if_statement(self):
         """Parse an if/else statement chain."""
         self.eat("IF")
         self.eat("LPAREN")
-        condition = self.parse_expression()
+        condition = self.parse_comma_expression()
         self.eat("RPAREN")
         then_branch = self.parse_substatement()
 
@@ -470,16 +478,33 @@ class ParserStatementMixin:
     def parse_while_statement(self):
         """Parse a while loop statement."""
         self.eat("WHILE")
-        previous_suppression = getattr(self, "suppress_braced_constructor", False)
-        # In ``while running { ... }`` the brace opens the body.
-        self.suppress_braced_constructor = self.current_token[0] != "LPAREN"
-        try:
-            condition = self.parse_expression()
-        finally:
-            self.suppress_braced_constructor = previous_suppression
+        if self.parentheses_hold_the_condition():
+            self.eat("LPAREN")
+            condition = self.parse_comma_expression()
+            self.eat("RPAREN")
+        else:
+            previous = getattr(self, "suppress_braced_constructor", False)
+            # In ``while running { ... }`` the brace opens the body.
+            self.suppress_braced_constructor = True
+            try:
+                condition = self.parse_expression()
+            finally:
+                self.suppress_braced_constructor = previous
         body = self.parse_substatement()
 
         return WhileNode(condition=condition, body=body)
+
+    def parentheses_hold_the_condition(self):
+        """Whether the condition is ``(a)``, as in C, and not an expression such as ``(a) && b``."""
+        if self.current_token[0] != "LPAREN":
+            return False
+        depth = offset = 0
+        while True:
+            token_type = self.peek(offset)[0]
+            depth += (token_type == "LPAREN") - (token_type == "RPAREN")
+            offset += 1
+            if token_type == "EOF" or depth == 0:
+                return self.peek(offset)[0] not in _CONTINUES_AN_EXPRESSION
 
     def parse_do_while_statement(self):
         """Parse a do-while loop statement."""
@@ -715,7 +740,7 @@ class ParserStatementMixin:
         """Parse a switch statement and its case clauses."""
         self.eat("SWITCH")
         self.eat("LPAREN")
-        expression = self.parse_expression()
+        expression = self.parse_comma_expression()
         self.eat("RPAREN")
 
         self.eat("LBRACE")

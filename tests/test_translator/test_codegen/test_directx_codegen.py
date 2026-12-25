@@ -12419,7 +12419,7 @@ def test_hlsl_opencl_aggregate_pointer_arrays_fail_closed(
         "nested-anonymous-union",
     ),
 )
-def test_hlsl_opencl_aggregate_direct_pointer_members_fail_closed(
+def test_hlsl_opencl_aggregate_direct_pointer_members_become_offsets(
     tmp_path,
     case_name,
     shader,
@@ -12428,17 +12428,16 @@ def test_hlsl_opencl_aggregate_direct_pointer_members_fail_closed(
     shader_path.write_text(shader)
     assert_opencl_warnings_clean_if_available(shader_path)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="opencl",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="opencl",
+    )
 
-    assert excinfo.value.array_name.split(".")[-1] == "row"
-    assert excinfo.value.address_space == "unresolved"
-    assert excinfo.value.reason == "struct-pointer-member-unsupported"
+    assert re.search(r"output\[0\] = input\[uint\(state\w*_row", hlsl)
+    assert "row;" not in hlsl
+    assert_directx_compute_validates_if_available(hlsl, tmp_path)
 
 
 def test_hlsl_recursive_generic_pointer_member_detection_is_cycle_safe():
@@ -12674,7 +12673,7 @@ def test_hlsl_opencl_nested_function_local_anonymous_records_are_distinct(tmp_pa
     ],
     ids=("scalar", "array"),
 )
-def test_hlsl_opencl_function_local_anonymous_pointer_records_fail_closed(
+def test_hlsl_opencl_function_local_anonymous_pointer_records_become_offsets(
     tmp_path,
     declarator,
     assignment,
@@ -12691,17 +12690,16 @@ def test_hlsl_opencl_function_local_anonymous_pointer_records_fail_closed(
     shader_path.write_text(shader)
     assert_opencl_warnings_clean_if_available(shader_path)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="opencl",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="opencl",
+    )
 
-    assert excinfo.value.array_name.split(".")[-1] == "row"
-    assert excinfo.value.address_space == "unresolved"
-    assert excinfo.value.reason == "struct-pointer-member-unsupported"
+    assert re.search(r"output\[0\] = input\[uint\(state\w*_row", hlsl)
+    assert "row;" not in hlsl
+    assert_directx_compute_validates_if_available(hlsl, tmp_path)
 
 
 @pytest.mark.parametrize("outer_keyword", ["class", "struct"])

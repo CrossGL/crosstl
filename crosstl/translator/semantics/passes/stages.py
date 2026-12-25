@@ -45,6 +45,7 @@ from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_interfaces import flatten_nested_stage_interfaces
 from ..object_pointers import resolve_object_pointers
 from ..partitioned_waves import lower_partitioned_wave_operations
+from ..pointer_members import split_pointer_members
 from ..private_views import lower_private_views
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
@@ -96,6 +97,7 @@ def run(program, report, entry_point=None) -> None:
     declare_host_threadgroup_memory(program, report.target, report.source)
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
+    split_pointer_members(program, report.target, report.source)
     lower_memory_pointers(program, report.target, report.source)
     split_unions_after_pointers(program, report.target)
     resolve_object_pointers(program, report.target)
