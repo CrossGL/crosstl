@@ -1,0 +1,1 @@
+Rust mesh and task entry points are read with their primitives, output arrays, per-primitive values and task payload, so they translate to OpenGL, HLSL, Slang, Metal and SPIR-V. Rust output also takes a mesh stage in GLSL's form, and a task and a mesh stage in one program can each have a payload variable of their own.

@@ -98,9 +98,14 @@ def integer_literal_type(text: str) -> str | None:
 
 
 def c_style_scalar_cast_type(preprocessor, text: str) -> str | None:
-    """``T`` for a whole-expression cast ``(T)e`` to a built-in scalar ``T``, or None."""
+    """``T`` for a whole-expression cast ``(T)e`` to a built-in scalar or a vector of one, or None."""
     head = _CAST_HEAD.match(text)
-    if head is None or head.group("type") not in _CAST_SCALARS:
+    if head is None:
+        return None
+    type_name = head.group("type")
+    if type_name not in _CAST_SCALARS and not (
+        type_name[-1] in "234" and type_name[:-1] in _CAST_SCALARS
+    ):
         return None
     operand = text[head.end() :].strip()
     if not operand or not _is_complete_operand(preprocessor, operand):

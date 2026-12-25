@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import textwrap
@@ -362,12 +363,8 @@ def test_directx_native_loader_adapter_encodes_named_dxc_definitions():
         'descriptor->type_name, "bool"',
         '*value_out = value ? L"true" : L"false";',
         'descriptor->type_name, "int32"',
-        '*value_out = L"(-2147483647 - 1)";',
         'descriptor->type_name, "uint32"',
-        '*value_out = std::to_wstring(value) + L"u";',
         'descriptor->type_name, "float32"',
-        "std::numeric_limits<float>::max_digits10",
-        'encoded += "f";',
         "DxcDefine definition = {};",
         "definition.Name = specialization.name.c_str();",
         "definition.Value = specialization.value.c_str();",
@@ -441,6 +438,65 @@ def test_directx_native_loader_adapter_rejects_name_only_specialization():
         '"Generated HLSL specialization materialization requires "'
         in apply_specialization
     )
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ is not installed")
+def test_directx_native_loader_adapter_writes_specialization_values(tmp_path):
+    header = generate_directx_native_loader_adapter()
+    start = header.index(
+        "template <typename Integer>\n"
+        "static inline bool crosstl_directx_native_loader_integer_text("
+    )
+    end = header.index(
+        "static inline int32_t crosstl_directx_native_loader_specialization_value("
+    )
+    # The value, its bytes, and the text that DXC reads.
+    cases = [
+        ("integer_text<int16_t>", 'L"", ', "<h", -5, "-5"),
+        ("integer_text<int16_t>", 'L"", ', "<h", -32768, "(-32767 - 1)"),
+        ("integer_text<uint16_t>", 'L"u", ', "<H", 65535, "65535u"),
+        ("integer_text<int32_t>", 'L"", ', "<i", -(2**31), "(-2147483647 - 1)"),
+        ("integer_text<uint32_t>", 'L"u", ', "<I", 7, "7u"),
+        ("integer_text<int64_t>", 'L"ll", ', "<q", 2**40, "1099511627776ll"),
+        ("integer_text<uint64_t>", 'L"ull", ', "<Q", 3, "3ull"),
+        ("integer_text<int32_t>", 'L"", ', "<h", 1, "refused"),
+        ("half_text", "", "<e", 1.5, "1.5f"),
+        ("half_text", "", "<e", -(2.0**-24), "-5.96046448e-08f"),
+        ("half_text", "", "<e", float("inf"), "refused"),
+        ("float_text<float>", '"f", ', "<f", 2.0, "2.0f"),
+        ("float_text<float>", '"f", ', "<f", float("nan"), "refused"),
+        ("float_text<double>", '"L", ', "<d", 0.25, "0.25L"),
+    ]
+    calls = "\n".join(
+        f"{{ unsigned char data[] = {{{', '.join(map(str, struct.pack(form, value)))}}};"
+        f" CrossTLNativeLoaderSpecializationRequest request = {{data, sizeof(data)}}; std::wstring text;"
+        f" bool ok = crosstl_directx_native_loader_{name}(&request, {suffix}&text);"
+        ' std::printf("%ls\\n", ok ? text.c_str() : L"refused"); }'
+        for name, suffix, form, value, _expected in cases
+    )
+    source = tmp_path / "values.cpp"
+    source.write_text(f"""#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
+#include <string>
+struct CrossTLNativeLoaderSpecializationRequest {{ const void *payload; size_t payload_size_bytes; }};
+{header[start:end]}
+int main() {{
+{calls}
+}}
+""")
+    program = tmp_path / "values"
+    subprocess.run(
+        ["g++", "-std=c++17", "-Wall", "-Werror", str(source), "-o", str(program)],
+        check=True,
+    )
+    printed = subprocess.run([str(program)], capture_output=True, text=True, check=True)
+    assert printed.stdout.splitlines() == [case[-1] for case in cases]
 
 
 def test_directx_native_loader_adapter_rejects_fail_closed_contracts():

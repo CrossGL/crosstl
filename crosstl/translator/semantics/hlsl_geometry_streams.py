@@ -53,12 +53,13 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..codegen.hlsl_glsl_tessellation import raise_glsl_tessellation_stages
+from ..codegen.hlsl_glsl_tessellation_helpers import separate_shadowing_names
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name
+from .interface_block_variables import split_interface_blocks
 from .rewrite import get_child, set_child
 from .stage_varyings import (
     FreshNames,
-    function_local_names,
     int_literal,
     literal_int,
     rewrite_array_reads,
@@ -80,6 +81,9 @@ EMPTY_STREAM_VERTEX_ATTRIBUTE = "crossgl_empty_stream_vertex"
 
 _HLSL_TARGETS = frozenset(
     {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "slang"}
+)
+_RAISED_STAGES = frozenset(
+    {"geometry", "tessellation_control", "tessellation_evaluation"}
 )
 _INPUT_TOPOLOGIES = {
     "points": ("point", 1),
@@ -147,18 +151,28 @@ def raise_glsl_geometry_streams(program, target) -> int:
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in _HLSL_TARGETS:
         return 0
+    stages = _stages(program)
+    if len(stages) == 1 and _takes_no_parameters(stages[0]):
+        split_interface_blocks(program, stages[0])
     changed = raise_glsl_tessellation_stages(program, target)
     for stage in _stages(program):
         if _stage_name(stage) != "geometry":
             continue
-        entry = getattr(stage, "entry_point", None)
-        if entry is None or getattr(entry, "parameters", None):
-            continue
-        if not isinstance(getattr(entry, "body", None), A.BlockNode):
+        if not _takes_no_parameters(stage):
             continue
         _GeometryRaising(program, stage, target).run()
         changed += 1
     return changed
+
+
+def _takes_no_parameters(stage):
+    entry = getattr(stage, "entry_point", None)
+    return (
+        _stage_name(stage) in _RAISED_STAGES
+        and entry is not None
+        and not getattr(entry, "parameters", None)
+        and isinstance(getattr(entry, "body", None), A.BlockNode)
+    )
 
 
 @dataclass(frozen=True)
@@ -194,11 +208,11 @@ class _GeometryRaising:
         functions = list(getattr(program, "functions", None) or []) + list(
             getattr(stage, "local_functions", None) or []
         )
-        self.functions = {
-            function.name: function
-            for function in functions
-            if isinstance(function, A.FunctionNode)
-        }
+        # Overloads share a name, and take the same parts of the interface.
+        self.functions = {}
+        for function in functions:
+            if isinstance(function, A.FunctionNode):
+                self.functions.setdefault(function.name, []).append(function)
 
     def refuse(self, detail, reason):
         raise HlslGeometryStreamUnsupportedError(self.target, detail, reason=reason)
@@ -211,6 +225,7 @@ class _GeometryRaising:
             )
         topology, count, invocations, stream_kind, max_vertices = self.layouts()
         reachable = self.reachable([entry])
+        self.separate_shadows(reachable)
         helpers = [function for function in reachable if function is not entry]
         inputs, outputs = self.interface(reachable)
         used = set()
@@ -366,9 +381,11 @@ class _GeometryRaising:
             found.append(function)
             for _parent, _field, _key, node in slots(function.body):
                 if isinstance(node, A.FunctionCallNode):
-                    callee = self.functions.get(call_name(node))
-                    if callee is not None and callee is not self.entry:
-                        pending.append(callee)
+                    pending += [
+                        callee
+                        for callee in self.functions.get(call_name(node), [])
+                        if callee is not self.entry
+                    ]
         return found
 
     def other_stage_functions(self):
@@ -379,6 +396,15 @@ class _GeometryRaising:
             and getattr(stage, "entry_point", None) is not None
         ]
         return self.reachable(roots) if roots else []
+
+    def separate_shadows(self, functions):
+        """Rename the parameters and locals that hide a variable of the stage's interface."""
+        variables = [
+            *(getattr(self.stage, "local_variables", None) or []),
+            *(getattr(self.program, "global_variables", None) or []),
+        ]
+        names = {variable.name for variable in variables if _direction(variable)}
+        separate_shadowing_names(functions, names, self.fresh.names)
 
     def interface(self, reachable):
         """The stage's per-vertex inputs and outputs, as ``{name: variable}``, in declaration order."""
@@ -413,17 +439,6 @@ class _GeometryRaising:
                     "shared-interface-variable",
                 )
             (inputs if direction == "input" else outputs)[variable.name] = variable
-        for function in reachable:
-            shadowed = sorted(
-                (function_local_names(function) | _parameter_names(function))
-                & (set(inputs) | set(outputs))
-            )
-            if shadowed:
-                self.refuse(
-                    f"function '{function.name}' declares '{shadowed[0]}', which is also a geometry "
-                    "interface variable",
-                    "shadowed-interface-variable",
-                )
         for struct in getattr(self.program, "structs", None) or []:
             names = _interface_block_names(struct)
             if names is not None and names & used:
@@ -640,7 +655,7 @@ class _GeometryRaising:
                     if _STREAM_METHODS[call_name(node)] == "Append":
                         direct.add(_Stream.key("output", index))
             direct |= names & set(builtin_parameters)
-            needs[function.name] = direct
+            needs[function.name] = needs.get(function.name, set()) | direct
         changed = True
         while changed:
             changed = False
@@ -757,10 +772,10 @@ class _GeometryRaising:
             for _p, _f, _k, node in slots(function.body):
                 if not isinstance(node, A.FunctionCallNode):
                     continue
-                callee = self.functions.get(call_name(node))
-                if callee is None or callee is self.entry:
+                name = call_name(node)
+                if name not in self.functions or name == self.entry.name:
                     continue
-                needed = needs.get(callee.name) or set()
+                needed = needs.get(name) or set()
                 extra = [
                     A.IdentifierNode(name)
                     for name, _type, _qualifiers, key in tokens
@@ -839,10 +854,6 @@ def _identifier_names(body):
         for _p, _f, _k, node in slots(body)
         if isinstance(node, A.IdentifierNode)
     }
-
-
-def _parameter_names(function):
-    return {parameter.name for parameter in getattr(function, "parameters", None) or []}
 
 
 def _attribute_names(node):

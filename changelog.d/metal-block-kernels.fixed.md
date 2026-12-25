@@ -1,0 +1,3 @@
+- Metal input reads MLX's quantized matrix products (`affine_qmm_t`, `affine_gather_qmm_rhs` and their `fp_` versions). Member calls of objects passed beside written template arguments, `loop<true, false>(rows, loader, block, 4)`, are resolved, where some stayed unlowered in Metal output, and a member function finds the function templates of its class's namespace.
+- Metal output keeps the memory of a pointer that a function template takes by an open type (`template <typename W> void decode(..., W out)`). `threadgroup` was lost, so Apple's compiler rejected the call.
+- A `static_assert` that depends on the parameters of a function template nothing calls is no longer refused.

@@ -1,0 +1,1 @@
+SPIR-V and WGSL output translate half matrices in buffers, structures and workgroup memory, such as `device half4x4*`, holding each element as a 32-bit float like other half values. They refused them. Structures with half matrices also translate to HLSL, GLSL and Slang.

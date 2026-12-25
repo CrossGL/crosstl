@@ -319,6 +319,7 @@ class HlslWorkGraphNodeMixin:
             semantic,
         ) in self.required_hlsl_node_builtin_parameters(func):
             self.current_identifier_aliases[builtin] = name
+            self.current_hlsl_implicit_builtin_aliases.add(builtin)
             params_str = self.append_hlsl_parameter_declaration(
                 params_str, f"{param_type} {name} : {semantic}"
             )
@@ -331,7 +332,10 @@ class HlslWorkGraphNodeMixin:
 
         A value the node's launch mode does not provide is refused: DXC rejects its semantic on the entry.
         """
-        used = self.used_hlsl_compute_builtin_names(getattr(func, "body", []))
+        used = self.used_hlsl_compute_builtin_names(
+            getattr(func, "body", []),
+            self.hlsl_compute_bound_names(func),
+        )
         launch = self.hlsl_node_launch(func)
         reserved = set(self.local_variable_types)
         reserved.update(self.global_variable_types)

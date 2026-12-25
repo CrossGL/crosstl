@@ -116,14 +116,18 @@ def test_copy_is_the_value_and_array_types_are_crossgl_arrays(tmp_path):
     assert "InlineArray" not in crossgl
 
 
-def test_a_method_of_a_local_structure_is_refused(tmp_path):
+def test_a_method_of_a_local_structure_is_a_function(tmp_path):
     prelude = (
         "@fieldwise_init\nstruct Span(Copyable, Movable):\n"
         "    var lo: Float32\n    var hi: Float32\n\n"
         "    def width(self) -> Float32:\n        return self.hi - self.lo\n\n"
     )
     body = "    var s = Span(fin[i], 0.0)\n    outp[i] = s.width()\n"
-    with pytest.raises(MojoImportRefused, match=r"method call 's\.width\(\.\.\.\)'"):
+    code = _import(tmp_path, body, prelude)
+    assert "float Span_width(Span self_value) {" in code
+    assert "outp[i] = Span_width(s);" in code
+    body = "    var s = Span(fin[i], 0.0)\n    outp[i] = s.depth()\n"
+    with pytest.raises(MojoImportRefused, match=r"method call 's\.depth\(\.\.\.\)'"):
         _import(tmp_path, body, prelude)
 
 

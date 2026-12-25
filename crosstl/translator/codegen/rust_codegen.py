@@ -54,9 +54,11 @@ from .rust_gpu_mesh import (
     lower_rust_mesh_stages,
     rust_mesh_stage_attribute,
 )
+from .rust_gpu_per_vertex import lower_per_vertex_builtins
 from .rust_gpu_ray_queries import (
     add_rust_gpu_ray_query_imports,
     prepare_rust_gpu_ray_queries,
+    register_rust_gpu_ray_query_parameter,
 )
 from .rust_gpu_ray_stages import (
     RAY_STAGES,
@@ -95,6 +97,7 @@ from .rust_precise_arithmetic import (
     rust_precise_function,
 )
 from .rust_program_analysis import RustProgramAnalysisMixin
+from .rust_rectangular_matrices import rectangular_matrix_definitions
 from .rust_refusals import RustLoweringRefused
 from .rust_resource_attributes import RustResourceAttributeMixin
 from .rust_resource_bindings import free_identifier_names, referenced_identifier_names
@@ -113,6 +116,7 @@ from .rust_tables import (
 from .rust_type_definitions import RustTypeDefinitionMixin
 from .rust_values import RustValueMixin
 from .rust_vector_elements import RustVectorElementMixin
+from .rust_vector_types import EXTRA_VECTOR_TYPES, vector_definitions
 from .rust_workgroup_references import RustWorkgroupReferenceMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .spirv_union_storage import lower_union_storage
@@ -182,6 +186,8 @@ class RustCodeGen(
             "float": "f32",
             "double": "f64",
             "half": "f16",
+            "float16": "f16",
+            "float16_t": "f16",
             "f16": "f16",
             "bool": "bool",
             **RUST_EXACT_WIDTH_INTEGER_TYPES,
@@ -190,27 +196,13 @@ class RustCodeGen(
             # CrossGL char is a signed 8-bit integer; Rust's char is a Unicode scalar value.
             "char": "i8",
             # Vector Types (using GPU-style vector types)
-            "vec2<f16>": "Vec2<f16>",
-            "vec3<f16>": "Vec3<f16>",
-            "vec4<f16>": "Vec4<f16>",
+            **EXTRA_VECTOR_TYPES,
             "vec2<f32>": "Vec2<f32>",
             "vec3<f32>": "Vec3<f32>",
             "vec4<f32>": "Vec4<f32>",
             "vec2<f64>": "Vec2<f64>",
             "vec3<f64>": "Vec3<f64>",
             "vec4<f64>": "Vec4<f64>",
-            "vec2<i8>": "Vec2<i8>",
-            "vec3<i8>": "Vec3<i8>",
-            "vec4<i8>": "Vec4<i8>",
-            "vec2<u8>": "Vec2<u8>",
-            "vec3<u8>": "Vec3<u8>",
-            "vec4<u8>": "Vec4<u8>",
-            "vec2<i16>": "Vec2<i16>",
-            "vec3<i16>": "Vec3<i16>",
-            "vec4<i16>": "Vec4<i16>",
-            "vec2<u16>": "Vec2<u16>",
-            "vec3<u16>": "Vec3<u16>",
-            "vec4<u16>": "Vec4<u16>",
             "vec2<i32>": "Vec2<i32>",
             "vec3<i32>": "Vec3<i32>",
             "vec4<i32>": "Vec4<i32>",
@@ -378,6 +370,7 @@ class RustCodeGen(
         self.glsl_buffer_block_layouts = {}
         self.rust_resource_binding_cursors = {}
         self.rust_used_resource_bindings = {}
+        self.rust_split_blocks = frozenset()
         self.rust_emitted_binding_cursors = {}
         self.rust_used_emitted_bindings = set()
         self.rust_emitted_binding_by_node = {}
@@ -459,11 +452,13 @@ class RustCodeGen(
             ast = copy.deepcopy(ast)
         # HLSL-style hull and domain stages take GLSL's form, which rust-gpu entry points declare (on a copy).
         ast = lower_rust_tessellation_program(ast)
+        ast = lower_per_vertex_builtins(ast, program_stage_names(ast))
         ast = canonicalize_separate_textures(ast)
         rewrite_rust_gpu_lane_queries(ast)
         self.rust_current_program = ast
         code = self.refusals.run(self.generate_program, ast)
-        return glam_spelling(type_negative_literal_casts(code))
+        code = glam_spelling(type_negative_literal_casts(code))
+        return code + rectangular_matrix_definitions(code) + vector_definitions(code)
 
     def generate_program(self, ast):
         """Render the Rust program; refusals recorded on the way are raised by :meth:`generate`."""
@@ -495,6 +490,7 @@ class RustCodeGen(
         self.glsl_buffer_block_layouts = {}
         self.rust_resource_binding_cursors = {}
         self.rust_used_resource_bindings = {}
+        self.rust_split_blocks = frozenset()
         self.rust_emitted_binding_cursors = {}
         self.rust_used_emitted_bindings = set()
         self.rust_emitted_binding_by_node = {}
@@ -914,6 +910,7 @@ class RustCodeGen(
                     continue
 
             self.register_variable_type(source_param_name, param_type, scope="local")
+            register_rust_gpu_ray_query_parameter(self, p)
             param_name = self.rust_identifier(source_param_name)
             if shader_type is None and is_output_parameter(p):
                 # GLSL copy-in/copy-out; see rust_output_parameters.

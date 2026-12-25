@@ -75,3 +75,35 @@ def test_unbound_placeholders_are_still_reported():
     assert _unresolved_metal_template_placeholders_in_type(
         "Holder<T, MD<T>>", {"T"}, set(), {"Holder", "MD"}
     ) == ["T"]
+
+
+OWN_NAME = """
+#include <metal_stdlib>
+using namespace metal;
+struct pair_K_a { float x[2]; };
+template <short NT>
+inline void load(device const float* p, thread pair_K_a* a) {
+    for (short t = 0; t < NT; ++t) { a[t].x[0] = p[t]; }
+}
+template <short NT>
+kernel void run(device const float* src [[buffer(0)]], device float* out [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+    pair_K_a an[NT];
+    load<NT>(src, an);
+    out[i] = an[NT - 1].x[0];
+}
+typedef decltype(run<2>) run_t;
+template [[host_name("run2")]] kernel run_t run<2>;
+template <typename K> void other(thread K& k) { k = K(0); }
+"""
+
+
+@pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan"])
+def test_a_part_of_a_types_own_name_is_no_template_parameter(tmp_path, backend):
+    """``pair_K_a`` is one name, although another template of the program has a parameter ``K``."""
+    path = tmp_path / "own.metal"
+    path.write_text(OWN_NAME)
+
+    output = crosstl.translate(str(path), backend=backend, format_output=False)
+
+    assert backend == "vulkan" or "pair_K_a an[2]" in output

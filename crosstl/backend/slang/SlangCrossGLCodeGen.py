@@ -18,28 +18,50 @@ from ..storage_image_texels import (
 from .float_literals import check_float_literal_range
 from .slang_bit_field_initializers import refuse_bit_field_initializer_lists
 from .slang_buffer_layout_import import (
+    COUNTED_BUFFER_METHODS,
+    block_layout,
     has_scalar_elements,
     import_structured_buffer_layouts,
 )
+from .slang_classes import lower_classes, name_enum_options
 from .slang_clock_import import SLANG_CLOCK_IMPORTS
 from .slang_core_function_import import (
     SLANG_CORE_FUNCTION_IMPORTS,
     crossgl_half_unpack_call,
     crossgl_pi_function_call,
+    crossgl_ray_hit_call,
     is_double_operand,
+    refuse_unwritable,
 )
+from .slang_defer import lower_defers
+from .slang_errors import lower_errors
+from .slang_generic_arguments import generic_joins, user_function_call
 from .slang_image_format_inference import slang_inferred_image_format
+from .slang_labeled_jumps import lower_labeled_jumps
+from .slang_loose_uniforms import gather_loose_uniforms
+from .slang_marked_access import lower_marked_access
 from .slang_matrix_import import SlangMatrixImportMixin
+from .slang_member_types import lift_member_types
 from .slang_narrow_arithmetic import SlangNarrowArithmeticMixin
+from .slang_number_methods import convert_number_methods
+from .slang_object_import import import_objects
 from .slang_parameter_bindings import (
     VULKAN_SLOT_ATTRIBUTE,
     bind_parameters_in_order,
+)
+from .slang_pointers import (
+    converted_value,
+    is_pointer_type,
+    pointee,
+    pointer_to,
 )
 from .slang_rasterizer_ordered_import import (
     import_rasterizer_ordered_views,
     is_rasterizer_ordered_declaration,
 )
+from .slang_resource_structures import split_resource_structures
 from .slang_select_import import (
+    converted_select_arms,
     renamed_user_select,
     select_call_is_builtin,
     user_select_signatures,
@@ -49,6 +71,7 @@ from .slang_specialization_import import (
     specialization_ids,
     specialized_workgroup_layout,
 )
+from .slang_spirv_assembly import lower_spirv_assembly
 from .slang_stage_roles import (
     slang_geometry_primitive,
     slang_mesh_parameter_role,
@@ -57,15 +80,31 @@ from .slang_stage_roles import (
     slang_primitive_stage_attributes,
     slang_ray_parameter_role,
 )
+from .slang_stage_switch import resolve_stage_switches
+from .slang_static_locals import is_static_local
 from .slang_storage_image_access import (
     SlangStorageImageAccessMixin,
     texel_element_shape,
 )
+from .slang_subpass_inputs import subpass_input_type, subpass_load_call
+from .slang_target_switch import resolve_target_switches
+from .slang_texture_import import (
+    clamped_sample_parts,
+    crossgl_resident_call,
+    load_operands,
+    narrowed_texel,
+    sampled_texture_type,
+    status_read,
+    status_texel_declarations,
+    texel_subscript,
+)
+from .slang_type_names import sized_vector_names
 from .slang_value_casts import crossgl_slang_cast_call, is_slang_marker_statement
 from .slang_wave_import import crossgl_slang_wave_call
 from .SlangAst import *
 from .SlangLexer import *
 from .SlangParser import *
+from .vk_locations import placed_semantic
 
 # Slang declares these three for its CUDA target only (``hlsl.meta.slang``), returning CUDA's ``threadIdx``,
 # ``blockIdx`` and ``blockDim``. CrossGL names the same values for every target.
@@ -121,7 +160,7 @@ class SlangToCrossGLConverter(
         "/": 10,
         "%": 10,
     }
-    ASSOCIATIVE_BINARY_OPS = {"+", "*", "&&", "||", "&", "|", "^"}
+    ASSOCIATIVE_BINARY_OPS = {"&&", "||", "&", "|", "^"}
     DECIMAL_NUMERIC_LITERAL = re.compile(
         r"^(?P<body>(?:\d+\.\d*|\.\d+|\d+)"
         r"(?:[eE][+-]?\d+)?)(?P<suffix>[fFhHuUlL]*)$"
@@ -226,6 +265,7 @@ class SlangToCrossGLConverter(
         "CalculateLevelOfDetailUnclamped": "y",
     }
     SAMPLEABLE_RESOURCE_TYPES = {
+        "Buffer",
         "Texture1D",
         "Texture1DArray",
         "Texture2D",
@@ -250,6 +290,7 @@ class SlangToCrossGLConverter(
         "SamplerCubeArrayShadow",
     }
     STORAGE_IMAGE_RESOURCE_TYPES = {
+        "RWBuffer",
         "RWTexture1D",
         "RWTexture1DArray",
         "RWTexture2D",
@@ -370,6 +411,7 @@ class SlangToCrossGLConverter(
         "Store4": "buffer_store4",
     }
     GET_DIMENSIONS_TEXTURE_DIMENSIONS = {
+        "Buffer": 1,
         "Texture1D": 1,
         "Texture1DArray": 2,
         "Texture2D": 2,
@@ -390,6 +432,7 @@ class SlangToCrossGLConverter(
         "SamplerCubeArrayShadow": 3,
     }
     GET_DIMENSIONS_IMAGE_DIMENSIONS = {
+        "RWBuffer": 1,
         "RWTexture1D": 1,
         "RWTexture1DArray": 2,
         "RWTexture2D": 2,
@@ -544,6 +587,8 @@ class SlangToCrossGLConverter(
             "double": "double",
             # Slang's Texture* types are images without a sampler, as HLSL's are: slangc declares an
             # OpTypeImage for each and combines it with a SamplerState only where a call samples it.
+            # A typed buffer view is GLSL's texel buffer.
+            "Buffer": "samplerBuffer",
             "Texture1D": "texture1D",
             "Texture1DArray": "texture1DArray",
             "Texture2D": "texture2D",
@@ -568,6 +613,7 @@ class SlangToCrossGLConverter(
             "Sampler2DArrayShadow": "sampler2DArrayShadow",
             "SamplerCubeShadow": "samplerCubeShadow",
             "SamplerCubeArrayShadow": "samplerCubeArrayShadow",
+            "RWBuffer": "imageBuffer",
             "RWTexture1D": "image1D",
             "RWTexture1DArray": "image1DArray",
             "RWTexture2D": "image2D",
@@ -626,6 +672,8 @@ class SlangToCrossGLConverter(
         self.user_select_signatures = set()
         self.patch_constant_function_names = frozenset()
         self.narrow_function_returns = {}
+        self.function_return_types = {}
+        self.generic_joins = {}
         self.function_name_map = {}
         self.sampleable_resource_scopes = [set()]
         self.sampleable_resource_type_scopes = [{}]
@@ -779,7 +827,25 @@ class SlangToCrossGLConverter(
             "smooth",
         }
 
+    # The target the program is translated to, which selects the arms of ``__target_switch``.
+    target = None
+    imports_glsl_module = False
+
     def generate(self, ast):
+        resolve_target_switches(ast, self.target)
+        resolve_stage_switches(ast)
+        lower_spirv_assembly(ast)
+        lower_marked_access(ast)
+        lower_classes(ast)
+        name_enum_options(ast)
+        lower_errors(ast)
+        # slangc gives a block without members no binding.
+        ast.cbuffers[:] = [block for block in ast.cbuffers if block.members]
+        lift_member_types(ast)
+        convert_number_methods(ast)
+        split_resource_structures(ast)
+        gather_loose_uniforms(ast, self.has_explicit_stage_attribute)
+        import_objects(ast, self.target)
         self.raise_for_unsupported_conformance_constructs(ast)
         refuse_bit_field_initializer_lists(ast)
         bind_parameters_in_order(ast)
@@ -794,6 +860,16 @@ class SlangToCrossGLConverter(
             *extension_methods,
             *exported_functions,
         ]
+        bodies = [
+            *functions,
+            *(
+                method
+                for struct in ast.structs
+                for method in getattr(struct, "methods", None) or []
+            ),
+        ]
+        lower_defers(bodies)
+        lower_labeled_jumps(bodies)
         import_rasterizer_ordered_views(ast, functions)
         layout_problems = import_structured_buffer_layouts(ast, functions)
         if layout_problems:
@@ -816,6 +892,10 @@ class SlangToCrossGLConverter(
             functions
         )
         self.collect_narrow_function_returns(functions)
+        self.function_return_types = {
+            function.name: function.return_type for function in functions
+        }
+        self.generic_joins = generic_joins(functions)
         self.function_name_map = self.collect_function_name_map(functions)
         self.user_select_signatures = user_select_signatures(functions)
         if self.user_select_signatures:
@@ -876,6 +956,9 @@ class SlangToCrossGLConverter(
         self.sampleable_resource_type_scopes = [resource_types]
         self.storage_image_resource_scopes = [set(storage_image_types)]
         self.storage_image_resource_type_scopes = [storage_image_types]
+        self.imports_glsl_module = any(
+            str(item.module_name) == "glsl" for item in ast.imports or []
+        )
         code = ""
         if ast.imports:
             for imp in ast.imports:
@@ -1222,6 +1305,14 @@ class SlangToCrossGLConverter(
                 self.register_identifier_declaration(declaration)
         for instance in self.glsl_block_instances(ast):
             self.register_identifier_declaration(instance)
+        renames = self.identifier_rename_scopes[-1]
+        for block in getattr(ast, "cbuffers", []) or []:
+            # The members of a block are names of the module, spelled as the block declares them.
+            for name, safe_name in self.struct_member_name_maps.get(
+                block.name, {}
+            ).items():
+                if name != safe_name:
+                    renames.setdefault(name, safe_name)
 
     def push_identifier_scope(self):
         self.identifier_rename_scopes.append({})
@@ -1342,6 +1433,7 @@ class SlangToCrossGLConverter(
                 return ""
             code = f"    struct {self.format_struct_declaration_name(item)} {{\n"
             code += self.generate_struct_members(item, 2)
+            code += self.generate_struct_methods(item)
             code += "    }\n"
             return code
         if isinstance(item, (VariableNode, AssignmentNode)):
@@ -1469,7 +1561,11 @@ class SlangToCrossGLConverter(
             f"{self.format_function_generic_parameters(func)}"
             f"({params}){semantic_suffix} {{\n"
         )
-        code += self.generate_function_body(func.body, indent=indent + 1)
+        code += status_texel_declarations(
+            self,
+            lambda: self.generate_function_body(func.body, indent=indent + 1),
+            indent + 1,
+        )
         code += "    }\n\n"
         self.pop_storage_image_resource_scope()
         self.pop_sampleable_resource_scope()
@@ -1609,6 +1705,7 @@ class SlangToCrossGLConverter(
             function_qualifier=function_qualifier,
             parameter=param,
         )
+        semantic = placed_semantic(param, semantic)
         if semantic:
             parameter += f" {semantic}"
         elif param.semantic is None:
@@ -1620,6 +1717,22 @@ class SlangToCrossGLConverter(
         return parameter
 
     def format_parameter_metadata(self, param):
+        metadata = self.format_register_parameter_metadata(param)
+        qualifiers = {str(item).lower() for item in param.qualifiers or []}
+        if "uniform" in qualifiers:
+            for attribute in getattr(param, "attributes", None) or []:
+                arguments = attribute.get("arguments") or []
+                if (
+                    str(attribute.get("name", "")).lower() == "vk::binding"
+                    and arguments
+                ):
+                    # ``[[vk::binding(3, 1)]] uniform StructuredBuffer<int> values`` of an entry point.
+                    if len(arguments) > 1:
+                        metadata += f" @set({arguments[1]})"
+                    metadata += f" @binding({arguments[0]})"
+        return metadata
+
+    def format_register_parameter_metadata(self, param):
         register_name = getattr(param, "register", None)
         if not self.should_emit_register_metadata(register_name, param):
             return ""
@@ -1680,6 +1793,9 @@ class SlangToCrossGLConverter(
         deferred_scopes = deferred_scopes or []
         deferred_statements = []
         for stmt in body:
+            while isinstance(stmt, CastNode) and str(stmt.target_type) == "void":
+                # ``(void)f();`` evaluates its operand and drops the value.
+                stmt = stmt.expression
             if isinstance(stmt, DeferNode):
                 deferred_statements.append(stmt.body)
                 continue
@@ -1734,6 +1850,9 @@ class SlangToCrossGLConverter(
                 continue
             code += self.generate_statement_label(stmt, indent)
             code += "    " * indent
+            if is_static_local(stmt):
+                # The variable keeps its value from call to call (semantics/static_locals.py).
+                code += "static "
             if isinstance(stmt, VariableNode):
                 self.register_variable_type(stmt)
                 self.register_sampleable_resource(stmt)
@@ -1761,15 +1880,15 @@ class SlangToCrossGLConverter(
             elif isinstance(stmt, UnaryOpNode):
                 code += f"{self.generate_expression(stmt, is_main)};\n"
             elif isinstance(stmt, ForNode):
-                code += self.generate_for_loop(
+                code += stmt.loop_attribute + self.generate_for_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, WhileNode):
-                code += self.generate_while_loop(
+                code += stmt.loop_attribute + self.generate_while_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, DoWhileNode):
-                code += self.generate_do_while_loop(
+                code += stmt.loop_attribute + self.generate_do_while_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, SwitchNode):
@@ -1791,6 +1910,20 @@ class SlangToCrossGLConverter(
             elif isinstance(stmt, BlockNode):
                 code += self.generate_scoped_block(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
+                )
+            elif isinstance(
+                stmt,
+                (
+                    ArrayAccessNode,
+                    MemberAccessNode,
+                    TernaryOpNode,
+                    VectorConstructorNode,
+                ),
+            ):
+                code += f"{self.generate_expression(stmt, is_main)};\n"
+            elif isinstance(stmt, ASTNode):
+                raise SlangImportRefused(
+                    [f"statement {type(stmt).__name__} has no CrossGL equivalent"]
                 )
         code += self.generate_deferred_bodies(deferred_statements, indent, is_main)
         return code
@@ -2194,7 +2327,7 @@ class SlangToCrossGLConverter(
                     "shader record declaration CrossGL reads"
                 ]
             )
-        layout = self.SHADER_RECORD_LAYOUTS.get(match.group(2))
+        layout = block_layout(node) or self.SHADER_RECORD_LAYOUTS.get(match.group(2))
         if layout is None:
             raise SlangImportRefused(
                 [
@@ -2260,12 +2393,12 @@ class SlangToCrossGLConverter(
         return None
 
     def format_global_variable_qualifiers(self, node, has_initializer=False):
-        if any(
+        if not has_initializer and any(
             str(qualifier).lower() == "extern"
             for qualifier in getattr(node, "qualifiers", []) or []
         ):
             # Slang link-time constants (``extern static const``) take their value from another module when the
-            # program is linked; CrossGL has no declaration whose value is supplied that way.
+            # program is linked, or the one they are declared with; CrossGL has no declaration whose value is supplied that way.
             raise SlangImportRefused(
                 [
                     f"extern global {node.name} is a link-time constant; CrossGL has "
@@ -2324,7 +2457,7 @@ class SlangToCrossGLConverter(
         if getattr(member, "value", None) is not None:
             declaration += f" = {self.generate_expression(member.value)}"
         stage = "vertex" if struct_node.name in self.vertex_input_structs else None
-        semantic = self.map_semantic(member.semantic, stage)
+        semantic = placed_semantic(member, self.map_semantic(member.semantic, stage))
         if semantic:
             declaration += f" {semantic}"
         return declaration
@@ -2412,6 +2545,10 @@ class SlangToCrossGLConverter(
                 append_metadata("location", f"@location({arguments[0]})")
             elif name == "vk::index" and arguments:
                 append_metadata("index", f"@index({arguments[0]})")
+            elif name == "vk::input_attachment_index" and arguments:
+                append_metadata(
+                    "input_attachment_index", f"@input_attachment_index({arguments[0]})"
+                )
             elif name == "vk::push_constant":
                 append_metadata("push_constant", "@push_constant")
 
@@ -2419,6 +2556,8 @@ class SlangToCrossGLConverter(
             # HLSL's rasterizer-ordered view, as the HLSL importer writes it.
             append_metadata("rasterizer_ordered", "@rasterizer_ordered")
 
+        if block_layout(node):
+            append_metadata("buffer_layout", f"@buffer_layout({block_layout(node)})")
         if has_scalar_elements(node):
             append_metadata("buffer_layout", "@buffer_layout(hlsl_structured)")
 
@@ -2662,7 +2801,7 @@ class SlangToCrossGLConverter(
                 self.refuse_array_cast(expr)
                 # `(float4[2])0` keeps its array suffix after the mapped element type.
                 return f"{self.map_type(base_type)}[{array_suffix}({value})"
-            return f"{self.map_type(expr.target_type)}({value})"
+            return converted_value(self.map_type(expr.target_type), value)
         elif isinstance(expr, UnaryOpNode):
             self.refuse_matrix_row_update(expr)
             if expr.op in {
@@ -2687,11 +2826,17 @@ class SlangToCrossGLConverter(
                 return f"++{operand}"
             if expr.op == "PRE_DECREMENT":
                 return f"--{operand}"
-            return self.narrow_unary_result(expr, f"{expr.op}{operand}")
+            gap = " " if operand.startswith(expr.op) else ""
+            return self.narrow_unary_result(expr, f"{expr.op}{gap}{operand}")
         elif isinstance(expr, FunctionCallNode):
             function_name, is_hlsl_namespace_builtin = (
                 self.canonical_function_call_name(expr.name)
             )
+            if function_name not in self.user_function_names:
+                function_name = sized_vector_names(function_name)
+            if is_pointer_type(function_name) and len(expr.args) == 1:
+                value = self.generate_expression(expr.args[0], is_main)
+                return converted_value(self.map_type(function_name), value)
             matrix_value = self.matrix_constructor_expression(
                 function_name, expr.args, is_main
             )
@@ -2776,12 +2921,19 @@ class SlangToCrossGLConverter(
                 )
             ):
                 # Slang select(cond, t, f) is HLSL's; CrossGL select(f, t, cond) is MSL's.
-                condition, true_value, false_value = rendered_args
+                condition, true_value, false_value = converted_select_arms(
+                    self, expr.args, rendered_args
+                )
                 return f"select({false_value}, {true_value}, {condition})"
             if is_hlsl_namespace_builtin or expr.name not in self.user_function_names:
-                half_unpack = crossgl_half_unpack_call(function_name, rendered_args)
-                if half_unpack is not None:
-                    return half_unpack
+                for import_call in (
+                    crossgl_half_unpack_call,
+                    crossgl_ray_hit_call,
+                    crossgl_resident_call,
+                ):
+                    imported = import_call(function_name, rendered_args)
+                    if imported is not None:
+                        return imported
                 if len(expr.args) == 1:
                     pi_call = crossgl_pi_function_call(
                         function_name,
@@ -2796,8 +2948,8 @@ class SlangToCrossGLConverter(
             if not generic_type_name:
                 self._check_unresolvable_generic_vector_or_matrix(function_name)
             if not is_hlsl_namespace_builtin and expr.name in self.user_function_names:
-                name = self.format_function_name(expr.name)
-            elif generic_type_name:
+                return user_function_call(self, expr, rendered_args)
+            if generic_type_name:
                 name = generic_type_name
             elif function_name in getattr(self, "struct_name_map", {}):
                 name = self.struct_name_map[function_name]
@@ -2808,6 +2960,8 @@ class SlangToCrossGLConverter(
             return f"{name}({args})"
         elif isinstance(expr, MethodCallNode):
             obj = self.generate_expression(expr.object, is_main)
+            if obj.startswith("*"):
+                obj = f"({obj})"
             image_call = self.generate_storage_image_method_call(expr, obj, is_main)
             if image_call is not None:
                 return image_call
@@ -2871,7 +3025,10 @@ class SlangToCrossGLConverter(
             texel_load = self.generate_storage_image_texel_load(expr, is_main)
             if texel_load is not None:
                 return texel_load
-            array = self.generate_expression(expr.array, is_main)
+            texel = texel_subscript(self, expr, is_main)
+            if texel is not None:
+                return texel
+            array = self._postfix_operand(expr.array, is_main)
             index = self.generate_subscript_index(expr.index, is_main)
             return f"{array}[{index}]"
         elif isinstance(expr, TernaryOpNode):
@@ -2988,50 +3145,60 @@ class SlangToCrossGLConverter(
     def normalize_integer_suffix(self, body, suffix):
         if not suffix:
             return body
-        return f"{body}u" if "u" in suffix.lower() else body
+        # ``l`` and ``ll`` both make a 64-bit integer.
+        suffix = suffix.lower()
+        return f"{body}{'u' if 'u' in suffix else ''}{'l' if 'l' in suffix else ''}"
 
     def map_type(self, slang_type):
         """Map a Slang type name to the closest CrossGL type name."""
         if slang_type:
             slang_type = slang_type.strip()
-            pointer_suffix = ""
-            while slang_type.endswith("*"):
-                pointer_suffix += "*"
-                slang_type = slang_type[:-1].strip()
+            element = pointee(slang_type)
+            if element is not None:
+                return pointer_to(self.map_type(element))
             differential_type = self.map_associated_differential_type(slang_type)
             if differential_type:
-                return f"{differential_type}{pointer_suffix}"
+                return differential_type
             matrix_type = self.map_slang_matrix_type(slang_type)
             if matrix_type:
-                return f"{matrix_type}{pointer_suffix}"
+                return matrix_type
+            if not slang_type.startswith("vector<"):
+                slang_type = sized_vector_names(slang_type)
             generic_vector_or_matrix = self.map_generic_vector_or_matrix_type(
                 slang_type
             )
             if generic_vector_or_matrix:
-                return f"{generic_vector_or_matrix}{pointer_suffix}"
+                return generic_vector_or_matrix
             self._check_unresolvable_generic_vector_or_matrix(slang_type)
             base_type = slang_type.split("<", 1)[0].strip()
+            refuse_unwritable(base_type)
             pointer_buffer_type = self.map_pointer_element_buffer_type(
                 slang_type, base_type
             )
             if pointer_buffer_type:
-                return f"{pointer_buffer_type}{pointer_suffix}"
+                return pointer_buffer_type
             packed_buffer_type = self.map_packed_element_buffer_type(
                 slang_type, base_type
             )
             if packed_buffer_type:
-                return f"{packed_buffer_type}{pointer_suffix}"
+                return packed_buffer_type
             storage_image_type = self.map_integer_storage_image_type(
                 slang_type, base_type
             )
             if storage_image_type:
-                return f"{storage_image_type}{pointer_suffix}"
+                return storage_image_type
+            texture_type = subpass_input_type(slang_type) or sampled_texture_type(
+                self, slang_type, base_type
+            )
+            if texture_type:
+                return texture_type
             mapped_type = self.type_map.get(
                 slang_type, self.type_map.get(base_type, slang_type)
             )
             mapped_type = self.sanitize_generic_type_expression_arguments(mapped_type)
             mapped_type = self.rename_struct_types(mapped_type)
-            return f"{mapped_type}{pointer_suffix}"
+            mapped_type = self.map_matrix_elements(mapped_type)
+            return mapped_type
         return slang_type
 
     def sanitize_generic_type_expression_arguments(self, type_name):
@@ -3112,6 +3279,7 @@ class SlangToCrossGLConverter(
     # importer reads them.
     RUNTIME_FORMAT_STORAGE_TEXTURES = frozenset(
         {
+            "RWBuffer",
             "RWTexture1D",
             "RWTexture1DArray",
             "RWTexture2D",
@@ -3311,6 +3479,7 @@ class SlangToCrossGLConverter(
             return self.function_map[name]
         if name in SLANG_CORE_FUNCTION_IMPORTS:
             return SLANG_CORE_FUNCTION_IMPORTS[name]
+        refuse_unwritable(name)
         return name
 
     def map_generic_vector_type(self, slang_type):
@@ -3334,6 +3503,17 @@ class SlangToCrossGLConverter(
             "uint": "uvec",
             "bool": "bvec",
             "double": "dvec",
+            "int8_t": "i8vec",
+            "uint8_t": "u8vec",
+            "int16_t": "i16vec",
+            "uint16_t": "u16vec",
+            "float16_t": "half",
+            "int64_t": "i64vec",
+            "uint64_t": "u64vec",
+            "float64_t": "dvec",
+            "int32_t": "ivec",
+            "uint32_t": "uvec",
+            "float32_t": "vec",
         }
         prefix = vector_prefixes.get(scalar_type)
         if prefix is None:
@@ -3663,7 +3843,11 @@ class SlangToCrossGLConverter(
         if isinstance(expr, VariableNode):
             if expr.vtype:
                 return expr.vtype
-            return self.lookup_variable_type(expr.name)
+            declared = self.lookup_variable_type(expr.name)
+            if declared is None:
+                member = self.matrix_cbuffer_member_types.get(expr.name)
+                return member[0] if member is not None else None
+            return declared
         if isinstance(expr, ArrayAccessNode):
             return self.expression_type(expr.array)
         if isinstance(expr, MemberAccessNode):
@@ -3682,7 +3866,23 @@ class SlangToCrossGLConverter(
                 if member_type:
                     return member_type
             return self.vector_swizzle_type(object_type, expr.member)
+        if isinstance(expr, (CastNode, FunctionCallNode, VectorConstructorNode)):
+            return self.returned_resource_type(expr)
         return None
+
+    def returned_resource_type(self, expr):
+        """The type of the resource that a cast or a function of the program gives, or ``None``."""
+        if isinstance(expr, CastNode):
+            returned = expr.target_type
+        elif isinstance(expr, VectorConstructorNode):
+            returned = expr.type_name
+        else:
+            returned = self.function_return_types.get(str(expr.name))
+        known = self.is_sampleable_resource_type(
+            returned
+        ) or self.is_buffer_resource_type(returned)
+        known = known or self.is_storage_image_resource_type(returned)
+        return returned if known else None
 
     def vector_swizzle_type(self, type_name, swizzle):
         scalar_type = self.vector_scalar_type(type_name)
@@ -3772,7 +3972,7 @@ class SlangToCrossGLConverter(
 
     def generate_storage_image_method_call(self, expr, obj, is_main=False):
         if not self.is_storage_image_resource_expression(expr.object):
-            return None
+            return subpass_load_call(self, expr, obj, is_main)
 
         resource_type = self.storage_image_resource_expression_type(expr.object)
         resource_base = self.resource_type_base(resource_type)
@@ -3821,9 +4021,16 @@ class SlangToCrossGLConverter(
         return f"{helper}({', '.join([obj] + args)})"
 
     def generate_structured_buffer_method_call(self, expr, obj, is_main=False):
-        if self.method_base_name(expr.method) != "Load":
-            return None
+        method = self.method_base_name(expr.method)
         resource_type = self.buffer_resource_expression_type(expr.object)
+        counted = COUNTED_BUFFER_METHODS.get(
+            (self.resource_type_base(self.expression_type(expr.object)), method)
+        )
+        if counted is not None:
+            args = [self.generate_expression(arg, is_main) for arg in expr.args or []]
+            return f"{counted}({', '.join([obj, *args])})"
+        if method != "Load":
+            return None
         if self.resource_type_base(resource_type) not in {
             "StructuredBuffer",
             "RWStructuredBuffer",
@@ -3947,6 +4154,13 @@ class SlangToCrossGLConverter(
         dimensions = self.GET_DIMENSIONS_TEXTURE_DIMENSIONS.get(resource_base)
         if dimensions is None:
             return None
+        if resource_base == "Buffer":
+            return {
+                "dimensions": 1,
+                "size_expr": f"textureSize({obj})",
+                "dimension_targets": rendered_args[:1],
+                "dimension_indices": [0],
+            }
 
         lod = "0"
         out_start = 0
@@ -4027,11 +4241,20 @@ class SlangToCrossGLConverter(
         if expr.method in self.LOD_QUERY_METHOD_COMPONENTS:
             return self.generate_texture_lod_query_method_call(expr, obj, is_main)
 
+        resource_type = self.sampleable_resource_expression_type(expr.object)
+        residency = status_read(self, expr, resource_type, is_main)
+        if residency is not None:
+            return residency
+        gathers = self.crossgl_offset_gathers(expr, obj, is_main)
+        if gathers is not None:
+            return gathers
+
         call_parts = self.crossgl_texture_call_parts(expr, is_main)
         if call_parts is None:
             return None
         texture_func, args = call_parts
-        return f"{texture_func}({', '.join([obj] + args)})"
+        text = f"{texture_func}({', '.join([obj] + args)})"
+        return narrowed_texel(self, resource_type, texture_func, text)
 
     def generate_texture_lod_query_method_call(self, expr, obj, is_main=False):
         component = self.LOD_QUERY_METHOD_COMPONENTS.get(expr.method)
@@ -4055,7 +4278,9 @@ class SlangToCrossGLConverter(
             )
             resource_base = self.resource_type_base(resource_type)
             if self.is_multisample_resource_base(resource_base):
-                texture_func = "texelFetch"
+                texture_func = (
+                    "texelFetchOffset" if len(expr.args or []) > 2 else "texelFetch"
+                )
             else:
                 texture_func = (
                     "texelFetchOffset" if len(expr.args or []) > 1 else "texelFetch"
@@ -4071,6 +4296,10 @@ class SlangToCrossGLConverter(
         prefix, coord, extra_args = self.split_texture_sample_args(expr, is_main)
         if coord is None:
             return self.SAMPLE_METHOD_MAP[expr.method], prefix + extra_args
+
+        clamped = clamped_sample_parts(expr.method, prefix, coord, extra_args)
+        if clamped is not None:
+            return clamped
 
         if expr.method == "Sample":
             if extra_args:
@@ -4234,22 +4463,42 @@ class SlangToCrossGLConverter(
             args.append(component)
         return "textureGather", args
 
+    def crossgl_offset_gathers(self, expr, obj, is_main=False):
+        """A gather with four offsets as the vector of component ``i`` of the gather at offset ``i``, or ``None``.
+
+        That is HLSL's operation, which Slang shares. CrossGL's ``textureGatherOffsets`` is GLSL's: it reads texel
+        ``T_i0_j0`` at every offset.
+        """
+        if expr.method in self.GATHER_COMPARE_METHODS:
+            function, component, compared = "textureGatherCompareOffset", None, 1
+        elif expr.method in self.GATHER_METHOD_COMPONENTS:
+            function, compared = "textureGatherOffset", 0
+            component = self.GATHER_METHOD_COMPONENTS[expr.method]
+        else:
+            return None
+        prefix, coord, extra_args = self.split_texture_sample_args(expr, is_main)
+        if coord is None or len(extra_args) != compared + 4:
+            return None
+        operands = [obj, *prefix, coord, *extra_args[:compared]]
+        trailing = [] if component is None else [component]
+        texture_type = str(self.sampleable_resource_expression_type(expr.object))
+        integer = re.search(r"<\s*(?:vector\s*<\s*)?(u?)int", texture_type)
+        vector = "" if integer is None else integer.group(1) or "i"
+        texels = [
+            f"{function}({', '.join([*operands, offset, *trailing])}).{lane}"
+            for offset, lane in zip(extra_args[compared:], "xyzw")
+        ]
+        return f"{vector}vec4({', '.join(texels)})"
+
     def crossgl_texture_gather_compare_call_parts(self, expr, is_main=False):
         prefix, coord, extra_args = self.split_texture_sample_args(expr, is_main)
-        if coord is None or len(extra_args) not in {1, 2, 5}:
+        if coord is None or len(extra_args) not in {1, 2}:
             return None
 
         compare = extra_args[0]
         if len(extra_args) == 2:
             offset = extra_args[1]
             return "textureGatherCompareOffset", prefix + [coord, compare, offset]
-
-        if len(extra_args) == 5:
-            return "textureGatherCompareOffsets", prefix + [
-                coord,
-                compare,
-                *extra_args[1:],
-            ]
 
         return "textureGatherCompare", prefix + [coord, compare]
 
@@ -4320,7 +4569,7 @@ class SlangToCrossGLConverter(
 
         vector_kind = self.texture_load_vector_kind(vector_type, expected_vector_size)
         if vector_kind is None:
-            return None
+            return load_operands(self, arg, coord_rank, vector_type, is_main)
 
         if vector_args is None:
             rendered = self.generate_expression(arg, is_main)
@@ -4329,9 +4578,12 @@ class SlangToCrossGLConverter(
                 f"{rendered}.{self.texture_load_mip_component(coord_rank)}",
             ]
 
-        return self.split_texture_load_constructor_args(
+        operands = self.split_texture_load_constructor_args(
             vector_kind, vector_args, coord_rank, is_main
         )
+        if operands is None:
+            return load_operands(self, arg, coord_rank, vector_type, is_main)
+        return operands
 
     def texture_load_vector_layout(self, resource_base):
         return {
@@ -4377,6 +4629,8 @@ class SlangToCrossGLConverter(
             coord_arg = vector_args[0]
             if self.expression_vector_rank(coord_arg) == coord_rank:
                 coord = self.generate_expression(coord_arg, is_main)
+                if not re.match("u?int", str(self.expression_type(coord_arg) or "int")):
+                    coord = f"ivec{coord_rank}({coord})"
                 mip = self.generate_expression(vector_args[1], is_main)
                 return [coord, mip]
 

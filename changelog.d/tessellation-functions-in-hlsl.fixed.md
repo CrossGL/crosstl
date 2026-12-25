@@ -1,0 +1,1 @@
+HLSL and Slang output now translates GLSL tessellation shaders whose functions use the stage's inputs and outputs, such as `gl_TessCoord`, `gl_in` or `gl_TessLevelOuter`, and ones whose parameters or locals share a name with an output. Both were refused.

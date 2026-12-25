@@ -77,6 +77,13 @@ def _double_constant(expr):
     return f"{sign}{text}lf"
 
 
+def double_conversion_constant(generator, name, arguments):
+    """The constant that ``double(0.1)``, a conversion of one literal, is; ``None`` for any other call of ``name``."""
+    if name != "double" or name in generator.function_return_types:
+        return None
+    return _double_constant(arguments[0]) if len(arguments or []) == 1 else None
+
+
 def binary64_float_literal(generator, expr, expected_type):
     """``expr`` as a ``double`` constant when it is a floating literal where a ``double`` is required."""
     if expected_type is None:

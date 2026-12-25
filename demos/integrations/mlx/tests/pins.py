@@ -151,6 +151,28 @@ def check_template_materialization(
     )
 
 
+def check_template_accounting(
+    artifact: Mapping[str, Any], expected: Mapping[str, int]
+) -> bool:
+    """Check how much work the importer did to find an artifact's templates.
+
+    The counts must be there and make sense. Their exact values may drift like the
+    pinned count above, because a reader that resolves more calls does more work.
+    """
+
+    accounting = artifact["templateMaterialization"]["accounting"]
+    assert set(accounting) == set(expected), accounting
+    for field, count in accounting.items():
+        assert type(count) is int and count >= 0, (field, count)
+    subject = str(artifact.get("path") or artifact.get("source") or "artifact")
+    return all(
+        [
+            check_pin(subject, field, accounting[field], count)
+            for field, count in expected.items()
+        ]
+    )
+
+
 def drift_records(directory: Path) -> list[dict]:
     """Return every drift record under ``directory`` once, in a stable order."""
 

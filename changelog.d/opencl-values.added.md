@@ -1,0 +1,1 @@
+OpenCL C output writes arrays that are copied, returned or changed by a function, enumerations, vector components passed to `out` and `inout` parameters, matrices, HLSL's and Metal's forms of the atomic functions, and the resources that Metal and OpenCL C kernels take as parameters.

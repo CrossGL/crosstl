@@ -1340,6 +1340,11 @@ class DirectXMeshDispatchMixin:
 
         def resolve(match):
             name = match.group(0)
+            if (
+                name in self.directx_specialization_constant_types
+                and name not in scope_names
+            ):
+                return name  # a host that changes the constant changes the extent
             if name in visible_constants:
                 return str(visible_constants[name])
             if name in scope_names:
@@ -1366,6 +1371,7 @@ class DirectXMeshDispatchMixin:
 
         declared_type_text = self.hlsl_groupshared_declaration_type(node)
         self.current_identifier_aliases[name] = alias
+        self.current_hlsl_implicit_builtin_aliases.discard(name)
         if declared_type_text:
             self.local_variable_types[name] = declared_type_text
             self.local_variable_types[alias] = declared_type_text

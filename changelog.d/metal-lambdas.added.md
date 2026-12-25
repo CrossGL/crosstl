@@ -1,0 +1,1 @@
+Metal input translates lambda expressions in function bodies: `[&]`, `[=]` and named captures, `auto` parameters, stated and deduced result types, lambdas called where they stand, and lambdas passed to a function template. A lambda with a use, a capture or a result that this does not cover is still refused.

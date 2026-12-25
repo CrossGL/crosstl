@@ -1,1 +1,0 @@
-Calls of Metal function templates now find the type of every ordinary argument: members and elements (`p->count`, `lights[i].color.x`), operators, casts, library calls such as `max(a, b)`, and names declared by a `for`, by `int a = 3;` or later in `uint a, b;`. Programs with such calls used to be refused, and `f(static_cast<int>(i) * x)` called the `int` version of `f`.

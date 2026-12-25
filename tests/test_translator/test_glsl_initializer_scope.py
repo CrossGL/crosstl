@@ -39,9 +39,10 @@ def _run(command, cwd):
 
 def test_a_local_shadowing_a_buffer_member_is_read_after_its_declaration(tmp_path):
     # The initializer reads the block member; later uses read the local (they used to read the member too).
+    # The local has a name of its own, since the importer finds the member by name.
     cgl = translate(tmp_path, "cgl")
-    assert "const Instance instance = instances.instance[gl_VertexIndex];" in cgl
-    assert "(instance.color * scale)" in cgl
+    assert "const Instance instance_1 = instances.instance[gl_VertexIndex];" in cgl
+    assert "(instance_1.color * scale)" in cgl
     assert (
         "instances.instance.color" not in cgl and "instances.instance.model" not in cgl
     )

@@ -10,6 +10,12 @@ from ..ast import (
     StageMap,
     TernaryOpNode,
 )
+from ..semantics.glsl_es_level_queries import lower_es_level_queries
+from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
+from ..semantics.webgl_buffer_textures import (
+    buffer_texture_records,
+    with_buffer_texture_header,
+)
 from .array_utils import format_c_style_array_declaration
 from .GLSL_codegen import (
     GLSLCodeGen,
@@ -735,6 +741,12 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         target_stage = requested_stage_name(target_stage)
         self.webgl_program_identifier_names = program_identifier_names(ast)
         self.validate_webgl_stage_support(ast, target_stage)
+        buffer_textures = buffer_texture_records(ast)
+        self.webgl_buffer_texture_names = {
+            record["uniform"] for record in buffer_textures
+        }
+        widen_one_dimensional_textures(ast)
+        lower_es_level_queries(ast)
         if target_stage is not None:
             ast = without_unused_resources(ast, self.is_unsupported_webgl_resource)
         supported_ast = self.webgl_supported_stage_ast(ast, target_stage)
@@ -751,7 +763,10 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
             codegen_ast,
             target_stage=target_stage,
         )
-        return self._with_default_precision(code)
+        code = self._with_default_precision(code)
+        return with_buffer_texture_header(
+            code, buffer_textures, self.glsl_global_identifier_name
+        )
 
     def collect_webgl_subgroup_barrier_helpers(self, ast):
         # A function local to one stage cannot shadow a barrier in another
@@ -834,6 +849,9 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         return None
 
     def is_unsupported_webgl_resource(self, node):
+        if getattr(node, "name", None) in self.webgl_buffer_texture_names:
+            # The source has a buffer there, so the host does not expect a texture that the output does not read.
+            return True
         try:
             self.validate_webgl_node_resource_support(node)
         except WebGLLoweringRefused:

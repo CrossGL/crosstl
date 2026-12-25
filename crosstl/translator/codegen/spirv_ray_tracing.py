@@ -16,6 +16,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from .spirv_atomic_load_store import SPIRV_ATOMIC_LOAD_STORE_FUNCTIONS
+from .spirv_constant_folding import spirv_folded_texel_offset
 from .spirv_literal_context import is_literal_operand
 from .spirv_ray_locations import ray_location_variable
 from .spirv_values import (
@@ -49,6 +50,7 @@ class SpirvRayTracingMixin:
     def call_projected_shadow_function(
         self, function_name: str, args: List[SpirvId]
     ) -> Optional[SpirvId]:
+        args, bias_id = self.split_shadow_compare_bias(function_name, args)
         compare_args = self.shadow_compare_operands(
             function_name,
             args,
@@ -96,7 +98,14 @@ class SpirvRayTracingMixin:
             return self.default_value_for_type(result_type)
         depth_id = self.projected_shadow_reference(coord_id, depth_id, result_type)
 
-        image_operands = self.projected_shadow_image_operands(function_name, extra_args)
+        bias_operand = None
+        if bias_id is not None:
+            bias_operand = self.texture_bias_operand(function_name, bias_id)
+            if bias_operand is None:
+                return self.default_value_for_type(result_type)
+        image_operands = self.projected_shadow_image_operands(
+            function_name, extra_args, bias_operand
+        )
         id_value = self.get_id()
         opcode = (
             "OpImageSampleDrefExplicitLod"
@@ -354,7 +363,9 @@ class SpirvRayTracingMixin:
         allow_array_temporary=False,
     ):
         if arg_index in self.resource_offset_argument_indices(function_name):
-            offset_constant = self.literal_integer_vector_constant(arg)
+            offset_constant = self.literal_integer_vector_constant(
+                arg
+            ) or spirv_folded_texel_offset(self, arg)
             if offset_constant is not None:
                 return offset_constant
 

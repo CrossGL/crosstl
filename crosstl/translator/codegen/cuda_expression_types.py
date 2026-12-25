@@ -1,5 +1,6 @@
 """Expression result types of the CUDA generator and canonical resource type names."""
 
+from .cuda_storage_texel_buffers import storage_texel_buffer_type
 from .cuda_subscripts import matrix_column_type
 from .cuda_texel_buffers import TEXEL_BUFFER_QUERY_SPEC, sampled_texel_buffer_type
 from .resource_diagnostics import ResourceDiagnosticMixin
@@ -162,6 +163,8 @@ class CudaExpressionTypeMixin:
             parts = self.structured_buffer_type_parts(buffer_type)
             if parts is not None:
                 return parts[1]
+            if self.type_name_string(buffer_type or "").rstrip().endswith("*"):
+                return self.array_access_element_type(buffer_type)
         if func_name == "buffer_consume" and raw_args:
             buffer_type = self.expression_result_type(raw_args[0])
             parts = self.structured_buffer_type_parts(buffer_type)
@@ -242,6 +245,9 @@ class CudaExpressionTypeMixin:
         type_name = self.resource_base_type(type_name)
         if sampled_texel_buffer_type(type_name) is not None:
             return dict(TEXEL_BUFFER_QUERY_SPEC)
+        if storage_texel_buffer_type(type_name) is not None:
+            # The descriptor of a storage texel buffer holds its size.
+            return None
         if isinstance(type_name, str) and type_name.startswith(
             ("isampler", "usampler")
         ):

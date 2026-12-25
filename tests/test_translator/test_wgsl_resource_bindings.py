@@ -129,3 +129,42 @@ def test_uniform_buffer_probe_keeps_storage_slots_and_validates_with_naga(tmp_pa
         [naga, str(path)], capture_output=True, text=True, timeout=60
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "buffer float* fin @readonly;",
+        "readonly buffer float* fin;",
+    ],
+)
+def test_readonly_buffer_pointer_uses_read_storage_access(declaration):
+    source = f"""shader Probe {{
+        compute {{
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            {declaration}
+            buffer float* outp;
+            void main() {{
+                outp[0] = fin[0];
+            }}
+        }}
+    }}"""
+    code = WGSLCodeGen().generate(Parser(Lexer(source).get_tokens()).parse())
+    assert "var<storage, read> fin: array<f32>;" in code
+    assert "var<storage, read_write> outp: array<f32>;" in code
+
+
+def test_readonly_buffer_pointer_refuses_atomics():
+    from crosstl.translator.codegen.wgsl_buffer_atomics import WGSLAtomicLoweringError
+
+    source = """shader Probe {
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            buffer int* fin @readonly;
+            void main() {
+                atomicAdd(fin[0], 1);
+            }
+        }
+    }"""
+    with pytest.raises(WGSLAtomicLoweringError, match="read_write"):
+        WGSLCodeGen().generate(Parser(Lexer(source).get_tokens()).parse())

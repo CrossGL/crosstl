@@ -338,12 +338,19 @@ class SpirvGlobalDeclarationMixin:
             descriptor_set = self.explicit_interface_integer_attribute(node, "space")
         return 0 if descriptor_set is None else descriptor_set
 
+    # The bindings of entry point buffers while the module's own resources are declared.
+    awaited_entry_bindings = frozenset()
+
     def next_available_resource_binding(self, descriptor_set: int) -> int:
         binding = self.next_resource_bindings.get(descriptor_set, 0)
-        while (descriptor_set, binding) in self.reserved_resource_bindings or (
-            descriptor_set,
-            binding,
-        ) in self.used_resource_bindings:
+        while any(
+            (descriptor_set, binding) in bindings
+            for bindings in (
+                self.reserved_resource_bindings,
+                self.used_resource_bindings,
+                self.awaited_entry_bindings,
+            )
+        ):
             binding += 1
 
         self.next_resource_bindings[descriptor_set] = binding + 1

@@ -155,8 +155,8 @@ def _returned(function):
     if getattr(function, "generic_params", None):
         return None
     body = getattr(function, "body", None)
-    statements = body.statements if isinstance(body, A.BlockNode) else body
-    if not isinstance(statements, list) or not statements:
+    statements = _reached(body)
+    if not statements:
         return None
     *steps, last = statements
     if not isinstance(last, A.ReturnNode) or last.value is None:
@@ -176,7 +176,48 @@ def _returned(function):
         known[step.name] = value and _as_type(step.var_type, value)
         if known[step.name] is None:
             return None
-    return _written_out(last.value, known)
+    return _written_out(_chosen(last.value), known)
+
+
+def _reached(body):
+    """The statements of ``body`` that run, with each ``if`` on ``true`` or ``false`` replaced by the branch it takes.
+
+    A function template with a ``bool`` parameter leaves such an ``if``: ``if (true) { return p[i]; } return p[j];``.
+    """
+    statements = body.statements if isinstance(body, A.BlockNode) else body
+    if not isinstance(statements, list):
+        statements = [] if statements is None else [statements]
+    reached = []
+    for statement in statements:
+        taken = _truth(statement.condition) if isinstance(statement, A.IfNode) else None
+        if taken is None:
+            reached.append(statement)
+        else:
+            branch = _reached(statement.then_branch if taken else statement.else_branch)
+            if any(isinstance(inner, A.VariableNode) for inner in branch):
+                # Its locals may hide names that are used after it.
+                return []
+            reached.extend(branch)
+        if reached and isinstance(reached[-1], A.ReturnNode):
+            break
+    return reached
+
+
+def _chosen(value):
+    """The operand a conditional expression on ``true`` or ``false`` gives, or ``value`` for anything else."""
+    while isinstance(value, A.TernaryOpNode):
+        taken = _truth(value.condition)
+        if taken is None:
+            break
+        value = value.true_expr if taken else value.false_expr
+    return value
+
+
+def _truth(condition):
+    """``True`` or ``False`` for that literal, ``None`` for a condition that has to be evaluated."""
+    if not isinstance(condition, A.LiteralNode):
+        return None
+    return {"true": True, "false": False}.get(str(condition.value).lower())
 
 
 def _written_out(value, known):

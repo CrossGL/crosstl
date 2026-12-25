@@ -19,7 +19,10 @@ from .glsl_spirv_varying_locations import (
     spirv_entry_output_locations,
     spirv_location_prefixed,
 )
-from .glsl_stage_builtin_members import note_vertex_builtin_output
+from .glsl_stage_builtin_members import (
+    note_vertex_builtin_output,
+    refuse_unmapped_vertex_output,
+)
 from .glsl_stage_distances import distance_private_output_declaration
 from .glsl_vertex_inputs import vertex_parameter_layouts
 from .image_access_contracts import normalized_image_access
@@ -458,6 +461,11 @@ class OpenGLStageIoMixin:
         return self.is_opaque_resource_type(mapped_type)
 
     def is_stage_entry_value_parameter(self, param):
+        if self.glsl_workgroup_pointer_declaration(param):
+            # Threadgroup memory is backed by a shared array declaration,
+            # never by a stage input or output declaration. Stages without
+            # shared storage keep the refusal raised for the entry function.
+            return False
         raw_type = self.resource_node_type(param)
         if self.is_sampler_type(raw_type):
             return False
@@ -797,7 +805,7 @@ class OpenGLStageIoMixin:
 
             if self.is_fragment_builtin_output_target(output_name):
                 return
-            if self.is_vertex_builtin_output(output_name):
+            if self.is_vertex_stage_builtin_output(output_name):
                 return
 
             layout = self.stage_output_parameter_layout(param, stage_name)
@@ -1195,6 +1203,7 @@ class OpenGLStageIoMixin:
             if self.is_vertex_stage_builtin_output(mapped_semantic):
                 note_vertex_builtin_output(self, mapped_semantic)
                 return mapped_semantic
+            refuse_unmapped_vertex_output(self, semantic, mapped_semantic)
             reserved = set(self.vertex_input_member_names)
             reserved.update(self.stage_io_declared_names("vertex", "output"))
             return self.stage_io_name_avoiding_reserved(param.name, reserved)

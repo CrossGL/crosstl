@@ -5,6 +5,7 @@ from .block_member_names import (
     instance_block_member_names,
     rename_shadowing_locals,
 )
+from .hidden_globals import rename_hidden_globals
 from .OpenglAst import (
     LayoutNode,
     ReturnNode,
@@ -64,6 +65,12 @@ class GLSLShaderSectionMixin:
                     self.inputs.append(var)
                 if self._is_output_var(var):
                     self.outputs.append(var)
+        qualified_names = set(self.anonymous_ssbo_member_instances)
+        if self.shader_type in ("vertex", "fragment"):
+            qualified_names.update(var.name for var in self.inputs)
+        if self.shader_type == "vertex":
+            qualified_names.update(var.name for var in self.outputs)
+        rename_hidden_globals(node, qualified_names)
 
     def collect_glsl_stage_builtin_writes(
         self,

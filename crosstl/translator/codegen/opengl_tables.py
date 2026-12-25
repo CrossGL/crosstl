@@ -94,6 +94,18 @@ class OpenGLTableMixin:
         "ray_callable": "GL_CALLABLE_SHADER_EXT",
     }
     TEXTURE_SIZE_NO_LOD_SUFFIXES = ("2DRect", "Buffer")
+    RECTANGLE_TYPES = {
+        name: name
+        for name in (
+            "sampler2DRect",
+            "sampler2DRectShadow",
+            "isampler2DRect",
+            "usampler2DRect",
+            "image2DRect",
+            "iimage2DRect",
+            "uimage2DRect",
+        )
+    }
     sampled_resource_type_aliases = {
         "Texture1D": "sampler1D",
         "Texture1DArray": "sampler1DArray",

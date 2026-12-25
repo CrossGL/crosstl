@@ -51,8 +51,10 @@ from .stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 
 __all__ = [
     "assign_generic_pointer_spaces",
+    "declared_pointer_space",
     "function_body_nodes",
     "is_generic_pointer_type",
+    "is_null_pointer",
     "program_function_nodes",
     "refuse_written_generic_pointers",
     "written_generic_pointer_spellings",
@@ -91,12 +93,33 @@ class Space(NamedTuple):
         return f"const_{self.name}" if self.readonly else self.name
 
 
+# A pointer that is only ever null fits any space.
+_NO_SPACE = Space("thread")
+
+
+def is_null_pointer(node):
+    """Whether ``node``, a value of pointer type, is ``nullptr``, ``NULL`` or ``0``."""
+    if isinstance(node, A.PointerReinterpretNode):
+        return is_null_pointer(node.expression)
+    if isinstance(node, A.LiteralNode):
+        return type(node.value) is int and node.value == 0
+    return isinstance(node, A.IdentifierNode) and node.name in ("nullptr", "NULL")
+
+
 def is_generic_pointer_type(type_node):
     """Whether ``type_node`` is the CrossGL generic pointer ``ptr<T>``."""
     return (
         isinstance(type_node, A.NamedType)
         and type_node.name == "ptr"
         and len(type_node.generic_args or ()) == 1
+    )
+
+
+def _is_pointer_array_type(type_node):
+    """Whether ``type_node`` is an array of pointers (``ptr<T> p[2]``)."""
+    return isinstance(type_node, A.ArrayType) and (
+        is_generic_pointer_type(type_node.element_type)
+        or isinstance(type_node.element_type, A.PointerType)
     )
 
 
@@ -139,6 +162,13 @@ def _space_named(names):
         _SPACE_OF_QUALIFIER[name] for name in names if name in _SPACE_OF_QUALIFIER
     }
     return spaces.pop() if len(spaces) == 1 else None
+
+
+def declared_pointer_space(declaration):
+    """The address space that the declaration of a pointer names, or ``None``."""
+    space = getattr(_declared_type(declaration), "address_space", None)
+    names = _qualifier_names(declaration) | {str(space or "").lower()}
+    return _space_named(names)
 
 
 def _is_readonly(names):
@@ -196,6 +226,8 @@ def _mentions_generic_pointer(function):
 
 
 def _typed_pointer(generic, space):
+    if isinstance(generic, A.ArrayType):
+        return A.ArrayType(_typed_pointer(generic.element_type, space), generic.size)
     return A.PointerType(
         generic.generic_args[0],
         address_space=space.name,
@@ -256,6 +288,8 @@ class _Context:
             return "pointer"
         if isinstance(declared, A.ReferenceType):
             return "reference"
+        if self.program.pointer_arrays and _is_pointer_array_type(declared):
+            return "pointer array"
         if isinstance(declared, A.ArrayType):
             return "array"
         if isinstance(declared, A.NamedType) and (
@@ -305,8 +339,21 @@ class _Context:
         space = _space_named(names) or "thread"
         return Space(space, _is_readonly(names) or space == "constant")
 
+    def pointer_array(self, expression):
+        """The declaration of the array of pointers that ``expression`` is an element of, or ``None``."""
+        if not isinstance(expression, A.ArrayAccessNode) or not isinstance(
+            expression.array_expr, A.IdentifierNode
+        ):
+            return None
+        declaration = self.resolve(expression.array_expr)
+        if declaration is None or self.kind(declaration) != "pointer array":
+            return None
+        return declaration
+
     def points(self, expression):
         """Whether ``expression`` is a pointer value rather than an object."""
+        if self.pointer_array(expression) is not None:
+            return True
         if isinstance(expression, A.IdentifierNode):
             declaration = self.resolve(expression)
             return declaration is not None and self.kind(declaration) == "pointer"
@@ -363,6 +410,9 @@ class _Context:
 
     def pointee(self, expression, tentative=False):
         """The space the pointer value ``expression`` points into, or ``None`` when it cannot be derived."""
+        array = self.pointer_array(expression)
+        if array is not None:
+            return self.program.spaces.get(id(array))
         if isinstance(expression, A.IdentifierNode):
             declaration = self.resolve(expression)
             if declaration is None:
@@ -419,6 +469,10 @@ class _Context:
     def either_pointee(self, expression, tentative):
         first = self.pointee(expression.true_expr, tentative)
         second = self.pointee(expression.false_expr, tentative)
+        if is_null_pointer(expression.true_expr):
+            first = second
+        elif is_null_pointer(expression.false_expr):
+            second = first
         if first is None or second is None:
             return None
         if first.name != second.name:
@@ -434,9 +488,10 @@ class _Context:
 class _Program:
     """The whole-program specialization of the functions that use generic pointers."""
 
-    def __init__(self, ast, refuse):
+    def __init__(self, ast, refuse, pointer_arrays):
         self.ast = ast
         self.refuse = refuse
+        self.pointer_arrays = pointer_arrays
         self.spaces = {}
         self.where = {}
         self.specs = {}
@@ -498,6 +553,8 @@ class _Program:
         return self.module.get(name)
 
     def type_text(self, type_node):
+        if isinstance(type_node, A.VectorType):
+            return f"vec{type_node.size}<{self.type_text(type_node.element_type)}>"
         name = getattr(type_node, "name", "")
         arguments = getattr(type_node, "generic_args", None) or []
         if not arguments:
@@ -562,6 +619,8 @@ class _Program:
             if not is_generic_pointer_type(_declared_type(parameter)):
                 continue
             space = context.pointee(argument, tentative)
+            if space is None and is_null_pointer(argument):
+                space = _NO_SPACE
             if space is None:
                 if tentative:
                     return None
@@ -644,24 +703,32 @@ class _Program:
             node
             for node in _walk(body)
             if isinstance(node, A.VariableNode)
-            and is_generic_pointer_type(node.var_type)
+            and is_generic_pointer_type(
+                node.var_type.element_type
+                if self.pointer_arrays and _is_pointer_array_type(node.var_type)
+                else node.var_type
+            )
         ]
         if not pointer_locals:
             return
         sources = {id(local): [] for local in pointer_locals}
         uses = {id(local): 0 for local in pointer_locals}
         for local in pointer_locals:
-            if local.initial_value is not None:
-                sources[id(local)].append(local.initial_value)
+            value = local.initial_value
+            if isinstance(value, A.ArrayLiteralNode):
+                sources[id(local)].extend(value.elements)
+            elif value is not None:
+                sources[id(local)].append(value)
         for node in _walk(body):
             if isinstance(node, A.IdentifierNode):
                 bound = context.bindings.get(id(node))
                 if bound is not None and id(bound[1]) in uses:
                     uses[id(bound[1])] += 1
-            elif isinstance(node, A.AssignmentNode) and isinstance(
-                node.target, A.IdentifierNode
-            ):
-                bound = context.bindings.get(id(node.target))
+            elif isinstance(node, A.AssignmentNode):
+                target = node.target
+                if context.pointer_array(target) is not None:
+                    target = target.array_expr
+                bound = context.bindings.get(id(target))
                 if (
                     bound is not None
                     and id(bound[1]) in sources
@@ -676,6 +743,7 @@ class _Program:
                 if self.resolve_pointer_local(context, local, sources[id(local)]):
                     pending.remove(local)
                     progress = True
+        pending = self.resolve_pointer_cycle(context, pending, sources)
         for local in pending:
             if not sources[id(local)] and not uses[id(local)]:
                 self.remove_declaration(body, local)
@@ -699,6 +767,10 @@ class _Program:
     def resolve_pointer_local(self, context, local, sources):
         """Settle ``local``'s space when every value it takes resolves; ``False`` leaves it for a later round."""
         guess = None
+        if sources and all(map(is_null_pointer, sources)):
+            self.spaces[id(local)] = _NO_SPACE
+            return True
+        sources = [source for source in sources if not is_null_pointer(source)]
         for source in sources:
             guess = context.pointee(source, tentative=True)
             if guess is not None:
@@ -722,6 +794,37 @@ class _Program:
         )
         return True
 
+    def resolve_pointer_cycle(self, context, pending, sources):
+        """Settle locals that take each other's values (``t = a; a = b; b = t;``); returns those left unknown.
+
+        Each gets the space of the first of its values that has one, which must be the space of all of them.
+        """
+        sources = {
+            key: [value for value in values if not is_null_pointer(value)]
+            for key, values in sources.items()
+        }
+        settled, progress = [], True
+        while progress:
+            progress = False
+            for local in pending:
+                values = [
+                    context.pointee(s, tentative=True) for s in sources[id(local)]
+                ]
+                known = [value for value in values if value is not None]
+                space = known and Space(known[0].name, any(v.readonly for v in known))
+                if space and self.spaces.get(id(local)) != space:
+                    self.spaces[id(local)] = space
+                    progress = True
+        for local in pending:
+            values = [context.pointee(s, tentative=True) for s in sources[id(local)]]
+            names = {value and value.name for value in values}
+            if len(names) == 1 and None not in names:
+                settled.append(local)
+        for local in pending:
+            if len(settled) != len(pending):
+                self.spaces.pop(id(local), None)
+        return [] if len(settled) == len(pending) else pending
+
     @staticmethod
     def remove_declaration(body, declaration):
         for node in _walk(body):
@@ -743,7 +846,8 @@ class _Program:
                 target = node.operand
             else:
                 continue
-            if isinstance(target, A.IdentifierNode):
+            # That gives a pointer another value, and leaves the memory it points into alone.
+            if isinstance(target, A.IdentifierNode) or context.pointer_array(target):
                 continue
             root = target
             while isinstance(
@@ -783,7 +887,9 @@ class _Program:
             for node in _body_nodes(function)
             if isinstance(node, A.ReturnNode) and node.value is not None
         ]
-        spaces = [context.pointee(value) for value in values]
+        spaces = [context.pointee(v) for v in values if not is_null_pointer(v)]
+        if values and not spaces:
+            spaces = [_NO_SPACE]
         if not spaces or any(space is None for space in spaces):
             self.refuse(
                 f"generic pointer: the address space the pointer '{function.name}' returns "
@@ -929,17 +1035,18 @@ def _program_mentions_generic_pointer(ast):
     return any(_mentions_generic_pointer(f) for f in program_function_nodes(ast))
 
 
-def assign_generic_pointer_spaces(ast, refuse):
+def assign_generic_pointer_spaces(ast, refuse, pointer_arrays=False):
     """Return ``ast``, or a copy whose generic pointers name the address spaces they point into.
 
     ``refuse(reason)`` records each generic pointer whose space cannot be derived; the copy then still spells it.
+    With ``pointer_arrays`` local arrays of pointers (``ptr<T> p[2]``) get a space too, for an output that has them.
     """
     if not isinstance(
         getattr(ast, "functions", None), list
     ) or not _program_mentions_generic_pointer(ast):
         return ast
     program = deepcopy(ast)
-    _Program(program, refuse).run()
+    _Program(program, refuse, pointer_arrays).run()
     return program
 
 

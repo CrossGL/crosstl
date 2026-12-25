@@ -162,6 +162,37 @@ def test_block_assertion_naming_a_local_is_refused(tmp_path):
         _translate(tmp_path, source, "opengl")
 
 
+LOCALS = """
+            const uint tile = LANES * 2u;
+            const uint half_tile = tile / 2u;
+            static_assert(half_tile == %su, "half");
+            { static_assert(tile == 8u, "tile"); }"""
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+def test_block_assertions_may_name_earlier_constant_locals(tmp_path, backend):
+    output = _translate(tmp_path, _shader(body=LOCALS % 4), backend)
+    assert "static_assert" not in output
+
+
+def test_a_false_assertion_on_a_constant_local_is_refused(tmp_path):
+    with pytest.raises(StaticAssertionFailedError, match="half"):
+        _translate(tmp_path, _shader(body=LOCALS % 5), "opengl")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "            static_assert(tile == 8); const int tile = 8;",
+        "            { const int tile = 8; } static_assert(tile == 8);",
+        "            const int tile = int(gid.x); static_assert(tile == 8);",
+    ],
+)
+def test_assertions_on_locals_without_a_known_value_are_refused(tmp_path, body):
+    with pytest.raises(StaticAssertionUnresolvedError, match="tile|gid|int"):
+        _translate(tmp_path, _shader(body=body), "opengl")
+
+
 def test_crossgl_output_keeps_the_source_text(tmp_path):
     assert "static_assert(WIDTH * 2 == 16" in _translate(tmp_path, HOLDING, "cgl")
 

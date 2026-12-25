@@ -1,1 +1,0 @@
-Metal files can instantiate any number of kernels with `template [[host_name("name")]]`. More than 512 used to be refused. `max_template_specializations` now limits only the helper templates that the kernels reach, and its default grows with the number of kernels (#5493).

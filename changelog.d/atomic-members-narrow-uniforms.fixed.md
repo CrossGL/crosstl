@@ -1,0 +1,3 @@
+- Slang, CUDA and HIP output write atomic loads and stores of a structure member read through a pointer.
+- WGSL output accepts a Metal `constant` reference to an 8- or 16-bit integer, held in one word as elsewhere.
+- Slang output leaves out Metal's thread limits, which it wrote as an unknown semantic.
