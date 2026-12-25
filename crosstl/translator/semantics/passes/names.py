@@ -40,7 +40,11 @@ from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
 from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
-from ..subgroup_matrices import SUBGROUP_MATRIX_NODES, lower_subgroup_matrices
+from ..subgroup_matrices import (
+    SUBGROUP_MATRIX_NODES,
+    follow_matrix_pointers,
+    lower_subgroup_matrices,
+)
 from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..template_assertions import resolve_template_assertions
@@ -101,6 +105,8 @@ def run(program, report, entry_point=None) -> None:
     point_into_arrays(program)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
+    if report.may_use(SUBGROUP_MATRIX_NODES):
+        follow_matrix_pointers(program, report.target)
     lower_lane_matrices(program, report.target)
     if report.may_use(SUBGROUP_MATRIX_NODES):
         lower_subgroup_matrices(program, report.target)
