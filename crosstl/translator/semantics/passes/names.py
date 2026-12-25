@@ -28,6 +28,7 @@ from ..local_structs import hoist_local_structs
 from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
+from ..pointer_places import point_into_arrays
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..render_target_samples import lower_render_target_samples
@@ -41,6 +42,7 @@ from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..template_assertions import resolve_template_assertions
 from ..tuple_fields import refuse_tuple_fields
+from ..unsized_parameters import resolve_unsized_parameters
 from ..untyped_declarations import type_untyped_declarations
 from ..void_casts import lower_void_casts
 from ..void_values import refuse_void_values
@@ -67,6 +69,7 @@ def run(program, report, entry_point=None) -> None:
     bind_stage_functions(program)
     lower_struct_methods(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
+    point_into_arrays(program)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
     lower_lane_matrices(program, report.target)
@@ -93,6 +96,7 @@ def run(program, report, entry_point=None) -> None:
         resolve_external_functions(program, report.target, entry_point)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
+    resolve_unsized_parameters(program, report.target)
     rename_overloaded_functions(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)

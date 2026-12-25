@@ -18,6 +18,7 @@ from ..thread_hierarchy import (
 )
 from ..union_initializers import construct_unions
 from .array_extents import IntegerConstants
+from .array_pointers import pointed_array
 from .block_votes import BlockVoteLibrary, insert_block_vote_functions
 from .buffer_layout_import import EmittedBufferLayouts
 from .buffer_memory_qualifiers import buffer_access, buffer_memory_attributes
@@ -60,7 +61,10 @@ from .minifloats import lower_minifloats
 from .numeric_limits import resolve_numeric_limits
 from .parameter_defaults import parameter_default_suffix
 from .pointer_casts import crossgl_cast, referenced_type
+from .record_bases import flatten_base_structures
+from .record_operators import lower_record_operators
 from .static_local_memory import hoist_static_locals
+from .static_members import hoist_static_members
 from .struct_methods import lower_struct_methods
 from .surface_formats import (
     SurfaceAccessMixin,
@@ -341,6 +345,14 @@ class CudaToCrossGLConverter(
         )
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
+        matrices = self.collect_generated_matrix_helper_types(ast_node)
+        hoist_static_members(ast_node, matrices)
+        lower_record_operators(
+            ast_node,
+            self.refuse_import,
+            builtin=matrices,
+            derived=flatten_base_structures(ast_node, self.refuse_import),
+        )
         lower_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals(
             ast_node,
@@ -1571,6 +1583,8 @@ class CudaToCrossGLConverter(
         if expression_template_type is not None:
             return expression_template_type
 
+        if pointed_array(cuda_type) is not None:
+            return self.convert_cuda_pointer_type(cuda_type)
         if self.has_array_suffix(cuda_type):
             return self.convert_cuda_array_type(cuda_type, type_mapping)
 

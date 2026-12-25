@@ -22,10 +22,12 @@ from ..ast import (
     ForNode,
     FunctionCallNode,
     IdentifierNode,
+    ShaderNode,
     VariableNode,
 )
 from ..refusals import MojoRefusal
 from ..semantics.sampler_states import is_fixed_sampler_declaration
+from .buffer_length_arguments import lower_buffer_lengths
 from .mojo_tables import (
     MOJO_BUILTIN_PLACEHOLDERS,
     MOJO_DTYPE_INFO,
@@ -213,6 +215,8 @@ class MojoKernelArgumentMixin:
         self.mojo_module_kernel_arguments = {}
         self.mojo_stage_kernel_arguments = {}
         self.mojo_module_constant_names = set()
+        if isinstance(ast, ShaderNode):
+            lower_buffer_lengths(ast, globals_too=False)
         self.reset_mojo_buffer_objects(ast)
 
     def mojo_kernel_argument_type(self, node, variable_type):
@@ -417,6 +421,17 @@ class MojoKernelArgumentMixin:
             f"({', '.join(components)})"
         )
 
+    def mojo_gpu_index_source(self, semantic):
+        """The Mojo index value, or the placeholder of a computed one, that holds the built-in ``semantic``."""
+        source = MOJO_ENTRY_SEMANTIC_SOURCES.get(self.normalized_semantic_key(semantic))
+        if source is None and semantic in MOJO_GPU_BUILTIN_ALIASES:
+            source = MOJO_GPU_INDEX_SOURCES.get(MOJO_GPU_BUILTIN_ALIASES[semantic][0])
+        if source is None and semantic in MOJO_BUILTIN_PLACEHOLDERS:
+            computed = MOJO_BUILTIN_PLACEHOLDERS[semantic][0]
+            if computed in MOJO_COMPUTED_BUILTIN_PLACEHOLDERS:
+                source = computed
+        return source
+
     def mojo_compute_entry_parameter_local(self, name, type_name, semantic):
         """The local a compute entry point's built-in parameter becomes, None for a host value, or a refusal.
 
@@ -426,14 +441,7 @@ class MojoKernelArgumentMixin:
         """
         if not semantic:
             return None
-        source = MOJO_ENTRY_SEMANTIC_SOURCES.get(self.normalized_semantic_key(semantic))
-        if source is None and semantic in MOJO_GPU_BUILTIN_ALIASES:
-            source = MOJO_GPU_INDEX_SOURCES.get(MOJO_GPU_BUILTIN_ALIASES[semantic][0])
-        if source is None and semantic in MOJO_BUILTIN_PLACEHOLDERS:
-            computed = MOJO_BUILTIN_PLACEHOLDERS[semantic][0]
-            source = (
-                computed if computed in MOJO_COMPUTED_BUILTIN_PLACEHOLDERS else None
-            )
+        source = self.mojo_gpu_index_source(semantic)
         if source is None:
             raise MojoRefusal(
                 f"Mojo compute entry parameter {name} has no GPU index source for semantic {semantic}; a Mojo "

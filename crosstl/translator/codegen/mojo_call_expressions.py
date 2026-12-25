@@ -137,6 +137,7 @@ class MojoCallExpressionMixin:
             )
             return f"{call_name}({args})"
 
+        expr = self.mojo_common_type_call(func_name, expr)
         if func_name == "assert" and len(expr.args) == 1:
             condition = expr.args[0]
             if self.expression_result_type(condition) != "bool":
@@ -161,12 +162,10 @@ class MojoCallExpressionMixin:
 
         if func_name in {"fract", "frac"}:
             return self.generate_fract_call(expr.args)
-        if (
-            func_name == "roundEven"
-            and len(expr.args) == 1
-            and not self.is_user_defined_function(func_name)
-        ):
+        if func_name == "roundEven" and len(expr.args) == 1:
             return self.generate_round_even_call(expr.args[0])
+        if func_name == "fmod" and len(expr.args) == 2:
+            return self.generate_mojo_fmod(*expr.args)
         if func_name == "mod":
             return self.generate_mod_call(expr.args)
         if func_name == "saturate":
@@ -332,7 +331,11 @@ class MojoCallExpressionMixin:
         ):
             # The helper that rounds halfway cases away from zero, added after the other built-ins were defined.
             value = self.generate_expression(expr.args[0])
-            return f"(1.0 if {value} > 0.0 else (-1.0 if {value} < 0.0 else 0.0))"
+            one = self.map_type(self.expression_result_type(expr.args[0]) or "float")
+            return (
+                f"({one}(1.0) if {value} > 0.0 else "
+                f"({one}(-1.0) if {value} < 0.0 else {one}(0.0)))"
+            )
 
         args = ", ".join(self.generate_expression(arg) for arg in expr.args)
         if func_name is None or func_name in self.called_math_helpers:

@@ -28,7 +28,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
-from .array_pointers import index_array_pointers
+from .array_pointers import index_array_pointers, point_to_kernel_arrays
 from .reference_parameters import (
     _STORAGE_QUALIFIERS,
     _parameter_name,
@@ -66,7 +66,8 @@ def _is_kernel(function):
 
 
 class _ArrayParameters:
-    def __init__(self, program):
+    def __init__(self, program, moved):
+        self.moved = moved
         self.functions = _program_parts(program)[0]
         self.by_name = {}
         self.candidates = {}
@@ -159,7 +160,7 @@ class _ArrayParameters:
             (id(function), name)
             for function in self.functions
             for name, (_, extents) in self.candidates[id(function)].items()
-            if not extents[0]
+            if not extents[0] and (id(function), name) not in self.moved
         }
         found = True
         while found:
@@ -180,7 +181,7 @@ class _ArrayParameters:
                     self.candidates[key[0]][key[1]] = (parameter, lengths[0])
                     unsized.discard(key)
                     found = True
-        self.pointers |= unsized
+        self.pointers |= unsized | self.moved
 
     def find_pointers(self):
         passed = list(self.calls())
@@ -261,17 +262,19 @@ class _ArrayParameters:
                 match = _ARRAY.fullmatch(_parameter_type(parameter).strip())
                 element = match["element"]
                 key = (id(function), name)
-                if key in self.pointers and len(extents) == 1:
-                    _set_type(parameter, f"{element} *")
+                if key in self.pointers and not (len(extents) > 1 and extents[0]):
+                    rest = "".join(f"[{extent}]" for extent in extents[1:])
+                    _set_type(parameter, f"{element} {f'(*){rest}' if rest else '*'}")
                 elif extents[0]:
                     dimensions = "".join(f"[{extent}]" for extent in extents)
                     reference = "& " if key in written else ""
                     _set_type(parameter, f"{element} {reference}{dimensions}")
 
 
-def adjust_array_parameters(program, keep_buffers=False):
+def adjust_array_parameters(program):
     """Give the array parameters of ``program``'s functions the references or pointers they stand for."""
-    index_array_pointers(program, keep_buffers)
-    parameters = _ArrayParameters(program)
+    point_to_kernel_arrays(program)
+    moved = index_array_pointers(program)
+    parameters = _ArrayParameters(program, moved)
     if parameters.found:
         parameters.respell()

@@ -167,7 +167,6 @@ _S = "struct S {{ float v; {} }};"
         (_S.format("__device__ static float unit() { return 1.0f; }"), "s.unit()"),
         (_S.format("__device__ float later() const;"), "s.later()"),
         (_S.format("__device__ virtual float poly() const { return v; }"), "s.poly()"),
-        (_S.format("__device__ float& ref() { return v; }"), "s.ref()"),
         (
             _S.format(
                 "template <int N> __device__ float times() const { return v * N; }"
@@ -195,7 +194,6 @@ _S = "struct S {{ float v; {} }};"
         "static",
         "declared-only",
         "virtual",
-        "reference-return",
         "member-template",
         "local-hides-member",
         "this-pointer",

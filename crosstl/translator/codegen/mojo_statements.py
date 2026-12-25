@@ -71,7 +71,8 @@ class MojoStatementMixin:
         self.register_resource_assignment_alias_metadata(node.left, node.right, op)
         if op == "=":
             right = self.mojo_member_pointer_value(node.left, left_type, right)
-        return f"{left_prelude}{prelude}{indent_str}{left} {op} {right}\n"
+        text = self.mojo_compound_assignment(node.left, left, op, right)
+        return f"{left_prelude}{prelude}{indent_str}{text}\n"
 
     def generate_swizzle_assignment_statement(self, node, indent):
         target = getattr(node, "left", getattr(node, "target", None))
@@ -99,10 +100,13 @@ class MojoStatementMixin:
         temp_name = self.next_swizzle_assignment_temp_name()
         code = f"{prelude}{indent_str}var {temp_name}: {self.map_type(left_type)} = {right}\n"
         for component_index, source_index in enumerate(swizzle_indices):
-            code += (
-                f"{indent_str}{object_expr}[{source_index}] {op} "
-                f"{temp_name}[{component_index}]\n"
+            text = self.mojo_compound_assignment(
+                target,
+                f"{object_expr}[{source_index}]",
+                op,
+                f"{temp_name}[{component_index}]",
             )
+            code += f"{indent_str}{text}\n"
         return code
 
     def generate_get_dimensions_statement(self, stmt, indent):
@@ -928,7 +932,7 @@ class MojoStatementMixin:
             node.right, left_type, "assignment target"
         )
         op = self.map_operator(node.operator)
-        return f"{left} {op} {right}"
+        return self.mojo_compound_assignment(node.left, left, op, right)
 
     def generate_branch_statements(self, branch, indent):
         """The statements of a C block, scoped like one, with ``pass`` for an empty block.

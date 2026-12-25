@@ -46,7 +46,8 @@ class HipRecordSemanticMixin:
         return f"{left} {operator} {right}"
 
     def visit_BinaryOpNode(self, node):
-        self.validate_record_operator_operands(node.op, (node.left, node.right))
+        if node.op != "," or not hasattr(node, "record_effects"):
+            self.validate_record_operator_operands(node.op, (node.left, node.right))
         axis = global_invocation_axis(node)
         if axis is not None:
             return f"gl_GlobalInvocationID.{axis}"
