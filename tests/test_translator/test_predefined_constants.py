@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tools.coverage import validators
 
 SOURCE = """#include <metal_stdlib>
 using namespace metal;
@@ -69,3 +70,35 @@ def test_an_unresolved_type_parameter_is_still_refused(tmp_path):
     path.write_text(source, encoding="utf-8")
     with pytest.raises(ValueError):
         crosstl.translate(str(path), "slang", format_output=False)
+
+
+MATHEMATICAL = """extern "C" __global__ void k(float* o) {
+    o[0] = o[1] * float(M_PI / 2);
+    o[2] = o[1] * (float)M_SQRT2;
+}
+"""
+
+
+@pytest.mark.parametrize("language", ["cuda", "hip", "mojo", "opencl", "rust", "wgsl"])
+@pytest.mark.parametrize(
+    "suffix,source",
+    [
+        (".cu", MATHEMATICAL),
+        (
+            ".cl",
+            "__kernel void k(__global float *o) { o[0] = M_PI_F + M_SQRT2_F; o[1] = FLT_MAX; o[2] = INFINITY; }",
+        ),
+    ],
+)
+def test_the_mathematical_constants_of_c_have_values(
+    tmp_path, language, suffix, source
+):
+    path = tmp_path / f"in{suffix}"
+    path.write_text(source, encoding="utf-8")
+    code = crosstl.translate(str(path), language, format_output=False)
+    assert "3.14159265" in code or "M_PI /" in code
+    if suffix == ".cl":
+        assert "M_PI_F" not in code and "M_SQRT2_F" not in code
+    if not validators.missing(language):
+        verdict = validators.validate(language, code, "compute")
+        assert verdict.accepted, verdict.log

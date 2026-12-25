@@ -116,3 +116,31 @@ def test_a_choice_of_numbers_read_from_a_buffer_is_not_one_of_pointers(
     buffers = [("f", [10.0, 20.0, 30.0, 40.0]), ("f", [0.0] * 4)]
     _read, written = kernel_values(tmp_path, source, target, buffers, 4, suffix=".cl")
     assert written == [1.0, 19.5, 35.0, 45.0]
+
+
+_CHAINED = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device const float* a [[buffer(0)]], device const float* b [[buffer(1)]],
+                device const float* c [[buffer(2)]], device const float* rest [[buffer(3)]],
+                device float* out [[buffer(4)]], uint id [[thread_position_in_grid]]) {
+    float sum = 0;
+    for (int i = 0; i < 4; i += 2) {
+        if (i + 2 > 3) {
+            a = rest;
+            b = a + 2;
+            c = b + 2;
+        }
+        for (int j = 0; j < 2; j++) { sum = sum * 10 + a[j] * 100 + b[j] * 10 + c[j]; }
+    }
+    out[id] = sum;
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_buffer_reaches_a_pointer_through_others(tmp_path, target):
+    """llama.cpp's attention reads the last block of its keys, values and mask from one buffer."""
+    buffers = [("f", values) for values in ([1, 2], [3, 4], [5, 6], range(7, 13), [0])]
+    values = kernel_values(tmp_path, _CHAINED, target, buffers, 1)
+    # 135 and 246 of the three buffers, then 801 and 912 of the last one: 7, 9, 11 and 8, 10, 12.
+    assert values[4] == [((135 * 10 + 246) * 10 + 801) * 10 + 912]

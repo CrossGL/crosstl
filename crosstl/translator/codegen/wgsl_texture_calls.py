@@ -16,6 +16,7 @@ from .wgsl_integer_textures import (
     WGSLIntegerTextureSampleUnsupportedError,
     is_integer_sampler_type_name,
 )
+from .wgsl_stage_kinds import EXPLICIT_LEVEL_STAGES, WORKGROUP_STAGES
 from .wgsl_texture_bias import (
     WGSLTextureBiasUnsupportedError,
     has_texture_sample_bias,
@@ -300,7 +301,7 @@ class WGSLTextureCallMixin:
                 )
             sample_function = (
                 "textureSampleLevel"
-                if self._current_stage_name == "compute"
+                if self._current_stage_name in EXPLICIT_LEVEL_STAGES
                 else "textureSample"
             )
             level_argument = ", 0.0" if sample_function == "textureSampleLevel" else ""
@@ -320,7 +321,7 @@ class WGSLTextureCallMixin:
                     return comparison_call
                 sample_function = (
                     "textureSampleLevel"
-                    if self._current_stage_name == "compute"
+                    if self._current_stage_name in EXPLICIT_LEVEL_STAGES
                     else "textureSample"
                 )
                 self.refuse_comparison_sampler(
@@ -376,7 +377,7 @@ class WGSLTextureCallMixin:
         declaration provides is used (the three-argument form of issue
         #2462).
         """
-        if self._current_stage_name == "compute":
+        if self._current_stage_name in EXPLICIT_LEVEL_STAGES:
             raise ImplicitLodStageUnsupportedError(
                 "wgsl",
                 function_name,
@@ -621,7 +622,7 @@ class WGSLTextureCallMixin:
         if offset is not None:
             arguments.append(offset)
         level_only = lod is not None or self._current_stage_name in {
-            "compute",
+            *EXPLICIT_LEVEL_STAGES,
             "vertex",
         }
         builtin = "textureSampleCompareLevel" if level_only else "textureSampleCompare"
@@ -1035,7 +1036,7 @@ class WGSLTextureCallMixin:
             raise WGSLRefusal(
                 f"WGSL target does not support arguments for barrier function {function_name}"
             )
-        if self._current_stage_name != "compute":
+        if self._current_stage_name not in WORKGROUP_STAGES:
             raise WGSLRefusal(
                 "WGSL target only supports barrier() inside compute stages"
             )

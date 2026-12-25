@@ -32,19 +32,24 @@ def kernel_values(
     ``dx_layout`` gives HLSL output's buffers Direct3D's layout, where DXC otherwise takes Vulkan's. ``options`` go to
     ``crosstl.translate``.
     """
-    from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
-    from tools.coverage import execution, validators
-
     path = tmp_path / f"kernel{suffix}"
     path.write_text(source)
     code = crosstl.translate(str(path), backend=target, format_output=False, **options)
+    language = VALUE_TARGETS[target]
+    return run_code(tmp_path, language, code, buffers, groups, dx_layout)
+
+
+def run_code(tmp_path, language, code, buffers, groups, dx_layout=False):
+    """The contents of ``buffers`` after ``groups`` workgroups of ``code``, in ``language`` or, without one, SPIR-V."""
+    from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
+    from tools.coverage import execution, validators
+
     tools = ("spirv-as", "dxc", "glslangValidator")
     env = _vulkan_runtime() if all(map(shutil.which, tools)) else None
     if env is None:
         pytest.skip(
             "needs lavapipe and vkrun (CROSSTL_CONFORMANCE_VKRUN), DXC and Tint"
         )
-    language = VALUE_TARGETS[target]
     if language and not validators.available(language):
         pytest.skip(f"needs the {language} compiler")
     assembly = code

@@ -257,10 +257,11 @@ class MojoTypeDeclarationMixin:
             return left - right
         if op == "*":
             return left * right
-        if op == "/":
-            return left // right
-        if op == "%":
-            return left % right
+        if op in ("/", "%"):
+            quotient = abs(left) // abs(right)
+            if (left < 0) != (right < 0):
+                quotient = -quotient
+            return quotient if op == "/" else left - quotient * right
         if op == "<<":
             return left << right
         if op == ">>":

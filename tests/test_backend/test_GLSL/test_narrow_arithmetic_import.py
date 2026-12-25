@@ -8,7 +8,6 @@ imported CrossGL must convert the product back to ``int8_t`` or it computes ``16
 import pytest
 
 import crosstl
-from crosstl.backend.GLSL.narrow_arithmetic import GlslNarrowArithmeticError
 
 HEADER = """#version 460
 #extension GL_EXT_shader_explicit_arithmetic_types : require
@@ -159,14 +158,15 @@ def test_narrow_vectors_keep_their_form(tmp_path):
     assert "outp[i] = float((v * v).x);" in lines
 
 
-def test_mixed_narrow_types_are_refused(tmp_path):
+def test_mixed_narrow_types_meet_at_the_wider_one(tmp_path):
     body = (
         "    int8_t a = int8_t(iin[i]);\n"
         "    int16_t b = int16_t(iin[i + 1u]);\n"
         "    outp[i] = float(a * b);"
     )
-    with pytest.raises(GlslNarrowArithmeticError, match="mixes int8_t and int16_t"):
-        _import(tmp_path, body)
+    lines = _lines(_import(tmp_path, body))
+
+    assert "outp[i] = float(int16_t((uint(int16_t(a)) * uint(b))));" in lines
 
 
 def test_direct_and_round_trip_translations_wrap_the_product(tmp_path):

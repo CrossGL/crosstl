@@ -88,7 +88,6 @@ class _NeedsGlobal(Exception):
     def __init__(self, info, name):
         super().__init__(name)
         self.info, self.name = info, name
-        self.for_views = False  # Whether pointers to other types reach the memory.
 
 
 class _OneOfSeveral(Exception):

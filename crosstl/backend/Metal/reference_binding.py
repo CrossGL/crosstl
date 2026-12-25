@@ -39,6 +39,7 @@ __all__ = [
     "argument_binds_parameter",
     "argument_is_lvalue",
     "member_call_result",
+    "resolve_qualified_aliases",
 ]
 
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
@@ -207,9 +208,10 @@ def _parameter_signature(pre: Any, method: Any) -> tuple[str, ...]:
     )
 
 
-def _resolve_qualified_aliases(
+def resolve_qualified_aliases(
     pre: Any, type_text: str, structs_by_name: Mapping[str, Any]
 ) -> str | None:
+    """``type_text`` with ``Owner::alias`` replaced by what the concrete ``Owner`` calls so, else ``None``."""
     text = type_text
     for _step in range(_MAX_QUALIFIED_ALIAS_STEPS):
         prefix = _LEADING_QUALIFIER_RE.match(text)
@@ -243,7 +245,7 @@ def _candidate_result(
     canonical = pre._canonicalize_struct_scoped_type(
         return_type, struct, structs_by_name
     )
-    canonical = _resolve_qualified_aliases(pre, canonical, structs_by_name)
+    canonical = resolve_qualified_aliases(pre, canonical, structs_by_name)
     if canonical is None:
         return None
     _value, reference = _split_reference(canonical)

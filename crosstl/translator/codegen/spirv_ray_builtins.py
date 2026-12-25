@@ -134,6 +134,8 @@ RAY_CONSTANTS = {
     "gl_RayFlagsSkipAABBEXT": 0x200,
     "gl_HitKindFrontFacingTriangleEXT": 0xFE,
     "gl_HitKindBackFacingTriangleEXT": 0xFF,
+    "HIT_KIND_TRIANGLE_FRONT_FACE": 0xFE,
+    "HIT_KIND_TRIANGLE_BACK_FACE": 0xFF,
 }
 
 

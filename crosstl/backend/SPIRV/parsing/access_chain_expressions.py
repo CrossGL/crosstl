@@ -1,11 +1,14 @@
 """Expression materialization, access chains, composite extraction and construction, and struct member access in the SPIR-V parser."""
 
+import re
+
 from ...common_ast import InitializerListNode
 from ..access_chains import (
     chain_base_pointee,
     walk_indices,
 )
 from ..block_arrays import block_array_element
+from ..hint_import import HINT_STATEMENTS
 from ..VulkanAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -18,17 +21,42 @@ from ..VulkanAst import (
     VariableNode,
 )
 
+# Instructions that do nothing but compute their result.
+_VALUE_ONLY = re.compile(
+    r"Op(?:Phi|Select|Bitcast|Not|Any|All|IsNan|IsInf|Dot|CopyObject|CopyLogical|ExpectKHR|FmaKHR"
+    r"|[IFSU](?:Add|Sub|Mul|Div|Rem|Mod|Negate|Equal|NotEqual|LessThan|GreaterThan|LessThanEqual|GreaterThanEqual"
+    r"|Convert)|F(?:Ord|Unord)\w+|(?:Composite|Vector|Convert|Shift|Bit|Logical|Matrix|Outer)\w+)"
+)
+
 
 class VulkanAccessChainMixin:
     """Access chain members of ``VulkanParser``."""
 
     def spirv_assembly_used_result_ids(self, raw_instructions):
-        return {
-            operand
-            for _result_id, _opcode, operands, _line_number in raw_instructions
-            for operand in operands
-            if isinstance(operand, str) and operand.startswith("%")
-        }
+        """The ids that some instruction of the function uses, other than one whose own result is of no use.
+
+        The importer writes an expression where it is used, so an atomic whose value only ``OpIAdd %int %old %one``
+        takes, a sum nobody reads, has to become a statement.
+        """
+        uses = {}
+        pending = []
+        for result_id, opcode, operands, _line_number in raw_instructions:
+            ids = [
+                operand
+                for operand in operands
+                if isinstance(operand, str) and operand.startswith("%")
+            ]
+            if result_id and _VALUE_ONLY.fullmatch(opcode):
+                uses[result_id] = ids
+            elif opcode not in HINT_STATEMENTS:
+                pending.extend(ids)
+        used = set()
+        while pending:
+            operand = pending.pop()
+            if operand not in used:
+                used.add(operand)
+                pending.extend(uses.get(operand, ()))
+        return used
 
     def spirv_maybe_materialize_assembly_expression(
         self,
@@ -419,7 +447,7 @@ class VulkanAccessChainMixin:
             )
         if storage_class == "Function":
             member_name = member_names.get(struct_type_id, {}).get(
-                member_key, f"member_{member_key}"
+                member_key, f"member{member_key}"
             )
             access = MemberAccessNode(
                 self.spirv_assembly_operand_expression(

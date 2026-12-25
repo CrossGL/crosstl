@@ -74,6 +74,7 @@ from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
 from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
+from crosstl.backend.Metal.matrix_template_types import spell_matrix_templates
 from crosstl.backend.Metal.member_lowering_layers import (
     lower_members_with_late_specializations,
 )
@@ -23691,6 +23692,7 @@ def _project_template_materialization_for_artifact(
     materialized = fold_expression_decltypes(
         preprocessor, fold_concrete_enablers(preprocessor, materialized)
     )
+    materialized = spell_matrix_templates(preprocessor, materialized)
     materialized = prune_orphaned_explicit_specializations(preprocessor, materialized)
 
     if unsupported:
@@ -58890,27 +58892,39 @@ def _glslang_guard_macro_for_command(command: Sequence[str]) -> str | None:
 
 def _glslang_source_uses_guard(source: str, macro: str) -> bool:
     return any(
-        match.group(1).upper() == macro
+        macro in _glslang_guard_macros(match)
         for match in GLSLANG_STAGE_GUARD_RE.finditer(source)
     )
 
 
+def _glslang_guard_macros(match: re.Match) -> list[str]:
+    names = (name.upper() for name in GLSLANG_STAGE_MACRO_RE.findall(match.group(0)))
+    return [name for name in names if name in GLSLANG_STAGE_BY_GUARD_MACRO]
+
+
 def _filter_glslang_guarded_stage_source(source: str, macro: str) -> str:
     output = []
-    stage_guard_stack = []
+    # Whether each open condition keeps its lines; None for one that is not a stage guard, which stays in the source.
+    conditions = []
     for line in source.splitlines(keepends=True):
-        guard_match = GLSLANG_STAGE_GUARD_LINE_RE.match(line)
-        if guard_match:
-            stage_guard_stack.append(guard_match.group(1).upper() == macro)
+        guard = GLSLANG_STAGE_GUARD_RE.match(line.rstrip("\r\n"))
+        guarded = _glslang_guard_macros(guard) if guard else ()
+        if guarded:
+            conditions.append(macro in guarded)
             continue
-        if stage_guard_stack and GLSLANG_PREPROCESSOR_ELSE_RE.match(line):
-            stage_guard_stack[-1] = not stage_guard_stack[-1]
-            continue
-        if stage_guard_stack and GLSLANG_PREPROCESSOR_ENDIF_RE.match(line):
-            stage_guard_stack.pop()
-            continue
-        if all(stage_guard_stack):
+        if GLSLANG_PREPROCESSOR_IF_RE.match(line):
+            conditions.append(None)
+        elif conditions and conditions[-1] is not None:
+            if GLSLANG_PREPROCESSOR_ELSE_RE.match(line):
+                conditions[-1] = not conditions[-1]
+                continue
+            if GLSLANG_PREPROCESSOR_ENDIF_RE.match(line):
+                conditions.pop()
+                continue
+        if False not in conditions:
             output.append(line)
+        if conditions and GLSLANG_PREPROCESSOR_ENDIF_RE.match(line):
+            conditions.pop()
     return "".join(output)
 
 
@@ -59359,10 +59373,13 @@ GLSLANG_STAGE_BY_GUARD_MACRO = {
     "GL_FRAGMENT_SHADER": "frag",
     "GL_COMPUTE_SHADER": "comp",
     "GL_GEOMETRY_SHADER": "geom",
+    "GL_TESSELLATION_CONTROL_SHADER": "tesc",
+    "GL_TESSELLATION_EVALUATION_SHADER": "tese",
     "GL_TESS_CONTROL_SHADER": "tesc",
     "GL_TESS_EVALUATION_SHADER": "tese",
     "GL_MESH_SHADER_EXT": "mesh",
     "GL_TASK_SHADER_EXT": "task",
+    "GL_RAY_GENERATION_SHADER_EXT": "rgen",
     "GL_RAYGEN_SHADER_EXT": "rgen",
     "GL_INTERSECTION_SHADER_EXT": "rint",
     "GL_ANY_HIT_SHADER_EXT": "rahit",
@@ -59377,17 +59394,19 @@ GLSLANG_GENERATED_STAGE_COMMENT_RE = re.compile(
     r"^\s*//\s*([A-Za-z_ -]+)\s+Shader\b",
     re.IGNORECASE | re.MULTILINE,
 )
+# The guard of one stage or of several: ``#ifdef GL_A_SHADER`` or ``#if defined(GL_A_SHADER) || defined(GL_B_SHADER)``.
 GLSLANG_STAGE_GUARD_RE = re.compile(
-    r"^\s*#\s*(?:if|ifdef)\s+" r"(GL_[A-Z0-9_]+(?:_SHADER|_SHADER_EXT))\b",
+    r"^[ \t]*#[ \t]*(?:ifdef[ \t]+GL_[A-Z0-9_]+_SHADER(?:_EXT)?"
+    r"|if[ \t]+(?:defined[ \t]*\([ \t]*)?GL_[A-Z0-9_]+_SHADER(?:_EXT)?\b"
+    r"(?:[ \t]*\)(?:[ \t]*\|\|[ \t]*defined[ \t]*\([ \t]*GL_[A-Z0-9_]+_SHADER(?:_EXT)?[ \t]*\))*)?)"
+    r"[ \t]*\r?$",
     re.IGNORECASE | re.MULTILINE,
 )
+GLSLANG_STAGE_MACRO_RE = re.compile(r"GL_[A-Z0-9_]+_SHADER(?:_EXT)?\b", re.IGNORECASE)
 GLSLANG_SPECIALIZATION_CONSTANT_RE = re.compile(
     r"\blayout\s*\(\s*constant_id\s*=", re.IGNORECASE
 )
-GLSLANG_STAGE_GUARD_LINE_RE = re.compile(
-    r"^\s*#\s*(?:if|ifdef)\s+(GL_[A-Z0-9_]+(?:_SHADER|_SHADER_EXT))\b",
-    re.IGNORECASE,
-)
+GLSLANG_PREPROCESSOR_IF_RE = re.compile(r"^\s*#\s*if", re.IGNORECASE)
 GLSLANG_PREPROCESSOR_ELSE_RE = re.compile(r"^\s*#\s*else\b", re.IGNORECASE)
 GLSLANG_PREPROCESSOR_ENDIF_RE = re.compile(r"^\s*#\s*endif\b", re.IGNORECASE)
 GLSLANG_GLOBAL_STAGE_IO_RE = re.compile(
@@ -59445,9 +59464,8 @@ def _glslang_stage_from_generated_source(source: str) -> str | None:
             return stage
 
     for match in GLSLANG_STAGE_GUARD_RE.finditer(source):
-        stage = GLSLANG_STAGE_BY_GUARD_MACRO.get(match.group(1).upper())
-        if stage:
-            return stage
+        for macro in _glslang_guard_macros(match):
+            return GLSLANG_STAGE_BY_GUARD_MACRO[macro]
 
     return None
 
@@ -59461,10 +59479,11 @@ def _glslang_guarded_stages(artifact_path: Path) -> tuple[str, ...]:
     stages = []
     seen = set()
     for match in GLSLANG_STAGE_GUARD_RE.finditer(source):
-        stage = GLSLANG_STAGE_BY_GUARD_MACRO.get(match.group(1).upper())
-        if stage is not None and stage not in seen:
-            stages.append(stage)
-            seen.add(stage)
+        for macro in _glslang_guard_macros(match):
+            stage = GLSLANG_STAGE_BY_GUARD_MACRO[macro]
+            if stage not in seen:
+                stages.append(stage)
+                seen.add(stage)
     return tuple(stages)
 
 

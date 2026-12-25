@@ -447,6 +447,21 @@ def test_scoreboard_round_trip_and_regression_rules():
         run.decode({"candle-metal": {"spirv": "U"}}, data)
 
 
+def test_a_regression_names_the_first_errors_of_the_compiler():
+    log = "a.metal:3:4: error: no member named 'x'\na.metal:9:4: error: no member named 'x'\nb: error: expected ';'"
+    errors = run.first_errors(log)
+    assert errors == ["no member named 'x'", "expected ';'"]
+    assert run.first_errors(None) == []
+    data = load()
+    baseline = run.scoreboard(_records(["usable"]), data)
+    records = _records(["invalid"])
+    records[0]["errors"] = errors
+    failures, _ = run.compare(baseline, records, data)
+    assert failures[0].endswith(
+        "usable -> invalid\n    no member named 'x'\n    expected ';'"
+    )
+
+
 def test_latency_counts_timeouts_at_the_limit_and_checks_budgets():
     assert run.percentile([], 0.95) is None
     assert run.percentile(list(range(1, 101)), 0.95) == 95

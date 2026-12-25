@@ -116,14 +116,10 @@ class VulkanAssemblyDeclarationMixin:
                 "column_type": operands[0],
                 "column_count": operands[1],
             }
-        elif (
-            result_id
-            and opcode in {
-                "OpTypeCooperativeMatrixKHR",
-                "OpTypeCooperativeMatrixNV",
-            }
-            and len(operands) >= 4
-        ):
+        elif result_id and opcode in {
+            "OpTypeCooperativeMatrixKHR",
+            "OpTypeCooperativeMatrixNV",
+        }:
             types[result_id] = {
                 "kind": "cooperative_matrix",
                 "name": self.spirv_cooperative_matrix_type_name(
@@ -256,12 +252,12 @@ class VulkanAssemblyDeclarationMixin:
         elif result_id and opcode == "OpUndef" and operands:
             constant_types[result_id] = operands[0]
             constants[result_id] = self.spirv_assembly_undef_expression(
-                operands[0], types
+                operands[0], types, constants
             )
         elif result_id and opcode == "OpConstantNull" and operands:
             constant_types[result_id] = operands[0]
             constants[result_id] = self.spirv_assembly_null_expression(
-                operands[0], types
+                operands[0], types, constants
             )
         elif result_id and opcode in {
             "OpConstantComposite",
@@ -278,7 +274,13 @@ class VulkanAssemblyDeclarationMixin:
             if len(operands) >= 2:
                 constant_types[result_id] = operands[0]
                 constants[result_id] = self.spirv_spec_constant_op_expression(
-                    operands[1], operands[2:], names, constants, types
+                    operands[1],
+                    operands[2:],
+                    names,
+                    constants,
+                    types,
+                    result_type_id=operands[0],
+                    constant_types=constant_types,
                 )
                 spec_constant_ids.append(result_id)
         elif result_id and opcode == "OpExtInstImport" and operands:

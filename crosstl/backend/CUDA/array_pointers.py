@@ -25,11 +25,47 @@ from .reference_parameters import (
     _program_parts,
 )
 
-__all__ = ["ArrayPointerUnsupportedError", "index_array_pointers"]
+__all__ = [
+    "ArrayPointerUnsupportedError",
+    "index_array_pointers",
+    "pointed_array",
+    "point_to_kernel_arrays",
+]
 
 _POINTER_TO_ARRAY = re.compile(
     r"(?P<element>.+?)\s*\(\s*\*\s*\)\s*(?P<extents>(?:\[[^\[\]]+\])+)"
 )
+
+
+_KERNEL_ARRAY = re.compile(
+    r"(?P<element>[^*&\[\]()]+?)\s*\[[^\[\]]*\]\s*(?P<extents>(?:\[[^\[\]]+\])*)"
+)
+
+
+def pointed_array(text):
+    """The array type that ``text``, a pointer to arrays, points to (``float[3]``), or ``None``."""
+    match = _POINTER_TO_ARRAY.fullmatch(str(text).strip())
+    return match and f"{match['element'].strip()}{match['extents']}"
+
+
+def point_to_kernel_arrays(program) -> None:
+    """Write a kernel parameter that is declared as an array as the pointer it is adjusted to ([dcl.fct]/5)."""
+    for function in _program_parts(program)[0]:
+        if type(function).__name__ != "KernelNode":
+            continue
+        for parameter in _parameters(function):
+            match = _KERNEL_ARRAY.fullmatch(_parameter_type(parameter).strip())
+            if match is not None:
+                extents = match["extents"]
+                text = f"{match['element']} {f'(*){extents}' if extents else '*'}"
+                _set_type(parameter, text)
+
+
+def _set_type(parameter, text):
+    if isinstance(parameter, dict):
+        parameter["type"] = text
+    else:
+        parameter.vtype = text
 
 
 class ArrayPointerUnsupportedError(ValueError):
@@ -70,6 +106,8 @@ def _index(node, name):
 class _ArrayPointer:
     def __init__(self, function, name):
         self.function, self.name = function, name
+        # Whether a call gets a moved pointer, ``rows + 1``, which an array has no form for.
+        self.moved = False
 
     def rewrite(self, node, held=False):
         """``node`` with the uses of the pointer as subscripts; ``held`` for a place that takes the pointer itself."""
@@ -94,11 +132,20 @@ class _ArrayPointer:
                     "arguments",
                 ):
                     if isinstance(value, list):
-                        value[:] = [self.rewrite(item, held=True) for item in value]
+                        value[:] = [self.argument(item) for item in value]
                 elif isinstance(value, (ASTNode, list, tuple)) or (
                     isinstance(value, str) and field in _OPERANDS
                 ):
                     setattr(node, field, self.rewrite(value))
+        return node
+
+    def argument(self, node):
+        """An argument of a call, which may be the pointer or the pointer moved by a number of arrays."""
+        if _is_name(node, self.name) or _index(node, self.name) is None:
+            return self.rewrite(node, held=True)
+        self.moved = True
+        side = "right" if _is_name(node.left, self.name) else "left"
+        setattr(node, side, self.rewrite(getattr(node, side)))
         return node
 
 
@@ -119,22 +166,24 @@ _OPERANDS = frozenset(
 )
 
 
-def index_array_pointers(program, keep_buffers=False) -> None:
+def index_array_pointers(program) -> set:
     """Write each parameter of ``program`` that points to arrays as the array of them.
 
-    With ``keep_buffers`` a kernel parameter keeps its type, from which the OpenCL C importer declares the buffer.
+    Returns ``(id(function), name)`` of each parameter that a function passes on moved, which stays a pointer.
+
+    A kernel parameter keeps its type, from which the importer declares the buffer.
     """
+    moved = set()
     for function in _program_parts(program)[0]:
         for parameter in _parameters(function):
             match = _POINTER_TO_ARRAY.fullmatch(_parameter_type(parameter).strip())
             if match is None:
                 continue
             text = f"{match['element']}[]{match['extents']}"
-            if type(function).__name__ == "KernelNode" and keep_buffers:
-                text = _parameter_type(parameter)
-            if isinstance(parameter, dict):
-                parameter["type"] = text
-            else:
-                parameter.vtype = text
+            if type(function).__name__ != "KernelNode":
+                _set_type(parameter, text)
             pointer = _ArrayPointer(function, _parameter_name(parameter))
             function.body = pointer.rewrite(getattr(function, "body", None))
+            if pointer.moved:
+                moved.add((id(function), pointer.name))
+    return moved

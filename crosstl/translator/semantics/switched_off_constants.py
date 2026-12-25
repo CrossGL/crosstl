@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..codegen.specialization_constants import declares_specialization_id
+from .argument_conditions import argument_condition
 from .constant_branches import drop_constant_branches
 from .hub_types import call_name, iter_functions
 from .rewrite import child_slot_list, get_child
@@ -33,7 +34,6 @@ __all__ = [
 
 # The annotation of a constant whose value has to be false, with the reason.
 SWITCHED_OFF = "switched_off"
-_GUARD = "function_constant"
 _TARGETS = frozenset({"directx", "hlsl", "opengl", "glsl"})
 
 
@@ -74,18 +74,10 @@ class _Holder:
         self.attributes = [attribute]
 
 
-def _guard_name(parameter):
-    for attribute in getattr(parameter, "attributes", None) or []:
-        arguments = getattr(attribute, "arguments", None) or []
-        if getattr(attribute, "name", None) == _GUARD and len(arguments) == 1:
-            return getattr(arguments[0], "name", None)
-    return None
-
-
 def _guarding_constants(program, held_type):
     """The declarations of the constants without a default that guard an entry parameter of a held type."""
     guards = {
-        _guard_name(parameter)
+        argument_condition(parameter)
         for function in iter_functions(program)
         for parameter in function.parameters
         if held_type(parameter.param_type)

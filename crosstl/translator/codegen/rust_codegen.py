@@ -945,8 +945,7 @@ class RustCodeGen(
                     info["node"].name, func, stage_node, shader_type
                 )
             else:
-                params.append(self.generate_rust_resource_parameter(info))
-                local = self.rust_resource_parameter_local(info)
+                local = self.add_rust_resource_parameter(params, info)
             if local is not None:
                 local_alias_declarations.append(local)
 

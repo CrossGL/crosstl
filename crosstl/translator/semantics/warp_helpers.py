@@ -39,6 +39,7 @@ from .rewrite import child_slots, clone, get_child, is_pure, set_child
 
 __all__ = [
     "HelperInliner",
+    "drop_uncalled_functions",
     "inline_warp_helpers",
     "refuse_returning_warp_helpers",
 ]
@@ -851,9 +852,16 @@ def inline_warp_helpers(program, is_intrinsic, refuse, names, selected=None) -> 
         entry = _compute_entry(stage)
         if entry is not None and selected(entry):
             inliner.entry(entry, helpers, warp, warp_names)
-    # A function some code still calls stays, and so does every function it calls; the warp emulation then refuses
-    # the intrinsics left outside compute entries. A function nothing called before the expansion was not inlined,
-    # so it stays too, and is refused rather than dropped.
+    # The warp emulation refuses the intrinsics left outside compute entries. A function nothing called before the
+    # expansion was not inlined, so it stays, and is refused rather than dropped.
+    drop_uncalled_functions(program, lists, helpers, called)
+
+
+def drop_uncalled_functions(program, lists, helpers, called):
+    """Remove the functions with the ids ``called`` that nothing calls any more.
+
+    A function some code still calls stays, and so does every function it calls.
+    """
     skipped = set(called)
     while True:
         used = _references(program, skipped)

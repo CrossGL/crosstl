@@ -16,6 +16,7 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
     MeshOpNode,
+    ParameterNode,
     PointerAccessNode,
     RayQueryOpNode,
     RayTracingOpNode,
@@ -164,7 +165,7 @@ from .slang_resource_calls import SlangResourceCallsMixin
 from .slang_resource_memory import (
     helper_resource_argument_names,
 )
-from .slang_scalar_buffers import slang_scalar_buffer_type
+from .slang_scalar_buffers import is_scalar_buffer, slang_scalar_buffer_type
 from .slang_semantics import SlangSemanticsMixin
 from .slang_shader_records import slang_shader_record_declaration
 from .slang_signed_constants import (
@@ -343,6 +344,8 @@ class SlangCodeGen(
         self.hlsl_matrix_orientation = HLSLMatrixOrientation(self)
         self.helper_name_aliases = {}
         self.user_symbol_names = set()
+        self.slang_variable_names = set()
+        self.slang_scalar_buffer_names = set()
         self.current_function_return_type = None
         self.current_shader_type = None
         self.current_expression_expected_type = None
@@ -593,6 +596,17 @@ class SlangCodeGen(
             self.workgroup_size_constants = SlangWorkgroupSizeConstants(ast)
             self.helper_name_aliases = {}
             self.user_symbol_names = self.collect_user_symbol_names(ast)
+            variables = [
+                node
+                for node in self.walk_ast(ast)
+                if isinstance(node, (VariableNode, ParameterNode))
+            ]
+            self.slang_variable_names = {
+                node.name for node in variables if isinstance(node, VariableNode)
+            }
+            self.slang_scalar_buffer_names = {
+                node.name for node in variables if is_scalar_buffer(node)
+            }
             self.slang_declared_builtin_names = declared_builtin_names(ast)
             self.slang_written_global_names = written_global_names(ast)
             bind_uniform_structures(ast)
@@ -1522,6 +1536,13 @@ class SlangCodeGen(
             column_type = self.hlsl_matrix_orientation.column_type(array_type)
             if column_type is not None:
                 return column_type
+            component = self.vector_component_type(array_type)
+            if component and self.convert_type(array_type)[len(component) :] in {
+                "2",
+                "3",
+                "4",
+            }:
+                return component
             return array_type
         if isinstance(expr, MemberAccessNode):
             object_type = self.expression_result_type(expr.object)

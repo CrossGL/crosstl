@@ -103,6 +103,7 @@ from .local_lambdas import lift_local_lambdas
 from .local_template_arguments import without_local_constants
 from .lowered_member_namespaces import with_lowered_member_namespaces
 from .lowered_static_calls import name_lowered_static_calls
+from .matrix_template_types import spell_matrix_templates
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
 from .method_struct_carriers import (
@@ -479,7 +480,7 @@ class MetalPreprocessor(
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
         code = self._canonicalize_metal_library_matrix_typedefs(code)
-        code = expand_simd_type_aliases(self, code)
+        code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
         code = normalize_typedef_declarators(code)
@@ -687,6 +688,7 @@ class MetalPreprocessor(
         processed = fold_boolean_variable_templates(self, processed)
         processed = materialize_value_variable_templates(self, processed)
         processed = self._substitute_local_integral_constant_array_extents(processed)
+        processed = spell_matrix_templates(self, processed)
         # A dependent member type substituted before its owner was materialized
         # names a concrete struct's alias now; spell the alias target instead.
         processed = resolve_concrete_qualified_type_aliases(self, processed)

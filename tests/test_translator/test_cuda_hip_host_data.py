@@ -5,7 +5,6 @@ import re
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from tools.coverage import validators
 
 CONSTANT_BUFFER = """RWStructuredBuffer<float> fin : register(u0);
@@ -55,9 +54,18 @@ def test_constant_buffer_arrays_are_arrays_of_structures(tmp_path, target):
     )
 
 
-def test_rust_refuses_member_offsets_its_structures_do_not_have(tmp_path):
-    with pytest.raises(RustLoweringRefused, match="scale|offset|layout"):
-        _translate(tmp_path, OFFSET, "rust", "probe.hlsl")
+def test_rust_pads_a_uniform_to_its_member_offsets(tmp_path):
+    code = _translate(tmp_path, OFFSET, "rust", "probe.hlsl")
+    held = code.split("pub struct Constants_std140 {", 1)[1].split("}", 1)[0]
+    # Sixteen bytes of padding put ``scale`` at its offset.
+    assert re.findall(r"pub (\w+):", held)[:6] == [
+        "_pad0",
+        "_pad1",
+        "_pad2",
+        "_pad3",
+        "scale",
+        "bias",
+    ]
 
 
 COMPUTED = """RWStructuredBuffer<float> outp : register(u1);

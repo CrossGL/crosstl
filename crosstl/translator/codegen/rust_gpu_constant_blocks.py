@@ -769,6 +769,41 @@ def _binding_attributes(cbuffer):
     ]
 
 
+def _displaced_uniforms(ast, constants):
+    """Turn each ``uniform Params params;`` whose Rust structure has other offsets than std140 into a block.
+
+    The block holds the value as its only member, at offset 0, so its bytes are the same.
+    """
+    structs = _structs(ast)
+    for owner, field in [(ast, "global_variables")] + [
+        (stage, "local_variables") for stage in program_stages(ast)
+    ]:
+        for variable in list(getattr(owner, field, None) or []):
+            kind = getattr(variable, "var_type", None)
+            if "uniform" not in (getattr(variable, "qualifiers", None) or []) or (
+                getattr(kind, "name", None) not in structs
+            ):
+                continue
+            name = f"{kind.name}Block"
+            while name in structs:
+                name += "_"
+            block = StructNode(
+                name,
+                [StructMemberNode(variable.name, clone(kind))],
+                attributes=list(getattr(variable, "attributes", None) or []),
+            )
+            try:
+                member = _Planner(ast, constants, set()).block(block)[0]
+            except _Unplaced:
+                continue
+            if member.form == "direct":
+                continue
+            getattr(owner, field).remove(variable)
+            blocks = "cbuffers" if owner is ast else "local_cbuffers"
+            setattr(owner, blocks, [*(getattr(owner, blocks, None) or []), block])
+            yield owner, blocks, block
+
+
 def lower_rust_gpu_constant_blocks(generator, ast) -> None:
     """Declare each constant block of ``ast`` as a struct and a ``uniform`` variable, and read members through it.
 
@@ -783,12 +818,17 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
         for cbuffer in list(getattr(owner, attribute, None) or [])
         if isinstance(cbuffer, StructNode)
     ]
+    constants = rust_integer_constants(ast)
+    values = list(_displaced_uniforms(ast, constants))
+    blocks += values
     if not blocks:
         return
     from .rust_resource_bindings import referenced_identifier_names
 
     taken = _taken_names(ast, referenced_identifier_names(ast))
-    constants = rust_integer_constants(ast)
+    taken -= {
+        member.name for _owner, _name, block in values for member in block.members
+    }
     planner = _Planner(ast, constants, taken)
     sentinels = {}
     declarations = []

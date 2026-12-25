@@ -34,7 +34,9 @@ class ScopedWalker:
         self.program = program
         self.scope = TypeScope(program)
         for constant in getattr(program, "constants", None) or []:
-            self.scope.declare(constant.name, constant.const_type)
+            # A constant buffer built as a structure has no type of its own here.
+            if getattr(constant, "const_type", None) is not None:
+                self.scope.declare(constant.name, constant.const_type)
         for variable in getattr(program, "global_variables", None) or []:
             # Layout declarations share the list and declare no value.
             if getattr(variable, "name", None) is None:

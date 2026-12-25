@@ -33,6 +33,7 @@ from ..metadata_preconditions import (
 from ..semantics.buffer_references import is_buffer_reference
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..semantics.declared_types import declared_type_names
+from ..semantics.opengl_nonuniform_blocks import select_nonuniform_blocks
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
@@ -71,8 +72,9 @@ from .generic_struct_utils import (
     generic_struct_specialized_type_name,
 )
 from .glsl_buffer_references import buffer_reference_forward_declarations
-from .glsl_builtin_functions import called_builtin_spellings, reset_builtin_spellings
+from .glsl_builtin_functions import reserve_called_builtins, reset_builtin_spellings
 from .glsl_call_helpers import reset_glsl_call_helpers
+from .glsl_compiler_stage_macros import open_guards_to_compiler_macros
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
 from .glsl_float_atomic_storage import FloatAtomicStorage
 from .glsl_framebuffer_fetch import write_framebuffer_fetch
@@ -85,6 +87,7 @@ from .glsl_string_literals import string_literal_reasons
 from .glsl_target_builtins import unavailable_builtin_reasons
 from .glsl_tessellation_modes import program_control_sources
 from .glsl_untyped_globals import infer_untyped_global_types
+from .glsl_version_choices import raise_changes_forms
 from .glsl_view_index import lower_view_index
 from .glsl_vulkan_binding_classes import with_distinct_vulkan_bindings
 from .loop_induction import (
@@ -1210,6 +1213,8 @@ class OpenGLProgramStructureMixin:
         Raises the emitter's ``LOWERING_REFUSAL_TYPE`` listing every construct that has no faithful lowering.
         """
         end_guarded_recursion(ast)
+        if not self.glsl_es_target:
+            select_nonuniform_blocks(ast)
         self.glsl_tessellation_control_sources = program_control_sources(self, ast)
         with self.opengl_descriptor_set_plan_for(ast):
             return self.refusals.run(
@@ -1255,23 +1260,33 @@ class OpenGLProgramStructureMixin:
         """Render the program at the lowest ``#version`` its constructs need.
 
         Emission decides some forms from the version (``layout(binding)``, variable gather offsets), so a program
-        whose first rendering raised the version line is rendered again starting from the raised line, with only
-        the refusals of that final rendering.
+        whose first rendering raised the version line past such a decision is rendered again starting from the
+        raised line, with only the refusals of that final rendering.
         """
         recorded = list(self.refusals.reasons)
         self.glsl_required_version_line = None
+        # A later rendering keeps the names that an earlier one reserved, which saves finding them again.
+        reset_builtin_spellings(self, ast)
         try:
             code = self.render_program(ast, target_stage)
             for _ in range(self.GLSL_VERSION_RESOLUTION_PASSES - 1):
                 raised = getattr(self, "glsl_raised_version_line", None)
-                if raised is None:
+                if raised is None or (
+                    self.refusals.reasons == recorded
+                    and not raise_changes_forms(
+                        self,
+                        self.glsl_version_number(self.glsl_first_version_line),
+                        self.glsl_version_number(raised),
+                    )
+                ):
                     break
                 self.refusals.reasons = list(recorded)
                 self.glsl_required_version_line = raised
                 code = self.render_program(ast, target_stage)
-            return code
+            return open_guards_to_compiler_macros(code)
         finally:
             self.glsl_required_version_line = None
+            self.glsl_lowered_program = None
 
     def render_program(self, ast, target_stage=None):
         region = codegen_dispatch_region(
@@ -1353,16 +1368,13 @@ class OpenGLProgramStructureMixin:
         spelled and the rendering calls (:mod:`.glsl_builtin_functions`), so the identifier no longer hides it.
         """
         self.glsl_vulkan_resource_exclusions = frozenset()
-        reset_builtin_spellings(self)
         while True:
             reset_glsl_call_helpers(self)
             self.float_atomic_storage.restart()
+            # The attempt sets this once its passes have changed the program for the last time.
+            self.glsl_lowered_program = None
             code = self._generate_program_attempt(ast, target_stage, early_exits)
-            shadowed = called_builtin_spellings(self, code)
-            if shadowed:
-                self.glsl_shadowed_builtin_names = (
-                    self.glsl_shadowed_builtin_names | shadowed
-                )
+            if reserve_called_builtins(self, code):
                 continue
             unwrapped = self.glsl_vulkan_resources.unwrapped(code)
             if not unwrapped:

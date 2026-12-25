@@ -1,0 +1,1 @@
+Mojo output computes the remainder of negative integers and floats as C, HLSL and MSL do. `-7 % 2` and `fmod(-7.0, 2.0)` had the sign of the divisor, because Mojo's `%` floors the quotient. A remainder of two `float3` buffer elements is no longer taken for an unsigned one in Mojo and OpenCL C output.

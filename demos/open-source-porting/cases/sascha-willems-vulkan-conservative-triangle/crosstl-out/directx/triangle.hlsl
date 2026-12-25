@@ -1,6 +1,6 @@
 
 struct gl_PerVertex {
-    float4 gl_Position;
+    float4 gl_Position: SV_POSITION;
 };
 struct VertexInput {
     float3 inPos: TEXCOORD0;
@@ -8,7 +8,7 @@ struct VertexInput {
 };
 struct VertexOutput {
     float3 outColor: TEXCOORD0;
-    float4 gl_Position: SV_Position;
+    float4 gl_Position: SV_POSITION;
 };
 // Constant Buffers
 cbuffer UBO : register(b0) {

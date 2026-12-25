@@ -954,6 +954,7 @@ MOJO_SUPPORTED_STAGE_TYPES = (
 MOJO_SYNC_BUILTINS = {
     "barrier": "barrier",
     "workgroupBarrier": "barrier",
+    "workgroupExecutionBarrier": "barrier",
     "memoryBarrier": "threadfence",
     "memoryBarrierShared": "threadfence",
     "memoryBarrierBuffer": "threadfence",
@@ -1137,7 +1138,6 @@ MOJO_VECTOR_ARITHMETIC_OPS = {
 MOJO_MATH_HELPERS = {
     "cross_product",
     "dot_product",
-    "fmod",
     "lerp",
     "magnitude",
     "normalize",

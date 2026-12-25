@@ -237,12 +237,61 @@ class _Hoister:
     def block(self, statements):
         index = 0
         while index < len(statements):
+            statements[index] = self._filled(statements[index])
             hoisted = self.statement(statements[index])
             statements[index:index] = hoisted
             index += len(hoisted) + 1
 
+    def _filled(self, statement):
+        """``statement``, or for C++, which assigns no array, a loop that fills the array with one constant.
+
+        ``tile = float[64](0.0, ...)`` is how a WGSL workgroup variable gets its zeros.
+        """
+        node = statement
+        if isinstance(node, A.ExpressionStatementNode):
+            node = node.expression
+        if (
+            self.target not in _CPP_TARGETS
+            or not isinstance(node, A.AssignmentNode)
+            or node.operator != "="
+            or not is_pure(node.target)
+        ):
+            return statement
+        sizes, value = [], node.value
+        while (shape := array_constructor_dimensions(value)) is not None:
+            elements = list(value.arguments or [])
+            if len(elements) != shape[1] or any(
+                _constant_text(element) != _constant_text(elements[0])
+                for element in elements
+            ):
+                return statement
+            sizes.append(len(elements))
+            value = elements[0]
+        if not sizes or _constant_text(value) is None:
+            return statement
+        place, indices = node.target, []
+        for _ in sizes:
+            indices.append(self._fresh_name("cgl_element"))
+            place = A.ArrayAccessNode(place, A.IdentifierNode(indices[-1]))
+        filled = A.ExpressionStatementNode(A.AssignmentNode(place, value))
+        for name, size in zip(reversed(indices), reversed(sizes)):
+            count = A.PrimitiveType("int")
+            filled = A.ForNode(
+                A.VariableNode(name, count, A.LiteralNode(0, count)),
+                A.BinaryOpNode(A.IdentifierNode(name), "<", A.LiteralNode(size, count)),
+                A.UnaryOpNode("++", A.IdentifierNode(name), is_postfix=True),
+                A.BlockNode([filled]),
+            )
+        self.count += 1
+        return filled
+
     def body(self, node, field):
         child = getattr(node, field, None)
+        if isinstance(child, A.ASTNode):
+            filled = self._filled(child)
+            if filled is not child:
+                child = filled
+                set_child(node, field, None, child)
         if isinstance(child, A.BlockNode):
             self.block(child.statements)
         elif isinstance(child, list):
@@ -357,17 +406,6 @@ class _Hoister:
                 set_child(owner, field, None, A.IdentifierNode(name))
 
     def _walk(self, node, hoisted, slot, effects):
-        if (
-            self.target in _CPP_TARGETS
-            and isinstance(node, A.AssignmentNode)
-            and array_constructor_dimensions(node.value) is not None
-        ):
-            self._refuse(
-                f"array constructor '{_spelled(*array_constructor_dimensions(node.value))}' is assigned to an "
-                "array",
-                "array-constructor-assigned",
-                getattr(node, "source_location", None),
-            )
         aggregate = self._is_aggregate(node)
         for field, key in list(child_slots(node)):
             child = get_child(node, field, key)
@@ -469,13 +507,27 @@ class _Hoister:
             source_location=location,
         )
 
-    def _fresh_name(self):
+    def _fresh_name(self, prefix=_TEMPORARY_PREFIX):
         index = 0
-        while f"{_TEMPORARY_PREFIX}_{index}" in self.names:
+        while f"{prefix}_{index}" in self.names:
             index += 1
-        name = f"{_TEMPORARY_PREFIX}_{index}"
+        name = f"{prefix}_{index}"
         self.names.add(name)
         return name
+
+
+def _constant_text(value):
+    """A text that two values share when both are the same constant: literals and constructors of them."""
+    if isinstance(value, A.LiteralNode):
+        return repr((value.value, getattr(value.literal_type, "name", None)))
+    if isinstance(value, A.UnaryOpNode) and value.operator in ("-", "+"):
+        operand = _constant_text(value.operand)
+        return None if operand is None else value.operator + operand
+    if isinstance(value, A.FunctionCallNode) and is_pure(value):
+        parts = [_constant_text(argument) for argument in value.arguments or []]
+        name = call_name(value) or _indexed_type(value.function)
+        return None if None in parts or not name else f"{name}({parts})"
+    return None
 
 
 def _integer_constants(program):

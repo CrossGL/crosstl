@@ -19849,7 +19849,8 @@ def test_assignment_modulus_operator():
         tokens = tokenize_code(code)
         ast = parse_code(tokens)
         generated_code = generate_code(ast)
-        assert "a %= 3" in generated_code or "a = a % 3" in generated_code
+        # Mojo's %= floors the quotient, so the remainder of -10 would be 2 instead of -1.
+        assert "a = _crossgl_remainder(a, 3)" in generated_code
     except SyntaxError:
         pytest.fail("Assignment modulus operator codegen not implemented.")
 

@@ -3,7 +3,8 @@
 ``[WaveSize(n)]`` runs a compute shader with waves of exactly ``n`` lanes, and ``[WaveSize(min, max, preferred)]``
 with a size in a range (HLSL Shader Model 6.6 and 6.8). SPIR-V has no execution mode for it: a Vulkan host sets the
 size when it creates the pipeline (``VK_EXT_subgroup_size_control``). Slang has the one-argument attribute, and slangc
-2026.20 reads ``[WaveSize(8, 64)]`` as ``[WaveSize(8)]``.
+2026.20 reads ``[WaveSize(8, 64)]`` as ``[WaveSize(8)]``. WGSL, Metal, OpenCL C, HIP, Rust and Mojo have no form of
+it at all, and a CUDA warp always has 32 lanes.
 
 :func:`lower_required_wave_sizes` replaces the attribute with a check at the start of the entry point, the guard that
 GLSL output writes: an invocation that runs with another wave size returns before it does anything, so a host that
@@ -17,7 +18,14 @@ from .. import ast as A
 __all__ = ["lower_required_wave_sizes"]
 
 # Target -> the numbers of arguments the target cannot state.
-_CHECKED_FORMS = {"vulkan": (1, 2, 3), "spirv": (1, 2, 3), "slang": (2, 3)}
+_CHECKED_FORMS = {
+    **dict.fromkeys(
+        ("vulkan", "spirv", "wgsl", "metal", "hip", "opencl", "rust", "mojo"), (1, 2, 3)
+    ),
+    "slang": (2, 3),
+    "cuda": (1, 2, 3),
+}
+_CUDA_LANES = 32
 
 
 def _literal(argument):
@@ -47,7 +55,8 @@ def _wrong_size(sizes):
 
 def lower_required_wave_sizes(program, target) -> None:
     """Write the ``WaveSize`` attributes that ``target`` cannot state as checks of the running wave size."""
-    forms = _CHECKED_FORMS.get(str(target or "").lower())
+    target = str(target or "").lower()
+    forms = _CHECKED_FORMS.get(target)
     if forms is None or not isinstance(program, A.ShaderNode):
         return
     stages = getattr(program, "stages", None) or {}
@@ -59,6 +68,8 @@ def lower_required_wave_sizes(program, target) -> None:
                 continue
             sizes = [_literal(a) for a in getattr(attribute, "arguments", None) or []]
             if len(sizes) not in forms or None in sizes or body is None:
+                continue
+            if target == "cuda" and sizes[0] <= _CUDA_LANES <= max(sizes[:2]):
                 continue
             entry.attributes.remove(attribute)
             body.statements.insert(

@@ -73,10 +73,14 @@ kernel void run(device uint* o [[buffer(0)]], device char* data [[buffer(1)]], c
 }
 """
     result, data, _ = _results(
-        tmp_path, target, source, ".metal", [[9, 9], [0, 0], [6, 4]]
+        tmp_path, target, source, ".metal", [[9, 9], [0] * 8, [6, 4]]
     )
     assert result == [1, 0]
-    assert data == [0, 7 << 16]
+    # A buffer that no pointer to another type reads holds each 8-bit element in 32 bits, except in Slang.
+    expected = [0] * 8
+    index, value = (1, 7 << 16) if target == "slang" else (6, 7)
+    expected[index] = value
+    assert data == expected
 
 
 @pytest.mark.parametrize("target", TARGETS)

@@ -246,9 +246,7 @@ def test_a_template_value_extent_is_written_as_an_expression(tmp_path, suffix):
 
 
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])
-@pytest.mark.parametrize(
-    "extent", ["Config::size", "sizeof(float4) / 4", "Wide<int>::value"]
-)
+@pytest.mark.parametrize("extent", ["sizeof(float4) / 4", "Wide<int>::value"])
 def test_an_extent_crossgl_cannot_spell_is_refused(tmp_path, suffix, extent):
     source = (
         "struct Config { static constexpr int size = 4; };\n"
@@ -302,3 +300,15 @@ def test_an_enumerator_extent_folds(tmp_path, suffix):
     # FIRST is 0 and NEXT is 17 ([dcl.enum]/2); the scoped enum's NEXT needs its enum's name, so it does not hide.
     assert "var s: array<f32, 32>;" in crossgl
     assert "var t: array<f32, 17>;" in crossgl
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_a_static_member_of_a_structure_sizes_an_array(tmp_path, suffix):
+    source = (
+        "struct Config { static constexpr int size = 4; };\n"
+        "__global__ void k(float* out) { float s[Config::size]; s[0] = 1.0f; out[0] = s[0]; }\n"
+    )
+    path = tmp_path / f"kernel{suffix}"
+    path.write_text(source, encoding="utf-8")
+    code = crosstl.translate(str(path), backend="opengl", format_output=False)
+    assert "float s[4];" in code

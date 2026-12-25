@@ -247,4 +247,4 @@ def test_operator_functions_stay(tmp_path):
         """,
     )
 
-    assert "operator_add(" in crossgl
+    assert "v[i] = V_add(v[i], v[i]);" in crossgl

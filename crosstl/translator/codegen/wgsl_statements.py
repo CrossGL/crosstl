@@ -19,6 +19,7 @@ from ..ast import (
     MemberAccessNode,
     PrimitiveType,
     RayQueryOpNode,
+    RayTracingOpNode,
     ReturnNode,
     SwitchNode,
     SwizzleNode,
@@ -131,7 +132,7 @@ class WGSLStatementMixin:
             expression = self.generate_statement_expression(stmt.expression)
             if self.is_multi_barrier_memory_lowering(stmt.expression):
                 return "\n".join(f"{pad}{call};" for call in expression.split("; "))
-            if (
+            if isinstance(stmt.expression, RayTracingOpNode) or (
                 isinstance(stmt.expression, RayQueryOpNode)
                 and self.expression_type(stmt.expression) is None
             ):

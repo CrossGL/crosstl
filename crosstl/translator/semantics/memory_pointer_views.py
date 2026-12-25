@@ -223,6 +223,12 @@ class ViewWriter:
             return word_kind(memory)
         return self.lowering.word_kind(place.root, memory)
 
+    @staticmethod
+    def _need_words(place, leaf, kind):
+        """Ask for words where the 32-bit scalar ``leaf`` is in a buffer that keeps its own smaller elements."""
+        if ViewWords.is_word(leaf) and not isinstance(kind, str):
+            raise _WordsNeeded(place.root)
+
     def _words(self, name, declared):
         """The array of 32-bit words that holds the local variable ``name`` of type ``declared``."""
         types, element, count = self.lowering.types, declared, 1
@@ -328,6 +334,7 @@ class ViewWriter:
         )
 
     def _loaded(self, place, leaf, kind):
+        self._need_words(place, leaf, kind)
         if ViewWords.is_word(leaf):
             return converted(leaf.shape.kind, kind, self._word(place, leaf))
         if place.space == "local" and not leaf.swizzle:
@@ -442,9 +449,10 @@ class ViewWriter:
         if place is None:
             return None
         leaf = None if place.members else self._leaf(place)
-        if leaf is None or not (
-            ViewWords.is_word(leaf) and leaf.shape.kind == self._kind(place)
-        ):
+        kind = None if leaf is None else self._kind(place)
+        if leaf is not None:
+            self._need_words(place, leaf, kind)
+        if leaf is None or not ViewWords.is_word(leaf) or leaf.shape.kind != kind:
             raise _PointerFormError(f"the value of a write of {place.root}")
         word = self._word(place, leaf)
         if isinstance(node, A.UnaryOpNode):
@@ -572,6 +580,7 @@ class ViewWriter:
         return [local], leaf._replace(terms=((1, address),), offset=0)
 
     def _store(self, place, leaf, kind, value):
+        self._need_words(place, leaf, kind)
         shape = leaf.shape
         if ViewWords.is_word(leaf):
             if shape.kind != kind:
@@ -664,15 +673,15 @@ class ViewWriter:
             return None
         if place.members:
             raise _PointerFormError("length")
-        declared = self._memory(place)
-        self._kind(place)
+        declared, kind = self._memory(place), self._kind(place)
         if not isinstance(declared, Buffer):
             raise _PointerFormError("length")
+        element = 4 if isinstance(kind, str) else self.lowering.views.stride(kind)
         leaf = self._leaf(place)
         words = A.FunctionCallNode(
             A.MemberAccessNode(A.IdentifierNode(place.root), "length"), []
         )
-        size = A.BinaryOpNode(call("uint", [words]), "*", _uint(4))
+        size = A.BinaryOpNode(call("uint", [words]), "*", _uint(element))
         if leaf.offset or any(not self.lowering.is_zero(t) for _f, t in leaf.terms):
             size = A.BinaryOpNode(size, "-", self._address(leaf))
         stride = self.lowering.views.stride(leaf.shape)
@@ -694,6 +703,7 @@ class ViewWriter:
         leaf, kind = self._leaf(place), self._kind(place)
         if not ViewWords.is_word(leaf):
             return self._wide_atomic(node, name, place, leaf)
+        self._need_words(place, leaf, kind)
         mine, arguments = leaf.shape.kind, [self.node(a) for a in node.arguments[1:]]
         word = self._word(place, leaf)
         if mine == kind and not (mine == "f" and self.lowering.float_words):

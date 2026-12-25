@@ -4276,7 +4276,7 @@ def test_codegen_pointer_return_buffer_selector_reparses_from_compiler_fixture()
     """
     crossgl = convert(code)
 
-    assert "RWStructuredBuffer<float> cgl_select_compute_values" in crossgl
+    assert "device float* cgl_select_compute_values(" in crossgl
     assert "return values_0;" in crossgl
     assert "return values_1;" in crossgl
     assert "/* Unhandled expression: ReturnNode */" not in crossgl
@@ -4318,7 +4318,7 @@ def test_codegen_struct_pointer_return_buffer_selector_reparses_from_compiler_fi
     """
     crossgl = convert(code)
 
-    assert "RWStructuredBuffer<Particle> cgl_select_compute_particles" in crossgl
+    assert "device Particle* cgl_select_compute_particles(" in crossgl
     assert "return particles_0;" in crossgl
     assert "return particles_1;" in crossgl
     assert "/* Unhandled expression: ReturnNode */" not in crossgl

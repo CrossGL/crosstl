@@ -10622,7 +10622,7 @@ def test_glsl_private_pointer_view_rejects_unresolved_address_base():
     generated = GLSLCodeGen().generate(
         crosstl.translator.parse(code.replace("ROW", "1"))
     )
-    assert "fill(backing[1], int(0));" in generated
+    assert "fill(backing[1], 0);" in generated
     # A row outside the array has no fixed backing array to pass.
     code = code.replace("ROW", "2")
     with pytest.raises(
@@ -23151,8 +23151,14 @@ def test_glsl_combined_advanced_stage_entries_use_distinct_names():
     geometry_code = GLSLCodeGen().generate_stage(ast, "geometry")
 
     assert "#ifdef GL_GEOMETRY_SHADER" in combined_code
-    assert "#ifdef GL_TESS_CONTROL_SHADER" in combined_code
-    assert "#ifdef GL_TESS_EVALUATION_SHADER" in combined_code
+    assert (
+        "#if defined(GL_TESS_CONTROL_SHADER) || defined(GL_TESSELLATION_CONTROL_SHADER)"
+        in combined_code
+    )
+    assert (
+        "#if defined(GL_TESS_EVALUATION_SHADER) || defined(GL_TESSELLATION_EVALUATION_SHADER)"
+        in combined_code
+    )
     assert "void geometry_main()" not in combined_code
     assert "void tessellation_control_main()" not in combined_code
     assert "void tessellation_evaluation_main()" not in combined_code
@@ -24713,7 +24719,10 @@ def test_glsl_ray_stage_entries_use_distinct_names():
     combined_code = GLSLCodeGen().generate(ast)
     ray_miss_code = GLSLCodeGen().generate_stage(ast, "ray_miss")
 
-    assert "#ifdef GL_RAYGEN_SHADER_EXT" in combined_code
+    assert (
+        "#if defined(GL_RAYGEN_SHADER_EXT) || defined(GL_RAY_GENERATION_SHADER_EXT)"
+        in combined_code
+    )
     assert "#ifdef GL_CLOSEST_HIT_SHADER_EXT" in combined_code
     assert "#ifdef GL_ANY_HIT_SHADER_EXT" in combined_code
     assert "#ifdef GL_MISS_SHADER_EXT" in combined_code

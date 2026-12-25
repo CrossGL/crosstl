@@ -215,3 +215,21 @@ def test_bit_functions_of_narrow_buffer_elements(tmp_path, name, element):
     """
     output = translate(tmp_path, source, "metal")
     assert re.search(rf"p\[i\] = {name}\(({element}\()?p\[i\]", output)
+
+
+@pytest.mark.parametrize("layout", (", imageblock_layout_implicit", ""))
+def test_attachments_that_an_enumeration_numbers(tmp_path, layout):
+    source = f"""
+    #include <metal_stdlib>
+    using namespace metal;
+    enum Target {{ Lighting = 0, Depth = 2 }};
+    struct Pixel {{ half4 lighting [[color(Lighting)]]; float depth [[color(Depth)]]; }};
+    kernel void nearest(imageblock<Pixel{layout}> tile, threadgroup float* lowest [[threadgroup(0)]],
+                        ushort2 at [[thread_position_in_threadgroup]]) {{
+        lowest[0] = tile.read(at).depth;
+    }}
+    """
+    output = translate(tmp_path, source, "metal")
+    assert "half4 lighting [[color(0)]];" in output
+    assert "float depth [[color(2)]];" in output
+    assert "[[attribute(" not in output

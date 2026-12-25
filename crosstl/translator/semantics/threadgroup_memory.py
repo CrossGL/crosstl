@@ -242,6 +242,11 @@ def place_threadgroup_memory(program, target) -> int:
         _declare_in_stages(program)
         # Those that only function-form compute entries reach stay in the module.
         values |= _declare_as_arrays(program.global_variables or [])
+        for function in program.functions or []:
+            if getattr(function, "body", None) is not None:
+                own = _declare_as_arrays(_walk(function.body))
+                _index_uses(function.body, own, {p.name for p in function.parameters})
+                count += len(own)
     elif target == "rust":
         count += _move_to_module(program, counts)
     for stage in stages.values() if hasattr(stages, "values") else stages:

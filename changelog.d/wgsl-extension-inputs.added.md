@@ -1,0 +1,2 @@
+- WGSL output takes barycentric weights, per-vertex fragment inputs and the draw index, with wgpu's extensions `wgpu_per_vertex` and `draw_index`.
+- `GetAttributeAtVertex` translates to GLSL, SPIR-V and WGSL.

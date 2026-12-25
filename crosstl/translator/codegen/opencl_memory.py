@@ -86,6 +86,10 @@ class OpenCLMemoryMixin:
             return text, CLType("pointer", element=t.element, space=space)
         return text, None
 
+    def array_as_pointer(self, node, text, t):
+        """``node``, rendered as ``text``, as a pointer where it is an array."""
+        return self.pointer_value(node) if t.kind == "array" else (text, t)
+
     def pointer_arithmetic(self, op, left, lt, right, rt):
         """``p + i``, ``i + p``, ``p - i``, ``p - q`` and comparisons of pointers."""
         if op in ("+", "-") and lt.kind == "pointer" and rt.is_integer:
