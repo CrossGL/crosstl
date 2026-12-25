@@ -800,6 +800,7 @@ class RustCodeGen(
         self.current_rust_stage_outputs = []
         self.current_generic_param_names = set(self.generic_param_names(func))
         self.current_shader_type = shader_type
+        self.current_function_name = getattr(func, "name", None)
         param_list = list(getattr(func, "parameters", getattr(func, "params", [])))
         if extra_params:
             param_list.extend(extra_params)

@@ -452,10 +452,10 @@ def _componentwise(scalar, size, method, values):
 
 
 def _derivative_call(generator, name, args):
-    """``Derivative::method(x)`` for an f32 scalar or vector operand, in a program whose only stage is fragment.
+    """``Derivative::method(x)`` for an f32 scalar or vector operand, in a function that only fragment shaders run.
 
-    A helper is emitted once for every stage that calls it, so a derivative in a helper of a program with another
-    stage could reach a stage where SPIR-V has no derivatives; such a call is refused.
+    A helper is emitted once for every stage that calls it. SPIR-V has no derivatives in the other stages, so such a
+    call in a helper that one of them runs is refused.
     """
     if len(args) != 1 or not generator.rust_gpu_derivatives_allowed():
         return None

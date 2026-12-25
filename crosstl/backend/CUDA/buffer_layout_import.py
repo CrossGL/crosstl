@@ -44,6 +44,7 @@ import re
 from dataclasses import dataclass, field, replace
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .aligned_records import pad_aligned_records
 
 __all__ = [
     "HLSL_STRUCTURED",
@@ -90,6 +91,13 @@ class KernelBufferLayoutError(TranslationDiagnostic):
     """A CUDA, HIP or OpenCL C kernel buffer whose element layout no CrossGL buffer layout reproduces."""
 
     code = f"{CODE_PREFIX}kernel-buffer-layout-unsupported"
+
+
+# A pointer inside a value that a kernel takes. Elsewhere its type has no layout, because a buffer cannot hold one.
+_POINTER_BYTES = 8
+_POINTER = re.compile(r"ptr<(.+)>")
+_UNIFORM = re.compile(r"\bvar<uniform> \w+: (\w+)")
+_ARGUMENT = ("a kernel's argument",)
 
 
 class _Unknown(Exception):
@@ -364,6 +372,8 @@ class KernelBufferLayouts:
     layouts: dict = field(default_factory=dict)
     # The structures, among ``structs``, that stand for the plain values of a kernel.
     argument_blocks: frozenset = frozenset()
+    # The first entry of ``resolving`` for the types that may hold pointers.
+    pointer_owners: set = field(default_factory=lambda: {_ARGUMENT})
 
     def __post_init__(self):
         self.structs = {
@@ -453,12 +463,58 @@ class KernelBufferLayouts:
             return False
 
     def models(self, text):
-        """Whether the parts of the CrossGL type ``text`` all have a layout this module knows."""
+        """Whether the parts of ``text``, the type of a kernel's argument, all have a layout this module knows."""
         try:
-            self._type(self._key(text), ())
+            self._type(self._key(text), _ARGUMENT)
         except _Unknown:
             return False
         return True
+
+    def declares_alignment(self, name):
+        """Whether structure ``name`` or one of its members is written with an alignment."""
+        struct = self.structs[name]
+        return bool(
+            struct.alignment
+            or any(_placement(m).attributes.alignment for m in struct.members)
+        )
+
+    def structure_names(self, text):
+        """The structures that type ``text`` holds, itself first, or none where a part of it has no layout."""
+        try:
+            return list(_struct_names(self._type(self._key(text), _ARGUMENT)))
+        except _Unknown:
+            return []
+
+    def alignment_gaps(self, name):
+        """``{member index: bytes}`` of the gaps before the members of ``name``, and before its end, that its
+        CrossGL type does not have; empty where bytes cannot make the two layouts agree.
+        """
+        node = self._type(name, _ARGUMENT)
+        packs = self.rules in ("cuda", "cuda32")
+        names = frozenset(_struct_names(node)) if packs else frozenset()
+        gaps, offset, widest, natural = {}, 0, 1, 1
+        for index, (member, placement) in enumerate(zip(node.members, node.placements)):
+            size, alignment, _leaves = _place(member, self.rules, names)
+            plain_size, plain, _leaves = _place(
+                member, "metal", names, packs and _packable(member)
+            )
+            alignment = max(alignment, placement.alignment)
+            alignment = placement.attributes.place(
+                min(alignment, node.pack or alignment)
+            )
+            start = _round(offset, alignment)
+            if size != plain_size or start < _round(offset, plain) or start % plain:
+                return {}
+            if start != _round(offset, plain):
+                gaps[index] = start - offset
+            offset = start + size
+            widest, natural = max(widest, alignment), max(natural, plain)
+        end = _round(offset, max(widest, node.alignment))
+        if end % natural:
+            return {}
+        if end != _round(offset, natural):
+            gaps[len(node.members)] = end - offset
+        return gaps
 
     @staticmethod
     def _key(text):
@@ -467,6 +523,8 @@ class KernelBufferLayouts:
     def _type(self, text, resolving):
         if text in _SCALAR_BYTES:
             return _Type("scalar", _SCALAR_BYTES[text], boolean=text == "bool")
+        if text.startswith("ptr<") and resolving[:1] in self.pointer_owners:
+            return _Type("scalar", _POINTER_BYTES)
         match = _VECTOR.match(text)
         if match is not None:
             scalar = match.group(2)
@@ -599,7 +657,7 @@ class KernelBufferLayouts:
             return METAL
         reason = f"the {self.label} layout of its element matches neither the HLSL structured-buffer layout nor the "
         reason += "natural MSL layout of its CrossGL type"
-        if any(self.structs[name].alignment for name in _struct_names(node)):
+        if any(self.declares_alignment(name) for name in _struct_names(node)):
             reason += ", which does not keep the declared alignment of its structs"
         elif any(self.structs[name].pack for name in _struct_names(node)):
             reason += ", which does not keep the packing of its structs"
@@ -608,7 +666,8 @@ class KernelBufferLayouts:
     def _decide_arguments(self, context, node, source):
         """The layout of a kernel's plain values: std140's, the default of a constant block, or MSL's."""
         natural = _layout(node, "metal", self.packed_structs)
-        if source[1] == _layout(node, "std140")[1] == natural[1]:
+        plain = not any(name in self.packed_structs for name in _struct_names(node))
+        if plain and source[1] == _layout(node, "std140")[1] == natural[1]:
             return None
         packed = self.packed_structs | set(_struct_names(node))
         if source[1] != _layout(node, "metal", packed)[1]:
@@ -683,7 +742,8 @@ class EmittedBufferLayouts:
     def apply(self, output):
         """Mark the emitted lines of ``output`` in place; raises :class:`KernelBufferLayoutError` for a buffer
         whose element layout no CrossGL buffer layout reproduces."""
-        if not self.buffers and not self.arguments:
+        held = self._held_pointers(output)
+        if not self.buffers and not self.arguments and not held:
             return
         planner = KernelBufferLayouts(
             {
@@ -694,9 +754,16 @@ class EmittedBufferLayouts:
             self.label,
             self.rules,
         )
+        pad_aligned_records(
+            planner,
+            [element for _context, element, _index in self.buffers + held]
+            + [kind for _context, values in self.arguments for kind, _index in values],
+            self.members,
+            output,
+        )
         blocks = self._argument_blocks(planner)
         planner.plan(
-            [(context, element) for context, element, _index in self.buffers]
+            [(context, element) for context, element, _index in self.buffers + held]
             + [(context, name) for name, (context, _arguments) in blocks.items()]
         )
         for name, (_context, arguments) in blocks.items():
@@ -714,11 +781,44 @@ class EmittedBufferLayouts:
                 output[index] = output[index].replace(
                     "var<storage", f"@buffer_layout({layout}) var<storage", 1
                 )
+        for _context, element, index in held:
+            layout = planner.layout(element)
+            if layout:
+                line = output[index]
+                body = line.lstrip()
+                indent = line[: len(line) - len(body)]
+                output[index] = f"{indent}@buffer_layout({layout}) {body}"
         for struct_name, member_type, index in self.members:
             if planner.packed_member(struct_name, member_type):
                 line = output[index]
                 body = line.lstrip()
                 output[index] = f"{line[: len(line) - len(body)]}@packed {body}"
+
+    def _held_pointers(self, output):
+        """``(context, element type, output index)`` of each pointer in the structures that the host fills.
+
+        Those are the plain values of a kernel and the uniforms. The memory behind such a pointer is a buffer too.
+        """
+        pending = [
+            kind for _context, values in self.arguments for kind, _index in values
+        ]
+        pending += [match.group(1) for match in map(_UNIFORM.search, output) if match]
+        held, seen = [], set()
+        while pending:
+            name = re.sub(r"\s+", "", pending.pop())
+            if name in self.aliases:
+                pending.append(self.aliases[name])
+            if name in seen or name not in self.structs:
+                continue
+            seen.add(name)
+            for struct_name, kind, index in self.members:
+                pointer = _POINTER.fullmatch(kind.strip())
+                if struct_name == name and pointer is not None:
+                    context = f"the {self.label} pointer '{output[index].strip()}' of struct {name}"
+                    held.append((context, pointer.group(1), index))
+                elif struct_name == name:
+                    pending.append(kind)
+        return held
 
     def _argument_blocks(self, planner):
         """``{name: (context, arguments)}`` of the structures that stand for the plain values of each kernel."""
@@ -739,4 +839,5 @@ class EmittedBufferLayouts:
             )
             blocks[name] = (context, arguments)
         planner.argument_blocks = frozenset(blocks)
+        planner.pointer_owners |= {(name,) for name in blocks}
         return blocks

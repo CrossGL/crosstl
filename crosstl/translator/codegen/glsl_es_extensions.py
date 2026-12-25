@@ -6,6 +6,9 @@ GLSL ES reserves ``noperspective`` (ESSL 3.20 section 3.8); GL_NV_shader_nopersp
 ``gl_ClipDistance`` and ``gl_CullDistance`` exist in GLSL ES through GL_EXT_clip_cull_distance alone, which the
 ``gles`` target enables for a program that uses one.
 
+``gl_ViewportIndex``, which a geometry shader writes and a fragment shader reads, is GL_OES_viewport_array's, an
+OpenGL ES 3.2 extension; WebGL has no geometry shaders.
+
 ``layout(index = 1)`` on a fragment output, the second colour that blending may use, is GL_EXT_blend_func_extended's in
 both, which a page asks for as ``WEBGL_blend_func_extended``.
 
@@ -40,6 +43,8 @@ WEBGL_CLIP_CULL_EXTENSION = "GL_ANGLE_clip_cull_distance"
 SAMPLE_VARIABLES_EXTENSION = "GL_OES_sample_variables"
 SAMPLE_INTERPOLATION_EXTENSION = "GL_OES_shader_multisample_interpolation"
 
+VIEWPORT_EXTENSION = "GL_OES_viewport_array"
+
 BLEND_EXTENSION = "GL_EXT_blend_func_extended"
 
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
@@ -50,6 +55,7 @@ _USES = (
     (_BLEND_INDEX_USE, BLEND_EXTENSION),
     (_NOPERSPECTIVE_USE, NOPERSPECTIVE_EXTENSION),
     (_CLIP_CULL_USE, CLIP_CULL_EXTENSION),
+    (re.compile(r"\bgl_ViewportIndex\b"), VIEWPORT_EXTENSION),
 )
 _WEBGL_USES = (
     (_BLEND_INDEX_USE, BLEND_EXTENSION),

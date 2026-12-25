@@ -12,6 +12,7 @@ from ...translator.semantics.hub_types import type_from_name
 from .complex_functions import COMPLEX_TYPES
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PLAIN = frozenset({int, float, bool, type(None)})
 
 
 def source_identifier_names(ast_node):
@@ -20,21 +21,26 @@ def source_identifier_names(ast_node):
     That covers declared names, type spellings and member names. Words of a literal count too,
     which only makes a rename avoid a few more names.
     """
-    names = set()
-    visited = set()
-    pending = [ast_node]
+    texts, visited, pending = set(), set(), [ast_node]
     while pending:
         current = pending.pop()
-        if isinstance(current, str):
-            names.update(_IDENTIFIER.findall(current))
+        kind = type(current)
+        if kind is str:
+            texts.add(current)
+        elif kind in _PLAIN:
+            continue
         elif isinstance(current, dict):
-            pending.extend(current.items())
+            pending += current.keys()
+            pending += current.values()
         elif isinstance(current, (list, tuple, set, frozenset)):
-            pending.extend(current)
+            pending += current
+        elif isinstance(current, str):
+            texts.add(str(current))
         elif hasattr(current, "__dict__") and id(current) not in visited:
             visited.add(id(current))
-            pending.extend(vars(current).values())
-    return frozenset(names)
+            pending += vars(current).values()
+    # A program repeats most of its texts, so each is read once.
+    return frozenset(_IDENTIFIER.findall("\n".join(texts)))
 
 
 def unused_identifier_name(name, used_names):

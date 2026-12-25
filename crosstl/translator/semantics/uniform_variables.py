@@ -35,6 +35,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from .compute_entry_values import _global_names, _unique
+from .hub_types import type_from_node
 from .storage_blocks import _literal_int
 from .structured_layouts import HLSL_TARGETS
 from .written_globals import is_plain_value
@@ -93,9 +94,38 @@ def literal_counts(type_node):
     return type_node
 
 
+def _is_storage_table(variable, structs) -> bool:
+    """Whether a WGSL storage buffer of ``variable``'s own type has the offsets of its C declaration.
+
+    That holds for arrays of 32-bit numbers and vectors of two or four of them, and of structures of these. The WGSL
+    generator declares such a table as read-only storage where a uniform buffer would space its elements apart.
+    """
+    element = variable.var_type
+    if not isinstance(element, A.ArrayType) or "packed" in _attribute_names(variable):
+        return False
+    while isinstance(element, A.ArrayType):
+        element = element.element_type
+    struct = structs.get(getattr(element, "name", None))
+    members = (
+        [element] if struct is None else [m.member_type for m in struct.members or []]
+    )
+    return bool(members) and all(
+        (value := type_from_node(member)) is not None
+        and value.kind != "b"
+        and value.bits == 32
+        and value.lanes != 3
+        for member in members
+    )
+
+
 def lower_uniform_variables(program, target) -> None:
     """Declare ``program``'s module-scope ``var<uniform>`` variables as constant blocks for ``target``."""
-    if str(target or "") in KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
+    target = str(target or "")
+    # WGSL's ``var<uniform>`` has the layout of a uniform buffer only; another one is written as a block of words.
+    laid_out_only = target == "wgsl"
+    if not isinstance(program, A.ShaderNode) or (
+        target in KEEPING_TARGETS and not laid_out_only
+    ):
         return
     structs = {struct.name: struct for struct in program.structs or []}
     in_glsl = str(target).lower() in _GLSL_TARGETS
@@ -104,6 +134,11 @@ def lower_uniform_variables(program, target) -> None:
         v
         for v in getattr(program, "global_variables", None) or []
         if _is_uniform_variable(v)
+        and (
+            not laid_out_only
+            or "buffer_layout" in _attribute_names(v)
+            and not _is_storage_table(v, structs)
+        )
         or bound
         and _is_bound_uniform(v, structs)
         and not (in_glsl and getattr(v.var_type, "name", None) in structs)
@@ -132,10 +167,12 @@ def lower_uniform_variables(program, target) -> None:
             attributes.append(
                 A.AttributeNode("buffer_layout", [A.IdentifierNode("std140")])
             )
+        # ``@packed`` says how the block stores its member.
+        packed = [a for a in attributes if str(a.name).lower() == "packed"]
         block = A.StructNode(
             _unique(f"{variable.name}_block", used),
-            [A.StructMemberNode(variable.name, variable.var_type)],
-            attributes=attributes,
+            [A.StructMemberNode(variable.name, variable.var_type, attributes=packed)],
+            attributes=[a for a in attributes if a not in packed],
         )
         block.is_cbuffer = True
         block.annotations.update(variable.annotations)

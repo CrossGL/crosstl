@@ -33,6 +33,7 @@ from ..ast import (
     WhileNode,
 )
 from .array_utils import prepend_array_dimension
+from .push_constant_blocks import is_push_constant
 from .rust_gpu_constant_blocks import CONSTANT_BLOCK_FLAG
 from .rust_gpu_images import rust_gpu_image_parameter_type
 from .rust_gpu_interface import (
@@ -50,6 +51,7 @@ from .rust_gpu_interface import (
 from .rust_gpu_layouts import (
     HLSL_STRUCTURED,
     STD140,
+    STD430,
     layout_mismatch,
     storage_buffer_rule,
 )
@@ -284,7 +286,7 @@ class RustProgramAnalysisMixin:
                 self.refuse_rust_gpu_layout(
                     node,
                     self.type_name_string(type_name),
-                    STD140,
+                    STD430 if is_push_constant(node) else STD140,
                     element_of_slice=False,
                 )
             return {"node": node, "type_name": type_name, "kind": UNIFORM_VALUE_KIND}

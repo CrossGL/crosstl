@@ -1369,7 +1369,7 @@ def test_external_hip_tests_bare_atomic_compat_block_macro_codegen_reparse():
     assert isinstance(branch, IfNode)
     assert len(branch.if_body) == 1
     assert "HIP_TEST_ATOMIC_BACKWARD_COMPAT_MEMORY" not in crossgl
-    assert "__hip_atomic_fetch_add" in crossgl
+    assert "return atomicAdd(mem[0], val);" in crossgl
     assert "return 0;" in crossgl
 
 
