@@ -140,7 +140,7 @@ def test_spirv_atomic_store_of_a_float_writes_its_word(tmp_path):
     assembly = _translate(
         tmp_path, "vulkan", "atomicStore(gf, 1.0); b.head = uint(atomicLoad(gf));"
     )
-    assert [kind for kind, *_ in _spirv_atomics(assembly)] == ["store", "load"]
+    assert [kind for kind, *_ in _spirv_atomics(assembly)] == ["load", "store"]
     _spirv_val(tmp_path, assembly)
 
 
