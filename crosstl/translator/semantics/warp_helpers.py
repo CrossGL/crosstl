@@ -21,7 +21,9 @@ workgroup array or an array local) that the body does not assign. An ``inout`` o
 a warp intrinsic or a function that is inlined; the others stay calls. Once every entry is expanded, the inlined
 functions nothing else calls are removed, so a whole-file translation does not write their intrinsics verbatim.
 
-The forms this cannot express keep a refusal: a function that returns before its last statement, a recursive call,
+A function that returns early is first written with one ``return`` at its end (:mod:`.single_exit`).
+
+The forms this cannot express keep a refusal: a ``return`` inside a loop or a ``switch``, a recursive call,
 a call in an operand that is evaluated conditionally or repeatedly (the right side of ``&&`` or ``||``, a branch of
 ``?:``, an else-if, loop or update condition), a call whose statement has other side effects, a pointer argument that
 is not a plain name, a call no overload or several overloads accept, and a generic parameter neither the call nor its
@@ -36,6 +38,7 @@ from .. import ast as A
 from ..host_workgroup_size import is_compute_function_entry
 from .hub_types import TypeScope, call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
+from .single_exit import single_exit_body
 
 __all__ = [
     "HelperInliner",
@@ -541,8 +544,12 @@ class HelperInliner:
             node.arguments[:] = arguments
             return [], node
         bound = self.bindings(node, function, explicit, arguments)
-        body = [clone(statement) for statement in _statements_of(function.body)]
-        if _returns_early(function):
+        body = single_exit_body(
+            function,
+            _statements_of(function.body),
+            self.fresh,
+        )
+        if body is None:
             _refuse_early_return(self.refuse, function)
         final = body[-1] if body and isinstance(body[-1], A.ReturnNode) else None
         return_type = self.substituted(clone(function.return_type), bound)
@@ -740,14 +747,9 @@ def _called_functions(program, helpers, warp):
 
 
 def _returns_early(function):
-    """Whether ``function`` has a ``return`` that is not its last statement."""
+    """Whether ``function`` has a ``return`` that cannot be written as its last statement."""
     body = _statements_of(function.body)
-    final = body[-1] if body else None
-    return any(
-        isinstance(item, A.ReturnNode) and item is not final
-        for statement in body
-        for item in _walk(statement)
-    )
+    return single_exit_body(function, body, str) is None
 
 
 def _function_lists(program):
@@ -802,7 +804,8 @@ def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> No
 
 def _refuse_early_return(refuse, function):
     refuse(
-        f"{function.name}, a device function that uses CUDA warp intrinsics, returns before its last statement",
+        f"{function.name}, a device function that uses CUDA warp intrinsics, returns from "
+        "inside a loop or a switch",
         "helper-early-return",
         function,
     )

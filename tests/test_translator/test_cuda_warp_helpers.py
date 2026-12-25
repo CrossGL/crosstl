@@ -19,6 +19,7 @@ import pytest
 import crosstl
 from crosstl.translator.semantics.declared_functions import UndeclaredFunctionError
 from crosstl.translator.semantics.warp import CudaWarpIntrinsicUnsupportedError
+from tests.kernel_value_helpers import kernel_values
 
 TARGETS = ("metal", "directx", "opengl", "vulkan")
 SUFFIX = {"cuda": "cu", "hip": "hip"}
@@ -221,8 +222,8 @@ extern "C" __global__ void k(float *data) {
     "helper, call, reason",
     [
         (
-            "__device__ float f(float x) { if (x > 0.0f) { return x; } "
-            "return __shfl_xor_sync(0xffffffff, x, 1, 32); }",
+            "__device__ float f(float x) { for (int i = 1; i < 4; i++) { "
+            "x = __shfl_xor_sync(0xffffffff, x, i, 32); if (i > 2) return x; } return 0; }",
             "v = f(v);",
             "helper-early-return",
         ),
@@ -319,7 +320,7 @@ def test_translate_entries_refuses_an_undeclared_call_in_any_entry_it_writes(tmp
 
 def test_an_early_return_is_refused_only_where_a_translated_entry_reaches_it(tmp_path):
     source = """
-__device__ float f(float x) { if (x > 0.0f) { return x; } return __shfl_xor_sync(0xffffffff, x, 1, 32); }
+__device__ float f(float x) { for (;;) { x = __shfl_xor_sync(0xffffffff, x, 1, 32); return x; } }
 __device__ float g(float x) { return f(x) + 1.0f; }
 extern "C" __global__ void a(float *data) { data[threadIdx.x] = g(data[threadIdx.x]); }
 extern "C" __global__ void b(float *data) {
@@ -330,3 +331,43 @@ extern "C" __global__ void b(float *data) {
     assert "threadgroup_barrier" in _translate(
         tmp_path, source, "metal", entry_point="b"
     )
+
+
+EARLY_RETURNS = """
+template <typename T> static __device__ T total(T x, int n) {
+    if (n > 100) return x;
+    if (n > 50) { x += 1; } else if (n > 40) { return x * 2; }
+    for (int m = 16; m > 0; m >>= 1) x += __shfl_xor_sync(0xffffffff, x, m, 32);
+    return x;
+}
+static __device__ void row(float *o, int r, int rows, float v) {
+    if (r >= rows) { return; }
+    const int t = threadIdx.x;
+    for (int m = 16; m > 0; m >>= 1) v += __shfl_xor_sync(0xffffffff, v, m, 32);
+    if (t == 0) { o[r] = v; }
+}
+__global__ void k(float *o) {
+    float v = threadIdx.x + 1;
+    row(o, blockIdx.x, 2, v);
+    row(o, 7, 2, v);
+    float a = total(v, 60);
+    float b = total(v, 45);
+    float c = total(v, 101);
+    if (threadIdx.x == 3) { o[2] = a; o[3] = b; o[4] = c; }
+}
+"""
+
+
+@pytest.mark.parametrize("target", ("opengl", "directx", "vulkan", "wgsl"))
+def test_a_helper_that_returns_early_has_the_values_of_cuda(tmp_path, target):
+    # The lanes hold 1 to 32: their sum, the sum of one more each, and what lane 3 has when it returns early.
+    written = kernel_values(
+        tmp_path,
+        EARLY_RETURNS,
+        target,
+        [("f", [0.0] * 5)],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [32, 1, 1]},
+    )
+    assert list(written[0]) == [528.0, 0.0, 560.0, 8.0, 4.0]
