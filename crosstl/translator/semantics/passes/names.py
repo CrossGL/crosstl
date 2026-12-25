@@ -59,6 +59,22 @@ from ..workgroup_collectives import lower_workgroup_collectives
 __all__ = ["run"]
 
 
+def _refuse_kernel_libraries(program, report, entry_point) -> None:
+    """Refuse a whole file of kernels for GLSL before the other passes; its generator refuses it too, but at the end."""
+    if (
+        report.target != "opengl"
+        or entry_point
+        or report.source not in {"cuda", "hip", "opencl"}
+    ):
+        return
+    from ...codegen.glsl_stage_entries import (
+        GLSL_STAGE_ENTRY_TYPES,
+        refuse_repeated_stage_entries,
+    )
+
+    refuse_repeated_stage_entries(program, None, GLSL_STAGE_ENTRY_TYPES)
+
+
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_host_functions(program, report.target)
@@ -104,6 +120,7 @@ def run(program, report, entry_point=None) -> None:
             refuse_undeclared_types(program, report.target, entry_point)
             record_undeclared_identifiers(program, report.target, entry_point)
             refuse_undeclared_functions(program, report.target, entry_point)
+        _refuse_kernel_libraries(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
