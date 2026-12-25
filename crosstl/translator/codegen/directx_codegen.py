@@ -8534,6 +8534,12 @@ class HLSLCodeGen(
     def generate_texture_call(self, func_name, args, *, call_node=None):
         if not func_name:
             return None
+        if (
+            func_name == "is_null_texture"
+            and len(args) == 1
+            and func_name not in self.function_return_types
+        ):
+            return self.null_texture_expression(args[0])
         texel_buffer_call = self.hlsl_texel_buffers.generate_call(func_name, args)
         if texel_buffer_call is not None:
             return texel_buffer_call
