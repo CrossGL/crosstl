@@ -3486,6 +3486,7 @@ class GLSLCodeGen(
         code += self.generate_constants(ast, leading_constants)
         code += self.generate_glsl_global_specialization_constants()
         code += self.generate_constants(ast, specialization_dependent_constants)
+        code += self.generate_glsl_declared_threadgroup_extents(ast)
         code += self.generate_glsl_wave_helpers(ast, target_stage)
 
         all_global_vars = [

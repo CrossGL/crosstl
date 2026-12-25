@@ -1256,6 +1256,8 @@ class OpenGLProgramStructureMixin:
         """
         recorded = list(self.refusals.reasons)
         self.glsl_required_version_line = None
+        # A later rendering keeps the names that an earlier one reserved, which saves finding them again.
+        reset_builtin_spellings(self)
         try:
             code = self.render_program(ast, target_stage)
             for _ in range(self.GLSL_VERSION_RESOLUTION_PASSES - 1):
@@ -1348,7 +1350,6 @@ class OpenGLProgramStructureMixin:
         spelled and the rendering calls (:mod:`.glsl_builtin_functions`), so the identifier no longer hides it.
         """
         self.glsl_vulkan_resource_exclusions = frozenset()
-        reset_builtin_spellings(self)
         while True:
             reset_glsl_call_helpers(self)
             self.float_atomic_storage.restart()

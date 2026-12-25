@@ -48,6 +48,7 @@ from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
 from .float_atomics import floats_need_words
+from .host_threadgroup_memory import EXTENT_MACROS, declare_macro_sized_memory
 from .hub_types import call_name, element_type_node, iter_structs, type_from_node
 from .memory_places import (
     INDEX,
@@ -743,6 +744,7 @@ class PointerLowering:
     def has_constant_size(self, value_type):
         """Whether every function can spell the size of the array type ``value_type``."""
         names = _global_names(self.program)
+        names |= set(self.program.annotations.get(EXTENT_MACROS, ()))
 
         def constant(size):
             if isinstance(size, A.BinaryOpNode):
@@ -1894,6 +1896,25 @@ def index_struct_pointers(program, target, source="") -> bool:
     return True
 
 
+def _forms(program, target):
+    """The copies of ``program`` to lower for ``target``, of which the first that can be lowered counts.
+
+    The GLSL generator declares the threadgroup memory that a kernel takes as an argument itself. Pointers of another
+    type into it can only be followed if the kernel declares it.
+    """
+    views = target == "opengl" and any(
+        _is_view(node)
+        and getattr(node.target_type, "address_space", None) in _WORKGROUP_SPACES
+        for node in program.walk()
+    )
+    if not views:
+        yield copy.deepcopy(program)
+    if target == "opengl":
+        work = copy.deepcopy(program)
+        if declare_macro_sized_memory(work) or views:
+            yield work
+
+
 def lower_memory_pointers(program, target, source="") -> None:
     """Write the pointers of ``program`` as indices for ``target``, or leave a program that has another pointer.
 
@@ -1941,7 +1962,10 @@ def lower_memory_pointers(program, target, source="") -> None:
         if misread is lost is None and not _writes_shared_references(program):
             program.annotations[WORD_VIEWS] = False
             return
-    lowered = lowered_program(copy.deepcopy(program), target, source)
+    for work in _forms(program, target):
+        lowered = lowered_program(work, target, source)
+        if lowered is not None:
+            break
     if lowered is not None:
         vars(program).update(vars(lowered))
     elif program.annotations.get(WORD_VIEWS) is False:
