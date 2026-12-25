@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..aggregate_equality import lower_aggregate_equality
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
+from ..bfloat16_values import lower_bfloat16_values
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
@@ -14,6 +15,7 @@ from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
 from ..float_bit_atomics import lower_float_bit_atomics
 from ..float_relations import lower_float_relations
+from ..generic_deduction import write_generic_arguments
 from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
 from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
@@ -51,11 +53,13 @@ def run(program, report, entry_point=None) -> None:
     lower_numeric_traits(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
     lower_match_statements(program, report.target)
+    write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
     lower_composed_functions(program, report.target)
+    lower_bfloat16_values(program, report.target)
     # The helpers these calls become have declared result types, which the conversions read.
     lower_hlsl_intrinsics(program, report.target)
     write_vector_conversions(program, report.source, report.target)
