@@ -275,25 +275,40 @@ def _walk(node, seen=None):
 
 
 class _NameIndex:
-    """Per function, the names its body declares and the identifiers it reads, each walked once.
+    """Per function, the names its body declares, the identifiers it reads and the functions it calls.
 
     Every stage of a module sees the module's helper functions, so walking them again for each entry point costs
-    entries times module size. :meth:`clear` drops the index after a rewrite changes a function.
+    entries times module size. :meth:`forget` drops the functions a rewrite changed, and :meth:`clear` everything.
     """
 
-    def __init__(self):
+    def __init__(self, program):
+        self.program = program
         self._names = {}
+        self._taken = None
+
+    def taken(self):
+        """The names in use in the program; :func:`_fresh` adds the ones it makes."""
+        if self._taken is None:
+            self._taken = _all_names(self.program)
+        return self._taken
 
     def _entry(self, function):
         key = id(function)
         entry = self._names.get(key)
         if entry is None or entry[0] is not function:
-            identifiers = {
-                node.name
-                for node in _walk(getattr(function, "body", None))
-                if isinstance(node, A.IdentifierNode)
+            declared = {
+                getattr(parameter, "name", None)
+                for parameter in function.parameters or []
             }
-            entry = (function, _declared(function), identifiers)
+            identifiers, calls = set(), set()
+            for node in _walk(getattr(function, "body", None)):
+                if isinstance(node, A.IdentifierNode):
+                    identifiers.add(node.name)
+                elif isinstance(node, A.VariableNode):
+                    declared.add(node.name)
+                elif isinstance(node, A.FunctionCallNode):
+                    calls.add(call_name(node))
+            entry = (function, declared, identifiers, calls)
             self._names[key] = entry
         return entry
 
@@ -303,8 +318,16 @@ class _NameIndex:
     def reads(self, function, names):
         return self._entry(function)[2] & names
 
+    def calls(self, function):
+        return self._entry(function)[3]
+
+    def forget(self, functions):
+        for function in functions:
+            self._names.pop(id(function), None)
+
     def clear(self):
         self._names.clear()
+        self._taken = None
 
 
 def _declared(function):
@@ -501,7 +524,7 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     program_names = _program_names(program)
-    index = _NameIndex()
+    index = _NameIndex(program)
     # id(helper) -> {built-in: parameter} for the helpers an earlier stage threaded. A module-scope helper is shared
     # by every stage, so a later stage that reads the same built-in passes it to the parameter already there.
     threaded = {}
@@ -550,25 +573,29 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
         )
         if not builtins and not declared:
             continue
-        _thread(
+        rewritten = _thread(
             program,
             entry,
             helpers,
             direct,
             (builtins, {name: declared_inputs[name] for name in declared}),
-            _all_names(program),
+            index,
             threaded,
             target,
         )
-        # Threading adds parameters and replaces reads, so later stages see the functions afresh.
-        index.clear()
+        # Threading adds parameters and replaces reads, so later stages see these functions afresh.
+        index.forget(rewritten)
         changed += 1
     return changed
 
 
-def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
-    """Pass ``inputs``, the built-ins and the declared stage inputs ``(builtins, {name: variable})``, as parameters."""
+def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
+    """Pass ``inputs``, the built-ins and the declared stage inputs ``(builtins, {name: variable})``, as parameters.
+
+    Returns the functions it changed.
+    """
     builtins, declared = inputs
+    taken = index.taken()
     hlsl_size_input = _WORKGROUP_SIZE if target in _HLSL_TARGETS else None
     earlier = set(threaded)
     sources, conversions = {}, []
@@ -619,14 +646,7 @@ def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
     }
 
     # The built-ins each helper needs: the ones it reads, and the ones the helpers it calls need.
-    calls = {
-        function.name: {
-            call_name(node)
-            for node in _walk(function.body)
-            if isinstance(node, A.FunctionCallNode)
-        }
-        for function in [entry, *helpers]
-    }
+    calls = {function.name: index.calls(function) for function in helpers}
     needs = {helper.name: set(direct[helper.name]) & set(keys) for helper in helpers}
     changed = True
     while changed:
@@ -655,6 +675,7 @@ def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
         if names:
             threaded[id(helper)] = names
 
+    rewritten = [entry]
     for function in [entry, *helpers]:
         if id(function) in earlier:
             # An earlier stage already passes the built-ins through this helper's body and calls.
@@ -667,7 +688,11 @@ def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
                 key: A.IdentifierNode(name)
                 for key, name in parameter_names[function.name].items()
             }
+            if not local:
+                # It reads none of the inputs, and calls no function that takes one.
+                continue
             replaced = local
+            rewritten.append(function)
         for call in [
             node
             for node in _walk(function.body)
@@ -681,3 +706,4 @@ def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
                 # ``args`` aliases ``arguments`` on call nodes.
                 call.arguments = call.args = arguments
         _replace_reads(function, replaced)
+    return rewritten

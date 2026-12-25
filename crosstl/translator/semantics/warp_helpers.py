@@ -37,7 +37,7 @@ from ..host_workgroup_size import is_compute_function_entry
 from .hub_types import TypeScope, call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
 
-__all__ = ["inline_warp_helpers"]
+__all__ = ["inline_warp_helpers", "refuse_returning_warp_helpers"]
 
 _REFERENCE_QUALIFIERS = frozenset({"inout", "out"})
 _POINTER_TYPE_NAMES = frozenset({"ptr", "array"})
@@ -214,11 +214,7 @@ class _Inliner:
     def warp_functions(self, helpers):
         """Ids of the helpers that call a warp intrinsic, directly or through other such helpers."""
         calls = {
-            id(function): {
-                _split_generic_call(call_name(node))[0]
-                for node in _walk(function)
-                if isinstance(node, A.FunctionCallNode)
-            }
+            id(function): _called_names(function)
             for group in helpers.values()
             for function in group
         }
@@ -526,19 +522,9 @@ class _Inliner:
             return [], node
         bound = self.bindings(node, function, explicit, arguments)
         body = [clone(statement) for statement in _statements_of(function.body)]
-        returns = [
-            item
-            for statement in body
-            for item in _walk(statement)
-            if isinstance(item, A.ReturnNode)
-        ]
+        if _returns_early(function):
+            _refuse_early_return(self.refuse, function)
         final = body[-1] if body and isinstance(body[-1], A.ReturnNode) else None
-        if any(item is not final for item in returns):
-            self.refuse(
-                f"{base}, a device function that uses CUDA warp intrinsics, returns before its last statement",
-                "helper-early-return",
-                function,
-            )
         return_type = self.substituted(clone(function.return_type), bound)
         void = _type_text(return_type) in (None, "void")
         if value and void:
@@ -732,6 +718,92 @@ def _called_functions(program, helpers, warp):
     return called
 
 
+def _returns_early(function):
+    """Whether ``function`` has a ``return`` that is not its last statement."""
+    body = _statements_of(function.body)
+    final = body[-1] if body else None
+    return any(
+        isinstance(item, A.ReturnNode) and item is not final
+        for statement in body
+        for item in _walk(statement)
+    )
+
+
+def _function_lists(program):
+    """The module's list of functions, and the one of each stage."""
+    stages = getattr(program, "stages", None) or {}
+    stage_list = list(stages.values()) if isinstance(stages, dict) else list(stages)
+    lists = [getattr(program, "functions", None) or []]
+    lists += [getattr(stage, "local_functions", None) or [] for stage in stage_list]
+    return lists, stage_list
+
+
+def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> None:
+    """Refuse, before the other passes run, the helpers with an early ``return`` that the expansion would refuse.
+
+    A library of kernels is instantiated in full before its passes run, so finding this out in the middle of them
+    costs most of a translation. Only helpers without overloads count, because an overload is chosen by its types.
+    ``is_intrinsic(name)`` says whether a call of ``name`` is a warp intrinsic.
+    """
+    lists, stages = _function_lists(program)
+    helpers, calls, entries = {}, {}, []
+    for function in (function for group in lists for function in group):
+        if not isinstance(function, A.FunctionNode) or function.body is None:
+            continue
+        if is_compute_function_entry(function):
+            entries.append(function)
+            continue
+        helpers.setdefault(function.name, []).append(function)
+        calls.setdefault(function.name, set()).update(_called_names(function))
+    entries += [
+        entry for stage in stages if (entry := _compute_entry(stage)) is not None
+    ]
+    warp = {name for name, called in calls.items() if any(map(is_intrinsic, called))}
+    pending = warp
+    while pending:
+        pending = {name for name in calls.keys() - warp if calls[name] & warp}
+        warp |= pending
+    returning = {
+        name: helpers[name][0]
+        for name in warp
+        if len(helpers[name]) == 1 and _returns_early(helpers[name][0])
+    }
+    if not returning:
+        return
+    for entry in filter(selected, entries):
+        reached, pending = set(), _called_names(entry)
+        while pending:
+            reached |= pending
+            pending = set().union(*(calls.get(name, ()) for name in pending)) - reached
+        for name in sorted(reached & set(returning)):
+            _refuse_early_return(refuse, returning[name])
+
+
+def _refuse_early_return(refuse, function):
+    refuse(
+        f"{function.name}, a device function that uses CUDA warp intrinsics, returns before its last statement",
+        "helper-early-return",
+        function,
+    )
+
+
+def _compute_entry(stage):
+    """The entry function of ``stage``, or ``None`` when it is no compute stage."""
+    entry = getattr(stage, "entry_point", None)
+    kind = getattr(stage, "stage", None)
+    if str(getattr(kind, "value", kind)) != "compute":
+        return None
+    return entry if isinstance(entry, A.FunctionNode) else None
+
+
+def _called_names(function):
+    return {
+        _split_generic_call(call_name(node))[0]
+        for node in function.walk()
+        if isinstance(node, A.FunctionCallNode)
+    }
+
+
 def inline_warp_helpers(program, is_intrinsic, refuse, names, selected=None) -> None:
     """Inline into each compute entry the device functions that use CUDA warp intrinsics (module docstring).
 
@@ -741,12 +813,8 @@ def inline_warp_helpers(program, is_intrinsic, refuse, names, selected=None) -> 
     """
     selected = selected or (lambda function: True)
     inliner = _Inliner(program, is_intrinsic, refuse, names)
-    module = getattr(program, "functions", None) or []
-    stages = getattr(program, "stages", None) or {}
-    stage_list = list(stages.values()) if isinstance(stages, dict) else list(stages)
-    lists = [module] + [
-        getattr(stage, "local_functions", None) or [] for stage in stage_list
-    ]
+    lists, stage_list = _function_lists(program)
+    module = lists[0]
     helpers = inliner.helpers([function for group in lists for function in group])
     warp, warp_names = inliner.warp_functions(helpers)
     if not warp:
@@ -760,15 +828,8 @@ def inline_warp_helpers(program, is_intrinsic, refuse, names, selected=None) -> 
         ):
             inliner.entry(function, helpers, warp, warp_names)
     for stage in stage_list:
-        entry = getattr(stage, "entry_point", None)
-        kind = getattr(
-            getattr(stage, "stage", None), "value", getattr(stage, "stage", None)
-        )
-        if (
-            isinstance(entry, A.FunctionNode)
-            and str(kind) == "compute"
-            and selected(entry)
-        ):
+        entry = _compute_entry(stage)
+        if entry is not None and selected(entry):
             inliner.entry(entry, helpers, warp, warp_names)
     # A function some code still calls stays, and so does every function it calls; the warp emulation then refuses
     # the intrinsics left outside compute entries. A function nothing called before the expansion was not inlined,

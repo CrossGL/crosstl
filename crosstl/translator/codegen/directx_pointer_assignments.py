@@ -738,7 +738,11 @@ class DirectXPointerAssignmentMixin:
         if word_view and is_same_width_word_view(reinterpretation):
             # The caller stores whole backing words through the bit-cast view.
             return hlsl_word_view_element(self, binding, index_expression)["lvalue"]
-        if require_write and reinterpretation is not None:
+        if (
+            require_write
+            and reinterpretation is not None
+            and not self.defer_hlsl_narrow_write(binding.get("narrow_storage_origin"))
+        ):
             error = PointerReinterpretationError(
                 "DirectX cannot preserve writes through a reinterpreted typed "
                 "storage-buffer view",

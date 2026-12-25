@@ -468,7 +468,7 @@ def _nodes(program):
         seen.add(id(node))
         yield node
         for field, value in vars(node).items():
-            if field in _SKIPPED_FIELDS:
+            if value is None or value.__class__ is str or field in _SKIPPED_FIELDS:
                 continue
             if isinstance(value, A.StageMap):
                 stack.extend(value.values())
