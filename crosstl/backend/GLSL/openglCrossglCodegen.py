@@ -1260,7 +1260,21 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             f"{self.structured_buffer_type(var, member)} {var.name}{array_suffix}"
             f"{self.ssbo_binding_attribute_suffix(var)}"
             f"{self.structured_buffer_memory_attribute_suffix(var)}"
+            f"{self.element_layout_attribute_suffix(var, member)}"
         )
+
+    def element_layout_attribute_suffix(self, var, member):
+        """The mark of a ``scalar`` block's elements, which HLSL's structured buffers pack the same way.
+
+        GL_EXT_scalar_block_layout: ``vec3 v[]`` has a stride of 12 bytes. A CrossGL structured buffer has std430's 16.
+        """
+        if "scalar" not in self.ssbo_block_layout_names(var) or member.vtype in {
+            "float",
+            "int",
+            "uint",
+        }:
+            return ""
+        return " @buffer_layout(hlsl_structured)"
 
     def structured_buffer_memory_attribute_suffix(self, var):
         """Carry the block's memory qualifiers onto its element-buffer form.

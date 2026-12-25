@@ -25,7 +25,10 @@ rewrite it. The forms are:
   ``spirvArrayLength(v, k)`` becomes ``uint(v.m.length())`` for the ``k``-th member ``m``.
 
 The block is laid out by std430, the layout glslang and the Vulkan environment's default use for storage blocks
-(Vulkan 1.3, section 15.6.4); the importer does not yet carry the module's ``Offset`` decorations.
+(Vulkan 1.3, section 15.6.4), unless the importer found another one in the module's decorations and marked the variable
+``@buffer_layout(scalar)`` or ``@buffer_layout(std140)``. The buffer block then has that layout. A scalar block whose
+only member is a runtime array is what HLSL and Slang make of a structured buffer, so it becomes one again, of any
+element type, with ``@buffer_layout(hlsl_structured)``.
 
 An array of storage blocks, ``RWStructuredBuffer<Block> v[N]``, is rewritten the same way element by element:
 ``v[k][0]`` takes the place of ``v[0]`` and ``spirvArrayLength(v[k], m)`` that of ``spirvArrayLength(v, m)``, and the
@@ -56,6 +59,7 @@ __all__ = [
 
 SPIRV_SOURCES = frozenset({"vulkan", "spirv"})
 ARRAY_LENGTH = "spirvArrayLength"
+_BLOCK_LAYOUTS = frozenset({"scalar", "std140"})
 _STRUCTURED = {"StructuredBuffer": True, "RWStructuredBuffer": False}
 
 
@@ -165,11 +169,17 @@ class _Block:
             return element
         return A.ArrayType(element, self.array.size)
 
+    @property
+    def layout(self):
+        return _block_layout(self.variable)
+
     def flat_member(self):
         members = self.struct.members
         if len(members) != 1 or not _is_runtime_array(members[0].member_type):
             return None
         member = members[0]
+        if self.layout is not None:
+            return member if self.layout == "scalar" else None
         return member if _flat_element(member.member_type.element_type) else None
 
 
@@ -287,6 +297,7 @@ class StorageBlockNormalizer:
         ).name
         flat_type = block.declared_type(A.NamedType(wrapper, [element]))
         variable.var_type = variable.vtype = flat_type
+        self.set_layout(variable, "hlsl_structured")
         for instance in block.instances:
             access = self.parent(instance)
             use = self.parent(access)
@@ -308,6 +319,12 @@ class StorageBlockNormalizer:
             _replace(self.parents, length, call("uint", [dimensions]))
         self.drop_unused_struct(block.struct)
 
+    @staticmethod
+    def set_layout(variable, layout):
+        for attribute in variable.attributes or []:
+            if attribute.name == "buffer_layout":
+                attribute.arguments = [A.IdentifierNode(layout)]
+
     def receiver(self, block, node):
         """The buffer ``node`` names: a fresh ``v``, or the ``v[k]`` node itself for an array of blocks."""
         return node if block.array is not None else A.IdentifierNode(block.name)
@@ -317,8 +334,10 @@ class StorageBlockNormalizer:
         block_type = block.declared_type(A.NamedType(block.struct.name))
         variable.var_type = variable.vtype = block_type
         attributes = [
-            A.AttributeNode("glsl_buffer_block", [A.IdentifierNode("std430")]),
-            *(variable.attributes or []),
+            A.AttributeNode(
+                "glsl_buffer_block", [A.IdentifierNode(block.layout or "std430")]
+            ),
+            *(a for a in variable.attributes or [] if a.name != "buffer_layout"),
         ]
         if block.readonly:
             attributes.append(A.AttributeNode("readonly"))
@@ -438,7 +457,11 @@ def _block_variables(program, structs, runtime_blocks_only):
         ):
             continue
         struct = structs.get(var_type.generic_args[0].name)
-        if runtime_blocks_only and not _ends_in_runtime_array(struct):
+        if (
+            runtime_blocks_only
+            and not _ends_in_runtime_array(struct)
+            and _block_layout(variable) is None
+        ):
             continue
         if isinstance(struct, A.StructNode) and struct.members:
             yield variable, struct, _STRUCTURED[var_type.name], array
@@ -463,6 +486,15 @@ def storage_block_struct_names(program, source) -> set[str]:
     }
 
 
+def _block_layout(variable):
+    """``scalar`` or ``std140`` when ``variable`` is marked with that ``@buffer_layout``, else ``None``."""
+    for attribute in getattr(variable, "attributes", None) or []:
+        if attribute.name == "buffer_layout" and attribute.arguments:
+            name = str(getattr(attribute.arguments[0], "name", "")).lower()
+            return name if name in _BLOCK_LAYOUTS else None
+    return None
+
+
 def _ends_in_runtime_array(struct) -> bool:
     members = getattr(struct, "members", None) or []
     return bool(members) and _is_runtime_array(
@@ -471,8 +503,10 @@ def _ends_in_runtime_array(struct) -> bool:
 
 
 def _has_runtime_block_forms(program) -> bool:
-    """Whether ``program`` has a struct ending in a runtime array or calls ``spirvArrayLength``."""
+    """Whether ``program`` has a struct ending in a runtime array, a block with a layout, or ``spirvArrayLength``."""
     if any(_ends_in_runtime_array(s) for s in iter_structs(program)):
+        return True
+    if any(map(_block_layout, getattr(program, "global_variables", None) or [])):
         return True
     return any(
         isinstance(node, A.FunctionCallNode) and call_name(node) == ARRAY_LENGTH

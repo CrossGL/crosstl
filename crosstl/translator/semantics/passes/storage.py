@@ -10,6 +10,7 @@ from ..array_values import hoist_array_constructors
 from ..block_buffers import declare_blocks_as_buffers
 from ..block_increments import split_block_increments
 from ..block_tails import settle_std140_blocks, split_block_tails
+from ..block_words import lay_out_blocks_in_words
 from ..bound_uniform_values import declare_bound_uniform_values
 from ..buffer_strides import materialize_buffer_strides
 from ..constant_block_bytes import read_constant_block_bytes
@@ -66,6 +67,7 @@ def _lay_out_structures(program, source, target):
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     normalize_spirv_storage_blocks(program, report.source, report.target)
+    lay_out_blocks_in_words(program, report.target)
     wrap_array_elements(program, report.target)
     split_block_increments(program, report.target)
     lower_buffer_arrays(program, report.target)

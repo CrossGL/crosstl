@@ -13,7 +13,7 @@ from ..import_exact_lookups import (
     constant_or_literal,
 )
 from ..matrix_order_import import member_is_row_major
-from ..storage_layout_import import storage_block_member_offsets
+from ..storage_layout_import import storage_block_placement
 from ..type_declaration_names import declarable_struct_name
 from ..VulkanAst import LayoutNode
 
@@ -175,7 +175,7 @@ class VulkanLayoutMixin:
                         for index in struct_field_indices
                     )
         elif layout_type == "BUFFER":
-            member_offsets = storage_block_member_offsets(
+            node.buffer_layout, member_offsets = storage_block_placement(
                 block_name,
                 struct_type_id,
                 types,

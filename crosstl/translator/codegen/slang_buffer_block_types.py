@@ -248,6 +248,7 @@ class SlangBufferBlockTypesMixin:
             ("vec", "float"),
             ("ivec", "int"),
             ("uvec", "uint"),
+            *((name, name) for name in scalar_types),
         ):
             if type_name.startswith(prefix):
                 suffix = type_name[len(prefix) :]
