@@ -20,6 +20,7 @@ SLANG_PROJECTED_COMPARE_FORMS = {
     ),
 }
 
+_VEC2 = {"vec2", "float2"}
 _VEC3 = {"vec3", "float3"}
 _VEC4 = {"vec4", "float4"}
 
@@ -41,6 +42,9 @@ def slang_projected_compare_coordinate(texture_type, coord_type, coord):
     if texture_type == "sampler2DShadow" and coord_type in _VEC3 | _VEC4:
         divisor = vector_component(coord, "z" if coord_type in _VEC3 else "w")
         return f"{vector_component(coord, 'xy')} / {divisor}", divisor
+    if texture_type == "sampler1DShadow" and coord_type in _VEC2:
+        divisor = vector_component(coord, "y")
+        return f"{vector_component(coord, 'x')} / {divisor}", divisor
     if coord_type not in _VEC4:
         return None
     divisor = vector_component(coord, "w")
@@ -98,7 +102,7 @@ def generate_slang_projected_compare(codegen, func_name, args):
     if projected is None:
         return refuse(
             func_name,
-            "requires sampler2DShadow vec3/vec4, samplerCubeShadow vec4 or "
+            "requires sampler2DShadow vec3/vec4, sampler1DShadow vec2, samplerCubeShadow vec4 or "
             "sampler2DArrayShadow vec4 projection coordinates",
         )
     compare_reason = codegen.compare_reference_unsupported_reason(args[coord_index + 1])

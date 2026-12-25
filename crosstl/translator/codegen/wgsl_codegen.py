@@ -1682,7 +1682,9 @@ class WGSLCodeGen(
         if normalized_name in self.TEXTURE_FUNCTION_NAMES:
             return self.generate_texture_function_call(node, function_name)
         if normalized_name == "imageload":
-            return self.generate_image_load_call(node, function_name)
+            return self.without_expected_type(
+                self.generate_image_load_call, node, function_name
+            )
         if normalized_name == "imagestore":
             return self.generate_image_store_call(node, function_name)
         if is_image_atomic_name(normalized_name) and node.arguments:
@@ -1957,9 +1959,13 @@ class WGSLCodeGen(
         if normalized_name == "imagesize":
             return self.generate_image_dimensions_call(args)
         if normalized_name == "texelfetch":
-            return self.generate_texel_fetch_call(function_name, args)
+            return self.without_expected_type(
+                self.generate_texel_fetch_call, function_name, args
+            )
         if normalized_name == "texelfetchoffset":
-            return self.generate_texel_fetch_offset_call(function_name, args)
+            return self.without_expected_type(
+                self.generate_texel_fetch_offset_call, function_name, args
+            )
         raise WGSLRefusal(
             "WGSL target does not support CrossGL texture function "
             f"{function_name} yet"

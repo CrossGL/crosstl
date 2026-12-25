@@ -17,6 +17,7 @@ of CUDA, HIP, OpenCL C, Rust and Mojo convert to one another only by an explicit
   ``k *= int(0.5)`` for every other target.
 - An operand whose type cannot be inferred, values of different sizes, and calls of overloaded functions stay as they
   are.
+- WGSL and Slang output converts a size, a level count or an integer texel beside a ``float`` in this way too.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from __future__ import annotations
 from .. import ast as A
 from .compound_values import CompoundValueHoister
 from .hub_types import (
+    RESOURCE_VALUE_CALLS,
     HubType,
     arithmetic_result,
     call_name,
@@ -40,6 +42,8 @@ TARGETS = frozenset({"cuda", "hip", "opencl", "rust", "mojo"})
 _ASSIGNING_TARGETS = frozenset({"metal", "slang", "vulkan", "wgsl"})
 # Targets whose scalars do not convert either.
 _STRICT_SCALARS = frozenset({"mojo", "rust", "slang", "vulkan", "wgsl"})
+# Targets whose generators convert the other operands of an operator, but do not know the type of a texel or a size.
+_RESOURCE_TARGETS = frozenset({"slang", "wgsl"})
 _ARITHMETIC = frozenset({"+", "-", "*", "/", "%"})
 _BITWISE = frozenset({"&", "|", "^"})
 _RELATIONS = frozenset({"<", ">", "<=", ">=", "==", "!="})
@@ -65,14 +69,24 @@ def _is_spelled(value):
     return value is not None and (value.kind, value.bits) in _VECTORS
 
 
+def _names_a_resource_call(expression):
+    return any(
+        call_name(node) in RESOURCE_VALUE_CALLS
+        for node in expression.walk()
+        if isinstance(node, A.FunctionCallNode)
+    )
+
+
 class _Conversions(ScopedWalker):
     infers_locals = True
 
-    def __init__(self, program, target, converts_right):
+    def __init__(self, program, target, converts_right, keeps_assignments):
         super().__init__(program)
+        self.keeps_assignments = keeps_assignments
         self.converts_right = converts_right
         self.converts_scalars = target in _STRICT_SCALARS
         self.converts_values = target in TARGETS
+        self.converts_resource_values = target in _RESOURCE_TARGETS
         self.converted = 0
         self.result = None
         self.values = CompoundValueHoister(program)
@@ -145,16 +159,37 @@ class _Conversions(ScopedWalker):
 
     def visit(self, node):
         if isinstance(node, A.AssignmentNode):
-            if self.converts_values or node.operator != "=":
+            if self.converts_values or (
+                node.operator != "=" and not self.keeps_assignments
+            ):
                 self._visit_assignment(node)
         elif not self.converts_values:
-            return
+            if self.converts_resource_values and isinstance(node, A.BinaryOpNode):
+                self._visit_resource_operand(node)
         elif isinstance(node, A.ReturnNode):
             node.value = self._to(node.value, self.result) or node.value
         elif isinstance(node, A.BinaryOpNode):
             self._visit_operator(node)
         elif isinstance(node, A.FunctionCallNode):
             self._visit_call(node)
+
+    def _visit_resource_operand(self, node):
+        """Convert a whole number that comes from a texture or an image beside a ``float``."""
+        if node.op not in _ARITHMETIC | _RELATIONS:
+            return
+        types = [self.scope.infer(node.left), self.scope.infer(node.right)]
+        if not all(_is_spelled(value) for value in types):
+            return
+        for side, value, other in zip(("left", "right"), types, reversed(types)):
+            operand = getattr(node, side)
+            if (
+                value.kind in "iu"
+                and other.kind == "f"
+                and _names_a_resource_call(operand)
+            ):
+                converted = _converted(operand, other.with_lanes(value.lanes))
+                setattr(node, side, converted)
+                self.converted += 1
 
     def _visit_operator(self, node):
         if node.op not in _ARITHMETIC | _BITWISE | _RELATIONS:
@@ -238,10 +273,11 @@ def write_vector_conversions(program, source, target) -> int:
     """Write out the implicit vector conversions of ``program`` for ``target``; returns how many."""
     source, target = str(source or "").lower(), str(target or "").lower()
     converts_right = source == "slang"
-    if source == target or not (
+    same = source == target
+    if (same and target != "slang") or not (
         target in TARGETS | _ASSIGNING_TARGETS or converts_right
     ):
         return 0
-    walker = _Conversions(program, target, converts_right)
+    walker = _Conversions(program, target, converts_right, keeps_assignments=same)
     walker.run_program()
     return walker.converted

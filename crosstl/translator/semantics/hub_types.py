@@ -354,6 +354,17 @@ _SHADOW_GATHER_CALLS = frozenset(
 _TEXEL_RESOURCE = re.compile(
     r"([iu]?)(image|sampler|texture|subpassInput)\w*?(Shadow)?"
 )
+_SIZE_QUERIES = frozenset({"textureSize", "imageSize"})
+_RESOURCE_QUERIES = _SIZE_QUERIES | {
+    "textureQueryLevels",
+    "textureSamples",
+    "imageSamples",
+}
+RESOURCE_VALUE_CALLS = _TEXEL_READ_CALLS | _RESOURCE_QUERIES
+_RESOURCE_SHAPE = re.compile(
+    r"[iu]?(?:image|sampler|texture)(1D|2DRect|2D|3D|Cube|Buffer)(?:MS)?(Array)?"
+)
+_SIZE_LANES = {"1D": 1, "Buffer": 1, "2D": 2, "2DRect": 2, "Cube": 2, "3D": 3}
 _TEXEL_KINDS = {"": FLOAT32, "i": INT32, "u": UINT32}
 
 
@@ -683,6 +694,8 @@ class TypeScope:
             # CrossGL's depth comparisons (:mod:`.shadow_samples`) each return one filtered result.
             return FLOAT32
         texel = self._infer_texel_call(name, arguments)
+        if texel is None:
+            texel = self._infer_resource_query(name, arguments)
         if texel is not None:
             return texel
         if self._loads_an_element(expr):
@@ -693,6 +706,18 @@ class TypeScope:
         if name in self.functions:
             return type_from_node(self.functions[name])
         return builtin_result(name, self, arguments)
+
+    def _infer_resource_query(self, name, arguments):
+        """The ``int`` or ``ivec`` of a size, level or sample count (GLSL 4.60 sections 8.9.1 and 8.12)."""
+        if name not in _RESOURCE_QUERIES or not arguments or name in self.functions:
+            return None
+        resource = self.node_type(arguments[0])
+        shape = _RESOURCE_SHAPE.match(str(getattr(resource, "name", "") or ""))
+        if shape is None:
+            return None
+        if name not in _SIZE_QUERIES:
+            return INT32
+        return INT32.with_lanes(_SIZE_LANES[shape[1]] + (shape[2] is not None))
 
     def _infer_texel_call(self, name, arguments):
         """The four-component texel a texture or storage-image read returns.

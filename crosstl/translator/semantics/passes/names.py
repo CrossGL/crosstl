@@ -19,6 +19,7 @@ from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..inferred_locals import type_inferred_locals
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
+from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
@@ -55,6 +56,7 @@ def run(program, report, entry_point=None) -> None:
     specialize_block_parameters(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_rectangle_textures(program, report.target)
+    widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
     distribute_block_matrix_orders(program, report.target)

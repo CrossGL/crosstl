@@ -1,0 +1,1 @@
+- One-dimensional texture arrays, image arrays and depth textures are written to WGSL as two-dimensional ones of height one, and Slang output has `Sampler1DShadow` and `Sampler1DArrayShadow`.

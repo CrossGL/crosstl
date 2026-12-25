@@ -2081,6 +2081,8 @@ class SlangCodeGen(
             "usamplerCubeArray": "SamplerCubeArray<uint4>",
             "usampler2DMS": "Sampler2DMS<uint4>",
             "usampler2DMSArray": "Sampler2DMSArray<uint4>",
+            "sampler1DShadow": "Sampler1DShadow",
+            "sampler1DArrayShadow": "Sampler1DArrayShadow",
             "sampler2DShadow": "Sampler2DShadow",
             "sampler2DArrayShadow": "Sampler2DArrayShadow",
             "samplerCubeShadow": "SamplerCubeShadow",

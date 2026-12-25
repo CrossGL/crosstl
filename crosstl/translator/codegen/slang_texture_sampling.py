@@ -9,7 +9,14 @@ from .c_family_operands import postfix_operand
 from .slang_projected_compare import slang_biased_compare
 
 _COMPARABLE = frozenset(
-    {"sampler2D", "sampler2DArray", "samplerCube", "samplerCubeArray"}
+    {
+        "sampler1D",
+        "sampler1DArray",
+        "sampler2D",
+        "sampler2DArray",
+        "samplerCube",
+        "samplerCubeArray",
+    }
 )
 
 
@@ -1069,6 +1076,8 @@ class SlangTextureSamplingMixin:
 
     def shadow_compare_coordinate_rank(self, resource_type):
         return {
+            "sampler1DShadow": 1,
+            "sampler1DArrayShadow": 2,
             "sampler2DShadow": 2,
             "sampler2DArrayShadow": 3,
             "samplerCubeShadow": 3,
@@ -1077,12 +1086,16 @@ class SlangTextureSamplingMixin:
 
     def shadow_compare_offset_rank(self, resource_type):
         return {
+            "sampler1DShadow": 1,
+            "sampler1DArrayShadow": 1,
             "sampler2DShadow": 2,
             "sampler2DArrayShadow": 2,
         }.get(shadow_texture_type(resource_type))
 
     def shadow_compare_gradient_rank(self, resource_type):
         return {
+            "sampler1DShadow": 1,
+            "sampler1DArrayShadow": 1,
             "sampler2DShadow": 2,
             "sampler2DArrayShadow": 2,
             "samplerCubeShadow": 3,
@@ -1095,6 +1108,8 @@ class SlangTextureSamplingMixin:
         if self.is_explicit_sampler_argument(args):
             resource_type = shadow_texture_type(resource_type)
         return resource_type is None or resource_type in {
+            "sampler1DShadow",
+            "sampler1DArrayShadow",
             "sampler2DShadow",
             "sampler2DArrayShadow",
             "samplerCubeShadow",

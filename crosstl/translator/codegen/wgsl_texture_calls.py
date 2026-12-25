@@ -768,6 +768,15 @@ class WGSLTextureCallMixin:
             )
         return f"vec2<i32>({dimensions})"
 
+    def without_expected_type(self, generate, *args):
+        """``generate(*args)``, whose operands do not take the type the surrounding expression expects."""
+        previous = self._current_expression_expected_type
+        self._current_expression_expected_type = None
+        try:
+            return generate(*args)
+        finally:
+            self._current_expression_expected_type = previous
+
     def generate_texel_fetch_call(self, function_name, args):
         if len(args) != 3:
             raise WGSLRefusal(
