@@ -377,6 +377,7 @@ class CudaSurfaceTexelMixin(CudaFormattedSurfaceMixin):
         if not self.is_storage_image_type(type_name) or node is None:
             self.surface_texels.pop(name, None)
             return
+        self.declare_storage_texel_buffer(self.resource_base_type(type_name))
         texel = declared_surface_texel(
             node,
             self.resource_base_type(type_name),

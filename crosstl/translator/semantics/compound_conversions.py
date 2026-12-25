@@ -31,10 +31,14 @@ from .narrow_arithmetic import is_element
 from .rewrite import call, clone, is_pure, pure_user_function_names, set_child
 from .scoped_walk import ScopedWalker
 
-__all__ = ["CompoundConversionUnsupportedError", "write_compound_conversions"]
+__all__ = [
+    "COMPOUND_TARGETS",
+    "CompoundConversionUnsupportedError",
+    "write_compound_conversions",
+]
 
 # Targets that compute ``x op= e`` in the type of ``x``.
-_CONVERTING_TARGETS = frozenset({"vulkan", "wgsl", "slang", "rust", "mojo"})
+COMPOUND_TARGETS = frozenset({"vulkan", "wgsl", "slang", "rust", "mojo"})
 # 8- and 16-bit integers, and halves, have passes of their own for these targets (``narrow.py``, ``half.py``).
 _LEGALIZING_TARGETS = frozenset({"vulkan", "wgsl"})
 _REFUSING_TARGETS = _LEGALIZING_TARGETS | {"opengl"}
@@ -257,7 +261,7 @@ def write_compound_conversions(program, source, target) -> None:
         return
     source = str(source or "").lower()
     targets = (
-        _C_TARGETS if source == "slang" else _CONVERTING_TARGETS | {"directx", "opengl"}
+        _C_TARGETS if source == "slang" else COMPOUND_TARGETS | {"directx", "opengl"}
     )
     if target not in targets:
         return

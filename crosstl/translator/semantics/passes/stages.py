@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..aliased_references import point_aliased_references
+from ..blend_sources import place_blend_sources
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
     convert_signed_builtin_outputs,
@@ -44,6 +45,7 @@ from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_interfaces import flatten_nested_stage_interfaces
 from ..object_pointers import resolve_object_pointers
 from ..partitioned_waves import lower_partitioned_wave_operations
+from ..private_views import lower_private_views
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
 from ..slang_vertex_indices import spell_slang_vertex_indices
@@ -92,6 +94,7 @@ def run(program, report, entry_point=None) -> None:
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
     declare_host_threadgroup_memory(program, report.target, report.source)
+    lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
     lower_memory_pointers(program, report.target, report.source)
     split_unions_after_pointers(program, report.target)
@@ -99,6 +102,7 @@ def run(program, report, entry_point=None) -> None:
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
+    place_blend_sources(program, report.target)
     fit_tess_factors_to_domain(program, report.target)
     expand_struct_scalar_splats(program, report.source, report.target)
     convert_metal_vector_scalar_operands(program, report.source)

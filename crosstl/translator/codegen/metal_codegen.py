@@ -80,6 +80,7 @@ from .metal_array_arguments import MetalArrayArguments
 from .metal_array_copies import generate_metal_array_initializer
 from .metal_atomic_addresses import metal_vector_component_address
 from .metal_buffer_scalars import metal_buffer_scalar_type
+from .metal_buffer_sizes import with_metal_buffer_sizes
 from .metal_call_expressions import MetalCallExpressionMixin
 from .metal_call_lowering import MetalCallLoweringMixin
 from .metal_constant_initializers import (
@@ -1405,7 +1406,8 @@ class MetalCodeGen(
         with self.metal_render_walks.suspended():
             ast, target_stage = self.rewrite_rendered_program(ast, target_stage)
         with self.metal_render_walks.replaying():
-            return self.render_rewritten_program(ast, target_stage)
+            code = self.render_rewritten_program(ast, target_stage)
+        return with_metal_buffer_sizes(code, self, ast)
 
     def render_rewritten_program(self, ast, target_stage):
         """Render ``ast`` once its rewrites are done; generation only reads the AST from here on."""
