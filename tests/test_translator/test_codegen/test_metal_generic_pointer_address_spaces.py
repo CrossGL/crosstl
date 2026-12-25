@@ -12,7 +12,7 @@ import crosstl
 def translate_metal(tmp_path, source):
     path = tmp_path / "shader.metal"
     path.write_text(source)
-    return crosstl.translate(str(path), "metal")
+    return crosstl.translate(str(path), "metal", format_output=False)
 
 
 def test_generic_parameters_deduced_from_constant_pointers(tmp_path):
