@@ -59,6 +59,7 @@ from .record_types import (
     type_words,
     walk,
 )
+from .static_members import is_static_member
 
 __all__ = ["lower_record_operators"]
 
@@ -258,9 +259,7 @@ class _Operators:
         self.return_nothing_where_unread()
         for record in self.types.records.values():
             for member in getattr(record, "members", None) or []:
-                if isinstance(member, VariableNode) and "static" not in (
-                    getattr(member, "qualifiers", None) or []
-                ):
+                if isinstance(member, VariableNode) and not is_static_member(member):
                     # The functions that make the structure give it.
                     member.value = None
         return self.changed
@@ -505,7 +504,7 @@ class _Operators:
                 )
             )
             for member in getattr(record, "members", None) or []
-            if isinstance(member, VariableNode)
+            if isinstance(member, VariableNode) and not is_static_member(member)
         )
 
     def aggregate_elements(self, vtype, element, value):
@@ -543,7 +542,7 @@ class _Operators:
         members = [
             member
             for member in getattr(record, "members", None) or []
-            if isinstance(member, VariableNode)
+            if isinstance(member, VariableNode) and not is_static_member(member)
         ]
         if not members or getattr(record, "is_union", False):
             return
@@ -735,6 +734,8 @@ class _Operators:
             return False
         first = []
         for member in getattr(struct, "members", None) or []:
+            if is_static_member(member):
+                continue
             name = str(member.name)
             place = MemberAccessNode("this", name, True)
             value = getattr(member, "value", None)

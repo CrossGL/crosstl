@@ -1,0 +1,1 @@
+CUDA and HIP input declares the constant static members of a structure, `static constexpr int N = 4;`, as constants of the program, and reads `S::N`. They were members of every object before, which gave the other members wrong values in brace lists. CUDA, HIP and OpenCL C output writes the size of a member array that a constant names as a number.
