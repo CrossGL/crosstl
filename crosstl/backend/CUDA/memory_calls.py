@@ -231,7 +231,7 @@ class _Call:
             if text not in self.layouts.aliases:
                 break
             text = _plain(self.layouts.aliases[text].alias_type)
-        return {"unsigned": "unsigned int", "uint": "unsigned int"}.get(text, text)
+        return "unsigned int" if text in {"unsigned", "uint"} else text
 
 
 def _moved(found, offset):

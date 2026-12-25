@@ -1,0 +1,1 @@
+CUDA, HIP and OpenCL C kernels that change an argument passed by value, such as `while (--n > 0)`, change a copy of it. Metal and HLSL output wrote to constant memory before, and the SPIR-V, WGSL, Slang and OpenCL C targets refused the kernel or did not compile.

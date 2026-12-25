@@ -166,7 +166,6 @@ _S = "struct S {{ float v; {} }};"
     [
         (_S.format("__device__ float later() const;"), "s.later()"),
         (_S.format("__device__ virtual float poly() const { return v; }"), "s.poly()"),
-        (_S.format("__device__ float get() { float v = 1.0f; return v; }"), "s.get()"),
         (_S.format("__device__ S* self() { return this; }"), "s.self()->v"),
         (
             _S.format("__device__ float get() const { return v; }"),
@@ -176,7 +175,6 @@ _S = "struct S {{ float v; {} }};"
     ids=[
         "declared-only",
         "virtual",
-        "local-hides-member",
         "this-pointer",
         "unknown-receiver",
     ],

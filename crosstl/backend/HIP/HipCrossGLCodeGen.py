@@ -19,6 +19,7 @@ from ..CUDA.directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
 )
+from ..CUDA.distinct_locals import separate_local_types
 from ..CUDA.function_templates import (
     collect_function_templates,
     generic_prefix,
@@ -38,6 +39,7 @@ from ..CUDA.pointer_casts import crossgl_cast, referenced_type
 from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.record_sizes import fold_record_sizes
 from ..CUDA.reference_parameters import ReferenceParameters
+from ..CUDA.single_precision_calls import narrow_single_precision_arguments
 from ..CUDA.static_functions import hoist_static_functions_of_statements
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
 from ..CUDA.static_members import hoist_static_members_of_statements
@@ -699,9 +701,11 @@ class HipToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.statements)
+        separate_local_types(ast_node)
         lower_lambdas(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
+        narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
         lower_memory_calls(ast_node, TypeReader(ast_node), self.SOURCE_LANGUAGE_NAME)
         fold_record_sizes(ast_node, TypeReader(ast_node), self.SOURCE_LANGUAGE_NAME)
         lower_structured_bindings(

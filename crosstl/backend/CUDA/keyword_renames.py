@@ -8,6 +8,8 @@ does not use: ``struct let`` next to ``struct let_`` would declare ``let_`` twic
 
 import re
 
+from .complex_functions import COMPLEX_TYPES
+
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -40,3 +42,52 @@ def unused_identifier_name(name, used_names):
     while candidate in used_names:
         candidate = f"{candidate}_"
     return candidate
+
+
+# The vector and matrix types of CrossGL, whose names CUDA, HIP and OpenCL C leave to the program.
+_CROSSGL_TYPE = re.compile(r"[iubd]?vec[234]|d?mat[234](?:x[234])?|ptr|array")
+_RECORD_WORDS = frozenset({"struct", "class", "union"})
+_AFTER_DECLARED_RECORD = frozenset({"{", ":", "final"})
+
+
+def spell_complex_types(tokens, value, lexed):
+    """``tokens`` with ``float2`` for ``cuFloatComplex``, which ``cuComplex.h`` declares as another name of it.
+
+    ``lexed(text)`` gives the tokens of a text.
+    """
+    if not any(value(token) in COMPLEX_TYPES for token in tokens):
+        return tokens
+    vectors = {name: lexed(vector)[0] for name, vector in COMPLEX_TYPES.items()}
+    return [
+        vectors[value(token)] if value(token) in vectors else token for token in tokens
+    ]
+
+
+def rename_crossgl_types(tokens, value, renamed_token):
+    """``tokens`` with another name for each structure of the program that is called like a type of CrossGL.
+
+    A program that declares ``class vec3`` means this class by ``vec3``, not a vector of three floats. ``value(token)``
+    is the text of a token and ``renamed_token(token, text)`` a copy of it with another text.
+    """
+    text = [item for item in map(value, tokens) if item.strip()]
+    named = {name for name in map(str, text) if _CROSSGL_TYPE.fullmatch(name)}
+    if not named:
+        return tokens
+    declared = {
+        name
+        for word, name, after in zip(text, text[1:], text[2:])
+        if name in named and word in _RECORD_WORDS and after in _AFTER_DECLARED_RECORD
+    } | {
+        # ``typedef struct { ... } vec3;``
+        name
+        for brace, name, after in zip(text, text[1:], text[2:])
+        if name in named and brace == "}" and after == ";"
+    }
+    if not declared:
+        return tokens
+    used = set(text)
+    names = {name: unused_identifier_name(name, used) for name in declared}
+    return [
+        renamed_token(token, names[value(token)]) if value(token) in names else token
+        for token in tokens
+    ]

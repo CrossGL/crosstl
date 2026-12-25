@@ -233,7 +233,6 @@ __global__ void k(float* o) {
 @pytest.mark.parametrize(
     ("method", "reason"),
     [
-        ("__device__ float get() { float v = 1.0f; return v; }", "hides member 'v'"),
         ("__device__ S* self() { return this; }", "'this' as a pointer value"),
         ("__device__ float get() { return [&]() { return v; }(); }", "does not handle"),
     ],

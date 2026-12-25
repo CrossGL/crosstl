@@ -50,6 +50,7 @@ from .translator.semantics.word_view_fallback import (
     generate_or_view_words,
     request_word_views,
 )
+from .translator.semantics.written_stage_inputs import copy_written_uniform_arguments
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     SOURCE_REGISTRY,
@@ -433,6 +434,8 @@ def _target_program(
         if not cgl_spec:
             raise ValueError("CrossGL parser not available for intermediate step")
         cgl_ast = cgl_spec.parse(intermediate_code)
+        if source_spec.name == "hip":
+            copy_written_uniform_arguments(cgl_ast)
         if source_spec.name == "opencl" and normalized_backend != "webgl":
             cgl_ast = normalize_opencl_intermediate_for_target(
                 cgl_ast, normalized_backend

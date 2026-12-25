@@ -30,6 +30,9 @@ from crosstl.translator.ast import (
 )
 from crosstl.translator.host_workgroup_size import function_entry_execution_config
 from crosstl.translator.renames import renamed
+from crosstl.translator.semantics.written_stage_inputs import (
+    copy_written_kernel_arguments,
+)
 from crosstl.translator.validation import IMAGE_FORMAT_METADATA_NAMES
 
 OPENCL_TARGET_UNSUPPORTED_CODE = "opencl.target.unsupported"
@@ -904,6 +907,7 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
     if target_backend in TARGETS_WITH_KERNEL_ARGUMENTS:
         _mark_workgroup_pointer_parameters(functions, target_backend)
     else:
+        copy_written_kernel_arguments(cgl_ast)
         _specialize_workgroup_pointer_helpers(functions)
     _normalize_opencl_for_loop_counter_types(functions)
     functions = _prune_unused_empty_helpers(functions)

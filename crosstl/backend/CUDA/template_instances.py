@@ -745,6 +745,12 @@ class _Instances:
         return names[0], " ".join(given[: len(given) - levels]) or None
 
 
+# The macros of <math.h>.
+_DOUBLE_CONSTANTS = frozenset(
+    "M_E M_LOG2E M_LOG10E M_LN2 M_LN10 M_PI M_PI_2 M_PI_4 M_1_PI M_2_PI M_2_SQRTPI M_SQRT2 M_SQRT1_2".split()
+)
+
+
 class TypeReader:
     """The source types of expressions, as the parser kept them in declarations."""
 
@@ -815,7 +821,11 @@ class TypeReader:
         """The type of the operand ``node`` in ``caller``, or ``None``."""
         if isinstance(node, str):
             text = node.strip()
-            return literal_type(text) or self.declared_type(text, caller)
+            return (
+                literal_type(text)
+                or self.declared_type(text, caller)
+                or ("double" if text in _DOUBLE_CONSTANTS else None)
+            )
         if isinstance(node, CastNode):
             return str(node.target_type)
         if isinstance(node, ArrayAccessNode):

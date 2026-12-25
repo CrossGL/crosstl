@@ -50,6 +50,7 @@ from .directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
 )
+from .distinct_locals import separate_local_types
 from .function_templates import (
     collect_function_templates,
     generic_prefix,
@@ -69,6 +70,7 @@ from .pointer_casts import crossgl_cast, referenced_type
 from .record_bases import flatten_base_structures
 from .record_operators import lower_record_operators
 from .record_sizes import fold_record_sizes
+from .single_precision_calls import narrow_single_precision_arguments
 from .static_functions import hoist_static_functions
 from .static_local_memory import hoist_static_locals
 from .static_members import hoist_static_members
@@ -348,9 +350,11 @@ class CudaToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.functions)
+        separate_local_types(ast_node)
         lower_lambdas(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
+        narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
         lower_memory_calls(ast_node, TypeReader(ast_node))
         fold_record_sizes(ast_node, TypeReader(ast_node))
         lower_structured_bindings(ast_node, TypeReader(ast_node), self.refuse_import)
