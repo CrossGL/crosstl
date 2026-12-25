@@ -15,7 +15,7 @@ from .scoped_walk import ScopedWalker
 
 __all__ = ["lower_wide_switches"]
 
-_TARGETS = frozenset({"opengl", "glsl", "wgsl"})
+_TARGETS = frozenset({"opengl", "glsl", "webgl", "wgsl"})
 _NAME = "cgl_selector"
 
 

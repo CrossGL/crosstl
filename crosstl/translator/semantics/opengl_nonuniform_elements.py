@@ -21,7 +21,8 @@ marks its index is therefore moved to a function that goes through the elements 
     }
 
 The branch on the element is no uniform control flow, so an implicit sample takes gradients from before it. A call
-without such a form is made for every element. An index past the end reads zero and stores nothing. The generator
+without such a form is made for every element, and so is a call that a stage without gradients reaches as well. A
+call that such stages alone reach samples level 0, wherever it stands. An index past the end reads zero and stores nothing. The generator
 writes the two branches (:mod:`crosstl.translator.codegen.glsl_nonuniform_extension`), and there an array whose
 length the generator chooses gets its ``length()`` as the end of the loop.
 
@@ -34,9 +35,10 @@ A call with an operand whose type is not known, or with two marked elements, kee
 from __future__ import annotations
 
 from .. import ast as A
+from ..codegen.call_graph import CallGraph
 from .annotate import _counter_step, _writes
 from .hub_types import call_name, iter_functions
-from .implicit_lod import IMPLICIT_FORM_NAMES
+from .implicit_lod import BASE_LEVEL_STAGES, IMPLICIT_FORM_NAMES, _StageReach
 from .non_uniform_indices import NON_UNIFORM_INDEX_FUNCTIONS
 from .rewrite import clone
 from .scoped_walk import parameter_type
@@ -111,6 +113,32 @@ def _starts_with_literal(init, counter):
     return name == counter and isinstance(value, A.LiteralNode)
 
 
+def _has_derivative_group(stage):
+    return any(
+        str(entry.name).startswith("derivative_group_")
+        for layout in getattr(stage, "layout_qualifiers", None) or []
+        for entry in layout.entries
+    )
+
+
+def _gradients(program):
+    """For each function, by id, whether the stages that reach it have gradients: ``"all"``, ``"some"`` or ``"none"``."""
+    graph = CallGraph(program)
+    reach = _StageReach(program, graph)
+    without = set(BASE_LEVEL_STAGES)
+    if not any(
+        _has_derivative_group(stage) for stage in (program.stages or {}).values()
+    ):
+        without |= {"compute", "mesh", "task"}
+    found = {}
+    for function, stages in zip(graph.functions, reach.stages):
+        missing = stages & without
+        found[id(function)] = (
+            "all" if not missing else "none" if missing == stages else "some"
+        )
+    return found
+
+
 def _marked_parameters(entry):
     """The textures and samplers of an entry point that reads an element of one with a marked index, as Metal's do."""
     resources = [
@@ -140,6 +168,11 @@ class _Calls(ArrayElementCalls):
             for function in iter_functions(program)
             for node in _uniform_indices(function.body, frozenset())
         }
+        self.gradients_of = _gradients(program)
+
+    def run(self, function, stage):
+        self.variant = self.gradients_of.get(id(function), "all")
+        super().run(function, stage)
 
     def dynamic_argument(self, node):
         if not isinstance(node, A.FunctionCallNode) or call_name(node) in self.taken:
@@ -174,8 +207,13 @@ class _Calls(ArrayElementCalls):
 
     def selection(self, name, node, position, size, result, parameters, inner):
         called = call_name(node)
-        if called in IMPLICIT_FORM_NAMES or called.startswith("textureQueryLod"):
-            if called in _GRADIENT_FORMS and inner[position].name not in self.compared:
+        implicit = called in IMPLICIT_FORM_NAMES or called.startswith("textureQueryLod")
+        if implicit and self.variant != "none":
+            if (
+                self.variant == "all"
+                and called in _GRADIENT_FORMS
+                and inner[position].name not in self.compared
+            ):
                 return self.gradients(
                     name, node, position, size, result, parameters, inner
                 )
