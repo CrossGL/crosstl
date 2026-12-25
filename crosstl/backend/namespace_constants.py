@@ -24,9 +24,10 @@ from .common_ast import (
     UnaryOpNode,
 )
 
-# Declarations with a memory-space or linkage qualifier keep their own lowering.
+# Declarations in another memory space or translation unit keep their own lowering. Nothing can write a
+# ``__device__ const`` table with an initializer, so it is a constant.
 _NON_CONSTANT_QUALIFIERS = frozenset(
-    {"__constant__", "__device__", "__shared__", "__managed__", "extern"}
+    {"__constant__", "__shared__", "__managed__", "extern", "volatile"}
 )
 # A number with any suffix, a character or string literal with any prefix, or a boolean.
 _LITERAL = re.compile(r"""\.?[0-9]|(u8|u|U|L)?R?["']|(true|false)$""")

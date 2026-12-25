@@ -123,6 +123,15 @@ def _is_pointer_array_type(type_node):
     )
 
 
+def _is_generic_view(node):
+    """Whether ``node`` is a cast to a pointer without an address space, ``(float*)p``."""
+    return (
+        isinstance(node, A.PointerReinterpretNode)
+        and isinstance(node.target_type, A.PointerType)
+        and not node.target_type.address_space
+    )
+
+
 def _contains_generic_pointer(type_node):
     if type_node is None or isinstance(type_node, str):
         return False
@@ -173,6 +182,16 @@ def declared_pointer_space(declaration):
 
 def _is_readonly(names):
     return bool(names & _READONLY_QUALIFIERS) and not names & _WRITABLE_QUALIFIERS
+
+
+def _element(type_node):
+    """What an array, a pointer or a reference holds, or ``None``."""
+    for field in ("element_type", "pointee_type", "referenced_type"):
+        held = getattr(type_node, field, None)
+        if held is not None:
+            return held
+    arguments = getattr(type_node, "generic_args", None) or []
+    return arguments[0] if len(arguments) == 1 else None
 
 
 def _walk(node):
@@ -288,7 +307,7 @@ class _Context:
             return "pointer"
         if isinstance(declared, A.ReferenceType):
             return "reference"
-        if self.program.pointer_arrays and _is_pointer_array_type(declared):
+        if self.program.typed_pointers and _is_pointer_array_type(declared):
             return "pointer array"
         if isinstance(declared, A.ArrayType):
             return "array"
@@ -457,7 +476,32 @@ class _Context:
         if isinstance(expression, A.FunctionCallNode):
             spec = self.program.call_spec(expression, self, tentative)
             return None if spec is None else spec.return_space
+        if isinstance(self.object_type(expression), A.ArrayType):
+            # ``c->rows`` and ``m[1]`` name arrays, which decay to pointers to their first elements.
+            return self.storage(expression, tentative)
         return None
+
+    def object_type(self, expression):
+        """The declared type of the object that ``expression`` names by members and indices, or ``None``."""
+        if isinstance(expression, A.IdentifierNode):
+            declaration = self.resolve(expression)
+            return None if declaration is None else _declared_type(declaration)
+        if isinstance(expression, A.UnaryOpNode) and expression.operator in ("*", "&"):
+            held = self.object_type(expression.operand)
+            return _element(held) if expression.operator == "*" else held
+        if isinstance(expression, A.ArrayAccessNode):
+            return _element(self.object_type(expression.array_expr))
+        if isinstance(expression, A.PointerAccessNode):
+            owner, member = expression.pointer_expr, expression.member
+        elif isinstance(expression, A.MemberAccessNode):
+            owner, member = expression.object_expr, expression.member
+        else:
+            return None
+        owner = self.object_type(owner)
+        if not isinstance(owner, A.NamedType):
+            owner = _element(owner)
+        name = getattr(owner, "name", None)
+        return self.program.members.get(str(name), {}).get(str(member))
 
     def cast_pointee(self, expression, tentative):
         target = expression.target_type
@@ -488,10 +532,10 @@ class _Context:
 class _Program:
     """The whole-program specialization of the functions that use generic pointers."""
 
-    def __init__(self, ast, refuse, pointer_arrays):
+    def __init__(self, ast, refuse, typed_pointers):
         self.ast = ast
         self.refuse = refuse
-        self.pointer_arrays = pointer_arrays
+        self.typed_pointers = typed_pointers
         self.spaces = {}
         self.where = {}
         self.specs = {}
@@ -503,6 +547,13 @@ class _Program:
             [(ast.functions, None)] if isinstance(ast.functions, list) else []
         )
         self.entries = []
+        self.members = {
+            str(struct.name): {
+                str(member.name): _declared_type(member)
+                for member in getattr(struct, "members", None) or []
+            }
+            for struct in getattr(ast, "structs", None) or []
+        }
         for constant in getattr(ast, "constants", None) or []:
             self.declare_module(self.module, constant, "constant")
         for variable in getattr(ast, "global_variables", None) or []:
@@ -683,14 +734,21 @@ class _Program:
         for node in _body_nodes(spec.function):
             if isinstance(node, A.FunctionCallNode):
                 self.call_spec(node, context)
-            elif isinstance(
-                node, (A.CastNode, A.PointerReinterpretNode)
-            ) and is_generic_pointer_type(node.target_type):
+            elif (
+                isinstance(node, (A.CastNode, A.PointerReinterpretNode))
+                and is_generic_pointer_type(node.target_type)
+            ) or (self.typed_pointers and _is_generic_view(node)):
                 space = context.cast_pointee(node, False)
                 if space is None:
                     self.refuse(
                         f"generic pointer: the address space a pointer cast in "
                         f"'{spec.function.name}' points into is unknown"
+                    )
+                elif _is_generic_view(node):
+                    node.target_type = A.PointerType(
+                        node.target_type.pointee_type,
+                        is_mutable=node.target_type.is_mutable and not space.readonly,
+                        address_space=space.name,
                     )
                 else:
                     node.target_type = _typed_pointer(node.target_type, space)
@@ -705,7 +763,7 @@ class _Program:
             if isinstance(node, A.VariableNode)
             and is_generic_pointer_type(
                 node.var_type.element_type
-                if self.pointer_arrays and _is_pointer_array_type(node.var_type)
+                if self.typed_pointers and _is_pointer_array_type(node.var_type)
                 else node.var_type
             )
         ]
@@ -1035,18 +1093,27 @@ def _program_mentions_generic_pointer(ast):
     return any(_mentions_generic_pointer(f) for f in program_function_nodes(ast))
 
 
-def assign_generic_pointer_spaces(ast, refuse, pointer_arrays=False):
+def assign_generic_pointer_spaces(ast, refuse, typed_pointers=False):
     """Return ``ast``, or a copy whose generic pointers name the address spaces they point into.
 
     ``refuse(reason)`` records each generic pointer whose space cannot be derived; the copy then still spells it.
-    With ``pointer_arrays`` local arrays of pointers (``ptr<T> p[2]``) get a space too, for an output that has them.
+    With ``typed_pointers`` local arrays of pointers (``ptr<T> p[2]``) and casts such as ``(float*)p`` get a space too,
+    for an output that has them.
     """
-    if not isinstance(
-        getattr(ast, "functions", None), list
-    ) or not _program_mentions_generic_pointer(ast):
+    if not isinstance(getattr(ast, "functions", None), list) or not (
+        _program_mentions_generic_pointer(ast)
+        or (
+            typed_pointers
+            and any(
+                _is_generic_view(node)
+                for function in program_function_nodes(ast)
+                for node in _body_nodes(function)
+            )
+        )
+    ):
         return ast
     program = deepcopy(ast)
-    _Program(program, refuse, pointer_arrays).run()
+    _Program(program, refuse, typed_pointers).run()
     return program
 
 

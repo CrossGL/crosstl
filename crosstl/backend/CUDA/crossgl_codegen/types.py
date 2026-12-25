@@ -213,7 +213,7 @@ class CudaImportTypeMixin:
         base_name, template_args = self.parse_cpp_template(cuda_type)
         if base_name.startswith("::"):
             base_name = base_name[2:]
-        if base_name != "cuda::std::array" or not template_args:
+        if base_name not in {"cuda::std::array", "std::array"} or not template_args:
             return None
 
         element_type = self.convert_cuda_type_to_crossgl(template_args[0])

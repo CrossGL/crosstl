@@ -12,6 +12,10 @@ uses the local from then on. The parameter keeps its name, so the interface vari
 neighbouring stage and the host link it by. The copy reads the input once, with the generator's usual
 spelling of that parameter, so built-in conversions and flattened input structures keep working.
 
+A CUDA, HIP or OpenCL C kernel may also assign its by-value arguments, ``while (--n > 0)``. In Metal, HLSL, SPIR-V and
+OpenCL C output these are members of a uniform block, or uniform arguments, which nothing may write, so they get the same
+copy there. The other generators copy them themselves.
+
 References inside a scope that declares a local of the same name are left alone, because they name that
 local. Output parameters, resources, workgroup memory and other non-value parameters are left in place.
 """
@@ -24,9 +28,17 @@ from .compute_entry_values import _is_plain_type, _unique
 from .rewrite import child_slots, get_child, set_child
 from .stage_varyings import stages
 
-__all__ = ["TARGETS", "copy_written_stage_inputs"]
+__all__ = [
+    "TARGETS",
+    "copy_written_kernel_arguments",
+    "copy_written_stage_inputs",
+    "copy_written_uniform_arguments",
+]
 
 TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl"})
+
+# The targets that keep a kernel's by-value arguments in read-only memory.
+_ARGUMENT_TARGETS = frozenset({"metal", "directx", "vulkan", "spirv", "opencl"})
 
 # Geometry and tessellation entry points take arrays of vertices that
 # :mod:`.geometry_streams` and :mod:`.tessellation_patches` rewrite; their
@@ -106,8 +118,8 @@ def _function_stage(function):
     return None
 
 
-def _entries(program):
-    """``(function, functions_by_name, structs)`` for each stage entry point of ``program``."""
+def _entries(program, wanted=_STAGES):
+    """``(function, functions_by_name, structs)`` for each entry point of ``program`` of a ``wanted`` stage."""
     functions = [
         function
         for function in getattr(program, "functions", None) or []
@@ -120,13 +132,13 @@ def _entries(program):
     }
     found = []
     for function in functions:
-        if _function_stage(function) in _STAGES:
+        if _function_stage(function) in wanted:
             found.append((function, functions, structs))
     for stage in stages(program):
         entry = getattr(stage, "entry_point", None)
         if not isinstance(entry, A.FunctionNode):
             continue
-        if normalize_stage_name(getattr(stage, "stage", None)) not in _STAGES:
+        if normalize_stage_name(getattr(stage, "stage", None)) not in wanted:
             continue
         local_structs = dict(structs)
         for struct in getattr(stage, "local_structs", None) or []:
@@ -246,7 +258,26 @@ def _global_names(program) -> set:
     return {name for name in names if isinstance(name, str)}
 
 
-def _copy_entry(function, functions, structs, global_names) -> None:
+def _is_uniform_value(parameter, structs) -> bool:
+    """Whether ``parameter`` is ``var<uniform> n: i32``, as the HIP importer writes a by-value argument."""
+    qualifiers = _lower_names(getattr(parameter, "qualifiers", None)) | _lower_names(
+        getattr(parameter, "resource_qualifiers", None)
+    )
+    return "uniform" in qualifiers and _is_plain_type(
+        getattr(parameter, "param_type", None), structs
+    )
+
+
+def _is_kernel_argument(parameter, structs) -> bool:
+    """Whether the host sets ``parameter``: a built-in value has a semantic."""
+    return (
+        _is_input_value(parameter, structs)
+        and not getattr(parameter, "attributes", None)
+        and not getattr(parameter, "semantic", None)
+    )
+
+
+def _copy_entry(function, functions, structs, global_names, is_copied) -> None:
     body = getattr(function, "body", None)
     statements = getattr(body, "statements", None)
     if not isinstance(statements, list):
@@ -258,7 +289,7 @@ def _copy_entry(function, functions, structs, global_names) -> None:
     candidates = [
         parameter
         for parameter in getattr(function, "parameters", None) or []
-        if parameter.name in written and _is_input_value(parameter, structs)
+        if parameter.name in written and is_copied(parameter, structs)
     ]
     if not candidates:
         return
@@ -277,12 +308,28 @@ def _copy_entry(function, functions, structs, global_names) -> None:
 
 
 def copy_written_stage_inputs(program, target) -> None:
-    """Copy the entry-point inputs that ``program``'s entry points write into locals, for the GLSL ``target``\\s."""
-    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+    """Copy the entry-point inputs that ``program``'s entry points write into locals, where ``target`` keeps them read-only."""
+    if not isinstance(program, A.ShaderNode):
+        return
+    if target in _ARGUMENT_TARGETS:
+        copy_written_kernel_arguments(program)
+    if target not in TARGETS:
         return
     entries = _entries(program)
     if not entries:
         return
     global_names = _global_names(program)
     for function, functions, structs in entries:
-        _copy_entry(function, functions, structs, global_names)
+        _copy_entry(function, functions, structs, global_names, _is_input_value)
+
+
+def copy_written_uniform_arguments(program) -> None:
+    """Copy the by-value arguments that a HIP program's kernels write, which its importer declares as uniforms."""
+    copy_written_kernel_arguments(program, _is_uniform_value)
+
+
+def copy_written_kernel_arguments(program, is_copied=_is_kernel_argument) -> None:
+    """Copy the by-value arguments that ``program``'s kernels write into locals."""
+    global_names = _global_names(program)
+    for function, functions, structs in _entries(program, frozenset({"compute"})):
+        _copy_entry(function, functions, structs, global_names, is_copied)

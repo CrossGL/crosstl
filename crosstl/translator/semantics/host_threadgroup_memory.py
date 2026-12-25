@@ -11,7 +11,8 @@ workgroup memory in the shader. A specialization constant may size it there, so 
 
 The constant is named after the kernel and the argument, and counts bytes as Metal does. By default the arguments of a
 kernel share the 16,384 bytes that every Vulkan and WebGPU device has. HLSL has no specialization constants: its output
-declares each one as a ``static const``, whose value the host replaces when it compiles a variant.
+declares each one as a ``static const``, whose value the host replaces when it compiles a variant. Rust output declares
+the arrays with the length that the default gives.
 
 OpenGL output declares such an argument itself, as an array of its element type whose length is a macro that the host
 defines, ``CROSSGL_THREADGROUP_<kernel>_<argument>_EXTENT`` (``codegen/opengl_workgroup_pointers.py``). Where the
@@ -41,7 +42,7 @@ __all__ = [
     "declare_macro_sized_memory",
 ]
 
-TARGETS = frozenset({"directx", "hlsl", "slang", "vulkan", "spirv", "wgsl"})
+TARGETS = frozenset({"directx", "hlsl", "rust", "slang", "vulkan", "spirv", "wgsl"})
 _WORKGROUP = frozenset({"threadgroup", "workgroup", "groupshared", "shared"})
 _DEVICE_BYTES = 16384
 # The program's annotation that names the arrays sized by a macro: ``{macro: kernel_argument}``.
@@ -96,8 +97,11 @@ def declare_host_threadgroup_memory(program, target, source="") -> None:
         sizes = {}
         for parameter, _type, _pointer in sized:
             share = _DEVICE_BYTES // len(sized) // 16 * 16
-            size = _size_constant(program, function, parameter, share, ids)
             stride = strides[parameter.name]
+            if target == "rust":
+                sizes[parameter.name] = _int(share // stride)
+                continue
+            size = _size_constant(program, function, parameter, share, ids)
             if stride != 1:
                 size = A.BinaryOpNode(size, "/", _int(stride))
             sizes[parameter.name] = size

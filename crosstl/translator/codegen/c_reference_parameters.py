@@ -54,7 +54,10 @@ def is_output_parameter(parameter) -> bool:
 def is_pointer_parameter(parameter) -> bool:
     """Whether the type of CrossGL ``parameter`` is a pointer, not a resource that C++ passes as one."""
     parameter_type = getattr(parameter, "param_type", getattr(parameter, "vtype", None))
-    return isinstance(parameter_type, PointerType)
+    return (
+        isinstance(parameter_type, PointerType)
+        or getattr(parameter_type, "name", None) == "ptr"
+    )
 
 
 def reference_declarator(declarator: str, name: str, pointer: bool = False) -> str:
@@ -187,6 +190,9 @@ def mismatched_output_arguments(
         expected = parameter_type(parameter)
         actual = argument_type(argument)
         if expected in generic_names:
+            continue
+        if is_pointer_parameter(parameter) and str(actual).endswith("[]"):
+            # A kernel's buffer argument is a pointer variable.
             continue
         if expected and actual and expected != actual:
             found.append((position, actual, expected))

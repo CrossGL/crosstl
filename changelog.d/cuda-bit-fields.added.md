@@ -1,0 +1,1 @@
+CUDA and HIP input reads bit-fields. A field keeps its width, wraps as in C++ and stays in the bits of the word where the host's compiler puts it; CUDA input used to ignore the widths, which gave wrong values.

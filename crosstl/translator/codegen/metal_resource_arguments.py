@@ -188,11 +188,28 @@ class MetalResourceArgumentMixin:
 
         A resource the source gives no binding takes the lowest free slots, in declaration order, so an explicit
         binding elsewhere in the program does not move the unbound ones past it: a kernel whose constants block is
-        bound at buffer 3 still takes its unbound storage buffers at buffers 0 and 1.
+        bound at buffer 3 still takes its unbound storage buffers at buffers 0 and 1. The slots that parameters
+        of functions name are not free either.
         """
+        named = self.metal_parameter_bindings.get(namespace, [])
+        taken = {namespace: [*used_bindings.get(namespace, []), *named]}
         return self.next_available_resource_binding(
-            used_bindings, namespace, 0, count, every_table=True
+            taken, namespace, 0, count, every_table=True
         )
+
+    def collect_metal_parameter_bindings(self, functions):
+        """Note the slots that the parameters of ``functions`` name, by binding space."""
+        self.metal_parameter_bindings = {}
+        for function in functions:
+            for parameter in getattr(function, "parameters", None) or []:
+                found = self.parameter_resource_binding_metadata(
+                    self.parameter_raw_type(parameter), parameter
+                )
+                if found is not None:
+                    namespace, start, count, name = found
+                    self.metal_parameter_bindings.setdefault(namespace, []).append(
+                        (start, start + max(count or 1, 1) - 1, name, None)
+                    )
 
     @contextmanager
     def metal_binding_tables_of(self, node):

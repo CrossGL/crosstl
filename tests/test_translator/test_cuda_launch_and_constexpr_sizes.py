@@ -67,10 +67,9 @@ def test_shared_memory_keeps_the_size_of_the_launch(tmp_path, target, suffix):
     _accepted(target, code)
 
 
-@pytest.mark.parametrize("target", ["metal", "directx", "opengl", "rust", "mojo"])
-def test_other_targets_refuse_the_unknown_size(tmp_path, target):
-    with pytest.raises(ValueError, match="unsized array '(base|held)'"):
-        _translate(tmp_path, LAUNCH_SIZED, target)
+@pytest.mark.parametrize("target", ["metal", "directx", "wgsl", "rust", "mojo"])
+def test_other_targets_take_the_memory_as_an_argument_or_size_it(tmp_path, target):
+    _accepted(target, _translate(tmp_path, LAUNCH_SIZED, target))
 
 
 @pytest.mark.parametrize(

@@ -18,11 +18,13 @@ from .CudaAst import (
     StructNode,
     TypeAliasNode,
 )
+from .CudaLexer import CudaLexer
 from .namespace_qualifiers import (
     parse_step_declarations,
     refuse_namespace_member_collisions,
     strip_namespace_qualifiers,
 )
+from .nested_records import name_anonymous_records, place_records
 from .parsing.aliases import CudaAliasMixin
 from .parsing.control_flow import CudaControlFlowMixin
 from .parsing.expressions import CudaExpressionMixin
@@ -37,6 +39,7 @@ from .parsing.statements import CudaStatementMixin
 from .parsing.struct_methods import CudaStructMethodMixin
 from .parsing.types import CudaTypeMixin
 from .parsing.variable_declarations import CudaVariableDeclarationMixin
+from .pragma_pack import PragmaPack
 
 
 class CudaParser(
@@ -382,12 +385,24 @@ class CudaParser(
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens, kind=lambda token: token[0], value=lambda token: token[1]
         )
+        tokens = name_anonymous_records(
+            tokens,
+            lambda token: token[1],
+            lambda text: CudaLexer(text).tokenize()[:-1],
+        )
+        tokens = place_records(
+            tokens,
+            lambda token: token[1],
+            lambda token, text: (token[0], text, *token[2:]),
+            lambda text: CudaLexer(text).tokenize()[:-1],
+        )
         tokens = mark_comparisons(
             tokens, lambda token: token[1], lambda token: ("LESS_EQUAL", *token[1:])
         )
         self.tokens = tokens
         self.current_index = 0
         self.current_token = tokens[0] if tokens else None
+        self.pragma_pack = PragmaPack()
         self.type_aliases = set()
         self.namespace_aliases = {}
         self.struct_names = self.collect_struct_names()
