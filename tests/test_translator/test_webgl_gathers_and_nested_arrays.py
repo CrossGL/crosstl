@@ -218,7 +218,8 @@ def test_names_of_the_program_are_not_taken(tmp_path):
     [
         "uniform samplerCubeArray s; void main() { c = textureGather(s, u); }",
         "uniform sampler2D s[2][2]; void main() { c = texture(s[1][0], u.xy); }",
-        "layout(location = 1) in float v[2][3]; void main() { c = vec4(v[1][2]); }",
+        "vec4 last(float w[2][3]) { return vec4(w[1][2]); }"
+        "layout(location = 1) in float v[2][3]; void main() { c = last(v); }",
     ],
 )
 def test_what_has_no_such_form_is_refused(tmp_path, body):
