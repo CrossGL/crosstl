@@ -33,6 +33,7 @@ from ..metadata_preconditions import (
 from ..semantics.buffer_references import is_buffer_reference
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..semantics.declared_types import declared_type_names
+from ..semantics.opengl_nonuniform_blocks import select_nonuniform_blocks
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
@@ -1212,6 +1213,8 @@ class OpenGLProgramStructureMixin:
         Raises the emitter's ``LOWERING_REFUSAL_TYPE`` listing every construct that has no faithful lowering.
         """
         end_guarded_recursion(ast)
+        if not self.glsl_es_target:
+            select_nonuniform_blocks(ast)
         self.glsl_tessellation_control_sources = program_control_sources(self, ast)
         with self.opengl_descriptor_set_plan_for(ast):
             return self.refusals.run(
