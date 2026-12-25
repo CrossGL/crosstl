@@ -113,10 +113,13 @@ _TYPE_DECLARATIONS = (
     re.compile(r"\btypedef\b[^;{}]*?\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*;"),
 )
 # An unqualified call: an identifier, not after ``.``, ``->`` or ``::``, optionally with explicit template arguments,
-# followed by an argument list.
+# followed by an argument list. Splitting plain calls from templated calls avoids scanning across ``<`` comparison
+# expressions in large generated shaders when no ``>(`` call site is present.
+_PLAIN_CALL = re.compile(r"(?<![\w.:])(?<!->)([A-Za-z_]\w*)[ \t]*\(")
+_HAS_TEMPLATED_CALL = re.compile(r">[ \t]*\(")
 _TEMPLATE_ARGS = r"<(?:[^<>()=;{}&|]|<(?:[^<>()=;{}&|]|<[^<>()=;{}&|]*>)*>)*>"
-_CALL = re.compile(
-    rf"(?<![\w.:])(?<!->)([A-Za-z_]\w*)([ \t]*{_TEMPLATE_ARGS})?[ \t]*\("
+_TEMPLATED_CALL = re.compile(
+    rf"(?<![\w.:])(?<!->)([A-Za-z_]\w*)([ \t]*{_TEMPLATE_ARGS})[ \t]*\("
 )
 # Words that may stand before a call at the start of a statement without making it a declaration.
 _STATEMENT_WORDS = frozenset(
@@ -158,13 +161,19 @@ def _declared_names(text, names):
     body = _PREPROCESSOR_LINE.sub("", text)
     for pattern in _TYPE_DECLARATIONS:
         declared.update(name for name in pattern.findall(body) if name in names)
-    for match in _CALL.finditer(body):
-        name = match.group(1)
-        if name not in names or name in declared:
-            continue
-        line_start = body.rfind("\n", 0, match.start()) + 1
-        if _is_declaration_prefix(body[line_start : match.start()]):
-            declared.add(name)
+    call_patterns = (
+        (_PLAIN_CALL, _TEMPLATED_CALL)
+        if _HAS_TEMPLATED_CALL.search(body)
+        else (_PLAIN_CALL,)
+    )
+    for call_pattern in call_patterns:
+        for match in call_pattern.finditer(body):
+            name = match.group(1)
+            if name not in names or name in declared:
+                continue
+            line_start = body.rfind("\n", 0, match.start()) + 1
+            if _is_declaration_prefix(body[line_start : match.start()]):
+                declared.add(name)
     return declared
 
 
@@ -189,13 +198,18 @@ def written_foreign_call_names(
     )
     called = {
         match.group(1)
-        for match in _CALL.finditer(body)
+        for match in _PLAIN_CALL.finditer(body)
         if match.group(1) in BUILTIN_FUNCTION_NAMES
         and match.group(1) not in callable_names
-        and not (
-            match.group(2) is not None and match.group(1) in templated_callable_names
-        )
     }
+    if _HAS_TEMPLATED_CALL.search(body):
+        called.update(
+            match.group(1)
+            for match in _TEMPLATED_CALL.finditer(body)
+            if match.group(1) in BUILTIN_FUNCTION_NAMES
+            and match.group(1) not in callable_names
+            and match.group(1) not in templated_callable_names
+        )
     if not called:
         return []
     return sorted(called - _declared_names(text, frozenset(called)))
