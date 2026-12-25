@@ -205,5 +205,5 @@ def test_a_value_that_changes_the_target_is_computed_first(tmp_path, target):
     case = "  int x = 7; x *= half_of(x); out[0] = x + int(u);"
     path.write_text(KERNEL.format(cases=case))
     code = crosstl.translate(str(path), target)
-    kept = "%cgl_compound_value_0 = OpVariable" if target == "vulkan" else None
+    kept = r'OpName %\w+ "cgl_compound_value_0"' if target == "vulkan" else None
     assert re.search(kept or r"\bcgl_compound_value_0\b[^;\n]*= half_of\(", code)
