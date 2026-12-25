@@ -367,8 +367,8 @@ def _vulkan_runtime():
     return None
 
 
-def _run(tmp_path, env, assembly, buffers):
-    """The contents of ``buffers`` after one invocation of the compute ``assembly``."""
+def _run(tmp_path, env, assembly, buffers, groups=1):
+    """The contents of ``buffers`` after ``groups`` workgroups of the compute ``assembly``."""
     source, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
     source.write_text(assembly)
     subprocess.run(["spirv-as", str(source), "-o", str(binary)], check=True)
@@ -381,7 +381,7 @@ def _run(tmp_path, env, assembly, buffers):
             env["CROSSTL_CONFORMANCE_VKRUN"],
             str(binary),
             entry,
-            *("1", "1", "1"),
+            *(str(groups), "1", "1"),
             *(f"{index}:inout:{path}" for index, path in enumerate(files)),
         ],
         capture_output=True,

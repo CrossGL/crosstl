@@ -136,6 +136,8 @@ class MetalFunctionDefinitionMixin:
         )
         code += body
         code += "    }\n\n"
+        if getattr(func, "is_deduced_conversion", False):
+            self.deduced_conversion_text[function_name] = code
         return code
 
     def render_function_parameters(self, func, stage_entry, output_name):

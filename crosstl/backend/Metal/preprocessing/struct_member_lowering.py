@@ -20,6 +20,7 @@ from ..integral_constant_locals import (
 from ..pending_receiver_structs import pending_receiver_struct_names
 from ..qualified_member_types import resolve_qualified_struct_member_types
 from ..static_member_constants import resolve_retained_static_member_owners
+from .conversion_operator_templates import expand_conversion_operator_templates
 from .support import (
     MetalStatelessGlobalElisionError,
     MetalStructMethodError,
@@ -146,6 +147,9 @@ class MetalStructMemberLoweringMixin:
         if split_code != code:
             # Every receiver of a declarator list now has its own declaration.
             return self._lower_struct_member_functions_impl(split_code)
+        converted = expand_conversion_operator_templates(self, code, structs)
+        if converted != code:
+            return self._lower_struct_member_functions_impl(converted)
         resolved_code = resolve_qualified_struct_member_types(
             self,
             code,

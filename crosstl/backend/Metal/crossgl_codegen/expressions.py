@@ -7,6 +7,8 @@ from ....translator.math_namespaces import (
 from ...comma_expressions import crossgl_comma_expression
 from ..aggregate_scalar_conversions import (
     refuse_aggregate_builtin_operation,
+    render_condition,
+    render_converted_operand,
     render_explicit_aggregate_scalar_conversion,
 )
 from ..array_members import import_array_member_call
@@ -644,12 +646,12 @@ class MetalExpressionMixin:
             matrix, element_index = cooperative_matrix_element
             self.register_cooperative_matrix_element_contract(matrix)
             matrix_text = self.generate_expression(matrix, is_main)
-            index_text = self.generate_expression(element_index, is_main)
+            index_text = self.generate_index(element_index, is_main)
             return f"cooperative_matrix_element({matrix_text}, {index_text})"
         matrix = matrix_columns_object(self, expr.array)
         if matrix is not None:
             matrix_text = self.generate_postfix_operand(matrix, is_main)
-            return f"{matrix_text}[{self.generate_expression(expr.index, is_main)}]"
+            return f"{matrix_text}[{self.generate_index(expr.index, is_main)}]"
         component_info = self.small_vector_index_info(expr)
         if component_info is not None:
             return self.generate_small_vector_component_read(
@@ -663,7 +665,7 @@ class MetalExpressionMixin:
             return self.generate_structured_buffer_load(expr, is_main)
         wide_vector = self.wide_vector_expression_info(expr.array)
         array = self.generate_postfix_operand(expr.array, is_main)
-        index = self.generate_expression(expr.index, is_main)
+        index = self.generate_index(expr.index, is_main)
         if wide_vector is not None:
             return f"{array}.lanes[{index}]"
         index = mark_non_uniform_resource_index(self, expr.array, expr.index, index)
@@ -679,6 +681,13 @@ class MetalExpressionMixin:
         )
         if free_operator_call is not None:
             return free_operator_call
+        converted = None
+        if expr.op == "!":
+            converted = render_condition(self, expr.operand, is_main)
+        elif expr.op in {"-", "+", "~"}:
+            converted = render_converted_operand(self, expr.operand, is_main)
+        if converted is not None:
+            return f"({expr.op}{converted})"
         if expr.op in {"++", "--"} and isinstance(expr.operand, ArrayAccessNode):
             component_update = self.generate_small_vector_component_update(
                 expr.operand, expr.op, postfix=False, is_main=is_main
@@ -704,7 +713,7 @@ class MetalExpressionMixin:
             component_info = self.small_vector_index_info(expr.operand)
             if component_info is not None:
                 array = self.generate_postfix_operand(expr.operand.array, is_main)
-                index = self.generate_expression(expr.operand.index, is_main)
+                index = self.generate_index(expr.operand.index, is_main)
                 operand = f"{array}[{index}]"
             else:
                 operand = self.generate_expression(expr.operand, is_main)
@@ -755,12 +764,14 @@ class MetalExpressionMixin:
                 getattr(expr, "source_location", None),
                 operation="?:",
             )
-        condition = self.generate_precedence_operand(
-            expr.condition,
-            self.conditional_precedence,
-            is_main,
-            parenthesize_equal=True,
-        )
+        condition = render_condition(self, expr.condition, is_main)
+        if condition is None:
+            condition = self.generate_precedence_operand(
+                expr.condition,
+                self.conditional_precedence,
+                is_main,
+                parenthesize_equal=True,
+            )
         true_expr = self.generate_expression(expr.true_expr, is_main)
         false_expr = self.generate_precedence_operand(
             expr.false_expr,
