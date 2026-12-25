@@ -95,8 +95,17 @@ def rename_function_shadows(program, target) -> None:
         ]
         if not here and not parameters:
             continue
-        renamer = _VariableRenamer(taken, lambda node, here=here: node.name in here)
+        # A type alias in a block is a declaration too, and a conversion to it is written as a call.
+        renamer = _VariableRenamer(
+            taken,
+            lambda node, here=here: not getattr(node, "is_type_alias", False)
+            and node.name in here,
+        )
         renames = {}
         for parameter in parameters:
-            renames[parameter.name] = parameter.name = renamer.fresh(parameter.name)
+            name = f"{function.name}_{parameter.name}"
+            if not shared or name in taken:
+                name = renamer.fresh(parameter.name)
+            taken.add(name)
+            renames[parameter.name] = parameter.name = name
         renamer.statements(function.body.statements or [], renames)

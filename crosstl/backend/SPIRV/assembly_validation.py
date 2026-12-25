@@ -183,16 +183,18 @@ def check_type_declaration_order(instructions):
 
 # The literal operands of each scalar, vector and matrix type declaration (SPIR-V specification, type-declaration
 # instructions), after the <id> operand that comes first: (count of leading <id> operands, then the values each
-# literal may take). Integer widths beyond 8, 16, 32 and 64 need SPV_INTEL_arbitrary_precision_integers, a vector of
-# more than 4 components needs the LongVectorEXT or Vector16 capability, and a matrix has 2, 3 or 4 columns. OpTypeFloat takes a width of
-# 16, 32 or 64, and one with a floating-point encoding operand, such as Float8E4M3EXT, may also be 8 bits wide.
+# literal may take). Integer widths beyond 8, 16, 32 and 64 need SPV_INTEL_arbitrary_precision_integers, a matrix has
+# 2, 3 or 4 columns, and a vector has 2, 3, 4, 8 or 16 components, or any other number with the capability
+# LongVectorEXT. OpTypeFloat takes a width of 16, 32 or 64, and one with a floating-point encoding operand, such as
+# Float8E4M3EXT, may also be 8 bits wide.
 _TYPE_LITERALS = {
     "OpTypeVoid": (0, ()),
     "OpTypeBool": (0, ()),
     "OpTypeInt": (0, ({8, 16, 32, 64}, {0, 1})),
-    "OpTypeVector": (1, (range(2, 1025),)),
+    "OpTypeVector": (1, ({2, 3, 4, 8, 16},)),
     "OpTypeMatrix": (1, ({2, 3, 4},)),
 }
+_LONG_VECTOR = (1, (range(2, 1025),))
 _FLOAT_WIDTHS = {1: {16, 32, 64}, 2: {8, 16, 32, 64}}
 
 
@@ -207,11 +209,13 @@ def _literal_number(text):
     return value if value >= 0 else None
 
 
-def _type_literals_valid(opcode, operands):
+def _type_literals_valid(opcode, operands, long_vectors):
     if opcode == "OpTypeFloat":
         widths = _FLOAT_WIDTHS.get(len(operands), ())
         return bool(widths) and _literal_number(operands[0]) in widths
     ids, allowed = _TYPE_LITERALS[opcode]
+    if opcode == "OpTypeVector" and long_vectors:
+        ids, allowed = _LONG_VECTOR
     if len(operands) != ids + len(allowed):
         return False
     return all(
@@ -224,10 +228,14 @@ def check_type_literal_operands(instructions):
 
     ``instructions`` holds ``(result_id, opcode, operands, line)`` for each instruction in module order.
     """
+    long_vectors = any(
+        opcode == "OpCapability" and "LongVectorEXT" in operands
+        for _result_id, opcode, operands, _line in instructions
+    )
     for _result_id, opcode, operands, line in instructions:
         if opcode != "OpTypeFloat" and opcode not in _TYPE_LITERALS:
             continue
-        if not _type_literals_valid(opcode, operands):
+        if not _type_literals_valid(opcode, operands, long_vectors):
             spelled = " ".join(str(operand) for operand in operands) or "no operands"
             raise SpirvInvalidModuleError(
                 f"{opcode} on line {line} has the operands {spelled}, which its grammar does not allow"
