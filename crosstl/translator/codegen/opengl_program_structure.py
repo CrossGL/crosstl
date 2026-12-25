@@ -78,6 +78,7 @@ from .glsl_compiler_stage_macros import open_guards_to_compiler_macros
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
 from .glsl_float_atomic_storage import FloatAtomicStorage
 from .glsl_framebuffer_fetch import write_framebuffer_fetch
+from .glsl_level_clamp_functions import with_level_clamp_functions
 from .glsl_nonuniform_extension import (
     guard_nonuniform_extension,
     write_nonuniform_branches,
@@ -1339,6 +1340,7 @@ class OpenGLProgramStructureMixin:
         then moves for the Vulkan compilation (:mod:`.glsl_vulkan_binding_classes`).
         """
         infer_untyped_global_types(self, ast)
+        self.glsl_level_clamp_calls = set()
         retry = self.software_subgroup_width is not None and has_subgroup_early_exits(
             ast, self.walk_ast
         )
@@ -1355,7 +1357,8 @@ class OpenGLProgramStructureMixin:
             except OpenGLSoftwareSubgroupError:
                 raise error from None
         code = with_distinct_vulkan_bindings(code, self.glsl_source_written_bindings())
-        return guard_nonuniform_extension(write_nonuniform_branches(code))
+        code = guard_nonuniform_extension(write_nonuniform_branches(code))
+        return with_level_clamp_functions(code, self.glsl_level_clamp_calls)
 
     def _generate_program_with_vulkan_forms(self, ast, target_stage, early_exits):
         """Render the program, again without each Vulkan resource form that a use outside it would break.
