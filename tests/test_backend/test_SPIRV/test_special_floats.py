@@ -63,6 +63,14 @@ def test_metal_names_them(tmp_path):
     assert " = INFINITY;" in metal and " = -INFINITY;" in metal and " = NAN;" in metal
 
 
+def test_opencl_names_them(tmp_path):
+    path = tmp_path / "shader.spvasm"
+    path.write_text(SOURCE)
+    opencl = crosstl.translate(str(path), "opencl", format_output=False)
+    for text in (" = INFINITY;", "-INFINITY", " = NAN;"):
+        assert text in opencl
+
+
 @pytest.mark.parametrize(
     "type_name,text,expected",
     [
