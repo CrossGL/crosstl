@@ -1,6 +1,7 @@
 """Reductions and scans over a workgroup whose size the host chooses, as OpenCL C kernels leave it to do."""
 
 import itertools
+import re
 
 import pytest
 
@@ -43,9 +44,13 @@ def expected(size, groups):
 def sized(code, target, size):
     """``code`` with the size that a pipeline gives it."""
     if target == "vulkan":
-        first = "%crossgl_workgroup_size_x = OpSpecConstant %uint "
-        assert first in code
-        return code.replace(first + "1", first + str(size))
+        # Without SPIRV-Tools the identifiers are numbers.
+        (name,) = re.findall(r"OpDecorate (%\w+) SpecId 0\b", code)
+        code, count = re.subn(
+            rf"({name} = OpSpecConstant %\w+) 1\b", rf"\1 {size}", code
+        )
+        assert count == 1
+        return code
     if target == "wgsl":
         for name, value in (("x", size), ("y", 1), ("z", 1)):
             declared = f"override crossgl_workgroup_size_{name}: u32"
