@@ -122,7 +122,11 @@ def test_interpolation_of_a_block_goes_to_its_members(tmp_path):
 @pytest.mark.parametrize(
     ("declaration", "body", "reason"),
     [
-        ("layout(location=0) in D { vec2 a; } d[2];", "c = d[1].a.xyxy;", "array of"),
+        (
+            "in D { layout(location=1) vec2 a; } d[2];",
+            "c = d[1].a.xyxy;",
+            "an array whose members have locations",
+        ),
         (
             "struct S { vec2 a; }; vec4 g(S t) { return t.a.xyxy; } layout(location=0) in S d;",
             "c = g(d);",

@@ -13,9 +13,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.structured_layouts import (
-    StructuredLayoutUnsupportedError,
-)
 
 METAL = """#include <metal_stdlib>
 using namespace metal;
@@ -73,14 +70,15 @@ def test_metal_member_is_written_at_its_msl_offset(tmp_path):
     assert "= asuint(2.0);" in code
 
 
-def test_misplaced_value_without_word_form_is_refused(tmp_path):
+def test_misplaced_boolean_is_read_from_its_byte(tmp_path):
     # MSL bool takes one byte, a structured buffer's takes four.
-    with pytest.raises(StructuredLayoutUnsupportedError, match="boolean"):
-        _metal(
-            tmp_path,
-            "struct T { float3 a; bool b; float c; };",
-            "outp[i] = items[i].c;",
-        )
+    code = _metal(
+        tmp_path,
+        "struct T { float3 a; bool b; float c; };",
+        "outp[i] = items[i].b ? items[i].c : 0.0;",
+    )
+    assert "RWStructuredBuffer<uint> items" in code
+    assert "& 255u) != 0u" in code
 
 
 def test_metal_layout_slang_already_gives_keeps_the_struct(tmp_path):

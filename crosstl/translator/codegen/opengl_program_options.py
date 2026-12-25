@@ -26,6 +26,7 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import OpenGLRefusal, TranslatorArgumentError
+from ..semantics.argument_conditions import argument_condition_names
 from ..semantics.mesh_primitive_inputs import reads_primitive_inputs
 from .apple_sdk_includes import is_apple_sdk_include
 from .array_utils import evaluate_literal_int_expression
@@ -262,6 +263,8 @@ class OpenGLProgramOptionMixin:
         referenced_names.difference_update(function_names)
         referenced_names.update(referenced_types)
         referenced_names |= entry_argument_names(ast, entry_function.name)
+        # The host specializes the constants in the conditions of the kernel's arguments by their numbers.
+        referenced_names |= argument_condition_names(entry_function)
 
         # GLSL keeps struct declarations, so their field types must remain available.
         structs = list(getattr(ast, "structs", []) or [])

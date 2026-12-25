@@ -113,7 +113,7 @@ def _compute_entries(program):
 
 def _attribute_key(attribute):
     arguments = tuple(
-        str(getattr(argument, "name", getattr(argument, "value", argument)))
+        str(getattr(argument, "name", None) or getattr(argument, "value", argument))
         for argument in getattr(attribute, "arguments", None) or []
     )
     return str(getattr(attribute, "name", "")), arguments

@@ -99,6 +99,8 @@ class _Function:
             if isinstance(holder, A.VariableNode):
                 self.locals[holder.name] = holder
                 declared[holder.name] += 1
+            elif isinstance(holder, A.ForInNode):
+                declared[holder.pattern] += 1
             for field, key in child_slot_list(holder):
                 child = get_child(holder, field, key)
                 if isinstance(child, A.IdentifierNode):

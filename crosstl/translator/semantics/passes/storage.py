@@ -11,6 +11,7 @@ from ..block_buffers import declare_blocks_as_buffers
 from ..block_increments import split_block_increments
 from ..block_tails import settle_std140_blocks, split_block_tails
 from ..block_words import lay_out_blocks_in_words
+from ..bool_storage import legalize_bool_storage
 from ..bound_uniform_values import declare_bound_uniform_values
 from ..buffer_strides import materialize_buffer_strides
 from ..constant_block_bytes import mark_narrow_references, read_constant_block_bytes
@@ -19,6 +20,7 @@ from ..constant_buffer_values import wrap_constant_buffer_values
 from ..constant_reference_buffers import declare_constant_references_as_buffers
 from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
+from ..function_table_calls import refuse_function_table_calls
 from ..glsl_buffer_array_parameters import bind_buffer_array_parameters
 from ..member_array_arguments import pass_member_arrays_by_value
 from ..member_placements import refuse_unplaced_member_offsets
@@ -96,6 +98,9 @@ def _lay_out_structures(program, source, target):
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    if report.target in {"rust", "opencl"}:
+        # Their structures hold the bytes, so that the layout passes below compare those.
+        legalize_bool_storage(program, report.source, report.target)
     normalize_spirv_storage_blocks(program, report.source, report.target)
     lay_out_blocks_in_words(program, report.target)
     wrap_array_elements(program, report.target)
@@ -123,6 +128,7 @@ def run(program, report, entry_point=None) -> None:
     hoist_constant_reference_layouts(program, report.target)
     read_constant_block_bytes(program, report.target, report.source)
     refuse_unplaced_packed_members(program, report.target)
+    refuse_function_table_calls(program, report.target)
     hoist_array_constructors(program, report.target)
     copy_written_array_parameters(program, report.target)
     copy_written_stage_inputs(program, report.target)

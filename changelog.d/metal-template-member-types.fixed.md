@@ -1,0 +1,2 @@
+- Metal templates whose members have a type of another template (`typename Fragment<T, 8>::vector parts[N];`) no longer fail with an undeclared type, and such types, `vec<float, 2>` beside `float2` and members of members choose the right overload.
+- GLSL output keeps a value parameter apart from a buffer of the same name.

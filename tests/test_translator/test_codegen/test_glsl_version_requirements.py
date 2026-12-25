@@ -445,15 +445,14 @@ def test_es_enables_the_noperspective_extension():
     assert "noperspective" in code
 
 
-def test_webgl_refuses_noperspective_qualifier():
-    with pytest.raises(WebGLLoweringRefused) as raised:
-        generate(
-            NOPERSPECTIVE_SHADER.format(version=""),
-            "fragment",
-            codegen=WebGLCodeGen,
-        )
+def test_webgl_enables_the_noperspective_extension():
+    code = generate(
+        NOPERSPECTIVE_SHADER.format(version=""), "fragment", codegen=WebGLCodeGen
+    )
 
-    assert "the 'noperspective' qualifier requires" in str(raised.value)
+    assert code.startswith("#version 300 es\n")
+    assert "#extension GL_NV_shader_noperspective_interpolation : require" in code
+    assert "noperspective" in code
 
 
 def test_desktop_keeps_noperspective_qualifier(tmp_path):
@@ -537,18 +536,14 @@ def test_early_fragment_tests_raises_version(tmp_path, version, emitted):
     compile_with_glslang(tmp_path, code, "frag")
 
 
-def test_webgl_refuses_early_fragment_tests():
-    with pytest.raises(WebGLLoweringRefused) as raised:
-        generate(
-            EARLY_FRAGMENT_TESTS_SHADER.format(version=""),
-            "fragment",
-            codegen=WebGLCodeGen,
-        )
-
-    assert (
-        "GLSL version requirement: layout(early_fragment_tests) requires GLSL ES 3.10; "
-        "the target is #version 300 es" in str(raised.value)
+def test_webgl_leaves_out_early_fragment_tests():
+    # Nothing in this shader shows when the tests ran; test_glsl_es_stage_arrays.py has those that are refused.
+    code = generate(
+        EARLY_FRAGMENT_TESTS_SHADER.format(version=""), "fragment", codegen=WebGLCodeGen
     )
+
+    assert code.startswith("#version 300 es\n")
+    assert "early_fragment_tests" not in code
 
 
 def test_early_fragment_tests_extension_and_identifiers():

@@ -49,8 +49,10 @@ from .translator.semantics.rule_pragmas import rule_pragma
 from .translator.semantics.subgroup_matrices import keep_native_matrices
 from .translator.semantics.word_view_fallback import (
     generate_or_view_words,
+    import_or_view_words,
     request_word_views,
 )
+from .translator.semantics.written_stage_inputs import copy_written_uniform_arguments
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     SOURCE_REGISTRY,
@@ -443,6 +445,8 @@ def _target_program(
         if not cgl_spec:
             raise ValueError("CrossGL parser not available for intermediate step")
         cgl_ast = cgl_spec.parse(intermediate_code)
+        if source_spec.name == "hip":
+            copy_written_uniform_arguments(cgl_ast)
         if source_spec.name == "opencl" and normalized_backend != "webgl":
             cgl_ast = normalize_opencl_intermediate_for_target(
                 cgl_ast, normalized_backend
@@ -550,7 +554,7 @@ def _translate_with_codegen(
         narrow_buffer_layout=narrow_buffer_layout,
     )
     check_index_ranges(index_ranges)
-    target = import_target()
+    target = import_or_view_words(import_target)
     target.index_ranges = index_ranges
     codegen = None
     if target.code is not None:
@@ -601,7 +605,7 @@ def translate_entries(
             word_views=word_views,
         )
     )
-    target = import_target()
+    target = import_or_view_words(import_target)
     copies = callable(
         getattr(get_codegen(target.requested_backend), "entry_scoped_ast", None)
     )

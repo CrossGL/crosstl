@@ -7,6 +7,7 @@ from ..atomic_fences import lower_atomic_fences
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from ..atomic_operand_types import convert_atomic_operands
 from ..atomic_subtraction import lower_atomic_subtraction
+from ..bfloat16_math import compute_bfloat16_math
 from ..bfloat16_values import lower_bfloat16_values
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
@@ -22,6 +23,7 @@ from ..generic_deduction import write_generic_arguments
 from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
 from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
+from ..host_enums import place_host_enums
 from ..initializer_shapes import refuse_initializer_shape_mismatches
 from ..integer_dots import lower_integer_dots
 from ..local_references import lower_local_references
@@ -51,6 +53,7 @@ from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
 from ..weak_compare_exchange import lower_weak_compare_exchange
+from ..workgroup_initializers import settle_workgroup_initializers
 from ..zero_structures import shorten_zero_structures
 
 __all__ = ["run"]
@@ -60,6 +63,7 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_numeric_traits(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
+    settle_workgroup_initializers(program, report.source, report.target)
     shorten_zero_structures(program, report.target)
     lower_match_statements(program, report.target)
     drop_unused_templates(program, report.target)
@@ -70,6 +74,7 @@ def run(program, report, entry_point=None) -> None:
     write_glsl_conversions(program, report.source, report.target)
     lower_composed_functions(program, report.target)
     lower_bfloat16_values(program, report.target)
+    compute_bfloat16_math(program, report.target)
     # The helpers these calls become have declared result types, which the conversions read.
     lower_hlsl_intrinsics(program, report.target)
     write_vector_conversions(program, report.source, report.target)
@@ -82,6 +87,7 @@ def run(program, report, entry_point=None) -> None:
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
+    place_host_enums(program, report.target)
     lower_enum_values(program, report.target)
     lower_local_references(program, report.target)
     split_union_word_views(program, report.target)

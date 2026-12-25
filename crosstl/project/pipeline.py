@@ -53,6 +53,7 @@ from crosstl.backend.Metal.class_scope_calls import (
     with_class_scope_spans,
 )
 from crosstl.backend.Metal.concrete_qualified_aliases import (
+    resolve_concrete_qualified_type_aliases,
     resolve_instance_qualified_type_aliases,
 )
 from crosstl.backend.Metal.declarator_lists import declarator_statements
@@ -23155,6 +23156,7 @@ def _project_template_materialization_for_artifact(
         work_budget=explicit_work_budget,
         allow_partial_object_specializations=True,
     )
+    materialized = resolve_concrete_qualified_type_aliases(preprocessor, materialized)
     materialized = preprocessor._evaluate_static_assertions(materialized)
     materialized = preprocessor._materialize_free_operator_overloads(materialized)
     materialized = preprocessor._elide_stateless_compile_time_globals(materialized)

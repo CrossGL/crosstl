@@ -42,7 +42,7 @@ from .hub_types import call_name
 from .rewrite import clone
 from .scoped_walk import ScopedWalker
 
-__all__ = ["lower_es_level_clamps"]
+__all__ = ["level_statements", "lower_es_level_clamps"]
 
 _MARK = "glsl_es_level_clamps"
 _NAME = "cgl_clamp_level"
@@ -107,6 +107,46 @@ def _offset_text(node, lanes):
     return f"ivec{lanes}({', '.join(map(str, numbers))})"
 
 
+def level_statements(shape, lanes, varying, query, gradient, bias) -> str:
+    """The statements that compute the ``level`` of ``place``, and its derivatives ``right`` and ``below``.
+
+    With ``gradient`` the derivatives are parameters. ``query`` holds the texture operands of a level query, and
+    ``bias`` tells whether there is one to add.
+    """
+    vector = f"vec{varying}" if varying > 1 else "float"
+    moving = "place" if lanes == varying else f"place.{'xyz'[:varying]}"
+    if gradient:
+        size = "textureSize(image, 0)"
+        if shape == "Cube":
+            lines = [
+                f"float size = float({size}.x);",
+                cube_texel_derivatives("right", "below").rstrip("\n"),
+            ]
+        else:
+            size += ".xy" if shape == "2DArray" else ""
+            lines = [
+                f"{vector} size = {vector}({size});",
+                f"{vector} across = right * size;",
+                f"{vector} down = below * size;",
+            ]
+        lines.append(
+            "float level = 0.5 * log2(max(max(dot(across, across), dot(down, down)), 1e-36));"
+        )
+    else:
+        lines = [
+            f"{vector} right = dFdx({moving});",
+            f"{vector} below = dFdy({moving});",
+            f"float level = textureQueryLod({query}, {moving}).y;",
+        ]
+    if bias:
+        lines += [
+            "level += bias;",
+            "right *= exp2(bias);",
+            "below *= exp2(bias);",
+        ]
+    return "\n".join(lines) + "\n"
+
+
 def _source(name, texture, sampler, lanes, varying, form, bias, offset):
     """The function that samples ``texture``, with a separate ``sampler`` unless it is ``None``."""
     prefix, shape = _shape(texture)
@@ -126,46 +166,16 @@ def _source(name, texture, sampler, lanes, varying, form, bias, offset):
     parameters.append("float least")
     if bias:
         parameters.append("float bias")
-    moving = "place" if lanes == varying else f"place.{'xyz'[:varying]}"
-    lines = []
-    if form.gradient:
-        size = "textureSize(image, 0)"
-        if shape == "Cube":
-            lines += [
-                f"float size = float({size}.x);",
-                cube_texel_derivatives("right", "below"),
-            ]
-        else:
-            size += ".xy" if shape == "2DArray" else ""
-            lines += [
-                f"{vector} size = {vector}({size});",
-                f"{vector} across = right * size;",
-                f"{vector} down = below * size;",
-            ]
-        lines += [
-            "float level = 0.5 * log2(max(max(dot(across, across), dot(down, down)), 1e-36));",
-        ]
-    else:
-        query = "image, state" if sampler is not None else "image"
-        lines += [
-            f"{vector} right = dFdx({moving});",
-            f"{vector} below = dFdy({moving});",
-            f"float level = textureQueryLod({query}, {moving}).y;",
-        ]
-    if bias:
-        lines += [
-            "level += bias;",
-            "right *= exp2(bias);",
-            "below *= exp2(bias);",
-        ]
+    query = "image, state" if sampler is not None else "image"
+    lines = level_statements(shape, lanes, varying, query, form.gradient, bias)
     operation = "textureCompare" if form.compare else "texture"
     tail = "Offset" if form.offset else ""
     last = f", {offset}" if form.offset else ""
     result = "float" if form.compare else f"{prefix}vec4"
     return (
         f"{result} {name}({', '.join(parameters)}) {{\n"
-        + "\n".join(lines)
-        + "\nif (least <= 0.0 || level - 4.0 >= least) {\n"
+        + lines
+        + "if (least <= 0.0 || level - 4.0 >= least) {\n"
         f"return {operation}Grad{tail}({operands}, right, below{last});\n}}\n"
         f"return {operation}Lod{tail}({operands}, max(level, least){last});\n}}"
     )

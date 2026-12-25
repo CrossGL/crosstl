@@ -157,8 +157,15 @@ def argument_binds_parameter(
 
     ``declared_type`` and ``argument_type`` are the normalized spellings the
     overload comparison uses; ``parameter_type`` keeps the parameter's
-    qualifiers so that a ``const`` reference can be told apart.
+    qualifiers so that a ``const`` reference can be told apart. ``vec<float, 2>``
+    and ``float2`` are one type, and so are ``Fragment_float::vector`` and the type that
+    this member alias names.
     """
+    declared_type = pre._canonical_metal_vector_spelling(declared_type)
+    argument_type = pre._canonical_metal_vector_spelling(
+        resolve_qualified_aliases(pre, argument_type, structs_by_name or {})
+        or argument_type
+    )
     if declared_type == argument_type:
         return True
     referenced, reference = _split_reference(declared_type)

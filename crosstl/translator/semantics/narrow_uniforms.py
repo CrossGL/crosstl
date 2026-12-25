@@ -10,6 +10,10 @@ each read of a member from the words at the offsets the block's own rules give i
     uniform U { float16_t a; float16_t b; vec3 c; }     cbuffer U { uvec4 U_words[2]; }
     ... b ... c                                         ... float16_t(unpackHalf2x16(U_words[0].x >> 16u).x)
 
+rust-gpu checks a uniform block by the rules of Vulkan 1.3 section 15.6.4, where a structure or an array starts at a
+multiple of 16 bytes and the next member starts at one as well. A block in C's layout breaks them, so Rust output reads
+such a block from words too, whatever its members are.
+
 A Metal constant structure is read by :mod:`.constant_block_bytes`, and storage buffers keep the layout the runtime
 binding manifest reports (:mod:`.narrow_storage`).
 """
@@ -26,6 +30,7 @@ from ..codegen.buffer_member_layout import (
     member_is_row_major,
 )
 from ..codegen.glsl_block_layout import (
+    METAL_LAYOUT,
     STD140_LAYOUT,
     STD430_LAYOUT,
     block_matrix_vector_stride,
@@ -39,6 +44,7 @@ from ..codegen.glsl_block_layout import (
 )
 from ..codegen.glsl_hlsl_cbuffer import layout_scalar_offsets
 from ..codegen.hlsl_buffer_layout import (
+    BYTE_BOOL,
     HLSL_CBUFFER_LAYOUT,
     NARROW_SCALARS,
     HlslLayoutError,
@@ -48,6 +54,7 @@ from ..codegen.hlsl_buffer_layout import (
     oriented_matrix_type,
     scalar_type,
     vector_type,
+    with_byte_booleans,
 )
 from ..codegen.push_constant_blocks import is_push_constant
 from .compute_entry_values import _global_names, _unique
@@ -59,7 +66,9 @@ from .scoped_walk import ScopedWalker, program_stages
 
 __all__ = ["TARGETS", "read_narrow_uniforms"]
 
-TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
+TARGETS = frozenset({"rust", "slang", "spirv", "vulkan", "wgsl"})
+# Targets whose generators refuse a constant block with a one-byte ``bool``.
+_WITHOUT_BYTE_BOOLS = frozenset({"rust", "slang", "wgsl"})
 # Sources whose 16-bit uniform members Slang declares as they are.
 _SLANG_SPELLS = frozenset({"slang", "hlsl", "directx"})
 _NARROW = {name: kind_bits for kind_bits, name in NARROW_SCALARS.items()}
@@ -74,6 +83,7 @@ _SCALAR_NAMES = {
 }
 _VECTOR_NAMES = {
     "bool": "bvec",
+    BYTE_BOOL: "bvec",
     "int": "ivec",
     "uint": "uvec",
     "float": "vec",
@@ -160,7 +170,50 @@ def _is_narrow(layout_type):
         return _is_narrow(layout_type.element)
     if layout_type.kind == "struct":
         return any(_is_narrow(member) for _name, member in layout_type.members)
-    return layout_type.scalar in _NARROW
+    return layout_type.scalar in _NARROW or layout_type.scalar == BYTE_BOOL
+
+
+def _stored(layout_type, layout, target):
+    """``layout_type`` as ``layout`` stores it, or ``None`` where the generator of ``target`` reads it by itself.
+
+    A ``bool`` takes one byte in MSL's layout. SPIR-V output reads such a flag itself where it is the only narrow value.
+    """
+    narrow = _is_narrow(layout_type)
+    if layout == METAL_LAYOUT and (narrow or target in _WITHOUT_BYTE_BOOLS):
+        layout_type = with_byte_booleans(layout_type) or layout_type
+    if narrow or _is_narrow(layout_type):
+        return layout_type
+    if (
+        target == "rust"
+        and layout == METAL_LAYOUT
+        and _breaks_uniform_rules(layout_type)
+    ):
+        return layout_type
+    return None
+
+
+def _breaks_uniform_rules(layout_type, start=0):
+    """Whether a structure or an array inside ``layout_type``, in MSL's layout, is not at a multiple of 16 bytes."""
+    placements, _size = layout_struct_placements(layout_type, METAL_LAYOUT)
+    free = 0  # The first byte that the member before leaves to the next one.
+    for placement in placements:
+        offset, inner = start + placement.offset, placement.layout_type
+        if offset < free:
+            return True
+        while inner.kind == "array":
+            if offset % 16 or layout_array_stride(inner, METAL_LAYOUT) % 16:
+                return True
+            inner = inner.element
+        if inner.kind == "struct" and (
+            offset % 16 or _breaks_uniform_rules(inner, offset)
+        ):
+            return True
+        if placement.layout_type.kind in ("array", "struct"):
+            end = max(
+                layout_scalar_offsets(placement.layout_type, METAL_LAYOUT, offset)
+            )
+            free = (end // 16 + 1) * 16
+    return False
 
 
 def _spells_relaxed(type_node, structs, seen=()):
@@ -243,6 +296,10 @@ class _Reader:
             return call("int", [word])
         if scalar == "float":
             return call("uintBitsToFloat", [word])
+        if scalar == BYTE_BOOL:
+            if getattr(shift, "value", None) != 0:
+                word = A.BinaryOpNode(word, ">>", shift)
+            return A.BinaryOpNode(A.BinaryOpNode(word, "&", _uint(255)), "!=", _uint(0))
         if scalar == "bool":
             return A.BinaryOpNode(word, "!=", _uint(0))
         high, _shift = self.word(place, byte + 4)
@@ -462,7 +519,7 @@ def _without_layout(attributes):
     ]
 
 
-def _read_block(node, reader, taken):
+def _read_block(node, reader, taken, target):
     """Declare the block ``node`` as words, and return its members' places, or ``None`` to leave it alone."""
     layout = _rules(node)
 
@@ -470,7 +527,8 @@ def _read_block(node, reader, taken):
         layout_type = crossgl_struct_layout_type(
             node.name, _members(node), reader.struct_members, (node.name,)
         )
-        if not _is_narrow(layout_type):
+        layout_type = _stored(layout_type, layout, target)
+        if layout_type is None:
             return None
         if layout == HLSL_CBUFFER_LAYOUT:
             placements, _size = cbuffer_struct_placements(layout_type)
@@ -499,7 +557,7 @@ def _read_block(node, reader, taken):
     return places
 
 
-def _read_constant_buffer(node, reader, taken, program):
+def _read_constant_buffer(node, reader, taken, program, target):
     """:func:`_read_block` for ``ConstantBuffer<T> node`` or an array of them, whose words are in a structure."""
     declared = node.var_type
     several = isinstance(declared, A.ArrayType)
@@ -511,7 +569,8 @@ def _read_constant_buffer(node, reader, taken, program):
         layout_type = crossgl_type_node_layout_type(
             _layout_ready(held), reader.struct_members
         )
-        if not _is_narrow(layout_type):
+        layout_type = _stored(layout_type, layout, target)
+        if layout_type is None:
             return None
         end = _last_byte(layout_type, layout)
     except HlslLayoutError:
@@ -560,7 +619,7 @@ def read_narrow_uniforms(program, target, source="") -> int:
             and _rules(block) == STD430_LAYOUT
         ):
             continue  # slangc's own layout of a push constant
-        places = _read_block(block, reader, taken)
+        places = _read_block(block, reader, taken, target)
         if places is not None:
             members.update(places)
             count += 1
@@ -569,7 +628,7 @@ def read_narrow_uniforms(program, target, source="") -> int:
             variable.var_type, structs
         ):
             continue
-        places = _read_constant_buffer(variable, reader, taken, program)
+        places = _read_constant_buffer(variable, reader, taken, program, target)
         if places is not None:
             members.update(places)
             count += 1
