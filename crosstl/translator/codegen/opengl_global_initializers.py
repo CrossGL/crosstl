@@ -1129,6 +1129,8 @@ class OpenGLGlobalInitializerMixin:
                 add("rayPayloadInEXT")
             elif normalized in {"hitattribute", "hitattributeext"}:
                 add("hitAttributeEXT")
+            elif normalized == "hitobjectattributeext":
+                add("hitObjectAttributeEXT")
             elif normalized in {"callabledata", "callabledataext"}:
                 add("callableDataEXT")
             elif normalized in {"callabledatain", "callabledatainext"}:
@@ -1184,6 +1186,7 @@ class OpenGLGlobalInitializerMixin:
             "hitAttributeEXT": 19,
             "callableDataEXT": 20,
             "callableDataInEXT": 21,
+            "hitObjectAttributeEXT": 22,
         }
         emitted.sort(key=lambda qualifier: order.get(qualifier, len(order)))
         return " ".join(emitted)

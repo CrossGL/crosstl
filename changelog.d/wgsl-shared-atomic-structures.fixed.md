@@ -1,0 +1,2 @@
+- WGSL output gives a buffer with atomic updates a copy of its structure, so a read-only buffer, a local or a parameter can have the same structure. Such programs, like a GPU hash table and its list of new entries, were refused.
+- `mix` and `smoothstep` of plain numbers have a type in WGSL output. naga refused them.

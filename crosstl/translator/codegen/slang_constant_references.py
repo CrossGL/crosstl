@@ -16,7 +16,7 @@ from ..ast import AssignmentNode, FunctionCallNode, IdentifierNode, ReferenceTyp
 
 __all__ = [
     "slang_constant_reference_operand",
-    "slang_switch_operand",
+    "slang_constant_value",
     "slang_constant_reference_parameter",
 ]
 
@@ -58,8 +58,11 @@ def slang_constant_reference_operand(codegen, node):
     return converted
 
 
-def slang_switch_operand(codegen, node, expression):
-    """``expression``, the text of ``node``, as the operand of a ``switch``: slangc does not read a constant buffer there."""
+def slang_constant_value(codegen, node, expression):
+    """``expression``, the text of ``node``, as the operand of a ``switch`` or of ``?:``.
+
+    slangc does not read a constant buffer in a ``switch``, and takes ``n < C ? n : C`` for a one-component vector.
+    """
     if isinstance(node, IdentifierNode):
         value_type = codegen.slang_constant_references.get(node.name)
         if value_type is not None:

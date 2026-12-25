@@ -45,7 +45,10 @@ _POINTER_READERS = _POINTER_DERIVATIONS | {
     "OpAtomicLoad",
     "OpCooperativeMatrixLoadKHR",
     "OpCooperativeMatrixLoadNV",
+    "OpCooperativeVectorLoadNV",
 }
+# Reads of a ray query or a hit object, whose pointer is their first operand.
+_OBJECT_READS = ("OpRayQueryGet", "OpHitObjectGet", "OpHitObjectIs")
 _READ_OPCODES = frozenset({"OpLoad", "OpImageRead", "OpImageSparseRead"})
 _EFFECT_OPCODES = frozenset(
     {
@@ -55,6 +58,7 @@ _EFFECT_OPCODES = frozenset(
         "OpReadClockKHR",
         "OpCooperativeMatrixLoadKHR",
         "OpCooperativeMatrixLoadNV",
+        "OpCooperativeVectorLoadNV",
     }
 )
 # A fragment interlock bounds a critical section: device and image reads must not move into or out of it.
@@ -201,7 +205,7 @@ class _Module:
     def read_root(self, opcode, operands):
         if opcode in {"OpImageRead", "OpImageSparseRead"}:
             return IMAGE
-        if opcode.startswith("OpRayQueryGet") or opcode in _READ_OPCODES:
+        if opcode.startswith(_OBJECT_READS) or opcode in _READ_OPCODES:
             return self.root(operands[1]) if len(operands) >= 2 else UNKNOWN
         return None
 
@@ -319,7 +323,7 @@ def _value_kind(opcode, result_type_id, types):
         return "effect"
     if _is_convergent(opcode):
         return "convergent"
-    if opcode in _READ_OPCODES or opcode.startswith("OpRayQueryGet"):
+    if opcode in _READ_OPCODES or opcode.startswith(_OBJECT_READS):
         return "read"
     return "pure"
 

@@ -1,7 +1,7 @@
 """bfloat16 values on targets without the type: 16-bit words that hold the value, computed on in binary32.
 
 A bfloat16 is the upper half of a binary32 value: a sign, eight exponent and seven fraction bits. CUDA, HIP, OpenCL C,
-Rust and Mojo have no such type that every compiler of theirs takes, so :func:`lower_bfloat16_values`
+Rust, Mojo and Slang have no such type that every compiler or device of theirs takes, so :func:`lower_bfloat16_values`
 gives each bfloat16 variable, member, parameter and buffer element an unsigned 16-bit integer, which keeps the layout
 of the program's memory, and writes each operation on the values it stands for:
 
@@ -14,8 +14,7 @@ of the program's memory, and writes each operation on the values it stands for:
 - a comparison compares the binary32 values, and a copy, a selection or a bit cast moves the word.
 
 An operation whose rounding the pass does not know, such as a subgroup sum, raises
-:class:`Bfloat16UnsupportedError`. A type the pass does not reach, such as a matrix, keeps its name, which the target's
-own type check refuses.
+:class:`Bfloat16UnsupportedError`. Matrices are arrays of vectors by then (:mod:`.integer_matrices`).
 """
 
 from __future__ import annotations
@@ -59,7 +58,7 @@ __all__ = [
     "mentions_bfloat16",
 ]
 
-BFLOAT16_WORD_TARGETS = frozenset({"cuda", "hip", "opencl", "rust", "mojo"})
+BFLOAT16_WORD_TARGETS = frozenset({"cuda", "hip", "opencl", "rust", "mojo", "slang"})
 _MARK = "cgl_bfloat16"
 _NUMBER = "cgl_bfloat16_number"
 _WORD = HubType("u", 16)
@@ -81,6 +80,8 @@ _RELATIONS = {
     "notEqual",
 }
 _MATH = _EXACT - {"select"} | _ROUNDED | {"sqrt", "fma", "mad", "fmod"}
+# The functions that no generator writes for bfloat16 operands: :mod:`.portable_math` needs a type it knows.
+_PORTABLE = frozenset({"copysign", "fdim", "sinpi", "cospi", "tanpi"})
 # The C library functions whose ``float`` form has a name of its own: ``erff``, ``lgammaf``.
 _LIBRARY = _ROUNDED | {
     "erf",
@@ -608,17 +609,22 @@ class _Lowering:
         if len(callees) < 2:
             return callees
 
-        def takes(function):
+        def takes(function, converting):
             for parameter, argument in zip(function.parameters or [], node.arguments):
                 declared = parameter_type(parameter)
                 if self.lanes(argument) != _lanes_of(declared):
                     return False
                 given, wanted = self.scope.infer(argument), type_from_node(declared)
-                if given is not None and wanted is not None and given != wanted:
+                if given is None or wanted is None or given == wanted:
+                    continue
+                if not converting or given.lanes != wanted.lanes:
                     return False
             return True
 
-        return [item for item in callees if takes(item)]
+        # A literal ``2`` for a ``ushort`` converts, which is worse than an overload that takes an ``int``.
+        return [item for item in callees if takes(item, False)] or [
+            item for item in callees if takes(item, True)
+        ]
 
     def infer(self, expr):
         """The type of a value that is not a bfloat16, also of a call of an overload or a C library function."""
@@ -744,6 +750,8 @@ class _Lowering:
         if isinstance(node, A.TernaryOpNode):
             arms = [self.lanes(node.true_expr), self.lanes(node.false_expr)]
             if any(arms) and not all(arms):
+                if self.selects_literal(node, arms):
+                    return node
                 for field, given in zip(("true_expr", "false_expr"), arms):
                     other = node.false_expr if field == "true_expr" else node.true_expr
                     if given and self.integral(other):
@@ -768,6 +776,17 @@ class _Lowering:
         if name in _MOVES and given[0] and not any(given[1:]):
             return _marked(node, given[0])
         self.refuse(f"'{name}'", node)
+
+    def selects_literal(self, node, arms):
+        """Whether one arm of ``x < 0 ? 0 : x`` is an integer literal, which becomes a bfloat16 here as in Metal."""
+        field = "false_expr" if arms[0] else "true_expr"
+        other = getattr(node, field)
+        value = other.operand if isinstance(other, A.UnaryOpNode) else other
+        if not isinstance(value, A.LiteralNode) or type(value.value) is not int:
+            return False
+        lanes = arms[0] or arms[1]
+        set_child(node, field, None, self.word(other, lanes))
+        return True
 
     def integral(self, expr):
         hub = self.infer(expr)
@@ -869,7 +888,7 @@ class _Lowering:
             for index in range(len(arguments)):
                 set_child(node, "arguments", index, self.number(arguments[index]))
             return node
-        if name not in _MATH:
+        if name not in _MATH and name not in _PORTABLE:
             self.refuse(f"'{name}'", node)
         return self.math(node, name, arguments, given)
 
