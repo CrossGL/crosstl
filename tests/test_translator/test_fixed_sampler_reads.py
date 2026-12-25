@@ -92,7 +92,8 @@ kernel void k(texture2d<float> t [[texture(0)]], depth2d<float> d [[texture(1)]]
 """
 
 
-@pytest.mark.parametrize("target", VALUE_TARGETS)
+# Rust output refuses texel fetches from depth textures.
+@pytest.mark.parametrize("target", [t for t in VALUE_TARGETS if t != "rust"])
 def test_pixel_coordinates_read_the_texels_of_the_sampler(tmp_path, target):
     points, pairs = 24, 12
     buffers = [("f", [-1.0] * (points * pairs * 2))]

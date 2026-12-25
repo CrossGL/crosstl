@@ -358,10 +358,21 @@ def test_gles_keeps_version_first_above_the_fixed_sampler_record(tmp_path):
 
 
 def test_webgl_binds_a_sampler_without_a_border(tmp_path):
+    border = "mip_filter::linear, address::clamp_to_border"
     with pytest.raises(FixedSamplerStateUnsupportedError, match="address no border"):
-        _translate(tmp_path, SAMPLERS, "webgl")
-    source = SAMPLERS.replace("clamp_to_border", "clamp_to_edge")
-    webgl = _translate(tmp_path, source, "webgl")
+        source = SAMPLERS.replace(
+            "compare_func::less, address::clamp_to_border", border
+        )
+        _translate(
+            tmp_path,
+            source.replace(
+                "sample_compare(compare, in.uv, 0.5)", "sample(compare, in.uv)"
+            ),
+            "webgl",
+        )
+    # The comparison reads one texel of level 0, or the border's value, so it needs no sampler with a border.
+    webgl = _translate(tmp_path, SAMPLERS, "webgl")
+    assert re.search(r"texelFetch\(\s*depth,", webgl)
     states = {
         uniform["uniform"]: record["state"]
         for record in parse_fixed_sampler_contract(webgl)
