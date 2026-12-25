@@ -182,8 +182,8 @@ def _translate(tmp_path, language, declarations, body, target):
     return crosstl.translate(str(path), backend=target, format_output=False)
 
 
-# Rust output cannot test a pointer for null, or borrow a structure that another argument reads.
-_REFUSED_IN_RUST = {"null at first", "nested structures"}
+# Rust output cannot borrow a structure that another argument reads.
+_REFUSED_IN_RUST = {"nested structures"}
 
 
 @pytest.mark.parametrize("target", ["slang", "wgsl", "rust", "directx", "opengl"])
