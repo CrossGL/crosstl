@@ -701,7 +701,7 @@ class HipToCrossGLConverter(
         lower_lambdas(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
-        fold_record_sizes(ast_node, TypeReader(ast_node))
+        fold_record_sizes(ast_node, TypeReader(ast_node), self.SOURCE_LANGUAGE_NAME)
         lower_structured_bindings(
             ast_node, TypeReader(ast_node), self.refuse_import, "HIP"
         )

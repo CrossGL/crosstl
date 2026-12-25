@@ -53,6 +53,12 @@ _EXTENTS = re.compile(r"((?:\s*\[[^\[\]]*\])+)\s*$")
 _ELEMENT = re.compile(r"\s*([A-Za-z_]\w*)((?:\s*\[[^\[\]]*\])+)\s*")
 
 
+_OPENCL_SCALARS = {"uchar": 1, "ushort": 2, "uint": 4, "ulong": 8}
+_OPENCL_VECTOR = re.compile(
+    r"(?:cgl_)?(u?char|u?short|u?int|u?long|float|double|half)(2|3|4|8|16)"
+)
+
+
 def _round(value, alignment):
     return -(-value // alignment) * alignment
 
@@ -63,7 +69,8 @@ class Layouts:
     ``bit_places`` maps the ``id`` of each bit-field of the structures measured to its first bit and its width.
     """
 
-    def __init__(self, program):
+    def __init__(self, program, language="CUDA"):
+        self.is_opencl = language == "OpenCL"
         self.records, self.aliases, self.enums = {}, {}, {}
         self.bit_places = {}
         self.constants = IntegerConstants(getattr(program, "functions", None))
@@ -132,6 +139,12 @@ class Layouts:
         if words and set(words) <= _INTEGER_WORDS:
             kinds = [word for word in words if word in ("char", "short", "long")]
             return (_SCALARS[kinds[0] if kinds else "int"],) * 2
+        if self.is_opencl and name in _OPENCL_SCALARS:
+            return (_OPENCL_SCALARS[name],) * 2
+        if self.is_opencl and (vector := _OPENCL_VECTOR.fullmatch(name)):
+            # A vector is aligned to its size, which is that of four components for three (OpenCL C 3.0 6.3.5).
+            size = _LANES.get(vector[1].removeprefix("u"), 8) * int(vector[2])
+            return (size * 4 // 3 if vector[2] == "3" else size,) * 2
         vector = _VECTOR.fullmatch(name)
         if vector is not None and name not in self.records:
             size = _LANES.get(vector[1].removeprefix("u"), 8)
@@ -311,9 +324,9 @@ def _operand_type(operand, layouts, types, function):
     return operand
 
 
-def fold_record_sizes(program, types):
+def fold_record_sizes(program, types, language="CUDA"):
     """Write the sizes, alignments and offsets that ``program`` asks of its structures; ``types`` is a ``TypeReader``."""
-    layouts = Layouts(program)
+    layouts = Layouts(program, language)
     functions = [
         item
         for name in ("functions", "kernels", "statements")
