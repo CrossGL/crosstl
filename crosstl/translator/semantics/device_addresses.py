@@ -34,7 +34,7 @@ from .buffer_references import is_buffer_reference
 from .hub_types import call_name, type_from_node
 from .lane_reads import parse_helper_function
 from .rewrite import call, child_slot_list, clone, get_child, is_pure, set_child
-from .scoped_walk import ScopedWalker
+from .scoped_walk import ScopedWalker, program_stages
 from .structured_layouts import _matrix_spelling, _vector_layout
 
 __all__ = ["DEVICE_CALL", "DeviceAddressError", "lower_buffer_references"]
@@ -292,6 +292,8 @@ class _Lowering(ScopedWalker):
         for function in _functions(program):
             self.functions.setdefault(function.name, []).append(function)
         self.helpers = {}
+        # The function that a helper calls, by the helper's name: Metal and C++ want it declared first.
+        self.called = {}
 
     def refuse(self, reason, node=None):
         error = DeviceAddressError(
@@ -888,6 +890,7 @@ class _Lowering(ScopedWalker):
             body += [result, *after, A.ReturnNode(A.IdentifierNode("cgl_result"))]
         helper.body.statements[:] = body
         self.helpers.setdefault(helper.name, helper)
+        self.called[helper.name] = called
         return call(helper.name, arguments)
 
     def word_helper(self, direction):
@@ -941,6 +944,25 @@ def _declare_addresses(root, names):
             node.name = _ADDRESS
 
 
+def _place_helpers(program, lowering):
+    """Declare each helper before the functions of ``program``, or after the one it calls."""
+    lists = [program.functions]
+    lists += [stage.local_functions for stage in program_stages(program)]
+    for name, called in lowering.called.items():
+        helper = lowering.helpers.pop(name)
+        for functions in lists:
+            for index, function in enumerate(functions or []):
+                if function is called:
+                    functions.insert(index + 1, helper)
+                    break
+            else:
+                continue
+            break
+        else:
+            lowering.helpers[name] = helper
+    program.functions = [*lowering.helpers.values(), *program.functions]
+
+
 def lower_buffer_references(program, target) -> int:
     """Replace the buffer references of ``program`` by addresses; returns how many blocks there were."""
     blocks = {s.name: s for s in program.structs if is_buffer_reference(s)}
@@ -949,6 +971,6 @@ def lower_buffer_references(program, target) -> int:
     lowering = _Lowering(program, target, blocks)
     lowering.run_program()
     program.structs = [s for s in program.structs if s.name not in blocks]
-    program.functions = [*lowering.helpers.values(), *(program.functions or [])]
+    _place_helpers(program, lowering)
     _declare_addresses(program, set(blocks))
     return len(blocks)
