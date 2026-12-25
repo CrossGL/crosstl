@@ -38,6 +38,7 @@ from ..common_ast import (
     AssignmentNode,
     BinaryOpNode,
     CastNode,
+    DesignatedInitializerNode,
     FunctionCallNode,
     FunctionNode,
     InitializerListNode,
@@ -421,8 +422,10 @@ class _Operators:
         words = type_words(vtype)
         element = self.types.element(self.types.resolved(words))
         if element is not None:
-            if words.endswith("*") or self.constructors(element) is None:
+            if words.endswith("*"):
                 return value
+            if self.constructors(element) is None:
+                return self.aggregate_elements(words, element, value)
             if isinstance(value, InitializerListNode):
                 value.elements = [
                     self.initial_value(element, item) for item in value.elements
@@ -433,8 +436,10 @@ class _Operators:
                 )
             return value
         if self.constructors(words) is None:
-            if value is None or _is_empty_call(value, words):
+            if value is None:
                 return self.implicit_value(words, value)
+            if _is_empty_call(value, words):
+                return self.aggregate(words, value)
             if isinstance(value, InitializerListNode):
                 self.complete_aggregate(words, value)
             return value
@@ -503,6 +508,35 @@ class _Operators:
             if isinstance(member, VariableNode)
         )
 
+    def aggregate_elements(self, vtype, element, value):
+        """``value`` as the initializer of the array ``vtype`` of structures that no constructor of the program makes."""
+        record = self.types.records.get(self.types.record_of(element) or "")
+        if record is None or not self.sets_members(record):
+            return value
+        extent = re.search(r"\[\s*(\d+)\s*\]|\[\s*\]", vtype)
+        count = None if extent is None else extent[1] or 0
+        if value is None and extent is not None and extent[1]:
+            value = InitializerListNode([])
+        if (
+            not isinstance(value, InitializerListNode)
+            or any(
+                isinstance(item, DesignatedInitializerNode) for item in value.elements
+            )
+            or count is None
+            or int(count) > _MAX_ARRAY
+        ):
+            self.refuse(
+                f"declares an array of '{record.name}' without a value for each element, whose members have default "
+                "values"
+            )
+            return value
+        missing = int(count) - len(value.elements)
+        value.elements = [
+            self.initial_value(element, item)
+            for item in [*value.elements, *[None] * missing]
+        ]
+        return value
+
     def complete_aggregate(self, vtype, value):
         """Initialize the members in the brace list ``value``, and add those that it leaves to their own values."""
         record = self.types.records.get(self.types.record_of(vtype) or "")
@@ -511,27 +545,74 @@ class _Operators:
             for member in getattr(record, "members", None) or []
             if isinstance(member, VariableNode)
         ]
+        if not members or getattr(record, "is_union", False):
+            return
         elements = value.elements
-        if len(elements) > len(members) or any(
-            type(item).__name__ == "DesignatedInitializerNode" for item in elements
-        ):
+        if any(isinstance(item, DesignatedInitializerNode) for item in elements):
+            if not self.sets_members(record):
+                return
+            elements = self.placed_elements(record, members, elements)
+        if len(elements) > len(members):
             return
         elements = [
-            self.initial_value(str(member.vtype), item)
+            item if item is None else self.initial_value(str(member.vtype), item)
             for member, item in zip(members, elements)
         ]
-        rest = members[len(elements) :]
+        elements += [None] * (len(members) - len(elements))
+        rest = [member for member, item in zip(members, elements) if item is None]
         if any(self.sets_members(_Members(member)) for member in rest):
-            for member in rest:
-                item = copy.deepcopy(getattr(member, "value", None))
-                item = self.initial_value(str(member.vtype), item)
-                elements.append(InitializerListNode([]) if item is None else item)
-        value.elements = elements
+            for index, member in enumerate(members):
+                if elements[index] is None:
+                    item = copy.deepcopy(getattr(member, "value", None))
+                    if item is None and self.constructors(str(member.vtype)) is None:
+                        # A member that a brace list leaves out is made from ``{}``, which sets all that it holds.
+                        item = self.zero(str(member.vtype))
+                    item = self.initial_value(str(member.vtype), item)
+                    elements[index] = item
+        kept = len(members)
+        if not self.sets_members(record):
+            kept -= _trailing(elements)
+        value.elements = [
+            self.zero(str(member.vtype)) if item is None else item
+            for member, item in zip(members[:kept], elements)
+        ]
+
+    def zero(self, vtype):
+        """The value of a member of type ``vtype`` that a brace list leaves out."""
+        words = self.types.resolved(type_words(vtype))
+        if words == "bool":
+            return "false"
+        return "0" if words.rsplit(" ", 1)[-1] in _SCALARS else InitializerListNode([])
+
+    def placed_elements(self, record, members, elements):
+        """The values of ``elements``, ``.b = 1`` or ``.p.a = 1``, by member; ``None`` for a member they leave out."""
+        values = {}
+        for item in elements:
+            designators = getattr(item, "designators", None) or [("", "")]
+            (kind, name), *inner = designators
+            if kind != "field" or (
+                name in values and not (inner and hasattr(values[name], "nested"))
+            ):
+                self.refuse(
+                    f"initializes a '{record.name}', whose members have default values, with a list that CrossTL does "
+                    "not import"
+                )
+                return []
+            if not inner:
+                values[name] = item.value
+                continue
+            if name not in values:
+                values[name] = InitializerListNode([])
+                values[name].nested = True
+            values[name].elements.append(DesignatedInitializerNode(inner, item.value))
+        return [values.get(str(member.name)) for member in members]
 
     def converted(self, vtype, value):
         """``value`` where an object of type ``vtype`` is initialized, through a constructor of one argument."""
         self.check_base(vtype, value)
         if self.constructors(vtype) is None:
+            if isinstance(value, InitializerListNode):
+                self.complete_aggregate(vtype, value)
             return value
         record = self.types.record_of(vtype)
         if isinstance(value, InitializerListNode):
@@ -754,6 +835,7 @@ class _Operators:
             return (
                 self.converted(node.target_type, node.expression)
                 if (self.constructors(node.target_type) is not None)
+                or isinstance(node.expression, InitializerListNode)
                 else node
             )
         if isinstance(node, FunctionCallNode):
@@ -903,6 +985,8 @@ class _Operators:
                     )
             if self.constructors(callee) is not None and callee not in self.free:
                 return self.construct(callee, arguments, node)
+            if self.types.record_of(callee) is not None and callee not in self.free:
+                return self.aggregate(callee, node)
             if self.owner is not None and callee in {
                 str(method.name) for method in self.types.methods.get(self.owner, [])
             }:
@@ -929,6 +1013,11 @@ class _Operators:
             if len(functions) == 1:
                 for index, parameter in enumerate(functions[0].params or []):
                     self.check_base(parameter_type(parameter), arguments[index])
+                    if isinstance(arguments[index], InitializerListNode):
+                        node.args[index] = self.converted(
+                            parameter_type(parameter), arguments[index]
+                        )
+                        continue
                     if "*" not in parameter_type(parameter):
                         node.args[index] = self.as_value(
                             arguments[index], parameter_type(parameter)
@@ -960,6 +1049,17 @@ class _Operators:
                 self.enqueue_methods(owner, member)
             return node
         return self.method_call(node, record, member, receiver, arguments, unread)
+
+    def aggregate(self, record, node):
+        """``node``, ``S{a, b}`` or ``S()`` for a structure ``S`` that no constructor of the program makes."""
+        if not node.args and not self.sets_members(
+            self.types.records[self.types.record_of(record)]
+        ):
+            return node
+        values = InitializerListNode(list(node.args))
+        self.complete_aggregate(record, values)
+        node.args = values.elements
+        return node
 
     def cast_type(self, name):
         """The type that the call ``name(x)`` converts to, or ``None`` for a function."""
@@ -1120,6 +1220,14 @@ def _effects(operands):
     return list(effects[0]), [effects[1], *operands[1:]]
 
 
+def _trailing(elements):
+    """How many of the last ``elements`` have no value."""
+    count = 0
+    while count < len(elements) and elements[-1 - count] is None:
+        count += 1
+    return count
+
+
 class _Members:
     """A structure of one member, to ask what an object of it holds."""
 
@@ -1132,11 +1240,7 @@ class _Members:
 def _is_empty_call(value, vtype):
     """Whether ``value`` is ``V()`` or ``V{}`` for the type ``vtype``."""
     return (
-        isinstance(value, FunctionCallNode)
-        and value.name == vtype
-        and not value.args
-        or isinstance(value, InitializerListNode)
-        and not value.elements
+        isinstance(value, FunctionCallNode) and value.name == vtype and not value.args
     )
 
 
