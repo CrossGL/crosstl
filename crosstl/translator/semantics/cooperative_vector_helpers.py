@@ -48,6 +48,14 @@ for _bits in (8, 16, 32, 64):
         for _spelling in (f"{_short}{_bits}", f"{_long}{_bits}", f"{_long}{_bits}_t"):
             _COMPONENT_OF[_spelling] = f"{_sign}{_bits}"
 
+# How CrossGL spells the narrow integer types.
+_SPELLED = {
+    "SignedInt8": "int8_t",
+    "SignedInt16": "int16_t",
+    "UnsignedInt8": "uint8_t",
+    "UnsignedInt16": "uint16_t",
+}
+
 _LIMITS = {
     "SignedInt8": (-128, 127),
     "SignedInt16": (-32768, 32767),
@@ -90,13 +98,69 @@ class Vector:
 class Memory:
     """Memory that a function reads: a name every function sees, or a parameter of type ``declared``.
 
-    ``own`` says that only the functions of one stage see the name.
+    ``own`` says that only the functions of one stage see the name. ``element`` is the component type of the elements
+    of a typed buffer; ``None`` stands for a byte address buffer.
     """
 
     key: str
     name: str
     declared: str | None = None
     own: bool = False
+    element: str | None = None
+
+    @property
+    def is_words(self):
+        """Whether an atomic exchange of a whole word is possible."""
+        return self.element is None or COMPONENTS[self.element] in (
+            ("uint", 4),
+            ("int", 4),
+        )
+
+    def element_at(self, offset, size):
+        return f"{self.name}[({offset}) / {size}u]"
+
+    def word(self, offset):
+        """The word at byte ``offset``, a multiple of four."""
+        if self.element is None:
+            return f"buffer_load({self.name}, {offset})"
+        kind, size = COMPONENTS[self.element]
+        if size == 4:
+            convert = "floatBitsToUint" if kind == "float" else "uint"
+            return f"{convert}({self.element_at(offset, size)})"
+        mask = (1 << (8 * size)) - 1
+        parts = (
+            f"((uint({self.element_at(f'({offset}) + {byte}u', size)}) & {mask}u) << {8 * byte}u)"
+            for byte in range(0, 4, size)
+        )
+        return f"({' | '.join(parts)})"
+
+    def store_word(self, offset, value):
+        """The statements that write the word ``value``, a name, at byte ``offset``, a multiple of four."""
+        if self.element is None:
+            return f"buffer_store({self.name}, {offset}, {value});"
+        kind, size = COMPONENTS[self.element]
+        if size == 4:
+            convert = "uintBitsToFloat" if kind == "float" else kind
+            return f"{self.element_at(offset, size)} = {convert}({value});"
+        mask = (1 << (8 * size)) - 1
+        top = 32 - 8 * size
+        return " ".join(
+            f"{self.element_at(f'({offset}) + {byte}u', size)} = "
+            + (
+                f"{_SPELLED[self.element]}(({value} >> {8 * byte}u) & {mask}u);"
+                if kind == "uint"
+                else f"{_SPELLED[self.element]}(int(({value} >> {8 * byte}u) << {top}u) >> {top});"
+            )
+            for byte in range(0, 4, size)
+        )
+
+    def exchange(self, offset, old, new):
+        """The word that an atomic compare-exchange finds at byte ``offset``."""
+        if self.element is None:
+            return f"atomicCompareExchange({self.name}, {offset}, {old}, {new})"
+        kind, size = COMPONENTS[self.element]
+        place = self.element_at(offset, size)
+        return f"uint(atomicCompSwap({place}, {kind}({old}), {kind}({new})))"
 
     def parameter(self):
         return f"{self.declared} {self.name}, " if self.declared else ""
@@ -122,15 +186,18 @@ def elementwise(name, vector, parameters, expression):
 def read_component(name, memory, component):
     """A function that reads the ``component`` at byte ``o``."""
     kind, size = COMPONENTS[component]
-    word = f"buffer_load({memory.name}, o & 4294967292u)"
-    if component == "Float32":
+    word = memory.word("o & 4294967292u")
+    if component == memory.element:
+        value = f"{kind}({memory.element_at('o', size)})"
+    elif component == "Float32":
         value = f"uintBitsToFloat({word})"
     elif component == "Float16":
         value = f"unpackHalf2x16({word} >> ((o & 2u) * 8u)).x"
     elif component == "Float64":
-        value = f"asdouble({word}, buffer_load({memory.name}, o + 4u))"
+        value = f"asdouble({word}, {memory.word('o + 4u')})"
     elif size == 8:
-        value = f"{kind}(uint64_t({word}) | (uint64_t(buffer_load({memory.name}, o + 4u)) << 32))"
+        high = memory.word("o + 4u")
+        value = f"{kind}(uint64_t({word}) | (uint64_t({high}) << 32))"
     elif size == 4:
         value = f"{kind}({word})"
     else:
@@ -177,14 +244,21 @@ def write_component(name, memory, component):
         bits = "uvec2 bits = unpackDouble2x32(v); " if kind == "double" else ""
         return (
             f"void {name}({memory.parameter()}uint o, {kind} v) {{ {bits}"
-            f"buffer_store({memory.name}, o, {low}); buffer_store({memory.name}, o + 4u, {high}); }}"
+            f"uint low = {low}; uint high = {high}; "
+            f"{memory.store_word('o', 'low')} {memory.store_word('o + 4u', 'high')} }}"
         )
     register = _register(component)
     word = "o & 4294967292u"
-    old = f"uint old = buffer_load({memory.name}, {word}); " if size < 4 else ""
+    if component == memory.element:
+        stored = "half(v)" if component == "Float16" else f"{kind}(v)"
+        if component in _SPELLED:
+            stored = f"{_SPELLED[component]}(v)"
+        step = f"{memory.element_at('o', size)} = {stored};"
+        return f"void {name}({memory.parameter()}uint o, {register} v) {{ {step} }}"
+    old = f"uint old = {memory.word(word)}; " if size < 4 else ""
     return (
         f"void {name}({memory.parameter()}uint o, {register} v) {{ {old}"
-        f"buffer_store({memory.name}, {word}, {_joined(component, 'old', 'v')}); }}"
+        f"uint next = {_joined(component, 'old', 'v')}; {memory.store_word(word, 'next')} }}"
     )
 
 
@@ -192,10 +266,11 @@ def add_component(name, memory, component):
     """A function that adds a value to the ``component`` at byte ``o``, atomically."""
     register = _register(component)
     value = f"{_from_word(component, 'old')} + v"
-    exchange = f"atomicCompareExchange({memory.name}, o & 4294967292u, old, next)"
+    word = "o & 4294967292u"
+    exchange = memory.exchange(word, "old", "next")
     return (
         f"void {name}({memory.parameter()}uint o, {register} v) {{ "
-        f"uint old = buffer_load({memory.name}, o & 4294967292u); for (;;) {{ "
+        f"uint old = {memory.word(word)}; for (;;) {{ "
         f"uint next = {_joined(component, 'old', value)}; uint seen = {exchange}; "
         "if (seen == old) { break; } old = seen; } }"
     )

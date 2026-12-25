@@ -18,11 +18,8 @@ from .block_arrays import block_array_element  # noqa: F401
 from .block_element_chains import join_block_element_chains
 from .block_layout_import import spirv_block_layout  # noqa: F401
 from .buffer_memory_qualifiers import storage_block_memory_qualifiers  # noqa: F401
-from .cooperative_matrix_import import (
-    cooperative_matrix_statement,
-    cooperative_matrix_value,
-    indexed,
-)
+from .cooperative_matrix_import import indexed
+from .cooperative_vector_import import cooperative_statement, cooperative_value
 from .device_pointer_import import import_device_pointers, name_device_references
 from .function_structure import SpirvFunctionStructure
 from .hint_import import HINT_STATEMENTS
@@ -1420,16 +1417,14 @@ class VulkanParser(
                 previous_result_id, expressions, expression_type_ids, statements
             )
             previous_result_id = result_id
-            matrix = cooperative_matrix_value(
+            matrix = cooperative_value(
                 self, result_id, opcode, operands, instruction_state
             )
             if matrix is not None:
                 expressions[result_id] = matrix
                 expression_type_ids[result_id] = operands[0]
                 continue
-            store = cooperative_matrix_statement(
-                self, opcode, operands, instruction_state
-            )
+            store = cooperative_statement(self, opcode, operands, instruction_state)
             if store is not None:
                 statements.append(store)
                 continue

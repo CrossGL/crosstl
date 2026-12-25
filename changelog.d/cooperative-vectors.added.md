@@ -1,1 +1,2 @@
 - Slang's cooperative vectors (`CoopVec<T, N>`, `coopVecMatMul`, `coopVecMatMulAdd`, their packed forms and the training functions) are translated to every target that has byte address buffers, as loops with the rounding, saturation and atomic additions of `VK_NV_cooperative_vector`. They were refused.
+- Cooperative vectors are also read from GLSL (`GL_NV_cooperative_vector`) and SPIR-V (`SPV_NV_cooperative_vector`).

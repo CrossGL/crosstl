@@ -1,6 +1,7 @@
 """SPIR-V assembly module declarations in the SPIR-V parser: capabilities, debug names, annotations, entry
 points and execution modes, type declarations, constants and module variables."""
 
+from ..cooperative_vector_import import VECTOR_TYPES, cooperative_vector_type
 from ..device_pointer_import import DEVICE_REFERENCE
 from ..float_encodings import check_float_encoding
 
@@ -101,6 +102,13 @@ class VulkanAssemblyDeclarationMixin:
                 "component_type": operands[0],
                 "component_count": operands[1],
             }
+        elif result_id and opcode in VECTOR_TYPES and len(operands) >= 2:
+            types[result_id] = cooperative_vector_type(
+                opcode,
+                self.spirv_type_name(operands[0], types),
+                self.spirv_cooperative_size(operands[1], constants),
+                operands,
+            )
         elif result_id and opcode == "OpTypeMatrix" and len(operands) >= 2:
             column_type = types.get(operands[0], {})
             component_type = self.spirv_type_name(

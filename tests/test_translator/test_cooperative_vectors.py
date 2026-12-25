@@ -1,7 +1,9 @@
 """Slang's cooperative vectors, which every target gets as structures with an array of the elements."""
 
 import re
+import shutil
 import struct
+import subprocess
 
 import pytest
 
@@ -145,6 +147,80 @@ def test_vectors_load_from_arrays(tmp_path, target):
     """
     outp, _ = _run(tmp_path, target, body)
     assert outp[:2] == [5.0, 17.0]
+
+
+GLSL = """#version 460
+#extension GL_NV_cooperative_vector : enable
+#extension GL_EXT_shader_explicit_arithmetic_types : enable
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0) buffer M { uint words[]; } m;
+layout(set = 0, binding = 1) readonly buffer R { float32_t values[]; } r;
+layout(set = 0, binding = 2) buffer O { float outp[]; };
+const int N = 4;
+void main() {
+    coopvecNV<float32_t, N> x;
+    coopVecLoadNV(x, r.values, 0);
+    coopvecNV<float, 3> y;
+    coopVecMatMulAddNV(y, x, gl_ComponentTypeFloat32NV, r.values, 32, gl_ComponentTypeFloat32NV, m.words, 0,
+                       gl_ComponentTypeFloat16NV, 3, N, gl_CooperativeVectorMatrixLayoutRowMajorNV, false, 16);
+    outp[0] = y[0];
+    outp[1] = y[1];
+    outp[2] = y[2];
+    coopVecMatMulNV(y, x, gl_ComponentTypeSignedInt8NV, m.words, 16, gl_ComponentTypeUnsignedInt8NV, 3, N,
+                    gl_CooperativeVectorMatrixLayoutColumnMajorNV, false, 4);
+    y = 2.0 * max(y, coopvecNV<float, 3>(-7.0)) + coopvecNV<float, 3>(1.0);
+    outp[3] = y[0];
+    outp[4] = y[1];
+    outp[5] = float(y.length());
+    coopVecOuterProductAccumulateNV(y, y, m.words, 64, 12, gl_CooperativeVectorMatrixLayoutRowMajorNV,
+                                    gl_ComponentTypeFloat32NV);
+    coopVecReduceSumAccumulateNV(y, m.words, 112);
+    coopVecStoreNV(y, m.words, 128);
+}
+"""
+
+
+def _module(tmp_path):
+    """The SPIR-V assembly that glslang writes for ``GLSL``, without the names of the source."""
+    if not (shutil.which("glslangValidator") and shutil.which("spirv-dis")):
+        pytest.skip("glslangValidator and spirv-dis are not installed")
+    path, module = tmp_path / "module.comp", tmp_path / "module.spv"
+    path.write_text(GLSL)
+    command = ["glslangValidator", "-V", "--target-env", "vulkan1.3", str(path)]
+    built = subprocess.run(
+        [*command, "-o", str(module)], capture_output=True, text=True
+    )
+    if "GL_NV_cooperative_vector" in built.stdout:
+        pytest.skip("this glslang does not know cooperative vectors")
+    assert built.returncode == 0, built.stdout
+    assembly = subprocess.run(
+        ["spirv-dis", "--raw-id", str(module)], capture_output=True, text=True
+    ).stdout
+    lines = assembly.splitlines(keepends=True)
+    return "".join(line for line in lines if not re.search(r"Op(Member)?Name ", line))
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("language", ["glsl", "spirv"])
+def test_vectors_are_read_from_the_extension(tmp_path, language, target):
+    source, suffix = GLSL, ".comp"
+    if language == "spirv":
+        source, suffix = _module(tmp_path), ".spvasm"
+    words = _halves(1.0, 2.0, 3.0, 4.0) + [0, 0]
+    words += [0x04030201, 0x08070605, 0x0C0B0A09, 0x100F0E0D] + [0] * 32
+    matrix = [1, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1]
+    read = _floats(0.5, -1.5, 2.25, 3.0, 0, 0, 0, 0, *matrix)
+    memory, _, outp = _results(tmp_path, target, source, suffix, [words, read, [0] * 8])
+    outp = struct.unpack("<8f", struct.pack("<8I", *outp))
+    assert outp[:3] == (1.5, 0.5, 7.25)
+    # The input is 0, -2, 2 and 3 as signed bytes.
+    first, second = -2 * 5 + 2 * 9 + 3 * 13, -2 * 6 + 2 * 10 + 3 * 14
+    y = (2.0 * first + 1, 2.0 * second + 1, 2.0 * (-2 * 7 + 2 * 11 + 3 * 15) + 1)
+    assert outp[3:6] == (y[0], y[1], 3.0)
+    memory = struct.pack(f"<{len(memory)}I", *memory)
+    assert struct.unpack_from("<9f", memory, 64) == tuple(a * b for a in y for b in y)
+    assert struct.unpack_from("<3f", memory, 112) == y
+    assert struct.unpack_from("<3f", memory, 128) == y
 
 
 def test_a_layer_is_a_structure_with_a_generic_size(tmp_path):

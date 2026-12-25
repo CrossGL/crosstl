@@ -56,7 +56,18 @@ __all__ = ["CooperativeVectorUnsupportedError", "lower_cooperative_vectors"]
 _TYPE = "CoopVec"
 _BYTE_BUFFERS = frozenset({"ByteAddressBuffer", "RWByteAddressBuffer"})
 _ENUMERATIONS = frozenset({"CoopVecComponentType", "CoopVecMatrixLayout"})
-_OPERATORS = {"+": "add", "-": "subtract", "*": "multiply", "/": "divide", "%": "mod"}
+_OPERATORS = {
+    "+": "add",
+    "-": "subtract",
+    "*": "multiply",
+    "/": "divide",
+    "%": "mod",
+    "&": "and",
+    "|": "or",
+    "^": "xor",
+    "<<": "shift_left",
+    ">>": "shift_right",
+}
 # The functions of the elements: the names of the parameters and the value, where ``T`` is the element type.
 _ELEMENTWISE = {
     "min": ("ab", "min(a, b)"),
@@ -560,6 +571,10 @@ class _Lowering:
                 return self.load(name, explicit, arguments, node)
             if name == "coopVecOuterProductAccumulate":
                 return self.outer_product(arguments, node)
+            if name == "coopVecStore":
+                return self.store(
+                    self.kind(arguments[0]), arguments[0], arguments[1:], node
+                )
             if name == "coopVecReduceSumAccumulate":
                 return self.sum_into(arguments, node)
             vectors = [found for found in map(self.kind, arguments) if found]
@@ -600,50 +615,57 @@ class _Lowering:
     # Memory
 
     def memory(self, node):
-        """The buffer ``node``, with its type; functions made here name a buffer that all functions see."""
+        """The buffer ``node``, or the one whose first element ``&node[0]`` names, as a :class:`Memory`.
+
+        Functions made here name a buffer that all functions see, and take any other one as a parameter.
+        """
+        if isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            place = node.operand
+            if isinstance(place, A.ArrayAccessNode):
+                if literal_int(place.index_expr) == 0:
+                    node = place.array_expr
         declared = self.type_of(node)
-        if not isinstance(node, A.IdentifierNode) or declared is None:
+        root, path = _place(node)
+        if root is None or declared is None:
             self.refuse("memory that is not a named buffer", node)
-        name = node.name
+        kind = _type_name(declared)
+        element = None
+        if kind not in _BYTE_BUFFERS:
+            held = _type_name(element_type_node(declared))
+            element = helpers.component_of(held)
+            if element is None:
+                self.refuse(f"memory with elements of '{held or declared}'", node)
+        name = root.name + path
+        key = root.name + _word(path.replace("[0]", ""))
         own = {
             variable.name: variable.var_type
             for variable in getattr(self.stage, "local_variables", None) or []
             if getattr(variable, "name", None) is not None
         }
-        if own.get(name) is declared:
-            return Memory(f"{self.stage_name()}_{name}", name, None, True), declared
-        if self.globals.get(name) is declared:
-            return Memory(name, name), declared
-        kind = _type_name(declared)
-        if kind not in _BYTE_BUFFERS:
+        found = self.scope.lookup(root.name)
+        if found is not None and own.get(root.name) is found:
+            return Memory(f"{self.stage_name()}_{key}", name, None, True, element)
+        if found is not None and self.globals.get(root.name) is found:
+            return Memory(key, name, None, False, element)
+        if element is not None:
             self.refuse(
                 f"'{name}', a parameter that is not a byte address buffer", node
             )
-        return Memory(kind, "memory", kind), declared
-
-    def byte_buffer(self, node):
-        memory, declared = self.memory(node)
-        if _type_name(declared) not in _BYTE_BUFFERS:
-            self.refuse("a matrix that is not in a byte address buffer", node)
-        return memory
+        return Memory(kind, "memory", kind)
 
     def loaded(self, vector, arguments, node):
         """The vector in the memory ``arguments[0]``, from the byte ``arguments[1]`` on."""
-        memory, declared = self.memory(arguments[0])
-        name = f"load_{memory.key}_{vector.element}_{vector.count}"
-        if _type_name(declared) in _BYTE_BUFFERS:
-            read = self.reader(memory, vector.component)
-            _, size = helpers.COMPONENTS[vector.component]
-            value = f"{read}({memory.argument()}o + i * {size}u)"
-        else:
-            element = element_type_node(declared)
-            component = helpers.component_of(_type_name(element))
-            if component is None:
-                self.refuse(f"a vector loaded from elements of '{element}'", node)
-            _, size = helpers.COMPONENTS[component]
-            value = f"{memory.name}[o / {size}u + i]"
+        memory = self.memory(arguments[0])
+        read = self.reader(memory, vector.component)
+        _, size = helpers.COMPONENTS[vector.component]
+        value = f"{read}({memory.argument()}o + i * {size}u)"
         made = self.helper(
-            name, _loader, vector, memory, f"{vector.element}({value})", own=memory.own
+            f"load_{memory.key}_{vector.element}_{vector.count}",
+            _loader,
+            vector,
+            memory,
+            f"{vector.element}({value})",
+            own=memory.own,
         )
         return self.typed(
             call(made, [*self.passed(memory, arguments[0]), _offset(arguments[1:])]),
@@ -662,23 +684,20 @@ class _Lowering:
         return self.loaded(vector, arguments, node)
 
     def store(self, vector, owner, arguments, node):
-        memory, declared = self.memory(arguments[0])
-        name = f"store_{memory.key}_{vector.element}_{vector.count}"
+        memory = self.memory(arguments[0])
         _, size = helpers.COMPONENTS[vector.component]
-        if _type_name(declared) in _BYTE_BUFFERS:
-            write = self.writer(memory, vector.component)
-            value = "v.values[i]"
-            if size < 8:
-                value = f"{'float' if vector.is_float else 'uint'}({value})"
-            step = f"{write}({memory.argument()}o + i * {size}u, {value});"
-        else:
-            element = _type_name(element_type_node(declared))
-            component = helpers.component_of(element)
-            if component is None:
-                self.refuse(f"a vector stored to elements of '{element}'", node)
-            _, size = helpers.COMPONENTS[component]
-            step = f"{memory.name}[o / {size}u + i] = {element}(v.values[i]);"
-        made = self.helper(name, _storer, vector, memory, step, own=memory.own)
+        write = self.writer(memory, vector.component)
+        value = "v.values[i]"
+        if size < 8:
+            value = f"{'float' if vector.is_float else 'uint'}({value})"
+        made = self.helper(
+            f"store_{memory.key}_{vector.element}_{vector.count}",
+            _storer,
+            vector,
+            memory,
+            f"{write}({memory.argument()}o + i * {size}u, {value});",
+            own=memory.own,
+        )
         return call(
             made, [*self.passed(memory, arguments[0]), _offset(arguments[1:]), owner]
         )
@@ -744,7 +763,7 @@ class _Lowering:
             self.refuse(f"'{name}' of more columns than the input has values", node)
         matrix, offset, matrix_type = rest[:3]
         layout, transposed, stride = rest[-3:]
-        memory = self.byte_buffer(matrix)
+        memory = self.memory(matrix)
         kind = "the component type"
         matrix_type = self.constant(matrix_type, helpers.COMPONENTS, kind)
         plan = Product(
@@ -762,7 +781,7 @@ class _Lowering:
         parts = [result.struct, vector.struct, interpretation, columns, memory.key]
         parts += [matrix_type, "columns" if plan.by_column else "rows"]
         if has_bias:
-            plan.bias = self.byte_buffer(rest[3])
+            plan.bias = self.memory(rest[3])
             plan.bias_component = self.constant(rest[5], helpers.COMPONENTS, kind)
             plan.read_bias = self.reader(plan.bias, plan.bias_component)
             if plan.bias.declared:
@@ -786,6 +805,10 @@ class _Lowering:
     def adder(self, memory, component, node):
         if helpers.COMPONENTS[component][1] == 8:
             self.refuse(f"an atomic addition to '{component}' memory", node)
+        if not memory.is_words:
+            self.refuse(
+                "an atomic addition to memory that has no 32-bit integers", node
+            )
         return self.helper(
             f"add_{memory.key}_{component}",
             helpers.add_component,
@@ -798,7 +821,7 @@ class _Lowering:
         if len(arguments) != 7:
             self.refuse(f"an outer product with {len(arguments)} arguments", node)
         left, right, matrix, offset, stride, layout, component = arguments
-        memory = self.byte_buffer(matrix)
+        memory = self.memory(matrix)
         component = self.constant(component, helpers.COMPONENTS, "the component type")
         add = self.adder(memory, component, node)
         vectors = self.kind(left), self.kind(right)
@@ -824,7 +847,7 @@ class _Lowering:
         vector = self.kind(arguments[0])
         if vector is None or len(arguments) not in (2, 3):
             self.refuse("a sum of something else than a vector", node)
-        memory = self.byte_buffer(arguments[1])
+        memory = self.memory(arguments[1])
         add = self.adder(memory, vector.component, node)
         _, size = helpers.COMPONENTS[vector.component]
         value = f"{'float' if vector.is_float else 'uint'}(v.values[i])"
@@ -917,6 +940,21 @@ def clone_typed(lowering, node):
             lowering.types[id(new)] = lowering.types[id(old)]
             lowering.kept.append(new)
     return copy
+
+
+def _place(node):
+    """The variable that ``node`` is a part of at a fixed place, and the text of the way to the part."""
+    if isinstance(node, A.IdentifierNode):
+        return node, ""
+    if isinstance(node, A.MemberAccessNode):
+        root, path = _place(node.object_expr)
+        return root, f"{path}.{node.member}"
+    if isinstance(node, A.ArrayAccessNode):
+        index = literal_int(node.index_expr)
+        if index is not None:
+            root, path = _place(node.array_expr)
+            return root, f"{path}[{index}]"
+    return None, ""
 
 
 def _bound(text):
