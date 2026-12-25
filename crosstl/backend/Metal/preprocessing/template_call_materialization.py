@@ -2,6 +2,7 @@
 
 import re
 from typing import (
+    Any,
     Dict,
     List,
     Optional,
@@ -13,6 +14,7 @@ from typing import (
 from ..atomic_handle_parameters import is_library_atomic_type
 from ..class_argument_precedence import class_identity_template_outranks
 from ..class_scope_calls import with_class_scope_spans
+from ..constrained_call_references import allow_written_specializations
 from ..function_specialization import (
     deducible_template_parameters,
     unique_specialization_identifier,
@@ -284,6 +286,7 @@ class MetalTemplateCallMaterializationMixin:
             )
             if not calls:
                 return working
+            allow_written_specializations(self, working, [span for *_, span in calls])
 
             placements = self._template_specialization_placements(
                 working, templates_by_name.values()
@@ -614,7 +617,16 @@ class MetalTemplateCallMaterializationMixin:
         )
         # The template a name is written in, or None outside every instantiated one.
         uses: Dict[str, List[Tuple[Optional[Tuple[int, int]], bool]]] = {}
-        for match in re.finditer(rf"\b(?:{names})\b", masked):
+        name_re = re.compile(rf"\b(?:{names})\b")
+        hidden = self._local_variables_named(
+            code, masked, name_re, templates, template_spans
+        )
+        for match in name_re.finditer(masked):
+            if any(
+                start <= match.start() < end
+                for start, end in hidden.get(match.group(0), ())
+            ):
+                continue
             uses.setdefault(match.group(0), []).append(
                 (
                     self._containing_span(match.start(), spans),
@@ -638,6 +650,38 @@ class MetalTemplateCallMaterializationMixin:
         return self._apply_text_replacements(
             code, [(*span, "") for span in spans if span not in kept]
         )
+
+    def _local_variables_named(
+        self,
+        code: str,
+        masked: str,
+        name_re: "re.Pattern[str]",
+        templates: Sequence[Any],
+        template_spans: List[Tuple[int, int]],
+    ) -> Dict[str, List[Tuple[int, int]]]:
+        """Where a local variable of a function hides each name ([basic.scope.hiding]).
+
+        In ``reducer<float> reduce; ... reduce(value)`` neither ``reduce`` names the function template.
+        """
+        hidden: Dict[str, List[Tuple[int, int]]] = {}
+        bodies = [
+            function.body_span
+            for function in self._find_non_template_function_definitions(
+                code, template_spans
+            )
+        ]
+        bodies += [(template.body_start, template.span[1]) for template in templates]
+        for start, end in bodies:
+            names = set(name_re.findall(masked, start, end))
+            if not names:
+                continue
+            shadows = self._local_variable_shadow_scopes(masked[start:end])
+            for name in names.intersection(shadows):
+                hidden.setdefault(name, []).extend(
+                    (start + declared, start + scope_end)
+                    for declared, _scope_start, scope_end in shadows[name]
+                )
+        return hidden
 
     def _find_free_function_overload_declarations(
         self,

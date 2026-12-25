@@ -1,0 +1,5 @@
+- Metal input reads more of the C++ in reduction and normalization kernels: `this->operator()(a, b)`, `(*this)(a, b)` and `op.operator()(a)`, functors called through a pointer, functor objects with members that a `return` or an initializer builds and calls, structures whose constructors are all `= default`, program-scope constants as template arguments, `threadgroup T &name` parameters of member functions, calls whose result type is an alias of a structure, and specializations of `_numeric_limits_impl`.
+- The default limit on Metal template specializations grows with the template calls that the source writes out, so a kernel that switches over many block sizes translates without a setting.
+- `S(value)`, `(S)value` and `S{value}` of a structure value `S` copy it in every target. They wrote `value` into the first member and zero into the others.
+- Metal output keeps the address space of `inout threadgroup` parameters, so they can be passed on by reference.
+- A generic structure that holds itself with a computed argument, such as `indexer<D - 1>`, no longer makes a translation run forever.

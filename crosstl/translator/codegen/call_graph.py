@@ -250,7 +250,7 @@ class CallGraph:
         if len(candidates) < 2:
             return candidates
         argument_types = [self.scope.infer(argument) for argument in arguments]
-        argument_nodes = [self.scope.node_type(argument) for argument in arguments]
+        argument_nodes = [self._argument_node(argument) for argument in arguments]
         for exact in (True, False):
             matching = [
                 index
@@ -267,6 +267,15 @@ class CallGraph:
                 ]
                 return declared or matching
         return candidates
+
+    def _argument_node(self, argument):
+        """The declared type of an argument; ``Pair(x, y)`` constructs a ``Pair``."""
+        declared = self.scope.node_type(argument)
+        if declared is None and isinstance(argument, A.FunctionCallNode):
+            name = call_name(argument)
+            if name in self.scope.structs and name not in self.by_name:
+                return A.NamedType(name)
+        return declared
 
     @staticmethod
     def _declared_accepts(function, argument_types, argument_nodes):

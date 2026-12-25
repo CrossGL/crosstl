@@ -6,6 +6,8 @@ definition that carries one is refused with :class:`GenericStructAttributeError`
 declared without it.
 """
 
+import re
+
 from ..ast import ArrayNode, ArrayType, EnumNode, FunctionNode, StructNode
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..refusals import TargetRefusal
@@ -212,7 +214,10 @@ def type_text_contains_generic_parameter(type_text, generic_names):
         return False
     base_name, generic_args = generic_type_parts(type_text)
     if not generic_args:
-        return base_name in generic_names
+        # An integer argument may compute with a parameter: `D-1`.
+        return any(
+            word in generic_names for word in re.findall(r"[A-Za-z_]\w*", base_name)
+        )
     return any(
         type_text_contains_generic_parameter(arg, generic_names) for arg in generic_args
     )

@@ -50,6 +50,7 @@ from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..static_members import drop_static_members
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
+from ..struct_copies import unwrap_struct_copies
 from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
@@ -100,6 +101,7 @@ def run(program, report, entry_point=None) -> None:
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
     fit_tess_factors_to_domain(program, report.target)
+    unwrap_struct_copies(program)
     expand_struct_scalar_splats(program, report.source, report.target)
     convert_metal_vector_scalar_operands(program, report.source)
     convert_struct_constructor_arguments(program)

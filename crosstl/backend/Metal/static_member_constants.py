@@ -23,6 +23,7 @@ IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 __all__ = [
     "canonicalize_materialized_template_id_owners",
+    "canonicalize_materialized_template_ids",
     "discarded_instantiated_branch_spans",
     "fold_argument_static_members",
     "materialized_struct_for_template_id",
@@ -370,26 +371,51 @@ def canonicalize_materialized_template_id_owners(
     structs_by_name: Dict[str, Any],
 ) -> str:
     """Spell a qualifying template-id such as ``Frag<float,1>::`` as its materialized struct."""
-    if "::" not in code or "<" not in code:
+    if "::" not in code:
+        return code
+    return _spell_materialized_template_ids(preprocessor, code, structs_by_name, True)
+
+
+def canonicalize_materialized_template_ids(
+    preprocessor: Any,
+    code: str,
+    structs_by_name: Dict[str, Any],
+) -> str:
+    """Spell every template-id that names a materialized struct, as in ``Pair<float>{a, b}``, as that struct.
+
+    A member template keeps the spelling of its struct template, while the parameters of the struct's other members
+    already have the materialized names, so the two would read as different types in overload resolution.
+    """
+    return _spell_materialized_template_ids(preprocessor, code, structs_by_name, False)
+
+
+def _spell_materialized_template_ids(
+    preprocessor: Any,
+    code: str,
+    structs_by_name: Dict[str, Any],
+    owners_only: bool,
+) -> str:
+    if "<" not in code:
         return code
     ignored = preprocessor._find_comment_and_literal_spans(code)
     replacements: List[Tuple[int, int, str]] = []
+    replaced_to = 0
     for match in re.finditer(r"(?<![A-Za-z0-9_:.])[A-Za-z_]\w*\s*<", code):
+        if match.start() < replaced_to:
+            continue
         if preprocessor._containing_span(match.start(), ignored) is not None:
             continue
         angle_close = preprocessor._find_matching_angle(code, match.end() - 1)
         if angle_close is None:
             continue
-        after = angle_close + 1
-        while after < len(code) and code[after].isspace():
-            after += 1
-        if code[after : after + 2] != "::":
+        if owners_only and not code[angle_close + 1 :].lstrip().startswith("::"):
             continue
         concrete = materialized_struct_for_template_id(
             preprocessor, code[match.start() : angle_close + 1]
         )
         if concrete in structs_by_name:
             replacements.append((match.start(), angle_close + 1, concrete))
+            replaced_to = angle_close + 1
     if not replacements:
         return code
     return preprocessor._apply_text_replacements(code, replacements)

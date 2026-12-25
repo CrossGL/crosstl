@@ -26,6 +26,7 @@ from ..library_overloads import (
     library_overload_precedence,
     library_type_spelling,
 )
+from ..numeric_limits_specializations import name_numeric_limits_specializations
 from ..simd_group_template_overloads import simd_group_library_overload_selected
 from .support import (
     IDENTIFIER_RE,
@@ -258,6 +259,7 @@ class MetalStatelessGlobalMixin:
         for _ in range(max_iterations):
             working = self._canonicalize_struct_static_alias_owners(working)
             working = resolve_explicit_specialization_aliases(self, working)
+            working = name_numeric_limits_specializations(self, working)
             templates = self._find_template_structs(
                 working, include_forward_declarations=True
             )

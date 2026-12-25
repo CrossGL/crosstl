@@ -17,7 +17,10 @@ from ..library_alias_templates import without_library_template_qualifier
 from ..method_arity import with_every_parameter_named
 from ..overload_deduction import deduction_pattern_mismatch
 from ..scalar_type_identity import canonical_scalar_type_spelling
-from ..static_member_constants import fold_argument_static_members
+from ..static_member_constants import (
+    canonicalize_materialized_template_ids,
+    fold_argument_static_members,
+)
 from ..template_reference_accessors import _TemplateReferenceAccessor
 from .support import (
     IDENTIFIER_RE,
@@ -1233,6 +1236,17 @@ class MetalTemporaryFunctorMixin:
             instantiated_return = expand(instantiated_return)
             instantiated_parameters = expand(instantiated_parameters)
             instantiated_body = expand(instantiated_body)
+        if rewrite_structs_by_name:
+            instantiated_return, instantiated_parameters, instantiated_body = (
+                canonicalize_materialized_template_ids(
+                    self, text, rewrite_structs_by_name
+                )
+                for text in (
+                    instantiated_return,
+                    instantiated_parameters,
+                    instantiated_body,
+                )
+            )
         source_body = instantiated_body
         instantiated_body = self._specialize_concrete_method_body(
             struct, method, instantiated_body, rewrite_structs_by_name

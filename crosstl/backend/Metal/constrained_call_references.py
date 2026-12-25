@@ -15,9 +15,15 @@ waits for that binding (unreachable_constrained_callers.py), in the next.
 from __future__ import annotations
 
 import dataclasses
+import re
 from typing import Any
 
-__all__ = ["constrained_call_references"]
+from .preprocessing.support import (
+    DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
+    SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION,
+)
+
+__all__ = ["allow_written_specializations", "constrained_call_references"]
 
 
 def constrained_call_references(
@@ -51,3 +57,34 @@ def constrained_call_references(
             )
     references.sort(key=lambda call: call.span)
     return references
+
+
+def allow_written_specializations(
+    preprocessor: Any, code: str, template_ids: list[tuple[int, int]]
+) -> None:
+    """Raise the default specialization limit by the called ``template_ids`` that the source itself writes out.
+
+    A kernel that switches over ``reduce<T, OP, 2048>(...)`` to ``reduce<T, OP, 1>(...)`` enumerates its instantiations
+    like a list of explicit ones does. The limit guards against templates that instantiate each other without end, so
+    calls in instantiated functions raise nothing. A limit that the user configured stays.
+    """
+    if preprocessor.specialization_limit_is_configured:
+        return
+    instantiated = [
+        function.body_span
+        for function in preprocessor._find_non_template_function_definitions(
+            code, preprocessor._find_template_declaration_spans(code)
+        )
+        if function.name in preprocessor._materialized_function_names
+    ]
+    written = {
+        re.sub(r"\s+", "", code[start:end])
+        for start, end in template_ids
+        if preprocessor._containing_span(start, instantiated) is None
+    }
+    count = sum("<" in template_id for template_id in written)
+    preprocessor.max_template_specializations = max(
+        preprocessor.max_template_specializations,
+        DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+        + SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION * count,
+    )

@@ -81,11 +81,11 @@ def _calls_member_of_parameter(masked: str, template: Any) -> bool:
     declared = re.compile(
         r"(?<![\w:])(?:"
         + "|".join(re.escape(name) for name in types)
-        + r")\s*(?:const\b\s*)?&?\s*([A-Za-z_]\w*)\s*(?=[,)])"
+        + r")\s*(?:const\b\s*)?[&*]?\s*([A-Za-z_]\w*)\s*(?=[,)])"
     )
     return any(
         re.search(
-            rf"(?<![\w.:]){re.escape(match.group(1))}\s*(?:\.\s*[A-Za-z_]\w*\s*)?\(",
+            rf"(?<![\w.:]){re.escape(match.group(1))}\s*(?:\)\s*|(?:\.|->)\s*[A-Za-z_]\w*\s*)?\(",
             body,
         )
         for match in declared.finditer(header)

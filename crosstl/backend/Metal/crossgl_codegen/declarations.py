@@ -160,14 +160,15 @@ class MetalDeclarationMixin:
         self.current_constructor_scope_index = None
 
     def prepare_global_integral_constants(self, ast):
-        """Collect uniquely visible program-scope integral constexpr values.
+        """Collect uniquely visible program-scope integral constants with a constant initializer.
 
         Constructor-bearing local arrays must be expanded into explicit element
         assignments, which requires a finite loop bound.  Metal accepts a proven
         program-scope ``constexpr`` identifier as that bound (MLX reduction uses
         ``static constant constexpr const uint8_t simd_size = 32``), so retain
-        those exact values without treating mutable or merely constant-address-
-        space data as compile-time expressions.
+        those exact values.  A program-scope ``constant uint n = 4;`` cannot
+        change either, and an integral constant initialized with a constant
+        expression is one itself (C++14 [expr.const]/2.7.1).
         """
         self.global_integral_constant_bindings = {}
         candidates = []
@@ -188,7 +189,7 @@ class MetalDeclarationMixin:
             }
             if (
                 not name
-                or "constexpr" not in qualifiers
+                or not qualifiers & {"constexpr", "constant"}
                 or not self.is_integral_constexpr_type(
                     getattr(declaration, "vtype", None)
                 )

@@ -41,7 +41,10 @@ from .class_scope_calls import definitions_with_calls, with_class_scope_spans
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
 from .constrained_call_arguments import constrained_call_argument_types
 from .constrained_call_carriers import constrained_call_carriers
-from .constrained_call_references import constrained_call_references
+from .constrained_call_references import (
+    allow_written_specializations,
+    constrained_call_references,
+)
 from .constrained_template_retention import (
     DeferredConstrainedCall as _DeferredConstrainedCall,
 )
@@ -58,6 +61,7 @@ from .elided_static_members import (
     name_elided_static_members,
     record_elided_static_member,
 )
+from .explicit_operator_calls import shorten_explicit_operator_calls
 from .explicit_specialization_aliases import (
     resolve_explicit_specialization_aliases,
 )
@@ -557,7 +561,9 @@ class MetalPreprocessor(
         # function templates; equivalent parenthesized arguments share the
         # original concrete specialization through normalized keys.  A layer
         # struct that still declares members is lowered by a retry.
-        processed = unwrap_parenthesized_receivers(processed)
+        processed = unwrap_parenthesized_receivers(
+            shorten_explicit_operator_calls(processed)
+        )
         processed = lower_members_with_late_specializations(
             self,
             processed,
@@ -833,6 +839,9 @@ class MetalPreprocessor(
         ]
         if not calls:
             return code
+        allow_written_specializations(
+            self, code, [(call.span[0], call.argument_open) for call in calls]
+        )
 
         structs = self._find_concrete_struct_definitions(code)
         template_structs = self._find_template_structs(code)

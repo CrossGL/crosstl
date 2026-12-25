@@ -613,6 +613,9 @@ class MetalParameterAddressSpaceMixin:
             isinstance(raw_param_type, (PointerType, ReferenceType))
             or self.is_array_type_node(raw_param_type)
         ):
+            if {"out", "inout"} & self.parameter_qualifier_names(node):
+                # `inout threadgroup T v` becomes a reference in that address space.
+                return self.normalized_address_space(self.parameter_address_space(node))
             return None
         return self.normalized_address_space(
             self.effective_parameter_address_space(

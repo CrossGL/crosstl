@@ -42,6 +42,15 @@ class MetalConstructorMixin:
         self.constructor_contracts_by_owner = {}
         self.constructor_factory_names = {}
         self.pending_constructor_factories = []
+        for node in structs or []:
+            # `constexpr S() = default;` leaves S an aggregate: only user-provided constructors
+            # make it none (C++14 [dcl.init.aggr]/1, [dcl.fct.def.default]/5).
+            constructors = getattr(node, "constructors", None) or []
+            if constructors and all(
+                getattr(constructor, "declaration_kind", None) == "default"
+                for constructor in constructors
+            ):
+                node.constructors = []
         declare_aggregate_constructors(
             self, [node for node in structs or [] if isinstance(node, StructNode)]
         )

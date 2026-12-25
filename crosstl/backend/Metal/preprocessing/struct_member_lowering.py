@@ -17,6 +17,7 @@ from ..declarator_lists import split_struct_declarator_lists
 from ..integral_constant_locals import (
     fold_concrete_function_integral_constant_arithmetic,
 )
+from ..leading_functor_temporaries import name_leading_functor_temporaries
 from ..pending_receiver_structs import pending_receiver_struct_names
 from ..qualified_member_types import resolve_qualified_struct_member_types
 from ..static_member_constants import resolve_retained_static_member_owners
@@ -170,6 +171,12 @@ class MetalStructMemberLoweringMixin:
             template_declaration_spans
             + self._unreachable_function_spans(code, function_excluded_spans)
         )
+        named_code = name_leading_functor_temporaries(
+            self, code, structs, template_declaration_spans
+        )
+        if named_code != code:
+            # The declarations of the temporaries move every later span.
+            return self._lower_struct_member_functions_impl(named_code)
         self._reject_unresolved_temporary_functor_calls(
             code,
             {struct.name: struct for struct in structs},
