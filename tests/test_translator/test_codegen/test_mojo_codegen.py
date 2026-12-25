@@ -18023,7 +18023,7 @@ def test_pointer_type_nodes_emit_mojo_pointer_types_without_ast_repr():
     assert codegen.map_type(pointer_type) == "UnsafePointer[Float32, MutAnyOrigin]"
     assert (
         codegen.zero_value_for_type(pointer_type)
-        == "UnsafePointer[Float32, MutAnyOrigin]()"
+        == "UnsafePointer[Float32, MutAnyOrigin].unsafe_dangling()"
     )
 
     code = """
