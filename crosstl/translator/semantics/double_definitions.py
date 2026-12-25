@@ -155,9 +155,10 @@ DOUBLE_GEOMETRY = {
     ),
 }
 
-# The functions that HLSL declares for ``float`` only.
+# The functions that HLSL declares for ``float`` only. The HLSL generator has its own ``frexp`` and ``modf``.
 HLSL_DOUBLES = frozenset(
-    {*DOUBLE_COMPONENTS, *DOUBLE_GEOMETRY} - {"signbit.d", "logb.d"}
+    {*DOUBLE_COMPONENTS, *DOUBLE_GEOMETRY}
+    - {"signbit.d", "logb.d", "frexp.d", "modf.d"}
 )
 
 
