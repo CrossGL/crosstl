@@ -49,6 +49,7 @@ _TEXT_FIELDS = frozenset(
         "vtype",
     }
 )
+_PLAIN_TYPES = frozenset({str, int, float, bool})
 _FUNCTION_KINDS = frozenset({"FunctionNode", "KernelNode", "ConstructorNode"})
 _CONSTANT_QUALIFIERS = frozenset({"const", "constexpr", "static"})
 
@@ -285,8 +286,28 @@ def _shared_declarations(function, switch, taken: set[str]) -> list:
     return moved
 
 
+def _holds_switch(root) -> bool:
+    """Whether ``root`` holds a switch: most programs have none, and this walk is far cheaper than :func:`_walk`."""
+    seen = set()
+    stack = [root]
+    while stack:
+        value = stack.pop()
+        if value is None or value.__class__ in _PLAIN_TYPES or id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, (list, tuple)):
+            stack.extend(value)
+        elif _is_node(value):
+            if _kind(value) == "SwitchNode":
+                return True
+            stack.extend(vars(value).values())
+    return False
+
+
 def share_switch_declarations(ast) -> None:
     """Move each declaration that later clauses of its switch refer to in front of the switch."""
+    if not _holds_switch(ast):
+        return
     functions = [
         node
         for node in _walk(ast)

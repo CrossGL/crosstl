@@ -34,6 +34,7 @@ from .hlsl_pointer_comparisons import (
 from .hlsl_wave_extended import (
     hlsl_subgroup_lane_mask_expression,
 )
+from .hlsl_word_views import refuse_hlsl_view_write
 from .storage_image_texels import (
     image_load_swizzle_extent,
 )
@@ -362,6 +363,7 @@ class DirectXExpressionFormMixin:
             )
             if block_increment is not None:
                 return block_increment
+            refuse_hlsl_view_write(self, getattr(expr, "operand", None))
         if mapped_op == "*" and not getattr(expr, "is_postfix", False):
             postincrement_load = self.hlsl_resource_pointer_postincrement_load(expr)
             if postincrement_load is not None:
