@@ -117,6 +117,11 @@ METAL_SCALAR_MEMBER_TYPES = {
 _COMPUTED = {"short": "int", "ushort": "uint"}
 
 
+def _value_type(storage):
+    """The type that a scalar stored as ``storage`` has in expressions."""
+    return _COMPUTED[storage] if storage in _COMPUTED else storage
+
+
 def _computed(storage, width):
     """The conversion that reads ``width`` components stored as ``storage``, or ``None`` when they stay as they are."""
     if storage not in _COMPUTED:
@@ -305,7 +310,8 @@ class MetalHlslBufferLayouts:
         )
         if scalar_match is not None:
             scalar, width = scalar_match.groups()
-            scalar = METAL_NARROW_SCALARS.get(scalar, scalar)
+            if scalar in METAL_NARROW_SCALARS:
+                scalar = METAL_NARROW_SCALARS[scalar]
             if width is None:
                 return scalar_type(scalar)
             return vector_type(scalar, int(width))
@@ -476,7 +482,7 @@ class MetalHlslBufferLayouts:
             width = layout_type.components
             # A packed vector converts to its natural type when read: matrix
             # products and the vector built-ins take no packed operands.
-            read = f"{_COMPUTED.get(storage, storage)}{width}"
+            read = f"{_value_type(storage)}{width}"
             write = f"{storage}{width}" if storage in _COMPUTED else None
             if layout_type.scalar == "bool":
                 read = f"bool{width}"
@@ -870,7 +876,7 @@ def metal_matrix_storage_definition(
 def metal_trimmed_array_storage_definition(name, scalar, width, words):
     """A register-word struct for a constant-buffer array of ``width``-component values and its element helper."""
     word, size = METAL_SCALAR_STORAGE[scalar]
-    logical = scalar if scalar == "bool" else _COMPUTED.get(word, word)
+    logical = scalar if scalar == "bool" else _value_type(word)
     logical += "" if width == 1 else str(width)
     step = 16 // size
     values = ", ".join(
