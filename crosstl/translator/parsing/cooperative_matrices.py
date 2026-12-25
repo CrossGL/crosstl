@@ -10,6 +10,7 @@ from ..ast import (
     CooperativeMatrixType,
     IdentifierNode,
     LiteralNode,
+    MemberAccessNode,
     NamedType,
     PrimitiveType,
     ReferenceType,
@@ -161,6 +162,12 @@ class ParserCooperativeMatrixMixin:
                 innermost, CooperativeMatrixType
             ):
                 return array_type.element_type
+        if isinstance(expression, MemberAccessNode):
+            owner = self.cooperative_matrix_expression_type(expression.object)
+            while isinstance(owner, ReferenceType):
+                owner = owner.referenced_type
+            members = self.struct_member_types.get(getattr(owner, "name", None), {})
+            return members.get(expression.member)
         return getattr(expression, "expression_type", None)
 
     def cooperative_matrix_operand_contract(self, expression, operation, label):

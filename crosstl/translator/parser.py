@@ -102,6 +102,8 @@ class Parser(
         self.shorthand_constructors = []
         self.active_generic_parameter_names = set()
         self.value_type_scopes = [{}]
+        # The types of the members of each struct parsed so far, for the matrices in them.
+        self.struct_member_types = {}
         # Declared values with their own parameters, which `name[...]` specializes.
         self.parameterized_value_names = set()
         self.current_function_return_type = None

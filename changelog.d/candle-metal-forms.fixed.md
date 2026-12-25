@@ -1,1 +1,2 @@
-- Metal: a local reference to `results[i].thread_elements()`, a list that initializes an array of `simdgroup_matrix`, and a program-scope `constant` integer as a template argument are read, as candle's kernels use them.
+- Metal: a local reference to `results[i].thread_elements()`, a list that initializes an array of `simdgroup_matrix`, in a function or a class, and a program-scope `constant` integer as a template argument are read, as candle's kernels use them.
+- Slang output accepts Metal helper functions whose parameters carry `[[simdgroup_index_in_threadgroup]]`.
