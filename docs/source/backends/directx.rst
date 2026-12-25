@@ -77,6 +77,29 @@ shader model already, so its output adds the base to ``SV_VertexID`` and
 other shader keeps the lower shader model and matches the source for draws with
 a zero base vertex and a zero base instance.
 
+Domain Shaders without Their Hull Shader
+----------------------------------------
+
+HLSL states the spacing and winding of a tessellated patch on the hull shader
+(``[partitioning]``, ``[outputtopology]``), GLSL on the evaluation shader.
+OpenGL output takes them from the hull shader in the same file. A domain shader
+in a file of its own is refused until it states them, either with the same two
+attributes on the domain entry point or with source options that name the hull's
+values:
+
+.. code-block:: python
+
+   crosstl.translate(
+       "terrain.tese.hlsl",
+       backend="opengl",
+       source_options={
+           "domain_partitioning": "fractional_odd",
+           "domain_output_topology": "triangle_cw",
+       },
+   )
+
+Files that hold a hull shader ignore the options.
+
 Unsigned Binary32 Conversions
 -----------------------------
 

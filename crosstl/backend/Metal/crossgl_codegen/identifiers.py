@@ -20,6 +20,7 @@ from ..narrow_float_constants import (
 )
 from ..partial_struct_specializations import UndecidedPartialSpecialization
 from ..scalar_type_identity import canonical_scalar_type_spelling
+from ..static_array_members import static_array_constant
 from ..type_layout import metal_operand_layout, metal_type_layout
 from .support import (
     MetalSizeofResolutionError,
@@ -259,6 +260,9 @@ class MetalIdentifierMixin:
         # member alias `Tile::Frag_t` denotes ([class.qual]); follow the alias
         # chain from a visible concrete struct, or give up with None.
         owner, aliases = qualified_name.split("::", 1)
+        # `using tile_t = decltype(tile);` in the function names the struct too.
+        if owner in self.local_struct_type_aliases:
+            owner = self.local_struct_type_aliases[owner]
         if owner not in self.struct_name_map:
             return None
         target = self.resolve_concrete_struct_member_aliases(owner, f"::{aliases}")
@@ -268,6 +272,9 @@ class MetalIdentifierMixin:
         return target if target in self.struct_name_map else None
 
     def static_struct_member_type(self, name):
+        array = static_array_constant(self, name)
+        if array is not None:
+            return self.global_variable_types.get(array)
         owner = self.static_struct_member_owner(name)
         if owner is None:
             return None
@@ -288,6 +295,9 @@ class MetalIdentifierMixin:
         return self.normalized_metal_type(self.resolve_type_alias(member.vtype))
 
     def render_static_struct_member_identifier(self, name, require_constant=False):
+        array = static_array_constant(self, name)
+        if array is not None:
+            return self.render_identifier(array)
         owner = self.static_struct_member_owner(name)
         if owner is None:
             return None

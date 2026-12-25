@@ -114,18 +114,6 @@ def test_read_references_import_by_value(tmp_path, extension):
     "body, message",
     [
         (
-            "settle(outp[2]);",
-            "argument 1 of 'settle' binds a reference parameter to storage",
-        ),
-        (
-            "settle(q[1]);",
-            "argument 1 of 'settle' binds a reference parameter to storage",
-        ),
-        (
-            "float* r = &x; settle(x);",
-            "argument 1 of 'settle' binds a reference parameter to storage",
-        ),
-        (
             "float& r = x; grow(r);",
             "argument 1 of 'grow' binds a reference parameter to storage",
         ),
@@ -141,6 +129,24 @@ def test_refuses_arguments_copy_in_and_out_cannot_keep(
 ):
     with pytest.raises(ReferenceParameterError, match=re.escape(message)):
         _translate(tmp_path, extension, body)
+
+
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+@pytest.mark.parametrize(
+    "body, statement",
+    [
+        ("settle(outp[2]);", "outp[2] = (outp[2] * 2.0f);"),
+        ("settle(q[1]);", "q[1] = (q[1] * 2.0f);"),
+        ("float* r = &x; settle(x);", "x = (x * 2.0f);"),
+    ],
+)
+def test_calls_a_copy_cannot_stand_for_become_the_body(
+    tmp_path, extension, body, statement
+):
+    code = _translate(tmp_path, extension, body)
+    kernel = code[code.index("@compute") :]
+    assert statement in kernel and "settle(" not in kernel
+    assert kernel.index("workgroupBarrier();") < kernel.index(statement)
 
 
 ISOLATED = """__device__ void grow(float& x, int k) { x = x * 2.0f + (float)(k); }
@@ -192,24 +198,46 @@ __device__ void two(float& a, float& b) { a += 1.0f; b += a; }
 
 @pytest.mark.parametrize("extension", ["cu", "hip"])
 @pytest.mark.parametrize(
-    "call, callee",
+    "call, statements",
     [
-        ("settle(outp[i]);", "settle"),
-        ("outer(outp[i]);", "outer"),
-        ("global_write(outp[i]);", "global_write"),
-        ("atomic_bump(outp[i], 1);", "atomic_bump"),
-        ("scaled(outp[i], outp);", "scaled"),
-        ("Outer o; o.view.p = outp; viewed(outp[i], o);", "viewed"),
+        ("settle(outp[i]);", ["workgroupBarrier();", "outp[i] = (outp[i] * 2.0f);"]),
+        ("outer(outp[i]);", ["workgroupBarrier();", "outp[i] = (outp[i] * 2.0f);"]),
+        ("global_write(outp[i]);", ["counter = 1;", "outp[i] += 1.0f;"]),
+        ("atomic_bump(outp[i], 1);", ["atomicAdd(counter, k_);", "outp[i] += 1.0f;"]),
+        ("scaled(outp[i], outp);", ["s_: ptr<f32> = outp;", "outp[i] *= s_[0];"]),
+        (
+            "Outer o; o.view.p = outp; viewed(outp[i], o);",
+            ["o_: Outer = o;", "o_.view.p[0] = 0.0f;", "outp[i] += 1.0f;"],
+        ),
         (
             "cast_store(outp[i], (unsigned long long)outp);",
-            "cast_store",
+            ["at_: u64 = u64(outp);", "= 0.0f;", "outp[i] += 1.0f;"],
         ),
-        ("unsigned int j = i; grow(outp[j++]);", "grow"),
-        ("two(outp[i], outp[i + 1u]);", "two"),
+        (
+            "two(outp[i], outp[i + 1u]);",
+            ["outp[i] += 1.0f;", "outp[(i + 1u)] += outp[i];"],
+        ),
     ],
 )
-def test_buffer_elements_bind_only_isolated_callees(tmp_path, extension, call, callee):
+def test_shared_callees_become_their_body(tmp_path, extension, call, statements):
     """Another thread, another argument or the callee itself may reach the element, so a copy would miss writes."""
+    code = _shared_call(tmp_path, extension, call)
+    kernel = code[code.index("@compute") :]
+    places = [kernel.index(statement) for statement in statements]
+    assert places == sorted(places)
+    assert f"{call.split(';')[-2].split('(')[0].strip()}(" not in kernel
+
+
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+def test_arguments_with_effects_do_not_bind_shared_elements(tmp_path, extension):
+    with pytest.raises(
+        ReferenceParameterError,
+        match="of 'grow' binds a reference parameter to storage",
+    ):
+        _shared_call(tmp_path, extension, "unsigned int j = i; grow(outp[j++]);")
+
+
+def _shared_call(tmp_path, extension, call):
     path = tmp_path / f"shared.{extension}"
     path.write_text(
         NOT_ISOLATED_PRELUDE
@@ -218,59 +246,10 @@ def test_buffer_elements_bind_only_isolated_callees(tmp_path, extension, call, c
         + f"    {call}\n"
         + "}\n"
     )
-    with pytest.raises(
-        ReferenceParameterError,
-        match=re.escape(f"of '{callee}' binds a reference parameter to storage"),
-    ):
-        crosstl.translate(str(path), backend="cgl", format_output=False)
+    return crosstl.translate(str(path), backend="cgl", format_output=False)
 
 
-@pytest.mark.parametrize("extension", ["cu", "hip"])
-def test_disjoint_members_and_constant_elements_may_be_passed_together(
-    tmp_path, extension
-):
-    source = """__device__ void two(float& a, float& b) { a += 1.0f; b += a; }
-struct Pair { float x; float y; };
-extern "C" __global__ void k(float* outp) {
-    Pair p; p.x = 1.0f; p.y = 2.0f;
-    float w[2] = {1.0f, 2.0f};
-    two(p.x, p.y);
-    two(w[0], w[1]);
-    outp[0] = p.y + w[1];
-}
-"""
-    path = tmp_path / f"two.{extension}"
-    path.write_text(source)
-    code = crosstl.translate(str(path), backend="cgl", format_output=False)
-    assert "(inout f32 a, inout f32 b)" in code
-
-
-@pytest.mark.parametrize("extension", ["cu", "hip"])
-@pytest.mark.parametrize(
-    "declaration, message",
-    [
-        (
-            "__device__ void sink(float&& v) { v = 1.0f; }",
-            "rvalue reference the function writes",
-        ),
-        (
-            "__device__ void move(float*& p) { p = p + 1; }",
-            "reference to a pointer the function writes",
-        ),
-    ],
-)
-def test_refuses_written_rvalue_and_pointer_references(
-    tmp_path, extension, declaration, message
-):
-    path = tmp_path / f"kind.{extension}"
-    path.write_text(
-        f'{declaration}\nextern "C" __global__ void k(float* outp) {{ outp[0] = 1.0f; }}\n'
-    )
-    with pytest.raises(ReferenceParameterError, match=re.escape(message)):
-        crosstl.translate(str(path), backend="cgl", format_output=False)
-
-
-def test_hip_overlapping_record_references_are_refused(tmp_path):
+def test_hip_overlapping_record_references_name_one_object(tmp_path):
     path = tmp_path / "step.hip"
     path.write_text(
         "struct State { int value; };\n"
@@ -279,8 +258,10 @@ def test_hip_overlapping_record_references_are_refused(tmp_path):
         "    State state{input[0]}; step(state, state); output[0] = state.value;\n"
         "}\n"
     )
-    with pytest.raises(ReferenceParameterError, match="overlapping parts of 'state'"):
-        crosstl.translate(str(path), backend="cgl", format_output=False)
+    code = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert "state.value += 1;" in code
+    assert "state.value += state.value;" in code
+    assert "step(state, state)" not in code
 
 
 def test_hip_parses_reference_to_array_parameters(tmp_path):

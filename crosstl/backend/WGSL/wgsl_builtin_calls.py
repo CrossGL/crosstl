@@ -413,9 +413,13 @@ def _emit_bitcast(converter, node):
     source = concretize(converter.deref(converter.type_of(node.args[0])))
     value = converter.emit(node.args[0])
     if _shape_of(source) != _shape_of(target):
-        raise WgslImportError(
-            "bitcast between types of different shapes is not supported", node.line
-        )
+        # Two or four f16 lanes and one or two words (section 17.2).
+        if _bits_of(source) != _bits_of(target):
+            raise WgslImportError(
+                f"bitcast from {source} to {target}, which have different sizes",
+                node.line,
+            )
+        return f"as_type<{converter.type_text(target, node.line)}>({value})"
     key = (element_scalar(source).name, element_scalar(target).name)
     if key[0] == key[1]:
         return value
@@ -428,6 +432,11 @@ def _emit_bitcast(converter, node):
         # i32 and u32 conversions keep the bits (two's complement), as bitcast does.
         return f"{converter.type_text(target, node.line)}({value})"
     return f"{function}({value})"
+
+
+def _bits_of(type_):
+    lanes = type_.size if isinstance(type_, Vector) else 1
+    return lanes * int(element_scalar(type_).name[1:])
 
 
 def _shape_of(type_):
