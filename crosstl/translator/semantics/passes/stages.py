@@ -49,6 +49,7 @@ from ..linked_varyings import locate_tessellation_varyings
 from ..memory_pointers import lower_memory_pointers
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_primitive_inputs import mark_primitive_inputs
+from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_simd_group_width import require_metal_simd_group_width
@@ -78,6 +79,7 @@ from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
 from ..threadgroup_memory import place_threadgroup_memory
 from ..triangle_corners import read_triangle_corners
+from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
 from ..unread_control_points import declare_unread_control_points
 from ..vertex_input_positions import attribute_vertex_input_positions
@@ -107,6 +109,7 @@ def run(program, report, entry_point=None) -> None:
     spell_slang_vertex_indices(program, report.target)
     return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
+    lower_metal_dispatch_inputs(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target)
     if report.may_use_part(*WAVE_WORDS):
         lower_metal_lane_functions(program, report.target)
@@ -144,6 +147,7 @@ def run(program, report, entry_point=None) -> None:
     # Values read from words are unpacked with functions that some targets lack.
     define_builtin_functions(program, report.target)
     split_unions_after_pointers(program, report.target)
+    read_union_lanes(program, report.target)
     resolve_object_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)

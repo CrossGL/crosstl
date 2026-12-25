@@ -782,7 +782,7 @@ class _Lowering:
         while changed:
             changed = False
             for pair in links:
-                if len(plain.intersection(pair)) == 1:
+                if (pair[0] in plain) != (pair[1] in plain):
                     plain.update(pair)
                     changed = True
         for resource in depth & plain:

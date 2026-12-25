@@ -14,7 +14,7 @@ from ..block_words import lay_out_blocks_in_words
 from ..bool_storage import legalize_bool_storage
 from ..bound_uniform_values import declare_bound_uniform_values
 from ..buffer_strides import materialize_buffer_strides
-from ..constant_block_bytes import read_constant_block_bytes
+from ..constant_block_bytes import mark_narrow_references, read_constant_block_bytes
 from ..constant_buffer_layouts import hoist_constant_buffer_layouts
 from ..constant_buffer_values import wrap_constant_buffer_values
 from ..constant_reference_buffers import declare_constant_references_as_buffers
@@ -121,6 +121,7 @@ def run(program, report, entry_point=None) -> None:
     refuse_unplaced_member_offsets(program, report.target)
     mark_push_constant_layouts(program, report.target)
     hoist_constant_buffer_layouts(program, report.target)
+    mark_narrow_references(program, report.target, report.source)
     hoist_constant_reference_layouts(program, report.target)
     read_constant_block_bytes(program, report.target, report.source)
     refuse_unplaced_packed_members(program, report.target)

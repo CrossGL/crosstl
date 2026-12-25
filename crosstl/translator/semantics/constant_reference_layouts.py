@@ -50,6 +50,8 @@ __all__ = [
     "ConstantReferenceLayoutError",
     "hoist_constant_reference_layouts",
     "is_constant_reference",
+    "is_stage_entry",
+    "stage_entry_ids",
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
@@ -80,7 +82,7 @@ def is_constant_reference(parameter):
     )
 
 
-def _is_stage_entry(function, entries):
+def is_stage_entry(function, entries):
     if id(function) in entries:
         return True
     return any(
@@ -89,7 +91,7 @@ def _is_stage_entry(function, entries):
     )
 
 
-def _stage_entries(program):
+def stage_entry_ids(program):
     stages = getattr(program, "stages", None) or {}
     values = stages.values() if isinstance(stages, dict) else stages
     return {
@@ -147,7 +149,7 @@ def _unused_name(base, taken):
 
 def _mark_std140(program, parameter, function, entries, cache):
     """Mark a constant reference without a layout, which holds std140, where a Rust structure places it otherwise."""
-    if not is_constant_reference(parameter) or not _is_stage_entry(function, entries):
+    if not is_constant_reference(parameter) or not is_stage_entry(function, entries):
         return None
     element = parameter.param_type.referenced_type
     context = f"constant reference '{parameter.name}' of '{function.name}'"
@@ -166,7 +168,7 @@ def _mark_std140(program, parameter, function, entries, cache):
 
 def _hoisted_parameters(program, target):
     """``[(function, parameter, layout)]`` for every marked constant reference, refusing the ones no block holds."""
-    entries = _stage_entries(program)
+    entries = stage_entry_ids(program)
     found, cache = [], {}
     for function in iter_functions(program):
         for parameter in getattr(function, "parameters", None) or []:
@@ -175,7 +177,7 @@ def _hoisted_parameters(program, target):
                 layout = _mark_std140(program, parameter, function, entries, cache)
             if layout is None or not is_constant_reference(parameter):
                 continue
-            if not _is_stage_entry(function, entries):
+            if not is_stage_entry(function, entries):
                 raise ConstantReferenceLayoutError(
                     f"constant reference parameter '{parameter.name}' of '{function.name}' declares the {layout} "
                     "layout, but only a stage entry binds a constant buffer",
@@ -193,12 +195,12 @@ def _hoisted_parameters(program, target):
 
 def _resources_left_in_place(program, hoisted):
     """The names of stage-entry resources that stay parameters."""
-    entries = _stage_entries(program)
+    entries = stage_entry_ids(program)
     moved = {id(parameter) for _function, parameter, _layout in hoisted}
     return {
         parameter.name
         for function in iter_functions(program)
-        if _is_stage_entry(function, entries)
+        if is_stage_entry(function, entries)
         for parameter in getattr(function, "parameters", None) or []
         if id(parameter) not in moved
         and any(
