@@ -16,8 +16,12 @@ memory accesses, and so does ``s_waitcnt``, which waits until the lane's earlier
 ``schedule_barrier`` and ``schedule_group_barrier`` only guide how the AMD compiler orders instructions, so they have
 no effect a program can observe and are left out.
 
-MAX's functions on a whole block, on NVIDIA's named and transaction barriers and on a cluster of blocks have no
-CrossGL function and are refused by name.
+``block.sum``, ``max``, ``min``, ``prefix_sum`` and ``broadcast`` (``max/gpu/primitives/block.mojo``) combine the
+values of a whole block, as CrossGL's ``workgroupAdd`` and its relatives do. CrossGL has to know the size of that
+workgroup, which their ``block_size`` parameter gives.
+
+MAX's functions on NVIDIA's named and transaction barriers and on a cluster of blocks have no CrossGL function and are
+refused by name.
 """
 
 from __future__ import annotations
@@ -245,6 +249,58 @@ def _match_all(converter, call):
     return (f"(WaveActiveAllEqual({bits}) ? {text} : 0u)" if kind else text), kind
 
 
+def _block(function):
+    """A MAX function over the whole block as CrossGL's collective over the workgroup, of ``block_size`` threads."""
+
+    def rule(converter, call):
+        operand = _value(converter, call)
+        if operand is None:
+            return _unknown(converter, call)
+        text, kind, _, width = operand
+        size = converter.compile_time_integer(call.named_parameters.get("block_size"))
+        if size is None or size < 1:
+            return converter.refuse_library_call(
+                call, "its 'block_size' is no literal number"
+            )
+        if not converter.fix_block_size(size):
+            return converter.refuse_library_call(
+                call,
+                "its 'block_size' fixes the kernel's workgroup size, which needs one kernel, one size and a "
+                "block that extends along x only",
+            )
+        name, extra = function, ""
+        if function in {"workgroupAdd", "workgroupMax", "workgroupMin"}:
+            # Without ``broadcast`` only thread 0 has the result, and the others' value is not specified.
+            broadcast = converter.compile_time_bool(
+                call.named_parameters.get("broadcast"), True
+            )
+            if broadcast is None:
+                return converter.refuse_library_call(call, "'broadcast' is no literal")
+        elif function == "workgroupInclusiveAdd":
+            exclusive = converter.compile_time_bool(
+                call.named_parameters.get("exclusive"), False
+            )
+            if exclusive is None:
+                return converter.refuse_library_call(call, "'exclusive' is no literal")
+            if exclusive:
+                name = "workgroupExclusiveAdd"
+        else:
+            source = call.argument(1, "src_thread")
+            if source is None:
+                source = call.named_parameters.get("src_thread")
+            number = 0 if source is None else converter.compile_time_integer(source)
+            if number is None:
+                return converter.refuse_library_call(
+                    call, "its source thread is no literal number"
+                )
+            extra = f", {number}u"
+        if width == 1 or name == "workgroupBroadcast":
+            return f"{name}({text}{extra})", kind
+        return converter.refuse_library_call(call, "its operand is a vector")
+
+    return rule
+
+
 def _constant(text, kind=None):
     def rule(converter, call):
         if any(not converter.repeatable(node) for node in call.arguments):
@@ -260,7 +316,6 @@ def _refuse(reason):
     return lambda converter, call: converter.refuse_library_call(call, reason)
 
 
-_WHOLE_BLOCK = "CrossGL has no operation that combines the values of a whole block"
 _HARDWARE_BARRIER = (
     "it drives a hardware barrier of NVIDIA GPUs that CrossGL does not have"
 )
@@ -295,10 +350,11 @@ GROUP_RULES = {
     "warp.shuffle_xor": _shuffle(_xor),
     "warp.sum": _reduce("sum", False),
     "warp.vote": _vote,
-    **{
-        f"block.{name}": _refuse(_WHOLE_BLOCK)
-        for name in ("broadcast", "max", "min", "prefix_sum", "sum")
-    },
+    "block.broadcast": _block("workgroupBroadcast"),
+    "block.max": _block("workgroupMax"),
+    "block.min": _block("workgroupMin"),
+    "block.prefix_sum": _block("workgroupInclusiveAdd"),
+    "block.sum": _block("workgroupAdd"),
     **{
         name: _refuse(_HARDWARE_BARRIER)
         for name in (

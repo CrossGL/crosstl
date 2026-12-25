@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 
 from .mojo_stack_allocations import shared_stack_allocation
+from .mojo_structure_methods import method_call, operator_type
 from .pointer_kernels import unsafe_pointer_arguments
 
 __all__ = [
@@ -270,12 +271,20 @@ class MojoValueTypes:
         if value is not None and isinstance(value[1], tuple):
             # A function that returns a Tuple, divmod(a, b)[0].
             return value[1][int(node.index)] if str(node.index).isdigit() else None
+        own = operator_type(self, node)
+        if own is not None:
+            return own
         return element_type(self.expression_type(node.array))
 
     def _type_of_UnaryOpNode(self, node):
-        return "bool" if node.op in {"not", "!"} else self.expression_type(node.operand)
+        if node.op in {"not", "!"}:
+            return "bool"
+        return operator_type(self, node) or self.expression_type(node.operand)
 
     def _type_of_BinaryOpNode(self, node):
+        own = operator_type(self, node)
+        if own is not None:
+            return own
         if node.op in _COMPARISONS or node.op in _LOGICAL:
             return "bool"
         left = self.expression_type(node.left)
@@ -335,6 +344,9 @@ class MojoValueTypes:
         return None
 
     def _type_of_MethodCallNode(self, node):
+        own = method_call(self, node) if self.structure_methods else None
+        if own is not None:
+            return own[1]
         value = self.library_call_value(node)
         if value is not None:
             return value[1]
