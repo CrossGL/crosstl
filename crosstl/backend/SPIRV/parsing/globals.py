@@ -637,6 +637,8 @@ class VulkanGlobalMixin:
         kind = types.get(type_id, {}).get("kind")
         if kind == "cooperative_matrix":
             return FunctionCallNode(f"cooperative_matrix_fill<{type_name}>", args)
+        if kind == "cooperative_vector" and len(set(constituent_ids)) == 1:
+            args = args[:1]
         if kind in {"array", "runtime_array"}:
             # CrossGL writes array values as initializer lists, as OpCompositeConstruct does.
             return InitializerListNode(args)

@@ -203,7 +203,7 @@ shader Helper {
 @pytest.mark.parametrize(
     "result_type, expression, reason",
     [
-        ("vec3", "WaveActiveSum(bb)", "numbers only"),
+        ("vec2", "WaveActiveSum(bb)", "numbers only"),
         ("vec3", "WaveActiveBitAnd(f)", "integers only"),
         ("bool", "WaveActiveAllTrue(bb)", "one bool operand"),
     ],

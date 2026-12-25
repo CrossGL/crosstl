@@ -99,6 +99,7 @@ class SpirvTypeConstantMixin:
         self.global_variables = {}
         # (ray tracing storage class, location) -> variable names, for payloads named by location.
         self.ray_storage_locations = {}
+        self.hit_object_type = None
         self.stage_global_variables = {}
         self.local_variables = {}
         self.named_constants = {}

@@ -51,7 +51,7 @@ def _plain_type(type_node, structs, seen):
     if getattr(type_node, "generic_args", None):
         return False
     if type_from_node(type_node) is not None or re.fullmatch(
-        r"(?:d|f16)?mat[234](?:x[234])?", str(type_node.name)
+        r"(?:d|f16)?mat[234](?:x[234])?|bfloat(?:16(?:_t)?)?", str(type_node.name)
     ):
         return True
     return _plain_struct(type_node.name, structs, seen)

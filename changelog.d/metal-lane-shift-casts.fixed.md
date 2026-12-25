@@ -1,1 +1,0 @@
-- Metal output gives `simd_shuffle_and_fill_down` and the quad-group shifts and prefix functions their result type, so that a bit cast of one translates again, as in PyTorch's `ReduceOps.metal`.

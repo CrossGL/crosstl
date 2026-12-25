@@ -1,1 +1,0 @@
-Kernel arguments with `[[function_constant(...)]]` translate from Metal to every target, which declares them in every pipeline. HLSL and GLSL output of one kernel also keeps the buffers that the kernel does not read.

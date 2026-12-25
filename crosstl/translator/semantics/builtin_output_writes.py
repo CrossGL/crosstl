@@ -2,7 +2,8 @@
 
 GLSL writes a stage's built-in outputs as global variables, anywhere in the stage, helpers included: a vertex shader's
 ``gl_Position``, ``gl_PointSize``, ``gl_ClipDistance[]`` and ``gl_CullDistance[]`` (GLSL 4.60 section 7.1.1),
-``gl_Layer`` and ``gl_ViewportIndex`` (ARB_shader_viewport_layer_array), and a fragment shader's ``gl_FragDepth``
+``gl_Layer`` and ``gl_ViewportIndex`` (ARB_shader_viewport_layer_array), ``gl_PrimitiveShadingRateEXT``
+(GL_EXT_fragment_shading_rate), and a fragment shader's ``gl_FragDepth``
 and ``gl_SampleMask[]`` (section 7.1.5), ``gl_FragColor`` and ``gl_FragData[]`` (section 7.1.7) and
 ``gl_FragStencilRefEXT`` (ARB_shader_stencil_export). The CrossGL import keeps the fragment ones, and CrossGL lets a
 stage declare its interface as ``in`` and ``out`` variables. HLSL and MSL have neither: an entry point returns its
@@ -21,8 +22,8 @@ are spelled for the target:
   becomes a scalar, because ``SV_Coverage`` and ``[[sample_mask]]`` carry one 32-bit word; any other index is refused.
 
 :func:`convert_signed_builtin_outputs` then retypes each ``int`` stage-level output that carries a built-in HLSL and
-MSL deliver as ``uint`` (``SV_Coverage``, ``SV_StencilRef``, ``SV_RenderTargetArrayIndex``, ``SV_ViewportArrayIndex``;
-``[[sample_mask]]``, ``[[stencil]]``, ``[[render_target_array_index]]``, ``[[viewport_array_index]]``) as ``uint``.
+MSL deliver as ``uint`` (``SV_Coverage``, ``SV_StencilRef``, ``SV_RenderTargetArrayIndex``, ``SV_ViewportArrayIndex``,
+``SV_ShadingRate``; ``[[sample_mask]]``, ``[[stencil]]``, ``[[render_target_array_index]]``, ``[[viewport_array_index]]``) as ``uint``.
 A store converts its value with ``uint()``, so the bits GLSL writes are kept, and a read converts back with ``int()``.
 An ``int[1]`` sample mask becomes a scalar the same way. :mod:`.stage_interface_structs` then gathers the stage-level
 variables into the structures the entry point takes and returns. A construct this cannot keep exactly is refused with
@@ -63,6 +64,7 @@ _OUTPUTS = {
         "gl_CullDistance": _FLOAT,
         "gl_Layer": _INT,
         "gl_ViewportIndex": _INT,
+        "gl_PrimitiveShadingRateEXT": _INT,
     },
     "fragment": {
         "gl_FragDepth": _FLOAT,
@@ -80,8 +82,16 @@ _CANONICAL["gl_FragStencilRefARB"] = "gl_FragStencilRefEXT"
 _SIZED_ARRAYS = frozenset({"gl_ClipDistance", "gl_CullDistance"})
 # Built-in outputs HLSL and MSL deliver as uint and GLSL types int.
 _UNSIGNED = frozenset(
-    {"gl_SampleMask", "gl_FragStencilRefEXT", "gl_Layer", "gl_ViewportIndex"}
+    {
+        "gl_SampleMask",
+        "gl_FragStencilRefEXT",
+        "gl_Layer",
+        "gl_ViewportIndex",
+        "gl_PrimitiveShadingRateEXT",
+    }
 )
+# These refuse a primitive's shading rate, with their reason, where the program names it.
+_WITHOUT_SHADING_RATE = frozenset({"metal", "wgsl"})
 _STAGE_QUALIFIERS = {"in": "input", "out": "output"}
 
 
@@ -294,6 +304,8 @@ def declare_builtin_outputs(program, target) -> int:
         if taken is None:
             taken = _taken_names(program)
         candidates = set(outputs) - _declared_variables(program)
+        if target in _WITHOUT_SHADING_RATE:
+            candidates.discard("gl_PrimitiveShadingRateEXT")
         uses = {}
         for function in _stage_functions(program, stage):
             for use in _uses(function, candidates):

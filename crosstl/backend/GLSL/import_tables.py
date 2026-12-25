@@ -43,6 +43,7 @@ GLSL_FUNCTION_MAP = {
     # dx::MaybeReorderThread(hint, bits), which CrossGL spells the HLSL way. The hit-object overloads map too
     # and stay refused wherever the hit object cannot be carried.
     "reorderThreadEXT": "dx::MaybeReorderThread",
+    "reorderThreadNV": "dx::MaybeReorderThread",
     "SetMeshOutputsEXT": "SetMeshOutputCounts",
     "EmitMeshTasksEXT": "DispatchMesh",
     # CrossGL spells the interpolation functions as GLSL does; every other importer and generator uses
@@ -288,5 +289,6 @@ GLSL_TYPE_MAP = {
     "accelerationStructureEXT": "accelerationStructureEXT",
     "rayQueryEXT": "rayQueryEXT",
     "hitObjectEXT": "dx::HitObject",
+    "hitObjectNV": "dx::HitObject",
     "void": "void",
 }

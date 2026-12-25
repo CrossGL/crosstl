@@ -1179,7 +1179,10 @@ class MetalConstructorMixin:
             vector_type = self.metal_vector_component_parts(element_type)
             matrix_type = self.metal_matrix_type_parts(element_type)
             wide_vector = self.wide_vector_type_info(element_type, source_location)
-            if scalar_type is not None:
+            if self.metal_cooperative_matrix_type_parts(element_type) is not None:
+                # ``simdgroup_matrix<T, C, R>(0)`` is zero everywhere.
+                value = FunctionCallNode(element_type, [0])
+            elif scalar_type is not None:
                 value = (
                     False
                     if self.normalized_metal_type(self.resolve_type_alias(element_type))
