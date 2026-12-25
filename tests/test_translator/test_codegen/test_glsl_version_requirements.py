@@ -445,15 +445,14 @@ def test_es_enables_the_noperspective_extension():
     assert "noperspective" in code
 
 
-def test_webgl_refuses_noperspective_qualifier():
-    with pytest.raises(WebGLLoweringRefused) as raised:
-        generate(
-            NOPERSPECTIVE_SHADER.format(version=""),
-            "fragment",
-            codegen=WebGLCodeGen,
-        )
+def test_webgl_enables_the_noperspective_extension():
+    code = generate(
+        NOPERSPECTIVE_SHADER.format(version=""), "fragment", codegen=WebGLCodeGen
+    )
 
-    assert "the 'noperspective' qualifier requires" in str(raised.value)
+    assert code.startswith("#version 300 es\n")
+    assert "#extension GL_NV_shader_noperspective_interpolation : require" in code
+    assert "noperspective" in code
 
 
 def test_desktop_keeps_noperspective_qualifier(tmp_path):

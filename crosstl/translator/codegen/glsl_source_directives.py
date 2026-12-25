@@ -74,6 +74,7 @@ ES_EXTENSIONS_IN_DESKTOP_CORE = {
     "GL_OES_shader_image_atomic": 420,
     # gl_CullDistance: GLSL 4.50 (gl_ClipDistance is in every desktop version this generator writes).
     "GL_EXT_clip_cull_distance": 450,
+    "GL_ANGLE_clip_cull_distance": 450,
 }
 
 # GLSL ES extensions desktop GLSL has no form of, each with what it adds.
@@ -122,8 +123,15 @@ DESKTOP_EXTENSIONS_IN_ES_CORE = frozenset(
 )
 
 # Extensions that GLSL ES output enables itself where it uses them. ``nonuniformEXT`` is left in no index of a block array
-# and in no WebGL output, so the program's own line can name an extension without a use.
-ES_EXTENSIONS_ENABLED_BY_USE = frozenset({"GL_EXT_nonuniform_qualifier"})
+# and in no WebGL output, so the program's own line can name an extension without a use. Clip and cull distances have one
+# extension in OpenGL ES and another in WebGL 2 (:mod:`.glsl_es_extensions`).
+ES_EXTENSIONS_ENABLED_BY_USE = frozenset(
+    {
+        "GL_EXT_nonuniform_qualifier",
+        "GL_ANGLE_clip_cull_distance",
+        "GL_EXT_clip_cull_distance",
+    }
+)
 
 # The desktop version a GLSL ES ``#version`` maps to in desktop output (:func:`_profile_version_line`).
 DESKTOP_VERSIONS_OF_ES = {100: 330, 300: 330, 310: 450, 320: 450}
