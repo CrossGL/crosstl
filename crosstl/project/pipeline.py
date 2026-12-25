@@ -123,6 +123,10 @@ from crosstl.project.dispatch_planning import (
     plan_dispatch_artifacts,
 )
 from crosstl.project.glsl_entry_split import host_sizes_unit, per_entry_split
+from crosstl.project.helper_specializations import (
+    helper_specialization_reasons,
+    recorded_helper_specializations,
+)
 from crosstl.project.host_reflection import (
     empty_host_interface_record,
     host_interface_record,
@@ -247,6 +251,9 @@ from crosstl.translator.semantics.declared_identifiers import (
     deferring_undeclared_identifier_refusals,
     generate_refusing_undeclared_identifiers,
     recorded_undeclared_identifier,
+)
+from crosstl.translator.semantics.immediate_parameters import (
+    recording_helper_specializations,
 )
 from crosstl.translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
@@ -1937,6 +1944,7 @@ REPORT_ARTIFACT_FIELDS = frozenset(
         "templateMaterialization",
         "requiredCapabilities",
         "bfloat16Lowering",
+        "helperSpecializations",
         "entryPoint",
         "execution",
         "dispatchArtifact",
@@ -28826,6 +28834,7 @@ def _finalize_project_generated_artifact(
     source_entry_point: str | None = None,
     report_output_path: Path | None = None,
     undeclared_identifier_refusal: Exception | None = None,
+    helper_specializations: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[list[dict[str, Any]], list[ProjectDiagnostic]]:
     report_output_path = report_output_path or output_path
     header = frozen_specialization_header(artifact.get("specializationConstants", []))
@@ -28853,6 +28862,10 @@ def _finalize_project_generated_artifact(
         # Generation succeeded on a name the program never declares; no scan above named a construct instead.
         raise undeclared_identifier_refusal
 
+    if helper_specializations:
+        artifact["helperSpecializations"] = [
+            copy.deepcopy(dict(record)) for record in helper_specializations
+        ]
     if source_entry_point is not None:
         reflected = reflect_target_host_interface(output_path, target=target)
         # Without an interface reader the artifact keeps its planned names. WGSL output names an entry itself.
@@ -30210,6 +30223,11 @@ def _translate_project_impl(
                                                     crossgl_ast
                                                 )
                                             ),
+                                            helper_specializations=(
+                                                recorded_helper_specializations(
+                                                    crossgl_ast
+                                                )
+                                            ),
                                         )
                                     )
                                     artifact_records.extend(records)
@@ -30351,8 +30369,14 @@ def _translate_project_impl(
                         undeclared_identifier_refusal = recorded_undeclared_identifier(
                             crossgl_ast
                         )
+                        helper_specializations = recorded_helper_specializations(
+                            crossgl_ast
+                        )
                     else:
-                        with deferring_undeclared_identifier_refusals() as deferred:
+                        with (
+                            deferring_undeclared_identifier_refusals() as deferred,
+                            recording_helper_specializations() as helper_specializations,
+                        ):
                             generated_source = translate(
                                 str(translation_input_path), **translate_kwargs
                             )
@@ -30371,6 +30395,7 @@ def _translate_project_impl(
                                 undeclared_identifier_refusal=(
                                     undeclared_identifier_refusal
                                 ),
+                                helper_specializations=helper_specializations,
                             )
                         )
                         staged_artifact_paths.update(
@@ -58066,7 +58091,10 @@ def _report_contract_diagnostics(path: Path, report: Any) -> list[ProjectDiagnos
                     )
                 )
             reasons.extend(
-                _artifact_bfloat16_lowering_contract_reasons(index, artifact)
+                [
+                    *_artifact_bfloat16_lowering_contract_reasons(index, artifact),
+                    *helper_specialization_reasons(index, artifact),
+                ]
             )
             if isinstance(project, Mapping):
                 reasons.extend(
