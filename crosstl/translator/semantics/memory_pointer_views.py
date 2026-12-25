@@ -21,6 +21,7 @@ from .memory_places import (
 from .memory_views import (
     ViewLeaf,
     ViewWords,
+    _NeedsView,
     _ViewError,
     _WordsNeeded,
     converted,
@@ -303,12 +304,24 @@ class ViewWriter:
 
     def load(self, place):
         """The value at ``place``."""
+        if self.lowering.types.is_array(place.type):
+            return self._array(place)
         if place.members:
             leaf = self._leaf(place)
             name = self._choosing_helper("load", place, leaf.shape)
             value = call(name, [self._which(place), self._address(leaf)])
             return A.MemberAccessNode(value, leaf.swizzle) if leaf.swizzle else value
         return self._loaded(place, self._leaf(place), self._kind(place))
+
+    def _array(self, place):
+        """The variable ``place`` as a whole, which a function takes a copy of."""
+        declared = self._memory(place) if place.space != "entry" else None
+        if place.members or not self.lowering.types.same(declared, place.type):
+            raise _PointerFormError(f"a copy of the array '{place.root}'")
+        name = place.root
+        return A.IdentifierNode(
+            name if place.space == "global" else renamed(self.renames, name)
+        )
 
     def _loaded(self, place, leaf, kind):
         if ViewWords.is_word(leaf):
@@ -670,6 +683,7 @@ class ViewWriter:
         if place is None:
             place = self.lowering.pointer(self.instance, node.arguments[0])
             if place is None or not place.viewed:
+                self._need_float_words(node)
                 return None
         if place.members:
             raise _PointerFormError(name)
@@ -678,13 +692,48 @@ class ViewWriter:
             raise _PointerFormError(name)
         mine, arguments = leaf.shape.kind, [self.node(a) for a in node.arguments[1:]]
         word = self._word(place, leaf)
-        if mine == kind:
+        if mine == kind and not (mine == "f" and self.lowering.float_words):
             return call(name, [word, *arguments])
+        if mine == "f" and kind == "u" and place.space == "global":
+            return self._float_atomic(node, name, place, leaf, word)
         if "f" in (mine, kind) or name not in _SIGNLESS_ATOMICS:
-            if mine == "u" and place.space == "global":
+            if mine in "uf" and place.space == "global":
                 raise _WordsNeeded(place.root)
             raise _PointerFormError(name)
         names = {"i": "int", "u": "uint"}
         arguments = [call(names[kind], [call(names[mine], [a])]) for a in arguments]
         result = call(name, [word, *arguments])
         return result if name == "atomicStore" else call(names[mine], [result])
+
+    def _need_float_words(self, node):
+        """Ask for ``uint`` words where the atomic built-in ``node`` changes a ``float`` of a buffer, if need be."""
+        if not self.lowering.float_words:
+            return
+        place = self.lowering.place(self.instance, node.arguments[0])
+        value = type_from_node(place.type) if place is not None else None
+        if value is None or (value.kind, value.bits, value.lanes) != ("f", 32, 1):
+            return
+        if place.space == "global":
+            raise _NeedsView((None, place.root))
+        if place.space == "entry" or place.root in self.info.workgroup_locals:
+            raise _NeedsGlobal(self.info, place.root)
+
+    def _float_atomic(self, node, name, place, leaf, word):
+        """The atomic built-in ``name`` on a ``float`` that is a ``uint`` word of a buffer."""
+        arguments = [self.node(argument) for argument in node.arguments[1:]]
+        if name == "atomicLoad":
+            return call("asfloat", [call(name, [word])])
+        if name in ("atomicStore", "atomicExchange") and len(arguments) == 1:
+            result = call(name, [word, call("asuint", arguments)])
+            parent = self.info.parents.get(id(node))
+            unread = isinstance(parent, A.ExpressionStatementNode)
+            return result if unread else call("asfloat", [result])
+        if len(arguments) != (2 if name == "atomicCompareExchangeWeak" else 1):
+            raise _PointerFormError(name)
+        try:
+            helper = self.lowering.views.atomic_helper(
+                name, place.root, isinstance(word, A.ArrayAccessNode)
+            )
+        except KeyError as error:
+            raise _PointerFormError(name) from error
+        return call(helper, [self._address(leaf), *arguments])

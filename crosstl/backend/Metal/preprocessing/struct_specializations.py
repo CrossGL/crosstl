@@ -9,6 +9,7 @@ from typing import (
     Tuple,
 )
 
+from ..builtin_type_spellings import canonical_builtin_type
 from ..library_alias_templates import without_library_template_qualifier
 from ..partial_struct_specializations import select_most_specialized
 from ..source_analysis_cache import memoized
@@ -398,7 +399,7 @@ class MetalStructSpecializationMixin:
             allow_unqualified_remove_cv_t=allow_unqualified_remove_cv_t,
             dependent_identifiers=set(template.template_parameters),
         )
-        target = re.sub(r"^metal::", "", target)
+        target = canonical_builtin_type(re.sub(r"^(?:::)?metal::", "", target))
         if target not in self._METAL_SCALAR_VECTOR_TYPES:
             return None
         return target
@@ -585,7 +586,9 @@ class MetalStructSpecializationMixin:
         return (
             struct_name,
             tuple(
-                self._normalize_struct_specialization_argument(argument)
+                canonical_builtin_type(
+                    self._normalize_struct_specialization_argument(argument)
+                )
                 for argument in template_arguments
             ),
         )
@@ -878,8 +881,9 @@ class MetalStructSpecializationMixin:
         parameter = self._strip_top_level_default_value(parameter)
         attributes = " ".join(self._metal_attributes(parameter))
         type_text = self._strip_metal_attributes(parameter)
+        # The name follows a space, or directly the `&` or `*` of `threadgroup T &name`.
         type_text = re.sub(
-            r"\s+\b[A-Za-z_][A-Za-z0-9_]*\s*$",
+            r"(?:\s+|(?<=[&*]))[A-Za-z_][A-Za-z0-9_]*\s*$",
             "",
             type_text.strip(),
         )

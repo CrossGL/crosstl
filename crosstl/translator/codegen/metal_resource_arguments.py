@@ -1058,15 +1058,26 @@ class MetalResourceArgumentMixin:
             return
         if not self.function_call_matches_known_signature(func_name, args):
             return
+        overloads = [
+            getattr(function, "parameters", None) or []
+            for function in self.function_overloads_by_name.get(func_name, [])
+            if self.metal_user_function_accepts_argument_count(function, len(args))
+        ]
+        mismatches = [
+            self.mismatched_resource_argument(func_name, parameters, args)
+            for parameters in overloads or [parameter_nodes]
+        ]
+        if None not in mismatches:
+            raise MetalRefusal(mismatches[0])
 
-        for index, parameter in enumerate(parameter_nodes):
-            if index >= len(args):
-                return
+    def mismatched_resource_argument(self, func_name, parameter_nodes, args):
+        """Why ``args`` cannot be the resources that ``parameter_nodes`` declare, or None."""
+        for parameter, argument in zip(parameter_nodes, args):
             expected_type = self.function_parameter_resource_type(func_name, parameter)
             if expected_type is None:
                 continue
 
-            actual_type = self.function_argument_resource_type(args[index])
+            actual_type = self.function_argument_resource_type(argument)
             if not self.resource_type_requires_function_resource_compatibility(
                 expected_type
             ):
@@ -1077,15 +1088,16 @@ class MetalResourceArgumentMixin:
             ) == self.normalize_function_resource_compatibility_type(actual_type):
                 continue
 
-            actual_name = expression_debug_name(args[index])
+            actual_name = expression_debug_name(argument)
             actual_type_label = actual_type or self.type_name_string(
-                self.expression_result_type(args[index])
+                self.expression_result_type(argument)
             )
-            raise MetalRefusal(
+            return (
                 f"Metal function call '{func_name}' requires resource parameter "
                 f"{getattr(parameter, 'name', None)} of type {expected_type}: "
                 f"argument {actual_name} has {actual_type_label or 'non-resource'}"
             )
+        return None
 
     def validate_integer_coordinate_argument(self, func_name, args):
         if (

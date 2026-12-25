@@ -1,0 +1,1 @@
+Metal output of a Metal program calls `unpack_unorm2x16_to_half` and `unpack_snorm2x16_to_half` again, because Apple's GPUs return other values than the conversion from `float` for the smallest components. A call of a packing function now has a type, so it can initialize an `auto` variable or decide a template argument.

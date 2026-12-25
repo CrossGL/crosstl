@@ -1,0 +1,1 @@
+Casts between `double` and 64-bit integers and between half-precision values and 16-bit integers now work on every target that has those types. A Rust literal with an `i64` or `u64` suffix keeps its 64 bits; `1u64 << 40` used to become a 32-bit shift.

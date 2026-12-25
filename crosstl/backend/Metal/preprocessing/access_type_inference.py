@@ -73,7 +73,7 @@ class MetalAccessTypeInferenceMixin:
             "",
             text,
         )
-        array = re.match(r"(?:metal::|c10::metal::)?array\s*<", value_type)
+        array = re.match(r"(?:(?:::)?(?:c10::)?metal::)?array\s*<", value_type)
         if array is not None:
             start = value_type.find("<")
             end = self._find_matching_angle(value_type, start)
@@ -214,6 +214,9 @@ class MetalAccessTypeInferenceMixin:
         # conservative inference contract.
         if expr in {"true", "false"}:
             return "bool"
+        # A string literal is an array of `constant char`, which decays to a pointer.
+        if re.fullmatch(r'"(?:[^"\\]|\\.)*"', expr, re.DOTALL):
+            return "constant char*"
         # half literal: `1h`, `2.5h`.
         if re.fullmatch(r"[0-9]*\.?[0-9]+(?:[eE][+-]?[0-9]+)?h", expr):
             return "half"

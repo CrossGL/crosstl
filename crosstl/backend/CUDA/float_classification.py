@@ -10,6 +10,8 @@ through the intrinsic's parameter type first (``f32`` for the ``f`` forms, ``f64
 argument does (C++ [expr.call]/7): ``__isinff`` of a double too large for a float is 1. The sign bit is the top bit
 of the operand's representation, which ``floatBitsToUint`` and ``as_type<u64>`` read, so ``__signbitf(-0.0f)`` and
 the sign of a NaN are kept.
+
+``nanf("")`` and ``nan("")`` (C11 7.12.11.2) are the quiet NaN of their type, whose payload the string may give.
 """
 
 __all__ = ["FLOAT_CLASSIFICATION_INTRINSICS", "format_float_classification_intrinsic"]
@@ -27,11 +29,32 @@ FLOAT_CLASSIFICATION_INTRINSICS = {
 }
 
 
+_NAN = 0x7FC00000
+
+
+def _format_nan(name, argument):
+    """The quiet NaN of ``nanf("payload")`` or ``nan("")``, or ``None`` for an argument that is not a literal."""
+    text = str(argument).strip()
+    if len(text) < 2 or text[0] != '"' or text[-1] != '"':
+        return None
+    digits = text[1:-1]
+    if name == "nan":
+        return None if digits else f"f64(uintBitsToFloat({_NAN}u))"
+    try:
+        octal = digits[:1] == "0" and digits[1:].isdigit()
+        payload = int(digits, 8 if octal else 0) if digits else 0
+    except ValueError:
+        payload = 0
+    return f"uintBitsToFloat({_NAN | (payload & 0x3FFFFF)}u)"
+
+
 def format_float_classification_intrinsic(name, args):
     """The CrossGL text of a classification intrinsic call, or ``None`` when ``name`` is not one with one argument."""
     if not isinstance(name, str):
         return None
     bare = name[2:] if name.startswith("::") else name
+    if bare in ("nan", "nanf") and len(args) == 1:
+        return _format_nan(bare, args[0])
     form = FLOAT_CLASSIFICATION_INTRINSICS.get(bare)
     if form is None or len(args) != 1:
         return None

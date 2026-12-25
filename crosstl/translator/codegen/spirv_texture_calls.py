@@ -8,6 +8,7 @@ from typing import (
 )
 
 from .spirv_atomic_load_store import SPIRV_ATOMIC_LOAD_STORE_FUNCTIONS
+from .spirv_float_atomics import float_atomic_instruction
 from .spirv_values import (
     SpirvId,
     SpirvType,
@@ -1236,9 +1237,10 @@ class SpirvTextureCallMixin:
             "atomicMax",
             "atomicMin",
         }
-        if type_name not in {"int", "uint"} and not wide_atomic:
+        float_atomic = float_atomic_instruction(self, function_name, type_name)
+        if type_name not in {"int", "uint"} and not wide_atomic and not float_atomic:
             self.refuse_lowering(
-                f"{function_name} currently supports only int or uint " "buffer members"
+                f"{function_name} does not support {type_name} buffer members"
             )
             return self.default_value_for_buffer_atomic_failure(
                 function_name, args, target_type
@@ -1260,7 +1262,7 @@ class SpirvTextureCallMixin:
             comparator_id = None
             value_id = self.convert_value_to_type(args[1], target_type)
 
-        atomic_operation = {
+        atomic_operation = float_atomic or {
             "atomicAdd": "OpAtomicIAdd",
             "atomicAnd": "OpAtomicAnd",
             "atomicOr": "OpAtomicOr",
@@ -1461,8 +1463,17 @@ class SpirvTextureCallMixin:
         return SpirvId(id_value, result_type.type)
 
     def projected_shadow_image_operands(
-        self, function_name: str, extra_args: List[SpirvId]
+        self,
+        function_name: str,
+        extra_args: List[SpirvId],
+        bias_operand: Optional[str] = None,
     ) -> str:
+        if bias_operand is not None:
+            if function_name == "textureCompareProj":
+                return bias_operand
+            return self.image_operands(
+                self.image_offset_operand(extra_args[0]), bias_operand
+            )
         if function_name == "textureCompareProj":
             return (
                 self.default_lod_operand()

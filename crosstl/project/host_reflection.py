@@ -10,6 +10,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
+from crosstl.integral_literals import (
+    CFamilyIntegralLiteralError,
+    parse_c_family_integral_literal,
+)
 from crosstl.project.buffer_requirements import (
     MAX_BINDING_SIZE,
     source_buffer_minimum_elements,
@@ -20,10 +24,6 @@ from crosstl.project.entry_ownership import (
     with_entry_points,
 )
 from crosstl.project.hlsl_record_layout import hlsl_record_layout
-from crosstl.project.integral_literals import (
-    CFamilyIntegralLiteralError,
-    parse_c_family_integral_literal,
-)
 from crosstl.project.storage_record_layout import (
     MAX_STORAGE_RECORD_ARRAY_LENGTH,
     storage_record_layout,
@@ -38,6 +38,10 @@ from crosstl.project.workgroup_size_reflection import (
     hlsl_host_chosen_execution_config,
     spirv_entry_execution_config,
     spirv_workgroup_size_builtin,
+)
+from crosstl.translator.buffer_sizes import (
+    apply_buffer_sizes,
+    parse_buffer_size_header,
 )
 from crosstl.translator.codegen.glsl_vulkan_descriptor_sets import (
     DESCRIPTOR_BINDING_MACRO,
@@ -369,6 +373,22 @@ def _reflect_resource_identities(artifact_path, record):
                     f"Immutable storage reflection failed: {exc}",
                     severity="error",
                     details={"contract": "immutable-storage"},
+                ),
+            ),
+        )
+    try:
+        apply_buffer_sizes(record["resources"], parse_buffer_size_header(source))
+    except ValueError as exc:
+        return empty_host_interface_record(
+            "failed",
+            parser=record["parser"],
+            artifact_format=record["artifactFormat"],
+            diagnostics=(
+                ReflectionDiagnostic(
+                    REFLECTION_PARSE_FAILED,
+                    f"Buffer size reflection failed: {exc}",
+                    severity="error",
+                    details={"contract": "buffer-sizes"},
                 ),
             ),
         )

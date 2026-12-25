@@ -205,6 +205,8 @@ class CompoundLiteralMixin:
             raise _CompoundLiteralRefusal(
                 f"type '{crossgl}' is not a scalar, vector, array or declared structure"
             )
+        if getattr(record, "is_union", False):
+            return _Slot("union", crossgl, record=record)
         self.compound_literal_check_record(record)
         members = self.compound_literal_record_members(record)
         children = [
@@ -224,10 +226,6 @@ class CompoundLiteralMixin:
 
     def compound_literal_check_record(self, record):
         name = getattr(record, "name", None) or "anonymous"
-        if getattr(record, "is_union", False):
-            raise _CompoundLiteralRefusal(
-                f"'{name}' is a union, which CrossGL cannot represent"
-            )
         if getattr(record, "base_classes", None):
             raise _CompoundLiteralRefusal(f"'{name}' has base classes")
         for member in getattr(record, "members", None) or []:
@@ -352,6 +350,12 @@ class CompoundLiteralMixin:
 
     def compound_literal_check_leaf(self, target, value):
         kind = self.compound_literal_expression_kind(value)
+        if target.kind == "union":
+            if kind == ("record", id(target.record)):
+                return
+            raise _CompoundLiteralRefusal(
+                f"'{self.visit(value)}' may initialize a member of union '{target.type}'"
+            )
         if kind is None or kind[0] == "scalar":
             return
         if target.kind == "vector" and kind[0] == "vector":
@@ -362,6 +366,11 @@ class CompoundLiteralMixin:
 
     def compound_literal_fill_braced(self, target, elements):
         target.clear()
+        if target.kind == "union":
+            # :mod:`.union_initializers` has replaced every list that names one member with a value.
+            raise _CompoundLiteralRefusal(
+                f"'{target.type}' is a union, and its list does not give one member a value without braces"
+            )
         if target.kind == "vector" and not self.COMPOUND_LITERAL_AGGREGATE_VECTORS:
             self.compound_literal_fill_vector(target, elements)
         elif self.compound_literal_is_aggregate(target):
@@ -404,7 +413,7 @@ class CompoundLiteralMixin:
     # Expression kinds, for brace elision ---------------------------------------------------------------------------
 
     def compound_literal_slot_kind(self, slot):
-        if slot.kind == "record":
+        if slot.kind in ("record", "union"):
             return ("record", id(slot.record))
         return (slot.kind, slot.type)
 
@@ -428,7 +437,9 @@ class CompoundLiteralMixin:
 
     def compound_literal_expression_kind(self, expression):
         """The kind of value ``expression`` has: a scalar, a vector type, a record, or ``None`` when unknown."""
-        record = self.compound_literal_expression_record(expression)
+        record = getattr(expression, "constructed_union", None)
+        if record is None:
+            record = self.compound_literal_expression_record(expression)
         if record is not None:
             return ("record", id(record))
         if isinstance(expression, str):
@@ -498,6 +509,8 @@ class CompoundLiteralMixin:
                 )
                 + "}"
             )
+        if slot.kind == "union":
+            raise _CompoundLiteralRefusal(f"union '{slot.type}' has no initializer")
         if slot.kind == "vector" and not slot.placed():
             return f"{slot.type}({self.compound_literal_zero(slot.children[0].type)})"
         for name, child, has_default in zip(slot.names, slot.children, slot.defaults):

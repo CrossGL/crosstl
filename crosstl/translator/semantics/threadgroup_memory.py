@@ -13,7 +13,8 @@ A threadgroup variable declared in the kernel's body is workgroup memory too, an
 - the CUDA and HIP generators know it by CrossGL's ``shared``, and declared a ``threadgroup`` one private to each
   thread;
 - rust-gpu has workgroup memory only as an entry-point argument, which the Rust generator writes for a stage's
-  ``shared`` variables, so the variable moves to the stage. It was a local of each invocation;
+  ``shared`` variables, so the variable moves to the stage, or to the module from a kernel that is a plain function,
+  as CUDA's are. It was a local of each invocation;
 - WGSL declares workgroup memory at module scope, where the variable needs a name of its own;
 - Mojo declares workgroup memory in the kernel, and only arrays of it, so a module's variables move to the compute
   stages and a single value becomes an array of one element.
@@ -141,6 +142,21 @@ def _move_to_stage(program, stage, entry, counts):
     return len(variables)
 
 
+def _move_to_module(program, counts):
+    """Move the workgroup variables of the functions outside stages, such as CUDA's kernels, to the module."""
+    moved = []
+    for function in program.functions or []:
+        if (
+            isinstance(function, A.FunctionNode)
+            and isinstance(function.body, A.BlockNode)
+            and _mark_shared(function)
+        ):
+            _name_apart(program, function, counts)
+            moved += _take_workgroup_variables(function.body)
+    program.global_variables = [*(program.global_variables or []), *moved]
+    return len(moved)
+
+
 def _index_uses(node, names, hidden=frozenset()):
     """Write each use of a variable of ``names`` under ``node`` that no other declaration hides as its element 0."""
     if isinstance(node, (A.BlockNode, A.ForNode)):
@@ -168,8 +184,13 @@ def _index_uses(node, names, hidden=frozenset()):
 def _values_to_arrays(program, stage, entry, counts):
     """Declare the single workgroup values of ``stage`` as arrays of one element."""
     _name_apart(program, entry, counts)
+    return _declare_as_arrays([*(stage.local_variables or []), *_walk(entry.body)])
+
+
+def _declare_as_arrays(nodes):
+    """Declare the single workgroup values among ``nodes`` as arrays of one element; returns their names."""
     names = set()
-    for node in [*(stage.local_variables or []), *_walk(entry.body)]:
+    for node in nodes:
         if _is_workgroup_variable(node) and not isinstance(node.var_type, A.ArrayType):
             size = A.LiteralNode(1, A.PrimitiveType("int"))
             node.var_type = node.vtype = A.ArrayType(node.var_type, size)
@@ -219,6 +240,10 @@ def place_threadgroup_memory(program, target) -> int:
     values = set()
     if target == "mojo":
         _declare_in_stages(program)
+        # Those that only function-form compute entries reach stay in the module.
+        values |= _declare_as_arrays(program.global_variables or [])
+    elif target == "rust":
+        count += _move_to_module(program, counts)
     for stage in stages.values() if hasattr(stages, "values") else stages:
         entry = getattr(stage, "entry_point", None)
         if not isinstance(entry, A.FunctionNode) or not isinstance(

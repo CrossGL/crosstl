@@ -1,4 +1,4 @@
-"""Buffer references (GL_EXT_buffer_reference) stay references in GLSL output and are refused by other targets."""
+"""Buffer references (GL_EXT_buffer_reference) stay references in GLSL output and are refused by targets without device addresses."""
 
 import re
 import shutil
@@ -94,7 +94,7 @@ def test_glsl_output_keeps_buffer_references(tmp_path, text, suffix, through_cro
 
 @pytest.mark.parametrize(
     "target",
-    ["metal", "directx", "vulkan", "wgsl", "slang", "gles", "cuda", "hip", "rust"],
+    ["metal", "directx", "wgsl", "gles", "cuda", "hip", "rust"],
 )
 def test_other_targets_refuse_buffer_references(tmp_path, target):
     with pytest.raises(BufferReferenceUnsupportedError) as refused:

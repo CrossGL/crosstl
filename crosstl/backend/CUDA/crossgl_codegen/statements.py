@@ -6,7 +6,6 @@ from ...assignment_operands import grouped_operand
 from ...pointer_elements import pointed_element
 from ..CudaAst import (
     CastNode,
-    InitializerListNode,
     MemberAccessNode,
     VariableNode,
 )
@@ -425,12 +424,6 @@ class CudaImportStatementMixin:
                 for comment in comments:
                     self.emit(comment)
                 self.emit(f"return {value};")
-                return
-
-            if isinstance(node.value, InitializerListNode):
-                elements = getattr(node.value, "elements", None) or []
-                fallback = self.visit(elements[0]) if len(elements) == 1 else "0"
-                self.emit(f"return {fallback} /* CUDA initializer list return */;")
                 return
 
             value = self.visit(node.value)

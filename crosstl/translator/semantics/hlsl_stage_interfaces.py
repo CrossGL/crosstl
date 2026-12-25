@@ -39,6 +39,7 @@ _RAY_INTERFACE_ATTRIBUTES = {
     "raypayloadinnv": "rayPayloadInEXT",
     "hitattributeext": "hitAttributeEXT",
     "hitattributenv": "hitAttributeEXT",
+    "hitobjectattributeext": "hitObjectAttributeEXT",
     "callabledataext": "callableDataEXT",
     "callabledatainext": "callableDataInEXT",
     "callabledatanv": "callableDataEXT",

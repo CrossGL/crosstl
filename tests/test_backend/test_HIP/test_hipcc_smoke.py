@@ -691,7 +691,7 @@ def test_native_hip_texture_surface_lifecycle_parses_and_compiles_if_available(
     assert "var surf: image2D = 0;" in crossgl
     assert (
         "// HIP texture object create: tex, resource: resourceDesc, "
-        "texture desc: textureDesc, resource view: NULL"
+        "texture desc: textureDesc, resource view: nullptr"
     ) in crossgl
     assert "// HIP surface object create: surf, resource: resourceDesc" in crossgl
     assert "// HIP texture object destroy: tex" in crossgl
@@ -740,7 +740,7 @@ def test_native_hip_array_backed_texture_descriptor_setup_parses_and_compiles_if
         "texture_desc.readMode = hipReadModeElementType;",
         "texture_desc.normalizedCoords = 0;",
         "// HIP texture object create: tex, resource: (&resource_desc), "
-        "texture desc: (&texture_desc), resource view: NULL",
+        "texture desc: (&texture_desc), resource view: nullptr",
         "// HIP texture object destroy: tex",
     )
     for expected in expected_fragments:
@@ -834,10 +834,10 @@ def test_native_hip_linear_pitch2d_resource_desc_edges_parse_and_compile_if_avai
         "texture_desc.normalizedCoords = 0;",
         "// HIP texture object create: linear_tex, "
         "resource: (&linear_resource_desc), texture desc: (&texture_desc), "
-        "resource view: NULL",
+        "resource view: nullptr",
         "// HIP texture object create: pitch_tex, "
         "resource: (&pitch_resource_desc), texture desc: (&texture_desc), "
-        "resource view: NULL",
+        "resource view: nullptr",
         "// HIP texture object get resource desc: output: queried_linear_desc, "
         "texture: linear_tex",
         "// HIP texture object get resource desc: output: queried_pitch_desc, "
@@ -1048,7 +1048,7 @@ def test_native_hip_memory_lifecycle_parses_and_compiles_if_available(tmp_path):
 
     assert "// Function: memory_lifecycle" in crossgl
     assert "void memory_lifecycle(ptr<f32> host, u64 n)" in crossgl
-    assert "var device: ptr<f32> = NULL;" in crossgl
+    assert "var device: ptr<f32> = nullptr;" in crossgl
     assert "// HIP memory allocate: device, bytes: (n * 4)" in crossgl
     assert "// HIP memory set: device, value: 0, bytes: (n * 4)" in crossgl
     assert (
@@ -1102,8 +1102,8 @@ def test_native_hip_managed_async_memory_parses_and_compiles_if_available(
     assert (
         "void managed_async_memory(ptr<f32> host, u64 n, hipStream_t stream)" in crossgl
     )
-    assert "var managed: ptr<f32> = NULL;" in crossgl
-    assert "var async_ptr: ptr<f32> = NULL;" in crossgl
+    assert "var managed: ptr<f32> = nullptr;" in crossgl
+    assert "var async_ptr: ptr<f32> = nullptr;" in crossgl
     assert "var access_flags: u64 = 0;" in crossgl
     assert "var attribute: hipMemRangeAttribute = hipMemRangeAttributeAccessedBy;" in (
         crossgl
@@ -1222,10 +1222,10 @@ def test_native_hip_memory_pool_virtual_memory_parses_and_compiles_if_available(
     assert "var retained_handle: hipMemGenericAllocationHandle_t;" in crossgl
     assert "var allocation_prop: hipMemAllocationProp;" in crossgl
     assert "var handle_type: hipMemAllocationHandleType;" in crossgl
-    assert "var shareable_handle: ptr<void> = NULL;" in crossgl
-    assert "var pooled_ptr: ptr<void> = NULL;" in crossgl
-    assert "var imported_ptr: ptr<void> = NULL;" in crossgl
-    assert "var virtual_address: ptr<void> = NULL;" in crossgl
+    assert "var shareable_handle: ptr<void> = nullptr;" in crossgl
+    assert "var pooled_ptr: ptr<void> = nullptr;" in crossgl
+    assert "var imported_ptr: ptr<void> = nullptr;" in crossgl
+    assert "var virtual_address: ptr<void> = nullptr;" in crossgl
     assert "var threshold: u64 = bytes;" in crossgl
     assert "var granularity: u64 = 0;" in crossgl
     assert "var pool_flags: u32 = 0;" in crossgl
@@ -1283,7 +1283,7 @@ def test_native_hip_memory_pool_virtual_memory_parses_and_compiles_if_available(
     ) in crossgl
     assert (
         "// HIP virtual memory reserve address: output: virtual_address, "
-        "bytes: bytes, alignment: granularity, address: NULL, flags: 0"
+        "bytes: bytes, alignment: granularity, address: nullptr, flags: 0"
     ) in crossgl
     assert (
         "// HIP virtual memory map: pointer: virtual_address, bytes: bytes, "
@@ -1397,7 +1397,7 @@ def test_native_hip_external_interop_parses_and_compiles_if_available(tmp_path):
     assert "var signal_params: hipExternalSemaphoreSignalParams = {0};" in crossgl
     assert "var wait_params: hipExternalSemaphoreWaitParams = {0};" in crossgl
     assert "var channel_desc: hipChannelFormatDesc;" in crossgl
-    assert "var mapped_ptr: ptr<void> = NULL;" in crossgl
+    assert "var mapped_ptr: ptr<void> = nullptr;" in crossgl
     expected_fields = (
         "memory_desc.type = hipExternalMemoryHandleTypeOpaqueFd;",
         "memory_desc.fd = 7;",
@@ -1415,12 +1415,12 @@ def test_native_hip_external_interop_parses_and_compiles_if_available(tmp_path):
         "semaphore_desc.fd = 9;",
         "semaphore_desc.flags = 0;",
         "signal_params.value = 5;",
-        "signal_params.fence = NULL;",
+        "signal_params.fence = nullptr;",
         "signal_params.reserved = 0;",
         "signal_params.key = 2;",
         "signal_params.flags = 0;",
         "wait_params.value = 5;",
-        "wait_params.fence = NULL;",
+        "wait_params.fence = nullptr;",
         "wait_params.reserved = 0;",
         "wait_params.key = 2;",
         "wait_params.timeoutMs = 1000;",
@@ -1514,7 +1514,7 @@ def test_native_hip_opengl_graphics_interop_parses_and_compiles_if_available(
     assert "var image_resource: hipGraphicsResource_t;" in crossgl
     assert "var resources: array<hipGraphicsResource_t, 2>;" in crossgl
     assert "var mapped_array: ptr<void>;" in crossgl
-    assert "var mapped_ptr: ptr<void> = NULL;" in crossgl
+    assert "var mapped_ptr: ptr<void> = nullptr;" in crossgl
     assert "var mapped_bytes: u64 = 0;" in crossgl
     assert (
         "// HIP OpenGL register buffer: output: buffer_resource, "
@@ -1644,7 +1644,7 @@ def test_native_hip_graph_lifecycle_parses_and_compiles_if_available(tmp_path):
     assert "// HIP graph create: output: graph, flags: 0" in crossgl
     assert (
         "// HIP graph add empty node: output: empty_node, graph: graph, "
-        "dependencies: NULL, count: 0"
+        "dependencies: nullptr, count: 0"
     ) in crossgl
     assert (
         "// HIP graph instantiate: output: exec, graph: graph, "
@@ -1703,7 +1703,7 @@ def test_native_hip_graph_exec_update_parses_and_compiles_if_available(tmp_path)
     assert "// HIP graph create: output: graph, flags: 0" in crossgl
     assert (
         "// HIP graph add kernel node: output: kernel_node, graph: graph, "
-        "dependencies: NULL, count: 0, params: (&kernel_params)"
+        "dependencies: nullptr, count: 0, params: (&kernel_params)"
     ) in crossgl
     assert (
         "// HIP graph kernel node get params: node: kernel_node, "
@@ -1794,11 +1794,11 @@ def test_native_hip_graph_dependency_queries_parse_and_compile_if_available(
     assert "// HIP graph create: output: graph, flags: 0" in crossgl
     assert (
         "// HIP graph add empty node: output: root, graph: graph, "
-        "dependencies: NULL, count: 0"
+        "dependencies: nullptr, count: 0"
     ) in crossgl
     assert (
         "// HIP graph add empty node: output: child, graph: graph, "
-        "dependencies: NULL, count: 0"
+        "dependencies: nullptr, count: 0"
     ) in crossgl
     assert (
         "// HIP graph add dependencies: graph: graph, from: (&root), "
@@ -1889,7 +1889,7 @@ def test_native_hip_graph_event_nodes_parse_and_compile_if_available(tmp_path):
         "// HIP event create: event, flags: hipEventDisableTiming",
         "// HIP graph create: output: graph, flags: 0",
         "// HIP graph add event record node: output: record_node, graph: graph, "
-        "dependencies: NULL, count: 0, event: event",
+        "dependencies: nullptr, count: 0, event: event",
         "// HIP graph add event wait node: output: wait_node, graph: graph, "
         "dependencies: (&record_node), count: 1, event: event",
         "// HIP graph event record node get event: node: record_node, output: event",
@@ -1995,7 +1995,7 @@ def test_native_hip_graph_external_semaphore_nodes_parse_and_compile_if_availabl
         "var log: array<i8, 128>;",
         "// HIP graph create: output: graph, flags: 0",
         "// HIP graph add external semaphore signal node: "
-        "output: signal_node, graph: graph, dependencies: NULL, "
+        "output: signal_node, graph: graph, dependencies: nullptr, "
         "count: 0, params: (&signal_params)",
         "// HIP graph external semaphore signal node get params: "
         "node: signal_node, params: (&signal_params)",
@@ -2089,7 +2089,7 @@ def test_native_hip_graph_memory_user_objects_parse_and_compile_if_available(
         "var graph: hipGraph_t;",
         "var user_object: hipUserObject_t;",
         "var destructor: hipHostFn_t = user_object_destructor;",
-        "var resource: ptr<void> = NULL;",
+        "var resource: ptr<void> = nullptr;",
         "var bytes: u64 = 0;",
         "var device: i32 = 0;",
         "// HIP graph create: output: graph, flags: 0",
@@ -2164,11 +2164,11 @@ def test_native_hip_graph_memory_nodes_parse_and_compile_if_available(
     assert "var free_node: hipGraphNode_t;" in crossgl
     assert "var alloc_params: hipMemAllocNodeParams;" in crossgl
     assert "var fetched_alloc_params: hipMemAllocNodeParams;" in crossgl
-    assert "var device_ptr: ptr<void> = NULL;" in crossgl
+    assert "var device_ptr: ptr<void> = nullptr;" in crossgl
     assert "// HIP graph create: output: graph, flags: 0" in crossgl
     assert (
         "// HIP graph add memory alloc node: output: alloc_node, "
-        "graph: graph, dependencies: NULL, count: 0, params: (&alloc_params)"
+        "graph: graph, dependencies: nullptr, count: 0, params: (&alloc_params)"
     ) in crossgl
     assert (
         "// HIP graph memory alloc node get params: node: alloc_node, "
@@ -2176,7 +2176,7 @@ def test_native_hip_graph_memory_nodes_parse_and_compile_if_available(
     ) in crossgl
     assert (
         "// HIP graph add memory free node: output: free_node, graph: graph, "
-        "dependencies: NULL, count: 0, pointer: device_ptr"
+        "dependencies: nullptr, count: 0, pointer: device_ptr"
     ) in crossgl
     assert (
         "// HIP graph memory free node get params: node: free_node, "
@@ -2240,13 +2240,13 @@ def test_native_hip_graph_memcpy_nodes_parse_and_compile_if_available(
     assert "var copy_params: hipMemcpy3DParms;" in crossgl
     assert "var fetched_copy_params: hipMemcpy3DParms;" in crossgl
     assert "var log: array<i8, 128>;" in crossgl
-    assert "var dst: ptr<void> = NULL;" in crossgl
-    assert "var src: ptr<void> = NULL;" in crossgl
+    assert "var dst: ptr<void> = nullptr;" in crossgl
+    assert "var src: ptr<void> = nullptr;" in crossgl
     assert "var bytes: u64 = 64;" in crossgl
     assert "// HIP graph create: output: graph, flags: 0" in crossgl
     assert (
         "// HIP graph add memcpy node: output: generic_node, graph: graph, "
-        "dependencies: NULL, count: 0, params: (&copy_params)"
+        "dependencies: nullptr, count: 0, params: (&copy_params)"
     ) in crossgl
     assert (
         "// HIP graph memcpy node get params: node: generic_node, "
@@ -2258,7 +2258,7 @@ def test_native_hip_graph_memcpy_nodes_parse_and_compile_if_available(
     ) in crossgl
     assert (
         "// HIP graph add memcpy 1D node: output: copy_1d_node, graph: graph, "
-        "dependencies: NULL, count: 0, destination: dst, source: src, "
+        "dependencies: nullptr, count: 0, destination: dst, source: src, "
         "bytes: bytes, kind: hipMemcpyDeviceToDevice"
     ) in crossgl
     assert (
@@ -2342,16 +2342,16 @@ def test_native_hip_graph_symbol_memcpy_nodes_parse_and_compile_if_available(
     assert "var from_symbol_node: hipGraphNode_t;" in crossgl
     assert "var to_symbol_node: hipGraphNode_t;" in crossgl
     assert "var error_node: hipGraphNode_t;" in crossgl
-    assert "var dst: ptr<void> = NULL;" in crossgl
-    assert "var symbol: ptr<void> = NULL;" in crossgl
-    assert "var src: ptr<void> = NULL;" in crossgl
+    assert "var dst: ptr<void> = nullptr;" in crossgl
+    assert "var symbol: ptr<void> = nullptr;" in crossgl
+    assert "var src: ptr<void> = nullptr;" in crossgl
     assert "var bytes: u64 = 64;" in crossgl
     assert "var offset: u64 = 4;" in crossgl
     assert "var log: array<i8, 128>;" in crossgl
     assert "// HIP graph create: output: graph, flags: 0" in crossgl
     assert (
         "// HIP graph add memcpy from symbol node: output: from_symbol_node, "
-        "graph: graph, dependencies: NULL, count: 0, destination: dst, "
+        "graph: graph, dependencies: nullptr, count: 0, destination: dst, "
         "source: symbol, bytes: bytes, offset: offset, "
         "kind: hipMemcpyDeviceToDevice"
     ) in crossgl
@@ -2362,7 +2362,7 @@ def test_native_hip_graph_symbol_memcpy_nodes_parse_and_compile_if_available(
     ) in crossgl
     assert (
         "// HIP graph add memcpy to symbol node: output: to_symbol_node, "
-        "graph: graph, dependencies: NULL, count: 0, destination: symbol, "
+        "graph: graph, dependencies: nullptr, count: 0, destination: symbol, "
         "source: src, bytes: bytes, offset: offset, kind: hipMemcpyDeviceToDevice"
     ) in crossgl
     assert (
@@ -2456,7 +2456,7 @@ def test_native_hip_graph_child_kernel_attributes_parse_and_compile_if_available
     assert crossgl.count("// HIP graph create: output:") == 2
     assert (
         "// HIP graph add child graph node: output: child_node, "
-        "graph: graph, dependencies: NULL, count: 0, child graph: child_graph"
+        "graph: graph, dependencies: nullptr, count: 0, child graph: child_graph"
     ) in crossgl
     assert (
         "// HIP graph child node get graph: node: child_node, "
@@ -2464,12 +2464,12 @@ def test_native_hip_graph_child_kernel_attributes_parse_and_compile_if_available
     ) in crossgl
     assert (
         "// HIP graph add kernel node: output: source_kernel_node, "
-        "graph: graph, dependencies: NULL, count: 0, "
+        "graph: graph, dependencies: nullptr, count: 0, "
         "params: (&source_kernel_params)"
     ) in crossgl
     assert (
         "// HIP graph add kernel node: output: kernel_node, graph: graph, "
-        "dependencies: NULL, count: 0, params: (&kernel_params)"
+        "dependencies: nullptr, count: 0, params: (&kernel_params)"
     ) in crossgl
     assert (
         "// HIP graph kernel node copy attributes: source: kernel_node, "
@@ -2656,8 +2656,8 @@ def test_native_hip_host_pinned_memory_parses_and_compiles_if_available(
 
     assert "// Function: host_pinned_memory" in crossgl
     assert "void host_pinned_memory(ptr<f32> registered, u64 n)" in crossgl
-    assert "var host: ptr<f32> = NULL;" in crossgl
-    assert "var device: ptr<f32> = NULL;" in crossgl
+    assert "var host: ptr<f32> = nullptr;" in crossgl
+    assert "var device: ptr<f32> = nullptr;" in crossgl
     assert "var flags: u32 = 0;" in crossgl
     assert (
         "// HIP host memory allocate: host, bytes: (n * 4), "
@@ -2704,7 +2704,7 @@ def test_native_hip_ipc_handle_lifecycle_parses_and_compiles_if_available(
     assert "void ipc_handle_lifecycle(ptr<f32> device_ptr)" in crossgl
     assert "var mem_handle: hipIpcMemHandle_t;" in crossgl
     assert "var event_handle: hipIpcEventHandle_t;" in crossgl
-    assert "var opened: ptr<void> = NULL;" in crossgl
+    assert "var opened: ptr<void> = nullptr;" in crossgl
     assert "var event: hipEvent_t;" in crossgl
     assert "var opened_event: hipEvent_t;" in crossgl
     assert (
@@ -2867,7 +2867,7 @@ def test_native_hip_module_occupancy_launch_parses_and_compiles_if_available(
     assert (
         "// HIP module launch kernel: function: function, grid: (1, 1, 1), "
         "block: (block_size, 1, 1), shared memory: 0, stream: stream, "
-        "params: kernel_params, extra: NULL"
+        "params: kernel_params, extra: nullptr"
     ) in crossgl
     assert (
         "// HIP cooperative kernel launch: "
@@ -2980,7 +2980,7 @@ def test_native_hip_pitched_array_memory_copy_parses_and_compiles_if_available(
         "void pitched_array_memory_copy("
         "ptr<f32> host, hipStream_t stream, u64 width_elems)"
     ) in crossgl
-    assert "var pitched_device: ptr<f32> = NULL;" in crossgl
+    assert "var pitched_device: ptr<f32> = nullptr;" in crossgl
     assert "var pitch: u64 = 0;" in crossgl
     assert "var width_bytes: u64 = (width_elems * 4);" in crossgl
     assert "var pitched_3d: hipPitchedPtr;" in crossgl
@@ -3321,9 +3321,9 @@ def test_native_hip_driver_memory_memset_parses_and_compiles_if_available(
         "var pitched_device_ptr: hipDeviceptr_t;",
         "var mapped_device_ptr: hipDeviceptr_t;",
         "var base_ptr: hipDeviceptr_t;",
-        "var driver_host: ptr<void> = NULL;",
+        "var driver_host: ptr<void> = nullptr;",
         "var device_void: ptr<void> = ptr<void>(device_ptr);",
-        "var attribute_data: ptr<void> = NULL;",
+        "var attribute_data: ptr<void> = nullptr;",
         "var pitch: u64 = 0;",
         "var range_bytes: u64 = 0;",
         "var bytes: u64 = (n * 4);",
@@ -3629,10 +3629,10 @@ def test_native_hip_stream_priority_capture_info_parses_and_compiles_if_availabl
         "status output: capture_status, id output: capture_id",
         "// HIP stream capture info: stream: stream, "
         "status output: capture_status, id output: capture_id, "
-        "graph output: captured_graph, dependencies output: NULL, "
+        "graph output: captured_graph, dependencies output: nullptr, "
         "dependency count output: num_dependencies",
         "// HIP stream update capture dependencies: stream: stream, "
-        "dependencies: NULL, count: 0, flags: 0",
+        "dependencies: nullptr, count: 0, flags: 0",
         "// HIP event record: event, stream: stream",
         "// HIP stream wait event: stream waits for event, flags: 0",
         "// HIP stream end capture: stream: stream, graph output: graph",
@@ -3726,11 +3726,11 @@ def test_native_hip_capture_to_graph_generic_node_parses_and_compiles_if_availab
         "var exec_flags: u64 = 0;",
         "// HIP graph create: output: graph, flags: 0",
         "// HIP stream begin capture to graph: stream: stream, graph: graph, "
-        "dependencies: NULL, dependency data: NULL, count: 0, "
+        "dependencies: nullptr, dependency data: nullptr, count: 0, "
         "mode: hipStreamCaptureModeGlobal",
         "// HIP stream end capture: stream: stream, graph output: captured_graph",
         "// HIP graph add generic node: output: generic_node, graph: graph, "
-        "dependencies: NULL, count: 0, params: (&node_params)",
+        "dependencies: nullptr, count: 0, params: (&node_params)",
         "// HIP graph generic node set params: node: generic_node, "
         "params: (&node_params)",
         "// HIP graph instantiate with params: output: exec, graph: graph, "

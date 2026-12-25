@@ -180,8 +180,11 @@ class _Indices:
         return VariableNode("", name)
 
     def path(self, node):
-        """``node``, a chain of members and subscripts of a variable, with its subscripts pinned; else ``None``."""
+        """``node``, a chain of members and subscripts of a variable or a pointer, with its subscripts pinned; else ``None``."""
         if isinstance(node, (str, VariableNode)):
+            return node
+        address = getattr(self.importer, "device_place_address", lambda _: None)(node)
+        if address is not None and _is_stable(self.importer, address, self.shape_of):
             return node
         if not isinstance(node, (ArrayAccessNode, MemberAccessNode)):
             return None

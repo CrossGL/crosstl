@@ -25,6 +25,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MojoRefusal
+from ..semantics.sampler_states import is_fixed_sampler_declaration
 from .mojo_tables import (
     MOJO_BUILTIN_PLACEHOLDERS,
     MOJO_DTYPE_INFO,
@@ -234,11 +235,18 @@ class MojoKernelArgumentMixin:
             if size in (None, ""):
                 # A storage buffer's runtime-sized array is the buffer itself: a pointer to its first element.
                 return f"{element_type}*"
-        if not qualifiers & MOJO_UNIFORM_QUALIFIERS:
-            return None
+        resource_type = self.mojo_texture_argument_type(variable_type)
+        if resource_type is not None:
+            self.register_mojo_image_format(node, variable_type)
+            return resource_type
         if self.is_resource_type_name(variable_type):
             return None
-        return variable_type
+        if qualifiers & MOJO_UNIFORM_QUALIFIERS or self.mojo_type_holds_resource(
+            variable_type
+        ):
+            # A structure of textures and samplers is passed by value, as a texture is.
+            return variable_type
+        return None
 
     def declare_mojo_kernel_argument(self, name, variable_type, stage_scope=False):
         """Record a buffer or uniform value as a kernel argument instead of a module-scope variable."""
@@ -257,7 +265,7 @@ class MojoKernelArgumentMixin:
         described = f"{name}: {self.type_name(type_name)}" if type_name else name
         raise MojoRefusal(
             f"Mojo has no global variables, so {what} declared outside a function ({described}) has no Mojo "
-            "spelling; only uniform values, storage buffers of a runtime-sized array and HLSL structured and "
+            "spelling; only uniform values, textures, samplers, storage buffers of a runtime-sized array and HLSL structured and "
             "byte-address buffers, which become kernel arguments, private variables, which become kernel locals, "
             "and constants can be declared there"
         )
@@ -280,10 +288,15 @@ class MojoKernelArgumentMixin:
         global variables: a private variable of each invocation becomes a local of the kernel (mojo_private_globals),
         a GPU index input variable becomes a local of each function that reads it, and a storage block or any
         other host-visible variable raises a typed refusal. An HLSL structured or byte-address buffer becomes a
-        pointer argument (mojo_buffer_objects). Textures, images, samplers and structures holding them still keep
-        the module-scope ``var`` the generator wrote before Mojo dropped global variables (#2338).
+        pointer argument (mojo_buffer_objects). Textures, images, samplers and structures holding them are passed
+        by value: they are small descriptors that point at the texels.
         """
         name = getattr(node, "name", None)
+        if is_fixed_sampler_declaration(node):
+            self.register_variable_type(name, "sampler")
+            return (
+                f"comptime {self.mojo_identifier(name)} = {self.mojo_sampler_state()}\n"
+            )
         if isinstance(node, ArrayNode):
             array_type = self.mojo_array_kernel_argument_type(node)
             if array_type is not None:
@@ -320,18 +333,16 @@ class MojoKernelArgumentMixin:
             return comment + self.declare_mojo_kernel_argument(
                 name, argument_type, stage_scope
             )
-        if not self.mojo_type_holds_resource(variable_type):
-            if self.is_mojo_private_global(node):
-                return self.declare_mojo_private_global(
-                    node, variable_type, stage_scope
-                )
-            what = (
-                "a structure variable or storage block"
-                if self.is_struct_type_name(variable_type)
-                else "a variable"
-            )
-            self.refuse_mojo_module_variable(name, what, variable_type)
-        return self.generate_legacy_module_variable(node, variable_type, stage_scope)
+        if self.is_mojo_private_global(node) and not self.mojo_type_holds_resource(
+            variable_type
+        ):
+            return self.declare_mojo_private_global(node, variable_type, stage_scope)
+        what = (
+            "a structure variable or storage block"
+            if self.is_struct_type_name(variable_type)
+            else "a variable"
+        )
+        self.refuse_mojo_module_variable(name, what, variable_type)
 
     def mojo_type_holds_resource(self, type_name, seen=None):
         """Whether ``type_name`` is a resource, an array of resources or a structure with a resource member."""
@@ -354,29 +365,6 @@ class MojoKernelArgumentMixin:
             self.mojo_type_holds_resource(field_type, seen)
             for field_type in fields.values()
         )
-
-    def generate_legacy_module_variable(self, node, variable_type, stage_scope):
-        """The module-scope ``var`` still written for a texture, image, sampler, HLSL buffer object or a structure
-        holding one."""
-        self.register_variable_type(node.name, variable_type)
-        resource_comment = self.generate_resource_metadata_comment(node, variable_type)
-        name = self.mojo_identifier(node.name)
-        if self.is_array_type_name(variable_type):
-            return (
-                f"{resource_comment}var {name} = "
-                f"{self.array_initial_value_for_type(variable_type)}\n"
-            )
-        if self.is_struct_type_name(variable_type):
-            return f"{resource_comment}var {name} = {self.zero_value_for_type(variable_type)}\n"
-        mapped_type = self.map_type(variable_type)
-        init_value = (
-            self.zero_value_for_type(variable_type)
-            if stage_scope
-            else self.resource_binding_initial_value(
-                node.name, mapped_type, variable_type
-            )
-        )
-        return f"{resource_comment}var {name}: {mapped_type} = {init_value}\n"
 
     def generate_module_constant_declaration(self, node, variable_type):
         """A compile-time ``comptime`` value for a constant declared outside a function."""

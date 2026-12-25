@@ -8,8 +8,8 @@ a view keeps it read-only, so only a later write through it fails, and a discard
 ``++`` or ``--`` steps the view by one element. Casting a byte view of words back
 to words restores the word view, at the word its byte offset names. A word view of
 a byte or halfword binding reads the adjacent narrow elements of each word, lowest
-first. Writes through a narrowing view, signed views, word views of signed narrow
-bindings and views of workgroup memory fail closed.
+first. Programs with other views (writes through a narrowing view, signed views, word
+views of signed narrow bindings) are written on the words of their buffers instead.
 """
 
 import os
@@ -19,6 +19,7 @@ import sys
 import pytest
 
 from crosstl.project import build_native_loader_dispatch_request
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_software_subgroup_product import _package
@@ -232,25 +233,36 @@ struct WordReader {
 """
 
 
-@pytest.mark.parametrize("target", ("directx", "opengl"))
+def _stored_bytes():
+    data = bytearray(struct.pack(f"<{len(WORDS)}I", *WORDS))
+    data[:THREADS] = range(THREADS)
+    return list(struct.unpack(f"<{len(WORDS)}I", data))
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
 @pytest.mark.parametrize(
-    "source",
+    "source,expected",
     (
-        # A narrower store would race with its word's other elements.
-        pytest.param(WRITER.replace("write_bytes", ENTRY), id="byte-store"),
-        # Sign extension of a signed view is not modelled.
-        pytest.param(_source("const device int8_t*"), id="signed-view"),
-        # Words of signed bytes would need the bytes' bits without sign extension.
+        # Invocations store to neighbouring bytes of one word.
         pytest.param(
-            WIDENED.format(binding="int8_t", view="bytes"), id="widened-signed-bytes"
+            WRITER.replace("write_bytes", ENTRY), [_stored_bytes()], id="byte-store"
+        ),
+        pytest.param(
+            _source("const device int8_t*"), [WORDS, _expected()], id="signed-view"
+        ),
+        pytest.param(
+            WIDENED.format(binding="int8_t", view="bytes"),
+            [WORDS, WORDS[:THREADS] + GUARD],
+            id="widened-signed-bytes",
         ),
     ),
 )
-def test_unsupported_storage_views_fail_closed(tmp_path, target, source):
+def test_other_storage_views_reach_the_bytes(tmp_path, target, source, expected):
     if "ByteWriter" in source:
         source = "#include <metal_stdlib>\nusing namespace metal;\n" + source
-    with pytest.raises(AssertionError, match="pointer-contract-mismatch"):
-        _request(tmp_path, target, source)
+    source = source.replace("thread_index_in_threadgroup", "thread_position_in_grid")
+    buffers = [("I", WORDS), ("I", [0] * THREADS + GUARD)][: len(expected)]
+    assert kernel_values(tmp_path, source, target, buffers, THREADS) == expected
 
 
 COMBINED_ENTRY = "combine_views"

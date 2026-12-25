@@ -1,0 +1,1 @@
+Pointers to three-component vectors keep their stride. In Metal output a local pointer into a `packed_float3` buffer was declared `float3*`, which steps 16 bytes instead of 12. A pointer that a cast makes from other memory, `(device float3*)data` or `(device packed_float3*)data`, now steps 16 or 12 bytes on every target; HLSL and GLSL output stepped 12 for both or refused it.

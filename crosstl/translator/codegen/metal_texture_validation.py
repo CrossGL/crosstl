@@ -4,6 +4,7 @@ import re
 
 from ..refusals import MetalRefusal
 from ..semantics.array_layers import metal_sampled_array_layer
+from ..semantics.texture_operands import split_compare_bias
 from ..validation import (
     IMAGE_RESOURCE_INTRINSIC_NAMES,
     expression_debug_name,
@@ -78,6 +79,7 @@ from .image_access_contracts import (
     unsupported_texture_query_lod_expression,
     validate_texture_operation_arity,
 )
+from .metal_texture_operands import biased_sample_compare_text
 
 
 class MetalTextureValidationMixin:
@@ -1127,6 +1129,20 @@ class MetalTextureValidationMixin:
         if not extra_args:
             return self.unsupported_texture_compare_call(
                 func_name, texture_compare_argument_error()
+            )
+        operands, bias = split_compare_bias(func_name, extra_args)
+        if bias is not None:
+            unbiased = self.generate_texture_compare_call(
+                func_name,
+                texture_name,
+                sampler_arg,
+                coord,
+                operands,
+                texture_type,
+                args[:-1] if args else args,
+            )
+            return biased_sample_compare_text(
+                func_name, unbiased, self.generate_expression(bias)
             )
 
         if self.is_multisample_texture_resource(texture_type):

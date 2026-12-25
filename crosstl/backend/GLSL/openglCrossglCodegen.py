@@ -12,6 +12,7 @@ from crosstl.translator.parsing.vocabulary import WAVE_INTRINSICS
 from crosstl.translator.refusals import OpenGLSourceRefusal
 from crosstl.translator.wave_operations import GLSL_SUBGROUP_FUNCTIONS
 
+from ...translator.ray_query_vocabulary import GLSL_HIT_METHODS, GLSL_QUERY_METHODS
 from ..switch_clauses import ordered_switch_clauses
 from ..switch_scope_declarations import share_switch_declarations
 from . import atomic_counter_offsets
@@ -21,6 +22,7 @@ from .block_member_names import (
     instance_block_member_names,
 )
 from .buffer_reference_blocks import buffer_reference_attributes
+from .hit_objects import import_hit_object_call
 from .import_exact_lookups import crossgl_operator, declared_name, folded_operator
 from .import_tables import (
     GLSL_FUNCTION_MAP,
@@ -106,6 +108,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         "raypayloadext": "rayPayloadEXT",
         "raypayloadinext": "rayPayloadInEXT",
         "hitattributeext": "hitAttributeEXT",
+        "hitobjectattributeext": "hitObjectAttributeEXT",
         "callabledataext": "callableDataEXT",
         "callabledatainext": "callableDataInEXT",
     }
@@ -209,73 +212,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         "ray_miss",
         "ray_callable",
     }
-    RAY_QUERY_SIMPLE_METHODS = {
-        # TraceRayInline with the seven rayQueryInitializeEXT operands in place
-        # of DXR's RayDesc.
-        "rayQueryInitializeEXT": "TraceRayInline",
-        "rayQueryProceedEXT": "Proceed",
-        "rayQueryTerminateEXT": "Abort",
-        "rayQueryGenerateIntersectionEXT": "CommitProceduralPrimitiveHit",
-        "rayQueryConfirmIntersectionEXT": "CommitNonOpaqueTriangleHit",
-        "rayQueryGetRayTMinEXT": "RayTMin",
-        "rayQueryGetRayFlagsEXT": "RayFlags",
-        "rayQueryGetWorldRayOriginEXT": "WorldRayOrigin",
-        "rayQueryGetWorldRayDirectionEXT": "WorldRayDirection",
-    }
-    RAY_QUERY_COMMITTED_METHODS = {
-        "rayQueryGetIntersectionTypeEXT": ("CandidateType", "CommittedStatus"),
-        "rayQueryGetIntersectionPrimitiveIndexEXT": (
-            "CandidatePrimitiveIndex",
-            "CommittedPrimitiveIndex",
-        ),
-        # CrossGL follows HLSL: InstanceIndex is the instance's position in the
-        # top-level structure, InstanceID its application-defined custom index.
-        "rayQueryGetIntersectionInstanceIdEXT": (
-            "CandidateInstanceIndex",
-            "CommittedInstanceIndex",
-        ),
-        "rayQueryGetIntersectionGeometryIndexEXT": (
-            "CandidateGeometryIndex",
-            "CommittedGeometryIndex",
-        ),
-        "rayQueryGetIntersectionInstanceCustomIndexEXT": (
-            "CandidateInstanceID",
-            "CommittedInstanceID",
-        ),
-        "rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT": (
-            "CandidateInstanceContributionToHitGroupIndex",
-            "CommittedInstanceContributionToHitGroupIndex",
-        ),
-        "rayQueryGetIntersectionObjectRayOriginEXT": (
-            "CandidateObjectRayOrigin",
-            "CommittedObjectRayOrigin",
-        ),
-        "rayQueryGetIntersectionObjectRayDirectionEXT": (
-            "CandidateObjectRayDirection",
-            "CommittedObjectRayDirection",
-        ),
-        "rayQueryGetIntersectionTEXT": ("CandidateTriangleRayT", "CommittedRayT"),
-        "rayQueryGetIntersectionBarycentricsEXT": (
-            "CandidateTriangleBarycentrics",
-            "CommittedTriangleBarycentrics",
-        ),
-        "rayQueryGetIntersectionFrontFaceEXT": (
-            "CandidateTriangleFrontFace",
-            "CommittedTriangleFrontFace",
-        ),
-        "rayQueryGetIntersectionTriangleVertexPositionsEXT": (
-            "CandidateTriangleVertexPositions",
-            "CommittedTriangleVertexPositions",
-        ),
-        "rayQueryGetIntersectionObjectToWorldEXT": (
-            "CandidateObjectToWorld",
-            "CommittedObjectToWorld",
-        ),
-        "rayQueryGetIntersectionWorldToObjectEXT": (
-            "CandidateWorldToObject",
-            "CommittedWorldToObject",
-        ),
-    }
+    RAY_QUERY_SIMPLE_METHODS = GLSL_QUERY_METHODS
+    RAY_QUERY_COMMITTED_METHODS = GLSL_HIT_METHODS
     SHADOW_TEXTURE_COMPARE_FUNCTIONS = {
         "texture": "textureCompare",
         "textureLod": "textureCompareLod",
@@ -1147,6 +1085,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
     def collect_anonymous_ssbo_blocks(self, node):
         used_names = self.declared_crossgl_names(node)
+        # The members of a uniform block with an instance name become global names.
+        used_names.update(instance_block_member_names(node))
         for struct in getattr(node, "structs", []) or []:
             if not self.is_anonymous_ssbo_struct(struct):
                 continue
@@ -3071,7 +3011,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     def generate_function_call(self, node):
         structured_length = self.structured_buffer_length_call(node)
         if structured_length is not None:
-            return f"buffer_dimensions({structured_length})"
+            # length() is an int (GLSL 4.60 section 4.1.9), a buffer's element count a uint.
+            return f"int(buffer_dimensions({structured_length}))"
 
         name = node.name
         if isinstance(name, MemberAccessNode):
@@ -3092,6 +3033,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         subgroup_call = import_subgroup_call(self, name, node.args)
         if subgroup_call is not None:
             return subgroup_call
+
+        hit_object_call = import_hit_object_call(self, name, node.args)
+        if hit_object_call is not None:
+            return hit_object_call
 
         sparse_call = import_sparse_texture_call(self, name, node.args)
         if sparse_call is not None:

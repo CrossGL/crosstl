@@ -279,6 +279,8 @@ class OpenGLStructuredBufferMixin:
         array = zero_array_value(self, None, mapped_type)
         if array is not None:
             return array
+        if self.is_glsl_reference_type(mapped_type):
+            return f"{mapped_type}(uint64_t(0))"
         struct = self.glsl_struct_node(mapped_type)
         if struct is not None:
             member_values = []
@@ -568,6 +570,10 @@ class OpenGLStructuredBufferMixin:
             if getattr(struct, "name", None) in candidates:
                 continue
             for member in getattr(struct, "members", []) or []:
+                record_type(getattr(member, "member_type", None))
+
+        for cbuffer in getattr(ast, "cbuffers", None) or []:
+            for member in getattr(cbuffer, "members", None) or []:
                 record_type(getattr(member, "member_type", None))
 
         for node in global_vars or []:

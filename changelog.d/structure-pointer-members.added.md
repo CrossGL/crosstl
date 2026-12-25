@@ -1,0 +1,1 @@
+Structures that hold pointers, such as a CUDA view or an OpenCL cursor, now translate to HLSL, GLSL, WGSL, SPIR-V, Slang and Rust. Each pointer becomes an index beside the structure, also where structures are nested, copied, passed to functions or returned from them.

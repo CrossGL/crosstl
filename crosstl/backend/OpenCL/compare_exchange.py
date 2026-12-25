@@ -196,7 +196,7 @@ class OpenCLCompareExchangeMixin:
         self.opencl_compare_exchange_count += 1
         saved = self.opencl_unused_helper_name(f"cl_expected_{index}")
         original = self.opencl_unused_helper_name(f"cl_original_{index}")
-        target_text = self.visit(self.opencl_pointed_value(call.operation, target))
+        target_text = self.format_atomic_argument(target, 0)
         desired_text = self.visit(desired)
         self.emit(f"var {saved}: {value_type} = {expected};")
         self.emit(
