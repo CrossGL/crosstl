@@ -74,6 +74,11 @@ _SCALARS = {
     "uint": "uint",
     "i64": "long",
     "u64": "ulong",
+    "half": "float16",
+    "i16": "int16",
+    "u16": "uint16",
+    "i8": "int8",
+    "u8": "uint8",
 }
 
 

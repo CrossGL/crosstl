@@ -15,6 +15,7 @@ from .assembly_validation import check_unique_result_ids  # noqa: F401
 from .barrier_import import function_execution_models
 from .block_arrays import SpirvBlockArrayUnsupportedError  # noqa: F401
 from .block_arrays import block_array_element  # noqa: F401
+from .block_element_chains import join_block_element_chains
 from .block_layout_import import spirv_block_layout  # noqa: F401
 from .buffer_memory_qualifiers import storage_block_memory_qualifiers  # noqa: F401
 from .device_pointer_import import import_device_pointers, name_device_references
@@ -359,6 +360,9 @@ class VulkanParser(
         "OpAtomicOr": "atomicOr",
         "OpAtomicXor": "atomicXor",
         "OpAtomicExchange": "atomicExchange",
+        "OpAtomicFAddEXT": "atomicAdd",
+        "OpAtomicFMinEXT": "atomicMin",
+        "OpAtomicFMaxEXT": "atomicMax",
     }
     SPIRV_GEOMETRY_EMIT_FUNCTIONS = {
         "OpEmitVertex": "EmitVertex",
@@ -379,6 +383,9 @@ class VulkanParser(
         "OpRayQueryGetIntersectionTypeNV": "rayQueryGetIntersectionTypeEXT",
         "OpRayQueryGetIntersectionTKHR": "rayQueryGetIntersectionTEXT",
         "OpRayQueryGetIntersectionTNV": "rayQueryGetIntersectionTEXT",
+        "OpRayQueryGetIntersectionTriangleVertexPositionsKHR": (
+            "rayQueryGetIntersectionTriangleVertexPositionsEXT"
+        ),
         "OpRayQueryGetIntersectionInstanceCustomIndexKHR": (
             "rayQueryGetIntersectionInstanceCustomIndexEXT"
         ),
@@ -784,6 +791,7 @@ class VulkanParser(
         self.current_token = self.tokens[self.pos]
         self.loop_depth = 0
         self.spirv_module_execution_models = []
+        self.spirv_module_spec_constants = []
         self.spirv_function_execution_models = {}
         self.breakable_depth = 0
         self.skip_comments()
@@ -999,8 +1007,8 @@ class VulkanParser(
         )
 
     def parse_spirv_assembly_module(self, code):
-        instructions = import_per_vertex_arrays(
-            self.parse_spirv_assembly_instructions(code)
+        instructions = join_block_element_chains(
+            import_per_vertex_arrays(self.parse_spirv_assembly_instructions(code))
         )
         instructions, self.spirv_device_alignments = import_device_pointers(
             instructions
@@ -1012,7 +1020,7 @@ class VulkanParser(
         types = {}
         constants = {}
         constant_types = {}
-        spec_constant_ids = []
+        spec_constant_ids = self.spirv_module_spec_constants = []
         extended_instruction_imports = {}
         capabilities = []
         variables = []
@@ -1262,7 +1270,8 @@ class VulkanParser(
                         parameter_id,
                         names,
                         decorations,
-                        prefix=f"param{index}",
+                        # Its uses in the body are spelled ``value_ID`` too.
+                        prefix="value" if parameter_id else f"param{index}",
                     ),
                     qualifiers=self.spirv_function_parameter_qualifiers(
                         parameter_type_id,
@@ -1488,11 +1497,12 @@ class VulkanParser(
                         continue
 
                     member_key = str(member_index)
-                    member_name = member_names.get(current_type_id, {}).get(member_key)
-                    if member_name is not None:
-                        expression = MemberAccessNode(expression, member_name)
-                        current_type_id = member_types[member_index]
-                        continue
+                    member_name = member_names.get(current_type_id, {}).get(
+                        member_key, f"member{member_key}"
+                    )
+                    expression = MemberAccessNode(expression, member_name)
+                    current_type_id = member_types[member_index]
+                    continue
 
             element = constructed_element(
                 expression,

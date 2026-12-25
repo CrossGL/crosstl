@@ -37,6 +37,17 @@ from ..VulkanAst import (
 )
 
 
+def is_debug_information(instruction_set):
+    """Whether the extended instruction set changes nothing that a shader computes or prints.
+
+    A consumer may remove every instruction of a ``NonSemantic.`` set (SPV_KHR_non_semantic_info); of these
+    only DebugPrintf has a CrossGL form.
+    """
+    return str(instruction_set).startswith(("NonSemantic.", "OpenCL.DebugInfo.")) and (
+        instruction_set != "NonSemantic.DebugPrintf"
+    )
+
+
 class VulkanFunctionBodyOperationMixin:
     """Function-body instruction members of ``VulkanParser``."""
 
@@ -66,6 +77,11 @@ class VulkanFunctionBodyOperationMixin:
 
         Handles ``OpExtInst``.
         """
+        if opcode == "OpExtInst" and is_debug_information(
+            extended_instruction_imports.get(operands[1])
+        ):
+            return True
+
         if result_id and opcode == "OpExtInst" and len(operands) == 4:
             struct_value = spirv_struct_result_call(
                 self,

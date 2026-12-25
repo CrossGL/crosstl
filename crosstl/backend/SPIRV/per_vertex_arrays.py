@@ -2,18 +2,30 @@
 
 SPIR-V lets a tessellation or geometry stage declare what it reads of its input vertices either as an array of a
 block with the built-ins as members, which glslang writes, or as one array for each built-in, which DXC and slangc
-write (Vulkan specification, Built-In Variables: "Position", "PointSize", "ClipDistance", "CullDistance"). CrossGL
-has the first form only. This pass rewrites the arrays of one entry point into one block before the module is read.
+write (Vulkan specification, Built-In Variables: "Position", "PointSize", "ClipDistance", "CullDistance"). The same
+holds for the vertices and primitives that a mesh stage writes, the ``gl_MeshVerticesEXT`` and
+``gl_MeshPrimitivesEXT`` blocks (SPV_EXT_mesh_shader). CrossGL has the first form only. This pass rewrites the
+arrays of one entry point into one block before the module is read.
 """
 
 from __future__ import annotations
 
+from .vertex_block_names import PRIMITIVE_NAMES, VERTEX_NAMES, name_vertex_blocks
+
 # The built-ins of a vertex: the members of ``gl_PerVertex`` with the array levels each value has itself.
 _LEVELS = {"Position": 0, "PointSize": 0, "ClipDistance": 1, "CullDistance": 1}
-_MODELS = {"Geometry", "TessellationControl", "TessellationEvaluation"}
+_MESH = "MeshEXT"
+_MODELS = {"Geometry", "TessellationControl", "TessellationEvaluation", _MESH}
 _LEVEL_ARRAYS = {"TessLevelOuter", "TessLevelInner"}
 _CHAINS = {"OpAccessChain", "OpInBoundsAccessChain"}
 _BLOCKS = {"Input": "gl_in", "Output": "gl_out"}
+# The storage class and type name of each block.
+_BLOCK_TYPES = {
+    "gl_in": ("Input", "gl_PerVertex"),
+    "gl_out": ("Output", "gl_PerVertex"),
+    "gl_MeshVerticesEXT": ("Output", "gl_MeshPerVertexEXT"),
+    "gl_MeshPrimitivesEXT": ("Output", "gl_MeshPerPrimitiveEXT"),
+}
 
 
 class _Module:
@@ -51,17 +63,28 @@ class _Module:
         return tuple(operands[:2]) if opcode == "OpTypeArray" else (None, None)
 
     def per_vertex(self, variable):
-        """``(storage class, length, type of one vertex's value)`` of a per-vertex array, else ``None``."""
-        levels = _LEVELS.get(self.built_in.get(variable))
+        """``(block, length, type of one vertex's value)`` of a per-vertex array, else ``None``."""
+        built_in = self.built_in.get(variable)
+        levels = 0 if built_in in PRIMITIVE_NAMES else _LEVELS.get(built_in)
         opcode, operands = self.defined.get(variable, (None, []))
         if levels is None or opcode != "OpVariable" or variable not in self.entries:
             return None
         storage = operands[1]
         models = {entry[0] for entry in self.entries[variable]}
-        if storage == "Output" and models != {"TessellationControl"}:
+        if storage == "Output" and models == {_MESH}:
+            block = (
+                "gl_MeshPrimitivesEXT"
+                if built_in in PRIMITIVE_NAMES
+                else "gl_MeshVerticesEXT"
+            )
+        elif built_in in PRIMITIVE_NAMES or _MESH in models:
             return None
-        if storage not in _BLOCKS:
+        elif storage == "Output" and models != {"TessellationControl"}:
             return None
+        elif storage not in _BLOCKS:
+            return None
+        else:
+            block = _BLOCKS[storage]
         array = self.defined[operands[0]][1][1]
         value, length = self.element(array)
         if value is None:
@@ -71,17 +94,17 @@ class _Module:
             inner = self.element(inner)[0]
         if inner is None or self.element(inner)[0] is not None:
             return None
-        return storage, length, value
+        return block, length, value
 
 
 def _groups(module, instructions):
-    """The per-vertex arrays by the entry points that use them, with their storage class and length."""
+    """The per-vertex arrays by the entry points that use them, with their block and length."""
     groups = {}
     for result, opcode, _operands, _line in instructions:
         found = module.per_vertex(result) if opcode == "OpVariable" else None
         if found is not None:
-            storage, length, value = found
-            key = (tuple(module.entries[result]), storage, length)
+            block, length, value = found
+            key = (tuple(module.entries[result]), block, length)
             groups.setdefault(key, []).append((result, value))
     return groups
 
@@ -125,34 +148,43 @@ class _Rewrite:
         self.uint = self.uint or module.new_id("per_vertex_uint")
         self.constants = {}
         self.wholes = {}
-        for (_entries, storage, length), members in groups.items():
-            self.block(storage, length, members)
+        for (_entries, block, length), members in groups.items():
+            self.block(block, length, members)
 
     def constant(self, value):
         if value not in self.constants:
             self.constants[value] = self.module.new_id(f"per_vertex_{value}")
         return self.constants[value]
 
-    def block(self, storage, length, members):
+    def block(self, name, length, members):
         module = self.module
-        struct = module.new_id("gl_PerVertex")
-        array = module.new_id("gl_PerVertex_array")
-        pointer = module.new_id("gl_PerVertex_pointer")
-        variable = module.new_id(_BLOCKS[storage])
+        storage, type_name = _BLOCK_TYPES[name]
+        struct = module.new_id(type_name)
+        array = module.new_id(f"{type_name}_array")
+        pointer = module.new_id(f"{type_name}_pointer")
+        variable = module.new_id(name)
         # Vulkan's order of the members is free; glslang's is Position, PointSize, ClipDistance, CullDistance.
-        order = list(_LEVELS)
+        order = [*_LEVELS, *PRIMITIVE_NAMES]
         members = sorted(members, key=lambda m: order.index(module.built_in[m[0]]))
         self.annotations += [
-            (None, "OpName", [struct, "gl_PerVertex"]),
-            (None, "OpName", [variable, _BLOCKS[storage]]),
+            (None, "OpName", [struct, type_name]),
+            (None, "OpName", [variable, name]),
             (None, "OpDecorate", [struct, "Block"]),
         ]
         for index, (member, value) in enumerate(members):
             built_in = module.built_in[member]
-            self.annotations += [
-                (None, "OpMemberName", [struct, str(index), f"gl_{built_in}"]),
-                (None, "OpMemberDecorate", [struct, str(index), "BuiltIn", built_in]),
-            ]
+            place = [struct, str(index)]
+            self.annotations.append(
+                (None, "OpMemberDecorate", [*place, "BuiltIn", built_in])
+            )
+            if built_in in PRIMITIVE_NAMES:
+                member_name = PRIMITIVE_NAMES[built_in]
+                self.annotations.append(
+                    (None, "OpMemberDecorate", [*place, "PerPrimitiveEXT"])
+                )
+            else:
+                member_name = VERTEX_NAMES[built_in]
+            self.annotations.append((None, "OpMemberName", [*place, member_name]))
             self.places[member] = (
                 variable,
                 self.constant(index),
@@ -367,7 +399,9 @@ def import_per_vertex_arrays(instructions):
         for _result, opcode, operands, _line in instructions
     ):
         return instructions
-    instructions = _plain_invocation_indices(_split_level_stores(instructions))
+    instructions = name_vertex_blocks(
+        _plain_invocation_indices(_split_level_stores(instructions))
+    )
     module = _Module(instructions)
     groups = {
         key: members
