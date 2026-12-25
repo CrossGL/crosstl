@@ -6,6 +6,9 @@ GLSL ES reserves ``noperspective`` (ESSL 3.20 section 3.8); GL_NV_shader_nopersp
 ``gl_ClipDistance`` and ``gl_CullDistance`` exist in GLSL ES through GL_EXT_clip_cull_distance alone, which the
 ``gles`` target enables for a program that uses one.
 
+``layout(index = 1)`` on a fragment output, the second colour that blending may use, is GL_EXT_blend_func_extended's in
+both, which a page asks for as ``WEBGL_blend_func_extended``.
+
 WebGL 2 is GLSL ES 3.00 and has these extensions too, the distances under the name GL_ANGLE_clip_cull_distance. It also
 has OpenGL ES 3.0's extensions for what GLSL ES 3.20 made part of the language: the variables of a sample
 (GL_OES_sample_variables), and ``sample in`` and ``interpolateAt...`` (GL_OES_shader_multisample_interpolation). All
@@ -37,14 +40,19 @@ WEBGL_CLIP_CULL_EXTENSION = "GL_ANGLE_clip_cull_distance"
 SAMPLE_VARIABLES_EXTENSION = "GL_OES_sample_variables"
 SAMPLE_INTERPOLATION_EXTENSION = "GL_OES_shader_multisample_interpolation"
 
+BLEND_EXTENSION = "GL_EXT_blend_func_extended"
+
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 _NOPERSPECTIVE_USE = re.compile(r"(?:^|[\s(])noperspective\s+(?=[A-Za-z_])", re.M)
 _CLIP_CULL_USE = re.compile(r"\bgl_(?:Clip|Cull)Distance\b")
+_BLEND_INDEX_USE = re.compile(r"\blayout\s*\([^()]*\bindex\s*=")
 _USES = (
+    (_BLEND_INDEX_USE, BLEND_EXTENSION),
     (_NOPERSPECTIVE_USE, NOPERSPECTIVE_EXTENSION),
     (_CLIP_CULL_USE, CLIP_CULL_EXTENSION),
 )
 _WEBGL_USES = (
+    (_BLEND_INDEX_USE, BLEND_EXTENSION),
     (_NOPERSPECTIVE_USE, NOPERSPECTIVE_EXTENSION),
     (_CLIP_CULL_USE, WEBGL_CLIP_CULL_EXTENSION),
     (
