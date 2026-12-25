@@ -69,7 +69,9 @@ _SPIRV_POINTER_FEATURES = frozenset({"pointer dereference", "variable-pointer-te
 _SPIRV_POINTER_REFUSAL = re.compile(
     r"requires a storage buffer argument for parameter|^Unknown variable nullptr$"
     r"|^Unknown type [^,]*\*, using|^Pointer-bearing aggregate member"
+    r"|^runtime-array aggregate values cannot be loaded"
 )
+_POINTER_CONSTRUCTS = ("generic pointer:", "comparison of buffer pointer")
 
 
 def request_word_views(program):
@@ -85,7 +87,7 @@ def _refuses_a_pointer(error):
     if isinstance(error, OpenGLScalarConversionError):
         return "*" in str(error.source_type)  # The truth of a pointer.
     if isinstance(error, (DirectXLoweringRefused, OpenGLLoweringRefused)):
-        return all(reason.startswith("generic pointer:") for reason in error.reasons)
+        return all(reason.startswith(_POINTER_CONSTRUCTS) for reason in error.reasons)
     return isinstance(error, _POINTER_REFUSALS) and not _PROGRAM_FAULT.search(
         str(getattr(error, "reason", ""))
     )
