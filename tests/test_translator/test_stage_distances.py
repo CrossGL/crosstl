@@ -1,6 +1,8 @@
 """Clip and cull distances in every stage that has them, written to one array of GLSL and SPIR-V."""
 
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -119,3 +121,62 @@ def test_an_unnumbered_semantic_links_by_name_in_glsl(tmp_path):
     hull = _translate(tmp_path, source, "a.hlsl", "opengl", entry_point="HS")
 
     assert "in vec2 uv[];" in hull
+
+
+CONTROL = """#version 450
+layout(vertices = 3) out;
+layout(location=0) in vec2 uv[];
+layout(location=0) out vec2 ouv[];
+void main() { gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position; ouv[gl_InvocationID] = uv[gl_InvocationID]; gl_out[gl_InvocationID].gl_ClipDistance[0] = gl_in[gl_InvocationID].gl_ClipDistance[1]; gl_out[gl_InvocationID].gl_ClipDistance[1] = 2.0; gl_out[gl_InvocationID].gl_PointSize = gl_in[gl_InvocationID].gl_PointSize;
+ gl_TessLevelOuter[0] = 1; gl_TessLevelOuter[1] = 1; gl_TessLevelOuter[2] = 1; gl_TessLevelInner[0] = 1; }
+"""
+
+EVALUATION = """#version 450
+#extension GL_ARB_shader_viewport_layer_array : require
+layout(triangles, equal_spacing, cw) in;
+layout(location=0) in vec2 uv[];
+layout(location=0) out vec2 ouv;
+void main() { gl_Position = gl_in[0].gl_Position + gl_in[1].gl_ClipDistance[0] + gl_in[2].gl_Position; gl_PointSize = 2.0; ouv = uv[0]; gl_ClipDistance[1] = 1.0; gl_ClipDistance[0] = gl_TessCoord.x; gl_Layer = 1; }
+"""
+
+GEOMETRY_POINT_SIZE = GEOMETRY_BLOCKS.replace(
+    "EmitVertex", "gl_PointSize = gl_in[i].gl_PointSize; EmitVertex"
+)
+
+
+def _run(tmp_path, tool, *arguments):
+    if shutil.which(tool):
+        command = [tool, *arguments]
+        done = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "profile", "stage"),
+    [
+        (CONTROL, "a.tesc", "hs_6_6", "hull"),
+        (EVALUATION, "a.tese", "ds_6_6", "domain"),
+        (GEOMETRY_POINT_SIZE, "a.geom", "gs_6_6", "geometry"),
+    ],
+)
+def test_glsl_stages_name_their_built_ins_in_hlsl_and_slang(
+    tmp_path, source, name, profile, stage
+):
+    hlsl = _translate(tmp_path, source, name, "directx")
+    assert "SV_ClipDistance" in hlsl
+    (tmp_path / "out.hlsl").write_text(hlsl)
+    entry = re.search(r"\b[A-Z]SMain\b", hlsl).group()
+    _run(tmp_path, "dxc", "-T", profile, "-E", entry, "out.hlsl")
+
+    if stage != "geometry":
+        # Slang's hull and domain stages have no point size.
+        with pytest.raises(Exception, match="gl_PointSize"):
+            _translate(tmp_path, source, name, "slang")
+        source = re.sub(
+            r"gl_out\S+gl_PointSize = [^;]*;|gl_PointSize = 2.0;", "", source
+        )
+    slang = _translate(tmp_path, source, name, "slang")
+    assert "SV_ClipDistance" in slang
+    (tmp_path / "out.slang").write_text(slang)
+    arguments = ["-target", "spirv", "-entry", "main", "-stage", stage]
+    _run(tmp_path, "slangc", "out.slang", *arguments, "-o", "out.spv")
