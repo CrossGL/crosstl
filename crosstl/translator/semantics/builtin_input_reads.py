@@ -89,6 +89,7 @@ TARGETS = _FRAGMENT_BINDING_TARGETS | {"slang", "wgsl"}
 _FRAGMENT_INPUTS = {
     "gl_FragCoord": "vec4",
     "gl_FrontFacing": "bool",
+    "gl_HelperInvocation": "bool",
     "gl_PointCoord": "vec2",
     "gl_SampleID": "int",
     "gl_PrimitiveID": "int",
@@ -510,6 +511,9 @@ def _read_sample_mask_word(functions, index, target, program_names):
 
 
 def _passes(target, kind, builtin, helper_reads):
+    if builtin == "gl_HelperInvocation":
+        # The other languages have a function or a global for it, which every function can read.
+        return target == "rust"
     if builtin in _UNBOUND_FRAGMENT_INPUTS:
         return True
     if builtin in _VULKAN_VERTEX_INPUTS:

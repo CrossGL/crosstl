@@ -185,6 +185,8 @@ class RustCodeGen(
             "float": "f32",
             "double": "f64",
             "half": "f16",
+            "float16": "f16",
+            "float16_t": "f16",
             "f16": "f16",
             "bool": "bool",
             **RUST_EXACT_WIDTH_INTEGER_TYPES,

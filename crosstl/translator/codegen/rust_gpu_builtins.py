@@ -159,7 +159,9 @@ DERIVATIVES = {
     "ddy_coarse": "dfdy_coarse",
     "fwidth": "fwidth",
     "fwidthFine": "fwidth_fine",
+    "fwidth_fine": "fwidth_fine",
     "fwidthCoarse": "fwidth_coarse",
+    "fwidth_coarse": "fwidth_coarse",
 }
 # Calls that end the invocation: discard (GLSL ``discard;`` as a call) is OpKill.
 TERMINATORS = {"discard": "spirv_std::arch::kill()"}
@@ -247,6 +249,15 @@ def _scalar_call(name, shapes, values):
             return f"(({x}) * (1.0 - ({a})) + ({y}) * ({a}))"
         if name == "inversesqrt" and len(values) == 1:
             return f"(1.0 / ({values[0]}).sqrt())"
+        # A number is a vector of one component in GLSL's and OpenCL C's geometric functions.
+        if name == "length" and len(values) == 1:
+            return _method(receiver, "abs")
+        if name == "distance" and len(values) == 2:
+            return f"(({receiver}) - ({values[1]})).abs()"
+        if name == "dot" and len(values) == 2:
+            return f"(({receiver}) * ({values[1]}))"
+        if name == "normalize" and len(values) == 1:
+            return f"{{ let __v = {receiver}; __v / __v.abs() }}"
         return None
     if scalar in _SIGNED | _UNSIGNED and name in {"min", "max"} and len(values) == 2:
         prefix = "signed" if scalar in _SIGNED else "unsigned"
