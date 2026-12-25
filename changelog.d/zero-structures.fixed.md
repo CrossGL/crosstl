@@ -1,0 +1,1 @@
+Write a structure set to zero as a value, `(S)0` in HLSL and `S()` or `{}` in Metal, in every target. GLSL and Rust output did not compile, HLSL output refused structures with arrays, and SPIR-V and Mojo output refused or misread them. An empty list passed as a Metal argument now holds the members' default values.

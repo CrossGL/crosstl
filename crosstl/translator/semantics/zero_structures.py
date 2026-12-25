@@ -11,6 +11,9 @@ array value inside an expression, none for a structure without members, or no co
 - ``{}`` as an argument for a structure parameter, and as the value that a function returns.
 
 A constructor of scalars, vectors and matrices is a value in every target and stays as it is.
+
+SPIR-V allows a structure without members, but Mesa's compiler fails on a function that takes one, so SPIR-V output
+gives it a member.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
-from .hub_types import call_name, type_from_name
+from .hub_types import call_name, iter_structs, type_from_name
 from .rewrite import child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
@@ -35,6 +38,8 @@ def shorten_zero_structures(program, target) -> int:
     """Write the zero values of structures as ``S()``; returns how many it rewrote."""
     if str(target or "").lower() in _CARRYING or not isinstance(program, A.ShaderNode):
         return 0
+    if str(target).lower() == "vulkan":
+        _fill_empty_structures(program)
     walker = _ZeroStructures(program, lists=str(target).lower() == "mojo")
     if walker.scope.structs:
         walker.run_program()
@@ -65,13 +70,13 @@ class _ZeroStructures(ScopedWalker):
     def visit_declaration(self, node):
         name = self._structure(node.var_type)
         if self.lists and name is not None and _is_empty_list(node.initial_value):
-            node.initial_value = self._zero(name)
+            set_child(node, "initial_value", None, self._zero(name))
         self._shorten_values(node)
 
     def visit(self, node):
         if isinstance(node, A.ReturnNode):
             if self.returned is not None and _is_empty_list(node.value):
-                node.value = self._zero(self.returned)
+                set_child(node, "value", None, self._zero(self.returned))
         elif isinstance(node, A.FunctionCallNode):
             arguments = node.arguments or []
             types = self.parameters.get((call_name(node), len(arguments)), ())
@@ -82,7 +87,7 @@ class _ZeroStructures(ScopedWalker):
         elif self.lists and isinstance(node, A.AssignmentNode):
             name = self._structure(self.scope.node_type(node.target))
             if node.operator == "=" and name is not None and _is_empty_list(node.value):
-                node.value = self._zero(name)
+                set_child(node, "value", None, self._zero(name))
         self._shorten_values(node)
 
     def _shorten_values(self, node):
@@ -153,6 +158,14 @@ class _ZeroStructures(ScopedWalker):
             or type_from_name(name) is not None
             or _MATRIX.fullmatch(name) is not None
         )
+
+
+def _fill_empty_structures(program):
+    for structure in iter_structs(program):
+        if isinstance(structure, A.StructNode) and not structure.members:
+            structure.members = [
+                A.StructMemberNode("cgl_unused", A.PrimitiveType("int"))
+            ]
 
 
 def _is_empty_list(value):

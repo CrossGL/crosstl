@@ -75,6 +75,8 @@ class DirectXStageFeatureMixin:
         component_count = self.value_component_count(mapped_type)
         if component_count and component_count > 1:
             return self.diagnostic_zero_value_for_type(mapped_type)
+        if self.hlsl_matrix_dimensions(mapped_type) is not None:
+            return f"({mapped_type})0"
         return default_value_expression(self, base_type)
 
     def is_input_attachment_type_name(self, vtype):

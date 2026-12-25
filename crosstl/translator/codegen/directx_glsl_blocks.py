@@ -1510,7 +1510,7 @@ class DirectXGlslBlockMixin:
             and mapped_type[0].isalpha()
             and any(char.isdigit() for char in mapped_type)
         ):
-            return f"{mapped_type}(0)"
+            return f"({mapped_type})0"
         return "0"
 
     def default_value_expression_for_type(self, field_type):

@@ -88,7 +88,7 @@ PROGRAMS = {
 def test_structures_hold_their_initial_values(tmp_path, name, target):
     source, suffix, expected = PROGRAMS[name]
     filled = ("f", [9.0] * len(expected))
-    (values,) = kernel_values(tmp_path, source, target, [filled], (1, 1, 1), suffix)
+    (values,) = kernel_values(tmp_path, source, target, [filled], 1, suffix)
     assert list(values) == expected
 
 
@@ -117,7 +117,7 @@ def test_opencl_writes_a_compound_literal(tmp_path):
     path = tmp_path / "shader.hlsl"
     path.write_text(HLSL)
     code = crosstl.translate(str(path), backend="opencl")
-    assert "use(((S){0}))" in code
+    assert "use_(((S){0}))" in code
 
 
 def _shortened(value, declarations=""):
