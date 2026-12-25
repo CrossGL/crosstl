@@ -4,7 +4,7 @@ The targets place the members of a structure differently, so a size asked of the
 means. :func:`fold_record_sizes` writes the number that CUDA's and HIP's compilers compute: the layout of the Itanium
 C++ ABI for a 64-bit host, with the alignments of the vector types in ``vector_types.h`` (``float3`` keeps the alignment
 of ``float``, ``float4`` has 16 bytes). What it does not know stays a call, which the importers and the target refuse: a
-structure with bit-fields or virtual functions, with a base whose padding a member could use, or with an attribute that
+structure with virtual functions, with a base whose padding a member could use, or with an attribute that
 is not a literal alignment or a packing.
 """
 
@@ -58,10 +58,14 @@ def _round(value, alignment):
 
 
 class Layouts:
-    """The sizes and alignments of the types of ``program``."""
+    """The sizes and alignments of the types of ``program``.
+
+    ``bit_places`` maps the ``id`` of each bit-field of the structures measured to its first bit and its width.
+    """
 
     def __init__(self, program):
         self.records, self.aliases, self.enums = {}, {}, {}
+        self.bit_places = {}
         self.constants = IntegerConstants(getattr(program, "functions", None))
         for name in _LISTS:
             for item in getattr(program, name, None) or []:
@@ -70,8 +74,10 @@ class Layouts:
     def declare(self, item):
         name = str(getattr(item, "name", "") or "")
         if isinstance(item, EnumNode):
-            self.enums[name] = str(getattr(item, "underlying_type", None) or "int")
             declare_enumerators(self.constants, item)
+            self.enums[name] = str(
+                getattr(item, "underlying_type", None) or self.enum_type(item)
+            )
         elif isinstance(item, StructNode):
             if getattr(item, "has_body", True) and not template_parameters(item):
                 self.records[name] = item
@@ -86,6 +92,21 @@ class Layouts:
             value = integral_constant_declaration_value(item, self.constants)
             if value is not None:
                 self.constants.declare(name, value)
+
+    def enum_type(self, node):
+        """The type of an enumeration that declares none: GCC and clang take ``unsigned`` without negative values."""
+        if getattr(node, "is_scoped", False):
+            return "int"
+        for member in getattr(node, "members", None) or []:
+            name = (
+                member[0]
+                if isinstance(member, tuple)
+                else getattr(member, "name", None)
+            )
+            value = self.constants.lookup(name)
+            if value is None or value[0] < 0:
+                return "int"
+        return "unsigned int"
 
     def layout(self, text, resolving=()):
         """``(size, alignment)`` in bytes of the type with the spelling ``text``, or ``None``."""
@@ -138,7 +159,7 @@ class Layouts:
         attributes = RecordAttributes.read(getattr(record, "attributes", None))
         if attributes.unmodelled or getattr(record, "has_virtual_functions", False):
             return None
-        end, alignment, offsets = 0, 1, {}
+        end, alignment, offsets = 0, 1, {}  # ``end`` in bits
         is_union = getattr(record, "is_union", False)
         for base in base_names(record):
             placed = self.layout(base, resolving)
@@ -146,7 +167,7 @@ class Layouts:
                 return None
             if self.is_empty(base):
                 continue
-            end = _round(end, placed[1]) + placed[0]
+            end = _round(end, placed[1] * 8) + placed[0] * 8
             alignment = max(alignment, placed[1])
         for member in getattr(record, "members", None) or []:
             if isinstance(member, FunctionNode):
@@ -159,22 +180,44 @@ class Layouts:
                 continue
             if "static" in (getattr(member, "qualifiers", None) or []):
                 continue
+            if getattr(member, "bitfield_width", None) is not None:
+                placed = self.bit_field(member, 0 if is_union else end, resolving)
+                if placed is None or attributes.pack:
+                    return None
+                end, aligned = max(end, placed[0]), placed[1]
+                alignment = max(alignment, aligned)
+                continue
             placed = self.member(member, attributes, resolving)
             if placed is None:
                 return None
             size, aligned = placed
-            start = 0 if is_union else _round(end, aligned)
+            start = 0 if is_union else _round(end, aligned * 8) // 8
             offsets[str(member.name)] = start
-            end = max(end, start + size)
+            end = max(end, (start + size) * 8)
             alignment = max(alignment, aligned)
         alignment = max(alignment, attributes.alignment)
-        return max(_round(end, alignment), 1), alignment, offsets
+        return max(_round(end, alignment * 8) // 8, 1), alignment, offsets
+
+    def bit_field(self, member, end, resolving):
+        """The bit behind the bit-field ``member``, which comes after bit ``end``, and its alignment, or ``None``.
+
+        In the Itanium C++ ABI a field takes the next free bits, unless it would cross a boundary of its type.
+        """
+        width = fold_integer_constant(str(member.bitfield_width), self.constants)
+        width = width[0] if isinstance(width, tuple) else width
+        placed = self.layout(member.vtype, resolving)
+        if width is None or placed is None or not 0 <= int(width) <= placed[0] * 8:
+            return None
+        width, unit = int(width), placed[0] * 8
+        if width == 0 or end // unit != (end + width - 1) // unit:
+            end = _round(end, unit)
+        self.bit_places[id(member)] = end, width
+        return end + width, placed[1] if str(member.name or "") else 1
 
     def member(self, member, attributes, resolving):
         """The size of ``member`` and its alignment in a structure with ``attributes``, or ``None``."""
         if (
             not isinstance(member, VariableNode)
-            or getattr(member, "bitfield_width", None) is not None
             or getattr(member, "anonymous_aggregate", None) is not None
         ):
             return None

@@ -18884,7 +18884,7 @@ class TestHipCodeGen:
                     "State state{}; state.value=static_cast<unsigned>(input[0]); "
                     "output[0]=int(state.value);",
                 ),
-                "bitfield member",
+                None,
             ),
             (
                 "signed-bitfield",
@@ -18893,7 +18893,7 @@ class TestHipCodeGen:
                     "",
                     "State state{}; state.value=input[0]; output[0]=state.value;",
                 ),
-                "bitfield member",
+                None,
             ),
             (
                 "adjacent-bitfields",
@@ -18904,7 +18904,7 @@ class TestHipCodeGen:
                     "state.high=static_cast<unsigned>(input[1]); "
                     "output[0]=int(state.low+state.high);",
                 ),
-                "bitfield member",
+                None,
             ),
             (
                 "reference-member",
@@ -18945,7 +18945,7 @@ class TestHipCodeGen:
                     "State state{}; state.inner.value=static_cast<unsigned>(input[0]); "
                     "output[0]=int(state.inner.value);",
                 ),
-                "bitfield member",
+                None,
             ),
             (
                 "inherited-reference-member",

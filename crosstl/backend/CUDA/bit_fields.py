@@ -3,11 +3,10 @@
 ``struct S { unsigned kind : 3, size : 13; float x; };`` stores ``kind`` and ``size`` in one ``unsigned`` ([class.bit]).
 CrossGL has no bit-fields. :func:`lower_bit_fields` declares the word as a member, ``cgl_bits0``, reads a field with a
 shift and a mask, and writes one by replacing its bits, so that a value too large for a field wraps as in C++ and a
-buffer that the host fills is read where the host wrote it. The places are those of the Itanium C++ ABI on a
-little-endian host: a field goes into the next free bits unless it would cross a boundary of its declared type.
+buffer that the host fills is read where the host wrote it: :mod:`record_sizes` gives the places.
 
-What the words cannot express is refused: a run of fields with types of different sizes, a field next to a smaller
-member that shares its word, an attribute that changes the packing, and an assignment to a field whose result is used.
+What the words cannot express is refused: an attribute that changes the packing, unnamed bits that fill a word, and an
+assignment to a field whose result is used.
 """
 
 from __future__ import annotations
@@ -37,7 +36,6 @@ from ..common_ast import (
     VariableNode,
     WhileNode,
 )
-from .array_extents import fold_integer_constant
 from .buffer_layout_import import RecordAttributes
 from .record_sizes import Layouts
 from .record_types import type_words, walk
@@ -75,14 +73,11 @@ class _Field:
     signed: bool
 
 
-def bit_width(member, constants):
-    """The width of the bit-field ``member``, ``None`` for another member and -1 when it is not a constant."""
-    width = getattr(member, "bitfield_width", None)
-    if width is None:
-        return None
-    value = fold_integer_constant(width, constants)
-    value = value[0] if isinstance(value, tuple) else value
-    return -1 if value is None else int(value)
+class _Run:
+    """Bit-fields without another member between them, and the ``(offset, size, name)`` of the words that hold them."""
+
+    def __init__(self):
+        self.words = []
 
 
 def _is_signed(vtype, layouts):
@@ -152,73 +147,94 @@ class _BitFields:
     def place(self, record, placed):
         """Find the words of the bit-fields of ``record``; return why there are none, or ``None``."""
         attributes = RecordAttributes.read(getattr(record, "attributes", None))
-        if attributes.pack or attributes.unmodelled:
-            return "and an attribute that changes how they are packed"
-        fields, members, words = {}, [], 0
-        end = 0  # in bits, from the start of the structure
-        run = None  # the size of the words of the current run of fields
+        name = str(record.name)
+        layout = self.layouts.place(record, (name,))
+        if layout is None:
+            return "and a layout that is not known"
+        size, alignment, offsets = layout
+        fields, members, runs, end = {}, [], [], 0
         for member in record.members or []:
-            width = bit_width(member, self.layouts.constants)
-            if width is None:
-                if not isinstance(member, VariableNode) or "static" in (
-                    getattr(member, "qualifiers", None) or []
-                ):
-                    members.append(member)
-                    continue
-                layout = self.layouts.member(member, attributes, (str(record.name),))
-                if layout is None:
-                    return "and a member of unknown size"
-                size, aligned = layout
-                if run is not None and end % (run * 8) and aligned < run:
-                    return "and a member that shares a word with them"
-                start = -(-end // (aligned * 8)) * aligned
-                end, run = (start + size) * 8, None
-                members.append(member)
+            if getattr(member, "bitfield_width", None) is not None:
+                if getattr(member, "value", None) is not None:
+                    return "with a default value"
+                if not runs or runs[-1][0] is not members[-1]:
+                    members.append(None)
+                    runs.append([None, end, size, []])
+                    runs[-1][0] = members[-1] = _Run()
+                if str(member.name or ""):
+                    runs[-1][3].append(member)
                 continue
-            layout = self.layouts.layout(member.vtype)
-            if width < 0 or layout is None or layout[0] not in _WORDS:
-                return "of a width or type that is not known"
-            size = layout[0]
-            bits = size * 8
-            if getattr(member, "value", None) is not None or width > bits:
-                return "with a default value or more bits than their type"
-            if width == 0:
-                end = -(-end // bits) * bits
+            members.append(member)
+            if not isinstance(member, VariableNode) or str(member.name) not in offsets:
                 continue
-            if size == 1 and run is not None:
-                size = run  # ``bool`` in a word of integers
-                if end // 8 != (end + width - 1) // 8:
-                    end = -(-end // 8) * 8
-            elif run is not None and size != run:
-                return "with types of different sizes in one run"
-            elif end // bits != (end + width - 1) // bits:
-                end = -(-end // bits) * bits
-            bits = size * 8
-            if run is None and end % bits:
-                return "behind a smaller member that shares their word"
-            if run is None or end % bits == 0 or words == 0:
-                members.append(VariableNode(_WORDS[size], f"cgl_bits{words}"))
-                words += 1
-            run = size
-            if str(member.name or ""):
-                fields[str(member.name)] = _Field(
-                    f"cgl_bits{words - 1}",
-                    size,
-                    end % bits,
-                    width,
-                    str(member.vtype),
-                    _is_signed(str(member.vtype), self.layouts),
-                )
-            end += width
-        self.fields[str(record.name)] = fields
-        self.order[str(record.name)] = [
+            start = offsets[str(member.name)]
+            if runs and runs[-1][2] == size:
+                runs[-1][2] = start
+            end = start + self.layouts.member(member, attributes, (name,))[0]
+        count = 0
+        for run, begin, limit, items in runs:
+            while items:
+                word = self.word(items, begin, limit)
+                if word is None:
+                    return "that no word can hold"
+                offset, wide = word
+                begin = offset + wide
+                run.words.append((offset, wide, f"cgl_bits{count}"))
+                while items and self.layouts.bit_places[id(items[0])][0] < begin * 8:
+                    member = items.pop(0)
+                    first, width = self.layouts.bit_places[id(member)]
+                    vtype = str(member.vtype)
+                    fields[str(member.name)] = _Field(
+                        f"cgl_bits{count}",
+                        wide,
+                        first - offset * 8,
+                        width,
+                        vtype,
+                        _is_signed(vtype, self.layouts),
+                    )
+                count += 1
+        written, end, aligned = [], 0, 1
+        for member in members:
+            if isinstance(member, _Run):
+                for offset, wide, word in member.words:
+                    if -(-end // wide) * wide != offset:
+                        return "behind unnamed bits that fill a word"
+                    end, aligned = offset + wide, max(aligned, wide)
+                    written.append(VariableNode(_WORDS[wide], word))
+                continue
+            written.append(member)
+            if isinstance(member, VariableNode) and str(member.name) in offsets:
+                own = self.layouts.member(member, attributes, (name,))
+                if -(-end // own[1]) * own[1] != offsets[str(member.name)]:
+                    return "behind unnamed bits that fill a word"
+                end = offsets[str(member.name)] + own[0]
+                aligned = max(aligned, own[1])
+        aligned = max(aligned, attributes.alignment)
+        if aligned != alignment or -(-end // aligned) * aligned != size:
+            return "that end in unnamed bits"
+        self.fields[name] = fields
+        self.order[name] = [
             str(member.name)
             for member in record.members or []
             if isinstance(member, VariableNode)
             and str(member.name or "")
             and "static" not in (getattr(member, "qualifiers", None) or [])
         ]
-        placed[record] = members
+        placed[record] = written
+        return None
+
+    def word(self, items, begin, limit):
+        """The offset and size of a word from byte ``begin`` to ``limit`` that holds the first of ``items`` whole."""
+        places = [self.layouts.bit_places[id(item)] for item in items]
+        for wide in (self.layouts.layout(items[0].vtype)[0], 4, 8, 2, 1):
+            offset = places[0][0] // 8 // wide * wide
+            end = (offset + wide) * 8
+            if (
+                offset >= begin
+                and end <= limit * 8
+                and all(first + width <= end for first, width in places if first < end)
+            ):
+                return offset, wide
         return None
 
     # Uses --------------------------------------------------------------------------------------------------------
