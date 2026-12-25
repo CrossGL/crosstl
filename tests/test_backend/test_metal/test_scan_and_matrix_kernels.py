@@ -36,13 +36,26 @@ struct Sum {
     static constexpr constant A init = start<A>(3);
     A operator()(A a, A b) { return a + b; }
 };
-template <typename T, typename Op>
+template <typename Op, typename A> inline A from_start(Op op, A x) { return op(Op::init, x); }
+template <typename T, typename U> inline T groups(T n, U size) { return (n + size - 1) / size; }
+template <typename T, int N, typename A = T> inline void load(thread A (&values)[N], const device T* in) {
+    for (int k = 0; k < N; k++) { values[k] = static_cast<A>(in[k]); }
+}
+template <typename T, typename Op, int N, typename A = T>
+inline A scan_to(const device T* in, uint count) {
+    Op op;
+    A s = Op::init;
+    for (uint k = 0; k < groups(count, 1u); ++k) {
+        A values[N];
+        load<T, N>(values, in + k);
+        s = k == 0 ? from_start(op, values[0]) : op(s, values[0]);
+    }
+    return s;
+}
+template <typename T, typename Op, int N>
 kernel void scan(const device T* in [[buffer(0)]], device T* out [[buffer(1)]],
                  uint i [[thread_position_in_grid]]) {
-    Op op;
-    T s = Op::init;
-    for (uint k = 0; k <= i; ++k) s = op(s, in[k]);
-    out[i] = s;
+    out[i] = scan_to<T, Op, N>(in, i + 1);
 }
 """
 
@@ -53,7 +66,7 @@ def test_an_initial_value_of_a_structure_template_calls_a_constrained_template(
     tmp_path, target, kind
 ):
     source = CONSTRAINED_INITIAL_VALUE + (
-        f'template [[host_name("scan_it")]] kernel void scan<{kind}, Sum<{kind}>>'
+        f'template [[host_name("scan_it")]] kernel void scan<{kind}, Sum<{kind}>, 1>'
         f"(const device {kind}*, device {kind}*, uint);\n"
     )
     buffers = [("f", [1, 2, 3, 4, 5, 6, 7, 8]), ("f", [0] * 8)]
