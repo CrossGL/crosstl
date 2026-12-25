@@ -14,7 +14,9 @@ access asks for it:
 
 :func:`join_group_arrays` declares the arrays that one pointer may point into as one, ``a_b[128]``, and writes ``b[i]``
 as ``a_b[64 + i]``. Each pointer is then an index into the one array (:mod:`.memory_pointers`). Arrays that a pointer
-never confuses keep their declaration, and so does one that a function takes as an array.
+never confuses keep their declaration, and so does one that a function takes as an array. So do all arrays of a program
+that copies whole records through a cast pointer: the host states which elements of the source's array such a copy
+reaches (``workgroup_access_assertions``).
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ def join_group_arrays(program, target) -> None:
         return
     functions = list(program_function_nodes(program))
     names = types = None
+    if any(_casts_to_records(function) for function in functions):
+        return
     for function in functions:
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
@@ -54,6 +58,17 @@ def join_group_arrays(program, target) -> None:
         for group in _chosen(_Function(function), arrays, types):
             names = names or FreshNames(program)
             _Join(functions, function, [arrays[name] for name in group], names).write()
+
+
+def _casts_to_records(function):
+    """Whether ``function`` has a pointer to group memory cast to a pointer to a structure."""
+    return any(
+        isinstance(node, A.PointerReinterpretNode)
+        and isinstance(node.target_type, A.PointerType)
+        and isinstance(node.target_type.pointee_type, A.NamedType)
+        and str(node.target_type.address_space).lower() in _GROUP
+        for node in function_body_nodes(function)
+    )
 
 
 def _group_arrays(function):

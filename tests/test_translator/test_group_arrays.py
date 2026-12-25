@@ -132,3 +132,24 @@ def test_cuda_and_opencl_kernels(tmp_path, suffix, target):
         body = body.replace("SPACE", "__local")
     values = kernel_values(tmp_path, head + body, target, [("f", [3.0])], 1, suffix)
     assert values[0] == [1031.0]
+
+
+def test_arrays_that_record_copies_reach_stay_apart(tmp_path):
+    source = """
+struct Bytes { uchar data[16]; };
+struct Cursor { threadgroup uint* to; const device uint* from; };
+void copy(Cursor c) { *((threadgroup Bytes*)c.to) = *((const device Bytes*)c.from); }
+kernel void k(const device uint* in [[buffer(0)]], device uint* out [[buffer(1)]],
+              uint i [[thread_position_in_grid]]) {
+  threadgroup uint a[8], b[4];
+  threadgroup uint* either[2] = {a + 2, b};
+  Cursor c = {either[i & 1], in};
+  copy(c);
+  out[i] = a[2] + b[0];
+}
+"""
+    path = tmp_path / "records.metal"
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend="directx", format_output=False)
+    assert "groupshared uint a[8];" in code
+    assert "groupshared uint b[4];" in code
