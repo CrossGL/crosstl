@@ -221,6 +221,18 @@ _PER_VERTEX_REDECLARATION = re.compile(
     r"^(?:layout\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*)?(?:[a-z]+\s+)*(?:in|out)\s+gl_PerVertex\b"
 )
 
+# A block of stage inputs or outputs: a baseline construct on desktop.
+STAGE_BLOCK = GLSLRequirement(
+    "a stage interface block",
+    150,
+    320,
+    (),
+    ("GL_EXT_shader_io_blocks", "GL_OES_shader_io_blocks"),
+)
+_STAGE_BLOCK = re.compile(
+    r"^(?:layout\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*)?(?:[a-z]+\s+)*(?:in|out)\s+[A-Za-z_]\w*\s*(?:\{|$)"
+)
+
 
 def sampler_array_names(body):
     """The names of the sampler arrays a rendered program declares."""
@@ -298,4 +310,6 @@ def interface_line_requirements(
         requirements.append(DYNAMIC_BLOCK_INDEX)
     if _PER_VERTEX_REDECLARATION.match(stripped):
         requirements.append(PER_VERTEX_REDECLARATION)
+    elif _STAGE_BLOCK.match(stripped):
+        requirements.append(STAGE_BLOCK)
     return requirements
