@@ -629,6 +629,15 @@ class RustGpuStageIoMixin:
             self.refuse_lowering(
                 f"stage: {what} asks for {unsupported[0]} interpolation, which rust-gpu has no attribute for"
             )
+        for name, use in (
+            ("component", "shares a location by component"),
+            ("index", "is a source of dual-source blending"),
+        ):
+            number = self.rust_stage_io_integer_attribute(value, name)
+            if number:
+                self.refuse_lowering(
+                    f"stage: {what} {use} ({name} {number}), which rust-gpu has no attribute for"
+                )
 
     def assign_rust_stage_io_locations(self, values, shader_type, direction):
         varyings = [value for value in values if value.builtin is None]
@@ -643,24 +652,31 @@ class RustGpuStageIoMixin:
         for value, location in zip(varyings, allocate_locations(entries)):
             value.location = location
 
-    def rust_stage_io_fixed_location(self, value, shader_type, direction):
+    def rust_stage_io_integer_attribute(self, value, name):
+        """The integer ``value`` declares as ``@name(integer)``, or ``None``."""
         for attr in getattr(value.node, "attributes", None) or []:
-            if str(getattr(attr, "name", "")).lower() != "location":
+            if str(getattr(attr, "name", "")).lower() != name:
                 continue
             arguments = (
                 getattr(attr, "arguments", None) or getattr(attr, "args", None) or []
             )
             if arguments:
-                location = self.literal_int_value(arguments[0])
-                if location is None:
+                number = self.literal_int_value(arguments[0])
+                if number is None:
                     try:
-                        location = int(
+                        number = int(
                             str(getattr(arguments[0], "value", arguments[0])), 0
                         )
                     except ValueError:
-                        location = None
-                if location is not None:
-                    return location
+                        number = None
+                if number is not None:
+                    return number
+        return None
+
+    def rust_stage_io_fixed_location(self, value, shader_type, direction):
+        location = self.rust_stage_io_integer_attribute(value, "location")
+        if location is not None:
+            return location
         key = _key(value.semantic)
         explicit = _LOCATION_SEMANTIC.fullmatch(str(value.semantic or "").lower())
         if explicit is not None:
