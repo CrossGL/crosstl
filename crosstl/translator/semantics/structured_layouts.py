@@ -30,7 +30,11 @@ element type unchanged, so a translated program read and wrote other bytes than 
 (structured-buffer rules), for CUDA and HIP, for Mojo and for Rust, every marked buffer whose element type the target
 lays out differently into a buffer of ``uint`` words, and every access to it into word accesses at the declared offsets.
 WGSL lays out a ``var<storage>`` struct of 32-bit scalars, vectors, matrices and arrays as std430 does (only the uniform
-address space rounds to 16 bytes), so its rules are std430's:
+address space rounds to 16 bytes), so its rules are std430's.
+
+An element of more than the 2,048 bytes that Direct3D allows is stored as words for HLSL whatever its layout is
+(``D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES``; DXC: "structured buffer elements cannot be larger than
+2048 bytes"). The accesses take these forms:
 
 * a scalar read becomes ``asfloat(b[k])`` (``asint`` for ``int``, the word itself for ``uint``), a scalar write
   ``b[k] = asuint(value)``; a compound assignment, ``++`` or ``--`` statement reads and writes the word;
@@ -93,6 +97,8 @@ __all__ = [
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+# D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES
+DIRECT3D_ELEMENT_LIMIT = 2048
 # Slang declares HLSL's structured buffers and keeps their element layout.
 _HLSL_RULE_TARGETS = HLSL_TARGETS | {"slang"}
 CUDA_TARGETS = frozenset({"cuda", "hip"})
@@ -1708,6 +1714,17 @@ def _mark_scalar_elements(declaration, element_type, shapes):
         ]
 
 
+def exceeds_direct3d_element(stride) -> bool:
+    """Whether a structured buffer of Direct3D cannot hold elements of ``stride`` bytes, which DXC rejects."""
+    return stride > DIRECT3D_ELEMENT_LIMIT
+
+
+def _word_reason(source, target_rules, oversized):
+    if oversized:
+        return f"takes more than the {DIRECT3D_ELEMENT_LIMIT} bytes of a Direct3D structured buffer element"
+    return f"is laid out differently by {_RULE_NAMES[source]} and {_RULE_NAMES[target_rules]}"
+
+
 def _plan_buffer(declaration, shapes, target, inline, passed=False):
     """A :class:`_Buffer` for a declaration whose layout must change, ``False`` when the generator keeps it, or
     ``None`` when the target's buffer rules already have the declared layout.
@@ -1731,18 +1748,21 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
         target_rules = "hlsl" if target in _HLSL_RULE_TARGETS else "std430"
     if target == "slang":
         _mark_scalar_elements(declaration, element_type, shapes[source])
-    if source == target_rules:
-        return None
     kind = "buffer parameter" if inline else "structured buffer"
     context = f"{kind} {declaration.name}"
+    if source == target_rules and target not in HLSL_TARGETS:
+        return None
     shape = shapes[source].of(element_type, context)
+    oversized = target in HLSL_TARGETS and exceeds_direct3d_element(shape.stride)
+    if source == target_rules and not oversized:
+        return None
     if target_rules == "rust":
         keeps = _rust_slice_reads(shape) or not shape.lowerable
     else:
         keeps = _same_layout(shape, target_rules) and not (
             target_rules == "std430" and _holds_bool(shape)
         )
-    if keeps:
+    if keeps and not oversized:
         return None
     queue = (
         var_type.name
@@ -1765,9 +1785,14 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
         return False
     if not shape.lowerable:
         raise StructuredLayoutUnsupportedError(
-            f"{context}: its element type is laid out differently by {_RULE_NAMES[source]} and "
-            f"{_RULE_NAMES[target_rules]}, and holds a half or double matrix, boolean, 16-bit or 64-bit value that cannot be "
-            "split into 32-bit words",
+            f"{context}: its element type {_word_reason(source, target_rules, oversized)}, and holds a half or double "
+            "matrix, boolean, 16-bit or 64-bit value that cannot be split into 32-bit words",
+            target=target,
+        )
+    if queue and oversized:
+        raise StructuredLayoutUnsupportedError(
+            f"{context}: an element of a Direct3D append or consume buffer takes at most {DIRECT3D_ELEMENT_LIMIT} bytes, "
+            f"not {shape.stride}",
             target=target,
         )
     if queue:

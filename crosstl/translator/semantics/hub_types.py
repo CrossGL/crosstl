@@ -782,6 +782,7 @@ def is_pure_callee(name: str) -> bool:
         or name in ("ldexp", "ilogb", "doubleBitsToLong", "longBitsToDouble")
         or name in ("asuint16", "asint16", "asfloat16")
         or name in ("packDouble2x32", "unpackDouble2x32")
+        or name in ("NonUniformResourceIndex", "nonuniformEXT")
     )
 
 
