@@ -527,6 +527,11 @@ class MetalParser(
             elif self.current_token[0] == "CONSTANT":
                 if self.is_constant_buffer():
                     constants.append(self.parse_constant_buffer())
+                elif self.is_constant_pointer_function():
+                    # ``constant float* row(...)`` returns a pointer into constant memory.
+                    function = self.parse_function()
+                    if function is not None:
+                        functions.append(function)
                 else:
                     self.add_global_declaration(
                         global_variables, self.parse_global_variable()

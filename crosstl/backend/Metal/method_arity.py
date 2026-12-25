@@ -62,6 +62,9 @@ _TYPE_WORDS = frozenset(
 _INTEGER_WORDS = frozenset({"int", "short", "long", "char"})
 
 
+_COMMENT_OR_ATTRIBUTE_RE = re.compile(r"\[\[.*?\]\]|/\*.*?\*/|//[^\n]*", re.DOTALL)
+
+
 def with_every_parameter_named(parameters: list[str]) -> list[str]:
     """The declarations of ``parameters``, with a name for each that has none.
 
@@ -69,7 +72,8 @@ def with_every_parameter_named(parameters: list[str]) -> list[str]:
     """
     named = []
     for index, parameter in enumerate(parameters):
-        declaration = re.sub(r"\[\[.*?\]\]", " ", parameter, flags=re.DOTALL).strip()
+        # `uint32_t /*index*/` has no name either.
+        declaration = _COMMENT_OR_ATTRIBUTE_RE.sub(" ", parameter).strip()
         match = _NAMED_PARAMETER_RE.fullmatch(declaration)
         words = match.group("type").split() if match is not None else []
         if (

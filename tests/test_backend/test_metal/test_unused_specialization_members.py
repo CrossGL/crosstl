@@ -179,3 +179,13 @@ def test_a_member_that_only_templates_call_on_a_value_is_dropped(tmp_path):
         code = crosstl.translate(str(path), backend=target)
         assert "shift" in code
         assert not re.search(r"__(?:apply|store)\b", code), code
+
+
+def test_an_attributed_entry_point_reaches_members():
+    """MLX writes ``[[kernel, max_total_threads_per_threadgroup(n)]] void``; that is an entry point like ``kernel``."""
+    attributed = SOURCE.replace(
+        "kernel void k(", "[[kernel, max_total_threads_per_threadgroup(32)]] void k("
+    )
+    definitions = _definitions(MetalPreprocessor().preprocess(attributed))
+    assert "Scan_float__total" in definitions
+    assert "Scan_pair2__total" not in definitions

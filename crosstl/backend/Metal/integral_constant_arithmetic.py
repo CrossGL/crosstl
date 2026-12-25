@@ -21,6 +21,7 @@ integral-constant constructions such as ``Int<4>{}``, and the results of earlier
 folded only when it is a complete subexpression under C++ precedence and associativity, so ``x + a * b`` folds
 ``a * b`` and ``a * b * x`` folds ``a * b``, while ``x * a * b`` and ``-a * b`` stay unchanged. Every operand is
 free of side effects, so replacing the operator call by its constant result preserves the program's behaviour.
+A construction that a materialized function leaves beside another operand is written as its number.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from .integral_constant_locals import (
     integral_constant_local_atoms,
     resolve_static_member_template_arguments,
 )
+from .name_patterns import any_name
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .preprocessor import MetalPreprocessor
@@ -97,6 +99,7 @@ _OPERATOR_TOKENS = (
     "?",
     ":",
 )
+_ARITHMETIC = frozenset({"+", "-", "*", "/", "%"})
 _BOUNDARY_CHARACTERS = "([{,;}?:"
 # Keywords that precede an expression, so an operator after them is unary.
 _OPERAND_KEYWORDS = {"return", "case", "else", "do", "throw", "co_return", "co_yield"}
@@ -129,10 +132,7 @@ def materialized_construction_pattern(
         and _integral_constant_parts(preprocessor, name) is not None
     )
     pattern = (
-        re.compile(
-            rf"(?<![\w:.])(?P<type>{'|'.join(re.escape(name) for name in names)})"
-            r"\s*\{\s*\}"
-        )
+        re.compile(rf"(?<![\w:.])(?P<type>{any_name(names)})" r"\s*\{\s*\}")
         if names
         else None
     )
@@ -187,9 +187,48 @@ def fold_integral_constant_parameter_arithmetic(
             materialized,
         )
         if folded is None:
-            return body
+            break
         body = folded
     return body
+
+
+def integral_constants_as_numbers(preprocessor: MetalPreprocessor, body: str) -> str:
+    """``body`` with the number for each construction that is left as an operand of a built-in operator.
+
+    ``x + Int<0>{}`` converts the constant to its value type, because no other operand is an integral constant. Call
+    this after the folds, on the body of a materialized function.
+    """
+    if (
+        not preprocessor._integral_constant_binary_operators
+        or not preprocessor._integral_constant_contract_verified
+    ):
+        return body
+    materialized = materialized_construction_pattern(preprocessor)
+    masked = preprocessor._mask_comments_and_literals(body)
+    replacements = []
+    for pattern in filter(None, (_CONSTRUCTION, materialized)):
+        for match in pattern.finditer(masked):
+            before = _operator_ending_at(masked, len(masked[: match.start()].rstrip()))
+            after = _operator_at(masked, _skip_space(masked, match.end()))
+            if after not in _ARITHMETIC and not (
+                before is not None
+                and before[0] in _ARITHMETIC
+                and _ends_operand(masked, before[1])
+            ):
+                continue
+            parts = _integral_constant_parts(preprocessor, match.group("type"))
+            if parts is None:
+                continue
+            base, value = parts
+            number = preprocessor._static_integral_literal_text(value)
+            if base != "int":
+                number = f"{base}({number})"
+            elif value < 0:
+                number = f"({number})"
+            replacements.append((match.start(), match.end(), number))
+    if not replacements:
+        return body
+    return preprocessor._apply_text_replacements(body, sorted(set(replacements)))
 
 
 def fold_integral_constant_function_arithmetic(
@@ -372,7 +411,7 @@ def _atoms(
             continue
         atoms.append((match.start(), match.end(), match.group("type")))
     if parameter_types:
-        names = "|".join(re.escape(name) for name in sorted(parameter_types))
+        names = any_name(sorted(parameter_types))
         for match in re.finditer(rf"(?<![\w.])(?:{names})\b", masked):
             if _is_member_or_scope_operand(masked, match.start()):
                 continue

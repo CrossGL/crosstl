@@ -53,6 +53,7 @@ from .declaration_scopes import separate_pointer_names
 from .float_atomics import floats_need_words
 from .host_threadgroup_memory import EXTENT_MACROS, declare_macro_sized_memory
 from .hub_types import call_name, element_type_node, iter_structs, type_from_node
+from .large_buffer_elements import has_large_elements, large_buffers
 from .member_array_pointers import moves_through_members
 from .memory_places import (
     INDEX,
@@ -92,6 +93,7 @@ from .memory_views import (
     _ViewError,
     _WordsNeeded,
     declare_block_words,
+    declare_wide,
     declare_words,
     lanes_of,
     layout_rules,
@@ -99,6 +101,8 @@ from .memory_views import (
     packs_vectors,
     word_kind,
 )
+from .pointer_addresses import address_conversion, byte_terms, refuse_addresses
+from .reference_targets import aim_references
 from .rewrite import child_slots, get_child, is_pure, set_child
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
@@ -129,7 +133,10 @@ _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 WORD_VIEWS = "word_views"
 # A Slang pointer has no address space, so the generators that write other pointers cannot tell what one points into.
 _INDEXED_FROM_SLANG = _GLSL_TARGETS | {"directx", "hlsl", "metal"}
+# How many copies of functions a program may need: each entry point calls its helpers with its own buffers.
 _MAX_INSTANCES = 512
+_MAX_INSTANCES_PER_FUNCTION = 8
+_MAX_INSTANCES_PER_ENTRY = 64
 _BUFFER_SPACES = frozenset({"device", "constant", "storage", "global"})
 _WORKGROUP_SPACES = frozenset({"threadgroup", "workgroup", "groupshared"})
 
@@ -267,8 +274,22 @@ class PointerLowering:
         for info in self.functions:
             self.by_name.setdefault(info.function.name, []).append(info)
         self.instances, self._by_key, self._region = [], {}, {}
+        self.most_instances = max(
+            _MAX_INSTANCES,
+            _MAX_INSTANCES_PER_FUNCTION * len(self.functions),
+            _MAX_INSTANCES_PER_ENTRY * sum(info.entry for info in self.functions),
+        )
         self.index_definitions = {}  # Slot -> the terms each definition gives it.
         self.moved = set()  # Slots a step changes.
+        self.null_choice = (
+            False  # Whether a pointer that may be null is written as if it never were.
+        )
+        self.wide = (
+            {}
+        )  # Buffer -> the kind of its 64-bit atomics, where that is not the declared one.
+        self.in_words = (
+            set()
+        )  # The buffers that some access reads or writes as words of 32 bits.
 
     def _module_storage(self):
         declarations = list(getattr(self.program, "global_variables", None) or [])
@@ -325,7 +346,7 @@ class PointerLowering:
         key = (id(info), tuple(sorted(bindings.items(), key=lambda item: item[0])))
         found = self._by_key.get(key)
         if found is None:
-            if len(self.instances) >= max(_MAX_INSTANCES, 8 * len(self.functions)):
+            if len(self.instances) >= self.most_instances:
                 raise _Unlowerable(info.function.name)
             found = Instance(len(self.instances), info, bindings, types)
             self._by_key[key] = found
@@ -485,10 +506,11 @@ class PointerLowering:
         members = self.several.get((id(info.function), name))
         if members is None or place is None:
             return place
-        if place.members and not set(members).issuperset(place.members):
-            # The pointer that this one takes has come to point into more memories since.
-            self._point_at_several(instance, name, (place,))
-        return self._one_of(instance, place, members)
+        shared = self._one_of(instance, place, members)
+        # The variable's first value, or the pointer that this one takes, can have set fewer of them.
+        if not set(_members(place)) <= set(members):
+            raise _OneOfSeveral(info.function, name, {*members, *_members(place)})
+        return shared
 
     def _null(self, place):
         """The null pointer among the pointers to ``place``'s memories."""
@@ -582,6 +604,11 @@ class PointerLowering:
             index: self._argument_place(instance, kind, call.arguments[index])
             for index, kind in callee.kinds.items()
         }
+        for index, place in given.items():
+            pointee = callee.pointers.get(callee.parameters[index].name)
+            if place is not None and getattr(pointee, "name", None) == "void":
+                # C converts a pointer to any object to ``void*`` without a cast.
+                given[index] = self._converted_to(instance, place, pointee)
         bindings, types, places, holders = {}, {}, {}, {}
         for index, place in given.items():
             name, kind = callee.parameters[index].name, callee.kinds[index]
@@ -930,6 +957,10 @@ class PointerLowering:
         pointee = getattr(node.target_type, "pointee_type", None)
         if place is None or pointee is None:
             return None
+        return self._converted_to(instance, place, pointee)
+
+    def _converted_to(self, instance, place, pointee):
+        """``place`` as what a pointer to ``pointee`` points at."""
         if place.space == NULL:
             return null_place(pointee)
         if place.type is not None and self.types.same(place.type, pointee):
@@ -962,6 +993,18 @@ class PointerLowering:
         if not place.viewed:
             raise self._needs_view(instance, place)
         return self._view_from(place, place.type)
+
+    def byte_terms(self, instance, place):
+        """The terms whose sum is the byte of its memory that the pointer ``place`` points at."""
+        if place.space != NULL and not place.viewed:
+            if self.target not in _VIEW_TARGETS or (
+                place.space == "local" and place.derived
+            ):
+                raise _Unlowerable("an address")
+            raise self._needs_view(instance, place)
+        if place.space != NULL:
+            place = self._view_from(place, place.type)
+        return byte_terms(place)
 
     def _view_from(self, place, pointee):
         """The pointer to ``pointee`` that starts at the viewed ``place``."""
@@ -1062,6 +1105,10 @@ class PointerLowering:
             return next((side for side in sides if side is not None), None)
         if any(null) and any(sides) and self.target in _VIEW_TARGETS:
             index = null.index(False)
+            if sides[index].space in ("local", "constant"):
+                # Reading through the null pointer is undefined, so only a test of the pointer tells the two apart.
+                self.null_choice = True
+                return sides[index]
             given = self._one_of(
                 instance, sides[index], {*_members(sides[index]), None}
             )
@@ -1488,10 +1535,16 @@ def _declare_words(lowering):
     owners = [program, *_stages(program)]
     fields = ["global_variables", *["local_variables"] * len(owners[1:])]
     holders = {}
+    accessed = lowering.in_words | {root for root, _ in lowering.views.functions()}
     for owner, field in zip(owners, fields):
         for declaration in getattr(owner, field, None) or []:
             holders[declaration.name] = owner
             if (None, declaration.name) not in lowering.viewed:
+                continue
+            if declaration.name in lowering.wide:
+                if declaration.name in accessed:
+                    raise _ViewError(declaration.name)
+                declare_wide(declaration, lowering.wide[declaration.name])
                 continue
             memory = lowering.globals[declaration.name]
             if lowering.word_kind(declaration.name, memory) in (
@@ -1875,6 +1928,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
         work
     )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
     separate_pointer_names(work)
+    aim_references(work)
     _point_references(work)
     _index_pointer_parameters(work)
     _index_addressed_loads(work)
@@ -1886,6 +1940,9 @@ def lowered_program(work, target, source, blocks=frozenset()):
         lowering = attempts.lowering()
         try:
             try:
+                large = {*large_buffers(lowering, source)} - attempts.viewed
+                if large:
+                    raise _Needs([_NeedsView(key) for key in large])
                 lowering.build()
                 _write(lowering)
                 _declare_words(lowering)
@@ -1998,6 +2055,8 @@ def lower_memory_pointers(program, target, source="") -> None:
                 or (pointers and not views_only)
                 or floats_need_words(program, target, source)
             )
+        needed = needed or has_large_elements(program, target, source)
+        needed = needed or address_conversion(program, target, source) is not None
         if not needed and lost is None:
             if not (pointers or opened) or not views_only:
                 return
@@ -2018,6 +2077,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         lowered = lowered_program(work, target, source)
         if lowered is not None:
             break
+    refuse_addresses(program if lowered is None else lowered, target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
     elif walks and target == "directx":

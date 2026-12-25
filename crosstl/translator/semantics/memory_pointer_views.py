@@ -169,6 +169,8 @@ class ViewWriter:
         name = place.root
         if place.space != "global":
             name = renamed(self.renames, name)
+        else:
+            self.lowering.in_words.add(name)
         memory = A.IdentifierNode(name)
         terms = tuple((f, t) for f, t in leaf.terms if not self.lowering.is_zero(t))
         leaf = leaf._replace(terms=terms)
@@ -304,6 +306,8 @@ class ViewWriter:
 
     def points_somewhere(self, place):
         """Whether the pointer ``place`` is not null."""
+        if self.lowering.null_choice and not place.members:
+            raise _PointerFormError(place.root)
         if None not in place.members:
             return A.LiteralNode(place.space != NULL, A.PrimitiveType("bool"))
         return A.BinaryOpNode(self._which(place), "!=", _int(0))
@@ -698,7 +702,7 @@ class ViewWriter:
             raise _PointerFormError(name)
         leaf, kind = self._leaf(place), self._kind(place)
         if not ViewWords.is_word(leaf):
-            raise _PointerFormError(name)
+            return self._wide_atomic(node, name, place, leaf)
         self._need_words(place, leaf, kind)
         mine, arguments = leaf.shape.kind, [self.node(a) for a in node.arguments[1:]]
         word = self._word(place, leaf)
@@ -714,6 +718,26 @@ class ViewWriter:
         arguments = [call(names[kind], [call(names[mine], [a])]) for a in arguments]
         result = call(name, [word, *arguments])
         return result if name == "atomicStore" else call(names[mine], [result])
+
+    def _wide_atomic(self, node, name, place, leaf):
+        """The atomic built-in ``name`` on a 64-bit integer that the program declares with the other sign.
+
+        ``atomic<ulong>*`` over a buffer of ``long`` compares as unsigned, so the buffer takes the type of the atomic.
+        That needs every other access to it to be such an atomic: words of 32 bits cannot carry one of 64.
+        """
+        element = self.lowering.types.element(self._memory(place))
+        declared = type_from_node(element) if element is not None else None
+        value = type_from_node(place.type)
+        if place.space != "global" or any(
+            t is None or (t.bits, t.lanes) != (64, 1) or t.kind not in ("i", "u")
+            for t in (declared, value)
+        ):
+            raise _PointerFormError(name)
+        if self.lowering.wide.setdefault(place.root, value.kind) != value.kind:
+            raise _PointerFormError(name)
+        index = A.BinaryOpNode(self._address(leaf), ">>", _uint(3))
+        target = A.ArrayAccessNode(A.IdentifierNode(place.root), index)
+        return call(name, [target, *(self.node(a) for a in node.arguments[1:])])
 
     def _need_float_words(self, node):
         """Ask for ``uint`` words where the atomic built-in ``node`` changes a ``float`` of a buffer, if need be."""

@@ -813,6 +813,12 @@ class MetalStatementMixin:
                         allow_explicit=False,
                     )
         if isinstance(expr, InitializerListNode):
+            if (
+                not expected_array
+                and not expr.elements
+                and self.is_pointer(expected_type)
+            ):
+                return "nullptr"
             aggregate = (
                 aggregate_constructor(constructor_contract[1])
                 if constructor_contract
@@ -910,6 +916,17 @@ class MetalStatementMixin:
             expected_type, arguments, is_main, location, receiver_address_space
         )
 
+    def is_pointer(self, metal_type):
+        return bool(metal_type) and (
+            self.pointer_element_type(self.resolve_type_alias(metal_type)) is not None
+        )
+
+    def pointer_member_type(self, member_types, index):
+        """The type of the member at ``index`` if it is a pointer."""
+        types = list(member_types.values())
+        found = types[index] if index < len(types) else None
+        return found if self.is_pointer(found) else None
+
     def generate_initializer_list(
         self, node, is_main=False, expected_type=None, expected_array=False
     ):
@@ -960,6 +977,9 @@ class MetalStatementMixin:
                         element_type = list(member_types.values())[index]
                     else:
                         element_type = expected_type
+                elif isinstance(element, InitializerListNode) and not element.elements:
+                    # `{}` for a pointer member is a null pointer ([dcl.init.list]/3.11).
+                    element_type = self.pointer_member_type(member_types, index)
                 positional_elements.append(
                     self.generate_initializer_value(element, is_main, element_type)
                 )
