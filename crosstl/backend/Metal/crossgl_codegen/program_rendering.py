@@ -141,6 +141,7 @@ class MetalProgramRenderingMixin:
         self.global_integral_constant_bindings = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
+        self.local_aggregate_layouts = {}
         self.local_aggregate_reserved_names = set()
         self.struct_member_name_maps = {}
         functions = getattr(ast, "functions", []) or []

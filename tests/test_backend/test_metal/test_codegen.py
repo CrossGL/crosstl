@@ -7598,8 +7598,8 @@ def test_codegen_rejects_unresolved_function_local_struct_extent():
             "default initializer",
         ),
         (
-            "typedef struct alignas(16) { uint value; } LocalValue;",
-            "alignment or attributes",
+            "typedef struct alignas(UNKNOWN) { uint value; } LocalValue;",
+            "alignment does not fold",
         ),
         (
             "typedef struct { volatile uint value; } LocalValue;",

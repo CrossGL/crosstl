@@ -820,7 +820,8 @@ class MetalFunctionPartsMixin:
             )
             function_name = entry_name or self.stage_entry_base_name(shader_type, func)
             self.validate_metal_kernel_return_type(func, shader_type, raw_return_type)
-            code += f"kernel {return_type} {function_name}({params_str}) {{\n"
+            limit = self.metal_kernel_stage_attribute(func)
+            code += f"{limit}kernel {return_type} {function_name}({params_str}) {{\n"
         elif shader_type in ["mesh", "object", "task", "amplification"]:
             stage_keyword = "mesh" if shader_type == "mesh" else "object"
             function_name = entry_name or f"{stage_keyword}_{func.name}"
