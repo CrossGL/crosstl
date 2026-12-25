@@ -33,7 +33,7 @@ def kernel_values(
     ``crosstl.translate``.
     """
     from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
-    from tools.coverage import execution
+    from tools.coverage import execution, validators
 
     path = tmp_path / f"kernel{suffix}"
     path.write_text(source)
@@ -45,6 +45,8 @@ def kernel_values(
             "needs lavapipe and vkrun (CROSSTL_CONFORMANCE_VKRUN), DXC and Tint"
         )
     language = VALUE_TARGETS[target]
+    if language and not validators.available(language):
+        pytest.skip(f"needs the {language} compiler")
     assembly = code
     if language:
         assembly = execution.as_spirv(language, code, dx_layout=dx_layout)

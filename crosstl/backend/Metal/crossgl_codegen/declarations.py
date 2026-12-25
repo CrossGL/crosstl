@@ -129,6 +129,7 @@ class MetalDeclarationMixin:
         self.scoped_enumerator_constants = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
+        self.local_aggregate_layouts = {}
         self.local_aggregate_reserved_names = set()
         self.integral_constant_bindings = []
         self.template_value_bindings = []
