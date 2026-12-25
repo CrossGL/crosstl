@@ -1,1 +1,0 @@
-Rust output translates vectors of 8-, 16- and 64-bit integers and of half values, which spirv-std's glam does not have, with a definition of each type that the program names, and the built-in functions on them and on single 16-bit values.

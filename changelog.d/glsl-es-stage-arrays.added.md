@@ -1,1 +1,0 @@
-GLSL ES and WebGL output declares stage inputs and outputs that are arrays of arrays with one length, writes the second colour of blending through `GL_EXT_blend_func_extended`, and WebGL output leaves out early fragment tests that change nothing.

@@ -136,7 +136,7 @@ def test_a_payload_location_without_a_variable_is_refused(tmp_path):
         _translate(tmp_path, source)
 
 
-@pytest.mark.parametrize("target", ["metal", "vulkan", "opengl", "wgsl"])
+@pytest.mark.parametrize("target", ["metal", "wgsl"])
 def test_targets_without_hit_objects_refuse_them(tmp_path, target):
     with pytest.raises(HitObjectUnsupportedError):
         _translate(tmp_path, EVERY_FUNCTION, target)

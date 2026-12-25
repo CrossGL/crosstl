@@ -1,2 +1,0 @@
-- Storage buffers that a GLSL or SPIR-V source binds at one descriptor set and binding, as llama.cpp's Vulkan shaders do to read packed data, are translated as views of one memory. HLSL output gave each a register of its own, so a write through one was not seen through the other, and the other targets refused them.
-- HLSL output of a CrossGL program keeps a read-only and a written buffer at one binding number as its `t` and `u` registers.

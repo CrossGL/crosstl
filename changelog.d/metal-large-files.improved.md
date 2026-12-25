@@ -1,1 +1,0 @@
-- Metal files with thousands of kernels, such as `reduce.metal` of MLX, translate faster: the type of a receiver, the name of a call and the place of a possible refusal are no longer searched in the whole file for each call.

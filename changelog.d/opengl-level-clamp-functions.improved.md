@@ -1,1 +1,0 @@
-GLSL output that limits the level of detail of a sample no longer needs `GL_ARB_sparse_texture_clamp`, which Mesa and Apple drivers lack. Where a driver does not have it, the output defines the functions itself, unless the sample has an offset or compares with other than a 2D texture.

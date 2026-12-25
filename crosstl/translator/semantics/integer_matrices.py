@@ -1,4 +1,4 @@
-"""Integer and boolean matrices as arrays of column vectors, for the languages that have floating-point ones only.
+"""Integer, boolean and bfloat matrices as arrays of column vectors, for the languages without them.
 
 HLSL and Slang have ``int``, ``uint`` and ``bool`` matrices. CrossGL keeps their names, rows first: ``int2x3`` has two
 rows and three columns, ``m[i]`` is column ``i`` as for ``mat3x2``, and a constructor fills whole columns. SPIR-V's
@@ -17,6 +17,9 @@ operation becomes a floating-point matrix first.
 
 GLSL's generator writes these matrices itself (:mod:`~crosstl.translator.codegen.glsl_hlsl_matrix`), and HLSL has
 them.
+
+Metal's ``matrix<bfloat, C, R>`` has ``C`` columns of ``R`` components, as its ``floatCxR``. No other language has such a
+matrix, so every target but Metal gets the array, with ``bfloat16`` columns.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .bfloat16 import bfloat16_type
 from .helpers import HELPER_MARK
 from .hub_types import (
     HubType,
@@ -41,16 +45,36 @@ __all__ = ["IntegerMatrixError", "lower_integer_matrices"]
 PREFIX = "cgl_rule_matrix_"
 _MARK = "integer_matrices"
 _SHAPE = "cgl_matrix"
+_BFLOAT_VALUE = "cgl_bfloat_value"
 _TARGETS = frozenset(
     {"vulkan", "spirv", "wgsl", "webgpu", "slang", "cuda", "hip", "rust", "mojo"}
 )
+# Metal has matrices of bfloat16 values. CrossGL output keeps the names.
+_BFLOAT_KEEPING = frozenset({"metal", "cgl", "crossgl", ""})
 _NAME = re.compile(r"(int|uint|bool)([2-4])x([2-4])")
+_BFLOAT_NAME = re.compile(
+    r"bfloat(?:16)?([2-4])x([2-4])|matrix<bfloat(?:16(?:_t)?)?,([2-4]),([2-4])>"
+)
 _NATIVE = re.compile(r"(d?)mat([2-4])(?:x([2-4]))?|(float|double)([2-4])x([2-4])")
 _LOCAL = re.compile(r"(?<![.\w])([a-pr])\b")
-_KINDS = {"bool": "b", "int": "i", "uint": "u", "float": "f", "double": "d"}
+_KINDS = {
+    "bool": "b",
+    "int": "i",
+    "uint": "u",
+    "bfloat16": "h",
+    "float": "f",
+    "double": "d",
+}
 _SCALARS = {kind: scalar for scalar, kind in _KINDS.items()}
-_VECTORS = {"b": "bvec", "i": "ivec", "u": "uvec", "f": "vec", "d": "dvec"}
-_RANK = "biufd"
+_VECTORS = {
+    "b": "bvec",
+    "i": "ivec",
+    "u": "uvec",
+    "h": "bfloat16vec",
+    "f": "vec",
+    "d": "dvec",
+}
+_RANK = "biuhfd"
 _ARITHMETIC = {
     "+": "add",
     "-": "sub",
@@ -156,8 +180,14 @@ class _Shape:
         return node
 
 
-def _named_shape(name):
-    match = _NAME.fullmatch(str(name or ""))
+def _named_shape(name, integers=True):
+    """The shape a matrix name stands for; ``integers`` says whether the target lacks integer matrices."""
+    name = str(name or "").replace(" ", "")
+    match = _BFLOAT_NAME.fullmatch(name)
+    if match is not None:
+        columns, rows = match[1] or match[3], match[2] or match[4]
+        return _Shape("h", int(rows), int(columns))
+    match = _NAME.fullmatch(name) if integers else None
     if match is None:
         return None
     return _Shape(_KINDS[match[1]], int(match[2]), int(match[3]))
@@ -197,10 +227,18 @@ def _value_shape(value):
     return _Shape(kind, value.lanes)
 
 
+def _argument_text(argument):
+    """A generic argument as its name or its number."""
+    if isinstance(argument, A.LiteralNode):
+        return str(argument.value)
+    return str(getattr(argument, "name", argument))
+
+
 class _Retype:
     """Gives every declaration of an integer matrix its array type."""
 
-    def __init__(self):
+    def __init__(self, integers=True):
+        self.integers = integers
         self.count = 0
         self.seen = set()
 
@@ -234,8 +272,11 @@ class _Retype:
                     )
 
     def replaced(self, node):
-        if isinstance(node, A.NamedType) and not node.generic_args:
-            shape = _named_shape(node.name)
+        if isinstance(node, A.NamedType):
+            name = node.name
+            if node.generic_args:
+                name = f"{name}<{','.join(map(_argument_text, node.generic_args))}>"
+            shape = _named_shape(name, self.integers)
             if shape is not None:
                 self.count += 1
                 return shape.type_node()
@@ -248,6 +289,7 @@ class _Matrices(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
         self.target = target
+        self.integers = target in _TARGETS
         self.definitions = {}
         self.parameters = {}
         for function in iter_functions(program):
@@ -364,14 +406,24 @@ class _Matrices(ScopedWalker):
         return value.lanes if value is not None else None
 
     def shape(self, node, operation):
-        shape = self.matrix(node) or _value_shape(self.scope.infer(node))
+        shape = self.matrix(node) or self.value(node)
         if shape is None:
             self.refuse(f"the type of an operand of '{operation}' is not known")
         return shape
 
+    def value(self, node):
+        """The shape of a scalar or vector, or ``None``."""
+        shape = _value_shape(self.scope.infer(node))
+        if shape is not None or not isinstance(node, A.ASTNode):
+            return shape
+        held = node.annotations.get(_BFLOAT_VALUE) or bfloat16_type(
+            self.scope.node_type(node)
+        )
+        return _Shape("h", held.lanes) if held is not None else None
+
     def refuse(self, reason):
         raise IntegerMatrixError(
-            f"cannot write an operation on an integer or boolean matrix for {self.target}: {reason}",
+            f"cannot write an operation on a bfloat, integer or boolean matrix for {self.target}: {reason}",
             target=self.target,
         )
 
@@ -401,6 +453,8 @@ class _Matrices(ScopedWalker):
         made = call(name, arguments)
         if result.is_matrix:
             made.annotations[_SHAPE] = result
+        elif result.kind == "h":
+            made.annotations[_BFLOAT_VALUE] = HubType("f", 16, result.rows)
         else:
             made.annotations["cgl_rule_type"] = self.hub_type(result)
         return made
@@ -430,10 +484,9 @@ class _Matrices(ScopedWalker):
         """``node`` as a matrix of the shape ``wanted``, where it is another matrix or a scalar."""
         shape = self.matrix(node)
         if shape is None:
-            value = self.scope.infer(node)
-            if wanted.is_native or value is None or value.lanes != 1:
+            shape = self.value(node)
+            if wanted.is_native or shape is None or shape.rows != 1:
                 return node
-            shape = _value_shape(value)
         elif shape.kind == wanted.kind and shape.same_size(wanted):
             return node
         elif shape.is_native and wanted.is_native:
@@ -677,7 +730,7 @@ class _Matrices(ScopedWalker):
         if name in self.scope.functions:
             self.convert_arguments(node, name)
             return node
-        shape = _named_shape(name)
+        shape = _named_shape(name, self.integers)
         if shape is not None:
             return self.constructed(shape, arguments)
         ordered = name in _NATIVE_COMPARISONS and any(map(self.matrix, arguments))
@@ -811,9 +864,11 @@ def _whole_columns(shape, arguments, shapes):
     return columns
 
 
-def _uses(program):
-    """Whether an expression of ``program`` constructs an integer matrix."""
-    return any(_named_shape(call_name(node)) is not None for node in _calls(program))
+def _uses(program, integers):
+    """Whether an expression of ``program`` constructs one of these matrices."""
+    return any(
+        _named_shape(call_name(node), integers) is not None for node in _calls(program)
+    )
 
 
 def _calls(program):
@@ -828,13 +883,14 @@ def _calls(program):
 
 
 def lower_integer_matrices(program, target) -> int:
-    """Write integer and boolean matrices as arrays of columns for ``target``; returns the number of helpers."""
+    """Write the matrices ``target`` lacks as arrays of columns; returns the number of helpers."""
     target = str(target or "").lower()
-    if target not in _TARGETS:
+    if target in _BFLOAT_KEEPING:
         return 0
-    retype = _Retype()
+    integers = target in _TARGETS
+    retype = _Retype(integers)
     retype.visit(program)
-    if not retype.count and not _uses(program):
+    if not retype.count and not _uses(program, integers):
         return 0
     walker = _Matrices(program, target)
     for constant in getattr(program, "constants", None) or []:

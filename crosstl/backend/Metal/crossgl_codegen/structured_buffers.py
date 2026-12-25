@@ -115,8 +115,8 @@ class MetalStructuredBufferMixin:
             if self.buffer_attribute_binding(param) is not None:
                 continue
             previous_attributes = list(getattr(param, "attributes", []) or [])
-            # ``[[function_constant(use_mask)]]`` says when the host binds the argument, not where.
-            if any(a.name != "function_constant" for a in previous_attributes):
+            # An argument with only ``[[function_constant(flag)]]`` takes the next index too.
+            if any(item.name != "function_constant" for item in previous_attributes):
                 continue
             while next_binding in used_bindings:
                 next_binding += 1
