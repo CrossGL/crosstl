@@ -49,7 +49,7 @@ _UINT = A.PrimitiveType("uint")
 class BlockArrayIndexError(TranslationDiagnostic):
     """A use of a run-time element of a block array that GLSL ES cannot express."""
 
-    project_diagnostic_code = f"{CODE_PREFIX}opengl-es-block-array-index-unsupported"
+    code = f"{CODE_PREFIX}opengl-es-block-array-index-unsupported"
     missing_capabilities = ("opengl.es.dynamic-block-array-index",)
 
 
@@ -327,6 +327,9 @@ class _BlockArrays(ConstantIndexWalker):
                     else A.ArrayAccessNode(read, A.IdentifierNode(name))
                 )
             kind, last = following, outer
+        if last is None and storage:
+            # A buffer passed to a function, which the generator writes out or refuses.
+            return
         if last is None or (isinstance(kind, A.ArrayType) and kind.size is None):
             self.refuse(
                 array, "has an element that is chosen at run time used as a whole"

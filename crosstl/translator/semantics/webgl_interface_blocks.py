@@ -43,7 +43,7 @@ _INTERPOLATION = frozenset({"flat", "smooth", "noperspective", "centroid", "samp
 class WebGLInterfaceBlockError(TranslationDiagnostic):
     """An interface block whose members cannot be declared one by one."""
 
-    project_diagnostic_code = f"{CODE_PREFIX}webgl-interface-block-unsupported"
+    code = f"{CODE_PREFIX}webgl-interface-block-unsupported"
     missing_capabilities = ("stage.interface-blocks",)
 
 
