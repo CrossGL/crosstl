@@ -34,6 +34,7 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
     MeshOpNode,
+    NodeFacts,
     PointerAccessNode,
     PointerReinterpretNode,
     PointerType,
@@ -4980,7 +4981,7 @@ class GLSLCodeGen(
                     if previous is not None:
                         bounds = merge_intervals(previous, bounds)
                     replay_intervals[id(expression)] = bounds
-                expression._glsl_control_flow_intervals = bounds
+                expression._glsl_control_flow_intervals = NodeFacts(bounds)
 
         def target_interval_keys(target):
             if isinstance(target, UnaryOpNode) and self.map_operator(target.op) == "&":
