@@ -73,6 +73,7 @@ from .glsl_builtin_functions import called_builtin_spellings, reset_builtin_spel
 from .glsl_call_helpers import reset_glsl_call_helpers
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
 from .glsl_float_atomic_storage import FloatAtomicStorage
+from .glsl_framebuffer_fetch import write_framebuffer_fetch
 from .glsl_refusals import stageless_entry_refusal_reason
 from .glsl_string_literals import string_literal_reasons
 from .glsl_target_builtins import unavailable_builtin_reasons
@@ -1216,6 +1217,7 @@ class OpenGLProgramStructureMixin:
         finally:
             self.written_foreign_type_names = None
         code = lower_view_index(self, ast, target_stage, code)
+        code = write_framebuffer_fetch(self, ast, code)
         for reason in unavailable_builtin_reasons(
             code,
             self.GLSL_UNAVAILABLE_BUILTINS,

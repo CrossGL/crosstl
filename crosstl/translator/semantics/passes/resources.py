@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..array_length import fold_array_lengths
-from ..colour_attachment_inputs import refuse_colour_attachment_inputs
+from ..colour_attachment_inputs import lower_colour_attachment_inputs
 from ..constant_buffer_size import refuse_large_constant_buffers
 from ..constant_buffers import declare_uniform_constant_buffers
 from ..debug_printf import refuse_debug_printf, refuse_debug_printf_values
@@ -41,7 +41,7 @@ def run(program, report, entry_point=None) -> None:
     write_fixed_sampler_reads(program, report.target)
     bind_fixed_samplers(program, report.target)
     refuse_imageblocks(program, report.target, entry_point)
-    refuse_colour_attachment_inputs(program, report.target)
+    lower_colour_attachment_inputs(program, report.target)
     legalize_sampler_states(program, report.target)
     refuse_shader_record_buffers(program, report.target)
     refuse_debug_printf(program, report.target)

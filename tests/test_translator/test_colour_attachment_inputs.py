@@ -1,6 +1,6 @@
-"""Fragment inputs that read colour attachments (MSL programmable blending) are refused on other targets.
+"""Fragment inputs that read colour attachments (MSL programmable blending) are read in OpenGL output and refused elsewhere.
 
-HLSL emitted them as ``SV_Target`` inputs, which DXC rejects, and GLSL and SPIR-V as interpolated inputs, which read a
+OpenGL output reads them through GL_EXT_shader_framebuffer_fetch, or as textures where a driver lacks it. HLSL emitted them as ``SV_Target`` inputs, which DXC rejects, and GLSL and SPIR-V as interpolated inputs, which read a
 varying instead of the attachment. See :mod:`crosstl.translator.semantics.colour_attachment_inputs`.
 """
 
@@ -54,7 +54,7 @@ fragment half4 blend(Varyings in [[stage_in]], half4 destination [[color(0)]]) {
     [
         ("directx", "directx", "no framebuffer fetch"),
         ("vulkan", "vulkan", "input attachments"),
-        ("opengl", "opengl", "no framebuffer fetch"),
+        ("webgl", "webgl", "no framebuffer fetch"),
     ],
 )
 @pytest.mark.parametrize(
