@@ -22,7 +22,11 @@ from ..glsl_buffer_array_parameters import bind_buffer_array_parameters
 from ..member_array_arguments import pass_member_arrays_by_value
 from ..member_placements import refuse_unplaced_member_offsets
 from ..memory_pointers import has_struct_pointers, index_struct_pointers
-from ..narrow_storage import legalize_narrow_storage
+from ..narrow_storage import (
+    keep_source_bytes,
+    legalize_narrow_storage,
+    may_keep_source_bytes,
+)
 from ..narrow_uniforms import read_narrow_uniforms
 from ..packed_members import refuse_unplaced_packed_members
 from ..padded_layouts import legalize_buffer_layouts
@@ -37,6 +41,31 @@ from ..written_stage_inputs import copy_written_stage_inputs
 __all__ = ["run"]
 
 from ..wgsl_resource_arrays import lower_buffer_arrays
+
+
+def _lay_out_buffers(program, source, target):
+    """Give every buffer with a declared layout a form of ``target``.
+
+    Targets that store 8- and 16-bit values in 32 bits have no such form for a buffer whose narrow values follow
+    other rules than their own, as ``device packed_half3*`` does. A program that has one keeps the source's bytes in
+    all its buffers (:mod:`..narrow_storage`).
+    """
+    if not may_keep_source_bytes(program, source, target):
+        _lay_out_structures(program, source, target)
+        return
+    original = copy.deepcopy(program)
+    try:
+        _lay_out_structures(program, source, target)
+    except StructuredLayoutUnsupportedError as refusal:
+        try:
+            keep_source_bytes(original, source, target)
+            _lay_out_structures(original, source, target)
+        except StructuredLayoutUnsupportedError:
+            raise refusal from None
+        # The translation's report reads what the passes noted from the annotations.
+        program.annotations.update(original.annotations)
+        original.annotations = program.annotations
+        vars(program).update(vars(original))
 
 
 def _lay_out_structures(program, source, target):
@@ -81,7 +110,7 @@ def run(program, report, entry_point=None) -> None:
     mark_default_buffer_layouts(program, report.target)
     pass_member_arrays_by_value(program, report.target)
     declare_constant_references_as_buffers(program, report.target)
-    _lay_out_structures(program, report.source, report.target)
+    _lay_out_buffers(program, report.source, report.target)
     materialize_buffer_strides(program, report.target)
     wrap_constant_buffer_values(program, report.target)
     read_narrow_uniforms(program, report.target, report.source)

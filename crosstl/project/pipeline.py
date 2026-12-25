@@ -103,6 +103,7 @@ from crosstl.backend.Metal.text_scanners import (
     brace_block_spans,
     mask_comments_and_literals,
 )
+from crosstl.backend.Metal.texture_type_defaults import without_default_texture_access
 from crosstl.backend.Metal.unreferenced_constrained_templates import names_library
 from crosstl.backend.Metal.unused_specialization_members import (
     prune_unreferenced_specialization_members,
@@ -277,6 +278,8 @@ from crosstl.translator.semantics.immediate_parameters import (
 )
 from crosstl.translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
+    kept_source_bytes,
+    recording_kept_source_bytes,
     request_narrow_buffer_layout,
 )
 from crosstl.translator.semantics.word_view_fallback import (
@@ -16238,6 +16241,8 @@ def _collect_metal_template_type_bindings(
     if expected in template_parameters:
         return _metal_merge_template_binding(bindings, expected, actual_binding)
 
+    expected = without_default_texture_access(expected)
+    actual = without_default_texture_access(actual)
     expected_pointee = _metal_pointer_pointee_type(expected)
     actual_pointee = _metal_pointer_pointee_type(actual)
     if (
@@ -18181,6 +18186,7 @@ def _infer_plain_template_helper_arguments(
     template_structs_by_name: Mapping[str, Any] | None = None,
     static_values: Mapping[str, str] | None = None,
     decay_local_array_arguments: bool = True,
+    resolve_type: Callable[[str], str] = str,
 ) -> list[str] | None:
     header = _metal_template_header(template)
     parameter_declarations = _metal_function_parameter_declarations(
@@ -18388,13 +18394,18 @@ def _infer_plain_template_helper_arguments(
             ):
                 return None
             continue
-        if not _collect_metal_template_type_bindings(
-            preprocessor,
-            expected_type=expected_type,
-            actual_type=actual_type,
-            bindings=bindings,
-            template_parameters=template_parameters,
-            template_structs_by_name=template_structs_by_name,
+        # Type aliases are resolved only for a pair that does not match as written, so a deduced argument keeps the
+        # name the source gave it.
+        if not any(
+            _collect_metal_template_type_bindings(
+                preprocessor,
+                expected_type=resolved(expected_type),
+                actual_type=resolved(actual_type),
+                bindings=bindings,
+                template_parameters=template_parameters,
+                template_structs_by_name=template_structs_by_name,
+            )
+            for resolved in (str, resolve_type)
         ):
             return None
 
@@ -18552,6 +18563,16 @@ def _infer_plain_template_helper_matches(
             else canonical_explicit_arguments
         )
 
+        def resolve_type(type_text: str) -> str:
+            for aliases, position, _source in template_argument_alias_contexts:
+                type_text = (
+                    preprocessor._canonicalize_type_aliases_at(
+                        type_text, aliases, position
+                    )
+                    or type_text
+                )
+            return type_text
+
         def infer(arguments_to_use: Sequence[str]) -> list[str] | None:
             return _infer_plain_template_helper_arguments(
                 preprocessor,
@@ -18563,6 +18584,7 @@ def _infer_plain_template_helper_matches(
                 template_structs_by_name,
                 static_values,
                 decay_local_array_arguments=decay_local_array_arguments,
+                resolve_type=resolve_type,
             )
 
         arguments = infer(preferred_explicit_arguments)
@@ -22419,6 +22441,7 @@ def _project_template_materialization_for_artifact(
         "template" not in source
         and "static_assert" not in source
         and "#include" not in source
+        and "#import" not in source
     ):
         return None
 
@@ -28972,6 +28995,7 @@ def _finalize_project_generated_artifact(
     report_output_path: Path | None = None,
     undeclared_identifier_refusal: Exception | None = None,
     helper_specializations: Sequence[Mapping[str, Any]] = (),
+    keeps_source_bytes: bool = False,
 ) -> tuple[list[dict[str, Any]], list[ProjectDiagnostic]]:
     report_output_path = report_output_path or output_path
     header = frozen_specialization_header(artifact.get("specializationConstants", []))
@@ -28999,6 +29023,8 @@ def _finalize_project_generated_artifact(
         # Generation succeeded on a name the program never declares; no scan above named a construct instead.
         raise undeclared_identifier_refusal
 
+    if keeps_source_bytes:
+        artifact["provenance"]["narrowBufferLayout"] = "source"
     if helper_specializations:
         artifact["helperSpecializations"] = [
             copy.deepcopy(dict(record)) for record in helper_specializations
@@ -30365,6 +30391,9 @@ def _translate_project_impl(
                                                     crossgl_ast
                                                 )
                                             ),
+                                            keeps_source_bytes=kept_source_bytes(
+                                                crossgl_ast
+                                            ),
                                         )
                                     )
                                     artifact_records.extend(records)
@@ -30509,13 +30538,16 @@ def _translate_project_impl(
                         helper_specializations = recorded_helper_specializations(
                             crossgl_ast
                         )
+                        keeps_source_bytes = kept_source_bytes(crossgl_ast)
                     else:
                         with recording_helper_specializations() as copies:
-                            with deferring_undeclared_identifier_refusals() as deferred:
-                                generated_source = translate(
-                                    str(translation_input_path), **translate_kwargs
-                                )
+                            with recording_kept_source_bytes() as kept:
+                                with deferring_undeclared_identifier_refusals() as deferred:
+                                    generated_source = translate(
+                                        str(translation_input_path), **translate_kwargs
+                                    )
                         helper_specializations = copies
+                        keeps_source_bytes = bool(kept)
                         undeclared_identifier_refusal = next(iter(deferred), None)
                     if not generated_records_finalized:
                         artifact_records, generated_diagnostics = (
@@ -30532,6 +30564,7 @@ def _translate_project_impl(
                                     undeclared_identifier_refusal
                                 ),
                                 helper_specializations=helper_specializations,
+                                keeps_source_bytes=keeps_source_bytes,
                             )
                         )
                         staged_artifact_paths.update(

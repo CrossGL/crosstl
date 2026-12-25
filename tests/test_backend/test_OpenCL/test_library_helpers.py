@@ -217,13 +217,14 @@ def test_nan_places_the_code_in_the_low_significand_bits():
     assert "return uintBitsToFloat(0x7FC00000u | (x & 0x003FFFFFu));" in helpers
 
 
-def test_eight_lane_vectors_keep_the_call_the_generators_refuse():
-    _, kernel = split(
+def test_eight_lane_vectors_count_in_halves():
+    helpers, kernel = split(
         kernel_crossgl(
             "    int8 v = (int8)(a[i]);\n    int8 r = popcount(v);\n    a[i] = r.s0;"
         )
     )
-    assert "popcount(v)" in kernel and "cl_popcount" not in kernel
+    assert "cgl_popcount_int8(v)" in kernel and "a[i] = r.lo.x;" in kernel
+    assert "cl_popcount_vec4_i32(" in helpers
 
 
 def test_long_conversion_from_float_rounds_clamps_and_maps_nan_to_zero():

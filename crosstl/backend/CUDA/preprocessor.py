@@ -2,6 +2,10 @@
 
 from typing import Dict, List, Optional
 
+from crosstl.backend.CUDA.assertions import (
+    disable_assertions,
+    include_assertions,
+)
 from crosstl.backend.DirectX.macro_expansion import CPP_MACROS
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor
 
@@ -69,12 +73,14 @@ class CudaPreprocessor(HLSLPreprocessor):
             strict=strict,
             max_expansion_depth=max_expansion_depth,
         )
+        disable_assertions(self.macros)
 
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
         processed = super().preprocess(code, file_path=file_path)
         return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
     def _handle_include(self, rest: str, file_path: Optional[str]):
+        include_assertions(self.macros, rest)
         included = super()._handle_include(rest, file_path)
         if included is not None or self.strict:
             return included

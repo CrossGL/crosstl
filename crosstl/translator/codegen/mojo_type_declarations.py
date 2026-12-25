@@ -437,10 +437,8 @@ class MojoTypeDeclarationMixin:
         # a TrivialRegisterPassable struct by value and copies it bit for bit, which needs every member, and so
         # every type parameter, to be TrivialRegisterPassable too. @fieldwise_init writes the member-wise
         # constructor.
-        code = (
-            f"@fieldwise_init\nstruct {node.name}{generic_suffix}"
-            f"({MOJO_VALUE_STRUCT_TRAITS}):\n"
-        )
+        code = f"struct {node.name}{generic_suffix}({MOJO_VALUE_STRUCT_TRAITS}):\n"
+        fields = []
         self.register_struct_type_metadata(node)
 
         members = getattr(node, "members", [])
@@ -453,22 +451,18 @@ class MojoTypeDeclarationMixin:
             semantic_comment = f"  # {self.map_semantic(semantic)}" if semantic else ""
             if self.is_array_type_name(member_type):
                 element_type, size = self.parse_array_type_name(member_type)
-                code += (
-                    f"    var {self.mojo_identifier(member_name)}: "
-                    f"{self.array_storage_type(element_type, size)}"
-                    f"{semantic_comment}\n"
-                )
+                mapped = self.array_storage_type(element_type, size)
             else:
                 mapped = _qualify_struct_parameters(
                     self.map_type(member_type), generic_params
                 )
-                code += (
-                    f"    var {self.mojo_identifier(member_name)}: "
-                    f"{mapped}{semantic_comment}\n"
-                )
+            field_name = self.mojo_identifier(member_name)
+            fields.append((field_name, mapped))
+            code += f"    var {field_name}: {self.mojo_member_pointer(mapped)}{semantic_comment}\n"
 
-        code += "\n"
-        return code
+        constructor = self.mojo_pointer_member_constructor(fields)
+        decorator = "" if constructor else "@fieldwise_init\n"
+        return f"{decorator}{code}{constructor}\n"
 
     def get_cbuffer_nodes(self, ast):
         nodes = []

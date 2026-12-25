@@ -15242,11 +15242,11 @@ def test_glsl_buffer_block_atomic_diagnostics_for_mojo_codegen():
         float values[];
     } counters;
 
-    float addCounter(uint index, float value) {
-        return atomicAdd(counters.values[index], value);
+    float maskCounter(uint index, float value) {
+        return atomicAnd(counters.values[index], value);
     }
     """
-    with pytest.raises(ValueError, match="atomicAdd.*scalar integer target"):
+    with pytest.raises(ValueError, match="atomicAnd.*scalar integer target"):
         generate_code(parse_code(tokenize_code(float_atomic)))
 
 
@@ -18023,7 +18023,7 @@ def test_pointer_type_nodes_emit_mojo_pointer_types_without_ast_repr():
     assert codegen.map_type(pointer_type) == "UnsafePointer[Float32, MutAnyOrigin]"
     assert (
         codegen.zero_value_for_type(pointer_type)
-        == "UnsafePointer[Float32, MutAnyOrigin]()"
+        == "UnsafePointer[Float32, MutAnyOrigin].unsafe_dangling()"
     )
 
     code = """

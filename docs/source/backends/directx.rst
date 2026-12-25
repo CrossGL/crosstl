@@ -43,6 +43,29 @@ The backend is the primary path for DirectX shader integration:
 * HLSL-specific resource validation for duplicate constant-buffer names and
   resource/member shadowing
 
+Reading Colour Attachments
+--------------------------
+
+A Metal fragment function may read the pixel it draws over: an input
+``[[color(n)]]`` holds what the attachment has there (programmable blending).
+Direct3D cannot bind one resource as a render target and a shader resource, so
+HLSL output declares a resource for each attachment that is read:
+
+* ``Texture2D cgl_color_input_<n>`` for an attachment that the shader only
+  reads. Bind it as a shader resource, not as a render target.
+* ``RasterizerOrderedTexture2D<float4> cgl_color_attachment_<n>`` (``int4`` or
+  ``uint4`` for integers) for one that the shader also writes. Bind it as an
+  unordered access view, not as a render target. The shader stores the colour
+  there instead of returning it, without the blend state, and overlapping
+  triangles do so in primitive order. This needs rasterizer-ordered views, typed
+  loads of the format, and one sample per pixel.
+
+Direct3D keeps such a store even where a later test drops the fragment.
+Therefore ``[earlydepthstencil]`` runs the depth and stencil tests before the
+shader, and a shader that discards fragments, or writes the depth, the coverage
+or a second colour for blending, is refused when it also reads and writes one
+attachment.
+
 Vertex IDs and the Base Vertex
 ------------------------------
 
@@ -168,7 +191,8 @@ the source's byte offsets:
 A write to part of a word uses ``InterlockedAnd`` and ``InterlockedOr``, so invocations
 can write neighbouring bytes. A buffer whose narrow values all have 16 bits keeps its
 ``float16_t``, ``int16_t`` and ``uint16_t`` members. The command line and project
-options are those of :doc:`glsl`.
+options are those of :doc:`glsl`, which also names the buffers that keep the source's
+bytes without the option.
 
 Writable Byte Arguments
 -----------------------

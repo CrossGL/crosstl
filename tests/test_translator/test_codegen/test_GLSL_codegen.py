@@ -45864,10 +45864,23 @@ def test_opengl_reports_unsupported_vector_to_scalar_conversion():
     assert diagnostic.reason == "vector-to-scalar"
 
 
+@pytest.mark.parametrize(
+    "scalar, bits", [("uint16_t", 16), ("int16_t", 16), ("uint8_t", 8)]
+)
+def test_opengl_keeps_the_result_of_a_narrow_postfix_step(scalar, bits):
+    shader = f"shader S {{ {scalar} update({scalar} value) {{ return value++; }} }}"
+    code = GLSLCodeGen().generate(crosstl.translator.parse(shader))
+    assert re.search(
+        rf"\(\(value = bitfieldExtract\(.+, 0, {bits}\)\), "
+        rf"bitfieldExtract\(\(value - 1u?\), 0, {bits}\)\)",
+        code,
+    ), code
+
+
 def test_opengl_reports_narrow_postfix_result_conversion():
     shader = """
     shader NarrowPostfixResult {
-        uint16_t update(uint16_t value) {
+        half update(half value) {
             return value++;
         }
     }
@@ -45877,8 +45890,8 @@ def test_opengl_reports_narrow_postfix_result_conversion():
         GLSLCodeGen().generate(crosstl.translator.parse(shader))
 
     diagnostic = exc_info.value
-    assert diagnostic.source_type == "uint16_t"
-    assert diagnostic.target_type == "uint16_t"
+    assert diagnostic.source_type == "half"
+    assert diagnostic.target_type == "half"
     assert diagnostic.reason == "narrow-postfix-result"
 
 

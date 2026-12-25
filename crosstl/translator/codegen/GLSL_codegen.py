@@ -8480,7 +8480,7 @@ class GLSLCodeGen(
             source_element = binding.get("source_element_type")
             self.local_variable_source_types[alias_name] = (
                 f"{source_element}*"
-                if self.glsl_narrow_float_width(source_element) is not None
+                if self.glsl_is_narrow_element(source_element)
                 else pointer_type
             )
         for alias_name, binding in storage_pointer_aliases.items():
@@ -8491,7 +8491,7 @@ class GLSLCodeGen(
             source_element = binding.get("source_element_type")
             self.local_variable_source_types[alias_name] = (
                 f"{source_element}*"
-                if self.glsl_narrow_float_width(source_element) is not None
+                if self.glsl_is_narrow_element(source_element)
                 else pointer_type
             )
         for index, p in enumerate(param_list):

@@ -279,6 +279,8 @@ class MetalToCrossGLConverter(
         preserve_resource_origins=False,
         keep_target_constant_layouts=False,
         threadgroup_size=None,
+        domain_partitioning=None,
+        domain_output_topology=None,
     ):
         self.configure_dispatch_and_profile_options(
             binary32_fma_profile,
@@ -296,6 +298,7 @@ class MetalToCrossGLConverter(
             keep_target_constant_layouts,
             threadgroup_size,
         )
+        self.configure_domain_modes(domain_partitioning, domain_output_topology)
         self.configure_log2_root_and_arithmetic_profiles(
             binary32_remainder_profile,
             binary32_additive_profile,

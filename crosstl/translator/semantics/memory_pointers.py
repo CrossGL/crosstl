@@ -43,6 +43,7 @@ from ..codegen.hlsl_entry_arguments import ENTRY_ARGUMENT_ANNOTATION
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from ..codegen.union_layout import union_size
+from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
@@ -1985,9 +1986,11 @@ def lower_memory_pointers(program, target, source="") -> None:
         needed = needed or has_large_elements(program, target, source)
         needed = needed or address_conversion(program, target, source) is not None
         if not needed and lost is None:
-            if (pointers or opened) and views_only:
-                program.annotations[WORD_VIEWS] = False
-            return
+            if not (pointers or opened) or not views_only:
+                return
+            program.annotations[WORD_VIEWS] = False
+            if target != "directx" or not passes_byte_buffers(program):
+                return
     # Buffers that keep the source's bytes can hold the words of the views too.
     elif (
         target in _ON_REQUEST
@@ -2002,6 +2005,8 @@ def lower_memory_pointers(program, target, source="") -> None:
     refuse_addresses(program if lowered is None else lowered, target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
+    elif program.annotations.get(WORD_VIEWS) is False:
+        return  # The generator has its own refusal.
     elif misread is not None:
         _refuse_view(misread, _LANGUAGES.get(target, "GLSL"), target)
     elif lost is not None:
