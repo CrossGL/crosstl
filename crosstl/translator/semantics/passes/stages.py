@@ -41,6 +41,7 @@ from ..inout_stage_parameters import (
     split_inout_stage_parameters,
 )
 from ..interface_block_instances import declare_interface_block_instances
+from ..linked_varyings import locate_tessellation_varyings
 from ..memory_pointers import lower_memory_pointers
 from ..mesh_primitive_inputs import mark_primitive_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
@@ -68,6 +69,7 @@ from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
 from ..triangle_corners import read_triangle_corners
 from ..union_word_views import split_unions_after_pointers
+from ..unread_control_points import declare_unread_control_points
 from ..vertex_input_positions import attribute_vertex_input_positions
 from ..wave_operation_helpers import lower_missing_wave_operations
 from ..webgl_interface_blocks import split_webgl_interface_blocks
@@ -106,6 +108,7 @@ def run(program, report, entry_point=None) -> None:
     return_integer_builtin_outputs(program, report.target)
     release_unused_colour_structures(program, report.target)
     deliver_unsigned_system_values(program, report.target)
+    declare_unread_control_points(program, report.target)
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
@@ -129,6 +132,8 @@ def run(program, report, entry_point=None) -> None:
     expand_struct_scalar_splats(program, report.source, report.target)
     convert_metal_vector_scalar_operands(program, report.source)
     convert_struct_constructor_arguments(program)
+    if entry_point is None:
+        locate_tessellation_varyings(program, report.target)
     lower_tessellation_patches(program, report.target)
     drop_builtin_declarations(program, report.target)
     lower_geometry_streams(program, report.target)

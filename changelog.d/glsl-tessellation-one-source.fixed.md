@@ -1,0 +1,1 @@
+One GLSL source with tessellation stages and a fragment shader links again when the varyings have semantics without a fixed location, such as `WORLDPOS`, or none, as in Metal: both sides now declare the same locations. Hull, domain and pixel shaders of one HLSL file used to be refused.
