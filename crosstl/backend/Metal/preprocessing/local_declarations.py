@@ -224,10 +224,14 @@ class MetalLocalDeclarationMixin:
                 [token for token in type_tokens if token not in ignored_type_tokens]
             )
             auto_type = None
+            # A local ``const int n = 3;`` is a constant expression as well (C++14 [expr.const]/2.7.1).
+            is_constant = "constexpr" in type_tokens or (
+                "const" in type_tokens and not file_scope_only
+            )
             if (
                 value_type_tokens == ["auto"]
                 and member.default is not None
-                and "constexpr" in type_tokens
+                and is_constant
             ):
                 auto_type = deduced_integral_auto_type(
                     member.default,
@@ -245,7 +249,7 @@ class MetalLocalDeclarationMixin:
                     value_type_tokens = [auto_type]
             is_constexpr_integral = (
                 member.default is not None
-                and "constexpr" in type_tokens
+                and is_constant
                 and len(value_type_tokens) == 1
                 and value_type_tokens[0] in self._METAL_INTEGRAL_SCALAR_TYPES
                 and not member.array_suffix

@@ -271,7 +271,7 @@ class MetalLocalAggregateMixin:
         # initializer is an integer; floating initializers do not fold below.
         if (
             not name
-            or "constexpr" not in qualifiers
+            or not qualifiers & {"const", "constexpr"}
             or not (
                 str(declared_type or "").strip() == "auto"
                 or self.is_integral_constexpr_type(declared_type)
