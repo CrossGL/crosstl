@@ -59029,7 +59029,7 @@ def test_translate_project_reports_unrepresentable_copysign_types(tmp_path):
     "left,right,reason",
     [
         ("vec2", "vec3", "operand-shape-mismatch"),
-        ("half", "half", "unsupported-narrow-remainder-profile"),
+        ("half2", "half3", "operand-shape-mismatch"),
     ],
 )
 def test_translate_project_reports_unrepresentable_floating_remainder(
