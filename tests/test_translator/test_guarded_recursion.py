@@ -141,3 +141,49 @@ kernel void k(device float* a [[buffer(0)]], device half* b [[buffer(1)]], uint 
     output = crosstl.translate(str(path), backend="metal", format_output=False)
     assert "exp(log_size_guarded_float(x))" in output
     assert "exp(log_size_guarded_float16(x))" in output
+
+
+NEGATED = """
+    float first(float x) {
+        if (x < 0.0) { return -first(-x); }
+        return sqrt(x);
+    }
+"""
+
+
+@pytest.mark.parametrize("target", [*TARGETS, "directx", "opengl"])
+def test_a_function_that_calls_itself_with_the_sign_turned(tmp_path, target):
+    output = translate(tmp_path, program(NEGATED, "", "first(data[i])"), target)
+    if target != "vulkan":
+        assert "sqrt(x)" in body_of(output, "first_guarded")
+        assert "first" not in body_of(output, "first_guarded")
+        assert "first_guarded(" in body_of(output, "first")
+
+
+@pytest.mark.parametrize("guard", ["x < 1.0", "x != 0.0"], ids=["partly", "unknown"])
+def test_a_turned_sign_that_does_not_end_the_recursion_is_refused(tmp_path, guard):
+    source = program(NEGATED.replace("x < 0.0", guard), "", "first(data[i])")
+    with pytest.raises(RecursionUnsupportedError):
+        translate(tmp_path, source)
+
+
+def test_a_constrained_metal_function_that_calls_itself_with_the_sign_turned(tmp_path):
+    path = tmp_path / "odd.metal"
+    path.write_text("""#include <metal_stdlib>
+using namespace metal;
+template <typename T, enable_if_t<is_floating_point_v<T>, bool> = true>
+inline float odd(T x) {
+  if (x < T(0.0)) { return -odd(-x); }
+  return sqrt(x);
+}
+kernel void k(device float* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] = odd(a[i]); }
+""")
+    output = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert "return -odd_float_guarded(-x);" in output
+
+
+def test_branches_that_reuse_a_name_do_not_keep_the_recursion(tmp_path):
+    body = "if (x < 5.0) { float z = x * x; return z; } float w = 1.0; if (x < 9.0) { float z = w; return z; } return w;"
+    source = program(NEGATED.replace("return sqrt(x);", body), "", "first(data[i])")
+    output = translate(tmp_path, source)
+    assert "return -first_guarded(-x);" in output
