@@ -6,8 +6,9 @@ calls (WGSL sections 13.3 and 17.11), as GLSL's ``barrier()`` is valid in any fu
 barrier in every helper. :func:`helper_stage_names` finds, for each function the emitted entry points reach, the
 stages that reach it; a helper reached by exactly one stage is emitted in that stage's context, so a barrier in a
 helper only compute entries call is written, and an implicit-LOD lookup in such a helper uses the explicit level the
-entry point itself would use. A helper reached by several stages, or by none, keeps no stage, and a barrier in it is
-still refused, because WGSL rejects a barrier reached from a vertex or fragment entry point.
+entry point itself would use. A helper nothing calls, as an included header leaves them, counts as a compute helper in
+a module that has compute entry points only. A helper reached by several stages keeps no stage, and a barrier in it is
+refused, because WGSL rejects a barrier reached from a vertex or fragment entry point.
 
 Calls are resolved by :class:`~.call_graph.CallGraph`, which also backs the recursion check, so a helper's callers are
 those of the overload the call selects.
@@ -22,10 +23,16 @@ __all__ = ["helper_stage_names"]
 
 
 def helper_stage_names(program, stage_nodes):
-    """Map ``id(function)`` to the one stage whose emitted entry points reach it, for every such function."""
+    """Map ``id(function)`` to the one stage it can run in, for each function that has one."""
     graph = CallGraph(program)
     index_of = {id(function): index for index, function in enumerate(graph.functions)}
     reached: dict[int, set[str]] = {}
+    stage_nodes = list(stage_nodes)
+    if stage_nodes and all(
+        normalize_stage_name(getattr(node, "stage", None)) == "compute"
+        for node in stage_nodes
+    ):
+        reached = {index: {"compute"} for index in range(len(graph.functions))}
     for stage_node in stage_nodes:
         entry = getattr(stage_node, "entry_point", None)
         start = index_of.get(id(entry))
