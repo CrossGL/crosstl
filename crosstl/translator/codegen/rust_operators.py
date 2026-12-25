@@ -141,6 +141,9 @@ class RustOperatorMixin:
             left = self.normalize_binary_scalar_operand(
                 left_expr, left, left_type, promoted_operand_type(scalar, operator)
             )
+        if left.isdigit() and scalar in {"u32", "i64", "u64"}:
+            # Nothing else types a literal that is shifted: in ``(1 << n) as u64`` it is an ``i32``.
+            left = f"{left}{scalar}"
         right = self.generate_expression(right_expr)
         vector = self.vector_type_info(left_type)
         if vector is not None and right.isdigit():
