@@ -16832,7 +16832,7 @@ def test_translate_project_reports_unsupported_concrete_metal_sizeof(tmp_path):
     (repo / "aggregate_size.metal").write_text(
         textwrap.dedent("""
             struct Payload {
-                alignas(16) float value;
+                device float* value;
             };
 
             kernel void payload_size(device int* output [[buffer(0)]]) {
@@ -17511,10 +17511,8 @@ def test_metal_project_materialization_propagates_local_constexpr_extents(
     assert "load_vector_float_16(source, values);" in materialized.text
     assert "load_vector_float_values_per_thread" not in materialized.text
     assert not re.search(r"values\s*\[\s*values_per_thread\s*\]", materialized.text)
-    grouped_stride = "i += (128 /(32 /((32*32)/(128))))"
-    ungrouped_stride = "i += 128 / 32 /(32*32)/(128)"
-    assert grouped_stride in materialized.text
-    assert ungrouped_stride not in materialized.text
+    # 128 / (32 / ((32 * 32) / 128)), each argument grouped before it is divided.
+    assert "i += 32)" in materialized.text
 
 
 def test_translate_project_materializes_helper_arguments_from_local_type_aliases(

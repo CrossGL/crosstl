@@ -561,9 +561,9 @@ class MetalStatementParsingMixin:
                 init = self.parse_for_tail_items(init, "SEMICOLON")
         self.eat("SEMICOLON")
 
-        condition = None
+        condition, leading = None, []
         if self.current_token[0] != "SEMICOLON":
-            condition = self.parse_expression(allow_comma=True)
+            leading, condition = self.parse_loop_condition()
         self.eat("SEMICOLON")
 
         update = None
@@ -574,9 +574,9 @@ class MetalStatementParsingMixin:
         self.eat("RPAREN")
 
         self.parse_control_statement_attributes()
-        body = self.parse_statement_body()
+        body = self.with_loop_condition(leading, self.parse_statement_body())
 
-        return ForNode(init, condition, update, body)
+        return ForNode(init, None if leading else condition, update, body)
 
     def parse_for_tail_items(self, first_item, terminator):
         items = [first_item]
@@ -657,13 +657,17 @@ class MetalStatementParsingMixin:
         return ReturnNode(value)
 
     def parse_while_statement(self):
-        self.eat("WHILE")
-        self.eat("LPAREN")
-        condition = self.parse_expression(allow_comma=True)
-        self.eat("RPAREN")
-        self.parse_control_statement_attributes()
-        body = self.parse_statement_body()
-        return WhileNode(condition, body)
+        self.local_variable_scopes.append(set())
+        try:
+            self.eat("WHILE")
+            self.eat("LPAREN")
+            leading, condition = self.parse_loop_condition()
+            self.eat("RPAREN")
+            self.parse_control_statement_attributes()
+            body = self.with_loop_condition(leading, self.parse_statement_body())
+            return WhileNode(condition, body)
+        finally:
+            self.local_variable_scopes.pop()
 
     def parse_do_while_statement(self):
         self.eat("DO")

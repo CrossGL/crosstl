@@ -7,6 +7,9 @@ Metal Shading Language Specification 4.1:
   :func:`renamed_metal_function`.
 * ``max3(x, y, z)`` and ``fmax3`` return ``max(x, max(y, z))`` and ``fmax(x, fmax(y, z))``, ``min3`` and ``fmin3``
   the same with ``min`` and ``fmin`` (sections 6.4 and 6.5), which is what they import as.
+* ``unpack_unorm4x8_to_half(x)`` and the other three ``unpack_..._to_half`` functions of 8- and 16-bit components
+  (section 6.16) return the value of the ``float`` function as ``half`` components, and ``pack_half_to_...(v)``
+  packs a ``half`` vector as the ``float`` function does, so each is the CrossGL function and a conversion.
 * ``median3`` and ``fmedian3`` return the middle value of ``x``, ``y`` and ``z``. That reads ``x`` and ``y`` twice,
   ``max(min(x, y), min(max(x, y), z))``, so each call imports as a call of a CrossGL helper of that formula, one per
   argument type, which evaluates every argument once. A call whose argument type is unknown is refused.
@@ -34,8 +37,23 @@ __all__ = [
 ]
 
 METAL_RENAMED_FUNCTIONS = {"dfdx": "dFdx", "dfdy": "dFdy", "rint": "roundEven"}
+_NORMALIZED_FORMS = {
+    "unorm4x8": "f16vec4",
+    "snorm4x8": "f16vec4",
+    "unorm2x16": "f16vec2",
+    "snorm2x16": "f16vec2",
+}
 # The trinary functions written as two nested calls: Metal name -> CrossGL operation.
 _NESTED = {"max3": "max", "fmax3": "fmax", "min3": "min", "fmin3": "fmin"}
+# Metal name -> (CrossGL function, the vector type its result or its operand converts to).
+_HALF_UNPACKS = {
+    f"unpack_{form}_to_half": (f"unpack{form.capitalize()}", vector)
+    for form, vector in _NORMALIZED_FORMS.items()
+}
+_HALF_PACKS = {
+    f"pack_half_to_{form}": (f"pack{form.capitalize()}", vector.replace("f16", ""))
+    for form, vector in _NORMALIZED_FORMS.items()
+}
 _MEDIANS = frozenset({"median3", "fmedian3"})
 _HELPER_THREADS = frozenset({"simd_is_helper_thread", "quad_is_helper_thread"})
 
@@ -110,6 +128,12 @@ def render_portable_builtin_call(
         return (
             f"{operation}({arguments[0]}, {operation}({arguments[1]}, {arguments[2]}))"
         )
+    if name in _HALF_UNPACKS and len(arguments) == 1:
+        operation, vector = _HALF_UNPACKS[name]
+        return f"{vector}({operation}({arguments[0]}))"
+    if name in _HALF_PACKS and len(arguments) == 1:
+        operation, vector = _HALF_PACKS[name]
+        return f"{operation}({vector}({arguments[0]}))"
     if name in _MEDIANS and len(arguments) == 3:
         return f"{_median_helper(converter, expr)}({', '.join(arguments)})"
     if name in _HELPER_THREADS and not arguments:

@@ -89,6 +89,9 @@ _EXTRA_VECTOR = re.compile(r"(bfloat16vec|bfloat|i8vec|u8vec|i16vec|u16vec)([234
 _GENERIC_EXTRA_VECTOR = re.compile(
     r"vec([234])<(" + "|".join(map(re.escape, _EXTRA_SCALARS)) + r")>"
 )
+_BFLOAT = re.compile(
+    r"(?:bfloat(?:16(?:_t|vec(?=[234]))?)?([234])?|vec([234])<bfloat(?:16(?:_t)?)?>)"
+)
 _EXTRA_VECTOR_BYTES = {
     "bfloat16vec": 2,
     "bfloat": 2,
@@ -143,6 +146,12 @@ def _spelling(type_value):
         arguments = ", ".join(_spelling(arg) for arg in type_value.generic_args)
         return f"{type_value.name}<{arguments}>"
     return str(getattr(type_value, "name", type_value))
+
+
+def bfloat_lanes(type_value):
+    """1 for a bfloat16 type, N for an N-lane bfloat16 vector, else ``None``."""
+    match = _BFLOAT.fullmatch(_spelling(type_value).replace(" ", ""))
+    return int(match.group(1) or match.group(2) or 1) if match else None
 
 
 def _scalar_or_vector_bytes(type_value, operand, layout):
