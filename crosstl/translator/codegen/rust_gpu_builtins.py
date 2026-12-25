@@ -250,6 +250,13 @@ def generate_rust_gpu_builtin_call(generator, name, args):
     if any(scalar is None for scalar, _size in shapes):
         return None
     values = [generator.generate_expression(arg) for arg in args]
+    if {("f32", 0), ("f64", 0)} == set(shapes):
+        # A literal is an f32 to the generator, whatever the numbers beside it are.
+        values = [
+            generator.normalize_binary_scalar_operand(arg, value, scalar, "f64")
+            for arg, value, (scalar, _size) in zip(args, values, shapes)
+        ]
+        shapes = [("f64", 0)] * len(shapes)
     if name in COMMON_FUNCTION_NAMES:
         call = generate_common_function_call(name, shapes, values)
         if call is not None:

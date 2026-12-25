@@ -8,7 +8,8 @@ Each entry defines a function of the CUDA Math API with the arithmetic of the on
   infinite operand gives infinity even beside a NaN, as ``hypot`` does;
 - ``erfinvf`` is M. Giles' single-precision approximation ("Approximating the erfinv function", GPU Computing Gems, 2012).
   ``erfcinvf`` adds a polynomial for arguments below 1.2e-7, which that approximation does not reach;
-- ``erfcxf`` is a polynomial in ``(x - 2) / (x + 2)``, and ``normcdff`` corrects ``erfcf`` for the rounding of its argument;
+- ``erfcxf`` is a polynomial in ``(x - 2) / (x + 2)``, and ``normcdff`` and
+  ``normcdf`` correct ``erfc`` for the rounding of its argument;
 - ``cyl_bessel_i0f`` and ``cyl_bessel_i1f`` are the approximations 9.8.1 to 9.8.4 of Abramowitz and Stegun;
 - ``jnf`` uses the recurrence of the Bessel functions, upwards while the order is below the argument and downwards from a
   higher order (J. Miller's method) otherwise. ``ynf`` uses it upwards, where it is stable;
@@ -192,6 +193,13 @@ _FUNCTIONS = {
         "if (x > 14.5f) return 1.0f; if (x < -14.5f) return 0.0f; float z = x * -0.707106769f; "
         "float low = fmaf(x, -0.707106769f, -z) + x * -1.21016169e-08f; float r = erfcf(z); "
         "if (z > 1.0f) r -= 2.0f * z * low * r; return 0.5f * r;",
+    ),
+    "normcdf": (
+        "double",
+        "double x",
+        "if (x > 38.6) return 1.0; if (x < -38.6) return 0.0; double z = x * -0.7071067811865476; "
+        "double low = fma(x, -0.7071067811865476, -z) + x * 4.833646656726457e-17; double r = erfc(z); "
+        "if (z > 1.0) r -= 2.0 * z * low * r; return 0.5 * r;",
     ),
     "erfcxf": (
         "float",
