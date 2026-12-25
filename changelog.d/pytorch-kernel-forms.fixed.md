@@ -1,0 +1,7 @@
+- About 20 more of PyTorch's Metal kernel files translate to valid WGSL and 14 more to valid Slang.
+- `constant array<T, N>&` and `constant T (&)[N]` arguments of Metal kernels are read with the stride of the host's data in OpenGL, SPIR-V, WGSL and Slang; elements other than the first had wrong values.
+- Slang output keeps the parentheses of `a + (b + c)` and `a * (b * c)`: floating-point results depend on the order.
+- Slang output keeps `precise` arithmetic exact when its result passes through a bit cast.
+- Metal member functions may name a parameter or a local variable `self`; it was mistaken for the object.
+- An `operator[]` of a Metal structure is written once when member functions are lowered in several rounds.
+- The value of `++` and `--` on 64-bit integers, and `bool` members of unions, are right in WGSL and other targets without these types in memory.

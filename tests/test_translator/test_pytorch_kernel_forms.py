@@ -1,0 +1,380 @@
+"""Forms of PyTorch's Metal kernels that SPIR-V, WGSL and Slang output takes, with the values they compute."""
+
+from __future__ import annotations
+
+import math
+import random
+import struct
+
+import pytest
+
+import crosstl
+from crosstl.translator.codegen.binding_ranges import BindingRanges
+from tests.test_translator.test_memory_views import _results
+
+TARGETS = ("vulkan", "wgsl", "slang")
+METAL = "#include <metal_stdlib>\nusing namespace metal;\n"
+
+
+def _word(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def _floats(words):
+    return [struct.unpack("<f", struct.pack("<I", word))[0] for word in words]
+
+
+def _translate(tmp_path, source, target, suffix=".metal"):
+    path = tmp_path / f"program{suffix}"
+    path.write_text(source)
+    return crosstl.translate(str(path), backend=target, format_output=False)
+
+
+# A structure in a buffer whose members are written through pointers, and a name that ``typedef`` gives an instance.
+MESSAGES = METAL + """
+struct Message { uint line; char file[8]; };
+struct Messages { metal::atomic<unsigned int> count; Message message[4]; };
+uint copy(device char* dst, constant const char* src, unsigned size) {
+  uint i = 0;
+  while (src[i] != 0 && i < size - 1) { dst[i] = src[i]; i++; }
+  dst[i] = 0;
+  return i;
+}
+void report(device Messages* all, constant char* file, int line) {
+  const auto index = atomic_fetch_add_explicit(&all->count, 1, memory_order_relaxed);
+  if (index >= 4) return;
+  device auto* message = &all->message[index];
+  copy(message->file, file, 8);
+  message->line = line;
+}
+kernel void run(constant char* text [[buffer(0)]], device Messages* all [[buffer(1)]]) { report(all, text, 7); }
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_helper_fills_a_member_of_a_record_with_atomics(tmp_path, target):
+    text = int.from_bytes(b"ab\0\0", "little")
+    result = _results(tmp_path, target, MESSAGES, ".metal", [[text, 0], [0] * 13])
+    assert result[1][:3] == [1, 7, text]
+
+
+ALIASED = METAL + """
+template <typename T> struct Params { T a; T b; };
+typedef Params<float> Params_float;
+template <typename T, typename P>
+kernel void run(device T* o [[buffer(0)]], constant P& p [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+  o[i] = o[i] * p.a + p.b;
+}
+template [[host_name("run_float")]] kernel void run<float, Params_float>(device float*, constant Params_float&, uint);
+"""
+
+
+@pytest.mark.parametrize("target", [*TARGETS, "directx", "opengl"])
+def test_an_alias_may_have_the_name_of_the_structure_it_instantiates(tmp_path, target):
+    assert "Params_float" in _translate(tmp_path, ALIASED, target) or target == "opengl"
+
+
+CONSTANT_ARRAYS = METAL + """
+struct Pair { float2 a; float3 b; };
+inline float line(int i, constant array<float, 3>& v) { return v[0] + v[1] * float(i) - v[2]; }
+inline float sum(array<float, 3> v) { return v[0] + v[1] + v[2]; }
+kernel void run(device float* o [[buffer(0)]], constant array<float, 3>& v [[buffer(1)]],
+                constant Pair (&w)[2] [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  array<float, 3> c = v;
+  c[1] += 1;
+  o[0] = line(2, v);
+  o[1] = w[1].b.y;
+  o[2] = sum(v);
+  o[3] = sum(c);
+  o[4] = float(v.size());
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_arrays_in_the_constant_address_space_keep_their_stride(tmp_path, target):
+    values = [_word(value) for value in (10.0, 20.0, 3.0)]
+    pairs = [_word(float(index)) for index in range(16)]
+    result = _results(
+        tmp_path, target, CONSTANT_ARRAYS, ".metal", [[0] * 5, values, pairs]
+    )
+    assert _floats(result[0]) == [47.0, 13.0, 33.0, 34.0, 3.0]
+
+
+SCALARS = METAL + """
+static inline void increment(device float* o, long n) { o[n] += 1; }
+static inline long product(long a, uint b) { return a * b; }
+kernel void run(device float* o [[buffer(0)]], constant long* sizes [[buffer(1)]],
+                constant uint& dim [[buffer(2)]], constant long& offset [[buffer(3)]]) {
+  increment(o + offset, sizes[dim]);
+  o[dim] += float(product(offset, dim));
+  uint2 v(dim, 5);
+  o[v.y] = min(offset, long(dim));
+  o[clamp(dim, 2u, 3u)] = 4;
+}
+"""
+
+
+def test_references_to_constant_scalars_are_arguments_and_indices(tmp_path):
+    source = _translate(tmp_path, SCALARS, "slang")
+    assert "sizes[uint(dim)]" in source or "sizes.Load(uint(dim))" in source
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_constant_scalars_index_buffers(tmp_path, target):
+    result = _results(
+        tmp_path, target, SCALARS, ".metal", [[0] * 6, [2, 0, 1, 0], [1], [3, 0]]
+    )
+    assert _floats(result[0]) == [0.0, 3.0, 4.0, 0.0, 1.0, 1.0]
+
+
+UNREAD = METAL + """
+template <typename T>
+kernel void run(device float* o [[buffer(0)]], device const T* g [[buffer(1)]], constant void* c [[buffer(2)]]) {
+  if (!is_same_v<T, void>) o[1] = 2;
+  o[0] = 3;
+}
+template [[host_name("plain")]] kernel void run<void>(device float*, device const void*, constant void*);
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_buffers_of_no_type_stay_bindings(tmp_path, target):
+    result = _results(tmp_path, target, UNREAD, ".metal", [[0, 0], [1], [1]])
+    assert _floats(result[0]) == [3.0, 0.0]
+
+
+LANES = METAL + """
+template <typename T> void put(device uint* p, uint offset, T value) {
+  union { uint i; T t[4]; } word;
+  word.i = p[offset / 4];
+  word.t[offset & 3] = word.t[offset & 3] || value;
+  p[offset / 4] = word.i;
+}
+kernel void run(device uint* o [[buffer(0)]]) { put<bool>(o, 1, true); put<uchar>(o, 6, 1); }
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_unions_of_a_word_and_booleans(tmp_path, target):
+    result = _results(tmp_path, target, LANES, ".metal", [[0x01000000, 0]])
+    assert result[0] == [0x01000100, 0x00010000]
+
+
+WIDE_STEPS = METAL + """
+kernel void run(device int* o [[buffer(0)]], device long* w [[buffer(1)]]) {
+  long c = w[0];
+  int a[4] = {0, 0, 0, 0};
+  if (o[0] == 0) a[c++] = 5;
+  a[c++] = 7;
+  a[--c] += 2;
+  long d = c-- + 1;
+  auto e = w[2];
+  long f = ++e;
+  o[0] = a[0]; o[1] = a[1]; o[2] = int(c); o[3] = int(d); o[4] = int(f);
+  w[1] = c++;
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_increments_of_long_integers_have_values(tmp_path, target):
+    result = _results(
+        tmp_path, target, WIDE_STEPS, ".metal", [[0] * 5, [0, 0, 9, 9, 8, 0]]
+    )
+    assert result[0] == [5, 9, 0, 2, 9]
+    assert result[1][2:4] == [0, 0]
+
+
+SELF = METAL + """
+struct Leaky {
+  float slope;
+  template <typename T> T operator()(const T self, const T g) { return self > T(0) ? g : g * T(slope); }
+  float plain(float value) { float self = value + 1; return self * slope; }
+};
+kernel void run(device float* x [[buffer(0)]]) {
+  Leaky f;
+  f.slope = 0.5;
+  x[0] = f(x[0], 2.0f);
+  x[1] = f(x[1], 2.0f);
+  x[2] = f.plain(x[2]);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_member_functions_may_name_a_value_self(tmp_path, target):
+    values = [_word(value) for value in (1.0, -1.0, 5.0)]
+    result = _results(tmp_path, target, SELF, ".metal", [values])
+    assert _floats(result[0]) == [2.0, 1.0, 3.0]
+
+
+EXCHANGE = METAL + """
+kernel void run(device atomic_uint* o [[buffer(0)]], device const float* v [[buffer(1)]]) {
+  uint old = atomic_load_explicit(o, memory_order_relaxed);
+  uint next;
+  do {
+    next = as_type<uint>(as_type<float>(old) + v[0]);
+  } while (!atomic_compare_exchange_weak_explicit(o, &old, next, memory_order_relaxed, memory_order_relaxed));
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_loop_ends_with_a_compare_exchange(tmp_path, target):
+    result = _results(
+        tmp_path, target, EXCHANGE, ".metal", [[_word(2.0)], [_word(3.0)]]
+    )
+    assert _floats(result[0]) == [5.0]
+
+
+GROUPED = """shader S {
+  buffer float a[];
+  compute {
+    @numthreads(1,1,1)
+    void main(uvec3 g @gl_GlobalInvocationID) {
+      a[0] = a[1] + (a[2] + a[3]);
+      a[4] = a[1] * (a[2] * a[3]);
+    }
+  }
+}"""
+
+
+def test_slang_keeps_the_order_of_sums_and_products(tmp_path):
+    # (1e8 + -1e8) + 1 is 1 and 1e8 + (-1e8 + 1) is 0: floating-point sums have an order.
+    source = _translate(tmp_path, GROUPED, "slang", ".cgl")
+    assert "+ (" in source and "* (" in source
+    values = [_word(value) for value in (0.0, 1e8, -1e8, 1.0, 0.0)]
+    assert _floats(_results(tmp_path, "slang", GROUPED, ".cgl", [values])[0])[0] == 0.0
+
+
+OPEN_ENDS = """RWStructuredBuffer<float> a;
+float pick(int t) { switch (t) { case 0: return 1; case 1: return 2; } }
+float first(int t) { while (true) { if (t++ > 4) return 1; } }
+[numthreads(1,1,1)] void main(uint3 g : SV_DispatchThreadID) { a[0] = pick(int(a[1])) + first(3); }
+"""
+
+
+def test_slang_functions_whose_end_is_reached_return_a_value(tmp_path):
+    assert "return {};" in _translate(tmp_path, OPEN_ENDS, "slang", ".slang")
+    result = _results(tmp_path, "slang", OPEN_ENDS, ".slang", [[0, _word(1.0)]])
+    assert _floats(result[0])[0] == 3.0
+
+
+SUBSCRIPTS = METAL + """
+template <typename T> struct Range {
+  T first; T indices[3];
+  Range(T x) { first = x; indices[0] = x; indices[1] = x + 1; indices[2] = x + 2; }
+  T operator[](T i) const { return indices[i]; }
+};
+template <typename T> kernel void run(device T* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  const Range<T> r(o[0]);
+  const auto twice = r[1] * 2;
+  o[i] = r[2] + twice;
+}
+template [[host_name("run_int")]] kernel void run<int>(device int*, uint);
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_subscript_operator_becomes_one_function(tmp_path, target):
+    assert _results(tmp_path, target, SUBSCRIPTS, ".metal", [[4]])[0] == [16]
+
+
+BYTES = METAL + """
+template <typename T> static void fill(device T* p, uint n, T value) { for (uint i = 0; i < n; i++) p[i] = value; }
+kernel void run(device void* o [[buffer(0)]], constant uint& size [[buffer(1)]]) {
+  switch (size) {
+    case 1: fill((device uchar*)o + 1, 2, uchar(7)); break;
+    case 4: fill((device uint*)o, 2, 9u); break;
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "size, expected", [(1, [0x00070700, 0]), (4, [9, 9])], ids=["bytes", "words"]
+)
+def test_buffers_of_no_type_are_written_as_the_kernel_casts_them(
+    tmp_path, target, size, expected
+):
+    result = _results(tmp_path, target, BYTES, ".metal", [[0, 0], [size]])
+    assert result[0] == expected
+
+
+ORDERED = METAL + """
+kernel void run(device uint* bits [[buffer(0)]], device int* o [[buffer(1)]]) {
+  bfloat v[2] = {as_type<bfloat>(ushort(bits[0])), as_type<bfloat>(ushort(bits[0] >> 16))};
+  o[0] = isunordered(v[0], v[1]);
+  o[1] = isordered(v[0], v[0]);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_comparisons_of_small_floats_with_no_order(tmp_path, target):
+    result = _results(tmp_path, target, ORDERED, ".metal", [[0x7FC03F80], [5, 5]])
+    assert result[1] == [1, 1]
+
+
+NAMESPACED = METAL + """
+namespace lib {
+struct Scale { template <typename T> T operator()(T v) { return v * T(2); } };
+template <typename T> T first(T v) { return v + T(1); }
+}
+using namespace lib;
+template <typename T, typename F> kernel void run(device T* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  F f;
+  o[i] = f(first(o[i]));
+}
+template [[host_name("scale_float")]] kernel void run<float, Scale>(device float*, uint);
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_the_first_function_of_a_namespace_has_a_return_type(tmp_path, target):
+    result = _results(tmp_path, target, NAMESPACED, ".metal", [[_word(2.0)]])
+    assert _floats(result[0]) == [6.0]
+
+
+PRECISE = METAL + """
+kernel void run(device float* a [[buffer(0)]], device float* b [[buffer(1)]], device float* o [[buffer(2)]]) {
+  for (uint k = 0; k < 64; k++) {
+    o[k] = precise::log(a[k]);
+    o[k + 64] = precise::pow(a[k], b[k]);
+    o[k + 128] = precise::exp(b[k] * 10.0f);
+  }
+}
+"""
+
+
+def test_precise_functions_have_the_same_bits_on_every_target(tmp_path):
+    generator = random.Random(1)
+    bases = [_word(math.exp(generator.uniform(-80, 80))) for _ in range(64)]
+    powers = [_word(generator.uniform(-6, 6)) for _ in range(64)]
+    expected, *others = (
+        _results(tmp_path, target, PRECISE, ".metal", [bases, powers, [0] * 192])[2]
+        for target in TARGETS
+    )
+    assert others == [expected, expected]
+
+
+def test_the_ranges_of_bindings():
+    generator = random.Random(5)
+    for _ in range(200):
+        ranges, taken = BindingRanges(), set()
+        for _ in range(12):
+            start = generator.randrange(30)
+            end = start + generator.randrange(4)
+            expected = [item for item in ranges if item[0] <= end and start <= item[1]]
+            assert ranges.overlapping(start, end) == expected
+            free = start
+            while taken & {free, free + 1}:
+                free += 1
+            assert ranges.first_free(start, 2) == free
+            taken.update(range(start, end + 1))
+            ranges.append((start, end, "name"))
+    assert ranges.first_free(0, None) == max(taken) + 1
+    ranges.append((40, None, "rest"))
+    assert ranges.first_free(41, 1) is None
