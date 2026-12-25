@@ -73,6 +73,7 @@ from .generic_struct_utils import (
 from .glsl_buffer_references import buffer_reference_forward_declarations
 from .glsl_builtin_functions import reserve_called_builtins, reset_builtin_spellings
 from .glsl_call_helpers import reset_glsl_call_helpers
+from .glsl_compiler_stage_macros import open_guards_to_compiler_macros
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
 from .glsl_float_atomic_storage import FloatAtomicStorage
 from .glsl_framebuffer_fetch import write_framebuffer_fetch
@@ -1271,7 +1272,7 @@ class OpenGLProgramStructureMixin:
                 self.refusals.reasons = list(recorded)
                 self.glsl_required_version_line = raised
                 code = self.render_program(ast, target_stage)
-            return code
+            return open_guards_to_compiler_macros(code)
         finally:
             self.glsl_required_version_line = None
 

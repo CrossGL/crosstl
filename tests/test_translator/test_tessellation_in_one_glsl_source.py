@@ -57,6 +57,9 @@ fragment float4 shade(Varyings in [[stage_in]]) { return float4(in.world, in.uv.
 
 def _sections(code):
     """The source of each stage: the lines outside every guard and those behind the stage's own macro."""
+    code = re.sub(
+        r"#if defined\((\w+)\) \|\| defined\(GL_TESSELLATION_\w+\)", r"#ifdef \1", code
+    )
     found = {}
     for stage, macro in GUARDS.items():
         if f"#ifdef {macro}\n" not in code:
