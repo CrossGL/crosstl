@@ -1,0 +1,1 @@
+Pointers to local variables that are null at first, choose between variables, swap arrays, sit in an array or are passed by reference now translate to HLSL, GLSL, SPIR-V, WGSL, Slang and Rust. They were refused.

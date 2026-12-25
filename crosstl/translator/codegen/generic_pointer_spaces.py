@@ -51,8 +51,10 @@ from .stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 
 __all__ = [
     "assign_generic_pointer_spaces",
+    "declared_pointer_space",
     "function_body_nodes",
     "is_generic_pointer_type",
+    "is_null_pointer",
     "program_function_nodes",
     "refuse_written_generic_pointers",
     "written_generic_pointer_spellings",
@@ -89,6 +91,19 @@ class Space(NamedTuple):
     @property
     def tag(self):
         return f"const_{self.name}" if self.readonly else self.name
+
+
+# A pointer that is only ever null fits any space.
+_NO_SPACE = Space("thread")
+
+
+def is_null_pointer(node):
+    """Whether ``node``, a value of pointer type, is ``nullptr``, ``NULL`` or ``0``."""
+    if isinstance(node, A.PointerReinterpretNode):
+        return is_null_pointer(node.expression)
+    if isinstance(node, A.LiteralNode):
+        return type(node.value) is int and node.value == 0
+    return isinstance(node, A.IdentifierNode) and node.name in ("nullptr", "NULL")
 
 
 def is_generic_pointer_type(type_node):
@@ -147,6 +162,13 @@ def _space_named(names):
         _SPACE_OF_QUALIFIER[name] for name in names if name in _SPACE_OF_QUALIFIER
     }
     return spaces.pop() if len(spaces) == 1 else None
+
+
+def declared_pointer_space(declaration):
+    """The address space that the declaration of a pointer names, or ``None``."""
+    space = getattr(_declared_type(declaration), "address_space", None)
+    names = _qualifier_names(declaration) | {str(space or "").lower()}
+    return _space_named(names)
 
 
 def _is_readonly(names):
@@ -447,6 +469,10 @@ class _Context:
     def either_pointee(self, expression, tentative):
         first = self.pointee(expression.true_expr, tentative)
         second = self.pointee(expression.false_expr, tentative)
+        if is_null_pointer(expression.true_expr):
+            first = second
+        elif is_null_pointer(expression.false_expr):
+            second = first
         if first is None or second is None:
             return None
         if first.name != second.name:
@@ -591,6 +617,8 @@ class _Program:
             if not is_generic_pointer_type(_declared_type(parameter)):
                 continue
             space = context.pointee(argument, tentative)
+            if space is None and is_null_pointer(argument):
+                space = _NO_SPACE
             if space is None:
                 if tentative:
                     return None
@@ -737,6 +765,10 @@ class _Program:
     def resolve_pointer_local(self, context, local, sources):
         """Settle ``local``'s space when every value it takes resolves; ``False`` leaves it for a later round."""
         guess = None
+        if sources and all(map(is_null_pointer, sources)):
+            self.spaces[id(local)] = _NO_SPACE
+            return True
+        sources = [source for source in sources if not is_null_pointer(source)]
         for source in sources:
             guess = context.pointee(source, tentative=True)
             if guess is not None:
@@ -765,6 +797,10 @@ class _Program:
 
         Each gets the space of the first of its values that has one, which must be the space of all of them.
         """
+        sources = {
+            key: [value for value in values if not is_null_pointer(value)]
+            for key, values in sources.items()
+        }
         settled, progress = [], True
         while progress:
             progress = False
@@ -849,7 +885,9 @@ class _Program:
             for node in _body_nodes(function)
             if isinstance(node, A.ReturnNode) and node.value is not None
         ]
-        spaces = [context.pointee(value) for value in values]
+        spaces = [context.pointee(v) for v in values if not is_null_pointer(v)]
+        if values and not spaces:
+            spaces = [_NO_SPACE]
         if not spaces or any(space is None for space in spaces):
             self.refuse(
                 f"generic pointer: the address space the pointer '{function.name}' returns "

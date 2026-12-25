@@ -589,9 +589,8 @@ class CudaExpressionMixin:
             self.eat(self.current_token[0])
             return value
         elif self.current_token[0] in ["NULL", "NULLPTR"]:
-            value = self.current_token[1]
             self.eat(self.current_token[0])
-            return value
+            return "nullptr"
         elif (
             self.current_token[0] in self.TYPE_TOKENS
             and self.current_token[0] != "IDENTIFIER"

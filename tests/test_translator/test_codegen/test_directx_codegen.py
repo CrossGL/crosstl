@@ -12008,7 +12008,7 @@ def test_hlsl_metal_constant_pointer_array_takes_single_assignments(
               output[0] = rows[1][0];
             }
             """,
-            "values[uint(rows[1])]",
+            "values[rows_at[1]]",
         ),
         (
             "threadgroup-local",
@@ -12046,7 +12046,8 @@ def test_hlsl_metal_pointer_arrays_in_local_memory_are_indices(
         source_options={"threadgroup_size": 32},
     )
 
-    assert "int rows[2];" in hlsl
+    indices = "rows_at" if "rows_at" in read else "rows"
+    assert f"int {indices}[2];" in hlsl
     assert f"output[0] = {read};" in hlsl
 
 

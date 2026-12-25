@@ -711,7 +711,11 @@ class HipExpressionMixin:
             self.advance()
             return value
 
-        elif self.match("TRUE", "FALSE", "NULL", "NULLPTR", "HIPSUCCESS"):
+        elif self.match("NULL", "NULLPTR"):
+            self.advance()
+            return "nullptr"
+
+        elif self.match("TRUE", "FALSE", "HIPSUCCESS"):
             value = self.current_token.value
             self.advance()
             return value
