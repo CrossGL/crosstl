@@ -155,12 +155,16 @@ def test_opencl_wide_vector_buffers_translate_to_hlsl_slang_metal(
     # A wide vector is a structure of halves, which has its size and alignment.
     for backend in ("directx", "slang"):
         output = _translate_text(tmp_path, filename, source, backend)
-        assert "struct cgl_float8\n{\n    float4 lo;\n    float4 hi;\n};" in output
+        assert "struct cgl_float8 { float4 lo; float4 hi; };" in " ".join(
+            output.split()
+        )
         assert f"StructuredBuffer<cgl_float{count}> a" in output
         assert high in output and low in output
 
     metal_output = _translate_text(tmp_path, filename, source, "metal")
-    assert f"const device cgl_float{count} *a [[buffer(0)]]" in metal_output
+    assert re.search(
+        rf"const device cgl_float{count}\s*\*\s*a \[\[buffer\(0\)\]\]", metal_output
+    )
     assert high in metal_output and low in metal_output
 
 
