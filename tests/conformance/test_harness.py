@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 from dataclasses import replace
 
@@ -861,6 +862,19 @@ def test_container_batch_is_offline_and_classifies_each_job(tmp_path, monkeypatc
     assert f"{tmp_path}:{tmp_path}" in command and "image:tag" in command
     script = (tmp_path / "execute-vulkan-lavapipe.sh").read_text()
     assert script.count("timeout -s KILL 5") == 3
+
+
+def test_a_worker_starts_without_the_translator():
+    # The coverage job starts one worker for each of its 9,000 executions, and the Mesa container has no CrossTL.
+    code = "import sys, tests.conformance.worker; print('crosstl' in sys.modules)"
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=runtimes.REPOSITORY,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout.strip() == "False"
 
 
 def test_adapters_refuse_results_from_unexpected_drivers():

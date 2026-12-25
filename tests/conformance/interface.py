@@ -23,8 +23,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from crosstl.translator.buffer_sizes import parse_buffer_size_header
-
 
 class InterfaceChanged(ValueError):
     """The artifact does not expose the storage-buffer compute interface of its source."""
@@ -493,6 +491,9 @@ def interface(
     text = _strip_comments(source)
     options = {}
     if target == "metal":
+        # Imported here, because a worker process imports this module for every job it runs and never reads Metal text.
+        from crosstl.translator.buffer_sizes import parse_buffer_size_header
+
         # The host fills the buffers this record names with the sizes of the buffers it binds.
         options["size_records"] = parse_buffer_size_header(source)
     found = DISCOVER[target](text, (source_group, 1, 1), constants, slots, **options)
