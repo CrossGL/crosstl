@@ -69,6 +69,7 @@ from .std_array_types import array_parts, extents_spelling
 __all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
 
 _PROGRAM_LISTS = ("functions", "kernels", "statements")
+_OPERATION = re.compile(r"[-+*/%|^]\s*[\w(]")
 _TEMPLATED = re.compile(r"\s*(?P<base>[A-Za-z_]\w*)\s*<(?P<arguments>.*)>\s*", re.S)
 _INSTANTIATED = re.compile(
     r"\b(?P<base>[A-Za-z_]\w*)\s*<(?P<arguments>.*?)>\s*\(", re.S
@@ -525,6 +526,8 @@ class _Instances:
             base not in self.needed
             and not self.takes_minifloat([*given, *types])
             and not any(_pointee(item) for item in types)
+            # CrossGL's generic arguments are names and numbers.
+            and not any(_OPERATION.search(item) for item in given)
             and not self.takes_record([*given, *types])
         ):
             return

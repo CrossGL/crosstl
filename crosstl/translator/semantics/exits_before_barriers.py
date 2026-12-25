@@ -1110,14 +1110,18 @@ def workgroup_parameters(facts, kernels):
     }
     for _, _, helpers, _ in kernels:
         for function in helpers:
-            known = _unwritten_parameters(facts, function)
-            found.setdefault(id(function), (function, known))
+            if id(function) not in found:
+                known = _unwritten_parameters(facts, function)
+                found[id(function)] = function, known
+    callers = [
+        (caller, uniform)
+        for caller, uniform in found.values()
+        if caller is not None and facts.synchronizes(caller.body)
+    ]
     changed = True
     while changed:
         changed = False
-        for caller, uniform in found.values():
-            if caller is None or not facts.synchronizes(caller.body):
-                continue
+        for caller, uniform in callers:
             values = _Uniformity(facts, caller, uniform)
             for node in _nodes(caller.body):
                 if not isinstance(node, A.FunctionCallNode):

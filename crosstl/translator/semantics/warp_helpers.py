@@ -766,15 +766,12 @@ def _function_lists(program):
     return lists, stage_list
 
 
-def refuse_returning_warp_helpers(
-    program, is_intrinsic, refuse, selected, check_entry
-) -> None:
+def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> None:
     """Refuse, before the other passes run, the helpers with an early ``return`` that the expansion would refuse.
 
     A library of kernels is instantiated in full before its passes run, so finding this out in the middle of them
     costs most of a translation. Only helpers without overloads count, because an overload is chosen by its types.
-    ``is_intrinsic(name)`` says whether a call of ``name`` is a warp intrinsic, and ``check_entry(stage, entry)``
-    sees each selected entry that uses one.
+    ``is_intrinsic(name)`` says whether a call of ``name`` is a warp intrinsic.
     """
     lists, stages = _function_lists(program)
     helpers, calls, entries = {}, {}, []
@@ -801,7 +798,7 @@ def refuse_returning_warp_helpers(
         for name in warp
         if len(helpers[name]) == 1 and _returns_early(helpers[name][0])
     }
-    for stage, entry in entries:
+    for _stage, entry in entries:
         if not selected(entry):
             continue
         reached, pending = set(), _called_names(entry)
@@ -810,11 +807,6 @@ def refuse_returning_warp_helpers(
             pending = set().union(*(calls.get(name, ()) for name in pending)) - reached
         for name in sorted(reached & set(returning)):
             _refuse_early_return(refuse, returning[name])
-        # A name with overloads may stand for one without warp intrinsics.
-        if any(map(is_intrinsic, reached)) and all(
-            len(helpers[name]) == 1 for name in reached & warp
-        ):
-            check_entry(stage, entry)
 
 
 def _refuse_early_return(refuse, function):

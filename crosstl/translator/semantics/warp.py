@@ -15,15 +15,19 @@ workgroup is one warp (``W <= 32``), a mask that names all ``W`` lanes therefore
 workgroup to each shuffle, and a workgroup barrier there is valid. When it holds several warps, different warps
 may take different paths, so the shuffle must also be at a point a conservative uniformity check proves
 workgroup-uniform: every condition that controls it, and every jump before it, depends only on constants,
-uniforms and workgroup-uniform built-ins. This pass then rewrites each shuffle into::
+uniforms and workgroup-uniform built-ins. After a return that only some invocations take, the barriers of Metal and
+Mojo wait for the others, and :mod:`.exits_before_barriers` keeps the invocations in step for the other targets
+(:mod:`.warp_barrier_checks`). This pass then rewrites each shuffle into::
 
     T value = <value>;                    uint source = <warp base + PTX source lane, or own index>;
     exchange[gl_LocalInvocationIndex] = value;   barrier();
     T result = exchange[source];          barrier();
 
-which returns exactly the value CUDA returns, on any subgroup size: lane ``source``'s value when PTX's range check
-passes and the lane exists, and the caller's own value otherwise (a lane at or past ``W`` is inactive; CUDA leaves
-that result undefined). The second barrier keeps the next exchange from overwriting a slot still being read.
+A workgroup whose size the host chooses holds at most the 1,024 threads of a CUDA block, so ``exchange`` has as many
+slots, and ``W`` is read from ``gl_WorkGroupSize``. The emulation returns exactly the value CUDA returns, on any
+subgroup size: lane ``source``'s value when PTX's range check passes and the lane exists, and the caller's own value
+otherwise (a lane at or past ``W`` is inactive; CUDA leaves that result undefined). The second barrier keeps the next
+exchange from overwriting a slot still being read.
 Subgroup operations cannot replace it: Vulkan, Direct3D, Metal, OpenGL and WebGPU subgroups have an
 implementation-defined size (lavapipe's is 4 or 8, WARP's 4) and no specified mapping from invocations to subgroups.
 
@@ -36,8 +40,8 @@ warp meet at different ``__syncwarp`` calls (PTX ``bar.warp.sync``), so an entry
 workgroup-uniform control flow at every warp intrinsic.
 
 Every other use is refused with :class:`CudaWarpIntrinsicUnsupportedError`: an intrinsic of a multi-warp workgroup
-at a point not proved uniform, an undeclared workgroup size, a mask that is not a literal naming every lane of a
-warp, a width that is not a literal power of two up to 32, an intrinsic outside a compute entry point, in a
+at a point not proved uniform, a mask that is not a literal naming every lane of a warp, a width that is not a literal
+power of two up to 32, an intrinsic outside a compute entry point, in a
 conditionally evaluated operand, or in a statement whose other operands have side effects, and the intrinsics this
 pass does not emulate (``__activemask``, ``__match_all_sync``, ``__uni_sync`` and the forms without a mask).
 WGSL rejects a barrier outside uniform control flow (WGSL section 15.2, uniformity analysis), so for WGSL a
@@ -66,12 +70,15 @@ from .rewrite import (
     is_pure,
     set_child,
 )
+from .warp_exits import returns_before
 from .warp_helpers import inline_warp_helpers, refuse_returning_warp_helpers
 
 __all__ = [
     "ORDERED_WORKGROUP_BARRIER",
     "SHUFFLES",
+    "UNPROVEN_BARRIER",
     "WARP_TARGETS",
+    "WarpLegalizer",
     "CudaWarpIntrinsicUnsupportedError",
     "WARP_INTRINSICS",
     "inline_cuda_warp_helpers",
@@ -80,6 +87,7 @@ __all__ = [
 ]
 
 WARP_SIZE = 32
+UNPROVEN_BARRIER = "cgl_warp_barrier"
 SHUFFLES = {
     "__shfl_sync": "idx",
     "__shfl_up_sync": "up",
@@ -149,6 +157,11 @@ WARP_TARGETS = {
     "wgsl": (
         "subgroup sizes are implementation-chosen powers of two in [4, 128] (WGSL subgroups)"
     ),
+    "rust": "subgroupSize is implementation-defined (Vulkan limits, subgroupSize)",
+    "opencl": (
+        "the sub-group size is implementation-defined (OpenCL C 3.0, section 6.15.19)"
+    ),
+    "mojo": "only NVIDIA's GPUs have warps of 32 threads",
     "slang": "the wave size follows the compilation target (WaveGetLaneCount)",
 }
 _UNIFORM_BUILTINS = frozenset(
@@ -157,6 +170,8 @@ _UNIFORM_BUILTINS = frozenset(
 _UNIFORM_QUALIFIERS = frozenset({"uniform", "const", "constant"})
 _ESCAPES = (A.BreakNode, A.ContinueNode, A.ReturnNode)
 _LANE = "gl_LocalInvocationIndex"
+# A workgroup barrier of these targets waits for the invocations that have not returned, as CUDA's does.
+_WAITS_FOR_RUNNING = frozenset({"metal", "mojo"})
 
 
 class CudaWarpIntrinsicUnsupportedError(TranslationDiagnostic):
@@ -243,7 +258,9 @@ def _value_type(node):
 
 
 _SIZES = ("local_size_x", "local_size_y", "local_size_z")
-_NO_SIZE = "a CUDA warp shuffle in an entry point with no declared workgroup size"
+# The most threads of a CUDA block (CUDA C++ Programming Guide, "Compute Capabilities"), which bounds a workgroup whose
+# size the host chooses.
+_MOST_THREADS = 1024
 
 
 def _declared_size(stage):
@@ -257,6 +274,9 @@ def _declared_size(stage):
 
 
 class WarpLegalizer:
+    # Whether no later pass changes which invocations reach a barrier.
+    is_final = False
+
     def __init__(self, program, target, entry_point=None):
         self.program = program
         self.target = target
@@ -279,12 +299,20 @@ class WarpLegalizer:
             if isinstance(value, str)
         }
         self.lanes = 0
+        # Whether the host chooses the workgroup size, of which ``lanes`` is then the bound.
+        self.is_host_sized = False
+        # The intrinsic whose barrier may be out of some invocations' reach.
+        self.unproven = None
         self.strict = False
         self.exchanges = {}
         self.declarations = []
+        self.early_returns = set()
+        # The workgroup array that says which lanes have not returned, where a vote or reduction needs it.
+        self.running = None
         self.uniform_here = True
         self.tainted = False
         self.left_divergently = False
+        self.skipped_divergently = False
         self.locals = frozenset()
         self.bindings = {}
         self.nonuniform = set()
@@ -368,8 +396,9 @@ class WarpLegalizer:
 
     def workgroup_lanes(self, stage, entry):
         config = _declared_size(stage)
+        self.is_host_sized = not config
         if not config:
-            self.refuse(_NO_SIZE, "workgroup-size", entry)
+            return _MOST_THREADS
         lanes = 1
         for key in _SIZES:
             text = str(config.get(key, "1")).strip().rstrip("uU")
@@ -382,6 +411,17 @@ class WarpLegalizer:
                 )
             lanes *= value
         return lanes
+
+    def workgroup_size(self):
+        """The number of invocations of the workgroup."""
+        if not self.is_host_sized:
+            return _uint(self.lanes)
+        x, y, z = (A.MemberAccessNode(_ident("gl_WorkGroupSize"), a) for a in "xyz")
+        return _binary(_binary(x, "*", y), "*", z)
+
+    def has_partial_warp(self):
+        """Whether the last warp may hold fewer than 32 lanes."""
+        return self.is_host_sized or self.lanes % WARP_SIZE != 0
 
     def entry(self, stage, entry):
         self.lanes = self.workgroup_lanes(stage, entry)
@@ -401,13 +441,18 @@ class WarpLegalizer:
         self._declare_globals(getattr(stage, "local_variables", None) or [])
         for parameter in entry.parameters or []:
             self.scope.declare(parameter.name, getattr(parameter, "param_type", None))
-        if self.strict:
-            self.nonuniform = self.nonuniform_locals(entry.body)
+        self.find_early_returns(entry.body)
         self.uniform_here, self.tainted, self.left_divergently = True, False, False
         if isinstance(entry.body, list):
             entry.body[:] = self.statements(entry.body)
         else:
             entry.body = self.branch(entry.body)
+        if self.running:
+            start = [self.mark_running(1), _statement(call("barrier", []))]
+            if isinstance(entry.body, list):
+                entry.body[:0] = start
+            else:
+                entry.body = A.BlockNode([*start, *entry.body.statements])
         self.scope.pop()
         if stage is entry:
             # A top-level ``@ compute fn`` entry declares its workgroup memory in its body.
@@ -421,6 +466,28 @@ class WarpLegalizer:
             stage.local_variables = (
                 list(stage.local_variables or []) + self.declarations
             )
+
+    def find_early_returns(self, body):
+        """Find the variables that differ between lanes, and the returns that leave a vote or reduction to others."""
+        strict, self.strict = self.strict, True
+        self.nonuniform = self.nonuniform_locals(body)
+        self.early_returns = returns_before(
+            body,
+            lambda node: isinstance(node, A.FunctionCallNode)
+            and self.is_warp_call(node)
+            and call_name(node) not in SHUFFLES
+            and call_name(node) != SYNCWARP,
+            self._uniform_expression,
+            self.divergent_exit,
+        )
+        self.strict = strict
+        self.running = None
+        if self.early_returns:
+            self.running = self.exchange(A.PrimitiveType("uint"), "cgl_warp_running")
+
+    def mark_running(self, value):
+        slot = A.ArrayAccessNode(_ident(self.running), _ident(_LANE))
+        return _statement(A.AssignmentNode(slot, _uint(value)))
 
     # Statements -------------------------------------------------------------------------------------------------
     def statements(self, items):
@@ -465,6 +532,8 @@ class WarpLegalizer:
         if isinstance(node, A.ReturnNode):
             prelude = self.eager(node, "value", node)
             self.escape(node)
+            if id(node) in self.early_returns:
+                prelude.append(self.mark_running(0))
             return prelude + [node]
         if isinstance(node, (A.BreakNode, A.ContinueNode)):
             self.escape(node)
@@ -485,7 +554,9 @@ class WarpLegalizer:
         """A jump at a non-uniform point makes everything after it non-uniform (conservatively, in strict mode)."""
         if not self.uniform_here:
             self.tainted = True
-            if not isinstance(node, (A.BreakNode, A.ContinueNode)):
+            if isinstance(node, (A.BreakNode, A.ContinueNode)):
+                self.skipped_divergently = True
+            else:
                 self.left_divergently = True
 
     def if_statement(self, node):
@@ -503,7 +574,7 @@ class WarpLegalizer:
 
     def loop(self, node):
         prelude = []
-        tainted = self.tainted
+        tainted, skipped = self.tainted, self.skipped_divergently
         uniform = not self.divergent_exit(node.body)
         self.scope.push()
         if isinstance(node, A.ForNode) and isinstance(node.init, list):
@@ -522,13 +593,12 @@ class WarpLegalizer:
                 uniform = uniform and self.is_uniform_statement(part)
         set_child(node, "body", None, self.branch(node.body, uniform))
         self.scope.pop()
-        if self.target != "wgsl":
-            # Every invocation that does not return leaves the loop, so a divergent condition, break or continue
-            # in it does not reach past it: GLSL 4.60 section 8.16 (and Vulkan, Direct3D and Metal) ask only that
-            # the conditions that lead to a barrier be dynamically uniform, and the loop's do not.
-            self.tainted = tainted or self.left_divergently
-        elif not uniform:
-            self.tainted = True
+        self.skipped_divergently = skipped
+        # Every invocation that does not return leaves the loop, so a divergent condition, break or continue in it does
+        # not reach past it: GLSL 4.60 section 8.16 (and Vulkan, Direct3D and Metal) ask only that the conditions that
+        # lead to a barrier be dynamically uniform, and the loop's do not. WGSL section 15.2.6 likewise gives a loop that
+        # always goes on to the next statement the control flow that reached it.
+        self.tainted = tainted or self.left_divergently
         return prelude + [node]
 
     def switch(self, node):
@@ -608,6 +678,7 @@ class WarpLegalizer:
 
     def collective(self, node, arguments, prelude):
         name = call_name(node)
+        self.unproven = None
         if name in SHUFFLES:
             return self.shuffle(node, arguments, prelude)
         if name in VOTES or name in REDUCTIONS or name == MATCH_ANY:
@@ -617,11 +688,22 @@ class WarpLegalizer:
     def require_convergence(self, name, node):
         if not self.strict or not (self.tainted or not self.uniform_here):
             return
+        if self.target in _WAITS_FOR_RUNNING and self.uniform_here:
+            if not self.skipped_divergently:
+                return
+        from .exits_before_barriers import TARGETS
+
+        if self.target in TARGETS and not self.is_final:
+            # Later passes may let every invocation reach the barrier; :mod:`.warp_barrier_checks` finds out.
+            self.unproven = name
+            return
         if self.target == "wgsl":
             why = "where WGSL forbids the workgroup barrier its emulation needs (WGSL section 15.2)"
         elif self.lanes > WARP_SIZE:
+            held = "may hold" if self.is_host_sized else "holds"
+            size = "" if self.is_host_sized else f" of {self.lanes} invocations"
             why = (
-                f"and the workgroup of {self.lanes} invocations holds several warps that may diverge "
+                f"and the workgroup{size} {held} several warps that may diverge "
                 "there, so not every invocation reaches the workgroup barrier its emulation needs"
             )
         else:
@@ -647,8 +729,23 @@ class WarpLegalizer:
             )
         if arguments:
             self.check_mask(SYNCWARP, arguments[0])
+        self.unproven = None
         self.require_convergence(SYNCWARP, node)
-        return [_statement(call(name, [])) for name in ORDERED_WORKGROUP_BARRIER]
+        return [
+            (
+                self.barrier(name)
+                if name == "workgroupBarrier"
+                else _statement(call(name, []))
+            )
+            for name in ORDERED_WORKGROUP_BARRIER
+        ]
+
+    def barrier(self, name="barrier"):
+        """A workgroup barrier of the emulation, marked where it is not proved to be reached by every invocation."""
+        node = call(name, [])
+        if self.unproven:
+            node.add_annotation(UNPROVEN_BARRIER, self.unproven)
+        return _statement(node)
 
     def shuffle(self, node, arguments, prelude):
         name = call_name(node)
@@ -672,13 +769,13 @@ class WarpLegalizer:
                         _ident(value_name),
                     )
                 ),
-                _statement(call("barrier", [])),
+                self.barrier(),
                 A.VariableNode(
                     result_name,
                     clone_type(value_type),
                     A.ArrayAccessNode(_ident(exchange), _ident(source_name)),
                 ),
-                _statement(call("barrier", [])),
+                self.barrier(),
             ]
         )
         self.scope.declare(value_name, value_type)
@@ -717,7 +814,7 @@ class WarpLegalizer:
                         A.ArrayAccessNode(_ident(exchange), _ident(_LANE)), _ident(own)
                     )
                 ),
-                _statement(call("barrier", [])),
+                self.barrier(),
             ]
         )
         base = None
@@ -725,9 +822,9 @@ class WarpLegalizer:
             within = _binary(_ident(_LANE), "&", _uint(WARP_SIZE - 1))
             base = self.temporary(_binary(_ident(_LANE), "-", within), prelude)
 
-        def slot(index):
+        def slot(index, array=exchange):
             position = index if base is None else _binary(_ident(base), "+", index)
-            return A.ArrayAccessNode(_ident(exchange), position)
+            return A.ArrayAccessNode(_ident(array), position)
 
         lane = self.fresh("cgl_warp_lane")
         folds = {
@@ -751,6 +848,9 @@ class WarpLegalizer:
         else:
             initial, item, start = slot(_uint(0)), slot(_ident(lane)), 1
             accumulator_type = slot_type
+            if self.running:
+                # Lane 0 may have returned. The caller has not, and its own value changes none of the other results.
+                initial, start = _uint(0) if operation in "+^" else _ident(own), 0
         if operation in ("min", "max"):
             folded = call(operation, [_ident(result), item])
         else:
@@ -758,6 +858,10 @@ class WarpLegalizer:
             joiner = {"ballot": "|", "any": "|", "all": "&", "match": "|"}
             joiner.update({op: op for op in ("+", "&", "|", "^")})
             folded = _binary(_ident(result), joiner[operation], item)
+        fold = _statement(A.AssignmentNode(_ident(result), folded))
+        if self.running:
+            runs = _binary(slot(_ident(lane), self.running), "!=", _uint(0))
+            fold = A.IfNode(runs, A.BlockNode([fold]))
         prelude.extend(
             [
                 A.VariableNode(result, clone_type(accumulator_type), initial),
@@ -765,9 +869,9 @@ class WarpLegalizer:
                     A.VariableNode(lane, A.PrimitiveType("uint"), _uint(start)),
                     _binary(_ident(lane), "<", self.warp_lane_count(base)),
                     A.UnaryOpNode("++", _ident(lane), is_postfix=True),
-                    A.BlockNode([_statement(A.AssignmentNode(_ident(result), folded))]),
+                    A.BlockNode([fold]),
                 ),
-                _statement(call("barrier", [])),
+                self.barrier(),
             ]
         )
         self.scope.declare(result, accumulator_type)
@@ -779,9 +883,9 @@ class WarpLegalizer:
         """The lanes of the caller's warp that exist: ``W`` in a one-warp workgroup, else up to 32."""
         if base is None:
             return _uint(self.lanes)
-        if self.lanes % WARP_SIZE == 0:
+        if not self.has_partial_warp():
             return _uint(WARP_SIZE)
-        remaining = _binary(_uint(self.lanes), "-", _ident(base))
+        remaining = _binary(self.workgroup_size(), "-", _ident(base))
         return call("min", [_uint(WARP_SIZE), remaining])
 
     def scalar_kind(self, name, value, votes):
@@ -853,10 +957,11 @@ class WarpLegalizer:
             )
         return checked
 
-    def exchange(self, value_type):
-        key = repr(value_type)
+    def exchange(self, value_type, purpose="cgl_warp_exchange"):
+        """The workgroup array of ``value_type`` for ``purpose``, with one slot for each invocation."""
+        key = purpose, repr(value_type)
         if key not in self.exchanges:
-            name = self.fresh("cgl_warp_exchange")
+            name = self.fresh(purpose)
             self.exchanges[key] = name
             self.declarations.append(
                 A.VariableNode(
@@ -917,12 +1022,11 @@ class WarpLegalizer:
         else:
             if mode == "down":
                 checks.append(_binary(_ident(source), "<", _uint(WARP_SIZE)))
-            if self.lanes % WARP_SIZE:
+            if self.has_partial_warp():
                 # The last warp is partial: its lanes at or past W do not exist.
                 first = _binary(_ident(_LANE), "-", _ident(own))
-                checks.append(
-                    _binary(_binary(first, "+", _ident(source)), "<", _uint(self.lanes))
-                )
+                place = _binary(first, "+", _ident(source))
+                checks.append(_binary(place, "<", self.workgroup_size()))
         if not checks:
             return source
         condition = checks[0]
@@ -1075,12 +1179,16 @@ class WarpLegalizer:
             self._writes(child, nested if field != "condition" else divergent)
 
     def divergent_exit(self, body):
-        """True when a break, continue or return in ``body`` sits under a non-uniform condition (strict mode only)."""
+        """True when a break, continue or return in ``body`` sits under a non-uniform condition (strict mode only).
+
+        Where barriers wait for the invocations that have not returned, a return leaves the others in step.
+        """
         if not self.strict:
             return False
+        escapes = _ESCAPES[:2] if self.target in _WAITS_FOR_RUNNING else _ESCAPES
 
         def search(node, divergent):
-            if isinstance(node, _ESCAPES) and divergent:
+            if isinstance(node, escapes) and divergent:
                 return True
             if isinstance(node, A.IfNode):
                 divergent = divergent or not all(
@@ -1201,8 +1309,7 @@ def inline_cuda_warp_helpers(program, target, entry_point=None) -> None:
 def refuse_returning_cuda_warp_helpers(program, target, entry_point=None) -> None:
     """Refuse, before the other passes run, what the emulation of the warp intrinsics is known to refuse.
 
-    These are the device functions that :func:`inline_cuda_warp_helpers` cannot expand, and the entries that use warp
-    intrinsics without a declared workgroup size.
+    These are the device functions that :func:`inline_cuda_warp_helpers` cannot expand.
     """
     if target not in WARP_TARGETS or not isinstance(program, A.ShaderNode):
         return
@@ -1223,9 +1330,6 @@ def refuse_returning_cuda_warp_helpers(program, target, entry_point=None) -> Non
         ),
         refuse,
         _entry_selector(program, entry_point),
-        lambda stage, entry: (
-            None if _declared_size(stage) else refuse(_NO_SIZE, "workgroup-size", entry)
-        ),
     )
 
 

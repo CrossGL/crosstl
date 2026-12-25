@@ -255,7 +255,6 @@ def test_multi_warp_glsl_validates(tmp_path):
     "body",
     [
         "if (i > 4u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); }",
-        "if (v > 3) { return; }\n" + REDUCTION,
         "for (int k = 0; k < v; k++) { v += __shfl_down_sync(0xFFFFFFFF, v, 1); }",
     ],
 )
@@ -264,6 +263,14 @@ def test_multi_warp_workgroup_refuses_at_lane_dependent_points(tmp_path, body, b
     # Warps may take different paths there, so not every invocation would reach the workgroup barrier.
     source = program(body, MULTI_WARP)
     assert refusal(tmp_path, source, backend) == "non-uniform-control-flow"
+
+
+@pytest.mark.parametrize("backend", EMULATING + ("wgsl",))
+def test_a_multi_warp_workgroup_is_kept_in_step_after_a_return(tmp_path, backend):
+    body = "if (v > 3) { return; }\n" + REDUCTION
+    generated = translate(tmp_path, program(body, MULTI_WARP), backend)
+    # Metal's barrier waits for the invocations that still run.
+    assert ("still_running" in generated) == (backend != "metal")
 
 
 def test_multi_warp_mask_names_one_warp(tmp_path):
@@ -282,7 +289,6 @@ def test_partial_workgroup_reads_only_existing_lanes(tmp_path):
 @pytest.mark.parametrize(
     "body,layout,reason",
     [
-        (REDUCTION, "", "workgroup-size"),
         ("v = __shfl_sync(0x0000FFFF, v, 0);", None, "mask"),
         ("v = __shfl_sync(__activemask(), v, 0);", None, "intrinsic"),
         ("v = __shfl_sync(0xFFFFFFFF, v, 0, 12);", None, "width"),
@@ -380,6 +386,9 @@ def test_every_target_without_cuda_warps_is_covered():
         "vulkan",
         "wgsl",
         "slang",
+        "rust",
+        "opencl",
+        "mojo",
     }
 
 
@@ -419,12 +428,11 @@ def test_cuda_source_shuffle_is_emulated_for_the_dispatched_block(tmp_path, back
         assert wave not in generated
 
 
-def test_cuda_source_shuffle_without_a_block_size_is_refused(tmp_path):
+def test_cuda_source_shuffle_without_a_block_size_has_room_for_every_thread(tmp_path):
     path = tmp_path / "reduce.cu"
     path.write_text(CUDA_REDUCTION)
-    with pytest.raises(CudaWarpIntrinsicUnsupportedError) as raised:
-        crosstl.translate(str(path), backend="vulkan", format_output=False)
-    assert raised.value.reason_code == "workgroup-size"
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    assert "cgl_warp_exchange_0: array<i32, 1024>" in code
 
 
 def test_cuda_source_partial_mask_vote_is_refused_not_zeroed(tmp_path):
