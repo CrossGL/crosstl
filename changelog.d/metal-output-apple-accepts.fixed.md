@@ -6,7 +6,7 @@
 - Metal input: `Int<0>{}` added to a number is written as `0`. MLX's attention kernels got an initializer list there.
 - Metal input: a combined comparison of values of a template type, `all((at >= 0) & (at < size))`, stays a vector.
   It was computed on numbers, which fails for vectors.
-- Metal input: a call through a `visible_function_table` is refused. It was read as an array constructor.
+- Metal output: a call through a `visible_function_table` is refused. It was written as an aggregate of its arguments.
 - `erf(x * M_SQRT1_2_F)` on `half` and `bfloat` computes in `float`, the type of the constant.
 - GLSL output: `all`, `any` and `not` of comparisons that `&`, `|` or `^` combines take a boolean vector, not an
   integer one.

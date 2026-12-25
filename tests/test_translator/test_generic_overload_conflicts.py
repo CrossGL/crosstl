@@ -8,7 +8,7 @@ import re
 import pytest
 
 import crosstl
-from crosstl.backend.import_refusals import MetalImportRefused
+from crosstl.translator.semantics.function_table_calls import FunctionTableCallError
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 TARGETS = [target for target in VALUE_TARGETS if target != "rust"]
@@ -172,5 +172,5 @@ kernel void run(visible_function_table<HitFunction> table [[buffer(0)]], device 
 """,
         encoding="utf-8",
     )
-    with pytest.raises(MetalImportRefused, match="visible_function_table"):
+    with pytest.raises(FunctionTableCallError, match="signature"):
         crosstl.translate(str(path), "metal", format_output=False)

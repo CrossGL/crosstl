@@ -536,12 +536,6 @@ class MetalExpressionMixin:
                     self.generate_expression(arg, is_main) for arg in expr.args
                 )
                 return f"{constructor}({arguments})"
-        if isinstance(expr.callee, ArrayAccessNode):
-            table = str(self.expression_metal_type(expr.callee.array) or "")
-            if "visible_function_table" in table:
-                return self.refuse_import(
-                    f"call through {table}: CrossGL has no call of a function that the host puts in a table"
-                )
         callee = self.generate_postfix_operand(expr.callee, is_main)
         args = ", ".join(self.generate_expression(arg, is_main) for arg in expr.args)
         return f"{callee}({args})"

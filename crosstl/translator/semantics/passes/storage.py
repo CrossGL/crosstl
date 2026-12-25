@@ -19,6 +19,7 @@ from ..constant_buffer_values import wrap_constant_buffer_values
 from ..constant_reference_buffers import declare_constant_references_as_buffers
 from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
+from ..function_table_calls import refuse_function_table_calls
 from ..glsl_buffer_array_parameters import bind_buffer_array_parameters
 from ..member_array_arguments import pass_member_arrays_by_value
 from ..member_placements import refuse_unplaced_member_offsets
@@ -123,6 +124,7 @@ def run(program, report, entry_point=None) -> None:
     hoist_constant_reference_layouts(program, report.target)
     read_constant_block_bytes(program, report.target, report.source)
     refuse_unplaced_packed_members(program, report.target)
+    refuse_function_table_calls(program, report.target)
     hoist_array_constructors(program, report.target)
     copy_written_array_parameters(program, report.target)
     copy_written_stage_inputs(program, report.target)
