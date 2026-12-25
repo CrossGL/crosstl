@@ -317,7 +317,7 @@ def test_a_compute_shader_with_quads_takes_gradients(tmp_path):
     _accepted(tmp_path, code, "comp")
 
 
-def test_a_function_of_a_vertex_and_a_fragment_stage_suits_both(tmp_path):
+def test_the_vertex_and_the_fragment_stage_of_a_program_read_an_array(tmp_path):
     source = """
 Texture2D textures[4] : register(t0); SamplerState state : register(s0);
 struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; nointerpolation int k : TEXCOORD1; };
@@ -358,3 +358,26 @@ def test_a_compute_shader_reads_the_texture_of_each_invocation(tmp_path):
         assert struct.unpack("<4f", values.read()) == (10.0, 20.0, 30.0, 40.0)
     finally:
         context.release()
+
+
+def test_a_shared_function_samples_every_element_with_implicit_gradients(tmp_path):
+    source = """shader Shared {
+    sampler2D textures[4] @binding(1);
+    vec4 read(int k, vec2 uv) { return texture(textures[nonuniformEXT(k)], uv); }
+    struct Vertex { vec4 position @gl_Position; vec2 uv; flat int k; };
+    vertex {
+        Vertex main(vec2 uv @location(0), int k @location(1)) {
+            Vertex v;
+            v.position = read(k, uv);
+            v.uv = uv;
+            v.k = k;
+            return v;
+        }
+    }
+    fragment { vec4 main(Vertex v) @gl_FragColor { return read(v.k, v.uv); } }
+}
+"""
+    code = _translate(tmp_path, source, "cgl")
+    assert "dFdx" not in code and "= texture(textures[candidate], a1);" in code
+    for suffix in ("vert", "frag"):
+        _accepted(tmp_path, code, suffix)
