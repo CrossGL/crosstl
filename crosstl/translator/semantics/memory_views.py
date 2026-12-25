@@ -65,6 +65,7 @@ _SCALARS = {
     ("i", 16): "int16",
     ("u", 16): "uint16",
     ("f", 16): "float16",
+    ("bf", 16): "bfloat16",
     ("i", 64): "int64",
     ("u", 64): "uint64",
 }
@@ -78,6 +79,7 @@ _VECTORS = {
     ("i", 16): "i16vec",
     ("u", 16): "u16vec",
     ("f", 16): "f16vec",
+    ("bf", 16): "bfloat16vec",
     ("i", 64): "i64vec",
     ("u", 64): "u64vec",
 }
@@ -527,6 +529,8 @@ class ViewWords:
             return f"({part} != 0u)"
         if kind == "f":
             return f"float16(unpackHalf2x16({part}).x)"
+        if kind == "bf":  # The high half of a ``float``.
+            return f"bfloat16(asfloat({part} << 16u))"
         return f"{spelling(shape)}({part})"
 
     def _scalars(self, shape, offset, value):
@@ -556,6 +560,8 @@ class ViewWords:
             elif kind == "f":
                 packed = f"packHalf2x16(vec2(float({text}), 0.0))"
                 yield offset, 2, f"({packed} & 65535u)"
+            elif kind == "bf":
+                yield offset, 2, f"(asuint(float({text})) >> 16u)"
             else:
                 mask = (1 << bits) - 1
                 yield offset, bits // 8, f"(uint({text}) & {mask}u)"

@@ -566,6 +566,11 @@ class PointerLowering:
             index: self._argument_place(instance, kind, call.arguments[index])
             for index, kind in callee.kinds.items()
         }
+        for index, place in given.items():
+            pointee = callee.pointers.get(callee.parameters[index].name)
+            if place is not None and getattr(pointee, "name", None) == "void":
+                # C converts a pointer to any object to ``void*`` without a cast.
+                given[index] = self._converted_to(instance, place, pointee)
         bindings, types, places, holders = {}, {}, {}, {}
         for index, place in given.items():
             name, kind = callee.parameters[index].name, callee.kinds[index]
@@ -911,6 +916,10 @@ class PointerLowering:
         pointee = getattr(node.target_type, "pointee_type", None)
         if place is None or pointee is None:
             return None
+        return self._converted_to(instance, place, pointee)
+
+    def _converted_to(self, instance, place, pointee):
+        """``place`` as what a pointer to ``pointee`` points at."""
         if place.space == NULL:
             return null_place(pointee)
         if place.type is not None and self.types.same(place.type, pointee):

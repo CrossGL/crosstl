@@ -179,6 +179,9 @@ from crosstl.project.translation_checkpoint import (
     load_project_translation_checkpoint,
     project_translation_implementation_identity,
 )
+from crosstl.project.unused_template_callers import (
+    remove_unused_callers_of_dropped_templates,
+)
 from crosstl.project.workgroup_linearization import (
     linearize_compute_workgroups,
     linearized_workgroup_size,
@@ -16097,7 +16100,21 @@ def _metal_merge_template_binding(
     if existing is None:
         bindings[parameter] = normalized_value
         return True
-    return _metal_template_argument_binding_type(existing) == normalized_value
+    return _metal_same_template_binding(
+        _metal_template_argument_binding_type(existing), normalized_value
+    )
+
+
+def _metal_same_template_binding(first: str, second: str) -> bool:
+    """Whether two deduced types are one: ``int64_t`` and ``long`` name the same type, pointers to them too."""
+    if first == second:
+        return True
+    names = METAL_TEMPLATE_SCALAR_TYPE_ALIASES
+
+    def canonical(text: str) -> str:
+        return re.sub(r"(?<![\w:])\w+", lambda word: names.get(word[0], word[0]), text)
+
+    return canonical(first) == canonical(second)
 
 
 def _metal_template_scalar_type(type_text: str) -> str | None:
@@ -17873,13 +17890,19 @@ class _SpanLookup:
 _PlainTemplateHelperCallSite = Tuple[str, List[str], Tuple[int, int], List[str]]
 
 
+# ``::metal::simd_max(x)`` calls the library's function, also in a namespace that declares a template of that name.
+_GLOBAL_METAL_QUALIFIER = re.compile(r"(?<![\w>])::\s*metal\s*::\s*\Z")
+
+
 def _metal_template_reference_names(
     preprocessor: Any,
     source: str,
     template_names: set[str],
     excluded_spans: Sequence[tuple[int, int]],
     included_spans: Sequence[tuple[int, int]],
+    library_extensions: set[str],
 ) -> set[str]:
+    """``library_extensions``: templates that the program itself declares in ``::metal``."""
     references: set[str] = set()
     excluded = _SpanLookup(excluded_spans)
     for span_start, span_end in _SpanLookup(included_spans)._spans:
@@ -17935,7 +17958,14 @@ def _metal_template_reference_names(
                 j = angle_end + 1
                 while j < scan_end and source[j].isspace():
                     j += 1
-            if j < scan_end and source[j] == "(":
+            if (
+                j < scan_end
+                and source[j] == "("
+                and (
+                    ident in library_extensions
+                    or not _GLOBAL_METAL_QUALIFIER.search(source, max(0, i - 40), i)
+                )
+            ):
                 references.add(ident)
             i += consumed
     return references
@@ -17952,12 +17982,27 @@ def _reachable_metal_template_function_names(
         return set()
 
     template_names = {template.name for template in templates}
+    library_extensions = {
+        template.name for template in templates if template.namespace == "metal"
+    }
+    # The head of a function names no call: `float2 simd_sum(float2 x) {` declares an overload of a template.
+    body_starts = {
+        function.span: function.body_span[0]
+        for function in preprocessor._find_non_template_function_definitions(
+            source, list(template_spans)
+        )
+        if function.name in template_names
+    }
     required = _metal_template_reference_names(
         preprocessor,
         source,
         template_names,
         template_spans,
-        reachable_function_spans,
+        [
+            (body_starts.get(tuple(span), span[0]), span[1])
+            for span in reachable_function_spans
+        ],
+        library_extensions,
     )
     if not required:
         return set()
@@ -17977,6 +18022,7 @@ def _reachable_metal_template_function_names(
                 template_names,
                 template_spans,
                 [body_span],
+                library_extensions,
             )
             for child in children:
                 if child not in required:
@@ -23248,6 +23294,14 @@ def _project_template_materialization_for_artifact(
                 )
             )
             continue
+        if (
+            current_reachable_function_spans
+            and template.name not in reachable_template_names
+        ):
+            # Only code that no entry point reaches yet calls it, by a qualified name. A structure that is
+            # made concrete later may bring the call in, so the template stays until then.
+            deferred_constexpr_template_names.add(template.name)
+            continue
         remaining_template_unsupported.append(
             _unsupported_template_record(
                 name=template.name,
@@ -23419,6 +23473,9 @@ def _project_template_materialization_for_artifact(
     # can name a helper specialization nothing materialized (`get_twiddle<float>` in a dead `write_strided`).
     # Drop those members, as direct preprocessing does, before the residue scanners below.
     materialized = prune_unreferenced_specialization_members(preprocessor, materialized)
+    materialized = remove_unused_callers_of_dropped_templates(
+        preprocessor, materialized, source_template_function_names
+    )
 
     # Missing-argument records gathered before late member lowering are only
     # provisional.  Drop one when every reachable call for that helper was
