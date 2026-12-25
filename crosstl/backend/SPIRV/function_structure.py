@@ -26,6 +26,7 @@ _OPAQUE_KINDS = frozenset(
         "sampled_image",
         "runtime_array",
         "acceleration_structure",
+        "hit_object",
         "ray_query",
         "named_barrier",
     }

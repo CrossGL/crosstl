@@ -203,6 +203,8 @@ class MetalLocalDeclarationMixin:
         pending_reopened: List[Tuple[int, int, str, _MetalIntegralConstantBinding]] = []
         reopened_order = sequence_numbers()
 
+        program_scope = self._innermost_lexical_scope(lexical_scopes, 0, len(code))
+
         def record_pending_through(position: int) -> None:
             while pending_reopened and pending_reopened[0][0] <= position:
                 block_start, _order, reopened_name, reopened = heappop(pending_reopened)
@@ -242,9 +244,13 @@ class MetalLocalDeclarationMixin:
                 )
                 if auto_type is not None:
                     value_type_tokens = [auto_type]
+            # A constant of the program that an integral constant initializes is one itself ([expr.const]/5).
+            is_program_constant = (
+                "constant" in type_tokens and (scope_start, scope_end) == program_scope
+            )
             is_constexpr_integral = (
                 member.default is not None
-                and "constexpr" in type_tokens
+                and ("constexpr" in type_tokens or is_program_constant)
                 and len(value_type_tokens) == 1
                 and value_type_tokens[0] in self._METAL_INTEGRAL_SCALAR_TYPES
                 and not member.array_suffix

@@ -1,1 +1,0 @@
-- The integer dot products of GLSL (`dotEXT`, `dotPacked4x8EXT` and the saturating forms) and SPIR-V (`OpSDot` and the others) in every target.

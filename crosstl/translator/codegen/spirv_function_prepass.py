@@ -23,6 +23,7 @@ from .generic_function_utils import (
 )
 from .spirv_entry_interfaces import ray_storage_class
 from .spirv_generic_structs import generic_struct_instance_spelling
+from .spirv_hit_objects import is_hit_object_type_name
 from .spirv_image_texels import image_load_in_context
 from .spirv_ray_locations import ray_variable_location
 from .spirv_storage_subscripts import reads_storage_buffer_element
@@ -797,6 +798,7 @@ class SpirvFunctionPrepassMixin:
             type_name.startswith("&")
             or type_name.endswith("&")
             or self.is_ray_query_type_name(type_name)
+            or is_hit_object_type_name(type_name)
         )
 
     def function_parameter_requires_pointer_alias(self, param) -> bool:

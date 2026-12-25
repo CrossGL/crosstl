@@ -660,12 +660,14 @@ class VulkanLayoutMixin:
             opcode,
             operands,
             self.spirv_type_name(operands[0], types),
-            lambda operand: (
-                None
-                if operand in self.spirv_module_spec_constants
-                else self.spirv_cooperative_matrix_static_dimension(operand, constants)
-            ),
+            lambda operand: self.spirv_cooperative_size(operand, constants),
         )
+
+    def spirv_cooperative_size(self, operand, constants):
+        """The number that sizes a cooperative type, or ``None`` where a specialization constant gives it."""
+        if operand in self.spirv_module_spec_constants:
+            return None
+        return self.spirv_cooperative_matrix_static_dimension(operand, constants)
 
     def spirv_cooperative_matrix_length(self, type_id, types, constants):
         type_info = types.get(type_id, {})

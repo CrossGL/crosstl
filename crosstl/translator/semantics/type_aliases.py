@@ -127,13 +127,15 @@ def type_constructor_name(type_value):
     """The CrossGL name a constructor call of ``type_value`` takes (``float``, ``vec3``, ``Pair``, ``float[4]``).
 
     Returns ``None`` for a type CrossGL constructs under no plain name: a pointer, a reference, a function type or
-    a type with generic arguments.
+    a type with generic arguments, except a matrix (``matrix<bfloat,4,4>``).
     """
     if isinstance(type_value, str):
         return type_value.strip() or None
     if isinstance(type_value, A.PrimitiveType):
         return type_value.name
     if isinstance(type_value, A.NamedType):
+        if type_value.name == "matrix" and len(type_value.generic_args) == 3:
+            return matrix_type_text(type_value)
         return None if type_value.generic_args else type_value.name
     if isinstance(type_value, A.VectorType):
         element = _scalar_name(type_value.element_type)
@@ -156,6 +158,15 @@ def type_constructor_name(type_value):
             return None
         return f"{element}[{size}]"
     return None
+
+
+def matrix_type_text(type_value):
+    """``matrix<bfloat,4,4>``, a matrix type that CrossGL has no name for."""
+    arguments = (
+        argument.value if isinstance(argument, A.LiteralNode) else argument.name
+        for argument in type_value.generic_args
+    )
+    return f"matrix<{','.join(map(str, arguments))}>"
 
 
 def _scalar_name(type_value):

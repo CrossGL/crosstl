@@ -5,6 +5,7 @@ abbreviate ``OpConstantComposite`` and ``OpSpecConstantComposite`` the same way.
 constituents as its type has. A cooperative matrix is made of one value already.
 """
 
+from .cooperative_vector_import import VECTOR_TYPES
 from .ray_tracing_import import SpirvInstructionUnsupportedError
 
 __all__ = ["expand_replicated_composites"]
@@ -42,7 +43,7 @@ def _constituents(opcode, type_id, defined):
         return len(operands)
     if kind in ("OpTypeVector", "OpTypeMatrix"):
         return int(operands[1])
-    if kind == "OpTypeArray":
+    if kind == "OpTypeArray" or kind in VECTOR_TYPES:
         length, value = defined.get(operands[1], (None, ()))
         if length == "OpConstant":
             return int(value[1])

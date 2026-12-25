@@ -1,1 +1,0 @@
-CUDA, HIP, Mojo and Rust output writes enumerations with data as structures, and declares the ones that only a specialized generic function returns. OpenCL C output knows the type of a variable that such a function initializes.

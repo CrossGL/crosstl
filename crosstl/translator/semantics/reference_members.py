@@ -10,14 +10,14 @@ reads and writes the first element of that buffer. The targets without reference
 structure, which put data where the host has an address and lost what the shader wrote.
 
 :func:`point_reference_members` declares each such member as the pointer it is encoded as, and every use of it as the
-pointer's element 0, so that every later pass and generator treats both spellings alike. Metal output keeps the
+pointer's element 0, and builds such a structure from the address of what its member refers to, so that every later pass and generator treats both spellings alike. Metal output keeps the
 reference.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
-from .hub_types import iter_structs
+from .hub_types import call_name, element_type_node, iter_structs
 from .rewrite import child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker
 
@@ -37,10 +37,13 @@ def _space(member, reference):
 
 
 def _point(program):
-    """Declare the members that refer to device memory as pointers; returns ``[(name, type)]`` of them."""
-    pointed = []
+    """Declare the members that refer to device memory as pointers.
+
+    Returns ``[(name, type)]`` of them, and their positions in the structures that have any.
+    """
+    pointed, positions = [], {}
     for struct in iter_structs(program):
-        for member in getattr(struct, "members", None) or []:
+        for position, member in enumerate(getattr(struct, "members", None) or []):
             reference = getattr(member, "member_type", None)
             if not isinstance(reference, A.ReferenceType):
                 continue
@@ -52,7 +55,8 @@ def _point(program):
                 reference.referenced_type, is_mutable=True, address_space=space
             )
             pointed.append((member.name, member.member_type))
-    return pointed
+            positions.setdefault(struct.name, set()).add(position)
+    return pointed, positions
 
 
 class _FirstElements(ScopedWalker):
@@ -60,8 +64,9 @@ class _FirstElements(ScopedWalker):
 
     infers_locals = True
 
-    def __init__(self, program, pointed):
+    def __init__(self, program, pointed, positions):
         super().__init__(program)
+        self.positions = positions
         self.types = {id(declared) for _name, declared in pointed}
         others = {
             name
@@ -81,6 +86,14 @@ class _FirstElements(ScopedWalker):
                 )
                 element.source_location = getattr(child, "source_location", None)
                 set_child(node, field, key, element)
+        if isinstance(node, A.FunctionCallNode):
+            # A structure is built with what the member refers to, whose address the pointer holds.
+            for position in self.positions.get(call_name(node), ()):
+                if position < len(node.arguments or []):
+                    referred = node.arguments[position]
+                    if element_type_node(self.scope.node_type(referred)) is None:
+                        address = A.UnaryOpNode("&", referred)
+                        set_child(node, "arguments", position, address)
 
     def declare(self, node):
         self.visit(node)
@@ -99,7 +112,7 @@ def point_reference_members(program, target) -> bool:
     """Read the references to device memory in structures as pointers; returns whether there were any."""
     if str(target or "").lower() in _KEEPING or not isinstance(program, A.ShaderNode):
         return False
-    pointed = _point(program)
+    pointed, positions = _point(program)
     if pointed:
-        _FirstElements(program, pointed).run_program()
+        _FirstElements(program, pointed, positions).run_program()
     return bool(pointed)
