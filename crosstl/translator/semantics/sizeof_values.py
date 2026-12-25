@@ -20,7 +20,8 @@ their member layout is the target's.
 Other types are refused with :class:`SizeofUnsupportedError`. ``metal_sizeof`` is ``sizeof`` with MSL's layout
 (MSL specification, tables 2.2 to 2.4), which the Metal importer emits for the operands it cannot size itself because
 they name a template parameter: ``bool`` is one byte, a 3-component vector has the size of four components, and a
-``floatCxR`` or ``halfCxR`` matrix is ``C`` columns of ``R``-component vectors. Its structures are still refused.
+``floatCxR`` or ``halfCxR`` matrix is ``C`` columns of ``R``-component vectors. A structure of the program has the size
+that MSL's alignment rules give its members.
 
 This pass replaces each foldable call with an ``int`` literal. A value operand whose type involves an enclosing
 generic function's type parameter is rewritten to name that type, so the Metal, HLSL and GLSL generators fold it
@@ -333,6 +334,9 @@ class _Folder:
         self.aliases = ProgramTypeAliases(program)
         self.constants = {}
         self.generic_names = []
+        self.views = (
+            None  # The layouts of the program's structures, once one is asked for.
+        )
         self.folded = 0
 
     def run(self):
@@ -480,9 +484,27 @@ class _Folder:
         except SizeofUnsupportedError:
             if native:
                 return call
-            raise
+            size = self.structure_bytes(type_value) if layout == "metal" else None
+            if size is None:
+                raise
         self.folded += 1
         return A.LiteralNode(size, A.PrimitiveType("int"))
+
+    def structure_bytes(self, type_value):
+        """The size that MSL gives a structure of the program, or ``None`` for another type."""
+        # Imported here because the layouts of structures are built on the sizes in this module.
+        from .memory_views import ViewWords, _ViewError
+
+        if self.aliases is not None:
+            type_value = self.aliases.resolve_type(type_value)
+        if not isinstance(type_value, (A.NamedType, A.ArrayType)):
+            return None
+        if self.views is None:
+            self.views = ViewWords(self.program, "metal")
+        try:
+            return self.views.stride(self.views.shape(type_value))
+        except _ViewError:
+            return None
 
 
 def fold_sizeof_values(program, target) -> int:
