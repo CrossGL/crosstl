@@ -924,9 +924,7 @@ class SlangTextureSamplingMixin:
         if mapped_type in {"half", "float", "double"}:
             return None
 
-        return (
-            f"compare reference must be scalar half, float or double, got {mapped_type}"
-        )
+        return f"compare reference must be scalar float or double, got {mapped_type}"
 
     def texture_offset_type_unsupported_reason(self, offset, array_element=False):
         type_name = self.type_name_string(self.expression_result_type(offset))

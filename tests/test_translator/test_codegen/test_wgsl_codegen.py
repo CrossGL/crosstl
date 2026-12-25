@@ -1407,9 +1407,9 @@ def test_wgsl_codegen_declares_unused_storage_images_with_write_access():
     assert "outputImage: texture_storage_2d<rgba8unorm, write>;" in generated
 
 
-def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
+def test_wgsl_codegen_declares_storage_images_no_helper_uses_with_write_access():
     shader = """
-    shader WGSLStorageImageMissingAccess {
+    shader WGSLStorageImageUnusedByHelper {
         image2D outputImage @binding(2) @rgba8;
         void keep(image2D passed) {
             return;
@@ -1422,15 +1422,11 @@ def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
     }
     """
 
-    with pytest.raises(
-        ValueError,
-        match=(
-            r"WGSL target requires storage image resource outputImage to declare "
-            r"an access mode \(@readonly, @writeonly, or @readwrite\) or use it "
-            r"in imageLoad/imageStore so access can be inferred"
-        ),
-    ):
-        WGSLCodeGen().generate(parse_shader(shader))
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    # Nothing reads or writes the image, so the write access of an unused one fits.
+    assert "outputImage: texture_storage_2d<rgba8unorm, write>;" in generated
+    assert "fn keep_outputImage()" in generated
 
 
 def test_wgsl_codegen_translates_complex_shader_storage_image_contract():

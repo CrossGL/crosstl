@@ -119,6 +119,15 @@ the output names the extension of wgpu (naga) that has them, such as ``enable wg
 naga traces rays with hit group offset, stride and miss shader 0 only, and has no
 intersection or callable shaders; other uses are refused. Such a module needs the matching wgpu feature and does not run in a browser.
 
+Fixed samplers
+--------------
+
+A sampler whose state the shader fixes, such as Metal's ``constexpr sampler``,
+is bound by the host, because WGSL declares no sampler with a state of its own.
+The ``// crosstl-fixed-samplers:`` header lists the name, the binding and the
+state of each one. WebGPU has no border addressing: reads of mipmap level 0
+with ``clamp_to_zero`` or ``clamp_to_border`` become texel fetches.
+
 Implementation Notes
 --------------------
 
