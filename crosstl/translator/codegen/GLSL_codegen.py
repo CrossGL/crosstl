@@ -72,7 +72,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .assignment_values import assignment_value_expression
-from .ast_walk import walk_ast_values
+from .ast_walk import WalkedProgram, walk_ast_values
 from .builtin_result_types import GLSL_FAMILY, component_access_type
 from .call_effects import builtin_argument_write_indices
 from .comma_expressions import (
@@ -174,6 +174,7 @@ from .glsl_stage_output_values import (
 )
 from .glsl_target_builtins import OPENGL_UNAVAILABLE_BUILTINS
 from .glsl_union_storage import UnionStorage
+from .glsl_version_choices import begin_version_choices
 from .glsl_version_floor import (
     glsl_implicit_literal_conversion,
     glsl_version_reaches,
@@ -2881,6 +2882,7 @@ class GLSLCodeGen(
                 self.walk_ast,
                 self.map_operator,
             )
+        self.glsl_lowered_program = WalkedProgram(ast)
         target_stage = requested_stage_name(target_stage)
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
             ast, target_stage
@@ -3421,8 +3423,7 @@ class GLSLCodeGen(
         self.enforce_concrete_glsl_types = True
         code = ""
         version_line, extra_lines = glsl_source_directives(self, ast, target_stage)
-        self.glsl_raised_version_line = None
-        self.glsl_emission_requirements = []
+        begin_version_choices(self, version_line)
         self.glsl_descriptor_binding_macro_used = False
         self.glsl_spirv_location_macro_used = False
         self.current_glsl_version_line = version_line

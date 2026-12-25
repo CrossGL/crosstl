@@ -1,0 +1,1 @@
+GLSL output is written once where it was written again for every rise of its `#version` line, unless the higher version changes a form in it. Together with the shorter walks over the program, llama.cpp's softmax kernels translate in 9 seconds instead of 27.

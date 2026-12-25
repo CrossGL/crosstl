@@ -85,6 +85,7 @@ from .glsl_string_literals import string_literal_reasons
 from .glsl_target_builtins import unavailable_builtin_reasons
 from .glsl_tessellation_modes import program_control_sources
 from .glsl_untyped_globals import infer_untyped_global_types
+from .glsl_version_choices import raise_changes_forms
 from .glsl_view_index import lower_view_index
 from .glsl_vulkan_binding_classes import with_distinct_vulkan_bindings
 from .loop_induction import (
@@ -1255,8 +1256,8 @@ class OpenGLProgramStructureMixin:
         """Render the program at the lowest ``#version`` its constructs need.
 
         Emission decides some forms from the version (``layout(binding)``, variable gather offsets), so a program
-        whose first rendering raised the version line is rendered again starting from the raised line, with only
-        the refusals of that final rendering.
+        whose first rendering raised the version line past such a decision is rendered again starting from the
+        raised line, with only the refusals of that final rendering.
         """
         recorded = list(self.refusals.reasons)
         self.glsl_required_version_line = None
@@ -1266,7 +1267,14 @@ class OpenGLProgramStructureMixin:
             code = self.render_program(ast, target_stage)
             for _ in range(self.GLSL_VERSION_RESOLUTION_PASSES - 1):
                 raised = getattr(self, "glsl_raised_version_line", None)
-                if raised is None:
+                if raised is None or (
+                    self.refusals.reasons == recorded
+                    and not raise_changes_forms(
+                        self,
+                        self.glsl_version_number(self.glsl_first_version_line),
+                        self.glsl_version_number(raised),
+                    )
+                ):
                     break
                 self.refusals.reasons = list(recorded)
                 self.glsl_required_version_line = raised
@@ -1274,6 +1282,7 @@ class OpenGLProgramStructureMixin:
             return code
         finally:
             self.glsl_required_version_line = None
+            self.glsl_lowered_program = None
 
     def render_program(self, ast, target_stage=None):
         region = codegen_dispatch_region(
@@ -1358,6 +1367,8 @@ class OpenGLProgramStructureMixin:
         while True:
             reset_glsl_call_helpers(self)
             self.float_atomic_storage.restart()
+            # The attempt sets this once its passes have changed the program for the last time.
+            self.glsl_lowered_program = None
             code = self._generate_program_attempt(ast, target_stage, early_exits)
             if reserve_called_builtins(self, code):
                 continue
