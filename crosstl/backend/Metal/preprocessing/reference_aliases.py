@@ -24,7 +24,7 @@ from ..forwarding_reference_accessors import (
 from ..function_parameter_lists import parameter_list_start
 from ..method_arity import named_parameter_arguments
 from ..reference_alias_arguments import call_argument_designates
-from ..text_scanners import declares_function
+from ..text_scanners import call_name_start, declares_function
 from .support import (
     IDENTIFIER_RE,
     LEXICAL_SCOPE_CACHE_LIMIT,
@@ -913,11 +913,11 @@ class MetalReferenceAliasMixin:
                 return
             cursor += consumed
 
-        suffix = code[cursor:].lstrip()
-        call_start = code.rfind(method.name, 0, arg_open)
-        if call_start < 0:
-            call_start = arg_open
-        prefix = code[:call_start].rstrip()
+        while cursor < len(code) and code[cursor].isspace():
+            cursor += 1
+        suffix = code[cursor : cursor + 4]
+        call_start = call_name_start(code, method.name, arg_open)
+        prefix = code[max(0, call_start - 256) : call_start].rstrip()
         writes_result = suffix.startswith(("++", "--")) or bool(
             re.match(r"^(?:(?:<<|>>|[+\-*/%&|^])?=)(?!=)", suffix)
         )
@@ -977,9 +977,7 @@ class MetalReferenceAliasMixin:
             )
         arguments = code[arg_open + 1 : arg_close].strip()
         signature = f"{owner}::{method.name}({arguments})"
-        call_start = code.rfind(method.name, 0, arg_open)
-        if call_start < 0:
-            call_start = arg_open
+        call_start = call_name_start(code, method.name, arg_open)
         # Most calls return values, and the location costs a count over the whole unit, so it is computed only
         # once the call is known to be refused.
         self._reject_selected_reference_return(

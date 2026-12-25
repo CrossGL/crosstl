@@ -15,6 +15,7 @@ from typing import (
 from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_TYPES
 from ..overload_ranking import shared_template_parameter_positions
 from ..reference_binding import argument_binds_parameter
+from ..source_analysis_cache import memoized
 from .member_typedef_receivers import member_typedef_target, names_library_template
 from .qualified_receivers import qualified_struct_receiver
 from .support import (
@@ -28,6 +29,11 @@ from .support import (
     _MetalStructDefinition,
     _MetalStructMethod,
     _MetalTypeAliasBinding,
+)
+
+_TYPE_ALIAS_DECLARATION_RE = re.compile(
+    r"\busing\s+(?P<using_name>[A-Za-z_]\w*)\s*=\s*(?P<using>[^;{}]+?)\s*;"
+    r"|\btypedef\s+(?P<typedef>[^;{}]+?)\s+(?P<typedef_name>[A-Za-z_]\w*)\s*;"
 )
 
 
@@ -177,21 +183,38 @@ class MetalReceiverMethodMixin:
             return True
         if IDENTIFIER_RE.fullmatch(alias) is None:
             return False
-        escaped = re.escape(alias)
-        pattern = re.compile(
-            rf"\busing\s+{escaped}\s*=\s*(?P<using>[^;{{}}]+?)\s*;"
-            rf"|\btypedef\s+(?P<typedef>[^;{{}}]+?)\s+{escaped}\s*;",
-            re.DOTALL,
-        )
-        ignored_spans = self._find_comment_and_literal_spans(code)
         target = None
-        for match in pattern.finditer(code, 0, receiver_declaration.type_position):
-            if self._containing_span(match.start(), ignored_spans) is not None:
-                continue
-            target = match.group("using") or match.group("typedef")
+        declarations = memoized(
+            self._source_analysis(code).values,
+            "type_alias_declarations",
+            lambda: self._scan_type_alias_declarations(code),
+        )
+        for end, spelling in declarations.get(alias, ()):
+            if end > receiver_declaration.type_position:
+                break
+            target = spelling
         return target is not None and names_library_template(
             target.strip(), METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATE_RE
         )
+
+    def _scan_type_alias_declarations(
+        self, code: str
+    ) -> Dict[str, List[Tuple[int, str]]]:
+        """The end and the target of each ``using`` or ``typedef`` declaration in ``code``, in order, by alias name."""
+        ignored_spans = self._find_comment_and_literal_spans(code)
+        declarations: Dict[str, List[Tuple[int, str]]] = {}
+        match = _TYPE_ALIAS_DECLARATION_RE.search(code)
+        while match is not None:
+            position = match.end()
+            if self._containing_span(match.start(), ignored_spans) is None:
+                name = match.group("using_name") or match.group("typedef_name")
+                target = match.group("using") or match.group("typedef")
+                declarations.setdefault(name, []).append((match.end(), target))
+            else:
+                # A word of a comment. A declaration can follow before the next semicolon.
+                position = match.start() + 1
+            match = _TYPE_ALIAS_DECLARATION_RE.search(code, position)
+        return declarations
 
     def _builtin_member_receiver_template_references(
         self, code: str
