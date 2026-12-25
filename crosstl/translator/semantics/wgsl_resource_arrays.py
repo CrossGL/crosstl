@@ -47,6 +47,7 @@ from .webgl_sampler_arrays import (
 
 __all__ = [
     "ARRAY_BASE",
+    "ArrayElementCalls",
     "ResourceArrayIndexError",
     "declare_entry_parameters",
     "lower_buffer_arrays",
@@ -135,8 +136,10 @@ class _Marks(ScopedWalker):
                 set_child(node, field, key, child.arguments[0])
 
 
-class _Calls(ElementCalls):
+class ArrayElementCalls(ElementCalls):
     """The calls that read an element chosen at run time, each moved to a function."""
+
+    mark = "wgsl_resource_arrays"
 
     def __init__(self, program):
         super().__init__(program)
@@ -180,18 +183,18 @@ class _Calls(ElementCalls):
         return super().selection(name, node, position, size, result, parameters, inner)
 
     def element_call(self, node, position, inner, element):
-        """The call ``node`` with element number ``element`` of the array."""
+        """The call ``node`` with element ``element`` of the array, a number or an expression."""
+        if isinstance(element, int):
+            element = A.LiteralNode(element, A.PrimitiveType("int"))
         called = clone(node)
         called.arguments = called.args = [clone(argument) for argument in inner]
-        called.arguments[position] = A.ArrayAccessNode(
-            clone(inner[position]), A.LiteralNode(element, A.PrimitiveType("int"))
-        )
+        called.arguments[position] = A.ArrayAccessNode(clone(inner[position]), element)
         return called
 
     def function(self, source, calls):
         """The function ``source``, whose calls ``cgl_element(N)`` stand for ``calls[N]``."""
         function = clone(parsed_function(source))
-        function.annotations[HELPER_MARK] = "wgsl_resource_arrays"
+        function.annotations[HELPER_MARK] = self.mark
         for parent in list(function.body.walk()):
             for field, key, child in _children(parent):
                 if (
@@ -241,6 +244,9 @@ class _Calls(ElementCalls):
         rest = inner[place + 1 :]
         if lanes is None or len(rest) not in (offsets, offsets + 1):
             self.refuse(node)
+            return self.every_element(
+                name, node, position, size, result, parameters, inner
+            )
         if "array" in str(array_type.element_type.name).lower():
             lanes -= 1
         kind = "float" if lanes == 1 else f"vec{lanes}"
@@ -257,15 +263,10 @@ class _Calls(ElementCalls):
             bias = rest[-1]
             spelled = getattr(bias, "name", None) or str(getattr(bias, "value", ""))
             scale = f" * exp2(float({spelled}))"
-        cases = "\n".join(
-            f"if (element == {element}) {{ return cgl_element({element}); }}"
-            for element in range(1, size)
-        )
-        source = (
-            f"{result} {name}({', '.join(parameters)}) {{\n"
-            f"{kind} across = dFdx({part}){scale};\n{kind} down = dFdy({part}){scale};\n"
-            f"{cases}\nreturn cgl_element(0);\n}}"
-        )
+        before = [
+            f"{kind} across = dFdx({part}){scale};",
+            f"{kind} down = dFdy({part}){scale};",
+        ]
         operands = [
             *inner[: place + 1],
             A.IdentifierNode("across"),
@@ -276,12 +277,30 @@ class _Calls(ElementCalls):
         sampled.function = sampled.name = A.IdentifierNode(
             _GRADIENT_FORMS[call_name(node)]
         )
+        return self.with_gradients(
+            name,
+            node,
+            position,
+            size,
+            result,
+            parameters,
+            inner,
+            before,
+            (sampled, position, operands),
+        )
+
+    def with_gradients(
+        self, name, node, position, size, result, parameters, inner, before, call
+    ):
+        """The function that declares the gradients, ``before``, and makes ``call`` with one element."""
+        cases = "\n".join(
+            f"if (element == {element}) {{ return cgl_element({element}); }}"
+            for element in range(1, size)
+        )
+        lines = "\n".join([*before, cases, "return cgl_element(0);"])
         return self.function(
-            source,
-            [
-                self.element_call(sampled, position, operands, item)
-                for item in range(size)
-            ],
+            f"{result} {name}({', '.join(parameters)}) {{\n{lines}\n}}",
+            [self.element_call(*call, item) for item in range(size)],
         )
 
 
@@ -455,7 +474,7 @@ def lower_resource_arrays(program, target) -> None:
     ):
         return
     _Marks(program).run_program()
-    calls = _Calls(program)
+    calls = ArrayElementCalls(program)
     calls.run_program()
     done = 0
     while len(calls.added) > done:

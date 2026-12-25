@@ -3,7 +3,11 @@
 import re
 
 from ..ast import (
+    BinaryOpNode,
+    IdentifierNode,
+    LiteralNode,
     MemberAccessNode,
+    PrimitiveType,
 )
 from ..refusals import (
     MojoRefusal,
@@ -132,6 +136,14 @@ class MojoCallExpressionMixin:
                 self.mojo_identifier(func_name) if func_name is not None else callee
             )
             return f"{call_name}({args})"
+
+        if func_name == "assert" and len(expr.args) == 1:
+            condition = expr.args[0]
+            if self.expression_result_type(condition) != "bool":
+                condition = BinaryOpNode(
+                    condition, "!=", LiteralNode(0, PrimitiveType("int"))
+                )
+            return f'debug_assert[assert_mode="safe"]({self.generate_expression(condition)})'
 
         reduction = self.generate_boolean_vector_reduction(func_name, expr.args)
         if reduction is not None:
@@ -311,6 +323,16 @@ class MojoCallExpressionMixin:
             return self.generate_struct_function_constructor_call(
                 expr, func_name, target_context, target_type
             )
+
+        if (
+            func_name == "sign"
+            and len(expr.args) == 1
+            and isinstance(expr.args[0], IdentifierNode)
+            and not self.is_user_defined_function(func_name)
+        ):
+            # The helper that rounds halfway cases away from zero, added after the other built-ins were defined.
+            value = self.generate_expression(expr.args[0])
+            return f"(1.0 if {value} > 0.0 else (-1.0 if {value} < 0.0 else 0.0))"
 
         args = ", ".join(self.generate_expression(arg) for arg in expr.args)
         if func_name is None or func_name in self.called_math_helpers:

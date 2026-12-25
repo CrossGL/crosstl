@@ -303,6 +303,8 @@ def element_type_node(node):
         return node.pointee_type
     if isinstance(node, A.ReferenceType):
         return element_type_node(node.referenced_type)
+    if _is_pointer(node):
+        return node.generic_args[0]
     if (
         isinstance(node, A.NamedType)
         and node.name in _BUFFER_WRAPPERS
@@ -315,7 +317,15 @@ def element_type_node(node):
 def _is_pointer(node) -> bool:
     if isinstance(node, A.ReferenceType):
         return _is_pointer(node.referenced_type)
-    return isinstance(node, A.PointerType)
+    if isinstance(node, A.PointerType):
+        return True
+    # ``ptr<T>``, as CrossGL's own function parameters spell it.
+    return (
+        isinstance(node, A.NamedType)
+        and node.name == "ptr"
+        and len(node.generic_args or ()) == 1
+        and isinstance(node.generic_args[0], A.TypeNode)
+    )
 
 
 def _struct_name(node):
@@ -772,6 +782,7 @@ def is_pure_callee(name: str) -> bool:
         or name in ("ldexp", "ilogb", "doubleBitsToLong", "longBitsToDouble")
         or name in ("asuint16", "asint16", "asfloat16")
         or name in ("packDouble2x32", "unpackDouble2x32")
+        or name in ("NonUniformResourceIndex", "nonuniformEXT")
     )
 
 

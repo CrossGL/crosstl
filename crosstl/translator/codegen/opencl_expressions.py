@@ -12,8 +12,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from .. import ast as A
+from ..float_limit_constants import FLOAT_LIMIT_CONSTANTS
 from ..semantics.hub_types import type_from_name
 from ..semantics.rewrite import is_pure
+from ..standard_constants import standard_math_constant
 from .generic_pointer_spaces import is_null_pointer
 from .opencl_builtins import (
     WORK_ITEM_VALUES,
@@ -26,7 +28,7 @@ from .opencl_builtins import (
 from .opencl_layouts import flat_element, pack, slot_element, unpack
 from .opencl_matrices import matrix_from_name
 from .opencl_refusals import refuse
-from .opencl_types import BOOL, NULL, CLType, convert_type, lane, spell
+from .opencl_types import BOOL, FLOAT, NULL, CLType, convert_type, lane, spell
 
 __all__ = ["Symbol", "OpenCLExpressionMixin"]
 
@@ -219,6 +221,12 @@ class OpenCLExpressionMixin:
         enumerator = self.enumerator(name)
         if enumerator is not None:
             return enumerator
+        if name in FLOAT_LIMIT_CONSTANTS:
+            # OpenCL C 3.0 section 6.15.2 defines the macros of the same names.
+            return name, FLOAT
+        constant = standard_math_constant(name)
+        if constant is not None and constant.scalar_type == "float":
+            return f"{constant.decimal}f", FLOAT
         if is_null_pointer(node):
             return "NULL", NULL
         refuse(f"identifier: '{node.name}' is not declared for OpenCL C")

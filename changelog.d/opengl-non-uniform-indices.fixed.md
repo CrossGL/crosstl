@@ -1,0 +1,1 @@
+GLSL output with non-uniform resource indices compiles in OpenGL again: `GL_EXT_nonuniform_qualifier` is asked for under Vulkan alone. A texture or image that such an index selects is now the one of each invocation in OpenGL, where drivers read one element for a whole group.

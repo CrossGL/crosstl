@@ -6,7 +6,6 @@ from ..ast import (
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
-    MemberAccessNode,
     PrimitiveType,
     RangeNode,
     ReferenceType,
@@ -329,14 +328,7 @@ class OpenGLCompoundStatementMixin:
         }
         if is_postfix and self.current_discarded_expression is not expression:
             narrow = self.glsl_narrow_integer_contract(expected_type)
-            owner = expression.operand
-            while isinstance(owner, MemberAccessNode):
-                owner = owner.object_expr
-            if (
-                narrow is None
-                or narrow["bits"] != 8
-                or not isinstance(owner, (IdentifierNode, VariableNode))
-            ):
+            if narrow is None or not self.glsl_stable_update_target(expression.operand):
                 self.glsl_scalar_conversion_error(
                     expression,
                     expected_type,

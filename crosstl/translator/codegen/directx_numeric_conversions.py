@@ -34,6 +34,7 @@ from .directx_values import (
     DirectXContextualConversionError,
     DirectXRecursiveFunctionError,
 )
+from .hlsl_byte_elements import hlsl_byte_element_update
 from .hlsl_pointer_comparisons import refuse_hlsl_pointer_truth_value
 
 
@@ -1020,6 +1021,9 @@ class DirectXNumericConversionMixin:
         while isinstance(owner, MemberAccessNode):
             owner = owner.object_expr
         if not isinstance(owner, (IdentifierNode, VariableNode)):
+            stored = hlsl_byte_element_update(self, node, target, operator, value)
+            if stored is not None:
+                return stored
             raise DirectXContextualConversionError(
                 "DirectX byte updates require a stable variable or field",
                 source_type=value_type,

@@ -21,6 +21,7 @@ from ..lod_queries import write_lod_queries
 from ..multisample_offsets import add_multisample_offsets
 from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
+from ..opengl_nonuniform_elements import select_nonuniform_elements
 from ..runtime_array_lengths import declare_runtime_array_lengths
 from ..sampler_states import legalize_sampler_states
 from ..shader_records import refuse_shader_record_buffers
@@ -33,6 +34,7 @@ from ..texture_operands import check_texture_operands
 from ..texture_residency import declare_hlsl_residency_status, refuse_texture_residency
 from ..webgl_gathers import lower_webgl_gathers
 from ..webgl_sampler_arrays import select_sampler_array_elements
+from ..webgl_unsized_arrays import size_webgl_texture_arrays
 from ..wgsl_resource_arrays import lower_resource_arrays
 
 __all__ = ["run"]
@@ -70,7 +72,9 @@ def run(program, report, entry_point=None) -> None:
         legalize_texel_offsets(program, report.target)
     legalize_implicit_lod(program, report.target)
     lower_webgl_gathers(program, report.target)
+    size_webgl_texture_arrays(program, report.target)
     select_sampler_array_elements(program, report.target)
+    select_nonuniform_elements(program, report.target)
     select_block_array_elements(program, report.target)
     write_lod_queries(program, report.target)
     lower_resource_arrays(program, report.target)
