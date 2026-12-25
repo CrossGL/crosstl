@@ -421,6 +421,15 @@ class RustCallableMixin:
             temp_bindings,
         )
 
+    def generate_zero_structure(self, func_name, args):
+        """``S()``, the structure with every member zero, or ``None`` for another call."""
+        if args or self.is_user_defined_function(func_name):
+            return None
+        type_name = self.normalize_turbofish_type_name(func_name)
+        if type_name not in self.struct_member_types:
+            return None
+        return f"{self.rust_constructor_path(self.map_type(type_name))}::default()"
+
     def generate_struct_new_call_with_typed_args(self, func_name, args):
         type_name = self.struct_constructor_call_type_name(func_name)
         if type_name is None:

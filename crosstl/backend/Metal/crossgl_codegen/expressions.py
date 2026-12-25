@@ -394,6 +394,9 @@ class MetalExpressionMixin:
         wrapper_arguments = self.generate_storage_wrapper_call_arguments(
             materialized_name, expr, is_main
         )
+        wrapper_arguments |= self.generate_braced_call_arguments(
+            materialized_name, expr, is_main
+        )
         if self.binary16_widening_profile is not None:
             selected = self.selected_metal_callable(expr)
             if selected is None:

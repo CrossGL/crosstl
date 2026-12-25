@@ -715,7 +715,8 @@ class SpirvBuiltinCallMixin:
             else:
                 constructor_args.append(self.default_value_for_type(member_type))
 
-        if len(args) < len(members):
+        # ``S()`` is the structure with every member zero.
+        if args and len(args) < len(members):
             self.refuse_lowering(
                 f"Constructor {struct_name} expected {len(members)} "
                 f"members but got {len(args)}"

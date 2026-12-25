@@ -63,6 +63,7 @@ from crosstl.backend.Metal.function_specialization import (
     _normalize_metal_type_text,
     _strip_metal_attribute_blocks,
     _template_parameter_values_from_arguments,
+    function_body_start,
     unique_specialization_identifier,
 )
 from crosstl.backend.Metal.integral_constant_tags import (
@@ -14521,8 +14522,8 @@ def _is_metal_variadic_template(template: Any) -> bool:
 
 
 def _metal_template_header(template: Any) -> str:
-    body_start = template.source.find("{")
-    return template.source if body_start == -1 else template.source[:body_start]
+    source = template.source
+    return source[: function_body_start(source)]
 
 
 def _metal_template_returns_void(template: Any) -> bool:
@@ -14653,8 +14654,8 @@ def _plain_template_function_call_names(
     template: Any,
     template_names: set[str],
 ) -> set[str]:
-    body_start = template.source.find("{")
-    if body_start == -1:
+    body_start = function_body_start(template.source)
+    if body_start == len(template.source):
         return set()
     body_end = template.source.rfind("}")
     body = template.source[body_start + 1 : body_end if body_end != -1 else None]
@@ -22059,9 +22060,9 @@ def _metal_dispatch_bool_callback_contract(
     if condition_type != "bool" or callback_type != "F":
         return False
 
-    body_start = template.source.find("{")
+    body_start = function_body_start(template.source)
     body_end = template.source.rfind("}")
-    if body_start == -1 or body_end <= body_start:
+    if body_end <= body_start:
         return False
     condition_name = re.escape(parameters[0][1])
     callback_name = re.escape(parameters[1][1])

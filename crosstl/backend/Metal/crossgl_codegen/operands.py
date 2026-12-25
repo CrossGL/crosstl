@@ -151,6 +151,33 @@ class MetalOperandMixin:
                 rendered[index] = value
         return rendered
 
+    def generate_braced_call_arguments(self, function_name, expression, is_main=False):
+        """The brace lists among the arguments of a call that a constructor of the parameter's structure takes."""
+        lists = [
+            index
+            for index, argument in enumerate(expression.args)
+            if isinstance(argument, InitializerListNode)
+        ]
+        if not lists:
+            return {}
+        candidates = [
+            function.params
+            for function in self.metal_user_function_overloads(
+                function_name, source_offset=self.alias_source_offset(expression)
+            )
+            if len(function.params) == len(expression.args)
+        ]
+        rendered = {}
+        for index in lists:
+            types = {parameters[index].vtype for parameters in candidates}
+            if len(types) == 1:
+                (declared,) = types
+                if self.metal_constructor_contract(declared) is not None:
+                    rendered[index] = self.generate_initializer_value(
+                        expression.args[index], is_main, declared
+                    )
+        return rendered
+
     def generate_storage_wrapper_value_read(
         self, expression, is_main=False, expected_type=None
     ):

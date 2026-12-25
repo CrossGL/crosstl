@@ -39,6 +39,7 @@ from ..union_word_views import split_union_word_views
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
+from ..zero_structures import shorten_zero_structures
 
 __all__ = ["run"]
 
@@ -47,6 +48,7 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_numeric_traits(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
+    shorten_zero_structures(program, report.target)
     lower_match_statements(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)

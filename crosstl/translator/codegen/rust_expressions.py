@@ -180,6 +180,10 @@ class RustExpressionMixin:
                 )
                 return f"{self.rust_callable_name(callee)}({args_str})"
 
+            zero_structure = self.generate_zero_structure(func_name, args)
+            if zero_structure is not None:
+                return zero_structure
+
             memory_atomic = generate_rust_memory_atomic_call(self, func_name, args)
             if memory_atomic is not None:
                 return memory_atomic

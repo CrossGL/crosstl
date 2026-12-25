@@ -638,6 +638,19 @@ def _canonical_explicit_specialization(
     return canonical_specialization
 
 
+def function_body_start(source: str) -> int:
+    """Where the body of the function that ``source`` starts with opens, or the length of ``source``.
+
+    A brace between parentheses belongs to a default argument, as in ``f(Tag<N> tag = {})``.
+    """
+    body_start = source.find("{")
+    while body_start != -1:
+        if source.count("(", 0, body_start) <= source.count(")", 0, body_start):
+            return body_start
+        body_start = source.find("{", body_start + 1)
+    return len(source)
+
+
 def deducible_template_parameters(preprocessor: Any, template: Any) -> set[str]:
     """Template parameters of ``template`` that its function parameter types can deduce.
 
@@ -646,8 +659,7 @@ def deducible_template_parameters(preprocessor: Any, template: Any) -> set[str]:
     arguments before any default applies.
     """
     source = str(getattr(template, "source", "") or "")
-    body = source.find("{")
-    header = source if body == -1 else source[:body]
+    header = source[: function_body_start(source)]
     span = preprocessor._function_parameter_list_span(header)
     if span is None:
         return set()

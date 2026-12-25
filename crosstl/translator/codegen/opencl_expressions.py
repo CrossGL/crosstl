@@ -496,6 +496,8 @@ class OpenCLExpressionMixin:
 
     def _struct_constructor(self, name, arguments):
         members = self.struct_members(name)
+        if members and not arguments:
+            return f"(({self.struct_name(name)}){{0}})", CLType("struct", name=name)
         if len(arguments) != len(members):
             refuse(
                 f"constructor: {name} has {len(members)} members, not {len(arguments)}"
