@@ -21,6 +21,7 @@ from .slang_buffer_layout_import import (
     has_scalar_elements,
     import_structured_buffer_layouts,
 )
+from .slang_classes import lower_classes, name_enum_options
 from .slang_clock_import import SLANG_CLOCK_IMPORTS
 from .slang_core_function_import import (
     SLANG_CORE_FUNCTION_IMPORTS,
@@ -65,6 +66,7 @@ from .slang_specialization_import import (
     specialization_ids,
     specialized_workgroup_layout,
 )
+from .slang_spirv_assembly import lower_spirv_assembly
 from .slang_stage_roles import (
     slang_geometry_primitive,
     slang_mesh_parameter_role,
@@ -824,6 +826,9 @@ class SlangToCrossGLConverter(
     def generate(self, ast):
         resolve_target_switches(ast, self.target)
         resolve_stage_switches(ast)
+        lower_spirv_assembly(ast)
+        lower_classes(ast)
+        name_enum_options(ast)
         lower_errors(ast)
         # slangc gives a block without members no binding.
         ast.cbuffers[:] = [block for block in ast.cbuffers if block.members]

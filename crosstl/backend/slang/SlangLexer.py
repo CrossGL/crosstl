@@ -22,7 +22,7 @@ TOKENS = tuple(
         ("CBUFFER", r"\bcbuffer\b"),
         ("TBUFFER", r"\btbuffer\b"),
         ("SHADER", r"\bshader\b"),
-        ("STRING", r'"(?:\\.|[^"\\])*"'),
+        ("STRING", r'"(?:\\[\s\S]|[^"\\])*"'),
         ("TEXTURE2D", r"\bTexture2D\b"),
         ("SAMPLER_STATE", r"\bSamplerState\b"),
         ("FVECTOR", r"\bfloat[2-4]\b"),

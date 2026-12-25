@@ -4,6 +4,8 @@ from typing import Dict, List, Optional
 
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, LogicalLines
 
+from .slang_strings import without_raw_strings
+
 
 class SlangPreprocessor(HLSLPreprocessor):
     """Small Slang preprocessor used before lexing imported source files."""
@@ -25,7 +27,7 @@ class SlangPreprocessor(HLSLPreprocessor):
     def _split_logical_lines(self, code: str) -> List[str]:
         # Block comments are blanked after the lines are spliced and joined, so a comment that a directive
         # line opens stays part of that directive.
-        lines = super()._split_logical_lines(code)
+        lines = super()._split_logical_lines(without_raw_strings(code))
         return LogicalLines(
             [self._strip_block_comments(line) for line in lines], lines.physical
         )

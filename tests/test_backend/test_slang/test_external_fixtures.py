@@ -234,8 +234,8 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "T genericCalc<T: IDifferentiable + IFloat>(T val, T x)",
-            "let result = fwd_diff(genericCalc<float>)",
+            "float genericCalc_float(float val, float x)",
+            "DifferentialPair_float result = genericCalc_float_fwd(",
             'printf("%f\\n", result.d);',
         ],
     },
@@ -520,7 +520,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "typedef DifferentialPair<float> dpfloat;",
+            "typedef DifferentialPair_float dpfloat;",
             "typedef float dfloat;",
             "dfloat x = 1.0;",
             "outputBuffer[0] = x;",
@@ -573,7 +573,7 @@ EXTERNAL_FIXTURES = [
         "contains": [
             "float myFunc(NonDiff fIn, float x, float y)",
             "float myFunc2(NonDiff fIn, float x, float y)",
-            "float rs = __fwd_diff(myFunc)(fIn, dpx, 1.0).d;",
+            "float rs = myFunc_fwd(fIn, dpx, 1.0).d;",
             "outputBuffer[1] = rs2;",
         ],
         "not_contains": [
@@ -624,7 +624,7 @@ EXTERNAL_FIXTURES = [
             "float cube(float x)",
             "Tuple2_float_CubeContext __apply_cube_(float x)",
             "let sqr = x * x;",
-            "bwd_diff(cube)(dpx, 1.0);",
+            "cube_bwd(dpx, 1.0);",
             "outputBuffer[0] = dpx.d;",
         ],
         "not_contains": ["__func_extension", "__apply(cube)"],
@@ -2061,8 +2061,8 @@ EXTERNAL_FIXTURES = [
         "crossgl": True,
         "contains": [
             "enum Number {",
-            "static Number foo = First;",
-            "Number bar = Second;",
+            "static Number foo = Number::First;",
+            "Number bar = Number::Second;",
             "outputBuffer[0] = int(foo);",
             "outputBuffer[1] = int(bar);",
         ],

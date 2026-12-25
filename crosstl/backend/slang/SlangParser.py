@@ -6,7 +6,10 @@ from crosstl.translator.loop_controls import hinted_loop, source_loop_attribute
 from crosstl.translator.refusals import SlangSyntaxError
 
 from ..import_refusals import SlangImportRefused
+from .slang_classes import NewNode
+from .slang_spirv_assembly import has_counterparts, parse_spirv_assembly
 from .slang_stage_switch import StageSwitchNode
+from .slang_strings import print_arguments, string_literal
 from .slang_target_switch import TargetSwitchNode
 from .SlangAst import *
 from .SlangLexer import *
@@ -3127,7 +3130,7 @@ class SlangParser:
         except (SlangSyntaxError, SlangImportRefused):
             statements = None
         self.pos, self.current_token = end, self.tokens[end]
-        return statements
+        return statements if has_counterparts(statements) else None
 
     def skip_target_switch_arm_body(self):
         brace_depth = 0
@@ -3796,6 +3799,15 @@ class SlangParser:
             self.eat("MULTIPLY")
             operand = self.parse_unary()
             return UnaryOpNode(op, operand)
+        if self.current_token[0] == "IDENTIFIER":
+            following = self.tokens[self.pos + 1][0]
+            if self.current_token[1] == "spirv_asm" and following == "LBRACE":
+                return parse_spirv_assembly(self)
+            if self.current_token[1] == "new" and following == "IDENTIFIER":
+                self.eat("IDENTIFIER")
+                name = self.parse_type_name()
+                made = NewNode(name, self.parse_call_arguments())
+                return self.parse_postfix_suffixes(made)
         if self.current_token == ("IDENTIFIER", "no_diff"):
             # In front of a call it only allows a function without a derivative.
             self.eat("IDENTIFIER")
@@ -3986,9 +3998,11 @@ class SlangParser:
             self.eat("NUMBER")
             return self.parse_postfix_suffixes(value)
         elif self.current_token[0] == "STRING":
-            value = self.current_token[1]
-            self.eat("STRING")
-            return value
+            texts = []
+            while self.current_token[0] == "STRING":
+                texts.append(self.current_token[1])
+                self.eat("STRING")
+            return string_literal(texts)
         elif self.current_token[0] == "LPAREN":
             if self.is_lambda_expression_start():
                 return self.parse_lambda_expression()
@@ -4364,7 +4378,10 @@ class SlangParser:
         raise SlangSyntaxError(f"Invalid postfix update target: {type(node).__name__}")
 
     def parse_function_call(self, name):
-        return FunctionCallNode(name, self.parse_call_arguments())
+        arguments = self.parse_call_arguments()
+        if name == "printf":
+            arguments = print_arguments(arguments)
+        return FunctionCallNode(name, arguments)
 
     def parse_member_access(self, object):
         self.eat("DOT")

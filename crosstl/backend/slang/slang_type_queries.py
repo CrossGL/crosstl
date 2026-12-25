@@ -112,7 +112,7 @@ class _Sizes:
     def vector(self, name, lanes):
         size = self.scalar(name)
         if self.blocks:
-            return size * lanes, size * {3: 4}.get(lanes, lanes)
+            return size * lanes, size * (4 if lanes == 3 else lanes)
         if self.layout == "aligned" and lanes in (2, 4):
             return size * lanes, size * lanes
         return size * lanes, size
