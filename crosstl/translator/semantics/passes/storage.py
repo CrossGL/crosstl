@@ -7,6 +7,7 @@ import copy
 from ..array_parameters import copy_written_array_parameters
 from ..array_values import hoist_array_constructors
 from ..block_buffers import declare_blocks_as_buffers
+from ..block_increments import split_block_increments
 from ..block_tails import split_block_tails
 from ..bound_uniform_values import declare_bound_uniform_values
 from ..buffer_strides import materialize_buffer_strides
@@ -61,6 +62,7 @@ def _lay_out_structures(program, source, target):
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     normalize_spirv_storage_blocks(program, report.source, report.target)
+    split_block_increments(program, report.target)
     split_block_tails(program, report.target)
     declare_blocks_as_buffers(program, report.target)
     declare_bound_uniform_values(program, report.target)
