@@ -23,7 +23,7 @@ from .memory_places import literal_int
 from .returned_pointers import TARGETS
 from .rewrite import call, child_slots, get_child, set_child
 from .scoped_walk import program_stages
-from .static_locals import _zero_value
+from .static_locals import zero_value
 
 __all__ = ["WalkedArrayError", "flatten_walked_arrays"]
 
@@ -169,7 +169,7 @@ def _elements(value, sizes, element):
     length, elements = prod(sizes[1:]), []
     rows += [[]] * (sizes[0] - len(rows))
     for row in rows:
-        zeros = [_zero_value(element) for _missing in range(length - len(row))]
+        zeros = [zero_value(element) for _missing in range(length - len(row))]
         if None in zeros:
             return None
         elements += [*row, *zeros]
