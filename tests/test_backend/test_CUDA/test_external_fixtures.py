@@ -918,7 +918,7 @@ def test_cuda_samples_helper_multiprocess_elaborated_struct_cast_codegen_reparse
     assert isinstance(bind_call, FunctionCallNode)
     assert isinstance(sockaddr_arg, CastNode)
     assert sockaddr_arg.target_type == "struct sockaddr *"
-    assert "ptr<sockaddr>((&servaddr))" in crossgl
+    assert "((sockaddr*)(&servaddr))" in crossgl
     assert "struct sockaddr" not in crossgl
     assert_crossgl_reparse(crossgl)
 
@@ -2242,7 +2242,7 @@ def test_cccl_kernel_transform_trailing_return_type_codegen_reparse():
         "aligned_base_ptr<T> make_aligned_base_ptr(ptr<T> ptr, i32 alignment)"
         in crossgl
     )
-    assert "var raw_ptr: auto = ptr<i8>(ptr);" in crossgl
+    assert "var raw_ptr: auto = ((i8*)ptr);" in crossgl
     assert "return aligned_base_ptr<T>(base_ptr, i32((raw_ptr - base_ptr)));" in crossgl
     assert_crossgl_reparse(crossgl)
 

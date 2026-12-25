@@ -65,7 +65,7 @@ _PACKS = (
 _RELATIONS = "lessThan lessThanEqual greaterThan greaterThanEqual equal notEqual"
 _SPECIAL = "cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder"
 _ARC = "asinpi acospi atanpi atan2pi"
-_CUDA = f"degrees radians rcp smoothstep.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
+_CUDA = f"degrees radians rcp smoothstep.v isfinite.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
 
 
 def _names(text):
