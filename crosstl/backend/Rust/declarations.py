@@ -647,6 +647,8 @@ class RustDeclarationMixin:
                 indent,
                 loop_contexts,
             )
+            # ``let l = l / d;`` reads the local that it hides.
+            inferred_type = None if stmt.vtype else self.infer_value_type(stmt.value)
             target_name = self.declare_local_alias(stmt.name)
             let_keyword = "let mut" if stmt.is_mutable else "let"
             if stmt.vtype:
@@ -654,7 +656,6 @@ class RustDeclarationMixin:
                 type_str = self.format_typed_declarator(stmt.vtype, target_name)
                 return prelude + f"{indent_str}{type_str} = {value_str};\n"
 
-            inferred_type = self.infer_value_type(stmt.value)
             if inferred_type:
                 self.add_value_type(target_name, inferred_type)
                 inferred_declarator = self.inferred_array_declarator(
@@ -686,6 +687,7 @@ class RustDeclarationMixin:
 
         if stmt.value:
             value_str = self.generate_reparseable_expression(stmt.value)
+            inferred_type = None if stmt.vtype else self.infer_value_type(stmt.value)
             target_name = self.declare_local_alias(stmt.name)
             let_keyword = "let mut" if stmt.is_mutable else "let"
             if isinstance(stmt.value, ClosureNode):
@@ -694,7 +696,6 @@ class RustDeclarationMixin:
                 self.add_value_type(target_name, stmt.vtype)
                 type_str = self.format_typed_declarator(stmt.vtype, target_name)
                 return f"{indent_str}{type_str} = {value_str};\n"
-            inferred_type = self.infer_value_type(stmt.value)
             if inferred_type:
                 self.add_value_type(target_name, inferred_type)
                 inferred_declarator = self.inferred_array_declarator(

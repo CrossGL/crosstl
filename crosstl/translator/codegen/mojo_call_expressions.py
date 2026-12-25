@@ -182,8 +182,8 @@ class MojoCallExpressionMixin:
             min_max_call = generate_mojo_min_max(self, func_name, expr.args)
             if min_max_call is not None:
                 return min_max_call
-        if func_name == "smoothstep":
-            smoothstep_call = self.generate_smoothstep_call(expr.args, target_type)
+        if func_name in ("smoothstep", "step"):
+            smoothstep_call = self.generate_step_call(func_name, expr.args, target_type)
             if smoothstep_call is not None:
                 return smoothstep_call
         if func_name == "atan" and len(expr.args) == 2:

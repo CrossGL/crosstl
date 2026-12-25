@@ -7,6 +7,9 @@ target without a size, so that the members behind it moved and the elements of `
 :func:`lower_sized_enums` writes the underlying type in place of the enum, ``uint8 kind``, and a number of that type in
 place of each enumerator, ``uint8(1)``. A ``case`` label and an array extent take the plain number. The passes for
 narrow storage and arithmetic then treat the values as those of any other ``uint8``.
+
+SPIR-V, WGSL, Slang and Rust output place the members of a constant block themselves, and have no place for an enum. One
+that the host fills there, as a kernel's argument ``Mode mode``, becomes an ``int`` in the same way.
 """
 
 from __future__ import annotations
@@ -14,9 +17,13 @@ from __future__ import annotations
 import copy
 
 from .. import ast as A
-from .hub_types import type_from_node
+from .hub_types import iter_structs, type_from_node
+from .warp import _entries
 
 __all__ = ["lower_sized_enums"]
+
+_PLACING_TARGETS = frozenset({"rust", "slang", "spirv", "vulkan", "wgsl"})
+_INT = A.PrimitiveType("int")
 
 
 def _has_own_size(enum):
@@ -31,7 +38,7 @@ def _literal(value):
 
 class _Lowering:
     def __init__(self, enums, values):
-        self.types = {enum.name: enum.underlying_type for enum in enums}
+        self.types = {enum.name: enum.underlying_type or _INT for enum in enums}
         self.numbers = {
             f"{enum.name}::{variant.name}": (
                 enum,
@@ -48,6 +55,8 @@ class _Lowering:
             enum, number = self.numbers[value.name]
             if is_constant:
                 return _literal(number)
+            if enum.underlying_type is None:
+                return _literal(number)
             name = str(getattr(enum.underlying_type, "name", enum.underlying_type))
             return A.FunctionCallNode(A.IdentifierNode(name), [_literal(number)])
         if isinstance(value, A.NamedType) and value.name in self.types:
@@ -58,7 +67,11 @@ class _Lowering:
             return A.IdentifierNode(name)
         if id(value) in self.visited:
             return value
-        if isinstance(value, (list, dict)):
+        if isinstance(value, A.StageMap):
+            # Several entries share a key, so that only their nodes change.
+            for stage in value.values():
+                self.visit(stage)
+        elif isinstance(value, (list, dict)):
             self.visited.add(id(value))
             for key, item in (
                 enumerate(value) if isinstance(value, list) else list(value.items())
@@ -79,15 +92,51 @@ class _Lowering:
         return value
 
 
-def lower_sized_enums(program, enums, values):
-    """Write the enums among ``enums`` whose size is not that of ``int`` as numbers; returns them.
+def _constant_types(program):
+    """The types of the values that the host gives the program in constant blocks."""
+    for owner in (program, *_stages(program)):
+        for field in ("cbuffers", "local_cbuffers"):
+            for block in getattr(owner, field, None) or []:
+                yield from (member.member_type for member in block.members or [])
+        for field in ("global_variables", "local_variables"):
+            for variable in getattr(owner, field, None) or []:
+                kind = getattr(variable, "var_type", None)
+                if "uniform" in (getattr(variable, "qualifiers", None) or []):
+                    yield kind
+                elif getattr(kind, "name", None) in ("ConstantBuffer", "cbuffer"):
+                    yield from kind.generic_args or []
+    for entry in _entries(program):
+        yield from (parameter.param_type for parameter in entry.parameters or [])
+
+
+def _names_in_blocks(program, target):
+    """The names of the enums, and structures, that a constant block of ``program`` holds for ``target``."""
+    if target not in _PLACING_TARGETS:
+        return set()
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    found, pending = set(), list(_constant_types(program))
+    while pending:
+        kind = pending.pop()
+        while isinstance(kind, A.ArrayType) and kind.size is not None:
+            kind = kind.element_type
+        name = getattr(kind, "name", None)
+        if name in structs and name not in found:
+            found.add(name)
+            members = getattr(structs[name], "members", None) or []
+            pending += [member.member_type for member in members]
+    return found
+
+
+def lower_sized_enums(program, enums, values, target=""):
+    """Write the enums among ``enums`` that are no ``int``, or in a constant block, as numbers; returns them.
 
     ``values`` maps ``E::A`` to the value of each enumerator that is known.
     """
+    placed = _names_in_blocks(program, str(target or "").lower())
     sized = [
         enum
         for enum in enums
-        if _has_own_size(enum)
+        if (_has_own_size(enum) or enum.name in placed)
         and all(
             f"{enum.name}::{variant.name}" in values
             and not getattr(variant, "fields", None)

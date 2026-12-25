@@ -12,6 +12,7 @@ from ..atomic_counter_buffers import lower_atomic_counters
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
 from ..block_parameters import specialize_block_parameters
+from ..component_addresses import write_component_subscripts
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
@@ -21,6 +22,7 @@ from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
+from ..host_pointer_structures import bind_host_pointers
 from ..inferred_locals import type_inferred_locals
 from ..lane_bit_casts import lower_lane_bit_casts
 from ..lane_matrices import lower_lane_matrices
@@ -97,7 +99,9 @@ def run(program, report, entry_point=None) -> None:
     lower_struct_methods(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
     pass_launch_sized_memory(program, report.target)
+    bind_host_pointers(program, report.target)
     keep_places_of_unread_pointers(program, report.target)
+    write_component_subscripts(program, report.target)
     point_into_arrays(program)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)

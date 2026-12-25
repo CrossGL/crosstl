@@ -52,7 +52,7 @@ def _is_narrow(value_type, structs, active=()):
         return False
     return any(
         _is_narrow(member.member_type, structs, (*active, name))
-        for member in structs[name].members
+        for member in getattr(structs[name], "members", None) or []
     )
 
 

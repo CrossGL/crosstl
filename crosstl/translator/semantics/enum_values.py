@@ -153,7 +153,7 @@ def lower_enum_values(program, target) -> int:
     values = enum_values(program)
     always = str(target or "").lower() in _UNNAMED
     if str(target or "").lower() != "opencl":
-        for enum in lower_sized_enums(program, enums.values(), values):
+        for enum in lower_sized_enums(program, enums.values(), values, target):
             del enums[enum.name]
     changed = sum(_fold_enumerators(enum, values, always) for enum in enums.values())
 
