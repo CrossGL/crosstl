@@ -119,9 +119,9 @@ DESKTOP_EXTENSIONS_IN_ES_CORE = frozenset(
     }
 )
 
-# Vulkan extensions whose constructs GLSL ES output writes in another form: it indexes every array of blocks and
-# textures with a constant, so it has no use for ``nonuniformEXT``.
-VULKAN_EXTENSIONS_ES_OUTPUT_LOWERS = frozenset({"GL_EXT_nonuniform_qualifier"})
+# Extensions that GLSL ES output enables itself where it uses them. ``nonuniformEXT`` is left in no index of a block array
+# and in no WebGL output, so the program's own line can name an extension without a use.
+ES_EXTENSIONS_ENABLED_BY_USE = frozenset({"GL_EXT_nonuniform_qualifier"})
 
 # The desktop version a GLSL ES ``#version`` maps to in desktop output (:func:`_profile_version_line`).
 DESKTOP_VERSIONS_OF_ES = {100: 330, 300: 330, 310: 450, 320: 450}
@@ -164,7 +164,7 @@ def _foreign_extension(name, is_es):
     Both are ``None`` for an extension of the output's own profile.
     """
     if is_es:
-        if name in VULKAN_EXTENSIONS_ES_OUTPUT_LOWERS:
+        if name in ES_EXTENSIONS_ENABLED_BY_USE:
             return 0, None
         if not name.startswith("GL_ARB_"):
             return None, None

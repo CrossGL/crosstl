@@ -25,6 +25,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .constant_buffers import constant_buffer_element
 from .helpers import HELPER_MARK
 from .hub_types import call_name, element_type_node, iter_functions
+from .non_uniform_indices import without_non_uniform_qualifier
 from .rewrite import call, child_slot_list, clone, get_child, set_child
 from .webgl_sampler_arrays import ConstantIndexWalker
 
@@ -175,6 +176,7 @@ class _BlockArrays(ConstantIndexWalker):
                 return None
 
     def integer(self, expr):
+        expr = without_non_uniform_qualifier(expr)
         kind = self.scope.infer(expr)
         if kind is not None and (kind.kind, kind.lanes, kind.bits) == ("i", 1, 32):
             return expr
