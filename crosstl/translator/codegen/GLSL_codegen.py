@@ -3835,7 +3835,7 @@ class GLSLCodeGen(
         code += glsl_ray_desc_declaration(self, ast, data_struct_nodes)
         code += self.generate_ordered_data_struct_declarations(data_struct_nodes)
         code += self.generate_constants(ast, struct_dependent_constants)
-        code += stage_io_code + sized_per_vertex_inputs(ast)
+        code += stage_io_code + sized_per_vertex_inputs(self, ast)
         code += invariant_builtin_redeclarations(self, target_stage)
         code += entry_depth_redeclarations(self, target_stage)
         code += self.generate_glsl_enum_constructor_functions(self.struct_payload_enums)

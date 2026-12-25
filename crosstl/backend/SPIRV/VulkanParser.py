@@ -12,6 +12,7 @@ from .access_chains import walk_indices  # noqa: F401
 from .assembly_validation import check_defined_ids  # noqa: F401
 from .assembly_validation import check_type_declaration_order  # noqa: F401
 from .assembly_validation import check_unique_result_ids  # noqa: F401
+from .barrier_import import function_execution_models
 from .block_arrays import SpirvBlockArrayUnsupportedError  # noqa: F401
 from .block_arrays import block_array_element  # noqa: F401
 from .block_layout_import import spirv_block_layout  # noqa: F401
@@ -39,6 +40,7 @@ from .parsing.layouts import VulkanLayoutMixin
 from .parsing.operands import VulkanOperandMixin
 from .parsing.statements import VulkanStatementMixin
 from .parsing.values import VulkanValueMixin
+from .per_vertex_arrays import import_per_vertex_arrays
 from .ray_tracing_import import (
     BUILTIN_VARIABLE_NAMES,
     ray_statement,
@@ -781,6 +783,7 @@ class VulkanParser(
         self.current_token = self.tokens[self.pos]
         self.loop_depth = 0
         self.spirv_module_execution_models = []
+        self.spirv_function_execution_models = {}
         self.breakable_depth = 0
         self.skip_comments()
 
@@ -995,7 +998,9 @@ class VulkanParser(
         )
 
     def parse_spirv_assembly_module(self, code):
-        instructions = self.parse_spirv_assembly_instructions(code)
+        instructions = import_per_vertex_arrays(
+            self.parse_spirv_assembly_instructions(code)
+        )
         instructions, self.spirv_device_alignments = import_device_pointers(
             instructions
         )
@@ -1191,8 +1196,8 @@ class VulkanParser(
         for entry in entry_points:
             entry_points_by_id.setdefault(entry["id"], []).append(entry)
         names = self.spirv_name_main_helpers(instructions, names, entry_points_by_id)
-        self.spirv_module_execution_models = sorted(
-            {entry["execution_model"] for entry in entry_points}
+        self.spirv_function_execution_models = function_execution_models(
+            instructions, entry_points
         )
         declared_names = frozenset(
             names.get(result_id)
@@ -1218,6 +1223,9 @@ class VulkanParser(
             function_id, _opcode, function_operands, _start_line = entry_instruction
             module_names = names
             names = function_local_names(raw_instructions, module_names, declared_names)
+            self.spirv_module_execution_models = self.spirv_function_execution_models[
+                function_id
+            ]
             return_type_id = function_operands[0] if function_operands else None
             function_control = (
                 function_operands[1] if len(function_operands) >= 2 else None
@@ -1485,7 +1493,15 @@ class VulkanParser(
                         current_type_id = member_types[member_index]
                         continue
 
-            expression = ArrayAccessNode(expression, index_operand)
+            element = self.spirv_integer_constant_operand(index_operand, {})
+            if (
+                isinstance(expression, InitializerListNode)
+                and element is not None
+                and element < len(expression.elements)
+            ):
+                expression = expression.elements[element]
+            else:
+                expression = ArrayAccessNode(expression, index_operand)
             current_type_id = self.spirv_composite_index_type_id(
                 current_type_id, index_operand, types
             )
