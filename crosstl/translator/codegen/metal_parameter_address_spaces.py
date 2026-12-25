@@ -7,6 +7,7 @@ from ..ast import (
     ArrayType,
     BinaryOpNode,
     IdentifierNode,
+    LiteralNode,
     MemberAccessNode,
     PointerAccessNode,
     PointerReinterpretNode,
@@ -616,6 +617,10 @@ class MetalParameterAddressSpaceMixin:
             if {"out", "inout"} & self.parameter_qualifier_names(node):
                 # `inout threadgroup T v` becomes a reference in that address space.
                 return self.normalized_address_space(self.parameter_address_space(node))
+            # A type parameter bound to a pointer is written as the pointer's Metal spelling.
+            words = str(raw_param_type).replace("*", " * ").split()
+            if "*" in words and words[0] in {"constant", "device", "threadgroup"}:
+                return words[0]
             return None
         return self.normalized_address_space(
             self.effective_parameter_address_space(
@@ -943,8 +948,14 @@ class MetalParameterAddressSpaceMixin:
         which the Metal compiler rejects because a pointer parameter must
         name the address space it points into. Only pointer and reference
         arguments are named here; every other argument keeps the deduction
-        fallback, which knows more about value types than this does.
+        fallback, which knows more about value types than this does. A string literal decays to a pointer into constant
+        memory.
         """
+        if (
+            isinstance(expr, LiteralNode)
+            and self.type_name_string(expr.literal_type) == "string"
+        ):
+            return "constant char*"
         try:
             address_space = self.normalized_address_space(
                 self.argument_address_space(expr)
