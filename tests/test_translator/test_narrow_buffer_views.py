@@ -1,5 +1,7 @@
 """Vectors read from buffers of 8- and 16-bit scalars, and arguments that are only there for some pipelines."""
 
+import re
+
 import pytest
 
 import crosstl
@@ -94,3 +96,35 @@ def test_arguments_that_a_function_constant_leaves_out(tmp_path, target):
     if validators.available(language):
         verdict = validators.validate(language, code, "compute")
         assert verdict.accepted, verdict.log[:500]
+
+
+UNREAD = """
+#include <metal_stdlib>
+using namespace metal;
+template <typename T, bool batched>
+[[kernel]] void pair(const device T* values, device T* out, const constant int& stride,
+                     const constant int* shape, const constant int64_t* strides,
+                     uint3 at [[thread_position_in_grid]]) {
+    if (batched) {
+        values += at.z % shape[0] * strides[0];
+    }
+    const device vec<T, 4>* rows = (const device vec<T, 4>*)(values + at.x * stride);
+    out[at.x] = dot(rows[0], rows[1]);
+}
+template [[host_name("whole")]] [[kernel]] decltype(pair<half, false>) pair<half, false>;
+template [[host_name("batch")]] [[kernel]] decltype(pair<half, true>) pair<half, true>;
+"""
+
+
+@pytest.mark.parametrize(
+    "target", "directx opengl vulkan wgsl slang cuda hip opencl metal".split()
+)
+def test_a_selected_kernel_keeps_the_buffers_it_does_not_read(tmp_path, target):
+    """The host binds them whether the pointers of the kernel were moved to the module or not."""
+    path = tmp_path / "pair.metal"
+    path.write_text(UNREAD)
+    code = crosstl.translate(
+        str(path), backend=target, format_output=False, entry_point="whole"
+    )
+    for name in ("shape", "strides"):
+        assert re.search(rf"\b{name}\b", code), name

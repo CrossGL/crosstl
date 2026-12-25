@@ -478,10 +478,8 @@ class ViewWords:
 
     def _consists_of(self, shape, element):
         """Whether every scalar of ``shape`` is one like the narrow scalar ``element``."""
-        if shape.form == "union":
+        if shape.form in ("struct", "union"):
             return False
-        if shape.form == "struct":
-            return all(self._consists_of(m, element) for _n, m, _o in shape.members)
         if shape.form == "array":
             return self._consists_of(shape.element, element)
         return _scalar_of(shape) == _scalar_of(element)
