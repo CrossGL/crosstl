@@ -1495,6 +1495,8 @@ class CudaToCrossGLConverter(
     def convert_cuda_type_to_crossgl(self, cuda_type):
         cuda_type = self.strip_dependent_template_disambiguators(cuda_type)
         cuda_type = self.strip_type_qualifiers(cuda_type)
+        if cuda_type in self.built_in_aliases:
+            return self.built_in_aliases[cuda_type]
 
         matrix_type = self.convert_native_matrix_helper_name_to_crossgl(cuda_type)
         if matrix_type is not None:
