@@ -221,6 +221,35 @@ kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]
 """,
         [558.0, 258.0, 310.0, 111.0],
     ),
+    "swapped rows": (
+        """
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float m[2][4] = {{1, 2, 3, 4}, {0, 0, 0, 0}};
+  thread float* now = m[0]; thread float* next = m[1];
+  for (uint s = 0; s < i + 1; ++s) {
+    for (int j = 0; j < 4; ++j) next[j] = now[j] + now[(j + 1) & 3];
+    thread float* t = now; now = next; next = t;
+  }
+  out[i] = now[0] + 100 * now[3];
+}
+""",
+        [503.0, 808.0, 1620.0, 3644.0],
+    ),
+    "swapped rows of group memory": (
+        """
+kernel void k(device float* out [[buffer(0)]], uint i [[threadgroup_position_in_grid]]) {
+  threadgroup float m[2][4];
+  for (int j = 0; j < 4; ++j) m[0][j] = j + 1;
+  threadgroup float* now = m[0]; threadgroup float* next = m[1];
+  for (uint s = 0; s < i + 1; ++s) {
+    for (int j = 0; j < 4; ++j) next[j] = now[j] + now[(j + 1) & 3];
+    threadgroup float* t = now; now = next; next = t;
+  }
+  out[i] = now[0] + 100 * now[3];
+}
+""",
+        [503.0, 808.0, 1620.0, 3644.0],
+    ),
 }
 
 
