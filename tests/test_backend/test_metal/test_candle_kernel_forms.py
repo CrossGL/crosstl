@@ -171,6 +171,7 @@ kernel void k(device bfloat* o [[buffer(0)]], uint i [[thread_position_in_grid]]
   v = join(v, M{pick(v.m, 2), v.d});
   o[i] = v.m / v.d;
 }
+kernel void wide(device long* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { o[i] = pick(o[i], 3); }
 """
 
 REFERENCES = """#include <metal_stdlib>
@@ -193,6 +194,13 @@ void put(device float* o, uint i, float v) { o[i] = v; }
 void both(device float* o, uint i) { if (i > 3) return put(o, i, 1.0f); put(o, i, 2.0f); }
 kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { if (i == 1) { return both(o, i); } o[i] += 1; return put(o, i + 9, 0); }
 """
+CHOICES = """#include <metal_stdlib>
+using namespace metal;
+#define MIN(x, y) ((x) < (y) ? (x) : (y))
+kernel void k(device int* o [[buffer(0)]], constant int64_t& IH [[buffer(1)]], constant int& k1 [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  const int s = o[i]; const int eh = MIN(s + k1, IH); o[i] = eh; float f = o[i] > 0 ? IH : 1.5f; o[i] += int(f);
+}
+"""
 
 
 @pytest.mark.parametrize("target", ["wgsl", "slang", "directx", "vulkan"])
@@ -202,6 +210,7 @@ kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]])
         REFERENCES,
         RETURNS,
         STATICS,
+        CHOICES,
         REDUCERS,
         SHUFFLE,
         OVERLOADS,

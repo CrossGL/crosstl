@@ -420,6 +420,11 @@ class TypeScope:
             self.functions[function.name] = function.return_type
         for name in overloaded:
             self.functions[name] = None
+        # The functions of each name whose overloads return different types.
+        self.overloads = {name: [] for name in overloaded}
+        for function in iter_functions(program) if overloaded else ():
+            if function.name in overloaded:
+                self.overloads[function.name].append(function)
 
     # Scopes ---------------------------------------------------------------------------------------------------
     def push(self):
@@ -737,6 +742,8 @@ class TypeScope:
             return type_from_node(element) if element is not None else None
         if name in _WORD_LOADS and name not in self.functions:
             return UINT32.with_lanes(_WORD_LOADS[name])
+        if name in self.overloads:
+            return self._infer_overload(name, expr)
         if name in self.functions:
             return type_from_node(self.functions[name])
         return builtin_result(name, self, arguments)
@@ -752,6 +759,16 @@ class TypeScope:
         if name not in _SIZE_QUERIES:
             return INT32
         return INT32.with_lanes(_SIZE_LANES[shape[1]] + (shape[2] is not None))
+
+    def _infer_overload(self, name, expr):
+        """The type that the overloads fitting the arguments of ``expr`` best return, if it is one type."""
+        from .overloaded_functions import fitting_overloads
+
+        results = {
+            type_from_node(function.return_type)
+            for function in fitting_overloads(self.overloads[name], expr, self)
+        }
+        return results.pop() if len(results) == 1 else None
 
     def _infer_texel_call(self, name, arguments):
         """The four-component texel a texture or storage-image read returns.

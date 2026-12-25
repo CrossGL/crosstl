@@ -5,3 +5,5 @@
 - WGSL output has the whole workgroup wait at a subgroup barrier that only some subgroups reach, and leaves out one that orders no memory.
 - Metal: a structure with a reference to a `constant` or `device` argument is built from the argument's address, in every target that writes such members as pointers. They refused the program.
 - WGSL and OpenCL C output write `return f();` in a function without a result as the call and a `return`.
+- WGSL output calls overloads that return different types, one of them a 64-bit integer. It refused the program.
+- Slang output reads a scalar constant buffer in `n < c ? n : c` as the number it holds, where slangc took the result for a vector.

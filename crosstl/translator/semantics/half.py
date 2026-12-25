@@ -49,7 +49,7 @@ from .half_matrices import (
     widened_matrix,
     widened_storage,
 )
-from .hub_types import HubType, TypeScope, call_name, element_type_node
+from .hub_types import HubType, TypeScope, call_name, element_type_node, type_from_node
 from .rewrite import (
     call,
     child_slots,
@@ -1028,17 +1028,22 @@ class HalfLegalizer(MatrixRules):
             if len(function.parameters or []) == len(arguments)
             and all(map(self._takes, function.parameters or [], arguments))
         ]
-        halves = [self.half_value(argument) for argument in arguments]
-        # An overload that takes each half as it is wins over one that converts it.
-        exact = [
-            function
+        if len(taking) < 2:
+            return taking
+        # The overloads that take the most arguments as they are win over those that convert more of them.
+        same = [
+            sum(map(self._takes_unchanged, function.parameters or [], arguments))
             for function in taking
-            if all(
-                half is None or half == self.type_of(_parameter_type(parameter))
-                for half, parameter in zip(halves, function.parameters or [])
-            )
         ]
-        return exact if any(halves) and exact else taking
+        return [item for item, count in zip(taking, same) if count == max(same)]
+
+    def _takes_unchanged(self, parameter, argument) -> bool:
+        declared = _parameter_type(parameter)
+        half, wanted = self.half_value(argument), self.type_of(declared)
+        if half is not None or wanted is not None:
+            return half == wanted
+        given = self.scope.infer(argument)
+        return given is not None and given == type_from_node(declared)
 
     def _callee(self, name, arguments, node):
         candidates = [
