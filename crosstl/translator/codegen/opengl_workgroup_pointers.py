@@ -1103,6 +1103,29 @@ class OpenGLWorkgroupPointerMixin:
         self.glsl_stage_entry_workgroup_pointer_declarations = declarations
         self.stage_entry_workgroup_pointer_bindings = bindings_by_entry
 
+    def generate_glsl_shared_declarations(self, ast, target_stage):
+        code = ""
+        for node, alias in self.glsl_hoisted_shared_declarations:
+            code += self.generate_glsl_hoisted_shared_declaration(node, alias)
+        self.collect_glsl_stage_entry_workgroup_pointer_declarations(
+            ast, target_stage
+        )
+        for (
+            parameter,
+            alias,
+            macro,
+            binding,
+        ) in self.glsl_stage_entry_workgroup_pointer_declarations:
+            code += self.generate_glsl_stage_entry_workgroup_pointer_declaration(
+                parameter, alias, macro, binding
+            )
+        return code
+
+    def glsl_stage_pointer_bindings(self, func, shader_type):
+        if shader_type is None:
+            return {}
+        return self.stage_entry_workgroup_pointer_bindings.get(id(func), {})
+
     def generate_glsl_stage_entry_workgroup_pointer_declaration(
         self, parameter, alias, macro, binding
     ):

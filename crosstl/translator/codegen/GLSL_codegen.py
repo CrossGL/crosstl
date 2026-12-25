@@ -4307,18 +4307,7 @@ class GLSLCodeGen(
                 global_vars + stage_local_resource_vars
             )
         )
-        for node, alias in self.glsl_hoisted_shared_declarations:
-            code += self.generate_glsl_hoisted_shared_declaration(node, alias)
-        self.collect_glsl_stage_entry_workgroup_pointer_declarations(ast, target_stage)
-        for (
-            parameter,
-            alias,
-            macro,
-            binding,
-        ) in self.glsl_stage_entry_workgroup_pointer_declarations:
-            code += self.generate_glsl_stage_entry_workgroup_pointer_declaration(
-                parameter, alias, macro, binding
-            )
+        code += self.generate_glsl_shared_declarations(ast, target_stage)
 
         combined_stage_entry_names = self.combined_stage_entry_names(ast, target_stage)
         previous_enforce_concrete_glsl_types = self.enforce_concrete_glsl_types
@@ -8332,11 +8321,7 @@ class GLSLCodeGen(
                     func,
                     parameter,
                 )
-        stage_workgroup_bindings = (
-            self.stage_entry_workgroup_pointer_bindings.get(id(func), {})
-            if shader_type is not None
-            else {}
-        )
+        stage_workgroup_bindings = self.glsl_stage_pointer_bindings(func, shader_type)
         if shader_type is not None:
             unresolved_workgroup_parameters = [
                 parameter
