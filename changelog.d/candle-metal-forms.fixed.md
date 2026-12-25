@@ -3,3 +3,5 @@
 - Metal: a static member initialized with a number in braces, and a function object called in an argument of another function object's call, are read. WGSL and Slang output choose between overloads for a `half` or `bfloat`, a structure and an integer as Metal does.
 - Slang output shuffles 8-, 16- and 64-bit values between the lanes of a subgroup.
 - WGSL output has the whole workgroup wait at a subgroup barrier that only some subgroups reach, and leaves out one that orders no memory.
+- Metal: a structure with a reference to a `constant` or `device` argument is built from the argument's address, in every target that writes such members as pointers. They refused the program.
+- WGSL and OpenCL C output write `return f();` in a function without a result as the call and a `return`.

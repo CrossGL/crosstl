@@ -114,6 +114,12 @@ def test_a_constant_of_the_program_is_a_template_argument(tmp_path):
     assert "min(n, div_ceil_32767_4())" in code
 
 
+_COMPILERS = {
+    "wgsl": "naga",
+    "slang": "slangc",
+    "directx": "dxc",
+    "vulkan": "spirv-val",
+}
 STATICS = """#include <metal_stdlib>
 using namespace metal;
 template <typename T, int N> struct S {
@@ -167,19 +173,49 @@ kernel void k(device bfloat* o [[buffer(0)]], uint i [[thread_position_in_grid]]
 }
 """
 
+REFERENCES = """#include <metal_stdlib>
+using namespace metal;
+METAL_FUNC uint nonzero(uint n) { return n == 0 ? 1 : n; }
+template <typename IndexT, bool STRIDED> struct indexer_t;
+template <typename IndexT> struct indexer_t<IndexT, true> {
+  constant const uint& num_dims; constant const uint* dims; constant const uint* strides; const IndexT last_dim;
+  METAL_FUNC IndexT operator()(IndexT i) const { IndexT r = 0; for (uint d = num_dims; d-- > 0;) { r += (i % dims[d]) * strides[d]; i /= dims[d]; } return r; }
+};
+template <typename T, typename I> METAL_FUNC void red(I x, device const T* src, device uint* o, uint i) { o[i] = uint(src[x(i)]); }
+kernel void k(constant uint& num_dims, constant uint* dims, constant uint* strides, device const float* src, device uint* o, uint i [[thread_position_in_grid]], uint block_dim [[threads_per_threadgroup]]) {
+  indexer_t<uint, true> indexer { num_dims, dims, strides, dims[num_dims - 1] };
+  switch (block_dim) { case 1: { red<float>(indexer, src, o, i); break; } case 2: { red<float>(indexer, src, o, i + 1); break; } }
+}
+"""
+RETURNS = """#include <metal_stdlib>
+using namespace metal;
+void put(device float* o, uint i, float v) { o[i] = v; }
+void both(device float* o, uint i) { if (i > 3) return put(o, i, 1.0f); put(o, i, 2.0f); }
+kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { if (i == 1) { return both(o, i); } o[i] += 1; return put(o, i + 9, 0); }
+"""
 
-@pytest.mark.parametrize("target", ["wgsl", "slang"])
+
+@pytest.mark.parametrize("target", ["wgsl", "slang", "directx", "vulkan"])
 @pytest.mark.parametrize(
     "source",
-    [STATICS, REDUCERS, SHUFFLE, OVERLOADS, OVERLOADS.replace("bfloat", "half")],
+    [
+        REFERENCES,
+        RETURNS,
+        STATICS,
+        REDUCERS,
+        SHUFFLE,
+        OVERLOADS,
+        OVERLOADS.replace("bfloat", "half"),
+    ],
 )
 def test_reductions_reach_the_compilers(tmp_path, target, source):
     path = tmp_path / "k.metal"
     path.write_text(source)
     code = crosstl.translate(str(path), backend=target, format_output=False)
-    if not validators.command("naga" if target == "wgsl" else "slangc"):
+    if not validators.command(_COMPILERS[target]):
         pytest.skip(f"no compiler for {target}")
-    result = validators.validate(target, code, "compute")
+    language = {"directx": "hlsl", "vulkan": "spirv"}.get(target, target)
+    result = validators.validate(language, code, "compute")
     assert result.accepted, result.log
 
 

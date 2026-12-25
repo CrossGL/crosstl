@@ -51,6 +51,7 @@ from ..tuple_fields import refuse_tuple_fields
 from ..unsized_parameters import resolve_unsized_parameters
 from ..untyped_declarations import type_untyped_declarations
 from ..void_casts import lower_void_casts
+from ..void_returns import split_void_returns
 from ..void_values import refuse_void_values
 from ..warp import WARP_INTRINSICS, refuse_returning_cuda_warp_helpers
 from ..work_graph_nodes import (
@@ -112,6 +113,7 @@ def run(program, report, entry_point=None) -> None:
     widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)
     rename_function_shadows(program, report.target)
+    split_void_returns(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
     distribute_block_matrix_orders(program, report.target)
     if report.may_use(STATIC_ASSERTIONS):
