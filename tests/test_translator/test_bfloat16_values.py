@@ -202,3 +202,26 @@ def test_matrices_are_read_through_a_pointer_to_bytes(tmp_path, target):
     )
     read = [struct.unpack("<f", struct.pack("<I", word))[0] for word in results]
     assert read == [2 * (values[2 + k] + values[18 + k]) for k in range(16)]
+
+
+SELECTED = """#include <metal_stdlib>
+using namespace metal;
+template <typename T> T relu(T x) { return x < 0 ? 0 : x; }
+template <typename T> T low(T x) { return x < 0 ? x : -1; }
+kernel void run(device const bfloat* a [[buffer(0)]], device float* o [[buffer(1)]],
+                uint i [[thread_index_in_threadgroup]]) {
+  for (uint k = 0; k < 2; k++) { o[2 * k] = relu(a[k]); o[2 * k + 1] = low(a[k]); }
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "directx", "slang"])
+def test_a_selection_between_a_bfloat16_and_an_integer_literal(tmp_path, target):
+    words = [_bits(-2.5) | _bits(3.0) << 16]
+    _, results = _results(tmp_path, target, SELECTED, ".metal", [words, [0] * 4])
+    assert [struct.unpack("<f", struct.pack("<I", word))[0] for word in results] == [
+        0,
+        -2.5,
+        3,
+        -1,
+    ]

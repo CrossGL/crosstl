@@ -743,6 +743,8 @@ class _Lowering:
         if isinstance(node, A.TernaryOpNode):
             arms = [self.lanes(node.true_expr), self.lanes(node.false_expr)]
             if any(arms) and not all(arms):
+                if self.selects_literal(node, arms):
+                    return node
                 for field, given in zip(("true_expr", "false_expr"), arms):
                     other = node.false_expr if field == "true_expr" else node.true_expr
                     if given and self.integral(other):
@@ -767,6 +769,17 @@ class _Lowering:
         if name in _MOVES and given[0] and not any(given[1:]):
             return _marked(node, given[0])
         self.refuse(f"'{name}'", node)
+
+    def selects_literal(self, node, arms):
+        """Whether one arm of ``x < 0 ? 0 : x`` is an integer literal, which becomes a bfloat16 here as in Metal."""
+        field = "false_expr" if arms[0] else "true_expr"
+        other = getattr(node, field)
+        value = other.operand if isinstance(other, A.UnaryOpNode) else other
+        if not isinstance(value, A.LiteralNode) or type(value.value) is not int:
+            return False
+        lanes = arms[0] or arms[1]
+        set_child(node, field, None, self.word(other, lanes))
+        return True
 
     def integral(self, expr):
         hub = self.infer(expr)

@@ -28,6 +28,7 @@ returns. One with subgroup operations does too in HLSL and GLSL, whose software 
 
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 
 from .. import ast as A
@@ -1121,6 +1122,14 @@ def workgroup_parameters(facts, kernels):
     return found
 
 
+def _is_number(declared):
+    """Whether ``declared`` is a number or a vector; the sized types, such as ``int64``, are named ones."""
+    return isinstance(declared, (A.PrimitiveType, A.VectorType)) or (
+        isinstance(declared, A.NamedType)
+        and re.fullmatch(r"(?:u?int|b?float)\d+(?:_t)?", declared.name) is not None
+    )
+
+
 def _unwritten_parameters(facts, function):
     """The parameters of ``function`` that are plain values it never changes, where it reaches a barrier."""
     if (
@@ -1138,7 +1147,7 @@ def _unwritten_parameters(facts, function):
     return {
         parameter.name
         for parameter in function.parameters or []
-        if isinstance(parameter.param_type, (A.PrimitiveType, A.VectorType))
+        if _is_number(parameter.param_type)
         and "out" not in "".join(_qualifiers(parameter))
         and parameter.name not in changed
     }
