@@ -16,7 +16,7 @@ from ..ast import AssignmentNode, FunctionCallNode, IdentifierNode, ReferenceTyp
 
 __all__ = [
     "slang_constant_reference_operand",
-    "slang_switch_operand",
+    "slang_constant_value",
     "slang_constant_reference_parameter",
 ]
 
