@@ -406,7 +406,11 @@ class SlangTextureQueriesMixin:
         type_name = self.type_name_string(type_name)
         if not isinstance(type_name, str):
             return None
-        return split_array_type_suffix(type_name)[0]
+        base = split_array_type_suffix(type_name)[0]
+        if base.startswith(("itexture", "utexture")):
+            # A separate integer texture answers the queries of its combined form.
+            return f"{base[0]}sampler{base[len('itexture'):]}"
+        return base
 
     def is_multisample_sampler_type(self, type_name):
         return self.sampled_texture_shape_type(type_name) in {
