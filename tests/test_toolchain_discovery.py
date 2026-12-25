@@ -101,3 +101,18 @@ def test_absent_xcrun_does_not_start_a_probe(monkeypatch, metal_probe):
 
     monkeypatch.setattr(toolchains.subprocess, "run", run)
     assert metal_probe() is False
+
+
+@pytest.mark.parametrize("incomplete", (True, False))
+def test_skip_conditions_see_the_same_tools_as_the_tests(monkeypatch, incomplete):
+    """``skipif(shutil.which("xcrun") is None)`` runs when its module is collected, before any fixture."""
+    monkeypatch.setattr(
+        toolchains, "_xcrun_resolves_missing_metal_toolchain", lambda: incomplete
+    )
+    monkeypatch.setattr(toolchains.shutil, "which", lambda name: f"/tools/{name}")
+    collection = toolchains.pytest_make_collect_report(collector=None)
+    next(collection)
+    assert toolchains.shutil.which("xcrun") == (None if incomplete else "/tools/xcrun")
+    assert toolchains.shutil.which("clang") == "/tools/clang"
+    assert next(collection, "finished") == "finished"
+    assert toolchains.shutil.which("xcrun") == "/tools/xcrun"

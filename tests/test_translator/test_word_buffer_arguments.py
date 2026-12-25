@@ -111,7 +111,11 @@ def test_elements_are_copied_in_and_out(tmp_path, target):
         result = list(run_on_host(tmp_path, code, {"b": b, "c": c, "r": r}).values())
     else:
         compiler = {"opengl": "glsl", "vulkan": "spirv"}.get(target, target)
-        if not (validators.available(compiler) and validators.command("spirv-as")):
+        if not (
+            validators.available(compiler)
+            and validators.command("spirv-as")
+            and validators.command("spirv-dis")
+        ):
             pytest.skip(f"no compiler for {compiler} is installed")
         assembly = execution.as_spirv(compiler, code)
         assert assembly, code
