@@ -15,6 +15,7 @@ from ...CUDA.value_conversions import (
     format_half_conversion_call,
 )
 from ..HipAst import FunctionCallNode, MemberAccessNode, UnaryOpNode
+from ..scoped_atomics import scoped_atomic_call
 
 
 class HipIntrinsicMixin:
@@ -59,6 +60,10 @@ class HipIntrinsicMixin:
             if raw_args:
                 return f"{self.visit(raw_args[0])}..."
             return "..."
+
+        scoped_atomic = scoped_atomic_call(self, func_name, raw_args)
+        if scoped_atomic is not None:
+            return scoped_atomic
 
         cooperative_call = self.format_cooperative_group_call(node)
         if cooperative_call is not None:

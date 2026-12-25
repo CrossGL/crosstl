@@ -92,4 +92,6 @@ def store_written_value_parameters(codegen, function_node, names):
     for name in names:
         value = codegen.local_variables.get(name)
         if name in written and value is not None and not value.type.storage_class:
-            codegen.ensure_assignable_pointer_for_name(name)
+            variable = codegen.ensure_assignable_pointer_for_name(name)
+            # The store stays here, where the call starts: a call in a loop gives the parameter its value every time.
+            codegen.value_copies.pop(variable.id, None)

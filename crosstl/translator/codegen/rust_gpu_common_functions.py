@@ -167,7 +167,20 @@ def _boolean_mix(shapes, values):
         return None
     if a_shape[1] == 0:
         return f"(if {a} {{ {y} }} else {{ {x} }})"
-    return f"{_glam(x_shape[0], x_shape[1])}::select({a}, {y}, {x})"
+    return vector_select(*x_shape, a, y, x)
+
+
+def vector_select(scalar, size, mask, chosen, other):
+    """The expression that takes each component of ``chosen`` where ``mask`` has a true one, else of ``other``."""
+    vector = _glam(scalar, size)
+    if vector != "Vec4":
+        return f"{vector}::select({mask}, {chosen}, {other})"
+    # glam's ``Vec4::select`` takes a ``BVec4A``, which only the comparisons of ``Vec4`` give. Both masks have ``test``.
+    lanes = ", ".join(
+        f"if __m.test({lane}) {{ __y.{name} }} else {{ __n.{name} }}"
+        for lane, name in enumerate("xyzw")
+    )
+    return f"{{ let __m = {mask}; let __y = {chosen}; let __n = {other}; {vector}::new({lanes}) }}"
 
 
 def _bit_function(name, value, scalar, size):

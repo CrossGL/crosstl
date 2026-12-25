@@ -12,6 +12,7 @@ from .aggregate_scalar_conversions import (
 )
 from .alignment_specifiers import MetalAlignmentSpecifiers
 from .array_pointers import lower_array_pointers
+from .array_prefix_arguments import pass_longer_arrays
 from .buffer_layout_import import MetalBufferLayoutImport
 from .builtin_operator_operands import operands_have_no_class_type
 from .color_attachments import (
@@ -490,6 +491,7 @@ class MetalToCrossGLConverter(
         share_switch_declarations(ast)
         declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
+        pass_longer_arrays(ast)
         lower_array_pointers(ast)
         drop_helper_buffer_indices(ast)
         mark_const_cast_written_buffers(ast)

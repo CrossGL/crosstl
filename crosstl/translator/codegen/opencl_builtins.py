@@ -505,11 +505,24 @@ def _atomic(gen, name, arguments):
     target, t, values = _atomic_operands(gen, name, arguments)
     if t.is_float and name not in _FLOAT_ATOMICS:
         cl = float_atomic(gen, name, _space_of(gen, arguments[0]))
-    text = f"{cl}(&{target}, {', '.join(values)})"
+    text = f"{_sized(cl, t)}(&{target}, {', '.join(values)})"
     if result is None:
         return text, t
     stored, stored_type, _space = gen.lvalue(result)
     return f"({stored} = {convert(text, t, stored_type)})", CLType("void")
+
+
+def _sized(function, t):
+    """``function`` for ``t``: cl_khr_int64_base_atomics and its companion call the 64-bit ones ``atom_``."""
+    return function.replace("atomic_", "atom_") if t.value.bits == 64 else function
+
+
+def wide_atomic_extensions(code):
+    """The extensions that the 64-bit atomic functions in ``code`` need (OpenCL Extension Specification 3 and 4)."""
+    if re.search(r"\batom_(add|sub|xchg|cmpxchg)\(", code):
+        yield "cl_khr_int64_base_atomics"
+    if re.search(r"\batom_(min|max|and|or|xor)\(", code):
+        yield "cl_khr_int64_extended_atomics"
 
 
 def _atomic_operands(gen, name, arguments):
@@ -517,7 +530,8 @@ def _atomic_operands(gen, name, arguments):
     if space not in ("__global", "__local"):
         refuse(f"function: {name} of a value outside a buffer or workgroup variable")
     floating = t.is_float and (name in _FLOAT_ATOMICS or name in FLOAT_WORD_ATOMICS)
-    if not (t.is_scalar and (t.is_integer or floating) and t.value.bits == 32):
+    bits = (32, 64) if t.is_integer else (32,)
+    if not (t.is_scalar and (t.is_integer or floating) and t.value.bits in bits):
         refuse(
             f"function: {name} of a {spell(t) if t.is_value else t.kind} value has no OpenCL C atomic"
         )
@@ -534,11 +548,13 @@ def _atomic_access(gen, name, arguments):
         refuse(f"function: {name} with {len(arguments)} arguments")
     target, t, values = _atomic_operands(gen, name, arguments)
     if name == "atomicStore":
-        return f"atomic_xchg(&{target}, {values[0]})", CLType("void")
+        return f"{_sized('atomic_xchg', t)}(&{target}, {values[0]})", CLType("void")
     if t.is_float:
         load = float_atomic(gen, name, _space_of(gen, arguments[0]))
         return f"{load}(&{target})", t
-    return f"atomic_or(&{target}, {convert('0', INT, t)})", t
+    # Of the 64-bit functions, more devices have the addition.
+    function = "atomic_or" if t.value.bits == 32 else "atom_add"
+    return f"{function}(&{target}, {convert('0', INT, t)})", t
 
 
 def _compare_exchange(gen, name, arguments):
@@ -568,7 +584,7 @@ def _space_of(gen, node):
 
 def _compare_exchange_helper(gen, t, space):
     scalar = spell(t)
-    exchange, equal = "atomic_cmpxchg", "old == *expected"
+    exchange, equal = _sized("atomic_cmpxchg", t), "old == *expected"
     if t.is_float:
         exchange = float_atomic(gen, "atomicCompSwap", space)
         equal = "as_int(old) == as_int(*expected)"

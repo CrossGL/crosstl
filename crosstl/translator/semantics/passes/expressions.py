@@ -23,7 +23,6 @@ from ..generic_deduction import write_generic_arguments
 from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
 from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
-from ..host_enums import place_host_enums
 from ..initializer_shapes import refuse_initializer_shape_mismatches
 from ..integer_dots import lower_integer_dots
 from ..local_references import lower_local_references
@@ -87,7 +86,6 @@ def run(program, report, entry_point=None) -> None:
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
-    place_host_enums(program, report.target)
     lower_enum_values(program, report.target)
     lower_local_references(program, report.target)
     split_union_word_views(program, report.target)

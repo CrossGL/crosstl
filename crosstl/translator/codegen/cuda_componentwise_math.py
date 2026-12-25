@@ -32,6 +32,7 @@ BINARY_FUNCTIONS = frozenset(
 
 COMPONENTWISE_FUNCTIONS = UNARY_FUNCTIONS | INTEGER_RESULT_FUNCTIONS | BINARY_FUNCTIONS
 
+_FLOAT_AND_INTEGERS = {"float", "int", "unsigned int"}
 _FLOATING_COMPONENTS = {"float", "double", "half"}
 
 
@@ -82,15 +83,31 @@ def componentwise_math_result_type(generator, func_name, raw_args):
 
 
 def generate_componentwise_math_call(generator, func_name, raw_args, args):
-    """``func_name(args)`` through a per-component helper when an operand is a vector, else ``None``."""
+    """``func_name(args)`` through a per-component helper when an operand is a vector, else ``None``.
+
+    ``fmin(x, 1)`` of a ``float`` and an integer is written ``fminf(x, 1)``.
+    """
     func_name = _call_name(func_name, raw_args)
     if func_name is None or len(args) != len(raw_args):
         return None
     vector_info, shapes = _operand_shapes(generator, raw_args)
     if vector_info is None:
+        if _mixes_float_and_integers(generator, raw_args):
+            return f"{func_name}f({', '.join(args)})"
         return None
     helper_name = _require_helper(generator, func_name, vector_info, shapes)
     return f"{helper_name}({', '.join(args)})"
+
+
+def _mixes_float_and_integers(generator, raw_args):
+    """Whether the operands are a ``float`` and an integer, for which C++ would compute in ``double``."""
+    types = set()
+    for raw_arg in raw_args:
+        type_name = generator.type_name_string(
+            generator.expression_result_type(raw_arg)
+        )
+        types.add(generator.map_type(type_name) if type_name else None)
+    return "float" in types and len(types) > 1 and types <= _FLOAT_AND_INTEGERS
 
 
 def _scalar_spelling(func_name, component_type):

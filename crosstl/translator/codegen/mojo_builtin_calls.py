@@ -30,6 +30,9 @@ from .mojo_tables import (
     ROUND_EVEN_FLOAT_DTYPES,
 )
 
+# A constant operand as it is written.
+_NUMBER = re.compile(r"\(?-?\(?[0-9][0-9a-fA-FxX.+-]*\)?\)?")
+
 
 class MojoBuiltinCallMixin:
     """Built-in-call members of ``MojoCodeGen``."""
@@ -845,6 +848,24 @@ class MojoBuiltinCallMixin:
         true_value = self.generate_expression(args[1])
         false_value = self.generate_expression(args[0])
         return f"({true_value} if {condition} else {false_value})"
+
+    def generate_step_call(self, name, args, target_type=None):
+        """``step`` or ``smoothstep`` with its constants as ``Float32``, or ``None`` for the plain call.
+
+        Mojo converts a literal to a vector as readily as to ``Float32``, so ``step(0.5, v)`` fits two overloads.
+        """
+        if name == "smoothstep":
+            return self.generate_smoothstep_call(args, target_type)
+        rendered = [self.generate_expression(arg) for arg in args]
+        constants = [_NUMBER.fullmatch(text) is not None for text in rendered]
+        if len(args) != 2 or not any(constants):
+            return None
+        self.required_math_helpers.add(name)
+        operands = [
+            f"Float32({text})" if constant else text
+            for text, constant in zip(rendered, constants)
+        ]
+        return f"{name}({', '.join(operands)})"
 
     def generate_smoothstep_call(self, args, target_type=None):
         if len(args) != 3:

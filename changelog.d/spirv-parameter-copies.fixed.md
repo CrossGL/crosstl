@@ -1,0 +1,1 @@
+SPIR-V output copied a by-value parameter to a variable inside the branch or loop that first needed its address, so the other branch read undefined values. The copy now stands at the start of the function.

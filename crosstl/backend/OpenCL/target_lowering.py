@@ -527,6 +527,16 @@ def _placed_as_in_std140(value_type):
     return str(getattr(value_type, "name", "")) in _SCALAR_TYPE_NAMES
 
 
+def _module_bindings(program):
+    """The numbers that the resources declared outside the kernels have. DirectX moves the clashing ones by itself."""
+    return {
+        _parameter_binding(declaration)
+        for declarations in (program.global_variables, program.cbuffers)
+        for declaration in declarations or []
+        if declaration.get_annotation(ENTRY_ARGUMENT_ANNOTATION) is None
+    }
+
+
 def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
     members = [
         StructMemberNode(
@@ -944,6 +954,9 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
             )
         return cgl_ast
 
+    module_bindings = (
+        set() if target_backend == "directx" else _module_bindings(cgl_ast)
+    )
     for function in target_functions:
         global_variables = []
         local_variables = []
@@ -1015,6 +1028,8 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
             scalar_parameters.append(parameter)
 
         if scalar_parameters:
+            while next_binding in module_bindings:
+                next_binding += 1
             cgl_ast.cbuffers.append(
                 _target_kernel_cbuffer(
                     function.name,

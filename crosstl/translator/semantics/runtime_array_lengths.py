@@ -4,6 +4,9 @@
 the block as a structure with a pointer member, ``float* data;``, and a pointer has no length. The host knows it,
 so :func:`declare_runtime_array_lengths` adds a member ``int data_length;`` after the pointer, which the host fills
 with it, and reads that member. A block that nothing asks for a length keeps its members.
+
+``a.length()`` of a buffer that is a parameter or a global, ``StructuredBuffer<float> a``, is the number of elements
+that ``buffer_dimensions(a)`` returns, which these targets take as an argument beside the buffer.
 """
 
 from __future__ import annotations
@@ -23,9 +26,10 @@ def declare_runtime_array_lengths(program, target) -> int:
         program, A.ShaderNode
     ):
         return 0
+    counted = _count_buffer_elements(program)
     blocks = _blocks(program)
     if not blocks:
-        return 0
+        return counted
     added = {}
 
     def visit(owner):
@@ -45,7 +49,43 @@ def declare_runtime_array_lengths(program, target) -> int:
 
     for function in iter_functions(program):
         visit(function)
-    return len(added)
+    return counted + len(added)
+
+
+def _count_buffer_elements(program):
+    shared = _buffers(program.global_variables)
+    changed = 0
+    for function in iter_functions(program):
+        parameters = {parameter.name for parameter in function.parameters or []}
+        buffers = (shared - parameters) | _buffers(function.parameters)
+        pending = [function] if buffers else []
+        while pending:
+            owner = pending.pop()
+            for slot in list(child_slots(owner)):
+                node = get_child(owner, *slot)
+                pending.append(node)
+                buffer = _length_receiver(node)
+                if isinstance(buffer, A.IdentifierNode) and buffer.name in buffers:
+                    count = A.FunctionCallNode(
+                        A.IdentifierNode("buffer_dimensions"), [buffer]
+                    )
+                    integer = A.FunctionCallNode(A.IdentifierNode("int"), [count])
+                    set_child(owner, *slot, integer)
+                    changed += 1
+    return changed
+
+
+def _buffers(variables):
+    """The names of the structured buffers among ``variables``."""
+    names = set()
+    for variable in variables or []:
+        type_node = getattr(variable, "var_type", None) or getattr(
+            variable, "param_type", None
+        )
+        name = str(getattr(type_node, "name", None) or "")
+        if name.removeprefix("RW").startswith("StructuredBuffer"):
+            names.add(variable.name)
+    return names
 
 
 def _blocks(program):
@@ -58,14 +98,19 @@ def _blocks(program):
     }
 
 
-def _length_operand(node):
-    """``b.data`` in ``b.data.length()``, or ``None``."""
+def _length_receiver(node):
+    """``x`` in ``x.length()``, or ``None``."""
     if not isinstance(node, A.FunctionCallNode) or node.arguments:
         return None
     callee = node.function
     if not isinstance(callee, A.MemberAccessNode) or callee.member != "length":
         return None
-    array = callee.object
+    return callee.object
+
+
+def _length_operand(node):
+    """``b.data`` in ``b.data.length()``, or ``None``."""
+    array = _length_receiver(node)
     if isinstance(array, A.MemberAccessNode) and isinstance(
         array.object, A.IdentifierNode
     ):

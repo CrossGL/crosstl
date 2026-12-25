@@ -39,6 +39,7 @@ from .translator.semantics import (
     apply_rule_carrying,
     generate_refusing_undeclared_identifiers,
 )
+from .translator.semantics.linked_programs import link_sources, split_linked_sources
 from .translator.semantics.narrow_storage import LAYOUTS as NARROW_BUFFER_LAYOUTS
 from .translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
@@ -294,6 +295,12 @@ class _TargetProgram:
     index_ranges: str = "assumed"
 
 
+def _linked_source_backend(path, file_path, source_backend):
+    """The language of a linked file: that of the file it is linked with, or the one its own suffix names."""
+    same = os.path.splitext(path)[1] == os.path.splitext(file_path)[1]
+    return source_backend if same else None
+
+
 def _target_program(
     file_path,
     backend,
@@ -306,10 +313,12 @@ def _target_program(
     entry_points=None,
     word_views=False,
     narrow_buffer_layout="widened",
+    imported_only=False,
 ):
     """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``.
 
     ``word_views`` writes reinterpreted pointers on 32-bit words (:mod:`.translator.semantics.word_view_fallback`).
+    ``imported_only`` leaves the CrossGL program as imported, to copy functions from it into another program.
     """
     file_path = os.fspath(file_path)
     if not isinstance(file_path, str):
@@ -342,6 +351,7 @@ def _target_program(
         )
 
     shader_code = _read_shader_source(file_path, source_spec.name)
+    linked_sources, source_options = split_linked_sources(source_options)
 
     if entry_point is not None and normalized_backend in {"cgl", "crossgl"}:
         selected_entry_point = _validated_entry_point(entry_point)
@@ -452,6 +462,25 @@ def _target_program(
         if source_spec.name == "hip" and normalized_backend == "directx":
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
         program = cgl_ast
+    if imported_only:
+        target.program = program
+        return target
+    link_sources(
+        program,
+        file_path,
+        linked_sources,
+        normalized_backend,
+        lambda path: _target_program(
+            path,
+            backend,
+            _linked_source_backend(path, file_path, source_spec.name),
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+            entry_point=None,
+            imported_only=True,
+        ).program,
+    )
     if word_views:
         request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
