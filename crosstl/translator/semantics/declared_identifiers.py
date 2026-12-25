@@ -41,6 +41,7 @@ from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .declared_types import declared_type_names, entry_dropped_function_ids
 from .descriptor_heaps import DESCRIPTOR_HEAPS
 from .gl_identifiers import is_gl_identifier
+from .host_threadgroup_memory import EXTENT_MACROS
 from .predefined_constants import predefined_integer
 from .rewrite import child_slots, get_child
 from .work_graph_nodes import BARRIER_FLAGS
@@ -503,6 +504,7 @@ def undeclared_identifier_uses(program, target=None, entry_point=None):
     dropped = entry_dropped_function_ids(program, entry_point)
     structs = _struct_members(program)
     module = _module_names(program, structs)
+    module |= set((getattr(program, "annotations", None) or {}).get(EXTENT_MACROS, ()))
     every_stage = set()
     stage_names = {}
     for stage in _stages(program):
