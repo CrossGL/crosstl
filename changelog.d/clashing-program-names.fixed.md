@@ -1,1 +1,0 @@
-CUDA and HIP programs may call a class `vec3`, `mat2` or another name of CrossGL's own types, and may reuse a local's name for a value of another type in an inner scope or give a local or a parameter the name of a member. The members or the operators of the wrong type were used before, or the program was refused.

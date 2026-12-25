@@ -1,1 +1,0 @@
-- An array behind a buffer reference can be copied whole in SPIR-V and Slang output.

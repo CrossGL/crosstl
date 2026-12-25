@@ -1,1 +1,0 @@
-Buffers of packed 8- and 16-bit vectors, such as Metal's `packed_half3` or CUDA's `uchar3`, and structures with them translate to GLSL, SPIR-V, WGSL, Slang and HLSL. They keep the source program's bytes, and a project's report says so. `narrow_buffer_layout="source"` also works for SPIR-V, WGSL and Slang output.

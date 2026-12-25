@@ -1,1 +1,0 @@
-WebGL output reads storage buffers from integer textures when a shader only reads them, so Metal vertex functions that take their vertices from a buffer translate. A `// crosstl-buffer-textures:` header tells the host which textures to bind.

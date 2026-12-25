@@ -1,1 +1,0 @@
-`bitCount`, `findLSB`, `findMSB` and `bitfieldReverse` of 64-bit integers, and the functions of every source language that they stand for, translate to Metal, OpenGL, SPIR-V, Rust, Mojo and OpenCL C, which have 32-bit forms only.

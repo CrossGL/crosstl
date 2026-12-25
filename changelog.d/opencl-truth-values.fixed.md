@@ -1,1 +1,0 @@
-OpenCL C output compares the components of vectors one by one, as CrossGL does, keeps `groupshared` memory shared, returns the old value from `atomicCompareExchange` and computes `i *= 1.5` in `float`.

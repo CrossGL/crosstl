@@ -1,1 +1,0 @@
-- `layout(scalar) buffer B { vec3 v[]; }` in GLSL keeps its 12-byte elements: SPIR-V, WGSL, OpenGL and HLSL output read one every 16 bytes.
