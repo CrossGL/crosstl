@@ -56,6 +56,7 @@ __all__ = [
     "NATIVE_INDEX",
     "NONUNIFORM_HELPER_PREFIX",
     "select_nonuniform_elements",
+    "implicit_gradients",
 ]
 
 NONUNIFORM_HELPER_PREFIX = "cgl_nonuniform_"
@@ -121,7 +122,7 @@ def _has_derivative_group(stage):
     )
 
 
-def _gradients(program):
+def implicit_gradients(program):
     """For each function, by id, whether the stages that reach it have gradients: ``"all"``, ``"some"`` or ``"none"``."""
     graph = CallGraph(program)
     reach = _StageReach(program, graph)
@@ -168,7 +169,7 @@ class _Calls(ArrayElementCalls):
             for function in iter_functions(program)
             for node in _uniform_indices(function.body, frozenset())
         }
-        self.gradients_of = _gradients(program)
+        self.gradients_of = implicit_gradients(program)
 
     def run(self, function, stage):
         self.variant = self.gradients_of.get(id(function), "all")

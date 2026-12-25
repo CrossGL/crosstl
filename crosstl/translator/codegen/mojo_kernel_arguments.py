@@ -215,6 +215,7 @@ class MojoKernelArgumentMixin:
         self.mojo_module_kernel_arguments = {}
         self.mojo_stage_kernel_arguments = {}
         self.mojo_module_constant_names = set()
+        self.mojo_untyped_constants = set()
         if isinstance(ast, ShaderNode):
             lower_buffer_lengths(ast, globals_too=False)
         self.reset_mojo_buffer_objects(ast)

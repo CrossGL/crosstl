@@ -162,6 +162,24 @@ class WideFunctions:
         body = f"{kind} r; r.lo = {halves[0]}; r.hi = {halves[1]}; return r;"
         return self._define(name, (scalar, lanes), operands, body)
 
+    def subscript(self, scalar, lanes):
+        """A function that reads the component of a wide vector that a number selects."""
+        half = lanes // 2
+        halves = [
+            (
+                f"a.{side}[b & 3]"
+                if half == 4
+                else f"{self.subscript(scalar, half)}(a.{side}, b)"
+            )
+            for side in ("hi", "lo")
+        ]
+        return self._define(
+            self._name("at", [(scalar, lanes)]),
+            (scalar, 1),
+            [(scalar, lanes), ("int", 1)],
+            f"return (b & {half}) != 0 ? {halves[0]} : {halves[1]};",
+        )
+
     def selection(self, scalar, lanes, indices):
         """A function that reads the components ``indices`` of a wide vector."""
         name = self._name(f"get{_digits(indices)}", [(scalar, lanes)])

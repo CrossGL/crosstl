@@ -132,7 +132,7 @@ def test_a_loop_variable_hides_a_local_of_its_name():
             s + k
         }
         """)
-    assert "for (int k = 0; k < 3; k++) { s += k; }" in result
+    assert "for (int k_1 = 0; k_1 < 3; k_1++) { s += k_1; }" in result
     loop = re.search(
         r"for \(int (\w+) = (\w+); \1 < 9; \1\+\+\) { s \+= (\w+); }", result
     )

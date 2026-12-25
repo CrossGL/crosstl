@@ -5,7 +5,6 @@ import struct
 import pytest
 
 import crosstl
-from crosstl.translator.diagnostics import TranslationDiagnostic
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 KINDS = """
@@ -40,7 +39,7 @@ def _words(values):
     ]
 
 
-@pytest.mark.parametrize("target", [t for t in VALUE_TARGETS if t != "rust"])
+@pytest.mark.parametrize("target", VALUE_TARGETS)
 @pytest.mark.parametrize("suffix", (".cu", ".hip"))
 @pytest.mark.parametrize("source", (KINDS, SIZED), ids=("plain", "sized"))
 def test_a_structure_with_an_enumeration_keeps_its_offsets(
@@ -51,14 +50,6 @@ def test_a_structure_with_an_enumeration_keeps_its_offsets(
         tmp_path, source, target, buffers, 1, suffix=suffix, dx_layout=True
     )
     assert results[1] == [6.0]
-
-
-def test_rust_never_reads_other_offsets(tmp_path):
-    """rust-gpu has an enum type of its own, and no place for this structure in a buffer."""
-    path = tmp_path / "shade.cu"
-    path.write_text(KINDS)
-    with pytest.raises(TranslationDiagnostic, match="Material"):
-        crosstl.translate(str(path), backend="rust")
 
 
 @pytest.mark.parametrize("target", ("cuda", "hip"))
@@ -82,7 +73,9 @@ def test_every_member_behind_an_enumeration_is_read(tmp_path):
         assert "int kind;" in code and "int wanted;" in code
 
 
-@pytest.mark.parametrize("target", ("metal", "opengl", "vulkan", "wgsl", "slang"))
+@pytest.mark.parametrize(
+    "target", ("metal", "opengl", "vulkan", "wgsl", "slang", "rust")
+)
 def test_an_enumeration_is_an_argument(tmp_path, target):
     path = tmp_path / "shade.cu"
     path.write_text(ARGUMENTS)

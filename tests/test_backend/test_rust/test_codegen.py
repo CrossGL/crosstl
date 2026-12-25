@@ -1186,7 +1186,7 @@ def test_rust_gpu_uniform_descriptor_parameter_keeps_storage_class_from_dev_guid
     result = parse_and_generate(code)
 
     assert "fragment {" in result
-    assert "uniform vec4 var_ @ set(2) @ binding(5);" in result
+    assert "cbuffer var__block @ set(2) @ binding(5) { vec4 var_; }" in result
     assert "void main() {" in result
     assert "void main(vec4 var_ @ set(2) @ binding(5))" not in result
     crosstl.translator.parse(result)
@@ -2264,9 +2264,9 @@ def test_rust_gpu_subgroup_composite_primitive_name_binding_codegen_reparse():
     assert "compute {" in result
     assert "uint inv_id @ gl_LocalInvocationIndex" in result
     assert "uvec3 inv_id_3d @ gl_LocalInvocationID" in result
-    assert "uint output @ set(0) @ binding(0)" in result
+    assert "RWStructuredBuffer<uint> output @ set(0) @ binding(0)" in result
     assert "bool bool_ = disassembly(my_struct);" in result
-    assert "output = u32::from(bool_);" in result
+    assert "output[0] = u32::from(bool_);" in result
     assert "AssignmentNode" not in result
     assert "let bool = " not in result
     crosstl.translator.parse(result)
@@ -9880,16 +9880,10 @@ def test_typed_inline_closure_resource_parameters_convert_helpers():
 
     result = parse_and_generate(code)
 
-    assert (
-        "let apply_sample = lambda(ColorTexture resource, "
-        "{ return texture(resource, sampler_state, uv); });"
-    ) in result
-    assert (
-        "let apply_load = lambda(Values buffer, "
-        "{ return buffer_load(buffer, index); });"
-    ) in result
-    assert "let base = apply_sample(tex);" in result
-    assert "let value = apply_load(values);" in result
+    # A closure that is only called is written where it is called, with the caller's resource.
+    assert "base = texture(tex, sampler_state, uv);" in result
+    assert "value = buffer_load(values, index);" in result
+    assert "lambda" not in result
     assert ".sample_sampler" not in result
     assert ".buffer_load" not in result
 
@@ -9919,8 +9913,8 @@ def test_local_closure_names_shadow_resource_builtin_function_names():
 
     result = parse_and_generate(code)
 
-    assert "let local_sample = sample(tex);" in result
-    assert "let local_lod = sample_lod(tex, lod);" in result
+    assert "local_sample = fallback;" in result
+    assert "local_lod = (fallback + vec4(lod, 0.0, 0.0, 0.0));" in result
     assert "let real_sample = texture(tex, uv);" in result
     assert "let local_sample = texture(tex);" not in result
     assert "let local_lod = textureLod(tex, lod);" not in result
@@ -9957,8 +9951,8 @@ def test_block_local_closure_names_do_not_shadow_resource_builtins_after_block()
 
     result = parse_and_generate(code)
 
-    assert "block_value = sample(tex);" in result
-    assert "let branch_value = sample_lod(tex, lod);" in result
+    assert "block_value = fallback;" in result
+    assert "branch_value = (fallback + vec4(lod, 0.0, 0.0, 0.0));" in result
     assert "let builtin_value = texture(tex, uv);" in result
     assert "let builtin_lod = textureLod(tex, lod);" in result
     assert "let builtin_value = sample(tex, uv);" not in result

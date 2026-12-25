@@ -48,7 +48,14 @@ def _named_structures(type_node, structs):
         struct = structs.get(getattr(node, "name", None))
         if struct is not None and struct.name not in found:
             found[struct.name] = struct
-            pending += [m.member_type for m in struct.members or []]
+            # The members of an enumeration have no type.
+            pending += filter(
+                None,
+                (
+                    getattr(m, "member_type", None)
+                    for m in getattr(struct, "members", None) or []
+                ),
+            )
     return found
 
 

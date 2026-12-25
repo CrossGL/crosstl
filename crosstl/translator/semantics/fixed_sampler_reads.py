@@ -543,7 +543,15 @@ def write_fixed_sampler_reads(program, target) -> int:
         return 0
     walker = _Reads(program, target)
     walker.run_program()
+    # A sampler that nothing reads is no reason to refuse the program.
+    unbound = {
+        name
+        for name, state in walker.global_states.items()
+        if state is not None
+        and (state.coord == "pixel" or target not in BINDING_TARGETS)
+    }
     if not walker.replacements:
+        _remove_unread_samplers(program, unbound)
         return 0
     slots = [
         (owner, field, key, walker.replacements[id(node)])
@@ -552,7 +560,7 @@ def write_fixed_sampler_reads(program, target) -> int:
     ]
     for owner, field, key, replacement in slots:
         set_child(owner, field, key, replacement)
-    _remove_unread_samplers(program, walker.rewritten)
+    _remove_unread_samplers(program, walker.rewritten | unbound)
     added = []
     for text in walker.definitions.values():
         function = clone(parsed_function(text))

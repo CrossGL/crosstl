@@ -21,7 +21,7 @@ __all__ = (
 
 
 def _constructor_fields(codegen, expr, expected_type=None):
-    """Return ``(fields, arguments)`` for a positional struct constructor, or ``None``.
+    """Return ``(fields, arguments)`` for a struct constructor that gives every field, or ``None``.
 
     A brace list ``{a, b}`` initializing a struct of ``expected_type`` counts as its constructor.
     It may give fewer values than the struct has fields; the fields it leaves out are zero.
@@ -41,10 +41,14 @@ def _constructor_fields(codegen, expr, expected_type=None):
             return None
     else:
         return None
-    if getattr(expr, "named_arguments", None):
-        return None
     fields = codegen.hlsl_struct_constructor_fields(type_name)
     arguments = list(getattr(expr, "arguments", None) or [])
+    named = getattr(expr, "named_arguments", None)
+    if named:
+        names = [name for name, _field_type in fields or ()]
+        if arguments or set(named) != set(names):
+            return None
+        arguments = [named[name] for name in names]
     if fields is None or not fields or len(fields) != len(arguments):
         return None
     return fields, arguments

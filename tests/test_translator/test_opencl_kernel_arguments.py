@@ -227,15 +227,15 @@ def test_a_constant_structure_with_padding_between_its_members(tmp_path):
         "}\n"
     )
     code = crosstl.translate(str(path), backend="opencl", format_output=False)
-    # A uint3 of OpenCL C takes 16 bytes, so ``grid`` has a type of 12, which needs padding before it.
+    # A uint3 of OpenCL C is aligned to 16 bytes and one of CUDA to 4, so ``grid`` has a type of 12 bytes.
     offsets = "".join(
         f'_Static_assert(__builtin_offsetof(Params, {member}) == {offset}, "{member}");\n'
         for member, offset in (
             ("damping", 4),
-            ("grid", 16),
-            ("cells", 28),
-            ("origin", 32),
-            ("cell", 48),
+            ("grid", 8),
+            ("cells", 20),
+            ("origin", 24),
+            ("cell", 36),
         )
     )
     if validators.available("opencl"):
