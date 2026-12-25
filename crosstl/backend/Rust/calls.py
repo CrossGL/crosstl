@@ -66,6 +66,9 @@ class RustCallMixin:
             return ray_query_call
 
         if method_name == "len" and not args:
+            size = self._static_length(receiver_type)
+            if size is not None and re.fullmatch(r"[\w.]+", str(obj)):
+                return size
             return f"{obj}.length()"
 
         library_call = self.format_glam_library_method(

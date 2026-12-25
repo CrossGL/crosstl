@@ -1,0 +1,1 @@
+Workgroup memory that a rust-gpu entry point passes to helper functions stays the memory the whole workgroup shares: each helper is written once for every variable its calls pass. The length of a fixed-size Rust array is written as its size.

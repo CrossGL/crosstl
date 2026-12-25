@@ -225,14 +225,14 @@ def test_memory_barriers_with_group_sync_are_fence_barrier_fence():
     ]
 
 
-def test_workgroup_memory_passed_to_a_helper_is_refused():
+def test_workgroup_memory_passed_to_a_generic_helper_is_refused():
     source = kernel(
         "    #[spirv(workgroup)] tile: &mut [f32; 64],",
         "    tile[0] = fin[i];\n    outp[i] = first(tile);",
-        items="fn first(t: &mut [f32; 64]) -> f32 {\n    t[0]\n}\n",
+        items="fn first<const N: usize>(t: &mut [f32; N]) -> f32 {\n    t[0]\n}\n",
     )
     with pytest.raises(
-        RustImportRefused, match="workgroup memory 'tile' passed to 'first'"
+        RustImportRefused, match="workgroup memory 'tile' passed to 'first_64'"
     ):
         translate(source, "cgl")
 
