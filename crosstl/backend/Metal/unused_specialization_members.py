@@ -12,6 +12,8 @@ asks every target to translate a body the source compiler never checked.
 whenever any text outside the removed helpers names it, including a prototype or a qualified ``Sum_cplx::member``
 spelling. Operator members stay as well, because code generation binds them to expressions without naming them. A
 source without an entry point is a library: nothing in it instantiates anything, and its helpers are left as lowered.
+An instantiation of a function template that only such helpers call goes with them: ``And<bool>::atomic_update`` calls
+``mlx_atomic_store_explicit<bool>``, which a kernel that reads ``And<bool>::init`` alone does not need.
 """
 
 import re
@@ -66,6 +68,29 @@ def _lowered_definitions(
     return definitions
 
 
+def _add_instantiated_functions(
+    preprocessor: Any,
+    code: str,
+    masked: str,
+    definitions: Dict[str, List[Tuple[int, int, str, str]]],
+) -> None:
+    """Add the instantiations of function templates, which a member that goes may be the only one to call."""
+    names = preprocessor._materialized_function_names
+    if not names:
+        return
+    for function in preprocessor._find_non_template_function_definitions(
+        code, preprocessor._find_template_declaration_spans(code)
+    ):
+        start, end = function.span
+        if (
+            function.name in names
+            and function.name not in definitions
+            and not function.name.startswith("operator")
+            and _ENTRY_RE.search(masked[start : function.body_span[0]]) is None
+        ):
+            definitions[function.name] = [(start, end, "", "")]
+
+
 def _implicit_member_call(masked: str, start: int, end: int) -> bool:
     """Whether the identifier at ``masked[start:end]`` is an unqualified call, so names a member of the implicit
     object rather than a member of another object (``a.f()``, ``p->f()``) or a qualified name (``N::f()``).
@@ -99,7 +124,8 @@ def _referencing_definitions(
     by_member: Dict[Tuple[str, str], List[str]] = {}
     for name, entries in definitions.items():
         for _start, _end, specialization, member in entries:
-            by_member.setdefault((specialization, member), []).append(name)
+            if member:
+                by_member.setdefault((specialization, member), []).append(name)
     owner_specializations = {
         name: {specialization for _s, _e, specialization, _m in entries}
         for name, entries in definitions.items()
@@ -148,6 +174,7 @@ def prune_unreferenced_specialization_members(preprocessor: Any, code: str) -> s
     if _ENTRY_RE.search(masked) is None:
         return code
     definitions = _lowered_definitions(preprocessor, masked, specializations)
+    _add_instantiated_functions(preprocessor, code, masked, definitions)
     if not definitions:
         return code
     spans = sorted(

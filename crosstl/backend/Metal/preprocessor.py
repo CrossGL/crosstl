@@ -612,10 +612,12 @@ class MetalPreprocessor(
             processed = name_elided_static_members(
                 self, name_lowered_static_calls(self, processed)
             )
-            before_members = processed
-            with final_member_lowering(self):
-                processed = lower_late_member_functions(self, processed)
-            if processed != before_members:
+            for _round in range(_MAX_DEFERRED_RECEIVER_ROUNDS):
+                before_members = processed
+                with final_member_lowering(self):
+                    processed = lower_late_member_functions(self, processed)
+                if processed == before_members:
+                    break
                 # A member lowered only now is a concrete caller the constrained pass has not seen: `add_helper(data,
                 # offset, value)` in `Atomic<half>::add` binds a carrier whose union needs `T`, and `make_pair<half,
                 # float>(v, 0)` in a static member of a functor names a specialization nothing else may call.
@@ -629,10 +631,19 @@ class MetalPreprocessor(
                         simd_group_overloads=True,
                     )
                 )
+                # A function that this instantiates can build a functor of its own: `strided_indexer<4, T>{dims,
+                # strides}(i)`. The next round lowers the members of that structure.
+                processed = name_lowered_static_calls(
+                    self,
+                    self._materialize_explicit_template_struct_instantiations(
+                        processed
+                    ),
+                )
+        # An unused member may hold the only calls of a template, so members go first.
+        processed = prune_unreferenced_specialization_members(self, processed)
         processed = self._prune_unreferenced_materialized_function_templates(processed)
         # A constrained overload nothing calls would reach CrossGL without its constraint.
         processed = prune_unreferenced_constrained_templates(self, processed)
-        processed = prune_unreferenced_specialization_members(self, processed)
         processed = name_elided_static_members(self, processed)
         processed = fold_numeric_limits_constants(self, processed)
         processed = fold_boolean_variable_templates(self, processed)

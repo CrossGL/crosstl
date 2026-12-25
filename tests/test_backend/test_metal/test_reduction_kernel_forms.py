@@ -286,3 +286,42 @@ def test_programs_give_their_own_types_limits(tmp_path):
     assert "return indexed_float{uint(7), as_type<float>(4286578687u)};" in code
     assert "return indexed_float{uint(9), as_type<float>(2139095039u)};" in code
     assert "return as_type<float>(4286578687u);" in code
+
+
+def test_functions_that_deduce_their_arguments_build_functors_with_state(tmp_path):
+    code = translate(
+        tmp_path,
+        INDEXER.replace("<ushort D>", "<ushort D, typename T>")
+        .replace("indexer<D - 1>", "indexer<D - 1, T>")
+        .replace(
+            "template <> struct indexer<1>",
+            "template <typename T> struct indexer<1, T>",
+        )
+        + "template <typename T> T locate(T rank, T i, constant const T* dims, constant const T* strides) {\n"
+        "  switch (rank) { case 1: return indexer<1, T>{dims, strides}(i); default: return indexer<2, T>{dims, strides}(i); } }\n"
+        "template <typename T, bool Strided> struct view { constant const T* dims; constant const T* strides; T rank;\n"
+        "  T operator()(T i) const { return locate(rank, i, dims, strides); } };\n"
+        "template <typename View> void walk(View view, device float* dst, uint t) { dst[t] = view(t); }\n"
+        + kernel(
+            "view<uint, true> v {dims, strides, dims[2]}; walk(v, dst, t);",
+            ", constant uint* dims [[buffer(1)]], constant uint* strides [[buffer(2)]]",
+        ),
+    )
+    assert "return indexer_1_uint__operator_call(functor_1, i);" in code
+    assert "return indexer_2_uint__operator_call(functor_2, i);" in code
+    assert "return view_uint_true" not in code
+
+
+def test_instantiations_that_only_an_unused_member_calls_are_left_out(tmp_path):
+    code = translate(
+        tmp_path,
+        "template <typename T> struct Keep { T operator()(T a, T b) thread { return a; } };\n"
+        "template <typename T, typename Op> void update(device T* o, T v) { Op op; o[0] = op(v, o[0]); }\n"
+        "template <typename T, enable_if_t<!is_same_v<T, uint>, bool> = true>\n"
+        "void store(device T* o, T v) { update<T, Keep<T>>(o, v); }\n"
+        "template <typename U> struct Sum { static constexpr constant U init = 3;\n"
+        "  void atomic_update(device U* o, U v) thread { store(o, v); } };\n"
+        "template <typename T, typename Op> [[kernel]] void fill(device T* o [[buffer(0)]], uint t [[thread_position_in_grid]]) { o[t] = Op::init; }\n"
+        'template [[host_name("fill_float")]] [[kernel]] void fill<float, Sum<float>>(device float*, uint);\n',
+    )
+    assert "store" not in code and "update" not in code

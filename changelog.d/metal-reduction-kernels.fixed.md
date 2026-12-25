@@ -2,4 +2,4 @@
 - The default limit on Metal template specializations grows with the template calls that the source writes out, so a kernel that switches over many block sizes translates without a setting.
 - `S(value)`, `(S)value` and `S{value}` of a structure value `S` copy it in every target. They wrote `value` into the first member and zero into the others.
 - Metal output keeps the address space of `inout threadgroup` parameters, so they can be passed on by reference.
-- A generic structure that holds itself with a computed argument, such as `indexer<D - 1>`, no longer makes a translation run forever.
+- A generic structure that holds an instance of itself, which has no finite size, is refused where a program uses it and left out where nothing does. Such a program made a translation run forever.
