@@ -84,12 +84,17 @@ class _Scalar(NamedTuple):
 
 
 class _Memory(NamedTuple):
-    """The bytes of the local variable ``name`` from ``offset`` on; ``index`` is a sum of ``(factor, node)``."""
+    """The bytes of the local variable ``name`` from ``offset`` on; ``index`` is a sum of ``(factor, node)``.
+
+    ``array`` is the array whose first element the pointer was: its expression, its type, its offset and the number of
+    the terms in ``index`` that chose it.
+    """
 
     name: str
     type: object
     offset: int
     index: tuple = ()
+    array: tuple | None = None
 
     def moved(self, node, stride):
         value = _integer(node)
@@ -461,7 +466,11 @@ class _Views(ScopedWalker):
             )
         place = self._place(node)
         if place is not None and isinstance(place[1], A.ArrayType):
-            return _Pointer(place[0], place[1].element_type, place[2])
+            memory, declared, cast = place
+            if not cast:
+                array = (node, declared, memory.offset, len(memory.index))
+                memory = memory._replace(array=array)
+            return _Pointer(memory, declared.element_type, cast)
         return None
 
     def _stride(self, value_type):
@@ -602,33 +611,57 @@ class _Views(ScopedWalker):
 
     def _scalar_at(self, memory, shape):
         """The scalar of the variable at ``memory`` as ``(kind, expression)`` when it has the size of ``shape``."""
+        if memory.index and lanes_of(shape) == 1:
+            return self._element_at(memory, shape)
         if shape.form != "scalar" or shape.kind not in "fiu":
             return None
         whole = self.layouts.shape(memory.type)
-        if memory.index:
-            return self._word_at(memory, whole)
         for scalar in self.layouts.scalars(whole, memory.name):
             if scalar.offset == memory.offset and scalar.bits == 32:
                 return scalar.kind, _expression(scalar.text)
         return None
 
-    def _word_at(self, memory, whole):
-        """The word of a vector or an array of 32-bit scalars that an index which is not constant selects."""
+    def _element_at(self, memory, wanted):
+        """The scalar of a vector, or of an array of scalars or vectors, that an index which is not constant selects."""
+        place, declared, start, chosen = (
+            A.IdentifierNode(memory.name),
+            memory.type,
+            0,
+            0,
+        )
+        if memory.array is not None:
+            place, declared, start, chosen = memory.array
+        whole = self.layouts.shape(declared)
         element = whole.element if whole.form == "array" else whole
-        kind, bits = _scalar_of(element) if element.form != "struct" else ("", 0)
-        if whole.form == "array" and element.form != "scalar":
-            raise _ViewError("an index into an array of vectors")
-        if bits != 32 or kind == "b" or element.form not in ("scalar", "vector"):
+        if not lanes_of(element):
             raise _ViewError("an index into a value of several types")
-        if memory.offset % 4 or any(f % 4 for f, _node in memory.index):
+        kind, bits = held = _scalar_of(element)
+        asked = _scalar_of(wanted)
+        if kind == "b" or held != asked and not bits == asked[1] == 32:
+            raise _ViewError("an index into a value of another width")
+        size, offset, terms = bits // 8, memory.offset - start, memory.index[chosen:]
+        if offset % size or any(factor % size for factor, _node in terms):
             raise _ViewError("an index of a part of a word")
-        terms = [_scaled(node, factor // 4) for factor, node in memory.index]
-        if memory.offset:
-            terms.append(_int(memory.offset // 4))
-        index = terms[0]
-        for term in terms[1:]:
-            index = A.BinaryOpNode(index, "+", term)
-        return kind, A.ArrayAccessNode(A.IdentifierNode(memory.name), index)
+        lanes = 1
+        if whole.form == "array" and lanes_of(element) > 1:
+            lanes = self.layouts._parts(whole)[1] // size
+        place = copy.deepcopy(place)
+        outer = [(f, n) for f, n in terms if f // size % lanes == 0]
+        inner = [(f, n) for f, n in terms if f // size % lanes]
+        if lanes == 1 or not inner:
+            place = A.ArrayAccessNode(place, _sum(outer, size * lanes, offset))
+            if lanes > 1:
+                lane = _int(offset // size % lanes)
+                place = A.ArrayAccessNode(place, lane)
+            return kind, place
+        if not all(is_pure(node) for _factor, node in inner):
+            raise _ViewError("an index with an effect")
+        count = _sum(inner, size, offset)
+        row = A.BinaryOpNode(copy.deepcopy(count), "/", _int(lanes))
+        if outer:
+            row = A.BinaryOpNode(_sum(outer, size * lanes, 0), "+", row)
+        lane = A.BinaryOpNode(count, "%", _int(lanes))
+        return kind, A.ArrayAccessNode(A.ArrayAccessNode(place, row), lane)
 
     def _check(self, memory, shape):
         whole = self.layouts.shape(memory.type)
@@ -646,7 +679,7 @@ class _Views(ScopedWalker):
         shape = self.layouts.shape(value_type)
         found = self._scalar_at(memory, shape)
         if found is not None:
-            return converted(shape.kind, *found)
+            return converted(_scalar_of(shape)[0], *found)
         whole = self._check(memory, shape)
         name = self.layouts.load(whole, shape, memory.offset)
         return call(name, [A.IdentifierNode(memory.name)])
@@ -679,7 +712,8 @@ class _Views(ScopedWalker):
         found = self._scalar_at(copy.deepcopy(memory), shape)
         if found is not None:
             kind, target = found
-            return A.AssignmentNode(target, converted(kind, shape.kind, value))
+            held = _scalar_of(shape)[0]
+            return A.AssignmentNode(target, converted(kind, held, value))
         whole = self._check(memory, shape)
         name = self.layouts.store(whole, shape, memory.offset)
         return call(name, [A.IdentifierNode(memory.name), value])
@@ -700,6 +734,17 @@ def _is_statement(parent, field):
 
 def _int(value):
     return A.LiteralNode(value, A.PrimitiveType("int"))
+
+
+def _sum(terms, size, offset):
+    """The index of the elements of ``size`` bytes that ``terms`` and the constant ``offset`` add up to."""
+    parts = [_scaled(node, factor // size) for factor, node in terms]
+    if offset // size or not parts:
+        parts.append(_int(offset // size))
+    index = parts[0]
+    for part in parts[1:]:
+        index = A.BinaryOpNode(index, "+", part)
+    return index
 
 
 def _scaled(node, factor):
