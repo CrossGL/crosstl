@@ -198,14 +198,12 @@ def test_a_construct_without_a_dxr_form_is_refused_for_slang(tmp_path):
     source = (
         HEADER
         + "layout(location = 0) rayPayloadInEXT vec3 hitValue;\n"
-        + "void main() { hitValue = gl_ObjectToWorldEXT * vec4(gl_ObjectRayOriginEXT, 1.0); }\n"
+        + "void main() { hitValue = vec3(gl_CullMaskEXT); }\n"
     )
     with pytest.raises(SlangRefusal) as raised:
         _translate(tmp_path, source, "rchit")
     message = str(raised.value)
-    assert message.startswith(
-        "Slang ray_closest_hit stage: gl_ObjectToWorldEXT"
-    ), message
+    assert message.startswith("Slang ray_closest_hit stage: gl_CullMaskEXT"), message
     assert "DirectX" not in message, message
     assert raised.value.target == "slang"
 

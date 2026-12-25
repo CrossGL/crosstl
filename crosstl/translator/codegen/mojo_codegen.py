@@ -745,6 +745,7 @@ class MojoCodeGen(
             [*functions, *self.mojo_stage_functions(ast)],
             {
                 **self.mojo_module_kernel_arguments,
+                **self.mojo_program_shared_arguments(ast),
                 **self.mojo_private_global_arguments(),
             },
         )
