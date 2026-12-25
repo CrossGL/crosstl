@@ -18,6 +18,7 @@ from .CudaAst import (
     StructNode,
     TypeAliasNode,
 )
+from .member_definitions import place_member_definitions
 from .namespace_qualifiers import (
     parse_step_declarations,
     refuse_namespace_member_collisions,
@@ -381,6 +382,11 @@ class CudaParser(
         # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens, kind=lambda token: token[0], value=lambda token: token[1]
+        )
+        tokens = place_member_definitions(
+            tokens,
+            lambda token: token[1],
+            lambda token, text: (token[0], text, *token[2:]),
         )
         tokens = mark_comparisons(
             tokens, lambda token: token[1], lambda token: ("LESS_EQUAL", *token[1:])
