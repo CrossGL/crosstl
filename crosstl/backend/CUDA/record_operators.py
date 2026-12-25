@@ -116,10 +116,13 @@ _MAX_ARRAY = 64
 _DEPTH = 16
 
 
-def lower_record_operators(program, refuse, language="CUDA", builtin=()) -> bool:
+def lower_record_operators(
+    program, refuse, language="CUDA", builtin=(), derived=None
+) -> bool:
     """Write the operators and constructors that ``program`` uses as calls; ``refuse(reason)`` records a refusal.
 
     ``builtin`` names the structures that the importer reads as CrossGL's own types, such as the matrices CrossTL writes.
+    ``derived`` gives the bases of the structures that had some, whose objects no longer contain one of the base.
     """
     structs = getattr(program, "structs", None) or []
     for struct in reversed(structs):
@@ -149,9 +152,9 @@ def lower_record_operators(program, refuse, language="CUDA", builtin=()) -> bool
             for function in getattr(program, "functions", None) or []
         )
     )
-    if not named:
+    if not named and not derived:
         return False
-    return _Operators(program, refuse, language, builtin).run()
+    return _Operators(program, refuse, language, builtin, derived or {}).run()
 
 
 def _returns_reference(function):
@@ -176,7 +179,8 @@ class _Candidate:
 
 
 class _Operators:
-    def __init__(self, program, refuse, language, builtin):
+    def __init__(self, program, refuse, language, builtin, derived):
+        self.derived = derived
         self.program = program
         self.language = language
         self.reported = refuse
@@ -319,6 +323,7 @@ class _Operators:
             value = self.expression(value, written=reference)
             if reference and "const" not in str(node.vtype).split():
                 self.check_written(value)
+        self.check_base(str(node.vtype), value)
         if not reference and "extern" not in (getattr(node, "qualifiers", None) or []):
             value = self.initial_value(str(node.vtype), value)
         node.value = value
@@ -328,6 +333,7 @@ class _Operators:
             return None
         reference = _returns_reference(self.caller)
         value = self.expression(value, written=reference)
+        self.check_base(str(self.caller.return_type), value)
         return value if reference else self.converted(self.caller.return_type, value)
 
     # Constructors ----------------------------------------------------------------------------------------------------
@@ -445,6 +451,7 @@ class _Operators:
 
     def converted(self, vtype, value):
         """``value`` where an object of type ``vtype`` is initialized, through a constructor of one argument."""
+        self.check_base(vtype, value)
         if self.constructors(vtype) is None:
             return value
         record = self.types.record_of(vtype)
@@ -456,6 +463,19 @@ class _Operators:
         if self.types.record_of(given) == record:
             return self.copied(record, value)
         return self.construct(record, [value], value)
+
+    def check_base(self, vtype, value):
+        """Refuse ``value``, an object or a pointer to one, where ``vtype`` is one of its base structures."""
+        if not self.derived or value is None or isinstance(value, InitializerListNode):
+            return
+        given = self.types.record_of(
+            type_words(self.types.type_of(value, self.scope)).replace("*", "").strip()
+        )
+        wanted = self.types.record_of(type_words(vtype).replace("*", "").strip())
+        if wanted is not None and wanted in self.derived.get(given, ()):
+            self.refuse(
+                f"uses a '{given}' as its base '{wanted}', which is no object of its own in CrossGL"
+            )
 
     def constructors(self, vtype):
         """The constructors that the program defines for the structure ``vtype``, or ``None``."""
@@ -803,6 +823,9 @@ class _Operators:
                     return place
                 if not unread:
                     self.read.add(id(functions[0]))
+            if len(functions) == 1:
+                for parameter, argument in zip(functions[0].params or [], arguments):
+                    self.check_base(parameter_type(parameter), argument)
             return node
         if not isinstance(callee, MemberAccessNode):
             return node

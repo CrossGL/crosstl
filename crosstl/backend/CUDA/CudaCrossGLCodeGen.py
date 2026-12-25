@@ -60,6 +60,7 @@ from .minifloats import lower_minifloats
 from .numeric_limits import resolve_numeric_limits
 from .parameter_defaults import parameter_default_suffix
 from .pointer_casts import crossgl_cast, referenced_type
+from .record_bases import flatten_base_structures
 from .record_operators import lower_record_operators
 from .static_local_memory import hoist_static_locals
 from .struct_methods import lower_struct_methods
@@ -346,6 +347,7 @@ class CudaToCrossGLConverter(
             ast_node,
             self.refuse_import,
             builtin=self.collect_generated_matrix_helper_types(ast_node),
+            derived=flatten_base_structures(ast_node, self.refuse_import),
         )
         lower_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals(

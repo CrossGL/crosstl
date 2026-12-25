@@ -257,11 +257,6 @@ __global__ void k(float* a) { V v(a[0], 2); a[1] = v.x * v.n; }"""
             "V v(1); V w = v; output[0] = w.x;",
             "copy constructor",
         ),
-        (
-            "struct B { int y; }; struct V : B { int x; V(int a) : x(a * 2) {} };",
-            "V v(1); output[0] = v.x;",
-            "constructor|base|derived",
-        ),
     ],
 )
 def test_what_has_no_form_is_refused(tmp_path, records, body, reason):
