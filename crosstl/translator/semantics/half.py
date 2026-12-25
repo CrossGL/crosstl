@@ -46,6 +46,7 @@ from .half_matrices import (
     mark_matrix,
     matrix_shape,
     widened_matrix,
+    widened_storage,
 )
 from .hub_types import HubType, TypeScope, call_name, element_type_node
 from .rewrite import (
@@ -387,7 +388,6 @@ class HalfLegalizer(MatrixRules):
 
     type_of = staticmethod(half_of)
     type_from_name = staticmethod(half_from_name)
-    widen = staticmethod(widened)
     round_value = staticmethod(round_to_half)
     matrix_shape = staticmethod(matrix_shape)
     column_of = staticmethod(column_of)
@@ -395,6 +395,11 @@ class HalfLegalizer(MatrixRules):
     FROM_BITS, TO_BITS, TO_VECTOR_BITS = _FROM_BITS, _TO_BITS, _HALF_BIT_CAST
     # What an operand of each floating-point width other than the pass's own values is.
     FLOAT_KINDS = {16: "half", 32: "float", 64: "double"}
+
+    @staticmethod
+    def widen(node):
+        """``node`` with its values, and the matrices it stores, as ``float`` ones; ``None`` if it has none."""
+        return widened(node) or widened_storage(node)
 
     def __init__(self, program, source, target):
         self.program = program
@@ -1048,7 +1053,12 @@ class HalfLegalizer(MatrixRules):
             return Kind(name, rows, columns)
         inferred = self.scope.infer(expr)
         if inferred is None:
-            return None
+            operation = self.float_matrix_operation(expr)
+            if operation is None:
+                return None
+            name, shape = operation
+            columns, lanes = shape if isinstance(shape, tuple) else (0, shape)
+            return Kind(name, lanes, columns)
         if inferred.kind == "f":
             name = self.FLOAT_KINDS.get(inferred.bits)
             return Kind(name, inferred.lanes) if name else None
@@ -1076,15 +1086,8 @@ class HalfLegalizer(MatrixRules):
                 field
                 for field in _STAGE_FIELDS
                 if self.widen(getattr(node, field, None)) is not None
+                or self.is_matrix(getattr(node, field, None))
             ]
-            if any(
-                self.is_matrix(getattr(node, field, None)) for field in _STAGE_FIELDS
-            ):
-                self.refuse(
-                    "a half matrix in device, constant or buffer memory",
-                    "matrix-storage",
-                    node,
-                )
             if (
                 left
                 or (

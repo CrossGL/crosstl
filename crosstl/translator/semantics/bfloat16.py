@@ -108,6 +108,7 @@ class _Legalizer(HalfLegalizer):
     FLOAT_KINDS = {16: "float", 32: "float", 64: "double"}
     # No language has a bfloat16 matrix.
     matrix_shape = column_of = matrix_value = float_matrix_kind = _nothing
+    float_matrix_operation = _nothing
     rewrite_matrix_builtin = is_matrix = _refuse_matrices = _nothing
 
     _OPERATIONS = {

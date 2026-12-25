@@ -30,6 +30,7 @@ from .image_access_contracts import (
     is_texture_compare_offset_operation,
     is_texture_compare_operation,
     is_texture_gather_compare_operation,
+    is_texture_gather_operation,
     is_texture_query_lod_operation,
     is_texture_sample_offset_operation,
     is_texture_sample_operation,
@@ -780,12 +781,13 @@ class MetalFunctionDependencyMixin:
             dependencies.add(buffer_name)
 
     def texture_sampling_uses_implicit_sampler(self, func_name):
-        # A depth comparison of a combined sampler samples through its sampler too.
+        # A depth comparison and a gather of a combined sampler sample through its sampler too.
         return (
             is_texture_sampling_operation(func_name)
             or is_texture_query_lod_operation(func_name)
             or is_texture_compare_operation(func_name)
             or is_texture_gather_compare_operation(func_name)
+            or is_texture_gather_operation(func_name)
             or is_projected_texture_compare_operation(func_name)
         )
 
@@ -813,6 +815,14 @@ class MetalFunctionDependencyMixin:
                 # Offsets the texture cannot take are refused, and need no sampler.
                 return self.texture_sample_supports_offset(texture_type)
             return True
+
+        if is_texture_gather_operation(func_name):
+            if self.is_multisample_texture_resource(texture_type):
+                return False
+            # Offsets the texture cannot take are refused, and need no sampler.
+            return "Offset" not in str(
+                func_name
+            ) or self.texture_sample_supports_offset(texture_type)
 
         if is_texture_query_lod_operation(func_name):
             return not (

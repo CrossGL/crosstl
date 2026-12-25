@@ -12,13 +12,15 @@ An input is copied into the declared structure at the start of the body, and an 
 so the rest of the program is unchanged.
 
 A structure that is both a vertex shader's input and an input or output between stages gets a second structure too on
-GLSL and Metal: a vertex attribute and a varying are declared differently there.
+GLSL and Metal: a vertex attribute and a varying are declared differently there. The other targets need one when the
+structure holds the position, which is a built-in between the stages and an attribute before them.
 
 A semantic on the outer member numbers the inner ones in order, as in HLSL: ``Attr a : TEXCOORD2`` puts the first
 member at ``TEXCOORD2`` and the next at ``TEXCOORD3``. An interpolation modifier there applies to each of them. An outer
 ``@location`` gives a matrix or an array as many locations as it takes, and a member's own ``@location`` restarts the
-count, as in a GLSL interface block. An array of structures, and an outer HLSL semantic over a matrix or an array, are
-refused. The GLSL, Metal and SPIR-V generators number the members of a structure under ``@location`` and of an interface
+count, as in a GLSL interface block. In an array of structures without a semantic of its own, each element takes the
+semantic indices after those of the element before it, as DXC assigns them. An array whose structure has explicit
+locations, built-ins or another such array, and an outer HLSL semantic over a matrix or an array, are refused. The GLSL, Metal and SPIR-V generators number the members of a structure under ``@location`` and of an interface
 block themselves, so there such a structure stays.
 """
 
@@ -88,7 +90,7 @@ class NestedStageInterfaceError(TranslationDiagnostic):
 def flatten_nested_stage_interfaces(program, target) -> None:
     """Give the vertex and fragment entry points of ``program`` structures without nested ones, for ``target``."""
     target = str(target or "").lower()
-    if target in _NESTING_TARGETS or not isinstance(program, A.ShaderNode):
+    if target in _NESTING_TARGETS - {"slang"} or not isinstance(program, A.ShaderNode):
         return
     interfaces = _Interfaces(program, target)
     for function, _functions, structs in _entries(program):
@@ -164,9 +166,13 @@ class _Interfaces:
         return struct, is_array
 
     def nested(self, type_node, structs):
-        """The structure ``type_node`` names if it contains a structure."""
+        """The structure ``type_node`` names if it contains a structure that the target cannot take there."""
         struct = structs.get(getattr(type_node, "name", None))
-        if struct is None or not isinstance(type_node, A.NamedType):
+        if (
+            struct is None
+            or not isinstance(type_node, A.NamedType)
+            or self.target in _NESTING_TARGETS
+        ):
             return None
         return (
             struct if any(self.inner(m, structs)[0] for m in struct.members) else None
@@ -176,14 +182,23 @@ class _Interfaces:
         """The structure ``type_node`` names if a vertex shader takes it as its input too.
 
         GLSL and Metal declare the two roles of a member differently: an attribute, and a varying that both stages name.
+        On every target a position is an attribute in the first role and the position built-in in the second.
         """
         name = getattr(type_node, "name", None)
-        if self.target not in _ROLE_TARGETS or name not in self.vertex_inputs:
+        if name not in self.vertex_inputs or not isinstance(type_node, A.NamedType):
             return None
-        return structs.get(name) if isinstance(type_node, A.NamedType) else None
+        struct = structs.get(name)
+        if self.target in _ROLE_TARGETS or (
+            struct is not None
+            and any("gl_position" in _names(member) for member in struct.members)
+        ):
+            return struct
+        return None
 
-    def leaves(self, struct, structs, path=(), modifiers=(), semantic=None):
-        """``(path, member, attributes)`` for each innermost member of ``struct``."""
+    def leaves(
+        self, struct, structs, path=(), modifiers=(), semantic=None, element=None
+    ):
+        """``(path, member, attributes)`` for each innermost member of ``struct``, the ``element``-th of an array."""
         self.visited[id(struct)] = struct
         found = []
         for member in struct.members:
@@ -197,25 +212,48 @@ class _Interfaces:
                     own = [a for a in own if not _is_semantic(a)] + [
                         semantic.take(member)
                     ]
+                elif element is not None:
+                    own = self.element_attributes(place, member, element)
                 held = {str(attribute.name).lower() for attribute in own}
                 own += [clone(m) for m in modifiers if m.name.lower() not in held]
                 found.append((place, member, own))
                 continue
-            if is_array:
-                self.refuse(place, "is an array of structures")
             outer = next((a for a in own if _is_semantic(a)), None)
-            found += self.leaves(
-                inner,
-                structs,
-                place,
-                (*(a for a in own if a.name.lower() in _MODIFIERS), *modifiers),
-                semantic or (outer and _Numbered(outer)),
-            )
+            numbered = semantic or (outer and _Numbered(outer))
+            count = _element_count(member.member_type) if is_array else None
+            if is_array and (
+                count is None
+                or isinstance(member.member_type.element_type, A.ArrayType)
+                or element is not None
+                or numbered is not None
+            ):
+                self.refuse(place, "is an array of structures")
+            for index in [None] if count is None else range(count):
+                found += self.leaves(
+                    inner,
+                    structs,
+                    place if index is None else (*place, index),
+                    (*(a for a in own if a.name.lower() in _MODIFIERS), *modifiers),
+                    numbered,
+                    element if index is None else index,
+                )
         return found
+
+    def element_attributes(self, place, member, element):
+        """The attributes of ``member`` in element ``element`` of an array, with the semantic index moved up."""
+        attributes = [clone(attribute) for attribute in member.attributes or []]
+        for attribute in filter(_is_semantic, attributes):
+            name = str(attribute.name)
+            if name.lower().startswith(("gl_", "sv_")) or name.lower() == "location":
+                self.refuse(place, "is in an array of structures")
+            base, index = re.fullmatch(r"(.*?)(\d*)", name).groups()
+            moved = int(index or 0) + element * location_span(member.member_type)
+            attribute.name = f"{base}{moved}"
+        return attributes
 
     def refuse(self, place, reason):
         raise NestedStageInterfaceError(
-            f"the stage interface member {'.'.join(place)} {reason}, which takes more than one location; declare its "
+            f"the stage interface member {_spelled(place)} {reason}, which takes more than one location; declare its "
             "members in the interface structure itself",
             target=self.target,
         )
@@ -229,7 +267,7 @@ class _Interfaces:
                 key = (str(attribute.name).lower(), str(values))
                 if key in first:
                     raise NestedStageInterfaceError(
-                        f"the stage interface members {'.'.join(first[key])} and {'.'.join(place)} have the same "
+                        f"the stage interface members {_spelled(first[key])} and {_spelled(place)} have the same "
                         f"semantic {attribute.name}; give each its own",
                         target=self.target,
                     )
@@ -245,7 +283,7 @@ class _Interfaces:
         last = [place[-1] for place, _member, _attributes in leaves]
         for place, member, attributes in leaves:
             short = last.count(place[-1]) == 1
-            flat_name = _unique(place[-1] if short else "_".join(place), taken)
+            flat_name = _unique(place[-1] if short else _joined(place), taken)
             copied = clone(member)
             copied.name = flat_name
             copied.attributes = [clone(attribute) for attribute in attributes]
@@ -346,7 +384,7 @@ class _Interfaces:
             if qualifiers & _OUTPUT_QUALIFIERS:
                 # One output parameter per member, the form every generator takes.
                 for place, member, attributes in self.leaves(struct, structs):
-                    output = _unique("_".join((name, *place)), locals_used)
+                    output = _unique(_joined((name, *place)), locals_used)
                     replacements.append(
                         A.ParameterNode(
                             output,
@@ -436,9 +474,21 @@ def _is_semantic(attribute):
 
 def _member(local, place):
     value = A.IdentifierNode(local)
-    for name in place:
-        value = A.MemberAccessNode(value, name)
+    for step in place:
+        value = (
+            A.ArrayAccessNode(value, A.LiteralNode(step, A.PrimitiveType("int")))
+            if isinstance(step, int)
+            else A.MemberAccessNode(value, step)
+        )
     return value
+
+
+def _joined(place):
+    return "_".join(map(str, place))
+
+
+def _spelled(place):
+    return ".".join(map(str, place))
 
 
 def _assign(target, value):

@@ -2,7 +2,7 @@
 
 ``(device ushort*)words`` steps by two bytes through a buffer of ``uint``, and ``(device float*)(bytes + n)`` reads
 the ``float`` at byte ``n`` of a buffer of ``char``. ``semantics.memory_views`` writes such accesses on the buffer's
-32-bit words for Slang, WGSL, SPIR-V and GLSL.
+32-bit words for Slang, WGSL and SPIR-V, and for the programs that the HLSL and GLSL generators refuse.
 """
 
 from __future__ import annotations
@@ -15,15 +15,28 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.project import ProjectConfig, translate_project
+from crosstl.translator.codegen.directx_values import (
+    DirectXPrivatePointerParameterError,
+    DirectXResourcePointerParameterError,
+)
 from crosstl.translator.codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
+    OpenGLStoragePointerError,
 )
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from tests.conformance.runtimes import provision
 from tools.coverage import execution, lowering
 
-TARGETS = ("vulkan", "wgsl", "slang", "glsl")
+TARGETS = ("vulkan", "wgsl", "slang", "directx", "opengl")
+LANGUAGES = {"directx": "hlsl", "opengl": "glsl"}
+# HLSL and GLSL output raise the refusal of their generator.
+REFUSALS = (
+    PointerReinterpretationError,
+    DirectXPrivatePointerParameterError,
+    OpenGLPrivatePointerParameterError,
+)
 KERNEL = """#include <metal_stdlib>
 using namespace metal;
 
@@ -137,7 +150,11 @@ def _translate(tmp_path, source, target, suffix=".metal"):
 
 
 def _assembly(target, code):
-    return code if target == "vulkan" else execution.as_spirv(target, code)
+    return (
+        code
+        if target == "vulkan"
+        else execution.as_spirv(LANGUAGES.get(target, target), code)
+    )
 
 
 def _vulkan_runtime():
@@ -151,16 +168,16 @@ def _vulkan_runtime():
 
 
 def _run(tmp_path, env, assembly, buffers):
-    """The bytes of ``buffers`` after one invocation of the compute ``assembly``."""
+    """The bytes of ``buffers`` after one invocation of the last entry point of the compute ``assembly``."""
     source, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
     source.write_text(assembly)
     subprocess.run(["spirv-as", str(source), "-o", str(binary)], check=True)
     files = [tmp_path / f"buffer{index}.bin" for index in range(len(buffers))]
     for path, data in zip(files, buffers):
         path.write_bytes(data)
-    found = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly)
-    assert found, assembly
-    entry = found.group(1)
+    entries = re.findall(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly)
+    assert entries, assembly
+    entry = entries[-1]
     ran = subprocess.run(
         [
             env["CROSSTL_CONFORMANCE_VKRUN"],
@@ -182,7 +199,7 @@ def _run(tmp_path, env, assembly, buffers):
 def test_views_reach_the_bytes_they_reach_in_c(tmp_path, target):
     code = _translate(tmp_path, KERNEL, target)
     if not shutil.which("spirv-as") or not (
-        target == "vulkan" or lowering.can_lower(target)
+        target == "vulkan" or lowering.can_lower(LANGUAGES.get(target, target))
     ):
         pytest.skip(f"the {target} compiler or spirv-as is not installed")
     env = _vulkan_runtime()
@@ -218,7 +235,7 @@ def _results(tmp_path, target, source, suffix, buffers):
     """The words of ``buffers`` after the kernel, or a skip where it cannot run here."""
     code = _translate(tmp_path, source, target, suffix)
     if not shutil.which("spirv-as") or not (
-        target == "vulkan" or lowering.can_lower(target)
+        target == "vulkan" or lowering.can_lower(LANGUAGES.get(target, target))
     ):
         pytest.skip(f"the {target} compiler or spirv-as is not installed")
     env = _vulkan_runtime()
@@ -283,9 +300,7 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
     ],
 )
 def test_untraced_views_are_refused(tmp_path, target, body):
-    # GLSL output takes a pointer that names no address space as one to private memory.
-    refusals = (PointerReinterpretationError, OpenGLPrivatePointerParameterError)
-    with pytest.raises(refusals[: 2 if target == "glsl" else 1]):
+    with pytest.raises(REFUSALS):
         _translate(tmp_path, CROSSGL.format(body=body), target, ".cgl")
 
 
@@ -294,12 +309,34 @@ def test_a_view_of_vectors_that_may_be_packed_is_refused(tmp_path, target):
     # CrossGL's ``vec3*`` does not say whether the elements are 12 or 16 bytes apart.
     source = """#include <metal_stdlib>
 using namespace metal;
+void put(device packed_float3* p) { p[1] = packed_float3(1.0f); }
 kernel void run(device float* data [[buffer(0)]]) {
-  ((device packed_float3*)data)[1] = packed_float3(1.0f);
+  put((device packed_float3*)data);
 }
 """
-    with pytest.raises((PointerReinterpretationError, SpirvLoweringRefused)):
+    refusals = {
+        "directx": DirectXResourcePointerParameterError,
+        "opengl": OpenGLStoragePointerError,
+    }
+    with pytest.raises(
+        (PointerReinterpretationError, refusals.get(target, SpirvLoweringRefused))
+    ):
         _translate(tmp_path, source, target)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_view_of_packed_vectors_steps_twelve_bytes(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device float* data [[buffer(0)]]) {
+  ((device packed_float3*)data)[1] = packed_float3(1.0f, 2.0f, 4.0f);
+}
+"""
+    text = _translate(tmp_path, source, target)
+    if target != "vulkan":
+        # Element 1 begins at the fourth float, after the three of element 0.
+        stores = re.findall(r"data\[(?:uint)?\(*(3[^\]]*?)\)*\] = \w+\.(\w)", text)
+        assert stores == [("3", "x"), ("3 + 1", "y"), ("3 + 2", "z")]
 
 
 @pytest.mark.parametrize("target", TARGETS)
@@ -324,7 +361,7 @@ kernel void run(device const Pair* pairs [[buffer(0)]], device uint* dst [[buffe
     assert dst == [4 + 1, 320, 2, 12]
 
 
-@pytest.mark.parametrize("target", ("vulkan", "wgsl", "glsl"))
+@pytest.mark.parametrize("target", ("vulkan", "wgsl", "directx", "opengl"))
 def test_half_matrices_are_columns_of_two_byte_scalars(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
@@ -345,7 +382,7 @@ kernel void run(device const char* src [[buffer(0)]], device char* dst [[buffer(
     assert struct.pack("<3I", *dst) == struct.pack("<4e", *halves[12:]) + bytes(4)
 
 
-@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("target", ("vulkan", "wgsl", "slang", "opengl"))
 def test_a_pointer_may_share_its_name_with_other_variables(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
@@ -363,6 +400,77 @@ kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(
     buffers = [[0x00070000, 5, 6], [0, 0]]
     _src, dst = _results(tmp_path, target, source, ".metal", buffers)
     assert dst == [7, 5 + 6 + 100 + 5]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_vectors_of_narrow_integers_share_the_words(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+  device const uchar4* bytes = (device const uchar4*)src;
+  dst[0] = uint(bytes[1].w) + 1000 * uint(bytes[2].x);
+  dst[1] = uint(-int(((device const short2*)src)[i].y));
+  ((device uchar4*)dst)[2] = bytes[0].wzyx;
+  ((device short2*)dst)[3].x = -2;
+  ((device ushort4*)(dst + 4))[i].zw += ushort2(1, 2);
+  threadgroup uint shared[2];
+  shared[1] = src[1];
+  dst[6] = uint(((threadgroup uchar4*)shared)[i + 1].y);
+}
+"""
+    buffers = [
+        [0xFFFD0201, 0x08070605, 0x0C0B0A09],
+        [0, 0, 0, 0x00050005, 7, 0xFFFF, 0],
+    ]
+    _src, dst = _results(tmp_path, target, source, ".metal", buffers)
+    assert dst == [8 + 9000, 3, 0x0102FDFF, 0x0005FFFE, 7, 0x00020000, 6]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_view_passed_to_a_parameter_that_writes_it_is_copied_back(tmp_path, target):
+    body = """
+        swap2(((uint16_t*)words)[1], ((uint16_t*)words)[2]);
+        outp[0] = words[0];
+        outp[1] = words[1];
+    """
+    buffers = [[0x00020001, 0x00040003, 5, 6], [0] * 4, [0] * 8]
+    source = CROSSGL.format(body=body).replace(
+        "compute {",
+        "void swap2(inout uint16_t a, inout uint16_t b) { uint16_t c = a; a = b; b = c; }\n    compute {",
+        1,
+    )
+    words, _other, outp = _results(tmp_path, target, source, ".cgl", buffers)
+    assert words == [0x00030001, 0x00040002, 5, 6]
+    assert outp[:2] == words[:2]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_integer_atomics_on_a_buffer_of_floats(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device float* data [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  atomic_fetch_add_explicit((device atomic_uint*)data + 1, 3, memory_order_relaxed);
+  data[2] = data[0] * 2.0f;
+}
+"""
+    (data,) = _results(tmp_path, target, source, ".metal", [[0x3F800000, 4, 0]])
+    assert data == [0x3F800000, 7, 0x40000000]
+
+
+@pytest.mark.parametrize("target", LANGUAGES)
+def test_the_generators_keep_the_views_they_write(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device const uint* words [[buffer(0)]], device float* dst [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+  dst[i] = ((device const float*)words)[i];
+}
+"""
+    code = _translate(tmp_path, source, target)
+    cast = {"directx": "asfloat", "opengl": "uintBitsToFloat"}[target]
+    assert f"{cast}(words[" in code
+    assert "cgl_load" not in code
 
 
 POINTER_ARRAY_PLACES = """#include <metal_stdlib>
@@ -690,6 +798,90 @@ def test_local_unions_of_small_types_are_words(tmp_path, target):
 
 ENTRIES = """#include <metal_stdlib>
 using namespace metal;
+static ushort second(device const ushort* p) { return p[1]; }
+kernel void plain(device const uint* words [[buffer(0)]], device float* out [[buffer(1)]],
+                  uint i [[thread_position_in_grid]]) {
+  out[i] = ((device const float*)words)[i];
+}
+kernel void viewed(device const uint* words [[buffer(0)]], device float* out [[buffer(1)]],
+                   uint i [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  device const uchar4* bytes = (device const uchar4*)(words + 1);
+  out[i] = float(bytes[lane].z) + float(second((device const ushort*)words));
+}
+"""
+
+
+TWO_CHOOSERS = """#include <metal_stdlib>
+using namespace metal;
+kernel void first(device const uint* a [[buffer(0)]], device const uint* b [[buffer(1)]],
+                  device float* out [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  device const uchar* p = i % 2 ? (device const uchar*)a : (device const uchar*)b;
+  out[i] = ((device const float*)p)[i];
+}
+kernel void second(device const uint* b [[buffer(0)]], device const uint* a [[buffer(1)]],
+                   device float* out [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  device const uchar* p = (device const uchar*)b;
+  if (i % 2) { p = (device const uchar*)a; }
+  out[0] = ((device const float*)p)[i];
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "wgsl"])
+def test_the_pointers_of_two_kernels_point_into_their_own_buffers(tmp_path, target):
+    """``second`` binds its buffers the other way round, and once read those of ``first``."""
+    buffers = [[1, 0], [2, 0], [0, 0]]
+    out = _results(tmp_path, target, TWO_CHOOSERS, ".metal", buffers)[2]
+    assert out == [1, 0]
+
+
+@pytest.mark.parametrize("target", LANGUAGES)
+def test_only_the_entry_points_that_need_words_get_them(tmp_path, target):
+    path = tmp_path / "kernels.metal"
+    path.write_text(ENTRIES)
+    codes = crosstl.translate_entries(
+        str(path), backend=target, entry_points=["plain", "viewed"], format_output=False
+    )
+    assert "cgl_load" in codes["viewed"]
+    cast = {"directx": "asfloat", "opengl": "uintBitsToFloat"}[target]
+    assert f"{cast}(" in codes["plain"]
+
+
+@pytest.mark.parametrize("target", LANGUAGES)
+# HLSL and GLSL cap the last dimension at 64, so a project declares (1, 2, 256) as (512, 1, 1).
+@pytest.mark.parametrize(
+    "size,declared", [((8, 2, 1), [8, 2, 1]), ((1, 2, 256), [512, 1, 1])]
+)
+def test_a_project_keeps_the_workgroup_size_of_a_kernel_with_views(
+    tmp_path, target, size, declared
+):
+    (tmp_path / "kernels.metal").write_text(ENTRIES)
+    config = ProjectConfig(
+        root=tmp_path,
+        targets=(target,),
+        output_dir="out",
+        entry_points={"kernels.metal": ("plain", "viewed")},
+        workgroup_size=size,
+    )
+    payload = translate_project(config, format_output=False).to_json()
+    assert payload["summary"]["failedCount"] == 0, payload["diagnostics"]
+    found = {}
+    for artifact in payload["artifacts"]:
+        code = (tmp_path / artifact["path"]).read_text()
+        size = re.search(
+            r"numthreads\((\d+), (\d+), (\d+)\)"
+            r"|local_size_x = (\d+), local_size_y = (\d+), local_size_z = (\d+)",
+            code,
+        )
+        found["viewed" in artifact["path"]] = (
+            [int(part) for part in size.groups() if part],
+            "cgl_load" in code,
+        )
+    assert found == {False: (declared, False), True: (declared, True)}
+
+
+STORED_VIEW = """#include <metal_stdlib>
+using namespace metal;
 kernel void run(device {memory}* dst [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
   {body}
 }}
@@ -708,7 +900,7 @@ kernel void run(device {memory}* dst [[buffer(0)]], uint i [[thread_position_in_
     ],
 )
 def test_glsl_keeps_the_views_its_generator_writes(tmp_path, memory, body, stored):
-    code = _translate(tmp_path, ENTRIES.format(memory=memory, body=body), "glsl")
+    code = _translate(tmp_path, STORED_VIEW.format(memory=memory, body=body), "glsl")
     assert stored in code
 
 
@@ -725,6 +917,43 @@ kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(
     buffers = [[1, 2, 3, 0x40A00000], [0, 9]]
     _src, dst = _results(tmp_path, target, source, ".metal", buffers)
     assert dst == [8, 9]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_views_and_narrow_buffers_share_the_source_layout(tmp_path, target):
+    """``narrow_buffer_layout="source"`` keeps the bytes of the buffers that views read and of the others."""
+    source = tmp_path / "kernel.metal"
+    source.write_text("""#include <metal_stdlib>
+using namespace metal;
+struct Pair { uchar tag; ushort count; };
+kernel void run(device const uchar* raw [[buffer(0)]], device Pair* pairs [[buffer(1)]],
+                device float* out [[buffer(2)]]) {
+  out[0] = ((device const float*)(raw + 4))[1];
+  out[1] = ((device const half4x4*)(raw + 16))[0][1][2];
+  out[2] = raw[3] + pairs[1].count;
+  pairs[0].tag = 9;
+}
+""")
+    code = crosstl.translate(
+        str(source),
+        backend=target,
+        format_output=False,
+        narrow_buffer_layout="source",
+    )
+    declared = "{0}[]" if target == "opengl" else "StructuredBuffer<uint> {0}"
+    assert all(declared.format(name) in code for name in ("raw", "pairs"))
+    if not shutil.which("spirv-as") or not lowering.can_lower(LANGUAGES[target]):
+        pytest.skip(f"the {target} compiler or spirv-as is not installed")
+    env = _vulkan_runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    raw = struct.pack("<4B3f16e", 1, 2, 3, 4, 0.0, 2.5, 0.0, *range(16))
+    pairs = struct.pack("<BxHBxH", 1, 2, 3, 500)
+    _raw, pairs, out = _run(
+        tmp_path, env, _assembly(target, code), [raw, pairs, bytes(12)]
+    )
+    assert struct.unpack("<3f", out) == (2.5, 6.0, 504.0)
+    assert struct.unpack("<BxHBxH", pairs) == (9, 2, 3, 500)
 
 
 POINTER_ARRAYS = """#include <metal_stdlib>
@@ -779,3 +1008,138 @@ def test_the_value_of_a_write_through_a_view(tmp_path, target):
         tmp_path, target, CROSSGL.format(body=body), ".cgl", buffers
     )
     assert outp == [5, 7, 10, 7]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_views_of_structures_with_typedef_members(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+typedef half scale_t;
+typedef uchar code_t;
+typedef struct { scale_t d; code_t codes[2]; } block;
+kernel void run(device const uchar* data [[buffer(0)]], device float* out [[buffer(1)]]) {
+  device const block* blocks = (device const block*)(data + 4);
+  for (int i = 0; i < 2; ++i) out[i] = blocks[i].d * float(blocks[i].codes[1]);
+}
+"""
+    data = struct.unpack("<3I", struct.pack("<IeBBeBB", 0, 0.5, 9, 6, 2.0, 9, 7))
+    _data, out = _results(tmp_path, target, source, ".metal", [list(data), [0, 0]])
+    assert struct.unpack("<2f", struct.pack("<2I", *out)) == (3.0, 14.0)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_math_constants_are_floats_beside_halves(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device float* values [[buffer(0)]]) {
+  half x = half(values[0]);
+  values[0] = x * M_SQRT1_2_F;
+}
+"""
+    ((product,),) = _results(tmp_path, target, source, ".metal", [[0x40000000]])
+    assert product == 0x3FB504F3
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_pointer_to_a_member_moves_from_record_to_record(tmp_path, target):
+    """llama.cpp reads the scale of each block of a row through one pointer that it steps by the row's bytes."""
+    source = """#include <metal_stdlib>
+using namespace metal;
+typedef half scale_t;
+struct Block {
+    uchar low[2];
+    uchar bits[2];
+    union {
+        struct { scale_t d; scale_t m; };
+        half2 both;
+    };
+};
+kernel void run(device const char* rows [[buffer(0)]], device float* out [[buffer(1)]]) {
+    device const Block* blocks = (device const Block*)rows + 1;
+    device const half* scale = &blocks[0].d;
+    device const uchar* bits = blocks[0].bits + 1;
+    out[0] = scale[0] + float(bits[0]);
+    out[1] = blocks[0].m;
+    scale += 4;
+    bits += 8;
+    out[2] = scale[0] + float(bits[0]);
+    out[3] = scale[1];
+    out[4] = *(&blocks[0].m + 4);
+}
+"""
+    one, two, three, four = 0x3C00, 0x4000, 0x4200, 0x4400
+    words = [0, 0, 5 << 24, two << 16 | one, 9 << 24, four << 16 | three]
+    _, out = _results(tmp_path, target, source, ".metal", [words, [0] * 5])
+    assert out == [
+        struct.unpack("<I", struct.pack("<f", value))[0]
+        for value in (6.0, 2.0, 12.0, 4.0, 4.0)
+    ]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_private_array_of_small_elements_is_read_as_another_type(tmp_path, target):
+    """llama.cpp packs scales into four private shorts and reads them as eight bytes."""
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device const uint* in [[buffer(0)]], device uint* out [[buffer(1)]],
+                device float* sums [[buffer(2)]]) {
+    ushort scales[4];
+    thread const uchar* bytes = (thread const uchar*)scales;
+    for (int k = 0; k < 4; ++k) {
+        scales[k] = in[k] & 0x3f3f;
+    }
+    out[0] = bytes[0] + 256 * bytes[1] + bytes[in[4]] * bytes[7];
+    uchar given[6] = {1, 2, 3, 4, 5, uchar(in[4])};
+    out[1] = *(thread const uint*)given;
+    given[5] += 1;
+    out[2] = ((thread const ushort*)given)[2];
+    float4 values = float4(1.0, 2.0, 3.0, 4.0);
+    thread float* lanes = (thread float*)&values;
+    lanes[in[4] - 1] = 10.0;
+    sums[0] = dot(values, float4(1.0));
+    uint4 pairs[2] = {uint4(1, 2, 3, 4), uint4(5, 6, 7, 8)};
+    thread uint* flat = (thread uint*)pairs;
+    flat[in[4] + 2] = 20;
+    out[3] = pairs[in[4] - 2].x + pairs[1].y;
+}
+"""
+    words = [0xFFC4, 0xFF05, 0xFF03, 0x0A07, 3]
+    _, out, sums = _results(tmp_path, target, source, ".metal", [words, [0] * 4, [0]])
+    packed = struct.pack("<4H", *(word & 0x3F3F for word in words[:4]))
+    assert out == [
+        packed[0] + 256 * packed[1] + packed[3] * packed[7],
+        0x04030201,
+        5 | 4 << 8,
+        5 + 20,
+    ]
+    assert struct.unpack("<f", struct.pack("<I", sums[0])) == (17.0,)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_pointer_to_a_component_reaches_the_next_ones(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Record { float4 color; float2 uv; };
+kernel void run(device Record* data [[buffer(0)]], device float* out [[buffer(1)]]) {
+    device float* green = &data[1].color.y;
+    *green = 2.0f;
+    out[0] = green[1] + green[2] * 10.0f;
+    thread float4 kept = data[1].color;
+    thread float* lane = &kept.x;
+    *lane += 1.0f;
+    lane[3] = 5.0f;
+    out[1] = kept.x + kept.y * 10.0f + kept.w * 100.0f;
+}
+"""
+
+    def words(*values):
+        return list(
+            struct.unpack(f"<{len(values)}I", struct.pack(f"<{len(values)}f", *values))
+        )
+
+    record = words(1.0, 0.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0)
+    data, out = _results(
+        tmp_path, target, source, ".metal", [[0] * 8 + record, [0] * 2]
+    )
+    assert data[8:12] == words(1.0, 2.0, 3.0, 4.0)
+    assert out == words(43.0, 522.0)

@@ -42,7 +42,7 @@ from .alias_template_types import (
 from .deduced_call_results import deduced_call_result, returns_dependent_value
 from .first_argument_results import returns_first_argument_type
 from .library_call_result_types import (
-    LIBRARY_SAME_TYPE_FUNCTIONS,
+    LIBRARY_TYPED_FUNCTIONS,
     library_call_result_type,
 )
 from .struct_member_types import StructMemberTypes
@@ -113,7 +113,7 @@ class CallResultTypes:
 
     types: Mapping[str, str]
     namespaces: frozenset[str]
-    # Names of LIBRARY_SAME_TYPE_FUNCTIONS that a free function, template or prototype of the source also declares.
+    # Names of LIBRARY_TYPED_FUNCTIONS that a free function, template or prototype of the source also declares.
     declared_library_names: frozenset[str] = frozenset()
     # Position of the template parameter that every declaration of the name returns.
     result_parameters: Mapping[str, int] = field(default_factory=dict)
@@ -267,7 +267,7 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         )
     )
     # Library names the source may declare too: a source overload competes with the library's.
-    library_names = set(LIBRARY_SAME_TYPE_FUNCTIONS) & set(
+    library_names = set(LIBRARY_TYPED_FUNCTIONS) & set(
         _IDENTIFIER_RE.findall(preprocessor._mask_comments_and_literals(code))
     )
     first_argument_names = {
@@ -525,7 +525,7 @@ def infer_call_result_type(
         if (
             infer_operand is None
             or scope.source is None
-            or name not in LIBRARY_SAME_TYPE_FUNCTIONS
+            or name not in LIBRARY_TYPED_FUNCTIONS
             or name in call_result_types.declared_library_names
         ):
             return None
