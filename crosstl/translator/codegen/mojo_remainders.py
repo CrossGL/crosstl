@@ -91,11 +91,17 @@ class MojoRemainderMixin:
         self.required_math_helpers.add(REMAINDER_HELPER)
         return f"{REMAINDER_HELPER}({', '.join(operands)})"
 
-    def generate_mojo_fmod(self, args):
-        """``fmod(a, b)``, the same remainder of floating-point operands."""
-        if len(args) != 2:
-            return None
-        return self.generate_mojo_remainder(BinaryOpNode(args[0], "%", args[1]))
+    def generate_mojo_fmod(self, left, right):
+        """``fmod(left, right)``, the same remainder of floating-point operands."""
+        remainder = self.generate_mojo_remainder(BinaryOpNode(left, "%", right))
+        if remainder is not None:
+            return remainder
+        # Two literals, or operands whose type is not known.
+        self.required_math_helpers.add(REMAINDER_HELPER)
+        operands = [self.generate_expression(side) for side in (left, right)]
+        if is_literal(left):
+            operands[0] = f"Float32({operands[0]})"
+        return f"{REMAINDER_HELPER}({', '.join(operands)})"
 
     def mojo_compound_assignment(self, target, left, op, right):
         """``left op right`` of a scalar or a vector, or for ``%=`` the assignment of the helper's result."""

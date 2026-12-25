@@ -162,16 +162,10 @@ class MojoCallExpressionMixin:
 
         if func_name in {"fract", "frac"}:
             return self.generate_fract_call(expr.args)
-        if (
-            func_name == "roundEven"
-            and len(expr.args) == 1
-            and not self.is_user_defined_function(func_name)
-        ):
+        if func_name == "roundEven" and len(expr.args) == 1:
             return self.generate_round_even_call(expr.args[0])
-        if func_name == "fmod" and not self.is_user_defined_function(func_name):
-            remainder = self.generate_mojo_fmod(expr.args)
-            if remainder is not None:
-                return remainder
+        if func_name == "fmod" and len(expr.args) == 2:
+            return self.generate_mojo_fmod(*expr.args)
         if func_name == "mod":
             return self.generate_mod_call(expr.args)
         if func_name == "saturate":
