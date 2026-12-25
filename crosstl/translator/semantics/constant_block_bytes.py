@@ -2,9 +2,9 @@
 
 A Metal ``constant Args& args`` lays out ``bool``, ``short``, ``uchar`` and ``half`` members in one or two bytes
 (MSL 3.2 table 2.1). A uniform block has no such member in SPIR-V without optional features, in WGSL or in Slang's
-constant buffers, and their output refused the shader. HLSL has no type of 8 bits, and its generator reads blocks of
-wider members itself (``codegen/hlsl_glsl_block_registers.py``). OpenGL output gives narrow members 32 bits, as it does
-in storage buffers, unless the program keeps the source's bytes (:mod:`.narrow_storage`).
+constant buffers, and their output refused the shader. The HLSL generator reads the registers of such a block itself.
+OpenGL output gives narrow members 32 bits, as it does in storage buffers, unless the program keeps the source's bytes
+(:mod:`.narrow_storage`).
 
 .. code-block:: c
 
@@ -28,31 +28,26 @@ from .narrow_storage import keeps_source_layout
 
 __all__ = ["TARGETS", "read_constant_block_bytes"]
 
-TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl", "directx"})
+TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
 
 
-def _is_narrow(value_type, structs, bytes_only, active=()):
-    """Whether a value of ``value_type`` has a scalar that takes one or two bytes in Metal's memory.
-
-    ``bytes_only`` asks for a number of one byte.
-    """
+def _is_narrow(value_type, structs, active=()):
+    """Whether a value of ``value_type`` has a scalar that takes one or two bytes in Metal's memory."""
     if isinstance(value_type, A.ArrayType):
-        return _is_narrow(value_type.element_type, structs, bytes_only, active)
+        return _is_narrow(value_type.element_type, structs, active)
     scalar = type_from_node(value_type)
     if scalar is not None:
-        if bytes_only:
-            return scalar.kind != "b" and scalar.bits < 16
         return scalar.kind == "b" or scalar.bits < 32
     name = getattr(value_type, "name", None)
     if name not in structs or name in active:
         return False
     return any(
-        _is_narrow(member.member_type, structs, bytes_only, (*active, name))
+        _is_narrow(member.member_type, structs, (*active, name))
         for member in structs[name].members
     )
 
 
-def _narrow_blocks(program, bytes_only):
+def _narrow_blocks(program):
     """The names of the structures that the constant blocks with narrow members hold."""
     structs = {struct.name: struct for struct in iter_structs(program)}
     return {
@@ -61,7 +56,7 @@ def _narrow_blocks(program, bytes_only):
         if len(block.members) == 1
         and declared_buffer_layout(block.attributes) == "metal"
         and not isinstance(block.members[0].member_type, A.ArrayType)
-        and _is_narrow(block.members[0].member_type, structs, bytes_only)
+        and _is_narrow(block.members[0].member_type, structs)
     }
 
 
@@ -75,7 +70,7 @@ def read_constant_block_bytes(program, target, source="") -> None:
         return
     if layout_rules(source) != "metal":
         return
-    blocks = _narrow_blocks(program, bytes_only=target == "directx")
+    blocks = _narrow_blocks(program)
     if not blocks:
         return
     lowered = lowered_program(copy.deepcopy(program), target, source, blocks)

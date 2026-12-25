@@ -1,1 +1,1 @@
-HLSL output reads 8-bit members of a Metal `constant` structure, which it refused. OpenGL output reads such structures from the source's bytes with `narrow_buffer_layout="source"`.
+OpenGL output with `narrow_buffer_layout="source"` reads the members of a Metal `constant` structure from the bytes the source gives them.
