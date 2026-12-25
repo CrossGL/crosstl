@@ -6385,7 +6385,7 @@ def test_codegen_argument_buffer_array_of_device_pointers_from_apple_sample():
     crossgl = convert(code)
 
     assert "texture2D[AAPLNumTextureArguments] exampleTextures" in crossgl
-    assert "device float*[AAPLNumBufferArguments] exampleBuffers" in crossgl
+    assert "device float* exampleBuffers[AAPLNumBufferArguments]" in crossgl
     assert "@id(AAPLArgumentBufferIDExampleBuffers)" in crossgl
     assert "uint[AAPLNumBufferArguments] exampleConstants" in crossgl
     assert "devicefloat" not in crossgl
