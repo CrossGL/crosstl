@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..aliased_buffers import share_aliased_buffers
 from ..aliased_references import point_aliased_references
+from ..array_starts import pass_whole_arrays
 from ..atomic_counters import lower_atomic_counters
 from ..barriers_in_branches import share_barriers_in_branches
 from ..blend_sources import place_blend_sources
@@ -24,6 +25,7 @@ from ..compute_entry_resources import (
 from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
 from ..constant_array_arguments import bind_constant_arrays
+from ..constant_block_pointers import lower_pointers_and_blocks
 from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
 from ..exits_before_barriers import keep_barriers_in_step
@@ -49,7 +51,6 @@ from ..inout_stage_parameters import (
 )
 from ..interface_block_instances import declare_interface_block_instances
 from ..linked_varyings import locate_tessellation_varyings
-from ..memory_pointers import lower_memory_pointers
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_primitive_inputs import mark_primitive_inputs
 from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
@@ -67,6 +68,7 @@ from ..program_words import WAVE_WORDS
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
+from ..shared_after_barriers import load_shared_values_uniformly
 from ..slang_case_labels import write_local_case_labels
 from ..slang_patch_constants import drop_unread_patch_primitive_ids
 from ..slang_point_size import drop_fragment_point_sizes
@@ -148,7 +150,8 @@ def run(program, report, entry_point=None) -> None:
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
     split_pointer_members(program, report.target, report.source)
-    lower_memory_pointers(program, report.target, report.source)
+    pass_whole_arrays(program, report.target)
+    lower_pointers_and_blocks(program, report.target, report.source)
     declare_untyped_buffers(program, report.target)
     # Values read from words are unpacked with functions that some targets lack.
     define_builtin_functions(program, report.target)
@@ -187,6 +190,7 @@ def run(program, report, entry_point=None) -> None:
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
     lower_wgsl_ray_stages(program, report.target)
+    load_shared_values_uniformly(program, report.target)
     share_barriers_in_branches(program, report.target)
     keep_barriers_in_step(program, report.target)
     lower_metal_ray_dispatch(program, report.target)

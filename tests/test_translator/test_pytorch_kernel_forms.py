@@ -338,6 +338,82 @@ def test_the_first_function_of_a_namespace_has_a_return_type(tmp_path, target):
     assert _floats(result[0]) == [6.0]
 
 
+LOOPS = METAL + """
+constant constexpr float step = numeric_limits<float>::epsilon();
+static float count(float limit) { for (int i = 0;; i++) { if (i > limit) return i + step; } }
+static float fold(bool a, bool b) {
+  bool sum = false;
+  sum += a;
+  sum += b;
+  bool product = a;
+  product *= b;
+  return sum + 2 * product;
+}
+kernel void run(device float* o [[buffer(0)]]) {
+  o[1] = fold(o[0] > 0, o[0] > 1);
+  o[2] = fold(o[0] > 0, o[0] > 9);
+  o[0] = count(o[0]);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_endless_loops_and_sums_of_booleans(tmp_path, target):
+    result = _results(tmp_path, target, LOOPS, ".metal", [[_word(4.0), 0, 0]])
+    assert _floats(result[0]) == [5.0, 3.0, 1.0]
+
+
+STARTS = METAL + """
+constant int rank = 3;
+template <typename T> void locate(T index, thread T at[rank], constant int* sizes) {
+  for (int i = 0; i < rank; i++) { at[i] = index % T(sizes[i]); index /= T(sizes[i]); }
+}
+kernel void run(device int* o [[buffer(0)]], constant int* sizes [[buffer(1)]]) {
+  int at[rank];
+  locate(o[0], &at[0], sizes);
+  for (int i = 0; i < rank; i++) o[i] = at[i];
+}
+"""
+
+
+@pytest.mark.parametrize("target", [*TARGETS, "opengl"])
+def test_an_array_may_be_passed_by_its_first_element(tmp_path, target):
+    result = _results(tmp_path, target, STARTS, ".metal", [[23, 0, 0], [2, 3, 5]])
+    assert result[0] == [1, 2, 3]
+
+
+BROADCAST = METAL + """
+void share(device const int* v, uint tid, threadgroup uint* info, thread uint& n) {
+  if (tid == 0) { info[0] = v[0]; info[1] = 9; }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  n = info[0];
+  int k = int(info[1]);
+  n += k - 9;
+}
+kernel void run(device const int* v [[buffer(0)]], device uint* o [[buffer(1)]],
+                uint tid [[thread_index_in_threadgroup]]) {
+  threadgroup uint info[2];
+  threadgroup uint seen[64];
+  uint n;
+  share(v, tid, info, n);
+  uint total = 0;
+  for (uint i = 0; i < n; i++) {
+    seen[tid] = tid + i;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    total += seen[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  o[tid] = total;
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_value_read_behind_a_barrier_may_steer_the_next(tmp_path, target):
+    result = _results(tmp_path, target, BROADCAST, ".metal", [[4], [0]])
+    assert result[1] == [6]
+
+
 PRECISE = METAL + """
 kernel void run(device float* a [[buffer(0)]], device float* b [[buffer(1)]], device float* o [[buffer(2)]]) {
   for (uint k = 0; k < 64; k++) {
