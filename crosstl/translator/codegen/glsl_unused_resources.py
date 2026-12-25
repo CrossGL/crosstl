@@ -14,7 +14,10 @@ from ..ast import IdentifierNode
 from ..semantics.declared_types import dead_function_ids
 from ..semantics.hub_types import iter_functions
 
-__all__ = ["without_unused_resources"]
+__all__ = ["GENERATED", "without_unused_resources"]
+
+# The annotation of a function that a pass wrote for the resource it reads, and that nothing else needs.
+GENERATED = "resource_helper"
 
 
 def _names(node):
@@ -48,6 +51,7 @@ def without_unused_resources(program, is_unsupported):
     kept.functions = [
         function
         for function in program.functions
-        if id(function) not in dead or not dropped & _names(function)
+        if id(function) not in dead
+        or not (dropped & _names(function) or GENERATED in function.annotations)
     ]
     return kept

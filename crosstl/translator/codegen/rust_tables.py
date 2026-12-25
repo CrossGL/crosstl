@@ -25,6 +25,7 @@ RUST_SEMANTIC_MAP = {
     "gl_FragDepth": "depth(any)",
     "gl_FragCoord": "frag_coord",
     "gl_FrontFacing": "front_facing",
+    "gl_HelperInvocation": "helper_invocation",
     "gl_PointCoord": "point_coord",
     "gl_PrimitiveID": "primitive_id",
     "gl_SampleID": "sample_index",

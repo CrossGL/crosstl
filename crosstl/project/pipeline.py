@@ -63,6 +63,7 @@ from crosstl.backend.Metal.function_specialization import (
     _normalize_metal_type_text,
     _strip_metal_attribute_blocks,
     _template_parameter_values_from_arguments,
+    function_body_start,
     unique_specialization_identifier,
 )
 from crosstl.backend.Metal.integral_constant_tags import (
@@ -14533,8 +14534,8 @@ def _is_metal_variadic_template(template: Any) -> bool:
 
 
 def _metal_template_header(template: Any) -> str:
-    body_start = template.source.find("{")
-    return template.source if body_start == -1 else template.source[:body_start]
+    source = template.source
+    return source[: function_body_start(source)]
 
 
 def _metal_template_returns_void(template: Any) -> bool:
@@ -14665,8 +14666,8 @@ def _plain_template_function_call_names(
     template: Any,
     template_names: set[str],
 ) -> set[str]:
-    body_start = template.source.find("{")
-    if body_start == -1:
+    body_start = function_body_start(template.source)
+    if body_start == len(template.source):
         return set()
     body_end = template.source.rfind("}")
     body = template.source[body_start + 1 : body_end if body_end != -1 else None]
@@ -17221,7 +17222,7 @@ def _metal_local_constant_declaration(
     return match.group("name"), value
 
 
-def _metal_local_using_alias(
+def _metal_local_type_alias(
     preprocessor: Any,
     statement: str,
     aliases: Mapping[str, str],
@@ -17237,13 +17238,20 @@ def _metal_local_using_alias(
         cleaned,
         re.DOTALL,
     )
-    if match is None:
+    if match is not None:
+        name, written = match.group("name"), match.group("type")
+    elif re.match(r"typedef\b", cleaned):
+        parts = _metal_declared_type_and_name(cleaned[len("typedef") :].strip())
+        if parts is None:
+            return None
+        written, name = parts
+    else:
         return None
     return (
-        match.group("name"),
+        name,
         _metal_resolve_type_identifiers(
             preprocessor,
-            match.group("type"),
+            written,
             aliases=aliases,
             constants=constants,
             cache=cache,
@@ -17583,7 +17591,7 @@ def _metal_function_type_environment(
                 environment.update(field_types)
                 break
     constants: dict[str, str] = {}
-    aliases: dict[str, str] = {}
+    aliases = environment.aliases
     header = _metal_function_header(source, function)
     for type_text, name, _variadic in _metal_function_parameter_declarations(
         preprocessor,
@@ -17625,7 +17633,7 @@ def _metal_function_type_environment(
         )
     for start, end in spans:
         statement = source[start:end]
-        alias = _metal_local_using_alias(
+        alias = _metal_local_type_alias(
             preprocessor,
             statement,
             aliases,
@@ -22071,9 +22079,9 @@ def _metal_dispatch_bool_callback_contract(
     if condition_type != "bool" or callback_type != "F":
         return False
 
-    body_start = template.source.find("{")
+    body_start = function_body_start(template.source)
     body_end = template.source.rfind("}")
-    if body_start == -1 or body_end <= body_start:
+    if body_end <= body_start:
         return False
     condition_name = re.escape(parameters[0][1])
     callback_name = re.escape(parameters[1][1])

@@ -201,8 +201,7 @@ kernel void run(device half* out [[buffer(0)]], uint i [[thread_position_in_grid
     assert "half x = half(0.5)" in code
 
 
-@pytest.mark.parametrize("backend", ["metal", "cgl"])
-def test_dependent_argument_that_may_match_is_refused(tmp_path, backend):
+def test_pointer_a_template_writes_through_selects_the_specialization(tmp_path):
     source = POINTER_TRAIT + """
 template <typename P>
 void store_one(P dst, float v) {
@@ -212,6 +211,23 @@ void store_one(P dst, float v) {
 
 kernel void run(device half* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
   store_one(out + i, 1.5f);
+}
+"""
+
+    assert "dst[0] = half(v);" in _translate(tmp_path, source, "metal")
+
+
+@pytest.mark.parametrize("backend", ["metal", "cgl"])
+def test_dependent_argument_that_may_match_is_refused(tmp_path, backend):
+    source = POINTER_TRAIT + """
+template <typename P>
+void store_one(P kind, device half* dst, float v) {
+  using U = element_t<P>;
+  dst[0] = static_cast<U>(v);
+}
+
+kernel void run(device half* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  store_one(out + i, out, 1.5f);
 }
 """
 

@@ -23,6 +23,14 @@ PRESERVED_INCLUDE_SENTINEL = "__CROSSGL_METAL_PRESERVED_INCLUDE__ "
 # Macros the Metal compiler predefines for every source (`metal -dM -E`): the language version as
 # major * 100 + minor * 10, and __METAL__. MSL 3.1 is the importer's default language version.
 METAL_PREDEFINED_MACROS = {"__METAL_VERSION__": "310", "__METAL__": "1"}
+
+
+def language_feature_macros(version):
+    """The feature macros the Metal compiler defines for language ``version``, the text of ``__METAL_VERSION__``."""
+    text = str(version).strip()
+    return {"__HAVE_BFLOAT__": "1"} if text.isdigit() and int(text) >= 310 else {}
+
+
 CLANG_FEATURE_TEST_MACROS = {
     "__has_attribute",
     "__has_builtin",
