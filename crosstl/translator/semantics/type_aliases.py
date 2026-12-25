@@ -528,10 +528,11 @@ def resolve_program_alias_types(program) -> dict:
     }
 
 
-def resolve_type_aliases(program, target) -> int:
+def resolve_type_aliases(program, target, keep=True) -> int:
     """Write the aliased type for every use of a type alias and drop the aliases; returns how many were dropped.
 
-    For the MSL, HLSL and GLSL targets the program-scope aliases stay for their generators to declare.
+    For the MSL, HLSL and GLSL targets the program-scope aliases stay for their generators to declare, unless ``keep``
+    is false.
     """
     if not isinstance(program, A.ShaderNode):
         return 0
@@ -541,7 +542,7 @@ def resolve_type_aliases(program, target) -> int:
     resolver = _Resolver(target)
     variables = getattr(program, "global_variables", None)
     env = {}
-    if target in NATIVE_PROGRAM_ALIAS_TARGETS:
+    if keep and target in NATIVE_PROGRAM_ALIAS_TARGETS:
         _resolve_alias_chains(resolver, variables or [])
     elif variables:
         env = resolver.declarations(variables, env)
