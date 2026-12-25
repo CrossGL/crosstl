@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from ..aliased_buffers import share_aliased_buffers
 from ..aliased_references import point_aliased_references
 from ..atomic_counters import lower_atomic_counters
 from ..blend_sources import place_blend_sources
 from ..buffer_identity import ask_host_for_buffer_identity
+from ..builtin_definitions import define_builtin_functions
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
     convert_signed_builtin_outputs,
     declare_builtin_outputs,
 )
 from ..builtin_values import canonicalize_builtin_values
+from ..byte_address_wide_atomics import lower_byte_address_wide_atomics
 from ..chosen_locals import gather_chosen_locals
 from ..compute_entry_resources import (
     hoist_compute_entry_resources,
@@ -74,7 +77,10 @@ from ..unread_control_points import declare_unread_control_points
 from ..vertex_input_positions import attribute_vertex_input_positions
 from ..wave_operation_helpers import lower_missing_wave_operations
 from ..webgl_interface_blocks import split_webgl_interface_blocks
+from ..wgsl_mesh_stages import lower_wgsl_mesh_stages
+from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
+from ..wgsl_ray_stages import lower_wgsl_ray_stages
 
 __all__ = ["run"]
 
@@ -118,16 +124,21 @@ def run(program, report, entry_point=None) -> None:
     lower_buffer_objects(program, report.target)
     ask_host_for_buffer_identity(program, report.target)
     join_group_arrays(program, report.target)
+    share_aliased_buffers(program, report.target, report.source)
+    lower_byte_address_wide_atomics(program, report.target)
     gather_chosen_locals(program, report.target)
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
     split_pointer_members(program, report.target, report.source)
     lower_memory_pointers(program, report.target, report.source)
+    # Values read from words are unpacked with functions that some targets lack.
+    define_builtin_functions(program, report.target)
     split_unions_after_pointers(program, report.target)
     resolve_object_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
+    drop_unit_point_size(program, report.target)
     place_blend_sources(program, report.target)
     fit_tess_factors_to_domain(program, report.target)
     unwrap_struct_copies(program)
@@ -142,10 +153,12 @@ def run(program, report, entry_point=None) -> None:
     raise_glsl_geometry_streams(program, report.target)
     raise_glsl_mesh_stages(program, report.target)
     declare_task_payload_storage(program, report.target)
+    lower_wgsl_mesh_stages(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
     read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
+    lower_wgsl_ray_stages(program, report.target)
     keep_barriers_in_step(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)

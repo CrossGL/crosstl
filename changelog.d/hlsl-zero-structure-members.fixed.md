@@ -1,0 +1,1 @@
+- HLSL output reads a member of a zero structure as `((S)0).member`; without the parentheses DXC refused it.

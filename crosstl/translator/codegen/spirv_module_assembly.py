@@ -267,6 +267,11 @@ class SpirvModuleAssemblyMixin:
             )
 
         annotations.extend(self.decorations)
+        annotations.extend(
+            f"OpDecorate %{self.global_variables[name].id} Aliased"
+            for name in sorted(self.aliased_buffer_names)
+            if name in self.global_variables
+        )
         if "VulkanMemoryModel" not in self.required_capabilities:
             # The Vulkan memory model replaces the decoration with a memory operand on each load.
             annotations.extend(

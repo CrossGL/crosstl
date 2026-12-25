@@ -1,11 +1,15 @@
 """Bit casts, undefined and null values, composite insertion, image operands and extended instruction names in the SPIR-V parser."""
 
+from ..access_chains import member_name
+from ..composite_insert_import import composite_insert
 from ..integer_signedness_import import spirv_integer_bitcast_expression
+from ..packing_bitcast_import import spirv_packing_bitcast_expression
 from ..VulkanAst import (
     ArrayAccessNode,
     FunctionCallNode,
     MemberAccessNode,
 )
+from ..zero_constant_import import zero_value
 
 
 class VulkanValueMixin:
@@ -44,6 +48,10 @@ class VulkanValueMixin:
                 types,
                 self.spirv_vector_type_name,
             )
+            if reinterpreted is None:
+                reinterpreted = spirv_packing_bitcast_expression(
+                    operand, source_type_id, result_type_id, types
+                )
             if reinterpreted is not None:
                 return reinterpreted
             result_type_name = self.spirv_type_name(result_type_id, types)
@@ -76,7 +84,15 @@ class VulkanValueMixin:
             ("uint", "float"): "uintBitsToFloat",
         }.get((source_family, result_family))
 
-    def spirv_assembly_undef_expression(self, result_type_id, types):
+    def spirv_zero_value(self, type_id, types, constants):
+        return zero_value(
+            type_id, types, constants, lambda name: self.spirv_type_name(name, types)
+        )
+
+    def spirv_assembly_undef_expression(self, result_type_id, types, constants):
+        zero = self.spirv_zero_value(result_type_id, types, constants)
+        if zero is not None:
+            return zero
         type_name = self.spirv_type_name(result_type_id, types)
         fallback_type = self.spirv_fallback_identifier(
             type_name or result_type_id, "type"
@@ -90,7 +106,10 @@ class VulkanValueMixin:
             and not value.args
         )
 
-    def spirv_assembly_null_expression(self, result_type_id, types):
+    def spirv_assembly_null_expression(self, result_type_id, types, constants):
+        zero = self.spirv_zero_value(result_type_id, types, constants)
+        if zero is not None:
+            return zero
         type_name = self.spirv_type_name(result_type_id, types)
         fallback_type = self.spirv_fallback_identifier(
             type_name or result_type_id, "type"
@@ -120,6 +139,7 @@ class VulkanValueMixin:
         decorations,
         constants,
         types,
+        member_names,
     ):
         inserted = self.spirv_assembly_operand_expression(
             object_operand, expressions, names, decorations, constants
@@ -157,6 +177,24 @@ class VulkanValueMixin:
                     ],
                 )
 
+        built = composite_insert(
+            composite,
+            inserted,
+            index_operands,
+            result_type_id,
+            types,
+            {
+                "type_name": lambda type_id: self.spirv_type_name(type_id, types),
+                "length": lambda length: self.spirv_integer_constant_operand(
+                    length, constants
+                ),
+                "member_name": lambda type_id, index: member_name(
+                    member_names, type_id, index
+                ),
+            },
+        )
+        if built is not None:
+            return built
         return FunctionCallNode(
             "spirvCompositeInsert",
             [composite, inserted, *index_operands],
@@ -221,7 +259,7 @@ class VulkanValueMixin:
         if (
             isinstance(composite, FunctionCallNode)
             and composite.name == result_type_name
-            and component < len(composite.args)
+            and len(composite.args) == component_count
         ):
             return composite.args[component]
 

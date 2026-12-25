@@ -69,7 +69,9 @@ STRUCTURAL_INSTRUCTIONS = frozenset(
     {
         "OpBranch",
         "OpBranchConditional",
+        "OpFunction",
         "OpFunctionEnd",
+        "OpFunctionParameter",
         "OpLabel",
         "OpLine",
         "OpLoopMerge",
@@ -174,7 +176,7 @@ def ray_statement(opcode, operands, operand_expression, locations):
 
 
 def refuse_untranslated_statement(result_id, opcode):
-    """Raise for a result-less instruction that reached the end of the statement builder untranslated."""
-    if result_id or opcode in STRUCTURAL_INSTRUCTIONS:
+    """Raise for an instruction that reached the end of the statement builder untranslated."""
+    if opcode in STRUCTURAL_INSTRUCTIONS or opcode.startswith("OpConstant"):
         return
     raise SpirvInstructionUnsupportedError(opcode)

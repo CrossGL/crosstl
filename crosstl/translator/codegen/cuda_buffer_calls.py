@@ -281,30 +281,31 @@ class CudaBufferCallMixin:
         # CUDA C++ Programming Guide, "Atomic Functions": atomicAdd, atomicExch, atomicCAS, atomicAnd, atomicOr
         # and atomicXor also take unsigned long long, and atomicMin and atomicMax long long and unsigned long long.
         integer_kinds = {"int", "uint"}
-        word_kinds = {*integer_kinds, "uint64"}
-        min_max_kinds = {*word_kinds, "int64", "float"}
+        # float_compare_swap runs the other ones on a long long.
+        word_kinds = {*integer_kinds, "uint64", "int64"}
+        min_max_kinds = {*word_kinds, "float"}
         # CrossGL's atomicCompSwap on a float compares bits (HLSL's InterlockedCompareExchangeFloatBitwise);
         # float_compare_swap runs it on the int overload, and min, max and sub of a float through helpers.
         compare_kinds = {*word_kinds, "float"}
         add_kinds = {*word_kinds, "float"}
         operations = {
-            "atomicAdd": ("atomicAdd", 2, add_kinds, "int/uint/u64/float"),
+            "atomicAdd": ("atomicAdd", 2, add_kinds, "int/uint/i64/u64/float"),
             "atomicSub": ("atomicSub", 2, {*integer_kinds, "float"}, "int/uint/float"),
             "atomicMin": ("atomicMin", 2, min_max_kinds, "int/uint/i64/u64/float"),
             "atomicMax": ("atomicMax", 2, min_max_kinds, "int/uint/i64/u64/float"),
-            "atomicAnd": ("atomicAnd", 2, word_kinds, "int/uint/u64"),
-            "atomicOr": ("atomicOr", 2, word_kinds, "int/uint/u64"),
-            "atomicXor": ("atomicXor", 2, word_kinds, "int/uint/u64"),
+            "atomicAnd": ("atomicAnd", 2, word_kinds, "int/uint/i64/u64"),
+            "atomicOr": ("atomicOr", 2, word_kinds, "int/uint/i64/u64"),
+            "atomicXor": ("atomicXor", 2, word_kinds, "int/uint/i64/u64"),
             "atomicInc": ("atomicInc", 2, {"uint"}, "uint"),
             "atomicDec": ("atomicDec", 2, {"uint"}, "uint"),
-            "atomicExchange": ("atomicExch", 2, add_kinds, "int/uint/u64/float"),
+            "atomicExchange": ("atomicExch", 2, add_kinds, "int/uint/i64/u64/float"),
             "atomicCompareExchange": (
                 "atomicCAS",
                 3,
                 compare_kinds,
-                "int/uint/u64/float",
+                "int/uint/i64/u64/float",
             ),
-            "atomicCompSwap": ("atomicCAS", 3, compare_kinds, "int/uint/u64/float"),
+            "atomicCompSwap": ("atomicCAS", 3, compare_kinds, "int/uint/i64/u64/float"),
         }
         # CUDA's block- and system-scoped atomics (atomicAdd_block,
         # atomicCAS_system, ...) take the same operands as the device-wide

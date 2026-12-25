@@ -12,8 +12,10 @@ from .access_chains import walk_indices  # noqa: F401
 from .assembly_validation import check_defined_ids  # noqa: F401
 from .assembly_validation import check_type_declaration_order  # noqa: F401
 from .assembly_validation import check_unique_result_ids  # noqa: F401
+from .barrier_import import function_execution_models
 from .block_arrays import SpirvBlockArrayUnsupportedError  # noqa: F401
 from .block_arrays import block_array_element  # noqa: F401
+from .block_element_chains import join_block_element_chains
 from .block_layout_import import spirv_block_layout  # noqa: F401
 from .buffer_memory_qualifiers import storage_block_memory_qualifiers  # noqa: F401
 from .device_pointer_import import import_device_pointers, name_device_references
@@ -39,6 +41,7 @@ from .parsing.layouts import VulkanLayoutMixin
 from .parsing.operands import VulkanOperandMixin
 from .parsing.statements import VulkanStatementMixin
 from .parsing.values import VulkanValueMixin
+from .per_vertex_arrays import import_per_vertex_arrays
 from .ray_tracing_import import (
     BUILTIN_VARIABLE_NAMES,
     ray_statement,
@@ -47,6 +50,7 @@ from .ray_tracing_import import (
 )
 from .sampled_images import sampled_image_arguments  # noqa: F401
 from .struct_result_import import (
+    constructed_element,
     spirv_struct_result_member,
 )
 from .VulkanAst import *
@@ -356,6 +360,9 @@ class VulkanParser(
         "OpAtomicOr": "atomicOr",
         "OpAtomicXor": "atomicXor",
         "OpAtomicExchange": "atomicExchange",
+        "OpAtomicFAddEXT": "atomicAdd",
+        "OpAtomicFMinEXT": "atomicMin",
+        "OpAtomicFMaxEXT": "atomicMax",
     }
     SPIRV_GEOMETRY_EMIT_FUNCTIONS = {
         "OpEmitVertex": "EmitVertex",
@@ -376,6 +383,9 @@ class VulkanParser(
         "OpRayQueryGetIntersectionTypeNV": "rayQueryGetIntersectionTypeEXT",
         "OpRayQueryGetIntersectionTKHR": "rayQueryGetIntersectionTEXT",
         "OpRayQueryGetIntersectionTNV": "rayQueryGetIntersectionTEXT",
+        "OpRayQueryGetIntersectionTriangleVertexPositionsKHR": (
+            "rayQueryGetIntersectionTriangleVertexPositionsEXT"
+        ),
         "OpRayQueryGetIntersectionInstanceCustomIndexKHR": (
             "rayQueryGetIntersectionInstanceCustomIndexEXT"
         ),
@@ -781,6 +791,8 @@ class VulkanParser(
         self.current_token = self.tokens[self.pos]
         self.loop_depth = 0
         self.spirv_module_execution_models = []
+        self.spirv_module_spec_constants = []
+        self.spirv_function_execution_models = {}
         self.breakable_depth = 0
         self.skip_comments()
 
@@ -995,7 +1007,9 @@ class VulkanParser(
         )
 
     def parse_spirv_assembly_module(self, code):
-        instructions = self.parse_spirv_assembly_instructions(code)
+        instructions = join_block_element_chains(
+            import_per_vertex_arrays(self.parse_spirv_assembly_instructions(code))
+        )
         instructions, self.spirv_device_alignments = import_device_pointers(
             instructions
         )
@@ -1006,7 +1020,7 @@ class VulkanParser(
         types = {}
         constants = {}
         constant_types = {}
-        spec_constant_ids = []
+        spec_constant_ids = self.spirv_module_spec_constants = []
         extended_instruction_imports = {}
         capabilities = []
         variables = []
@@ -1191,8 +1205,8 @@ class VulkanParser(
         for entry in entry_points:
             entry_points_by_id.setdefault(entry["id"], []).append(entry)
         names = self.spirv_name_main_helpers(instructions, names, entry_points_by_id)
-        self.spirv_module_execution_models = sorted(
-            {entry["execution_model"] for entry in entry_points}
+        self.spirv_function_execution_models = function_execution_models(
+            instructions, entry_points
         )
         declared_names = frozenset(
             names.get(result_id)
@@ -1218,6 +1232,9 @@ class VulkanParser(
             function_id, _opcode, function_operands, _start_line = entry_instruction
             module_names = names
             names = function_local_names(raw_instructions, module_names, declared_names)
+            self.spirv_module_execution_models = self.spirv_function_execution_models[
+                function_id
+            ]
             return_type_id = function_operands[0] if function_operands else None
             function_control = (
                 function_operands[1] if len(function_operands) >= 2 else None
@@ -1253,7 +1270,8 @@ class VulkanParser(
                         parameter_id,
                         names,
                         decorations,
-                        prefix=f"param{index}",
+                        # Its uses in the body are spelled ``value_ID`` too.
+                        prefix="value" if parameter_id else f"param{index}",
                     ),
                     qualifiers=self.spirv_function_parameter_qualifiers(
                         parameter_type_id,
@@ -1472,20 +1490,31 @@ class VulkanParser(
                 member_index = self.spirv_integer_constant_operand(index_operand, {})
                 member_types = type_info.get("member_types", [])
                 if member_index is not None and 0 <= member_index < len(member_types):
-                    member = spirv_struct_result_member(expression, member_index)
+                    member = spirv_struct_result_member(
+                        expression, member_index
+                    ) or constructed_element(expression, type_info, member_index)
                     if member is not None:
                         expression = member
                         current_type_id = member_types[member_index]
                         continue
 
                     member_key = str(member_index)
-                    member_name = member_names.get(current_type_id, {}).get(member_key)
-                    if member_name is not None:
-                        expression = MemberAccessNode(expression, member_name)
-                        current_type_id = member_types[member_index]
-                        continue
+                    member_name = member_names.get(current_type_id, {}).get(
+                        member_key, f"member{member_key}"
+                    )
+                    expression = MemberAccessNode(expression, member_name)
+                    current_type_id = member_types[member_index]
+                    continue
 
-            expression = ArrayAccessNode(expression, index_operand)
+            element = constructed_element(
+                expression,
+                type_info,
+                self.spirv_integer_constant_operand(index_operand, {}),
+            )
+            if element is not None:
+                expression = element
+            else:
+                expression = ArrayAccessNode(expression, index_operand)
             current_type_id = self.spirv_composite_index_type_id(
                 current_type_id, index_operand, types
             )

@@ -1522,6 +1522,13 @@ class SlangCodeGen(
             column_type = self.hlsl_matrix_orientation.column_type(array_type)
             if column_type is not None:
                 return column_type
+            component = self.vector_component_type(array_type)
+            if component and self.convert_type(array_type)[len(component) :] in {
+                "2",
+                "3",
+                "4",
+            }:
+                return component
             return array_type
         if isinstance(expr, MemberAccessNode):
             object_type = self.expression_result_type(expr.object)

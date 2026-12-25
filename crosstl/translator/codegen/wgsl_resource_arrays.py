@@ -105,7 +105,10 @@ class WGSLResourceArrayMixin:
         }
 
     def stage_interface_array_member_info_for_type(self, member_type):
-        if not isinstance(member_type, ArrayType):
+        if not isinstance(member_type, ArrayType) or getattr(
+            member_type, "per_vertex", False
+        ):
+            # The values at the three vertices are one ``@interpolate(per_vertex)`` input.
             return None
         size = self.resolve_integer_expression(member_type.size)
         if size is None:

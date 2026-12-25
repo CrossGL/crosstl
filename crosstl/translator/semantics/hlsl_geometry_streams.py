@@ -42,8 +42,7 @@ rewrites a GLSL-style geometry stage into it:
 
 Members keep their location, built-in and interpolation attributes, so a varying takes the semantic the neighbouring
 stages give the same location. Several streams with an output primitive other than points (which neither GLSL nor
-HLSL links), a default stream set by ``layout(stream = N) out``, ``gl_PointSize``, clip and cull distances,
-interface blocks and helpers that another stage also calls are refused with
+HLSL links), a default stream set by ``layout(stream = N) out``, interface blocks and helpers that another stage also calls are refused with
 :class:`HlslGeometryStreamUnsupportedError`.
 """
 
@@ -58,6 +57,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name
 from .interface_block_variables import split_interface_blocks
 from .rewrite import get_child, set_child
+from .stage_builtin_varyings import name_stage_builtins
 from .stage_varyings import (
     FreshNames,
     int_literal,
@@ -154,6 +154,7 @@ def raise_glsl_geometry_streams(program, target) -> int:
     stages = _stages(program)
     if len(stages) == 1 and _takes_no_parameters(stages[0]):
         split_interface_blocks(program, stages[0])
+    name_stage_builtins(program, target)
     changed = raise_glsl_tessellation_stages(program, target)
     for stage in _stages(program):
         if _stage_name(stage) != "geometry":

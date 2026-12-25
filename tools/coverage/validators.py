@@ -654,13 +654,21 @@ def naga_source(source: str) -> str:
     return _NAGA_UNIMPLEMENTED.sub("", source)
 
 
+# The extensions of wgpu, which only naga compiles. A module that enables one says so in its first lines, so Tint would
+# report nothing but the unknown name.
+_NAGA_EXTENSION = re.compile(r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;", re.M)
+
+
 def _wgsl(name: str, source: str, scratch: str) -> Verdict:
-    """Check WGSL with naga, and then with Tint where it is installed (the coverage run requires both)."""
+    """Check WGSL with naga, and then with Tint where it is installed (the coverage run requires both).
+
+    A module that enables an extension of wgpu is checked with naga alone.
+    """
     folder = Path(scratch, "naga")
     folder.mkdir()
     folder.joinpath(name).write_text(naga_source(source))
     checked = run([*command("naga"), name], str(folder))
-    if not checked.accepted or not command("tint"):
+    if not checked.accepted or not command("tint") or _NAGA_EXTENSION.search(source):
         return checked
     return run([*command("tint"), name], scratch)
 
