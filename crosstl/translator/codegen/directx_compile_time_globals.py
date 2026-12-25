@@ -1015,7 +1015,11 @@ class DirectXCompileTimeGlobalMixin:
             layout_type = crossgl_struct_layout_type(
                 node.name,
                 [
-                    with_byte_integers(self.hlsl_block_member(member))
+                    (
+                        self.hlsl_block_member(member)
+                        if is_push_constant(node)
+                        else with_byte_integers(self.hlsl_block_member(member))
+                    )
                     for member in getattr(node, "members", []) or []
                     if getattr(member, "name", None)
                 ],
