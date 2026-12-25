@@ -14,6 +14,7 @@ would silently convert the argument, so each rule names one exact result.
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import Any, Iterator, Mapping, NamedTuple
 
@@ -24,6 +25,7 @@ from crosstl.backend.Metal.operator_argument_types import (
     infer_unary_sign_type,
 )
 from crosstl.backend.Metal.scalar_literal_types import integer_literal_type
+from crosstl.backend.Metal.text_scanners import mask_comments_and_literals
 from crosstl.project.arithmetic_result_types import arithmetic_result_type
 from crosstl.project.metal_library_result_types import library_result_type
 
@@ -90,10 +92,15 @@ class MetalSourceTypes:
         source: str = "",
         struct_fields: Mapping[str, Mapping[str, str]] | None = None,
     ):
-        self.source = source
+        self._source = source
         self.struct_fields = struct_fields or {}
         self._constants: dict[str, str] | None = None
         self._defined: dict[str, bool] = {}
+
+    @functools.cached_property
+    def source(self) -> str:
+        """The source without its comments, where ``the naive floor(x / y), ...`` declares nothing."""
+        return mask_comments_and_literals(self._source)
 
     @property
     def constants(self) -> Mapping[str, str]:

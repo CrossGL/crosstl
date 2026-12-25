@@ -203,7 +203,7 @@ from crosstl.project.translation_checkpoint import (
 )
 from crosstl.project.unused_template_callers import (
     remove_unused_callers_of_dropped_templates,
-    templates_called_by_template_structures,
+    templates_called_by_structures,
 )
 from crosstl.project.workgroup_linearization import (
     linearize_compute_workgroups,
@@ -18232,6 +18232,30 @@ def _plain_template_helper_call_sites(
     return calls
 
 
+def _template_calls_in_arguments(
+    preprocessor: Any,
+    source: str,
+    templates_by_name: Mapping[str, Any],
+    excluded_spans: Sequence[tuple[int, int]],
+    name_end: int,
+    library_calls: LibraryCallVisibility | None = None,
+) -> list[_PlainTemplateHelperCallSite]:
+    """The calls in the arguments of the call whose name ends at ``name_end``.
+
+    The types of ``mix(at<Pad>(x), at<Pad>(y), t)`` are known once ``at<Pad>`` is a function.
+    """
+    opening = source.index("(", name_end)
+    closing = preprocessor._find_matching_delimiter(source, opening, "(", ")")
+    return _plain_template_helper_call_sites(
+        preprocessor,
+        source,
+        templates_by_name,
+        excluded_spans,
+        [(opening + 1, closing)],
+        library_calls,
+    )
+
+
 def _infer_plain_template_helper_arguments(
     preprocessor: Any,
     template: Any,
@@ -19131,6 +19155,13 @@ def _materialize_plain_template_helper_calls(
                             decay_local_array_arguments=decay_local_array_arguments,
                         )
                         if len(inferred_matches) != 1:
+                            child_calls += _template_calls_in_arguments(
+                                preprocessor,
+                                materialized,
+                                templates_by_name,
+                                materialized_template_spans,
+                                child_span[1],
+                            )
                             if (
                                 inferred_matches
                                 or child_name not in concrete_function_names
@@ -19218,6 +19249,14 @@ def _materialize_plain_template_helper_calls(
                     decay_local_array_arguments=decay_local_array_arguments,
                 )
                 if len(inferred_matches) != 1:
+                    calls += _template_calls_in_arguments(
+                        preprocessor,
+                        working,
+                        templates_by_name,
+                        template_spans,
+                        span[1],
+                        library_calls,
+                    )
                     if (
                         not inferred_matches
                         and not template_arguments
@@ -23286,7 +23325,7 @@ def _project_template_materialization_for_artifact(
         *explicit_template_names,
         *inferred_plain_template_names,
     } - qualified_call_names
-    structure_call_names = templates_called_by_template_structures(
+    structure_call_names = templates_called_by_structures(
         preprocessor, materialized, remaining_templates
     )
     for template in remaining_templates:
@@ -23615,7 +23654,10 @@ def _project_template_materialization_for_artifact(
     materialized = preprocessor._fold_proven_explicit_static_constexpr_calls(
         materialized
     )
-    if structure_call_names:
+    if any(
+        template.name in structure_call_names and template.template_constraints
+        for template in remaining_templates
+    ):
         # The members of structures that became concrete name their constrained templates now, as
         # ``init = zero<float2>()`` does, where ``zero`` has an ``enable_if_t`` parameter.
         materialized = (
@@ -23635,30 +23677,40 @@ def _project_template_materialization_for_artifact(
         ),
         **post_member_materialized_names,
     }
-    (
-        materialized,
-        late_helper_specializations,
-        late_materialized_template_names,
-        _late_materialized_names,
-    ) = _materialize_plain_template_helper_calls(
-        preprocessor,
-        materialized,
-        work_budget=explicit_work_budget,
-        include_struct_members=True,
-        decay_local_array_arguments=target in _METAL_ARRAY_DECAY_TEMPLATE_TARGETS,
-        known_materializations=late_known_materializations,
-    )
-    specializations.extend(late_helper_specializations)
-    if late_helper_specializations:
+    late_materialized_template_names: set[str] = set()
+    while True:
+        (
+            materialized,
+            late_helper_specializations,
+            late_template_names,
+            late_materialized_names,
+        ) = _materialize_plain_template_helper_calls(
+            preprocessor,
+            materialized,
+            work_budget=explicit_work_budget,
+            include_struct_members=True,
+            decay_local_array_arguments=target in _METAL_ARRAY_DECAY_TEMPLATE_TARGETS,
+            known_materializations=late_known_materializations,
+        )
+        specializations.extend(late_helper_specializations)
+        late_materialized_template_names |= set(late_template_names)
+        if not late_helper_specializations:
+            break
         # A late helper body can still spell struct template-ids
         # (``device S<uchar>*``, ``Op op;``). Bind them to concrete structs and
-        # lower the members those structs bring, such as a functor call.
+        # lower the members those structs bring, such as a functor call. A
+        # member that arrives this way may call a template helper of its own,
+        # as ``Pad::source(x)`` in ``near<Pad, T>`` does, so look again then.
+        with_late_helpers = materialized
         materialized = _lower_metal_struct_members_with_generated_aliases(
             preprocessor,
             materialized,
             work_budget=explicit_work_budget,
             prematerialize=True,
         )
+        if materialized == with_late_helpers:
+            break
+        late_known_materializations.update(late_materialized_names)
     removable_template_names = {
         *deferred_constexpr_template_names,
         *late_materialized_template_names,
@@ -23681,9 +23733,11 @@ def _project_template_materialization_for_artifact(
     # can name a helper specialization nothing materialized (`get_twiddle<float>` in a dead `write_strided`).
     # Drop those members, as direct preprocessing does, before the residue scanners below.
     materialized = prune_unreferenced_specialization_members(preprocessor, materialized)
+    with_unused_callers = materialized
     materialized = remove_unused_callers_of_dropped_templates(
         preprocessor, materialized, source_template_function_names
     )
+    dropped_unused_callers = materialized != with_unused_callers
 
     # Missing-argument records gathered before late member lowering are only
     # provisional.  Drop one when every reachable call for that helper was
@@ -23785,6 +23839,7 @@ def _project_template_materialization_for_artifact(
         and not preprocessor._materialized_struct_specializations
         and not unsupported
         and not stripped_diagnostic_helpers
+        and not dropped_unused_callers
     ):
         return None
     # The source is parsed without preprocessing, so the materialized return-type enablers are folded to the
