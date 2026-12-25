@@ -68,7 +68,7 @@ class MetalStatementMixin:
                     self.metal_declaration_type_qualifiers(declaration)
                 )
 
-            init = self.generate_for_clause(node.init, is_main)
+            init = self.generate_for_initializer(node.init, is_main)
             condition = (
                 generate_condition(self, node.condition, is_main)
                 if isinstance(node.condition, ASTNode)
@@ -101,6 +101,20 @@ class MetalStatementMixin:
         if isinstance(declaration, VariableNode) and declaration.vtype:
             return [(declaration, value)]
         return []
+
+    def generate_for_initializer(self, initializer, is_main):
+        """``T a = x, b = y``: the type of the declarations is written once."""
+        items = initializer if isinstance(initializer, list) else [initializer]
+        declarations = self.for_initializer_declarations(items)
+        if len(declarations) < 2:
+            return self.generate_for_clause(initializer, is_main)
+        written = [self.generate_expression(item, is_main) for item in items]
+        for index, (declaration, _value) in enumerate(declarations):
+            declared = self.generate_expression(declaration, is_main)
+            name = self.sanitize_identifier(declaration.name)
+            if index and written[index].startswith(declared):
+                written[index] = written[index][declared.rindex(name) :]
+        return ", ".join(written)
 
     def generate_for_clause(self, expr, is_main):
         if isinstance(expr, list):

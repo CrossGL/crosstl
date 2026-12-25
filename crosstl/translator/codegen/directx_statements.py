@@ -101,6 +101,28 @@ class DirectXStatementMixin:
     def hlsl_implicit_builtin_shadow(self, name):
         return _HLSLImplicitBuiltinShadow(self, name)
 
+    def refuse_hlsl_pointer_local(self, node, declared):
+        """Refuse the declaration ``node`` of a local whose type ``declared`` is a pointer; HLSL has none."""
+        if not isinstance(declared, PointerType):
+            return
+        address_space = str(declared.address_space or "").strip().lower()
+        if address_space in {"", "thread", "private", "function"}:
+            raise DirectXPrivatePointerParameterError(
+                "DirectX cannot emit an unlowered private pointer local "
+                f"'{self.current_function_name}.{node.name}'",
+                function_name=self.current_function_name,
+                parameter_name=node.name,
+                reason="local-pointer-declaration-unsupported",
+                source_location=getattr(node, "source_location", None),
+            )
+        raise DirectXResourcePointerAliasError(
+            f"DirectX cannot tell which buffer the pointer '{node.name}' reaches",
+            function_name=self.current_function_name,
+            pointer_name=node.name,
+            reason="local-pointer-backing-unresolved",
+            source_location=getattr(node, "source_location", None),
+        )
+
     def generate_hlsl_variable_declaration_statement(self, stmt, indent, indent_str):
         with self.hlsl_implicit_builtin_shadow(stmt.name) as shadow:
             source_vtype = self.hlsl_source_variable_declared_type(stmt)
@@ -118,24 +140,7 @@ class DirectXStatementMixin:
                 return self.hlsl_record_generated_statement_int_constants(
                     stmt, resource_pointer_alias
                 )
-            if isinstance(source_vtype, PointerType):
-                address_space = str(source_vtype.address_space or "").strip().lower()
-                if address_space in {"", "thread", "private", "function"}:
-                    raise DirectXPrivatePointerParameterError(
-                        "DirectX cannot emit an unlowered private pointer local "
-                        f"'{self.current_function_name}.{stmt.name}'",
-                        function_name=self.current_function_name,
-                        parameter_name=stmt.name,
-                        reason="local-pointer-declaration-unsupported",
-                        source_location=getattr(stmt, "source_location", None),
-                    )
-                raise DirectXResourcePointerAliasError(
-                    f"DirectX cannot tell which buffer the pointer '{stmt.name}' reaches",
-                    function_name=self.current_function_name,
-                    pointer_name=stmt.name,
-                    reason="local-pointer-backing-unresolved",
-                    source_location=getattr(stmt, "source_location", None),
-                )
+            self.refuse_hlsl_pointer_local(stmt, source_vtype)
             if isinstance(source_vtype, ReferenceType):
                 raise DirectXPrivatePointerParameterError(
                     "DirectX cannot preserve aliasing for local reference "
@@ -1523,6 +1528,7 @@ class DirectXStatementMixin:
     def generate_for_variable_initializer(self, node, include_type=True):
         with self.hlsl_implicit_builtin_shadow(node.name) as shadow:
             source_vtype = self.hlsl_source_variable_declared_type(node)
+            self.refuse_hlsl_pointer_local(node, source_vtype)
             vtype = self.local_variable_declared_type(node)
             self.local_variable_types[node.name] = self.type_name_string(vtype)
             self.local_variable_source_types[node.name] = self.type_name_string(
