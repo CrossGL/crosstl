@@ -21,16 +21,16 @@ the undeclared-function check to refuse.
 
 from __future__ import annotations
 
+from ...integral_literals import (
+    CFamilyIntegralLiteralError,
+    parse_c_family_integral_expression,
+)
 from ..common_ast import (
     AssignmentNode,
     AttributeNode,
     FunctionCallNode,
     TernaryOpNode,
     VariableNode,
-)
-from ..integral_literals import (
-    CFamilyIntegralLiteralError,
-    parse_c_family_integral_expression,
 )
 
 __all__ = ["import_function_constant_defaults"]

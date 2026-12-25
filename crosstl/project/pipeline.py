@@ -40,11 +40,6 @@ from typing import (
 )
 
 from crosstl._crosstl import translate
-from crosstl.backend.integral_literals import (
-    CFamilyIntegralLiteralError,
-    parse_c_family_integral_expression,
-    parse_c_family_integral_literal,
-)
 from crosstl.backend.Metal.alias_template_types import fold_expression_decltypes
 from crosstl.backend.Metal.auto_placeholders import (
     deduced_auto_type,
@@ -100,6 +95,11 @@ from crosstl.backend.Metal.variable_templates import (
     materialize_value_variable_templates,
 )
 from crosstl.glsl_builtins import GLSL_BUILTIN_INT_LIMITS
+from crosstl.integral_literals import (
+    CFamilyIntegralLiteralError,
+    parse_c_family_integral_expression,
+    parse_c_family_integral_literal,
+)
 from crosstl.project import preprocessed_locations
 from crosstl.project.directx_toolchain import (
     directx_target_profiles_for_source,

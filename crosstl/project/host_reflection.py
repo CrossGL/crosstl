@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from crosstl.backend.integral_literals import (
+from crosstl.integral_literals import (
     CFamilyIntegralLiteralError,
     parse_c_family_integral_literal,
 )

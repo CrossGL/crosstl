@@ -8,7 +8,7 @@ from typing import Any, Mapping, Sequence
 
 from crosstl.backend import common_ast as ast
 from crosstl.backend.DirectX.DirectxAst import IntegerLiteral
-from crosstl.backend.integral_literals import (
+from crosstl.integral_literals import (
     CFamilyIntegralLiteralError,
     parse_c_family_integral_literal,
 )
