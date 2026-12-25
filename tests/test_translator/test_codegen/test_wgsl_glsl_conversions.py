@@ -145,6 +145,6 @@ def test_uniform_bool_vectors_are_u32_vectors(tmp_path):
     )
     assert "    f: vec4<u32>,\n    g: vec2<u32>,\n    h: u32,\n" in code
     assert "var c: vec4<bool> = vec4<bool>(_Params.f);" in code
-    assert "c.y = !(vec2<bool>(_Params.g).x);" in code
+    assert "c.y = !vec2<bool>(_Params.g).x;" in code
     assert "(_Params.h != 0u)" in code
     validate_with_naga(tmp_path, code)
