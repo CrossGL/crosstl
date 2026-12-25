@@ -184,16 +184,6 @@ __global__ void k(int* o) {
 @pytest.mark.parametrize(
     ("body", "member", "reason"),
     [
-        (
-            "__device__ static float unit() { return 1.0f; }",
-            "s.unit()",
-            "no single member function",
-        ),
-        (
-            "template <int N> __device__ float times() const { return v * N; }",
-            "s.times<2>()",
-            "",
-        ),
         ("__device__ float later() const;", "s.later()", "no single member function"),
         (
             "__device__ virtual float poly() const { return v; }",
@@ -243,7 +233,6 @@ __global__ void k(float* o) {
 @pytest.mark.parametrize(
     ("method", "reason"),
     [
-        ("__device__ float get() { float v = 1.0f; return v; }", "hides member 'v'"),
         ("__device__ S* self() { return this; }", "'this' as a pointer value"),
         ("__device__ float get() { return [&]() { return v; }(); }", "does not handle"),
     ],
@@ -317,7 +306,7 @@ __global__ void k(float* o) {
     assert "o[1] = S_get(s);" in _compact(_translate(tmp_path, source))
 
 
-def test_struct_template_member_calls_are_refused(tmp_path):
+def test_struct_template_member_calls_call_functions_of_the_instance(tmp_path):
     source = """
 template <typename T>
 struct Box {
@@ -330,9 +319,34 @@ __global__ void k(float* o) {
     o[1] = b.get();
 }
 """
-    message = _refusal(tmp_path, source)
+    cgl = _translate(tmp_path, source)
 
-    assert "member call 'Box::get'" in message
+    assert "struct Box_float {" in cgl
+    assert "f32 Box_float_get(Box_float this_)" in cgl
+    assert "o[1] = Box_float_get(b);" in cgl
+
+
+@pytest.mark.parametrize(
+    ("body", "call", "written"),
+    [
+        (
+            "__device__ static float unit() { return 1.0f; }",
+            "s.unit()",
+            "o[1] = S_unit();",
+        ),
+        (
+            "template <int N> __device__ float times() const { return v * N; }",
+            "s.times<2>()",
+            "o[1] = S_times_2(s);",
+        ),
+    ],
+)
+def test_static_and_template_member_functions_are_called(tmp_path, body, call, written):
+    source = f"""
+struct S {{ float v; {body} }};
+__global__ void k(float* o) {{ S s; s.v = o[0]; o[1] = {call}; }}
+"""
+    assert written in _translate(tmp_path, source)
 
 
 def test_the_cuda_round_trip_compiles_with_nvcc(tmp_path):

@@ -723,10 +723,10 @@ def test_cuda_samples_interval_template_specializations_codegen_reparse():
 
     crossgl = cuda_to_crossgl(source)
 
-    assert "struct rounded_arith_f32 {" in crossgl
-    assert "struct rounded_arith_f64 {" in crossgl
-    assert "ptr<rounded_arith_f32> f" in crossgl
-    assert "ptr<rounded_arith_f64> d" in crossgl
+    assert "struct rounded_arith_float {" in crossgl
+    assert "struct rounded_arith_double {" in crossgl
+    assert "ptr<rounded_arith_float> f" in crossgl
+    assert "ptr<rounded_arith_double> d" in crossgl
     assert "rounded_arith<float>" not in crossgl
     assert "rounded_arith<double>" not in crossgl
     assert_crossgl_reparse(crossgl)
@@ -766,7 +766,7 @@ def test_cuda_native_saxpy_round_trip_regenerates_native_cuda(tmp_path):
     compile_cuda_if_nvcc_available(regenerated_cuda, tmp_path)
 
 
-def test_cupy_carray_post_return_device_struct_methods_are_skipped():
+def test_cupy_carray_post_return_device_struct_methods_are_translated():
     # Upstream source:
     # repo: https://github.com/cupy/cupy
     # commit: ba594a4aebbfda022ba20575a161b88d9d54665a
@@ -788,7 +788,8 @@ def test_cupy_carray_post_return_device_struct_methods_are_skipped():
     assert ast.structs[0].name == "CIndexer"
     assert ast.structs[0].members == []
     assert "struct CIndexer" in crossgl
-    assert "_log2" not in crossgl
+    assert "u32 CIndexer__log2(u32 x)" in crossgl
+    assert "CIndexer__log2(u64 x)" in crossgl
     assert_crossgl_reparse(crossgl)
 
 
@@ -942,7 +943,7 @@ def test_cuda_samples_matrix_mul_drv_multiword_integer_cast_codegen_reparse():
     assert isinstance(outer_cast, CastNode)
     assert outer_cast.target_type == "double"
     assert isinstance(outer_cast.expression, CastNode)
-    assert outer_cast.expression.target_type == "long long unsigned int"
+    assert outer_cast.expression.target_type == "unsigned long long int"
     assert "f64(u64(totalGlobalMem))" in crossgl
     assert_crossgl_reparse(crossgl)
 
@@ -2210,8 +2211,10 @@ def test_cccl_libcudacxx_templated_lambda_codegen_reparse():
         ("const _Type &", "__v"),
         ("const _Type &", "__w"),
     ]
-    assert "lambda(_Type __v, _Type __w, (__v < __w))" in crossgl
-    assert "out[gl_LocalInvocationID.x] = __three_way(1, 2);" in crossgl
+    assert "generic<_Type> i32 compare_kernel___three_way(_Type __v, _Type __w)" in (
+        crossgl
+    )
+    assert "out[gl_LocalInvocationID.x] = compare_kernel___three_way(1, 2);" in crossgl
     assert_crossgl_reparse(crossgl)
 
 

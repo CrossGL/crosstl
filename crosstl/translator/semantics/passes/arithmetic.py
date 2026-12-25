@@ -11,6 +11,7 @@ from ..annotate import Annotator
 from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
 from ..bool_storage import legalize_bool_storage
+from ..builtin_definitions import define_builtin_functions
 from ..compound_conversions import write_compound_conversions
 from ..converted_reference_arguments import convert_reference_arguments
 from ..double_literals import round_suffixed_double_literals
@@ -68,6 +69,9 @@ def run(program, report, entry_point=None) -> None:
         refuse_spirv_instructions(program, report.target)
     Annotator(program, report.source, report, report.declared_families).run()
     Lowerer(program, report.target, report).run()
+    if report.may_use_part("_rte"):
+        # A conversion that rounds to even calls a function that some targets lack.
+        define_builtin_functions(program, report.target)
     lower_binary64_math(program, report.target)
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report

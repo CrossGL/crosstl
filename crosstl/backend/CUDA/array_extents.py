@@ -219,6 +219,15 @@ def _unary(op, operand):
     return (-value if op == "-" else ~value), False
 
 
+# The fundamental types of CUDA and HIP on 64-bit Linux and Windows devices; ``long`` differs between them.
+_TYPE_SIZES = {
+    **dict.fromkeys(("bool", "char", "int8_t", "uint8_t"), 1),
+    **dict.fromkeys(("short", "int16_t", "uint16_t", "half", "__half"), 2),
+    **dict.fromkeys(("int", "float", "int32_t", "uint32_t"), 4),
+    **dict.fromkeys(("double", "long", "int64_t", "uint64_t", "size_t"), 8),
+}
+
+
 class _TextEvaluator:
     def __init__(self, text, constants):
         self.tokens = []
@@ -278,6 +287,28 @@ class _TextEvaluator:
             return _unary(token.group("op"), self.unary())
         return self.primary()
 
+    def size_of_type(self):
+        """The bytes of the fundamental type in ``sizeof(unsigned int)``."""
+        words = []
+        if not self.take_op("("):
+            raise _NotConstant
+        while not self.take_op(")"):
+            token = self.peek()
+            if token is None or token.group("name") is None:
+                raise _NotConstant
+            words.append(token.group("name"))
+            self.index += 1
+        kinds = [word for word in words if word in _TYPE_SIZES]
+        if not kinds and set(words) <= {"unsigned", "signed"} and words:
+            return _TYPE_SIZES["int"]
+        rest = set(words) - set(kinds) - {"const", "unsigned", "signed"}
+        if not kinds or rest:
+            raise _NotConstant
+        # ``short int`` and ``long long int`` have the size of their first word, ``long double`` none on a device.
+        if "long" in kinds and "double" in kinds:
+            raise _NotConstant
+        return _TYPE_SIZES[next((k for k in kinds if k != "int"), "int")]
+
     def primary(self):
         token = self.peek()
         if token is None:
@@ -293,6 +324,10 @@ class _TextEvaluator:
         name = token.group("name")
         if name is None:
             raise _NotConstant
+        if name in ("true", "false"):
+            return int(name == "true"), False
+        if name == "sizeof":
+            return self.size_of_type(), True
         function = getattr(self.constants, "functions", {}).get(
             name.rsplit("::", 1)[-1]
         )

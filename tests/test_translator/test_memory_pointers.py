@@ -368,6 +368,18 @@ def _vulkan_runtime():
     return None
 
 
+def _uniform_bindings(assembly):
+    """The bindings of the uniform buffers of ``assembly``."""
+    storage = set(re.findall(r"OpDecorate (%\S+) BufferBlock", assembly))
+    pointed = dict(re.findall(r"(%\S+) = OpTypePointer Uniform (%\S+)", assembly))
+    variables = dict(re.findall(r"(%\S+) = OpVariable (%\S+) Uniform\b", assembly))
+    return {
+        int(binding)
+        for name, binding in re.findall(r"OpDecorate (%\S+) Binding (\d+)", assembly)
+        if name in variables and pointed.get(variables[name]) not in storage
+    }
+
+
 def _run(tmp_path, env, assembly, buffers, groups=1):
     """The contents of ``buffers`` after ``groups`` workgroups of the compute ``assembly``."""
     source, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
@@ -377,7 +389,7 @@ def _run(tmp_path, env, assembly, buffers, groups=1):
     for path, (kind, values) in zip(files, buffers):
         path.write_bytes(struct.pack(f"<{len(values)}{kind}", *values))
     entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly).group(1)
-    images, slots = [], range(len(files))
+    images, slots, uniforms = [], range(len(files)), _uniform_bindings(assembly)
     if "OpTypeImage" in assembly:
         # Every resource of WGSL output has a binding of its own, so that images move the buffers.
         records = vulkan_resources.declarations(assembly)
@@ -392,7 +404,10 @@ def _run(tmp_path, env, assembly, buffers, groups=1):
             str(binary),
             entry,
             *(str(groups), "1", "1"),
-            *(f"{slot}:inout:{path}" for slot, path in zip(slots, files)),
+            *(
+                f"{slot}:{'uniform' if slot in uniforms else 'inout'}:{path}"
+                for slot, path in zip(slots, files)
+            ),
             *images,
         ],
         capture_output=True,

@@ -48,6 +48,7 @@ def _constants(**values):
         ("~0 & 0xff", 255),
         ("!0 + !N", 1),
         ("N + 2 * 3 - 1", 9),
+        ("sizeof(float) * N", 16),
     ],
 )
 def test_folds_with_cpp_integer_arithmetic(expression, value):
@@ -64,7 +65,7 @@ def test_folds_with_cpp_integer_arithmetic(expression, value):
         "-1 < 0u",  # the usual arithmetic conversions make -1 unsigned
         "1 << 64",
         "N * 2.0f",
-        "sizeof(float) * N",
+        "sizeof(Config) * N",
         "Config::N",
     ],
 )
@@ -246,7 +247,7 @@ def test_a_template_value_extent_is_written_as_an_expression(tmp_path, suffix):
 
 
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])
-@pytest.mark.parametrize("extent", ["sizeof(float4) / 4", "Wide<int>::value"])
+@pytest.mark.parametrize("extent", ["sizeof(float4) / 4", "Wide<int>::other"])
 def test_an_extent_crossgl_cannot_spell_is_refused(tmp_path, suffix, extent):
     source = (
         "struct Config { static constexpr int size = 4; };\n"

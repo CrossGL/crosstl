@@ -8,6 +8,7 @@ from .buffer_layouts import RustBufferLayoutMixin
 from .calls import RustCallMixin
 from .closures import RustClosureMixin
 from .control_flow import RustControlFlowMixin
+from .core_constants import RustCoreConstantMixin
 from .core_functions import RustCoreFunctionMixin
 from .declarations import RustDeclarationMixin
 from .default_values import RustDefaultValueMixin
@@ -82,6 +83,7 @@ class RustToCrossGLConverter(
     RustVariantMixin,
     RustExactMethodMixin,
     RustGlamApiMixin,
+    RustCoreConstantMixin,
     RustCoreFunctionMixin,
     RustGlamLibraryMixin,
     RustBufferLayoutMixin,
@@ -324,23 +326,6 @@ class RustToCrossGLConverter(
         "bvec3": 3,
         "bvec4": 4,
     }
-    SCALAR_ASSOCIATED_CONSTANTS = {
-        "u8::MAX": "255",
-        "u8::MIN": "0",
-        "u16::MAX": "65535",
-        "u16::MIN": "0",
-        "u32::MAX": "4294967295u",
-        "u32::MIN": "0u",
-        "i8::MAX": "127",
-        "i8::MIN": "(-128)",
-        "i16::MAX": "32767",
-        "i16::MIN": "(-32768)",
-        "i32::MAX": "2147483647",
-        "i32::MIN": "(-2147483648)",
-        "f32::EPSILON": "1.1920929e-7",
-        "f32::INFINITY": "1.0 / 0.0",
-        "f32::NEG_INFINITY": "-1.0 / 0.0",
-    }
     VECTOR_AXIS_CONSTANT_INDICES = {"X": 0, "Y": 1, "Z": 2, "W": 3}
 
     def __init__(self):
@@ -359,6 +344,7 @@ class RustToCrossGLConverter(
         self.type_aliases = {}
         self.imported_type_aliases = {}
         self.imported_module_aliases = {}
+        self.imported_constants = {}
         self.associated_consts = {}
         self.struct_member_types = {}
         self.struct_generics = {}
@@ -450,6 +436,7 @@ class RustToCrossGLConverter(
         self.type_aliases = {}
         self.imported_type_aliases = {}
         self.imported_module_aliases = {}
+        self.imported_constants = {}
         self.associated_consts = {}
         self.associated_const_types = {}
         self.current_impl_aliases = {}

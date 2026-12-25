@@ -11,12 +11,15 @@ from ..ast import (
     IdentifierNode,
     MemberAccessNode,
     PointerAccessNode,
+    PointerReinterpretNode,
     UnaryOpNode,
 )
 from ..refusals import MojoRefusal
 from ..unhandled import UNHANDLED
 from .c_family_operands import postfix_operand
+from .mojo_arithmetic_conversions import mojo_scalar_kind
 from .mojo_shared_memory import accessed_pointer
+from .pointer_reinterpret import PointerReinterpretationError
 
 __all__ = ["MojoPointerExpressionMixin"]
 
@@ -133,7 +136,36 @@ class MojoPointerExpressionMixin:
             return self.pointer_element_type(self.expression_result_type(expr.operand))
         if isinstance(expr, UnaryOpNode) and self.map_operator(expr.op) == "&":
             return self.mojo_address_type(expr.operand)
+        if isinstance(expr, PointerReinterpretNode):
+            return self.convert_type_node_to_string(expr.target_type)
         return UNHANDLED
+
+    def generate_mojo_pointer_view(self, expr):
+        """``(T*)p`` as ``p.bitcast[T]()``, where Mojo lays out both element types as CrossGL does."""
+        source = self.expression_result_type(expr.expression)
+        view = self.convert_type_node_to_string(expr.target_type)
+        if not (self.is_plain_pointee(source) and self.is_plain_pointee(view)):
+            raise PointerReinterpretationError(
+                "mojo does not implement storage-backed pointer reinterpretation",
+                source_type=source,
+                target_type=self.pointer_element_type(view),
+                target_backend="mojo",
+                reason="target-lowering-unavailable",
+                source_location=getattr(expr, "source_location", None),
+            )
+        pointer = self.generate_expression(expr.expression, view)
+        element = self.map_type(self.pointer_element_type(view))
+        return f"{postfix_operand(pointer)}.bitcast[{element}]()"
+
+    def is_plain_pointee(self, type_name):
+        """Whether ``type_name`` is a pointer to a number or to a vector of two or four."""
+        element = self.pointer_element_type(type_name)
+        if element is None or self.is_struct_type_name(element):
+            return False
+        vector = self.vector_type_info(element)
+        if vector is not None:
+            return int(vector[1]) in (2, 4) and vector[0] != "DType.bool"
+        return mojo_scalar_kind(self, element) is not None
 
     def mojo_address_type(self, operand):
         """The pointer type of ``&operand``: that of ``p`` for ``&p[i]``, which also names the address space."""

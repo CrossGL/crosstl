@@ -77,6 +77,7 @@ from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
+from ..threadgroup_memory import place_threadgroup_memory
 from ..triangle_corners import read_triangle_corners
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
@@ -130,6 +131,8 @@ def run(program, report, entry_point=None) -> None:
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
     declare_host_threadgroup_memory(program, report.target, report.source)
+    if report.target == "rust":
+        place_threadgroup_memory(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_buffer_objects(program, report.target)
     ask_host_for_buffer_identity(program, report.target)

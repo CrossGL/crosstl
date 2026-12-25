@@ -1185,6 +1185,10 @@ class RustCallMixin:
                 return None
             return [negative_one] * count
 
+        extreme = self.vector_extreme(mapped_type, constant_name)
+        if extreme is not None:
+            return [extreme] * count
+
         axis_constant_name = constant_name
         axis_value = one
         if constant_name.startswith("NEG_"):
@@ -1212,7 +1216,8 @@ class RustCallMixin:
         intersection_kind = self.intersection_kind_constant(type_path, name)
         if intersection_kind is not None:
             return intersection_kind
-        return self.SCALAR_ASSOCIATED_CONSTANTS.get(value)
+        constant = self.core_constant(value)
+        return None if constant is None else constant[1]
 
     def format_impl_associated_const(self, value):
         if not isinstance(value, str) or "::" not in value:

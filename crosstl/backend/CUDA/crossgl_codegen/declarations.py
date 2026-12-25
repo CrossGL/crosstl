@@ -11,6 +11,7 @@ from ..array_extents import (
 )
 from ..array_parameters import adjust_array_parameters
 from ..array_pointers import pointed_array
+from ..buffer_layout_import import declared_placement, record_attributes
 from ..CudaAst import (
     CastNode,
     DesignatedInitializerNode,
@@ -105,7 +106,7 @@ class CudaImportDeclarationMixin:
         if layouts is not None:
             layouts.struct(
                 struct_name,
-                getattr(node, "attributes", None),
+                record_attributes(node),
                 getattr(node, "is_union", False),
             )
         union = self.cuda_union_layout_record(node, struct_name)
@@ -119,7 +120,13 @@ class CudaImportDeclarationMixin:
             member_name = self.sanitize_identifier_name(member.name)
             if layouts is not None:
                 # CUDA stores a three-component vector member at its scalar alignment; see buffer_layout_import.
-                layouts.member(struct_name, member_type, member_name, len(self.output))
+                layouts.member(
+                    struct_name,
+                    member_type,
+                    member_name,
+                    len(self.output),
+                    declared_placement(member),
+                )
             if union is not None:
                 union.member(member_type, member_name, len(self.output), member)
             self.emit(f"{member_type} {member_name};")
@@ -158,6 +165,9 @@ class CudaImportDeclarationMixin:
         suffix = (
             f" : {self.convert_cuda_type_to_crossgl(underlying)}" if underlying else ""
         )
+        layouts = getattr(self, "emitted_buffer_layouts", None)
+        if layouts is not None:
+            layouts.alias(name, suffix.removeprefix(" : ") or "i32")
         self.emit(f"enum {name}{suffix} {{")
         self.indent_level += 1
 
