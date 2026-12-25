@@ -332,9 +332,16 @@ class MetalTextureAccessMixin:
             return None
 
         option = method_args[compare_arg_count]
-        unsupported_option = self.unsupported_texture_compare_lod_option(obj, option)
-        if unsupported_option is not None:
-            return unsupported_option
+        # CrossGL's bias is the last operand, after an offset.
+        bias_arg = self.unwrap_texture_option_argument(option, "bias")
+        if bias_arg is not option:
+            bias = self.generate_expression(bias_arg, is_main)
+            if len(method_args) == compare_arg_count + 1:
+                return f"textureCompare({obj}, {', '.join(compare_args + [bias])})"
+            offset = self.generate_expression(
+                method_args[compare_arg_count + 1], is_main
+            )
+            return f"textureCompareOffset({obj}, {', '.join(compare_args + [offset, bias])})"
 
         level_arg = self.unwrap_texture_option_argument(option, "level")
         if level_arg is not option:
@@ -388,13 +395,21 @@ class MetalTextureAccessMixin:
             if option is not None
             else None
         )
-        if option is not None and gradient_args is None:
-            return self.unsupported_texture_compare_lod_option(obj, option) or (
-                self.refuse_import(
-                    f"Metal depth compare option combined with min_lod_clamp on {obj}: MSL clamps only a "
-                    "computed level of detail",
-                    "0.0",
-                )
+        bias_arg = (
+            self.unwrap_texture_option_argument(option, "bias")
+            if option is not None
+            else option
+        )
+        bias = (
+            [self.generate_expression(bias_arg, is_main)]
+            if bias_arg is not option
+            else []
+        )
+        if option is not None and gradient_args is None and not bias:
+            return self.refuse_import(
+                f"Metal depth compare option combined with min_lod_clamp on {obj}: MSL clamps only a "
+                "computed level of detail",
+                "0.0",
             )
         args = [obj, *compare_args]
         if gradient_args is not None:
@@ -406,20 +421,27 @@ class MetalTextureAccessMixin:
             "textureCompareGrad" if gradient_args is not None else "textureCompare"
         )
         if offset is not None:
-            return f"{function}OffsetClamp({', '.join(args + [offset, clamp])})"
-        return f"{function}Clamp({', '.join(args + [clamp])})"
+            return f"{function}OffsetClamp({', '.join(args + [offset, clamp, *bias])})"
+        return f"{function}Clamp({', '.join(args + [clamp, *bias])})"
 
-    def unsupported_texture_compare_lod_option(self, obj, option):
-        if not isinstance(option, FunctionCallNode):
-            return None
-        option_name = self.unscoped_function_name(option.name)
-        if option_name != "bias":
-            return None
-        return self.refuse_import(
-            f"Metal depth compare LOD option {option_name} on {obj}: CrossGL depth "
-            "compares have no bias operand",
-            "0.0",
+    def texture_level_query_call(self, obj, obj_expr, method, args, is_main=False):
+        """``calculate_clamped_lod`` and ``calculate_unclamped_lod``, the two values of ``textureQueryLod``."""
+        component = {"calculate_clamped_lod": "x", "calculate_unclamped_lod": "y"}.get(
+            method
         )
+        if component is None or len(args) != 2:
+            return None
+        mapped_type = self.resource_classification_type(
+            self.expression_mapped_type(obj_expr)
+        )
+        if not str(mapped_type).lstrip("iu").startswith("sampler"):
+            return None
+        sampler, coords = (self.generate_expression(arg, is_main) for arg in args)
+        # MSL takes the coordinate within a layer, CrossGL one with a layer, which no target reads.
+        constructor = self.sampled_array_coordinate_constructor(obj_expr)
+        if constructor:
+            coords = f"{constructor}({coords}, 0.0)"
+        return f"textureQueryLod({obj}, {sampler}, {coords}).{component}"
 
     def texture_gather_call(self, obj, texture_expr, method_args, is_main=False):
         args, offset = self.texture_gather_arguments(texture_expr, method_args, is_main)

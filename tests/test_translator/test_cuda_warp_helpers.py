@@ -315,3 +315,18 @@ def test_translate_entries_refuses_an_undeclared_call_in_any_entry_it_writes(tmp
     with pytest.raises(UndeclaredFunctionError, match="missing"):
         crosstl.translate_entries(str(path), "opengl", ["plain", "reduce"])
     assert crosstl.translate_entries(str(path), "opengl", ["plain"])
+
+
+def test_an_early_return_is_refused_only_where_a_translated_entry_reaches_it(tmp_path):
+    source = """
+__device__ float f(float x) { if (x > 0.0f) { return x; } return __shfl_xor_sync(0xffffffff, x, 1, 32); }
+__device__ float g(float x) { return f(x) + 1.0f; }
+extern "C" __global__ void a(float *data) { data[threadIdx.x] = g(data[threadIdx.x]); }
+extern "C" __global__ void b(float *data) {
+    data[threadIdx.x] = __shfl_xor_sync(0xffffffff, data[threadIdx.x], 1, 32);
+}
+"""
+    assert _refusal(tmp_path, source) == "helper-early-return"
+    assert "threadgroup_barrier" in _translate(
+        tmp_path, source, "metal", entry_point="b"
+    )
