@@ -697,7 +697,21 @@ class SlangStageParametersMixin:
         candidates.update(self.slang_stage_intrinsic_builtin_candidates(shader_stage))
         return candidates
 
+    def slang_intrinsic_builtin_type(self, name):
+        """The type of built-in ``name``, or of the call ``name()``, where the stage being written reads it so."""
+        shader_type = getattr(self, "current_shader_type", None)
+        stage = self.slang_shader_stage_name(shader_type) if shader_type else None
+        candidates = self.slang_stage_intrinsic_builtin_candidates(stage)
+        if name in candidates:
+            return candidates[name][0]
+        call = f"{name}()"
+        return next(
+            (declared for declared, text in candidates.values() if text == call), None
+        )
+
     def slang_stage_intrinsic_builtin_candidates(self, shader_stage):
+        if shader_stage in ("mesh", "amplification"):
+            return {"gl_NumWorkGroups": ("uvec3", "WorkgroupCount()")}
         if shader_stage in ("compute", None):
             # Slang has no SV_ system value for the dispatch size; it exposes
             # the number of workgroups through the WorkgroupCount() intrinsic.
@@ -738,6 +752,20 @@ class SlangStageParametersMixin:
         }
 
     def slang_implicit_stage_parameter_candidates(self, shader_type, stage_role=None):
+        """The built-ins that an entry point of ``shader_type`` can take as parameters, with their types and semantics."""
+        candidates = self.slang_stage_builtin_parameters(shader_type, stage_role)
+        if stage_role is None and self.slang_shader_stage_name(shader_type) in {
+            "vertex",
+            "hull",
+            "domain",
+            "geometry",
+            "fragment",
+        }:
+            # GL_EXT_multiview (slang_view_shading_rate.py).
+            return {**candidates, "gl_ViewIndex": ("int", "SV_ViewID")}
+        return candidates
+
+    def slang_stage_builtin_parameters(self, shader_type, stage_role=None):
         shader_stage = self.slang_shader_stage_name(shader_type)
         thread_parameters = {
             "gl_WorkGroupID": ("uvec3", "SV_GroupID"),

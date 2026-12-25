@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..adaptive_literals import type_adaptive_literals
+from ..argument_conditions import drop_argument_conditions
 from ..buffer_references import legalize_buffer_references
 from ..builtin_names import resolve_builtin_names
 from ..builtin_stage_functions import refuse_misplaced_builtin_functions
@@ -30,6 +31,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_compiler_hints(program, report.target)
+    drop_argument_conditions(program, report.target)
     legalize_buffer_references(program, report.target)
     resolve_builtin_names(program, report.target)
     canonicalize_interpolation_qualifiers(program, report.target)

@@ -1469,7 +1469,11 @@ class SlangCodeGen(
             if isinstance(name, str) and name in self.enum_variant_constants:
                 enum_name, _variant_name = name.split("::", 1)
                 return enum_name
-            return self.local_variable_types.get(name) or self.variable_types.get(name)
+            return (
+                self.local_variable_types.get(name)
+                or self.variable_types.get(name)
+                or self.slang_intrinsic_builtin_type(name)
+            )
         if isinstance(expr, LiteralNode):
             literal_type = getattr(getattr(expr, "literal_type", None), "name", None)
             if literal_type:
@@ -1595,7 +1599,9 @@ class SlangCodeGen(
             numeric_result_type = numeric_trait_method_result_type(self, expr)
             if numeric_result_type is not None:
                 return numeric_result_type
-            device_type = slang_device_memory_type(func_name)
+            device_type = slang_device_memory_type(
+                func_name
+            ) or self.slang_intrinsic_builtin_type(func_name)
             if device_type is not None:
                 return device_type
             raw_args = getattr(expr, "arguments", getattr(expr, "args", [])) or []
@@ -1716,12 +1722,6 @@ class SlangCodeGen(
         if boolean_type is not None:
             return boolean_type
 
-        if func_name in {"transpose", "inverse"}:
-            return builtin_call_result_type(
-                func_name,
-                [self.type_name_string(self.expression_result_type(a)) for a in args],
-                C_FAMILY,
-            )
         if func_name in {"matrixCompMult", "outerProduct"}:
             return self.hlsl_matrix_orientation.call_type(
                 func_name, [self.expression_result_type(arg) for arg in args]
@@ -1731,7 +1731,15 @@ class SlangCodeGen(
         if bit_query_type is not None:
             return bit_query_type
 
-        return self.glsl_bitcast_result_type(func_name, args)
+        bitcast_type = self.glsl_bitcast_result_type(func_name, args)
+        if bitcast_type is not None:
+            return bitcast_type
+        # A product with a matrix is ``mul`` in Slang, so the type of ``normalize(v)`` in ``m * normalize(v)`` counts.
+        return builtin_call_result_type(
+            func_name,
+            [self.type_name_string(self.expression_result_type(a)) for a in args],
+            C_FAMILY,
+        )
 
     def generate_binary_expression(self, node):
         # The type a use expects of a comparison or a logical operation is not the type of its operands.
