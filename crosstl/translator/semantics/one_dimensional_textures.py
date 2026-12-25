@@ -14,6 +14,9 @@ ports the types the same way. :func:`widen_one_dimensional_textures` rewrites th
 
 A coordinate that also carries a layer, a divisor or a comparison reference is evaluated once and swizzled. With an
 anisotropic sampler, a 2D texture may select a sharper level than a 1D one, which has no anisotropy.
+
+WGSL has ``texture_1d`` and ``texture_storage_1d`` but no arrays of layers and no depth textures of one dimension, and
+WebGPU makes none. :func:`widen_one_dimensional_arrays` widens those for it and leaves the others.
 """
 
 from __future__ import annotations
@@ -22,17 +25,18 @@ import re
 
 from .. import ast as A
 from ..codegen.image_access_contracts import TEXTURE_IMPLICIT_SAMPLER_INTRINSIC_NAMES
-from ..refusals import OpenGLRefusal
+from ..refusals import OpenGLRefusal, WGSLRefusal
 from .hub_types import call_name, iter_functions
 from .rewrite import call, child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker, parameter_type
 from .texture_float_operands import coordinate_position, resource_type_name
 
-__all__ = ["widen_one_dimensional_textures"]
+__all__ = ["widen_one_dimensional_arrays", "widen_one_dimensional_textures"]
 
 _TYPE = re.compile(
     r"(?:[iu]?(?:sampler|texture|image)|(?:RW)?Texture)1D(?P<array>Array)?(?P<shadow>Shadow)?"
 )
+_ARRAY_OR_DEPTH = re.compile(rf"(?=.*1D(?:Array|Shadow)){_TYPE.pattern}")
 _SIZES = frozenset({"textureSize", "imageSize"})
 # The components of a coordinate, for its operation, an array, a shadow texture and its lanes, followed by the
 # factors that a projected coordinate is multiplied with. ``w`` or the last component is the appended 0.5.
@@ -55,8 +59,8 @@ def _named_type(node):
     return None
 
 
-def _widened(name):
-    return name.replace("1D", "2D") if _TYPE.fullmatch(name) else name
+def _widened(name, types):
+    return name.replace("1D", "2D") if types.fullmatch(name) else name
 
 
 def _float(value):
@@ -70,8 +74,9 @@ def _zero():
 class _Calls(ScopedWalker):
     """Rewrites the operands of the calls that read a one-dimensional resource, while its declared type is in scope."""
 
-    def __init__(self, program):
+    def __init__(self, program, types):
         super().__init__(program)
+        self.types = types
         self.sizes = {}
 
     def visit(self, node):
@@ -80,7 +85,7 @@ class _Calls(ScopedWalker):
         name, arguments = call_name(node), node.arguments
         if not name or name in self.scope.functions:
             return
-        resource = _TYPE.fullmatch(str(self._resource_type(arguments[0])))
+        resource = self.types.fullmatch(str(self._resource_type(arguments[0])))
         if resource is None:
             return
         array, shadow = bool(resource["array"]), bool(resource["shadow"])
@@ -153,46 +158,57 @@ def _signatures(program):
     return signatures
 
 
-def _finish(node, sizes):
+def _finish(node, sizes, types):
     """Replace the size queries under ``node`` and widen the types it names."""
     for field in ("var_type", "param_type", "vtype", "const_type"):
         declared = getattr(node, field, None)
         if isinstance(declared, str):
-            setattr(node, field, _widened(declared))
+            setattr(node, field, _widened(declared, types))
         elif (named := _named_type(declared)) is not None:
-            named.name = _widened(named.name)
+            named.name = _widened(named.name, types)
     if isinstance(node, A.FunctionCallNode):
         callee = node.function
         if isinstance(callee, A.IdentifierNode):
-            callee.name = _widened(callee.name)
+            callee.name = _widened(callee.name, types)
         elif isinstance(callee, str):
-            node.function = _widened(callee)
+            node.function = _widened(callee, types)
     for field, key in list(child_slot_list(node)):
         child = get_child(node, field, key)
-        _finish(child, sizes)
+        _finish(child, sizes, types)
         size = sizes.get(id(child))
         if size is not None:
             if isinstance(node, A.MemberAccessNode) and size.member == "x":
                 # CrossGL reads the only component of a scalar size as ``textureSize(t, 0).x``.
                 size = size.object
             set_child(node, field, key, size)
-            _finish(size, sizes)
+            _finish(size, sizes, types)
 
 
 def widen_one_dimensional_textures(program) -> None:
     """Make the one-dimensional textures and images of ``program`` two-dimensional, in place."""
+    _widen(program, _TYPE, "GLSL ES has no one-dimensional textures", OpenGLRefusal)
+
+
+def widen_one_dimensional_arrays(program, target) -> None:
+    """Make the arrays and the depth textures of one dimension two-dimensional for WGSL, in place."""
+    if target == "wgsl":
+        missing = "WGSL has no one-dimensional texture arrays or depth textures"
+        _widen(program, _ARRAY_OR_DEPTH, missing, WGSLRefusal)
+
+
+def _widen(program, types, missing, refusal):
     if not isinstance(program, A.ShaderNode):
         return
     before = _signatures(program)
-    calls = _Calls(program)
+    calls = _Calls(program, types)
     calls.run_program()
-    _finish(program, calls.sizes)
+    _finish(program, calls.sizes, types)
     for function in iter_functions(program):
         for parameter in getattr(function, "parameters", None) or []:
-            _finish(parameter, calls.sizes)
-    for name, types in _signatures(program).items():
-        if len(types) < len(before.get(name, ())):
-            raise OpenGLRefusal(
-                f"GLSL ES has no one-dimensional textures, and the two-dimensional ones that replace them give two "
-                f"overloads of '{name}' the same parameters"
+            _finish(parameter, calls.sizes, types)
+    for name, found in _signatures(program).items():
+        if len(found) < len(before.get(name, ())):
+            raise refusal(
+                f"{missing}, and the two-dimensional ones that replace them give two overloads of '{name}' the same "
+                "parameters"
             )

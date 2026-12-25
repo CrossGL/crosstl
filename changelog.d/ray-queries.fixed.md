@@ -1,0 +1,1 @@
+- SPIR-V input reads ray queries as methods of `RayQuery`. The calls used to keep their GLSL names, which every target refused, and `OpRayQueryConfirmIntersectionKHR` and `OpRayQueryGenerateIntersectionKHR` were not read.

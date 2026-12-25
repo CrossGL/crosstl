@@ -27555,16 +27555,16 @@ kernel void k(device float* o [[buffer(0)]],
             VulkanSPIRVCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
         spv_code_refused = str(refusal.value)
         for warning in [
-            "textureCompare accepts only texture, optional sampler, coordinate, and depth operands",
-            "textureCompareOffset accepts only texture, optional sampler, coordinate, depth, and offset operands",
+            "textureCompare bias is not valid for explicit-lod SPIR-V sampling",
+            "textureCompareOffset bias is not valid for explicit-lod SPIR-V sampling",
             "textureCompareLod accepts only texture, optional sampler, coordinate, depth, and LOD operands",
             "textureCompareLodOffset accepts only texture, optional sampler, coordinate, depth, and LOD and offset operands",
             "textureCompareGrad accepts only texture, optional sampler, coordinate, depth, and dx and dy gradient operands",
             "textureCompareGradOffset accepts only texture, optional sampler, coordinate, depth, and dx and dy gradient and offset operands",
             "textureGatherCompare accepts only texture, optional sampler, coordinate, and depth operands",
             "textureGatherCompareOffset accepts only texture, optional sampler, coordinate, depth, and offset operands",
-            "textureCompareProj accepts only texture, optional sampler, coordinate, and depth operands",
-            "textureCompareProjOffset accepts only texture, optional sampler, coordinate, depth, and offset operands",
+            "textureCompareProj bias is not valid for explicit-lod SPIR-V sampling",
+            "textureCompareProjOffset bias is not valid for explicit-lod SPIR-V sampling",
             "textureCompareProjLod accepts only texture, optional sampler, coordinate, depth, and LOD operands",
             "textureCompareProjLodOffset accepts only texture, optional sampler, coordinate, depth, and LOD and offset operands",
             "textureCompareProjGrad accepts only texture, optional sampler, coordinate, depth, and dx and dy gradient operands",
@@ -27573,13 +27573,13 @@ kernel void k(device float* o [[buffer(0)]],
             assert warning in spv_code_refused
         assert (
             spv_code_refused.count(
-                "textureCompare accepts only texture, optional sampler, coordinate, and depth operands"
+                "textureCompare bias is not valid for explicit-lod SPIR-V sampling"
             )
             == 2
         )
         assert (
             spv_code_refused.count(
-                "textureCompareProj accepts only texture, optional sampler, coordinate, and depth operands"
+                "textureCompareProj bias is not valid for explicit-lod SPIR-V sampling"
             )
             == 2
         )

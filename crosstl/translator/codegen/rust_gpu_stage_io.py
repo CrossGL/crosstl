@@ -683,8 +683,11 @@ class RustGpuStageIoMixin:
             return int(explicit.group(1))
         if shader_type == "fragment" and direction == _OUT:
             target = _FRAGMENT_TARGET.fullmatch(key) or _FRAGMENT_COLOR.fullmatch(key)
+            if target is not None and target.group(1):
+                return int(target.group(1))
             if target is not None:
-                return int(target.group(1) or 0)
+                # ``gl_FragData(1)`` names its attachment in an argument.
+                return self.rust_stage_io_integer_attribute(value, key) or 0
         return semantic_location(value.semantic)
 
     # -- rendering ------------------------------------------------------------------------------------------

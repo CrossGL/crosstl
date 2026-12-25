@@ -23,6 +23,7 @@ from __future__ import annotations
 from ..ast import (
     ArrayAccessNode,
     IdentifierNode,
+    MemberAccessNode,
     PointerReinterpretNode,
     PointerType,
     UnaryOpNode,
@@ -32,6 +33,7 @@ from .array_utils import split_array_type_suffix
 
 __all__ = [
     "narrow_scalar_storage_type",
+    "narrow_vector_storage_type",
     "native_width_global_type",
     "native_width_local_declaration_ids",
     "pointer_used_global_names",
@@ -49,6 +51,30 @@ def narrow_scalar_storage_type(codegen, declared_type):
     )
     native = codegen.metal_native_narrow_bitcast_storage_type(base)
     return f"{native}{suffix}" if native in _NARROW_SCALARS else None
+
+
+def narrow_vector_storage_type(codegen, target):
+    """The MSL type, such as ``ushort2``, of the narrow vector in memory that ``target`` designates, or ``None``.
+
+    Values are computed as 32-bit vectors, which MSL does not convert to ``ushort2`` by itself, as it does for scalars.
+    """
+    declared = codegen.expression_result_type(target)
+    if isinstance(declared, str):
+        declared = declared.removeprefix("packed_")
+    native = codegen.metal_native_narrow_bitcast_storage_type(declared)
+    if native is None or native[-1] not in "234":
+        return None
+    while isinstance(target, (MemberAccessNode, ArrayAccessNode)):
+        if isinstance(target, ArrayAccessNode):
+            target = target.array_expr
+            continue
+        target = target.object_expr
+        holder = codegen.member_lookup_type_name(codegen.expression_result_type(target))
+        if holder in codegen.structs_by_name:
+            return native
+    if isinstance(target, IdentifierNode) and storage_is_widened(codegen, target.name):
+        return None
+    return native
 
 
 def pointer_viewed_names(codegen, nodes):

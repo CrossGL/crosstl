@@ -66,7 +66,7 @@ from .rewrite import (
     is_pure,
     set_child,
 )
-from .warp_helpers import inline_warp_helpers
+from .warp_helpers import inline_warp_helpers, refuse_returning_warp_helpers
 
 __all__ = [
     "ORDERED_WORKGROUP_BARRIER",
@@ -74,6 +74,7 @@ __all__ = [
     "WARP_TARGETS",
     "CudaWarpIntrinsicUnsupportedError",
     "inline_cuda_warp_helpers",
+    "refuse_returning_cuda_warp_helpers",
     "legalize_cuda_warp_intrinsics",
 ]
 
@@ -1181,6 +1182,30 @@ def inline_cuda_warp_helpers(program, target, entry_point=None) -> None:
             legalizer.names,
             legalizer.selected,
         )
+
+
+def refuse_returning_cuda_warp_helpers(program, target, entry_point=None) -> None:
+    """Refuse the device functions with warp intrinsics that :func:`inline_cuda_warp_helpers` cannot expand."""
+    if target not in WARP_TARGETS or not isinstance(program, A.ShaderNode):
+        return
+    own = {f.name for f in iter_functions(program) if getattr(f, "body", None)}
+
+    def refuse(what, reason_code, node):
+        raise CudaWarpIntrinsicUnsupportedError(
+            target,
+            what,
+            reason_code=reason_code,
+            source_location=getattr(node, "source_location", None),
+        )
+
+    refuse_returning_warp_helpers(
+        program,
+        lambda name: (
+            (name in SHUFFLES or name in OTHER_WARP_INTRINSICS) and name not in own
+        ),
+        refuse,
+        _entry_selector(program, entry_point),
+    )
 
 
 def legalize_cuda_warp_intrinsics(program, target, entry_point=None) -> bool:

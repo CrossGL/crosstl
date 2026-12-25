@@ -1816,6 +1816,7 @@ class HLSLCodeGen(
 
         self.hlsl_atomic_resources.prepare(ast)
         self.storage_parameter_texels.prepare(ast)
+        self.keep_program_functions(ast)
         comparison_texture_names, comparison_sampler_names = (
             self.collect_comparison_resources(ast)
         )
@@ -1867,7 +1868,7 @@ class HLSLCodeGen(
             )
         )
         implicit_member_samplers = self.collect_implicit_member_texture_samplers(ast)
-        self.implicit_member_texture_samplers = implicit_member_samplers
+        self.finish_sampler_analysis(implicit_member_samplers)
 
         # Buffers, textures and constant buffers take their implicit registers from one slot sequence.
         texture_registers = uav_registers = cbuffer_registers = SharedResourceSlots()
@@ -6096,6 +6097,8 @@ class HLSLCodeGen(
                 )
                 if element_type is not None:
                     return element_type
+            if func_name in ("buffer_load2", "buffer_load3", "buffer_load4"):
+                return f"uint{func_name[-1]}"
             if func_name in self.HLSL_NONUNIFORM_RESOURCE_INDEX_NAMES:
                 return self.hlsl_nonuniform_resource_index_return_type(args)
             numeric_result_type = numeric_trait_method_result_type(self, expr)
