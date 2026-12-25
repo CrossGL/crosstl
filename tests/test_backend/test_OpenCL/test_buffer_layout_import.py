@@ -89,7 +89,7 @@ def test_a_kernel_buffer_carries_the_layout_of_opencl(tmp_path, declaration, lay
         "typedef struct { float4 a; } __attribute__((aligned(64))) T;",
         "typedef struct { float4 a; } __attribute__((aligned(sizeof(float8)))) T;",
         "typedef struct { float a; float b __attribute__((aligned(16))); } T;",
-        "typedef struct { float a; float8 b; } T;",
+        "typedef struct { char a; float8 b; } __attribute__((packed)) T;",
         "typedef union { float a[3]; int b; } T;",
     ],
 )

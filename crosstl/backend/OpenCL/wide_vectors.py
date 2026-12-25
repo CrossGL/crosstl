@@ -255,10 +255,12 @@ class _Expansion:
     def pad(self, node):
         """Declare the padding before and after wide members, whose structures are aligned to a quarter only.
 
-        A structure with a member of unknown size, or one that a brace list initializes, keeps its members; a kernel
-        buffer of it is then refused where the two layouts differ.
+        A structure with a member of unknown size, with an attribute such as ``packed``, or one that a brace list
+        initializes, keeps its members; a kernel buffer of it is then refused where the two layouts differ.
         """
-        if node.name in self.initialized:
+        if node.name in self.initialized or any(
+            getattr(part, "attributes", None) for part in (node, *node.members)
+        ):
             return
         members, offset, natural, align = [], 0, 0, 1
         for member in node.members:

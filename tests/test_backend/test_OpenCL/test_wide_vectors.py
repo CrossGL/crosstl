@@ -92,3 +92,12 @@ def test_unknown_functions_of_wide_vectors_are_refused(tmp_path):
         OpenCLVectorComponentUnsupportedError, match="'shuffle' takes a vector of 8"
     ):
         crosstl.translate(str(path), backend="metal", format_output=False)
+
+
+def test_structures_in_buffers_keep_the_opencl_layout(tmp_path):
+    # A float8 is aligned to 32 bytes, so ``b`` is at byte 32 and the next element at byte 96 (OpenCL C, 6.1.5).
+    source = """typedef struct { float a; float8 b; float c; } T;
+__kernel void k(__global float* o, __global const T* t) { o[0] = t[1].a; o[1] = t[1].b.s7; o[2] = t[1].c; }"""
+    buffers = [("f", [0.0] * 3), ("f", [float(i) for i in range(48)])]
+    out, _elements = kernel_values(tmp_path, source, "vulkan", buffers, 1, ".cl")
+    assert out == [24.0, 39.0, 40.0]

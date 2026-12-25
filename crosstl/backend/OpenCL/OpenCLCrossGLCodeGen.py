@@ -322,6 +322,10 @@ class OpenCLToCrossGLConverter(
         "image2d_array_t": "image2DArray",
         "image2d_depth_t": "image2D",
         "image2d_array_depth_t": "image2DArray",
+        "image2d_msaa_t": "image2DMS",
+        "image2d_array_msaa_t": "image2DMSArray",
+        "image2d_msaa_depth_t": "image2DMS",
+        "image2d_array_msaa_depth_t": "image2DMSArray",
         "image3d_t": "image3D",
     }
     OPENCL_VECTOR_TYPE_MAPPING = {
