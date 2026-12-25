@@ -1,5 +1,8 @@
 """Structures that are zero, or hold their members' default values, as values inside expressions."""
 
+import shutil
+import subprocess
+
 import pytest
 
 import crosstl
@@ -155,3 +158,37 @@ def test_only_zero_structures_are_shortened(value, count):
 def test_a_function_named_like_a_structure_is_called():
     declarations = "Array Array(float a, Inner i) { Array s; s.a = 1.0; return s; }"
     assert _shortened("first(Array(0.0, Inner(float[2](0.0, 0.0))))", declarations) == 1
+
+
+INTERFACE = """
+shader S {
+  struct V { vec4 position @gl_Position; vec3 normal; vec3 colours[2]; float weights[3]; int n; };
+  V make() { return V(); }
+  vertex {
+    V main(uint id @gl_VertexID) {
+      V v = START;
+      v.normal = vec3(1.0);
+      return v;
+    }
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("start", ["V()", "make()"])
+def test_the_zero_of_a_stage_output_has_a_value_for_each_member(tmp_path, start):
+    """GLSL and Metal output have no structure ``V`` with its arrays: the members are stage variables."""
+    path = tmp_path / "shader.cgl"
+    path.write_text(INTERFACE.replace("START", start))
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    zeros = "float4(0.0), float3(0.0), float3(0.0), float3(0.0), 0.0, 0.0, 0.0, 0"
+    assert f"V{{{zeros}}}" in metal
+    glsl = crosstl.translate(str(path), backend="opengl", format_output=False)
+    if start == "V()":
+        assert "V v" not in glsl
+        assert "colours = vec3[2](vec3(0.0), vec3(0.0));" in glsl
+    if shutil.which("glslangValidator"):
+        shader = tmp_path / "shader.vert"
+        shader.write_text(glsl)
+        ran = subprocess.run(["glslangValidator", str(shader)], capture_output=True)
+        assert ran.returncode == 0, ran.stdout.decode() + glsl

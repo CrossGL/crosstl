@@ -12,6 +12,9 @@ array value inside an expression, none for a structure without members, or no co
 
 A constructor of scalars, vectors and matrices is a value in every target and stays as it is.
 
+The structures that an entry point takes or returns are the exception. GLSL and Metal output replace them by stage
+variables, or by members without arrays, and take a constructor apart for that. ``S()`` is written out for these.
+
 SPIR-V allows a structure without members, but Mesa's compiler fails on a function that takes one, so SPIR-V output
 gives it a member.
 """
@@ -22,13 +25,16 @@ import re
 
 from .. import ast as A
 from .hub_types import call_name, iter_structs, type_from_name
+from .memory_places import literal_int
 from .rewrite import child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
+from .static_locals import zero_value
 
 __all__ = ["shorten_zero_structures"]
 
 # CrossGL output keeps the program as written.
 _CARRYING = frozenset({"cgl", "crossgl", ""})
+_REPLACING_INTERFACES = frozenset({"metal", "opengl"})
 _MATRIX = re.compile(
     r"(?:[df]|f16)?mat[234](?:x[234])?|(?:float|half|double)[234]x[234]"
 )
@@ -40,20 +46,28 @@ def shorten_zero_structures(program, target) -> int:
         return 0
     if str(target).lower() == "vulkan":
         _fill_empty_structures(program)
-    walker = _ZeroStructures(program, lists=str(target).lower() == "mojo")
+    walker = _ZeroStructures(program, str(target).lower())
     if walker.scope.structs:
         walker.run_program()
     return walker.rewrites
 
 
 class _ZeroStructures(ScopedWalker):
-    """``lists``: also write ``{}`` as ``S()`` where it is the value of a variable."""
-
-    def __init__(self, program, lists):
+    def __init__(self, program, target):
         super().__init__(program)
-        self.lists = lists
+        # Whether ``{}`` becomes ``S()`` where it is the value of a variable too.
+        self.lists = target == "mojo"
         self.rewrites = 0
         self.returned = None
+        self.enumerations = {
+            node.name for node in iter_structs(program) if isinstance(node, A.EnumNode)
+        }
+        self.interfaces = {
+            self._structure(declared)
+            for stage in program_stages(program)
+            for declared in _interface_types(stage.entry_point)
+            if target in _REPLACING_INTERFACES
+        }
         self.parameters = {}
         for function in _functions(program):
             types = [parameter_type(p) for p in function.parameters or []]
@@ -92,21 +106,53 @@ class _ZeroStructures(ScopedWalker):
 
     def _shorten_values(self, node):
         for field, key in child_slot_list(node):
-            name = self._zero_structure(get_child(node, field, key))
-            if name is not None:
+            value = get_child(node, field, key)
+            name = self._zero_structure(value)
+            if name is not None and name not in self.interfaces:
                 set_child(node, field, key, self._zero(name))
+            elif (
+                isinstance(value, A.FunctionCallNode)
+                and not value.arguments
+                and call_name(value) in self.interfaces - set(self.scope.functions)
+            ):
+                set_child(node, field, key, self._zero(call_name(value)))
 
     def _zero(self, name):
         self.rewrites += 1
-        return A.FunctionCallNode(A.IdentifierNode(name), [])
+        members = self._zero_members(name) if name in self.interfaces else None
+        return A.FunctionCallNode(A.IdentifierNode(name), members or [])
+
+    def _zero_members(self, name):
+        """A zero for each member of the structure ``name``, or ``None`` when one has a type without a constructor."""
+        values = [
+            self._zero_of(declared) for declared in self.scope.structs[name].values()
+        ]
+        return None if None in values else values
+
+    def _zero_of(self, declared):
+        if isinstance(declared, A.ArrayType):
+            count = literal_int(declared.size)
+            zeros = [
+                zero_value(declared.element_type) for _element in range(count or 0)
+            ]
+            if not zeros or zeros[0] is None:
+                return None
+            # A vector's zero is a call of its constructor.
+            element = call_name(zeros[0]) or declared.element_type.name
+            return A.FunctionCallNode(A.IdentifierNode(f"{element}[{count}]"), zeros)
+        name = self._structure(declared)
+        if name is None:
+            return zero_value(declared)
+        members = self._zero_members(name)
+        return members and A.FunctionCallNode(A.IdentifierNode(name), members)
 
     # Types --------------------------------------------------------------------------------------------------------
     def _structure(self, declared):
         """The name of the structure that the type ``declared`` is, or ``None``."""
         name = getattr(declared, "name", None)
-        if name in self.scope.structs and not getattr(declared, "generic_args", None):
-            return name
-        return None
+        if name in self.enumerations or getattr(declared, "generic_args", None):
+            return None
+        return name if name in self.scope.structs else None
 
     def _holds_array(self, name, inside=()):
         for declared in self.scope.structs[name].values():
@@ -166,6 +212,15 @@ def _fill_empty_structures(program):
             structure.members = [
                 A.StructMemberNode("cgl_unused", A.PrimitiveType("int"))
             ]
+
+
+def _interface_types(entry_point):
+    if entry_point is None:
+        return []
+    return [
+        entry_point.return_type,
+        *(parameter_type(parameter) for parameter in entry_point.parameters or []),
+    ]
 
 
 def _is_empty_list(value):
