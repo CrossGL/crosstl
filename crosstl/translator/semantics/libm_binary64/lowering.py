@@ -10,7 +10,8 @@ but slangc and rust-gpu write the instruction or intrinsic of the same name. A C
 DirectX, Slang and Rust targets: GLSL and HLSL output computed in binary32 or failed to compile, SPIR-V and Slang
 output was refused, and Rust output compiled to SPIR-V that spirv-val rejects.
 :func:`lower_binary64_math` rewrites each such call on those targets into a call of the binary64 helper
-(:mod:`.exp_log`, :mod:`.power`, :mod:`.trig`, :mod:`.inverse_trig`, :mod:`.hyperbolic`), which it adds to the
+(:mod:`.exp_log`, :mod:`.power`, :mod:`.trig`, :mod:`.inverse_trig`, :mod:`.hyperbolic`, :mod:`.error_function`,
+:mod:`.roots`), which it adds to the
 program once, ahead of the program's functions, with the support functions it calls (:mod:`.bits`, :mod:`.roots`). A
 vector operand calls a per-component lift of the helper, and GLSL's two-operand ``atan(y, x)`` is ``atan2(y, x)``.
 
@@ -38,6 +39,7 @@ from ..rewrite import call, clone
 from ..scoped_walk import ScopedWalker
 from . import (
     bits,
+    error_function,
     exp_log,
     extended,
     hyperbolic,
@@ -52,6 +54,7 @@ __all__ = [
     "BINARY64_TARGETS",
     "Binary64MathError",
     "FUNCTIONS",
+    "TARGET_FUNCTIONS",
     "helper_program_source",
     "lower_binary64_math",
 ]
@@ -67,6 +70,11 @@ FUNCTIONS = {
     "pow": (power.POW, 2),
     "exp2": (power.EXP2, 1),
     "log2": (power.LOG2, 1),
+    "log10": (exp_log.LOG10, 1),
+    "cbrt": (roots.CBRT, 1),
+    "hypot": (roots.HYPOT, 2),
+    "erf": (error_function.ERF, 1),
+    "erfc": (error_function.ERFC, 1),
     "asin": (inverse_trig.ASIN, 1),
     "acos": (inverse_trig.ACOS, 1),
     "atan": (inverse_trig.ATAN, 1),
@@ -87,6 +95,19 @@ FUNCTIONS = {
     "__cgl_libm_cos": (trig.COS, 1),
     # The round_away rule family's hub intrinsic (rule_table.py), which lower.py keeps for binary64 operands.
     "__cgl_round_away": (rounding.ROUND_AWAY, 1),
+}
+# Target -> the functions that only this target lacks for binary64 values. HLSL declares them for ``float``, and DXC
+# converts a ``double`` operand with a warning at most.
+TARGET_FUNCTIONS = {
+    "directx": {
+        "floor": (rounding.FLOOR, 1),
+        "ceil": (rounding.CEIL, 1),
+        "trunc": (rounding.TRUNC, 1),
+        "round": (rounding.ROUND_EVEN, 1),
+        "roundEven": (rounding.ROUND_EVEN, 1),
+        "rint": (rounding.ROUND_EVEN, 1),
+        "sqrt": (roots.SQRT, 1),
+    }
 }
 # Built-ins with a second form of another arity: (name, arity) -> the FUNCTIONS entry it computes.
 _ALTERNATE_FORMS = {("atan", 2): "atan2"}
@@ -109,6 +130,7 @@ def _definitions():
         + power.sources()
         + roots.sources()
         + extended.sources()
+        + error_function.sources()
         + inverse_trig.sources()
         + hyperbolic.sources()
         + rounding.sources()
@@ -188,10 +210,14 @@ def _parsed(key):
 class _Calls(ScopedWalker):
     """Rewrites binary64 calls in place and records the helpers they need."""
 
-    def __init__(self, program, target, user_names):
+    def __init__(self, program, target, user_names, source):
         super().__init__(program)
         self.target = target
         self.user_names = user_names
+        self.functions = dict(FUNCTIONS)
+        if not (target == "directx" and source in ("directx", "hlsl")):
+            # A program's own ``sqrt(d)`` in HLSL computes in ``float``.
+            self.functions.update(TARGET_FUNCTIONS.get(target, {}))
         self.needed = []
         self.count = 0
 
@@ -199,10 +225,12 @@ class _Calls(ScopedWalker):
         if not isinstance(node, A.FunctionCallNode):
             return
         name = call_name(node)
-        if name not in FUNCTIONS or name in self.user_names:
+        if name not in self.functions or name in self.user_names:
             return
         arguments = list(node.arguments or [])
-        helper, arity = FUNCTIONS[_ALTERNATE_FORMS.get((name, len(arguments)), name)]
+        helper, arity = self.functions[
+            _ALTERNATE_FORMS.get((name, len(arguments)), name)
+        ]
         if len(arguments) != arity:
             return
         types = [self.scope.infer(argument) for argument in arguments]
@@ -257,7 +285,7 @@ def _order_key(key, order):
     return (0, order.index(key), 0)
 
 
-def lower_binary64_math(program, target) -> int:
+def lower_binary64_math(program, target, source=None) -> int:
     """Rewrite the binary64 calls of the FUNCTIONS built-ins for ``target``; returns their count."""
     target = str(target or "").lower()
     if target not in BINARY64_TARGETS:
@@ -271,8 +299,8 @@ def lower_binary64_math(program, target) -> int:
                 f"the program defines {name}, a name reserved for the binary64 math helpers",
                 target=target,
             )
-    user_names = {name for name in existing if name in FUNCTIONS}
-    walker = _Calls(program, target, user_names)
+    user_names = set(existing)
+    walker = _Calls(program, target, user_names, source)
     walker.run_program()
     if not walker.count:
         return 0

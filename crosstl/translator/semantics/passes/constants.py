@@ -50,7 +50,7 @@ def run(program, report, entry_point=None) -> None:
     rename_colliding_functions(program)
     write_squared_lengths(program, report.target)
     lower_integer_dot_products(program, report.target)
-    define_builtin_functions(program, report.target)
+    define_builtin_functions(program, report.target, report.source)
     lower_integer_math(program, report.target)
     lower_fixed_width_math(program, report.target)
     hoist_stage_private_variables(program, report.target)

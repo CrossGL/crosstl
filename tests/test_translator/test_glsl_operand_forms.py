@@ -13,7 +13,8 @@ import subprocess
 
 import pytest
 
-import crosstl
+import crosstl.translator
+from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.codegen.opengl_operand_forms import (
     FLOAT_ONLY_FUNCTIONS,
     OpenGLBuiltinOperandError,
@@ -179,9 +180,14 @@ def test_cross_of_four_component_vectors_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("call", ["log10(x)", "radians(x)", "degrees(x)"])
-def test_double_operands_of_float_only_functions_are_refused(tmp_path, call):
+def test_double_operands_of_float_only_functions(tmp_path, call):
+    source = DOUBLE_CALL.replace("CALL", call)
+    code = translate(tmp_path, source)
+    assert not re.search(rf"(?<![\w.]){call.split('(')[0]}\s*\(", code)
+    assert_glslang_accepts(tmp_path, code)
+    # The generator alone has no 64-bit form to call instead.
     with pytest.raises(OpenGLBuiltinOperandError) as caught:
-        translate(tmp_path, DOUBLE_CALL.replace("CALL", call))
+        GLSLCodeGen().generate(crosstl.translator.parse(source))
     error = caught.value
     assert error.operation == call.split("(")[0]
     assert "double" in error.operand_types

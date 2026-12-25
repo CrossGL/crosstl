@@ -147,7 +147,7 @@ def run(program, report, entry_point=None) -> None:
     split_pointer_members(program, report.target, report.source)
     lower_memory_pointers(program, report.target, report.source)
     # Values read from words are unpacked with functions that some targets lack.
-    define_builtin_functions(program, report.target)
+    define_builtin_functions(program, report.target, report.source)
     split_unions_after_pointers(program, report.target)
     read_union_lanes(program, report.target)
     resolve_object_pointers(program, report.target)
