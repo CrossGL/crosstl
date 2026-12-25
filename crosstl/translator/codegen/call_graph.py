@@ -355,7 +355,13 @@ class CallGraph:
     def _accepts(function, argument_types, exact):
         """Whether no inferred argument type contradicts a parameter: same type if ``exact``, else same lanes."""
         for parameter, argument_type in zip(function.parameters or [], argument_types):
-            parameter_type = type_from_node(_parameter_type(parameter))
+            declared = _parameter_type(parameter)
+            parameter_type = type_from_node(declared)
+            if parameter_type is None and isinstance(declared, A.MatrixType):
+                if argument_type is not None:
+                    # No scalar or vector converts to a matrix.
+                    return False
+                continue
             if parameter_type is None or argument_type is None:
                 continue
             if exact and parameter_type != argument_type:

@@ -133,6 +133,38 @@ def _qualifiers(declaration):
     return {str(value) for value in getattr(declaration, "qualifiers", None) or []}
 
 
+def _is_pointer(statement):
+    return isinstance(statement, A.VariableNode) and isinstance(
+        statement.var_type, A.PointerType
+    )
+
+
+def _indirect_names(function):
+    """The pointers of ``function``, except into uniform memory, and the variables whose address it takes."""
+    names = {
+        parameter.name
+        for parameter in function.parameters or []
+        if isinstance(parameter.param_type, A.PointerType)
+        and not _uniform_memory(parameter.param_type)
+    }
+    for node in _nodes(function.body):
+        if _is_pointer(node):
+            names.add(node.name)
+        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            names.add(_root(node.operand))
+    return names
+
+
+def _is_shared(declaration):
+    """Whether ``declaration`` is shared memory itself, not a pointer to it."""
+    declared = declaration.var_type
+    while isinstance(declared, A.ArrayType):
+        declared = declared.element_type
+    return bool(_qualifiers(declaration) & _SHARED) and not isinstance(
+        declared, (A.PointerType, A.ReferenceType)
+    )
+
+
 def _loop_header(loop):
     return [
         part
@@ -478,6 +510,9 @@ class _Exits:
         self.function = function
         self.values = _Uniformity(program, function, uniform)
         self.needed = set()
+        # The variables that only invocations which still run have the values of, and those that pointers may reach.
+        self.partial = set()
+        self.indirect = _indirect_names(function)
         taken = {
             getattr(node, "name", None)
             for node in _nodes(function.body)
@@ -668,21 +703,59 @@ class _Exits:
     def _flush(self, segment, rest, result):
         """Move ``segment`` to ``result`` under the flag, with what ``rest`` reads of it declared before."""
         read = _names(rest)
+        for position, statement in enumerate(segment):
+            if (
+                _is_pointer(statement)
+                and statement.name in read
+                and statement.initial_value is not None
+            ):
+                following = segment[position + 1 :]
+                self._flush(segment[:position], [*segment[position:], *rest], result)
+                if not self._is_address(statement.initial_value):
+                    raise _Unproven
+                result.append(statement)
+                self._flush(following, rest, result)
+                segment.clear()
+                return
         guarded = []
         for statement in segment:
             if not isinstance(statement, A.VariableNode):
                 guarded.append(statement)
-            elif _qualifiers(statement) & _SHARED or (
+            elif _is_shared(statement) or (
                 statement.name in read and statement.initial_value is None
             ):
                 result.append(statement)
             elif statement.name in read:
-                guarded += self._assigned_later(statement, result)
+                if self._computed_early(statement.initial_value, guarded):
+                    result.append(statement)
+                else:
+                    guarded += self._assigned_later(statement, result)
             else:
                 guarded.append(statement)
         if guarded:
+            self.partial |= self._changes(guarded)
             result.append(A.IfNode(A.IdentifierNode(self.flag), A.BlockNode(guarded)))
         segment.clear()
+
+    def _computed_early(self, value, guarded):
+        """Whether every invocation may compute ``value``, ahead of the statements ``guarded``."""
+        names = _names(value)
+        if names & (self.indirect | self.partial | self._changes(guarded)):
+            return False
+        return self._harmless(value) and not any(
+            isinstance(node, A.BinaryOpNode)
+            and node.operator in ("/", "%")
+            and not isinstance(node.right, A.LiteralNode)
+            for node in _nodes(value)
+        )
+
+    def _changes(self, statements):
+        """The variables that ``statements`` declare or may write."""
+        names = self._writes(statements)
+        for node in _nodes(statements):
+            if isinstance(node, A.FunctionCallNode):
+                names.update(map(_root, self.program.written_arguments(node)))
+        return names
 
     def _assigned_later(self, declaration, result):
         """Declare the variable of ``declaration`` in ``result``; returns the assignments of its initial value."""
@@ -793,6 +866,28 @@ class _Exits:
         elif not isinstance(argument, _VALUES) or _written(argument) is not None:
             return False
         return all(self._harmless(child) for child in _children(argument))
+
+    def _is_address(self, value):
+        """Whether an invocation that left may compute the pointer ``value``, which reads no memory."""
+        if isinstance(value, A.IdentifierNode):
+            return True
+        if isinstance(value, (A.CastNode, A.PointerReinterpretNode)):
+            return self._is_address(value.expression)
+        if isinstance(value, A.BinaryOpNode) and value.operator in ("+", "-"):
+            return self._is_address(value.left) and self._harmless(value.right)
+        if not isinstance(value, A.UnaryOpNode) or value.operator != "&":
+            return False
+        place = value.operand
+        while not isinstance(place, A.IdentifierNode):
+            if isinstance(place, A.ArrayAccessNode) and self._harmless(
+                place.index_expr
+            ):
+                place = place.array_expr
+            elif isinstance(place, A.MemberAccessNode):
+                place = place.object_expr
+            else:
+                return False
+        return True
 
     def _branch(self, statement):
         if statement.else_if_conditions or self.program.synchronizes(

@@ -8,14 +8,16 @@ the copy. The operator itself stays in the structure: a subscript that no object
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__all__ = ["name_subscript_operators"]
+__all__ = ["SUBSCRIPT_METHOD", "VALUE_SUBSCRIPT_RE", "name_subscript_operators"]
 
 SUBSCRIPT_METHOD = "crosstl_subscript"
 _OPERATOR_RE = re.compile(r"\boperator\s*\[\s*\]")
 _EXPLICIT_CALL_RE = re.compile(r"(?<=[.>])\s*operator\s*\[\s*\]\s*(?=\()")
 _SUBSCRIPT_RE = re.compile(
-    r"(?<![\w.>:])(?P<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*|\(\s*\*\s*this\s*\))\s*(?P<open>\[)"
+    r"(?<![\w.>:])(?P<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*|\(\s*\*\s*this\s*\))\s*(?P<open>\[)(?!\[)"
 )
+# Subscripts of values whose structure the text does not name.
+VALUE_SUBSCRIPT_RE = re.compile(r"\)\s*\[(?!\[)|\bauto\b")
 _VALUE_QUALIFIERS_RE = re.compile(
     r"\b(?:const|constexpr|thread|threadgroup|device|constant)\b|&"
 )
@@ -69,8 +71,15 @@ def name_subscript_operators(
     for match in _EXPLICIT_CALL_RE.finditer(code):
         if preprocessor._containing_span(match.start(), skipped) is None:
             edits.append((*match.span(), SUBSCRIPT_METHOD))
+    if not edits and VALUE_SUBSCRIPT_RE.search(code) is not None:
+        # The code generator finds the operator of ``(a + b)[1]``. A reference it cannot carry.
+        copies = [edit for edit in copies if "&" not in edit[2].partition("(")[0]]
+    elif not edits:
+        return code
     return (
-        preprocessor._apply_text_replacements(code, copies + edits) if edits else code
+        preprocessor._apply_text_replacements(code, copies + edits)
+        if copies or edits
+        else code
     )
 
 

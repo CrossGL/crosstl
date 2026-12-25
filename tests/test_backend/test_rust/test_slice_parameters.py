@@ -91,7 +91,7 @@ def test_the_values_reach_the_caller(tmp_path, target):
 def test_the_length_of_a_buffer_follows_it_into_the_function(tmp_path):
     code = _translate(tmp_path, "opencl")
     assert "__global const float* b, uint b_length)" in code
-    assert "(float* v, uint v_length)" in code
+    assert "(__global float* v, uint v_length)" in code
     assert "b_length: UInt32" in _translate(tmp_path, "mojo")
 
 

@@ -39,6 +39,7 @@ from .metal_constant_initializers import (
 from .metal_debug_printf import (
     uses_debug_printf,
 )
+from .metal_float_atomics import emit_metal_float_atomic_helpers
 from .metal_global_emission import (
     MetalGlobalEmission,
 )
@@ -347,6 +348,7 @@ class MetalProgramSectionMixin:
         code += self.metal_texel_buffers.code()
         code += self.generate_buffer_atomic_compare_helpers()
         code += self.generate_pointer_atomic_compare_helpers()
+        code += emit_metal_float_atomic_helpers(self)
         code += self.generate_metal_wave_helpers()
         code += emit_metal_wave_extension_helpers(self)
         code += emit_metal_exponent_helpers(self)

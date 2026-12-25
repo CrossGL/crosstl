@@ -14,7 +14,10 @@ would consider except ones that are no longer visible, and its last visible entr
 for an earlier position, or a list that changed length, restarts the sweep.
 """
 
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+_IF_HEAD_RE = re.compile(r"\bif\s*(?:constexpr\s*)?\(\s*\Z")
 
 
 class ReceiverDeclarationSweep:
@@ -60,6 +63,35 @@ class ReceiverDeclarationSweep:
             if candidate.scope_start <= position < candidate.scope_end:
                 return candidate
         return None
+
+
+def parameter_scope_end(
+    masked: str,
+    declaration: "re.Match[str]",
+    scopes: Sequence[Tuple[int, int]],
+    next_scope: int,
+) -> Optional[int]:
+    """Where the scope of ``declaration`` ends when it stands in parentheses in front of a body, or ``None``.
+
+    A parameter lives until the end of its function, not of the scope the function is declared in, and one of a
+    prototype until the semicolon ([basic.scope.param]). ``scopes[next_scope]`` is the next pair of braces.
+    """
+    start = declaration.end()
+    body = scopes[next_scope] if next_scope < len(scopes) else (len(masked), None)
+    end = masked.find(";", start, body[0])
+    rest = masked[start : body[0] if end < 0 else end]
+    depth = 0
+    for character in rest:
+        depth += (character == "(") - (character == ")")
+        if depth < 0:
+            break
+    else:
+        return None
+    head = declaration.start()
+    if _IF_HEAD_RE.search(masked, max(0, head - 32), head):
+        # Also visible in the ``else`` branch.
+        return None
+    return body[1] if end < 0 else end
 
 
 def visible_receiver_declaration(

@@ -6,6 +6,7 @@ free function, and that each type, function and identifier a body names exists.
 
 from __future__ import annotations
 
+from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
 from ..atomic_counter_buffers import lower_atomic_counters
 from ..bit_reinterpretations import lower_bit_reinterpretations
@@ -30,6 +31,7 @@ from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
 from ..pointer_places import point_into_arrays
+from ..program_words import STATIC_ASSERTIONS
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..render_target_samples import lower_render_target_samples
@@ -38,7 +40,7 @@ from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
 from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
-from ..subgroup_matrices import lower_subgroup_matrices
+from ..subgroup_matrices import SUBGROUP_MATRIX_NODES, lower_subgroup_matrices
 from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..template_assertions import resolve_template_assertions
@@ -47,18 +49,39 @@ from ..unsized_parameters import resolve_unsized_parameters
 from ..untyped_declarations import type_untyped_declarations
 from ..void_casts import lower_void_casts
 from ..void_values import refuse_void_values
-from ..warp import refuse_returning_cuda_warp_helpers
-from ..work_graph_nodes import check_work_graph_nodes, refuse_work_graph_nodes
+from ..warp import WARP_INTRINSICS, refuse_returning_cuda_warp_helpers
+from ..work_graph_nodes import (
+    WORK_GRAPH_NAMES,
+    check_work_graph_nodes,
+    refuse_work_graph_nodes,
+)
 from ..workgroup_collectives import lower_workgroup_collectives
 from ..wrapping_counters import lower_wrapping_counters
 
 __all__ = ["run"]
 
 
+def _refuse_kernel_libraries(program, report, entry_point) -> None:
+    """Refuse a whole file of kernels for GLSL before the other passes; its generator refuses it too, but at the end."""
+    if (
+        report.target != "opengl"
+        or entry_point
+        or report.source not in {"cuda", "hip", "opencl"}
+    ):
+        return
+    from ...codegen.glsl_stage_entries import (
+        GLSL_STAGE_ENTRY_TYPES,
+        refuse_repeated_stage_entries,
+    )
+
+    refuse_repeated_stage_entries(program, None, GLSL_STAGE_ENTRY_TYPES)
+
+
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_host_functions(program, report.target)
-    refuse_returning_cuda_warp_helpers(program, report.target, entry_point)
+    if report.may_use(WARP_INTRINSICS):
+        refuse_returning_cuda_warp_helpers(program, report.target, entry_point)
     lower_metal_half_unpacks(program, report.target)
     lower_render_target_samples(program, report.target)
     hoist_local_structs(program, report.target)
@@ -66,7 +89,8 @@ def run(program, report, entry_point=None) -> None:
     refuse_conflicting_structs(program, report.target)
     fill_generic_struct_defaults(program, report.target)
     refuse_endless_generic_structs(program)
-    lower_workgroup_collectives(program, report.target)
+    if report.may_use(WORKGROUP_COLLECTIVES):
+        lower_workgroup_collectives(program, report.target)
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
     lower_struct_methods(program, report.target)
@@ -76,7 +100,8 @@ def run(program, report, entry_point=None) -> None:
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
     lower_lane_matrices(program, report.target)
-    lower_subgroup_matrices(program, report.target)
+    if report.may_use(SUBGROUP_MATRIX_NODES):
+        lower_subgroup_matrices(program, report.target)
     specialize_block_parameters(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_wrapping_counters(program, report.target)
@@ -85,9 +110,11 @@ def run(program, report, entry_point=None) -> None:
     rename_resource_shadows(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
     distribute_block_matrix_orders(program, report.target)
-    resolve_template_assertions(program, report.target)
-    refuse_work_graph_nodes(program, report.target)
-    check_work_graph_nodes(program, report.target)
+    if report.may_use(STATIC_ASSERTIONS):
+        resolve_template_assertions(program, report.target)
+    if report.may_use(WORK_GRAPH_NAMES):
+        refuse_work_graph_nodes(program, report.target)
+        check_work_graph_nodes(program, report.target)
     name_leading_type_arguments(program)
     lower_bit_reinterpretations(program, report.target)
     lower_lane_bit_casts(program, report.target)
@@ -97,6 +124,7 @@ def run(program, report, entry_point=None) -> None:
             refuse_undeclared_types(program, report.target, entry_point)
             record_undeclared_identifiers(program, report.target, entry_point)
             refuse_undeclared_functions(program, report.target, entry_point)
+        _refuse_kernel_libraries(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)

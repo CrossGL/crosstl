@@ -333,7 +333,9 @@ class WGSLExpressionValueMixin:
             return (
                 f"i32(arrayLength(&{self.generate_expression(function.object_expr)}))"
             )
-        return f"i32({self.generate_expression(array_type.size)})"
+        size = array_type.size
+        text = size if isinstance(size, (str, int)) else self.generate_expression(size)
+        return f"i32({text})"
 
     def specialize_generic_function_call(self, node):
         specializer = self._generic_function_specializer
