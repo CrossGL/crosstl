@@ -1,13 +1,12 @@
 """Metal's and WGSL's weak compare-exchange for the targets that have only a compare-exchange returning the old value.
 
 ``atomicCompareExchangeWeak(memory, expected, desired)`` stores ``desired`` where ``memory`` holds ``expected``, writes
-the old value to ``expected`` and returns whether it stored. SPIR-V, Slang, OpenCL C and Mojo output have
+the old value to ``expected`` and returns whether it stored. SPIR-V, Slang, OpenCL C, Mojo and Rust output have
 ``atomicCompSwap``, which returns the old value and never fails without a reason, as a weak one may.
 
 :func:`lower_weak_compare_exchange` writes ``exchanged(atomicCompSwap(memory, expected, desired), expected)`` with a
 helper function that compares the old value with ``expected`` and replaces it. The exchange is the first argument, so
-it reads ``expected`` before the helper writes it. Rust cannot borrow ``expected`` for both, so Rust output still
-refuses the call.
+it reads ``expected`` before the helper writes it.
 
 Slang writes an atomic of a buffer as a statement before the one that uses its value, so a loop condition cannot hold
 one. The loop tests the condition at the start of its body there; a ``do`` loop skips the test the first time.
@@ -26,7 +25,7 @@ from .scoped_walk import ScopedWalker
 __all__ = ["lower_weak_compare_exchange"]
 
 _WEAK = "atomicCompareExchangeWeak"
-_TARGETS = frozenset({"vulkan", "spirv", "slang", "opencl", "mojo"})
+_TARGETS = frozenset({"vulkan", "spirv", "slang", "opencl", "mojo", "rust"})
 _SPELLINGS = {
     ("i", 32): "int",
     ("u", 32): "uint",
