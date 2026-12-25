@@ -11,6 +11,7 @@ from ..device_private_globals import lower_device_private_globals
 from ..fixed_width_math import lower_fixed_width_math
 from ..function_name_collisions import rename_colliding_functions
 from ..host_constants import lower_host_constants, lower_uniform_initializers
+from ..integer_dot_products import lower_integer_dot_products
 from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
 from ..local_extents import fold_local_extents
@@ -48,6 +49,7 @@ def run(program, report, entry_point=None) -> None:
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)
     write_squared_lengths(program, report.target)
+    lower_integer_dot_products(program, report.target)
     define_builtin_functions(program, report.target)
     lower_integer_math(program, report.target)
     lower_fixed_width_math(program, report.target)

@@ -1,0 +1,1 @@
+- WGSL's `atomicSub` is translated to every target, and `atomicCompareExchangeWeak` on a member of a storage buffer's structure to GLSL and HLSL.

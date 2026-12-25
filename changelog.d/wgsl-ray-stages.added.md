@@ -1,0 +1,1 @@
+- WGSL output takes ray generation, closest-hit, any-hit and miss shaders through wgpu's extension `wgpu_ray_tracing_pipeline`.

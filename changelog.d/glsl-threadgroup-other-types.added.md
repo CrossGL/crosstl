@@ -1,0 +1,1 @@
+GLSL output now translates Metal kernels that read a threadgroup memory argument as another type, such as llama.cpp's attention kernels. The host still defines the argument's element count with the macro that the generated source names.

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from ..ast import ArrayAccessNode, ArrayNode, IdentifierNode, VariableNode
 from .ast_walk import walk_ast_values
-from .slang_structured_atomics import FLOAT_ATOMICS
+from .slang_structured_atomics import FLOAT_ATOMICS, INTEGER_ATOMICS
 
 __all__ = ["SlangWorkgroupAtomics", "workgroup_variable_names"]
 
@@ -91,12 +91,12 @@ class SlangWorkgroupAtomics:
                 f"takes a target and {value_count} value(s), not {len(args) - 1}",
             )
         element_type = self.element_type(args[0])
-        if element_type not in {"int", "uint"} and not (
+        if element_type not in INTEGER_ATOMICS and not (
             element_type == "float" and func_name in FLOAT_ATOMICS
         ):
             return self.refuse(
                 func_name,
-                f"needs an int or uint target, not '{element_type or 'an aggregate'}'",
+                f"needs a 32- or 64-bit integer target, not '{element_type or 'an aggregate'}'",
             )
         codegen = self.codegen
         target = codegen.generate_expression(args[0])

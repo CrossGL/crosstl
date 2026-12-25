@@ -30,6 +30,7 @@ shader main {
             gl_Position = vec4(inPos, 1.0);
             gl_PointSize = 2.0;
             gl_ClipDistance[1] = inPos.x;
+            gl_CullDistance[0] = inPos.y;
         }
     }
 }

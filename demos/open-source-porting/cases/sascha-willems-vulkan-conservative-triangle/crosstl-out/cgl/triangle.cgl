@@ -3,7 +3,7 @@
 
 shader main {
     @glsl_interface_block(out) struct gl_PerVertex {
-    vec4 gl_Position;
+    vec4 gl_Position @ gl_Position;
 };
 
     struct VertexInput {
@@ -13,7 +13,7 @@ shader main {
 
     struct VertexOutput {
     vec3 outColor @location(0);
-    vec4 gl_Position;
+    vec4 gl_Position @ gl_Position;
     };
 
     cbuffer UBO @binding(0) @buffer_layout(std140) {

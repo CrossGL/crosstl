@@ -419,7 +419,7 @@ class VulkanAccessChainMixin:
             )
         if storage_class == "Function":
             member_name = member_names.get(struct_type_id, {}).get(
-                member_key, f"member_{member_key}"
+                member_key, f"member{member_key}"
             )
             access = MemberAccessNode(
                 self.spirv_assembly_operand_expression(

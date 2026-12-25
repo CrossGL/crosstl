@@ -1,0 +1,1 @@
+- The 64-bit atomics of HLSL's `RWByteAddressBuffer` (`InterlockedMax64` and the others) in GLSL, SPIR-V, CUDA and HIP output, and its 32-bit atomics in CUDA and HIP output.
