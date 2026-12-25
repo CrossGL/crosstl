@@ -154,6 +154,8 @@ class _Sizes:
     def structure(self, struct):
         offset, largest = 0, 1
         for member in struct.members:
+            if getattr(member, "is_property", False):
+                continue
             kind = self.importer.member_type(member)
             size, alignment = self.of(kind)
             largest = max(largest, alignment)

@@ -39,7 +39,7 @@ from .SlangAst import (
     VariableNode,
 )
 
-__all__ = ["GenericCopies"]
+__all__ = ["GenericCopies", "needs_values"]
 
 _MAX_COPIES = 256
 
@@ -63,6 +63,24 @@ _BUILTIN_INTERFACES = {
     "__BuiltinLogicalType": _INTEGERS | {"bool"},
     "__BuiltinSignedArithmeticType": _SIGNED | _FLOATS,
 }
+
+
+def split_member(text):
+    head, _, member = text.replace("::", ".").rpartition(".")
+    return head, member
+
+
+def needs_values(ast, function):
+    """Whether only a copy says what ``function`` means: CrossGL has no enumerations as generic values and no
+    built-in interfaces in a ``where`` clause."""
+    enums = {item.name for item in getattr(ast, "enums", None) or []}
+    return any(
+        item.is_value and enums.intersection(item.bounds)
+        for item in generic_parameters_of(function)
+    ) or any(
+        getattr(item, "relation", None) in (":", "optional")
+        for item in getattr(function, "generic_constraints", None) or []
+    )
 
 
 class GenericCopies:
@@ -94,6 +112,8 @@ class GenericCopies:
     def constant_value(self, text):
         """A generic value argument as one literal or name, so that it can stand anywhere its parameter does."""
         text = str(text).strip()
+        if split_member(text)[0] in self.enums:
+            return "::".join(split_member(text))
         if literal_type(text) or text.isidentifier() or re.fullmatch(r"[\w:.]+", text):
             return text
         value = evaluated(text, self.constant)
@@ -291,7 +311,8 @@ class GenericCopies:
                 # A generic argument decides the assertion.
                 wanted.add("static_assert")
             function.needs_copies = (
-                any(
+                needs_values(self.ast, function)
+                or any(
                     item.variadic or callable_bounds(item)
                     for item in generic_parameters_of(function)
                 )
@@ -439,6 +460,7 @@ class GenericCopies:
                 )
             made = self.substituted(function, values)
             made.copies = {}
+            made.is_copy = True
             self.take_captured(made)
             made.name = self.unique(type_identifier(function.name, flat(key)))
             made.generic_parameters = None
@@ -464,7 +486,8 @@ class GenericCopies:
             return
         self.lowered.add(id(function))
         function.return_type = self.lower_type(function.return_type)
-        saved = self.scopes, self.return_type
+        saved = self.scopes, self.return_type, self.in_copy
+        self.in_copy = getattr(function, "is_copy", False)
         self.scopes = [self.scopes[0], {}]
         self.return_type = function.return_type
         self.scopes[-1].update(getattr(function, "callables", None) or {})
@@ -479,7 +502,7 @@ class GenericCopies:
             self.statements(function.body)
         elif isinstance(function.body, BlockNode):
             self.statements(function.body.statements)
-        self.scopes, self.return_type = saved
+        self.scopes, self.return_type, self.in_copy = saved
 
     def lower_global(self, item):
         if not isinstance(item, AssignmentNode):

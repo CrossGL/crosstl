@@ -88,6 +88,9 @@ class ExpressionTypes:
             for member in self.receiver.members:
                 if member.name == name:
                     return self.resolved(self.member_type(member))
+            base = self.named_base(name)
+            if base is not None:
+                return self.type_of(MemberAccessNode(base, name))
         return self.resolved(self.scopes[0].get(name))
 
     def member_type(self, variable):
@@ -152,6 +155,7 @@ class ExpressionTypes:
                 found = self._static_member_type(name, node.member)
                 if found is not None:
                     return found
+        self.through_base(node)
         kind = self.container_element(self.type_of(node.object))
         struct = self.struct_of(kind)
         if struct is not None:
@@ -181,6 +185,7 @@ class ExpressionTypes:
         struct = self.struct_of(kind)
         if struct is not None:
             indices = getattr(node.index, "expressions", None) or [node.index]
+            indices = [item for item in indices if item is not None]
             found = self.declare_accessors(struct).get(("[]", len(indices)))
             return self.resolved(found["type"]) if found else None
         return None
@@ -272,6 +277,7 @@ class ExpressionTypes:
         return None
 
     def _method_type(self, node):
+        self.through_base(node)
         kind = self.type_of(node.object)
         element = atomic_element(kind)
         if element is not None and node.method in ATOMIC_METHODS:

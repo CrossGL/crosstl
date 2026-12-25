@@ -251,7 +251,11 @@ class SlangParser:
             elif self.is_glsl_precision_declaration_start():
                 self.parse_glsl_precision_declaration()
             elif self.current_token[0] == "EXPORT":
-                exports.append(self.parse_export(attributes=pending_attributes))
+                exported = self.parse_export(attributes=pending_attributes)
+                if isinstance(exported.item, TypedefNode):
+                    typedefs.append(exported.item)
+                else:
+                    exports.append(exported)
             elif declaration_token == "INTERFACE":
                 interfaces.append(self.parse_interface())
             elif (
@@ -260,6 +264,9 @@ class SlangParser:
                 or self.is_generic_prefixed_struct_declaration_start()
             ):
                 struct = self.parse_struct()
+                if isinstance(struct, TypedefNode):
+                    typedefs.append(struct)
+                    continue
                 structs.append(struct)
                 global_variables.extend(
                     getattr(struct, "variable_declarations", []) or []
@@ -1729,6 +1736,12 @@ class SlangParser:
         conformances = self.parse_conformance_clause()
         generic_constraints = prefix_generic_constraints
         generic_constraints.extend(self.parse_generic_constraint_clauses())
+        if self.current_token[0] == "EQUALS":
+            # ``export struct Foo : IFoo = Impl;`` names the structure another module's ``extern`` one stands for.
+            self.eat("EQUALS")
+            node = TypedefNode(self.parse_type_name(), name)
+            self.eat("SEMICOLON")
+            return node
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
             node = StructNode(name, [])
@@ -2820,10 +2833,14 @@ class SlangParser:
                     break
                 self.eat("COMMA")
                 continue
+            optional = self.current_token == ("IDENTIFIER", "optional")
+            if optional:
+                self.eat("IDENTIFIER")
             parameter = self.parse_type_name()
             if self.current_token[0] == "COLON":
                 self.eat("COLON")
-                relation = ":"
+                # ``T is I`` in the body asks whether the type meets an optional constraint.
+                relation = "optional" if optional else ":"
                 constraint_type = self.parse_type_name()
             elif self.current_token[0] == "EQUAL":
                 self.eat("EQUAL")
@@ -2838,7 +2855,7 @@ class SlangParser:
                 }:
                     relation = self.current_token[1]
                     self.eat("IDENTIFIER")
-            elif previous_relation == ":":
+            elif previous_relation in (":", "optional"):
                 constraint_type = parameter
                 parameter = previous_parameter
                 relation = previous_relation
@@ -2971,6 +2988,8 @@ class SlangParser:
             value = self.parse_expression()
             self.eat("SEMICOLON")
             return ThrowNode(value)
+        if self.current_token[0] == "DOLLAR" and self.tokens[self.pos + 1][0] == "FOR":
+            return self.parse_compile_time_for()
         if self.is_try_expression_start():
             return self.parse_expression_statement()
         if self.is_labeled_statement_start():
@@ -3420,6 +3439,29 @@ class SlangParser:
         body = self.parse_statement_or_block()
 
         return ForNode(init, condition, update, body)
+
+    def parse_compile_time_for(self):
+        """``$for (i in Range(0, 3)) body``, which repeats its body with ``i`` as a constant, as a loop."""
+        self.eat("DOLLAR")
+        self.eat("FOR")
+        self.eat("LPAREN")
+        name = self.current_token[1]
+        self.eat("IDENTIFIER")
+        if self.current_token[1] != "in":
+            raise SlangSyntaxError(f"Expected 'in', got {self.current_token[0]}")
+        self.eat(self.current_token[0])
+        if self.current_token != ("IDENTIFIER", "Range"):
+            raise SlangSyntaxError(f"Expected 'Range', got {self.current_token[1]}")
+        limits = self.parse_expression()
+        self.eat("RPAREN")
+        body = self.parse_statement_or_block()
+        first, last = limits.args if len(limits.args) == 2 else ("0", limits.args[0])
+        return ForNode(
+            AssignmentNode(VariableNode("int", name), first),
+            BinaryOpNode(VariableNode("", name), "<", last),
+            UnaryOpNode("PRE_INCREMENT", VariableNode("", name)),
+            body,
+        )
 
     def parse_for_initializer(self):
         if self.current_token[0] == "SEMICOLON":

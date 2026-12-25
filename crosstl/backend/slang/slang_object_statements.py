@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 
 from .slang_atomic_type_import import (
     atomic_call,
@@ -17,6 +18,7 @@ from .slang_object_nodes import (
 )
 from .slang_type_names import (
     array_length,
+    evaluated,
 )
 from .SlangAst import (
     ArrayAccessNode,
@@ -39,6 +41,23 @@ from .SlangAst import (
 
 __all__ = ["StatementImport"]
 
+
+def written_condition(node):
+    """The source of a condition of literals, or ``None``."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, VariableNode) and re.fullmatch(r"\d+|true|false", node.name):
+        return node.name
+    if isinstance(node, UnaryOpNode) and node.op in ("!", "-"):
+        inner = written_condition(node.operand)
+        return None if inner is None else f"({node.op}{inner})"
+    if isinstance(node, BinaryOpNode) and node.op in _FOLDED:
+        sides = written_condition(node.left), written_condition(node.right)
+        return None if None in sides else f"({sides[0]} {node.op} {sides[1]})"
+    return None
+
+
+_FOLDED = frozenset("== != < > <= >= && || + - *".split())
 
 # Statements that end where they stand, so that code can follow them.
 _SIMPLE = (AssignmentNode, FunctionCallNode, MethodCallNode, VariableNode)
@@ -210,14 +229,33 @@ class StatementImport:
 
     def original_constructors(self, struct):
         name = getattr(struct, "constructor_name", None)
-        return self.functions.get(name, []) if name else []
+        found = self.functions.get(name, []), self.generic_functions.get(name, [])
+        return [*found[0], *found[1]] if name else []
+
+    def known_condition(self, condition):
+        """The value of a condition that generic arguments decided, or ``None``."""
+        if not self.in_copy:
+            return None
+        text = condition if isinstance(condition, str) else written_condition(condition)
+        return None if text is None else evaluated(text, lambda name: None)
 
     def branch(self, node):
         binding = getattr(node, "if_binding", None)
         if binding is None:
             node.condition = self.expression(node.condition)
+            known = self.known_condition(node.condition)
+            if known is not None:
+                # The other branch may not even be valid for the types of this copy.
+                chosen = node.if_body if known else node.else_body
+                chosen = [] if chosen is None else chosen
+                if isinstance(chosen, IfNode):
+                    return self.branch(chosen)
+                made = self.block(chosen)
+                return [made if isinstance(made, BlockNode) else BlockNode(made)]
             node.if_body = self.block(node.if_body)
             node.else_body = self.block(node.else_body)
+            if isinstance(node.else_body, BlockNode):
+                node.else_body = node.else_body.statements
             return [node]
         # ``if (let x = find(6))`` binds the value an optional one holds.
         value = self.expression(binding.right)
@@ -346,16 +384,12 @@ class StatementImport:
                 self.expression(copy.deepcopy(owner)),
             )
             self.declare(kept.left)
-            call = MethodCallNode(
-                reference(name), accessor["set"], [*self.indices(indices), value]
+            call = self.accessor_call(
+                reference(name), accessor, "set", [*self.indices(indices), value]
             )
             return [kept, call, *self.write(owner, "=", reference(name), None)]
         return [
-            MethodCallNode(
-                self.expression(copy.deepcopy(owner)),
-                accessor["set"],
-                [*self.indices(indices), value],
-            )
+            self.accessor_call(owner, accessor, "set", [*self.indices(indices), value])
         ]
 
     def accessor_above(self, node):
@@ -371,8 +405,14 @@ class StatementImport:
     def read_accessor(self, owner, accessor, indices):
         if "get" not in accessor:
             raise ObjectProblem("a read of a property or subscript without a getter")
+        return self.accessor_call(owner, accessor, "get", self.indices(indices))
+
+    def accessor_call(self, owner, accessor, kind, arguments):
+        made = None
+        if accessor.get("generic") is not None:
+            made = self.copy_call(accessor[kind], arguments, accessor["generic"])
         return MethodCallNode(
             self.expression(copy.deepcopy(owner)),
-            accessor["get"],
-            self.indices(indices),
+            accessor[kind] if made is None else made.name,
+            arguments,
         )

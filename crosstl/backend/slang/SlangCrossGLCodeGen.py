@@ -1407,6 +1407,7 @@ class SlangToCrossGLConverter(
                 return ""
             code = f"    struct {self.format_struct_declaration_name(item)} {{\n"
             code += self.generate_struct_members(item, 2)
+            code += self.generate_struct_methods(item)
             code += "    }\n"
             return code
         if isinstance(item, (VariableNode, AssignmentNode)):
@@ -2366,12 +2367,12 @@ class SlangToCrossGLConverter(
         return None
 
     def format_global_variable_qualifiers(self, node, has_initializer=False):
-        if any(
+        if not has_initializer and any(
             str(qualifier).lower() == "extern"
             for qualifier in getattr(node, "qualifiers", []) or []
         ):
             # Slang link-time constants (``extern static const``) take their value from another module when the
-            # program is linked; CrossGL has no declaration whose value is supplied that way.
+            # program is linked, or the one they are declared with; CrossGL has no declaration whose value is supplied that way.
             raise SlangImportRefused(
                 [
                     f"extern global {node.name} is a link-time constant; CrossGL has "

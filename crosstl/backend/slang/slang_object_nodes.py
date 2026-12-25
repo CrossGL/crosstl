@@ -89,6 +89,9 @@ def nodes_below(node):
         for value in vars(node).values():
             if isinstance(value, (ASTNode, list, tuple)):
                 yield from nodes_below(value)
+            elif isinstance(value, dict):
+                # The accessors of a property.
+                yield from nodes_below(list(value.values()))
 
 
 def rename(node, old, new):

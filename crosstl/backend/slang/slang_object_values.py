@@ -86,6 +86,12 @@ class ValueImport:
             if len(constructors) == 1
             else [None] * len(arguments)
         )
+        if constructors[0] in self.generic_functions.get(
+            self.constructor_name(struct), []
+        ):
+            values = [self.expression(item) for item in arguments]
+            made = self.copy_call(self.constructor_name(struct), values)
+            return FunctionCallNode(made.name, values)
         return FunctionCallNode(
             self.constructor_name(struct),
             [self.expression(item, kind) for item, kind in zip(arguments, expected)],
@@ -204,6 +210,7 @@ class ValueImport:
     def coerced(self, node, expected):
         if expected is not None and self.is_interface_value(expected):
             return self.interface_value(node, expected)
+        node = self.base_value(node, expected)
         if expected is None or not self.is_optional(expected):
             return node
         element = self.optional_element(expected)

@@ -31,8 +31,9 @@ from .slang_atomic_type_import import (
 from .slang_byte_address_import import ByteAddressImport
 from .slang_expression_types import ExpressionTypes
 from .slang_function_values import FunctionValues
-from .slang_generic_copies import GenericCopies
+from .slang_generic_copies import GenericCopies, needs_values
 from .slang_generic_interfaces import name_interface_copies
+from .slang_inheritance import Inheritance, inherits
 from .slang_interface_values import InterfaceValues, uses_interface_values
 from .slang_member_types import member_aliases
 from .slang_object_nodes import (
@@ -133,6 +134,8 @@ def _methods(structs):
 
 def _uses_objects(ast) -> bool:
     structs = _items(ast, StructNode, "structs")
+    if inherits(structs):
+        return True
     for struct in structs:
         if getattr(struct, "buffer_kind", None):
             continue
@@ -151,6 +154,11 @@ def _uses_objects(ast) -> bool:
         ):
             return True
     if getattr(ast, "extensions", None):
+        return True
+    if any(
+        needs_values(ast, function)
+        for function in _items(ast, FunctionNode, "functions")
+    ):
         return True
     if any(
         str(function.name).startswith("operator")
@@ -210,6 +218,7 @@ class _Importer(
     StructureImport,
     StatementImport,
     FunctionValues,
+    Inheritance,
     ValueImport,
     ExpressionTypes,
 ):
@@ -251,6 +260,7 @@ class _Importer(
         self.kept_alive = []
         self.statics = []
         self.special_extensions = {}  # generic structure -> (arguments, extension)
+        self.in_copy = False
         self.lambdas = {}  # function -> the names of the values it captures
 
     # ------------------------------------------------------------ declarations
@@ -267,6 +277,7 @@ class _Importer(
                 *_methods([*structs, *(getattr(ast, "extensions", None) or [])]),
             ]
         )
+        self.embed_bases(structs)
         for struct in structs:
             self.declare_struct(struct)
         self.merge_extensions()
@@ -375,6 +386,7 @@ class _Importer(
     def add_interface_methods(self, struct):
         """Copy the interface methods with a body that ``struct`` does not declare itself."""
         own = {method.name for method in getattr(struct, "methods", None) or []}
+        own |= getattr(struct, "inherited_methods", set())
         waiting = list(getattr(struct, "conformances", None) or [])
         seen = set()
         while waiting:
@@ -527,6 +539,8 @@ class _Importer(
             return [self.expression(item) for item in node]
         if not isinstance(node, ASTNode) or id(node) in self.lowered:
             return node
+        if getattr(node, "is_finished", False):
+            return node
         handler = {
             ArrayAccessNode: self.read_path,
             AssignmentNode: self.nested_assignment,
@@ -597,6 +611,9 @@ class _Importer(
         found = self.accessor(node)
         if found is not None:
             return self.read_accessor(*found)
+        base = self.named_base(node.name)
+        if base is not None:
+            return self.read_path(MemberAccessNode(base, node.name))
         if "::" in node.name:
             head, _, rest = node.name.rpartition("::")
             static = self.static_name(self.struct_of(head), rest)
@@ -612,9 +629,13 @@ class _Importer(
         if isinstance(node, VariableNode) and not node.vtype and self.receiver:
             if any(node.name in scope for scope in self.scopes[1:]):
                 return None
+            base = self.named_base(node.name)
+            if base is not None:
+                return self.accessor(MemberAccessNode(base, node.name))
             found = self.declare_accessors(self.receiver).get(node.name)
             return (reference("this"), found, []) if found else None
         if isinstance(node, MemberAccessNode):
+            self.through_base(node)
             kind = self.type_of(node.object)
             struct = self.struct_of(self.container_element(kind))
             if struct is None:
@@ -627,6 +648,7 @@ class _Importer(
             if struct is None:
                 return None
             indices = getattr(node.index, "expressions", None) or [node.index]
+            indices = [item for item in indices if item is not None]
             found = self.declare_accessors(struct).get(("[]", len(indices)))
             return (node.array, found, list(indices)) if found else None
         return None
@@ -685,6 +707,9 @@ class _Importer(
             if made is not None:
                 return made
         if node.op == "is":
+            tested = self.type_test(node)
+            if tested is not None:
+                return tested
             kind = self.type_of(node.left)
             wanted = self.resolved(node_name(node.right) or str(node.right))
             if kind is None or self.struct_of(kind) is None:
@@ -700,6 +725,19 @@ class _Importer(
         node.left = self.expression(node.left)
         node.right = self.expression(node.right)
         return node
+
+    def type_test(self, node):
+        """``T is I`` once ``T`` is a type and ``I`` an interface of the module."""
+        wanted = node_name(node.right) or str(node.right)
+        name = node_name(node.left) or str(node.left)
+        if (
+            split_generic(wanted)[0] not in self.interfaces
+            or self.lookup(name) is not None
+        ):
+            return None
+        struct = self.struct_of(name)
+        own = getattr(struct, "conformances", None) or []
+        return "true" if self.conforms(own, split_generic(wanted)[0]) else "false"
 
     def operator_call(self, operator, operands):
         """A call of the module's operator for these operands, or ``None`` when the built-in one applies."""
@@ -789,7 +827,11 @@ class _Importer(
         element = array_element(kind)
         if element is not None:
             return self.holds_objects(element)
-        return self.is_optional(kind) or self.holds_interface(kind, None, set())
+        return (
+            self.is_optional(kind)
+            or self.base_member(self.struct_of(kind)) is not None
+            or self.holds_interface(kind, None, set())
+        )
 
     # ------------------------------------------------------------ calls
 
@@ -828,6 +870,9 @@ class _Importer(
         struct = self.struct_of(name) if variable is None else None
         if struct is not None:
             return self.construction(struct, node)
+        base = self.named_base(name)
+        if base is not None:
+            return self.method_call(MethodCallNode(base, name, node.args))
         if self.receiver is not None and self.has_method(
             self.receiver, split_generic(name)[0]
         ):
@@ -927,6 +972,7 @@ class _Importer(
         return found[0] if len(found) == 1 else None
 
     def method_call(self, node):
+        self.through_base(node)
         kind = self.type_of(node.object)
         access = self.byte_address_method(node)
         if access is not None:
@@ -945,6 +991,9 @@ class _Importer(
         type_name = self.type_name_of(node.object)
         struct = self.struct_of(type_name or self.container_element(kind))
         if struct is not None:
+            for path, base in self.bases(struct) if type_name else ():
+                if not self.declares(struct, method) and self.declares(base, method):
+                    struct, type_name = base, base.name
             if method == "operator()":
                 self.rename_call_operators(struct)
                 node.method = method = struct.call_operator
