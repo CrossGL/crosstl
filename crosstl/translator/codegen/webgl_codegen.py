@@ -3,7 +3,6 @@
 from copy import copy
 
 from ..ast import (
-    AssignmentNode,
     BinaryOpNode,
     FunctionCallNode,
     PreprocessorNode,
@@ -132,7 +131,6 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     BUILTIN_INTERFACE_BLOCK_NAMES = {"gl_PerVertex"}
     GLSL_RESERVED_IDENTIFIER_PREFIXES = ("gl_", "webgl_", "_webgl_")
     GLSL_RESERVES_BUILTIN_FUNCTION_NAMES = True
-    UNSUPPORTED_VERTEX_OUTPUT_BUILTINS = {"gl_ClipDistance", "gl_CullDistance"}
     UNSUPPORTED_STAGE_NAMES = (
         {
             "compute",
@@ -758,7 +756,6 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         self.webgl_subgroup_barrier_helpers = (
             self.collect_webgl_subgroup_barrier_helpers(supported_ast)
         )
-        self.validate_webgl_builtin_support(supported_ast)
         self.validate_webgl_resource_support(supported_ast)
         codegen_ast = ast if target_stage is not None else supported_ast
         code = super().generate_program(
@@ -799,56 +796,6 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     def validate_webgl_resource_support(self, ast):
         for node in self.walk_ast(ast):
             self.validate_webgl_node_resource_support(node)
-
-    def validate_webgl_builtin_support(self, ast):
-        builtin_names = self.webgl_unsupported_builtin_output_names(ast)
-        for node in self.walk_ast(ast):
-            if not isinstance(node, AssignmentNode):
-                continue
-            target = getattr(node, "target", getattr(node, "left", None))
-            unsupported_builtin = self.webgl_referenced_unsupported_builtin(
-                target, builtin_names
-            )
-            if unsupported_builtin is None:
-                continue
-            raise webgl_refusal(
-                "WebGL target does not support vertex built-in output "
-                f"'{unsupported_builtin}'"
-            )
-
-    def webgl_unsupported_builtin_output_names(self, ast):
-        names = {
-            builtin: builtin for builtin in self.UNSUPPORTED_VERTEX_OUTPUT_BUILTINS
-        }
-        for node in self.walk_ast(ast):
-            node_name = getattr(node, "name", None)
-            if not node_name:
-                continue
-            builtin_name = self.webgl_unsupported_builtin_attribute_name(node)
-            if builtin_name is not None:
-                names[str(node_name)] = builtin_name
-        return names
-
-    def webgl_unsupported_builtin_attribute_name(self, node):
-        for attr in getattr(node, "attributes", []) or []:
-            attr_name = getattr(attr, "name", None)
-            if attr_name in self.UNSUPPORTED_VERTEX_OUTPUT_BUILTINS:
-                return attr_name
-        semantic = getattr(node, "semantic", None)
-        if semantic in self.UNSUPPORTED_VERTEX_OUTPUT_BUILTINS:
-            return semantic
-        return None
-
-    def webgl_referenced_unsupported_builtin(self, node, builtin_names):
-        if node is None:
-            return None
-        for child in self.walk_ast(node):
-            name = getattr(child, "name", None)
-            if name in self.UNSUPPORTED_VERTEX_OUTPUT_BUILTINS:
-                return name
-            if name in builtin_names:
-                return builtin_names[name]
-        return None
 
     def is_unsupported_webgl_resource(self, node):
         if getattr(node, "name", None) in self.webgl_buffer_texture_names:
