@@ -30,11 +30,11 @@ def test_the_rust_probe_reads_both_operands_from_i_and_stores_a_4_vector():
     assert "let a0: IVec3 = IVec3::new(iin[i + 0], iin[i + 1], iin[i + 2]);" in source
     assert "let a1: UVec3 = UVec3::new(uin[i + 0], uin[i + 1], uin[i + 2]);" in source
     assert "outp: &mut [IVec4]" in source
-    assert "outp[i] = r.extend(0);" in source
+    assert "outp[i] = r.extend(outp[i].w);" in source
 
 
 @pytest.mark.parametrize(("feature", "sign"), [(ADD, 1), (SUB, -1)])
-def test_the_exact_words_saturate_each_component_and_extend_it_with_0(feature, sign):
+def test_the_exact_words_saturate_each_component_and_leave_the_padding(feature, sign):
     words = execution.saturations(feature)
     assert len(words) == 4 * execution.THREADS
     values = words.view(np.int32).reshape(execution.THREADS, 4)
@@ -43,7 +43,7 @@ def test_the_exact_words_saturate_each_component_and_extend_it_with_0(feature, s
         for k in range(3):
             exact = int(signed[i + k]) + sign * int(unsigned[i + k])
             assert values[i, k] == min(max(exact, INT_MIN), INT_MAX)
-        assert values[i, 3] == 0
+        assert words[4 * i + 3] == execution._UNWRITTEN
     # The inputs hold zero operands, which is where rust-gpu's native probe writes another value.
     assert (unsigned[: execution.THREADS + 2] == 0).any()
 

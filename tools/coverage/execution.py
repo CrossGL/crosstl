@@ -489,7 +489,7 @@ def saturations(feature: Feature):
 
     The probe reads the signed receiver from ``iin[i]`` on and the unsigned operand from ``uin[i]`` on, one element
     per component, and stores the result as a 4-vector when it has three components: a storage buffer of glam's
-    3-vectors lacks the 16-byte stride, so :class:`.rust.Rust` extends it with a 0.
+    3-vectors lacks the 16-byte stride, so :class:`.rust.Rust` extends it with the element that the buffer holds.
     """
     import numpy as np
 
@@ -515,9 +515,10 @@ def saturations(feature: Feature):
     rhs = inputs("uin")[elements].astype(np.int64)
     bounds = np.iinfo(np.int32)
     exact = np.clip(lhs + sign * rhs, bounds.min, bounds.max).astype(np.int32)
+    words = exact.view(np.uint32)
     if width == 3:
-        exact = np.pad(exact, ((0, 0), (0, 1)))
-    return exact.reshape(-1).view(np.uint32)
+        words = np.pad(words, ((0, 0), (0, 1)), constant_values=_UNWRITTEN)
+    return words.reshape(-1)
 
 
 def _elementwise_float(kind: Type) -> bool:

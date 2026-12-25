@@ -55,7 +55,8 @@ def test_rust_probe_is_a_rust_gpu_compute_entry_point():
 def test_rust_probe_widens_3_vectors_for_the_output_buffer():
     source = probes.build(SAMPLES[2], "rust").source
     assert "outp: &mut [Vec4]," in source
-    assert "outp[i] = r.extend(0.0);" in source
+    # A translation leaves the padding of a vec3 as it is, and so does the native probe.
+    assert "outp[i] = r.extend(outp[i].w);" in source
 
 
 def test_rust_probe_wraps_unsafe_calls_and_passes_inout_by_reference():
