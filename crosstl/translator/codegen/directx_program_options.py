@@ -56,6 +56,7 @@ from .generic_pointer_spaces import (
 from .hlsl_builtin_input_members import lower_hlsl_builtin_input_members
 from .hlsl_entry_arguments import (
     drop_other_entry_arguments,
+    entry_argument_names,
     separate_entry_argument_names,
 )
 from .hlsl_fragment_interlock import lower_hlsl_fragment_interlocks
@@ -373,6 +374,7 @@ class DirectXProgramOptionMixin:
                 self.entry_identifier_references(function) - local_names
             )
         referenced_names.difference_update(function_names)
+        referenced_names |= entry_argument_names(ast, entry_function.name)
 
         declaration_groups = [
             (ast, "global_variables", False),

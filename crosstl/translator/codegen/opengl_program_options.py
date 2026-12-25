@@ -48,6 +48,7 @@ from .glsl_version_requirements import (
     with_es_default_precisions,
 )
 from .glsl_vulkan_descriptor_sets import descriptor_binding_qualifier
+from .hlsl_entry_arguments import entry_argument_names
 from .opengl_values import OpenGLEntryPointSelectionError
 from .stage_utils import (
     collect_stage_entry_records,
@@ -259,6 +260,7 @@ class OpenGLProgramOptionMixin:
             )
         referenced_names.difference_update(function_names)
         referenced_names.update(referenced_types)
+        referenced_names |= entry_argument_names(ast, entry_function.name)
 
         # GLSL keeps struct declarations, so their field types must remain available.
         structs = list(getattr(ast, "structs", []) or [])

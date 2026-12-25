@@ -91,6 +91,7 @@ from .memory_views import (
     declare_words,
     lanes_of,
     layout_rules,
+    own_elements,
     packs_vectors,
     word_kind,
 )
@@ -884,8 +885,10 @@ class PointerLowering:
     # Views --------------------------------------------------------------------------------------------------------
 
     def word_kind(self, root, memory):
-        """The scalar kind of the 32-bit words the viewed memory ``root`` of type ``memory`` is declared with."""
-        return "u" if root in self.as_words else word_kind(memory) or "u"
+        """The kind of the words the viewed memory ``root`` is declared with, or the shape of its own elements."""
+        if root in self.as_words:
+            return "u"
+        return word_kind(memory) or own_elements(self.views, memory) or "u"
 
     @staticmethod
     def _memory_key(instance, place):
@@ -1306,7 +1309,7 @@ def _declare_globally(lowering, info, name):
             parameter not in resources and _is_resource(parameter)
             for parameter in function.parameters
         ):
-            # A resource that stays a parameter would be numbered after the globals.
+            # The remaining resource parameters would be numbered after the globals.
             resources = [
                 p for p in function.parameters if p in resources or _is_resource(p)
             ]
@@ -1478,7 +1481,10 @@ def _declare_words(lowering):
             if (None, declaration.name) not in lowering.viewed:
                 continue
             memory = lowering.globals[declaration.name]
-            if lowering.word_kind(declaration.name, memory) == word_kind(memory):
+            if lowering.word_kind(declaration.name, memory) in (
+                word_kind(memory),
+                own_elements(lowering.views, memory),
+            ):
                 continue
             element = lowering.types.element(memory)
             value = getattr(declaration, "initial_value", None)
