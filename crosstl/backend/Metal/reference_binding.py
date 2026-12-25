@@ -163,7 +163,7 @@ def argument_binds_parameter(
     """
     declared_type = pre._canonical_metal_vector_spelling(declared_type)
     argument_type = pre._canonical_metal_vector_spelling(
-        _resolve_qualified_aliases(pre, argument_type, structs_by_name or {})
+        resolve_qualified_aliases(pre, argument_type, structs_by_name or {})
         or argument_type
     )
     if declared_type == argument_type:
