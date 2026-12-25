@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
+from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
 from .declared_types import _nodes
 from .enum_values import scalar_enum_names
@@ -90,6 +91,7 @@ class _AggregateEquality(ScopedWalker):
         self.target = target
         self.rewritten = 0
         self.pointer_parameter_types = []
+        self.own = frozenset()
         # A payload-free enum is an integer: ``k == Kind::Y`` compares scalars, not members.
         self.scalar_enums = scalar_enum_names(program)
         self.constants = {
@@ -117,6 +119,7 @@ class _AggregateEquality(ScopedWalker):
                 self.rewritten += 1
 
     def run(self, function, stage):
+        self.own = self._own(function)
         # MSL follows C++, which adjusts an array parameter to a pointer; one in an address space (``thread float
         # v[4]``) arrives as such, so ``==`` on it compares addresses, not elements.
         self.pointer_parameter_types = [
@@ -197,24 +200,25 @@ class _AggregateEquality(ScopedWalker):
 
     def refuse_null_comparisons(self):
         """Refuse each ``==`` and ``!=`` with ``nullptr``, for a target that keeps every other comparison."""
-        for node in _nodes(self.program):
-            if (
-                isinstance(node, A.BinaryOpNode)
-                and node.op in _EQUALITY
-                and (_is_null(node.left) or _is_null(node.right))
-            ):
-                self._refuse_null(node)
-
-    def _own(self):
-        """The names of the local variables and of the helpers' parameters."""
-        entries = {id(stage.entry_point) for stage in program_stages(self.program)}
-        names = set()
         for function in iter_functions(self.program):
-            if id(function) not in entries:
-                names.update(item.name for item in function.parameters or ())
-            for item in _nodes(getattr(function, "body", None)):
-                if isinstance(item, A.VariableNode):
-                    names.add(item.name)
+            self.own = self._own(function)
+            for node in _nodes(getattr(function, "body", None)):
+                if (
+                    isinstance(node, A.BinaryOpNode)
+                    and node.op in _EQUALITY
+                    and (_is_null(node.left) or _is_null(node.right))
+                ):
+                    self._refuse_null(node)
+
+    def _own(self, function):
+        """The names of the local variables of ``function`` and, in a helper, of its parameters."""
+        nodes = _nodes(getattr(function, "body", None))
+        names = {item.name for item in nodes if isinstance(item, A.VariableNode)}
+        entry = function_stage_name(function) in STAGE_QUALIFIER_NAMES or any(
+            stage.entry_point is function for stage in program_stages(self.program)
+        )
+        if not entry:
+            names.update(item.name for item in function.parameters or ())
         return names
 
     def _refuse_null(self, node):
@@ -225,7 +229,7 @@ class _AggregateEquality(ScopedWalker):
         compared = node.right if _is_null(node.left) else node.left
         while isinstance(compared, A.ArrayAccessNode):
             compared = compared.array_expr
-        if isinstance(compared, A.IdentifierNode) and compared.name in self._own():
+        if isinstance(compared, A.IdentifierNode) and compared.name in self.own:
             return
         self._refuse(
             f"'{node.op}' compares with nullptr, but the target's buffers are always bound and have no null state",

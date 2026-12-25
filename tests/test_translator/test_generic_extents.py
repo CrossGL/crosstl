@@ -60,6 +60,16 @@ NULL_CHECK = """
 __global__ void copy(float* out, const float* in) { int i = threadIdx.x; out[i] = in == nullptr ? 1.0f : in[i]; }
 """
 
+# The helper may compare its own ``in``; the kernel's buffer of the same name has no null state.
+NAMED_ALIKE = """
+#include <cuda_runtime.h>
+__device__ float first(const float* in) { return in == nullptr ? 0.0f : in[0]; }
+__global__ void copy(float* out, const float* in) {
+  int i = threadIdx.x; float own[2] = {1.0f, 2.0f};
+  out[i] = first(i > 0 ? own : nullptr) + (in == nullptr ? 1.0f : in[i]);
+}
+"""
+
 
 def _check(tmp_path, source, target, suffix):
     path = tmp_path / f"program.{suffix}"
@@ -95,6 +105,7 @@ def test_a_buffer_can_be_null_where_it_is_a_pointer(tmp_path, target):
 
 
 @pytest.mark.parametrize("target", ["hlsl", "glsl", "wgsl", "spirv", "rust", "mojo"])
-def test_a_bound_buffer_has_no_null_state(tmp_path, target):
+@pytest.mark.parametrize("source", [NULL_CHECK, NAMED_ALIKE])
+def test_a_bound_buffer_has_no_null_state(tmp_path, source, target):
     with pytest.raises(Exception, match="null"):
-        _check(tmp_path, NULL_CHECK, target, "cu")
+        _check(tmp_path, source, target, "cu")
