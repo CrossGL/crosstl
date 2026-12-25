@@ -105,6 +105,15 @@ def lower_per_vertex_builtin_arrays(program, codegen):
     return count
 
 
+def _gives_a_size(variable):
+    declared = getattr(variable, "var_type", None)
+    return (
+        variable.name in _DISTANCES
+        and isinstance(declared, A.ArrayType)
+        and getattr(declared.element_type, "name", None) == "float"
+    )
+
+
 def _drop_distance_declarations(program, stages):
     """Remove ``out float gl_ClipDistance[2];``, which only gives a size."""
     holders = [(program, "global_variables")]
@@ -112,7 +121,7 @@ def _drop_distance_declarations(program, stages):
     for holder, field in holders:
         variables = getattr(holder, field, None)
         if variables:
-            variables[:] = [v for v in variables if v.name not in _DISTANCES]
+            variables[:] = [v for v in variables if not _gives_a_size(v)]
 
 
 def _sole_stage(codegen, stages):

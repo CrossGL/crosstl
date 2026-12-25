@@ -30,7 +30,7 @@ def drop_unit_point_size(program, target) -> None:
     places = {
         struct.name: (struct, index)
         for struct in iter_structs(program)
-        for index, member in enumerate(struct.members)
+        for index, member in enumerate(getattr(struct, "members", None) or [])
         if builtin(member) == _BUILTIN
     }
     if not places:

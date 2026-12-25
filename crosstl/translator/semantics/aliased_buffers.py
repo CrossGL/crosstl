@@ -27,6 +27,7 @@ elements is refused where the target cannot declare it: two registers would be t
 from __future__ import annotations
 
 from .. import ast as A
+from ..codegen.hlsl_entry_arguments import entry_argument_owners
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .block_buffers import declare_array_blocks
 from .device_private_globals import _make_names_unique
@@ -193,7 +194,10 @@ def _drop_unused(program, groups):
 
 
 def _used_together(program, group):
-    """The buffers of ``group`` that an entry point uses with another one of them."""
+    """The buffers of ``group`` that an entry point uses with another one of them.
+
+    A buffer that is an argument of one kernel is not the buffer of that name that another kernel uses.
+    """
     names = {variable.name for variable in group}
     bodies = {}
     for function in iter_functions(program):
@@ -209,7 +213,7 @@ def _used_together(program, group):
         calls[name] = {
             call_name(node) for node in nodes if isinstance(node, A.FunctionCallNode)
         }
-    together = set()
+    together = []
     for stage in program_stages(program):
         entry = getattr(stage, "entry_point", None)
         if entry is None:
@@ -222,9 +226,15 @@ def _used_together(program, group):
             reached.add(name)
             used |= uses[name]
             pending.extend(calls[name])
-        if len(used) > 1:
-            together |= used
-    return [variable for variable in group if variable.name in together]
+        found = [
+            variable
+            for variable in group
+            if variable.name in used
+            and entry.name in (entry_argument_owners(variable) or (entry.name,))
+        ]
+        if len(found) > 1:
+            together += found
+    return [variable for variable in group if any(variable is v for v in together)]
 
 
 def _is_narrow(program, variable):

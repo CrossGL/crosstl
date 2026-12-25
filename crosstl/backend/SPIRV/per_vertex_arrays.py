@@ -350,7 +350,7 @@ def _plain_invocation_indices(instructions):
             result,
             opcode,
             (
-                [*operands[:2], *(plain.get(index, index) for index in operands[2:])]
+                [*operands[:2], *(plain[i] if i in plain else i for i in operands[2:])]
                 if opcode in _CHAINS
                 else operands
             ),

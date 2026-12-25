@@ -6109,7 +6109,7 @@ def test_glsl_pervertex_position_output_lowers_to_hlsl_sv_position(tmp_path):
         source_backend="opengl",
     )
 
-    assert "float4 gl_Position: SV_Position;" in generated_code
+    assert "float4 gl_Position: SV_POSITION;" in generated_code
     assert "float4 gl_Position: TEXCOORD" not in generated_code
     assert "float3 outColor: TEXCOORD0;" in generated_code
     assert generated_code.count(": TEXCOORD0") == 1
@@ -14786,8 +14786,12 @@ def test_hlsl_structured_buffer_array_helpers_propagate_nested_fixed_sizes():
 
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
-    assert "RWStructuredBuffer<uint16_t> counts[] : register(u3);" in generated_code
-    assert "RWStructuredBuffer<uint16_t> afterCounts : register(u4);" in generated_code
+    # An array without a size takes every register after its first one, so it gets a space of its own.
+    assert (
+        "RWStructuredBuffer<uint16_t> counts[] : register(u3, space1);"
+        in generated_code
+    )
+    assert "RWStructuredBuffer<uint16_t> afterCounts : register(u0);" in generated_code
     assert (
         "uint16_t readLeaf(RWStructuredBuffer<uint16_t> leafCounts[3], uint index)"
         in generated_code
