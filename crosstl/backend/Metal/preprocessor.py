@@ -511,6 +511,7 @@ class MetalPreprocessor(
         self._instantiated_aliases = InstantiatedAliasTypes(self, code)
         code = self._instantiated_aliases.expand(code)
         self._named_constant_types = NamedConstantTypes(self, code)
+        self._enumerator_values = enumerator_values(self, code)
         return code
 
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
@@ -555,7 +556,6 @@ class MetalPreprocessor(
         processed = super().preprocess(code, file_path=file_path)
         processed = self.lower_library_spellings(processed)
         processed = self.lower_template_spellings(processed)
-        self._enumerator_values = enumerator_values(self, processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.

@@ -47,6 +47,7 @@ from crosstl.backend.Metal.auto_placeholders import (
     is_auto_placeholder,
 )
 from crosstl.backend.Metal.bool_dispatch_callbacks import expand_bool_dispatch_callbacks
+from crosstl.backend.Metal.call_result_types import is_library_name
 from crosstl.backend.Metal.class_scope_calls import (
     class_scope_definitions,
     definitions_with_calls,
@@ -14848,6 +14849,71 @@ class _MetalTemplateAliasReference:
     relocated_fallback: bool = False
 
 
+def _calls_with_other_types(
+    preprocessor: Any,
+    source: str,
+    function_name: str,
+    templates_by_name: Mapping[str, Any],
+    parameters: Mapping[str, str],
+) -> set[str]:
+    """The templates that ``function_name`` calls with an argument of another type than ``parameters`` give by name.
+
+    ``T(ceil_div(i, 2))`` of a ``uint i`` calls ``ceil_div<uint>``, whatever the ``T`` of the caller is.
+    """
+    found: set[str] = set()
+    template_spans = preprocessor._find_template_declaration_spans(source)
+    cache = _MetalMaterializationTypeEnvironmentCache()
+    for function in preprocessor._find_non_template_function_definitions(
+        source, template_spans
+    ):
+        if function.name != function_name:
+            continue
+        calls = _plain_template_helper_call_sites(
+            preprocessor,
+            source,
+            templates_by_name,
+            template_spans,
+            [function.body_span],
+        )
+        if not calls:
+            continue
+        environment = _metal_function_type_environment(
+            preprocessor, source, function, {}, cache=cache
+        )
+        for name, arguments, span, explicit_arguments in calls:
+            if explicit_arguments or name in found:
+                continue
+            visible = _metal_call_type_environment(
+                preprocessor,
+                source,
+                function,
+                span[0],
+                {},
+                environment,
+                cache=cache,
+                work_budget=None,
+                include_struct_members=False,
+            )
+            declared = _metal_function_parameter_declarations(
+                preprocessor, _metal_template_header(templates_by_name[name])
+            )
+            for argument, (type_text, _name, _variadic) in zip(arguments, declared):
+                assumed = _metal_template_scalar_type(
+                    parameters.get(_strip_metal_type_qualifiers(type_text), "")
+                )
+                given = _metal_template_scalar_type(
+                    _metal_expression_type(preprocessor, argument, visible, {}) or ""
+                )
+                if (
+                    assumed is not None
+                    and given is not None
+                    and assumed != given
+                    and re.fullmatch(r"\d+", argument.strip()) is None
+                ):
+                    found.add(name)
+    return found
+
+
 def _materialize_inherited_source_template_helpers(
     *,
     preprocessor: Any,
@@ -14979,17 +15045,6 @@ def _materialize_inherited_source_template_helpers(
             else None
         )
         child_replacements: dict[str, str] = {}
-        for child_name in (
-            helper_calls(template) if explicit_specialization is None else ()
-        ):
-            child_materialized_name = ensure_helper(
-                child_name,
-                parameters,
-                parameter_sources,
-            )
-            if child_materialized_name is not None:
-                child_replacements[child_name] = child_materialized_name
-
         if explicit_specialization is not None:
             source = (
                 preprocessor._materialize_explicit_template_function_specialization(
@@ -15004,6 +15059,28 @@ def _materialize_inherited_source_template_helpers(
                 materialized_name,
                 host_name=None,
             )
+        other_types: set[str] | None = None
+        for child_name in (
+            helper_calls(template) if explicit_specialization is None else ()
+        ):
+            if other_types is None:
+                other_types = _calls_with_other_types(
+                    preprocessor,
+                    source,
+                    materialized_name,
+                    templates_by_name,
+                    parameters,
+                )
+            if child_name in other_types:
+                continue
+            child_materialized_name = ensure_helper(
+                child_name,
+                parameters,
+                parameter_sources,
+            )
+            if child_materialized_name is not None:
+                child_replacements[child_name] = child_materialized_name
+
         if child_replacements:
             replacements = _plain_template_call_replacements(
                 preprocessor,
@@ -15052,7 +15129,21 @@ def _materialize_inherited_source_template_helpers(
     call_replacements: list[tuple[int, int, str]] = []
     for context in source_contexts:
         replacements_by_name: dict[str, str] = {}
-        for helper_name in helper_calls(context.template):
+        helper_names = helper_calls(context.template)
+        other_types = (
+            _calls_with_other_types(
+                preprocessor,
+                materialized,
+                context.materialized_name,
+                templates_by_name,
+                context.parameters,
+            )
+            if helper_names
+            else set()
+        )
+        for helper_name in helper_names:
+            if helper_name in other_types:
+                continue
             materialized_name = ensure_helper(
                 helper_name,
                 context.parameters,
@@ -18409,6 +18500,8 @@ def _infer_plain_template_helper_arguments(
         ]
         for parameter, values in explicit_variadic_bindings.items()
     }
+    # A list in braces deduces nothing: the other arguments of ``within({x, y}, size)`` choose its type.
+    untyped_arguments: list[tuple[str, str]] = []
     argument_index = 0
     for parameter_index, (expected_type, _name, variadic) in enumerate(
         parameter_declarations
@@ -18442,16 +18535,9 @@ def _infer_plain_template_helper_arguments(
         expected_clean = _strip_metal_type_qualifiers(expected_type)
         explicit_expected_type = explicit_parameter_bindings.get(expected_clean)
         if not actual_type:
-            contextual_expected_type = preprocessor._replace_identifiers(
-                explicit_expected_type or expected_type,
-                bindings,
+            untyped_arguments.append(
+                (argument, explicit_expected_type or expected_type)
             )
-            contextual_match = contextual_initializer_list_compatible(
-                argument,
-                contextual_expected_type,
-            )
-            if contextual_match is False:
-                return None
             continue
         if (
             decay_local_array_arguments
@@ -18488,6 +18574,14 @@ def _infer_plain_template_helper_arguments(
             for resolved in (str, resolve_type)
         ):
             return None
+    if any(
+        contextual_initializer_list_compatible(
+            argument, preprocessor._replace_identifiers(expected_type, bindings)
+        )
+        is False
+        for argument, expected_type in untyped_arguments
+    ):
+        return None
 
     defaults = _metal_template_parameter_defaults(
         preprocessor,
@@ -18534,6 +18628,47 @@ def _infer_plain_template_helper_arguments(
     if missing:
         return None
     return _template_argument_values_from_parameters(preprocessor, template, bindings)
+
+
+def _with_typed_constants(
+    preprocessor: Any,
+    name: str,
+    call_arguments: Sequence[str],
+    type_environment: Mapping[str, str],
+    return_types: Mapping[str, str],
+    static_values: Mapping[str, str],
+) -> list[str] | None:
+    """The arguments of a call of ``name`` with its integer constants in the type of the others, or ``None``.
+
+    With ``template <uint N>``, the ``N`` of ``ceil_div(rows, N)`` is a ``uint``. An instance has ``1`` there, which
+    reads as an ``int``, so that the two arguments would give ``T`` two types.
+    """
+    if is_library_name(name):
+        return None
+    constants = [
+        re.fullmatch(r"\d+", str(static_values.get(argument.strip(), argument)).strip())
+        is not None
+        for argument in call_arguments
+    ]
+    types = {
+        _metal_template_scalar_type(
+            _metal_expression_type(
+                preprocessor, argument, type_environment, return_types
+            )
+            or ""
+        )
+        for argument, constant in zip(call_arguments, constants)
+        if not constant
+    }
+    if not any(constants) or len(types) != 1:
+        return None
+    (scalar,) = types
+    if scalar not in {"uint", "ushort", "short", "long", "ulong", "uchar", "char"}:
+        return None
+    return [
+        f"{scalar}({argument.strip()})" if constant else argument
+        for argument, constant in zip(call_arguments, constants)
+    ]
 
 
 def _infer_plain_template_helper_matches(
@@ -18688,6 +18823,28 @@ def _infer_plain_template_helper_matches(
             _metal_template_header(template),
         )
         matches.append((template, arguments, parameter_declarations))
+    if not matches and candidate_templates:
+        typed_arguments = _with_typed_constants(
+            preprocessor,
+            candidate_templates[0].name,
+            call_arguments,
+            type_environment,
+            return_types,
+            static_values or {},
+        )
+        if typed_arguments is not None:
+            return _infer_plain_template_helper_matches(
+                preprocessor,
+                candidate_templates,
+                typed_arguments,
+                type_environment,
+                return_types,
+                explicit_template_arguments,
+                template_structs_by_name,
+                static_values,
+                template_argument_alias_contexts,
+                decay_local_array_arguments,
+            )
     if len(matches) > 1 and template_argument_alias_contexts:
         argument_types = [
             _metal_expression_type(

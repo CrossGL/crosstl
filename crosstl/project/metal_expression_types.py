@@ -92,15 +92,15 @@ class MetalSourceTypes:
         source: str = "",
         struct_fields: Mapping[str, Mapping[str, str]] | None = None,
     ):
-        self._source = source
+        self.source = source
         self.struct_fields = struct_fields or {}
         self._constants: dict[str, str] | None = None
         self._defined: dict[str, bool] = {}
 
     @functools.cached_property
-    def source(self) -> str:
+    def code(self) -> str:
         """The source without its comments, where ``the naive floor(x / y), ...`` declares nothing."""
-        return mask_comments_and_literals(self._source)
+        return mask_comments_and_literals(self.source)
 
     @property
     def constants(self) -> Mapping[str, str]:
@@ -108,7 +108,7 @@ class MetalSourceTypes:
         if self._constants is None:
             found: dict[str, str] = {}
             conflicting = set()
-            for match in _GLOBAL_CONSTANT_RE.finditer(self.source):
+            for match in _GLOBAL_CONSTANT_RE.finditer(self.code):
                 words = re.sub(
                     r"\b(?:static|constexpr|inline)\b", " ", match.group("type")
                 )
@@ -132,7 +132,7 @@ class MetalSourceTypes:
             known = bool(
                 re.search(
                     rf"[\w>&*]\s+{re.escape(function)}\s*\([^;{{}}]*\)\s*\{{",
-                    self.source,
+                    self.code,
                 )
             )
             self._defined[function] = known

@@ -95,6 +95,16 @@ kernel void blend(device T* out [[buffer(0)]], device const T* input [[buffer(1)
 template [[host_name("blend_twice")]] kernel void blend<Linear<Twice>, float>(device float*, device const float*, uint);
 """
 
+BRACED = """
+template <typename T> static bool within(T at, T size) { return all(at >= 0 && at < size); }
+kernel void pick(device float* out [[buffer(0)]], device const float* input [[buffer(1)]],
+                 uint i [[thread_position_in_grid]]) {
+  int2 size = {2, 3};
+  int x = int(i);
+  out[i] = within({x, x + 1}, size) ? input[i] : -1.0f;
+}
+"""
+
 PROGRAMS = {
     # A structure's member calls a template that no function calls until ``near_value`` is concrete.
     "template of a policy": (REFLECT, [0.0, 2.0, 1.0, 1.0]),
@@ -103,6 +113,8 @@ PROGRAMS = {
     "helper of an unused specialization": (SELECTED + IGNORES_SELECTED, COORDINATES),
     # The comment reads like the start of a definition of ``floor``.
     "library call in a comment": (COMMENTED, [1.0, 3.0, 5.0, 11.0]),
+    # ``{x, x + 1}`` deduces nothing, so ``size`` chooses the type that the list has.
+    "list in front of a vector": (BRACED, [0.0, 1.0, -1.0, -1.0]),
 }
 
 
