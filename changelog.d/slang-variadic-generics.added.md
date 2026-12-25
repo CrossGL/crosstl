@@ -1,0 +1,1 @@
+- Slang generics over any number of types or values (`each T`, `expand`, `countof`) translate to every target.

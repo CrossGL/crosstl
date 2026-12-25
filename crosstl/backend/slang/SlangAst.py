@@ -149,6 +149,17 @@ class DeferNode(ASTNode):
         return f"DeferNode(body={self.body})"
 
 
+class PackNode(ASTNode):
+    """Node representing ``expand expression`` or ``each expression``, by its ``kind``."""
+
+    def __init__(self, kind, expression):
+        self.kind = kind
+        self.expression = expression
+
+    def __repr__(self):
+        return f"PackNode(kind={self.kind}, expression={self.expression})"
+
+
 class ThrowNode(ASTNode):
     """Node representing ``throw error;``."""
 

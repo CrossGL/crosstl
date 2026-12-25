@@ -2790,6 +2790,13 @@ class SlangParser:
                 raise SlangSyntaxError(
                     f"Expected generic parameter name, got {self.current_token[0]}"
                 )
+            if self.current_token[1] in ("countof", "nonempty"):
+                # What a pack's length must be is checked by slangc and says nothing about the code to write.
+                self.skip_pack_length_constraint()
+                if self.current_token[0] != "COMMA":
+                    break
+                self.eat("COMMA")
+                continue
             parameter = self.parse_type_name()
             if self.current_token[0] == "COLON":
                 self.eat("COLON")
@@ -2825,6 +2832,15 @@ class SlangParser:
                 break
             self.eat("COMMA")
         return constraints
+
+    def skip_pack_length_constraint(self):
+        depth = 0
+        while self.current_token[0] != "EOF":
+            kind = self.current_token[0]
+            if depth == 0 and kind in {"LBRACE", "WHERE", "SEMICOLON", "COMMA"}:
+                return
+            depth += {"LPAREN": 1, "RPAREN": -1}.get(kind, 0)
+            self.eat(kind)
 
     def parse_generic_conversion_constraint_operand(self):
         parts = self.parse_balanced_parenthesized_tokens(
@@ -3717,8 +3733,13 @@ class SlangParser:
             self.current_token[0] == "IDENTIFIER"
             and self.current_token[1] in self.EXPRESSION_PACK_MARKER_IDENTIFIERS
         ):
+            kind = self.current_token[1]
             self.eat("IDENTIFIER")
-            return self.parse_unary()
+            # ``expand`` repeats the whole expression after it, ``each`` belongs to one operand.
+            return PackNode(
+                kind,
+                self.parse_assignment() if kind == "expand" else self.parse_unary(),
+            )
         if self.current_token[0] == "LPAREN" and self.is_c_style_cast_start():
             return self.parse_c_style_cast()
         return self.parse_primary()

@@ -181,7 +181,10 @@ def _uses_objects(ast) -> bool:
         return True
     if any(
         getattr(function, "generic_parameters", None)
-        and "static_assert" in set(texts(function.body, set()))
+        and (
+            "each " in str(function.generic_parameters)
+            or "static_assert" in set(texts(function.body, set()))
+        )
         for function in _items(ast, FunctionNode, "functions")
     ):
         return True
@@ -746,6 +749,13 @@ class _Importer(
             node.elements = [self.expression(item) for item in node.elements]
             return node
         elements = list(node.elements)
+        if (
+            len(elements) == 1
+            and self.struct_of(expected) is not None
+            and self.type_of(elements[0]) == self.resolved(expected)
+        ):
+            # ``{ value }`` around a value of the structure itself is that value.
+            return self.expression(elements[0])
         if not self.needs_construction(expected) and not self.holds_objects(expected):
             element = array_element(expected)
             node.elements = [self.expression(item, element) for item in elements]

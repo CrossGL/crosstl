@@ -1363,9 +1363,10 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # CrossGL generic parameters each take one type or value, so a type pack is refused rather than
-        # imported as one parameter that the call passes three arguments to.
-        "refused": "variadic generic parameter 'each T' of function 'sumInts'",
+        "contains": [
+            "int sumInts_int_int_int(int terms_0, int terms_1, int terms_2)",
+            "sumHelper(acc, terms_2);",
+        ],
     },
     {
         "id": "slang_generated_interface_constructor_requirement_codegen",

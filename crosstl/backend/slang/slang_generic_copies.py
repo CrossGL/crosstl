@@ -18,6 +18,7 @@ from .slang_object_nodes import (
 from .slang_object_values import (
     OPTIONAL,
 )
+from .slang_packs import Packs, flat, pack_call_values, structure_values
 from .slang_pointers import pointee, pointer_text
 from .slang_type_names import (
     evaluated,
@@ -71,7 +72,7 @@ class GenericCopies:
         """``{parameter: argument}`` with the defaults filled in, or ``None`` for a wrong count."""
         parameters = generic_parameters_of(node)
         if any(item.variadic for item in parameters):
-            return None
+            return structure_values(self, node, arguments)
         values = {}
         for index, parameter in enumerate(parameters):
             if index < len(arguments):
@@ -192,7 +193,7 @@ class GenericCopies:
             raise ObjectProblem(
                 f"'{struct.name}<{', '.join(arguments)}>' with these generic arguments"
             )
-        arguments = tuple(values.values())
+        arguments = flat(values.values())
         for name, made in self.instances.items():
             if made == (struct.name, arguments):
                 return name
@@ -244,7 +245,19 @@ class GenericCopies:
 
     def substituted(self, node, values):
         """A copy of ``node`` with the generic parameters in ``values`` replaced."""
-        return Substitution(values).apply(copy.deepcopy(node))
+        made = copy.deepcopy(node)
+        packs = {
+            name: value for name, value in values.items() if isinstance(value, tuple)
+        }
+        if packs:
+            if isinstance(made, StructNode):
+                Packs(packs).structure(made)
+            else:
+                Packs(packs).function(made)
+            values = {
+                name: value for name, value in values.items() if name not in packs
+            }
+        return Substitution(values).apply(made)
 
     def resolved(self, name):
         """``name`` without the aliases the module declares, and generic structures made concrete."""
@@ -275,19 +288,23 @@ class GenericCopies:
             if generic_parameters_of(function):
                 # A generic argument decides the assertion.
                 wanted.add("static_assert")
-            function.needs_copies = any(
-                name in self.interfaces or pointee(name)
-                for name in (
-                    *bounds,
-                    function.return_type,
-                    *(str(item.vtype) for item in function.params),
+            function.needs_copies = (
+                any(item.variadic for item in generic_parameters_of(function))
+                or any(
+                    name in self.interfaces or pointee(name)
+                    for name in (
+                        *bounds,
+                        function.return_type,
+                        *(str(item.vtype) for item in function.params),
+                    )
                 )
-            ) or any(
-                word in wanted
-                for text in texts(
-                    [function.return_type, function.params, function.body], set()
+                or any(
+                    word in wanted
+                    for text in texts(
+                        [function.return_type, function.params, function.body], set()
+                    )
+                    for word in re.findall(r"\w+", text)
                 )
-                for word in re.findall(r"\w+", text)
             )
             if function.needs_copies:
                 self.replaced_functions.add(id(function))
@@ -325,7 +342,7 @@ class GenericCopies:
     def call_values(self, function, explicit, types):
         parameters = generic_parameters_of(function)
         if any(item.variadic for item in parameters):
-            return None
+            return pack_call_values(self, function, explicit, types)
         names = [item.name for item in parameters]
         found = dict(
             zip(names, (self.resolved(item) for item in explicit or []), strict=False)
@@ -406,7 +423,7 @@ class GenericCopies:
                 )
             made = self.substituted(function, values)
             made.copies = {}
-            made.name = self.unique(type_identifier(function.name, key))
+            made.name = self.unique(type_identifier(function.name, flat(key)))
             made.generic_parameters = None
             made.generic_constraints = []
             made.is_generic = False

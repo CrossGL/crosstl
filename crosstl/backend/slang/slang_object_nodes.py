@@ -61,8 +61,9 @@ class GenericParameter:
         declaration, _, default = text.partition("=")
         name, _, bound = declaration.partition(":")
         words = name.split()
-        self.variadic = words[0] == "each"
-        self.is_value = len(words) == 2 and not self.variadic
+        self.variadic = "each" in words
+        words = [word for word in words if word != "each"]
+        self.is_value = len(words) == 2
         self.name = words[-1]
         self.default = default.strip() or None
         self.bounds = [item.strip() for item in bound.split("&") if item.strip()]

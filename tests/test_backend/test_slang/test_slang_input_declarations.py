@@ -214,10 +214,6 @@ float widen<T, int M>(T x) {
     "declaration,reason",
     [
         (
-            "int count<each T>(expand each T terms) where T == int { return 0; }",
-            "variadic generic parameter 'each T' of function 'count'",
-        ),
-        (
             "float repeat<let N : int = 2>(float x) { return x * float(N); }",
             "default value of generic parameter 'let N:int=2' of function 'repeat'",
         ),
@@ -228,4 +224,11 @@ def test_generic_parameters_crossgl_cannot_declare_are_refused(
 ):
     source = COMPUTE + declaration + "\n" + entry("    outp[i] = fin[i];")
     with pytest.raises(SlangImportRefused, match=re.escape(reason)):
+        to_crossgl(tmp_path, source)
+
+
+def test_a_variadic_function_no_entry_point_calls_is_refused(tmp_path):
+    # Each call makes a copy with as many parameters as it has arguments, and a library has no call.
+    source = "int count<each T>(expand each T terms) { return countof(T); }\n"
+    with pytest.raises(SlangImportRefused, match="variadic generic parameter 'each T'"):
         to_crossgl(tmp_path, source)

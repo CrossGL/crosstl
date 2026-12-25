@@ -9,12 +9,12 @@ from __future__ import annotations
 import re
 
 from .slang_atomic_type_import import ATOMIC_METHODS, atomic_element
+from .slang_packs import concrete_type
 from .slang_pointers import pointee
 from .slang_type_names import (
     array_element,
     literal_type,
     split_generic,
-    substitute,
     vector_parts,
 )
 from .SlangAst import (
@@ -216,7 +216,7 @@ class ExpressionTypes:
             types = [self.type_of(item) for item in node.args]
             values = self.call_values(function, explicit, types)
             if values is not None:
-                return self.resolved(substitute(function.return_type, values))
+                return self.resolved(concrete_type(function.return_type, values))
         if base in _SAME_TYPE and node.args:
             return self.type_of(node.args[0])
         if base in _FIXED:
@@ -268,7 +268,7 @@ class ExpressionTypes:
         for method in methods:
             values = self.call_values(method, split_generic(name)[1], types)
             if values is not None:
-                return self.resolved(substitute(method.return_type, values))
+                return self.resolved(concrete_type(method.return_type, values))
         return None
 
     def _method_type(self, node):
@@ -311,7 +311,7 @@ class ExpressionTypes:
         for function in self.generic_functions.get(name, []):
             values = self.call_values(function, None, types)
             if values is not None:
-                return self.resolved(substitute(function.return_type, values))
+                return self.resolved(concrete_type(function.return_type, values))
         return None
 
     def _binary_type(self, node):
