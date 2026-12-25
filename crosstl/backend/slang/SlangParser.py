@@ -2170,6 +2170,7 @@ class SlangParser:
         self.eat("LPAREN")
         params = self.parse_func_keyword_parameters()
         self.eat("RPAREN")
+        throws = self.parse_throws_clause()
 
         return_type = "void"
         if self.current_token[0] == "MINUS" and (
@@ -2211,6 +2212,7 @@ class SlangParser:
             is_declaration=is_declaration,
             attributes=attributes,
             numthreads=self.get_numthreads_attribute(attributes),
+            throws=throws,
         )
 
     def parse_func_keyword_parameters(self):
@@ -2607,6 +2609,7 @@ class SlangParser:
         self.eat("LPAREN")
         params = self.parse_parameters()
         self.eat("RPAREN")
+        throws = self.parse_throws_clause()
         generic_constraints = self.parse_generic_constraint_clauses()
         semantic = None
         if self.current_token[0] == "COLON":
@@ -2635,7 +2638,15 @@ class SlangParser:
             is_declaration=is_declaration,
             attributes=attributes,
             numthreads=self.get_numthreads_attribute(attributes),
+            throws=throws,
         )
+
+    def parse_throws_clause(self):
+        """The error type of ``throws E`` after a parameter list, or ``None``."""
+        if self.current_token != ("IDENTIFIER", "throws"):
+            return None
+        self.eat("IDENTIFIER")
+        return self.parse_type_name()
 
     def parse_function_extension(
         self, shader_type=None, attributes=None, allow_signature=False
@@ -2650,6 +2661,7 @@ class SlangParser:
         self.eat("LPAREN")
         params = self.parse_parameters()
         self.eat("RPAREN")
+        throws = self.parse_throws_clause()
         self.eat("MINUS")
         self.eat("GREATER_THAN")
         return_type = self.parse_type_name(allow_array_suffix=True)
@@ -2678,6 +2690,7 @@ class SlangParser:
             is_declaration=is_declaration,
             attributes=attributes,
             numthreads=self.get_numthreads_attribute(attributes),
+            throws=throws,
         )
 
     def parse_function_extension_prefixes(self):
@@ -2912,6 +2925,15 @@ class SlangParser:
         if self.current_token[0] == "LBRACE":
             # A nested compound statement keeps its scope: a declaration in it may reuse an outer or sibling name.
             return BlockNode(self.parse_block())
+        if self.current_token == ("IDENTIFIER", "throw") and self.tokens[self.pos + 1][
+            0
+        ] not in {"EQUALS", "DOT", "LBRACKET", "SEMICOLON"}:
+            self.eat("IDENTIFIER")
+            value = self.parse_expression()
+            self.eat("SEMICOLON")
+            return ThrowNode(value)
+        if self.is_try_expression_start():
+            return self.parse_expression_statement()
         if self.is_labeled_statement_start():
             return self.parse_labeled_statement()
         if self.is_anonymous_struct_variable_declaration_start():
@@ -3399,12 +3421,43 @@ class SlangParser:
     def parse_do_while_statement(self):
         self.eat("DO")
         body = self.parse_statement_or_block()
+        if self.current_token == ("IDENTIFIER", "catch"):
+            return DoCatchNode(body, self.parse_catch_clauses())
         self.eat("WHILE")
         self.eat("LPAREN")
         condition = self.parse_expression()
         self.eat("RPAREN")
         self.eat("SEMICOLON")
         return DoWhileNode(body, condition)
+
+    def parse_catch_clauses(self):
+        handlers = []
+        while self.current_token == ("IDENTIFIER", "catch"):
+            self.eat("IDENTIFIER")
+            error_type = name = None
+            if self.current_token[0] == "LPAREN":
+                self.eat("LPAREN")
+                if self.tokens[self.pos + 1][0] == "COLON":
+                    name = self.current_token[1]
+                    self.eat("IDENTIFIER")
+                    self.eat("COLON")
+                    error_type = self.parse_type_name()
+                else:
+                    error_type = self.parse_type_name()
+                    name = self.current_token[1]
+                    self.eat("IDENTIFIER")
+                self.eat("RPAREN")
+            handlers.append(
+                CatchNode(error_type, name, self.parse_statement_or_block())
+            )
+        return handlers
+
+    def is_try_expression_start(self):
+        """Whether ``try`` stands before a call here, rather than naming something of the program."""
+        return self.current_token == ("IDENTIFIER", "try") and (
+            self.pos + 1 < len(self.tokens)
+            and self.tokens[self.pos + 1][0] == "IDENTIFIER"
+        )
 
     def parse_switch_statement(self):
         self.eat("SWITCH")
@@ -3657,6 +3710,9 @@ class SlangParser:
         if self.current_token == ("IDENTIFIER", "no_diff"):
             self.eat("IDENTIFIER")
             return self.parse_unary()
+        if self.is_try_expression_start():
+            self.eat("IDENTIFIER")
+            return TryNode(self.parse_unary())
         if (
             self.current_token[0] == "IDENTIFIER"
             and self.current_token[1] in self.EXPRESSION_PACK_MARKER_IDENTIFIERS

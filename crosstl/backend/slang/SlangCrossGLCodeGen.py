@@ -29,6 +29,8 @@ from .slang_core_function_import import (
     crossgl_ray_hit_call,
     is_double_operand,
 )
+from .slang_defer import lower_defers
+from .slang_errors import lower_errors
 from .slang_image_format_inference import slang_inferred_image_format
 from .slang_labeled_jumps import lower_labeled_jumps
 from .slang_loose_uniforms import gather_loose_uniforms
@@ -820,6 +822,7 @@ class SlangToCrossGLConverter(
 
     def generate(self, ast):
         resolve_target_switches(ast, self.target)
+        lower_errors(ast)
         # slangc gives a block without members no binding.
         ast.cbuffers[:] = [block for block in ast.cbuffers if block.members]
         lift_member_types(ast)
@@ -841,16 +844,16 @@ class SlangToCrossGLConverter(
             *extension_methods,
             *exported_functions,
         ]
-        lower_labeled_jumps(
-            [
-                *functions,
-                *(
-                    method
-                    for struct in ast.structs
-                    for method in getattr(struct, "methods", None) or []
-                ),
-            ]
-        )
+        bodies = [
+            *functions,
+            *(
+                method
+                for struct in ast.structs
+                for method in getattr(struct, "methods", None) or []
+            ),
+        ]
+        lower_defers(bodies)
+        lower_labeled_jumps(bodies)
         import_rasterizer_ordered_views(ast, functions)
         layout_problems = import_structured_buffer_layouts(ast, functions)
         if layout_problems:

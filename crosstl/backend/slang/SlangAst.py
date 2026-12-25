@@ -149,6 +149,49 @@ class DeferNode(ASTNode):
         return f"DeferNode(body={self.body})"
 
 
+class ThrowNode(ASTNode):
+    """Node representing ``throw error;``."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def __repr__(self):
+        return f"ThrowNode(value={self.value})"
+
+
+class TryNode(ASTNode):
+    """Node representing ``try call(...)``, a call of a function that can throw."""
+
+    def __init__(self, call):
+        self.call = call
+
+    def __repr__(self):
+        return f"TryNode(call={self.call})"
+
+
+class CatchNode(ASTNode):
+    """Node representing one ``catch`` of a :class:`DoCatchNode`; without a type it takes every error."""
+
+    def __init__(self, error_type, name, body):
+        self.error_type = error_type
+        self.name = name
+        self.body = body
+
+    def __repr__(self):
+        return f"CatchNode(error_type={self.error_type}, name={self.name}, body={self.body})"
+
+
+class DoCatchNode(ASTNode):
+    """Node representing ``do { ... } catch (E e) { ... }``."""
+
+    def __init__(self, body, handlers):
+        self.body = body
+        self.handlers = handlers
+
+    def __repr__(self):
+        return f"DoCatchNode(body={self.body}, handlers={self.handlers})"
+
+
 class AssociatedTypeNode(ASTNode):
     """Node representing a Slang interface associated type requirement."""
 

@@ -1,0 +1,1 @@
+- Slang's `defer` statements also run at `break` and `continue`, and after a returned value is computed.
