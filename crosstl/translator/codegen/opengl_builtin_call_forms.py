@@ -17,6 +17,7 @@ from .extended_arithmetic_builtins import (
 from .generic_function_utils import (
     generate_static_generic_numeric_call,
 )
+from .glsl_device_memory import glsl_device_memory_call
 from .glsl_double_literals import binary64_constructor_argument
 from .glsl_invocation_reorder import generate_invocation_reorder_call
 from .glsl_tessellation_input_arrays import (
@@ -147,6 +148,9 @@ class OpenGLBuiltinCallFormMixin:
         if log10_call is not None:
             return log10_call
 
+        device_memory = glsl_device_memory_call(self, original_func_name, expr.args)
+        if device_memory is not None:
+            return device_memory
         metal_math_call = self.generate_glsl_metal_math_call(
             original_func_name, expr.args, call_node=expr
         )

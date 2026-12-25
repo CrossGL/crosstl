@@ -19,6 +19,7 @@ from ..ast import (
 )
 from ..refusals import DirectXRefusal
 from ..semantics.hub_types import is_pure_callee
+from ..semantics.raw_buffer_access import spells_buffer_pointer
 from ..validation import expression_debug_name
 from .array_utils import format_c_style_array_declaration
 from .directx_values import (
@@ -1164,6 +1165,8 @@ class DirectXTypedBufferAtomicMixin:
                         # The walk still checks receiver and argument effects.
                         continue
                 name = getattr(function, "name", function)
+                if spells_buffer_pointer(node):
+                    continue
                 definition = self.current_hlsl_available_functions.get(name)
                 if getattr(definition, "resource_aggregate_nonmutating", False):
                     # Lowering proves handle reads and private-value helpers.

@@ -29,6 +29,7 @@ from ..common_ast import (
     VariableNode,
 )
 from ..import_refusals import SlangImportRefused
+from .slang_pointers import converted_value, pointee
 
 __all__ = [
     "SLANG_MARKER_FUNCTIONS",
@@ -137,6 +138,8 @@ def crossgl_slang_cast_call(codegen, function_name, args, rendered_args):
     if match is None or len(args) != 1:
         return None
     kind, target_text = match.groups()
+    if pointee(target_text) or pointee(operand_type(codegen, args[0])):
+        return converted_value(codegen.map_type(target_text), rendered_args[0])
     target = slang_value_shape(target_text)
     source = slang_value_shape(operand_type(codegen, args[0]))
     value = rendered_args[0]

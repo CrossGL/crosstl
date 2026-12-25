@@ -21,6 +21,7 @@ from ..common_ast import (
 from ..import_refusals import DirectXImportRefused, ImportRefusalMixin
 from ..switch_scope_declarations import share_switch_declarations
 from .aggregate_casts import HLSLAggregateCastMixin
+from .buffer_pointers import pointer_read
 from .byte_address_structs import HLSLByteAddressStructMixin
 from .compute_quad_groups import compute_quad_group_layout
 from .converted_out_arguments import HLSLConvertedOutArgumentMixin
@@ -38,6 +39,7 @@ from .crossgl_codegen.value_types import ValueTypeMixin
 from .DirectxAst import *
 from .DirectxLexer import *
 from .DirectxParser import *
+from .expression_types import raw_buffer_load_type
 from .function_templates import (
     add_default_argument_overloads,
     specialization_identifier_renames,
@@ -559,8 +561,14 @@ class HLSLToCrossGLConverter(
         return self.format_attributes(normalized_attributes, indent)
 
     def function_call_value_raw_type(self, expr):
+        read = pointer_read(expr)
+        if read is not None:
+            return read[0]
         if not isinstance(expr.name, MemberAccessNode):
             if isinstance(expr.name, str):
+                loaded = raw_buffer_load_type(expr.name)
+                if loaded is not None:
+                    return loaded
                 deduced = template_call_result_raw_type(self, expr)
                 if deduced is not None:
                     return deduced

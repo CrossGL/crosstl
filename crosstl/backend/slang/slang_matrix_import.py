@@ -42,6 +42,7 @@ from ..DirectX.hlsl_matrix_import import (
 )
 from ..import_refusals import SlangImportRefused
 from ..matrix_component_writes import identifier_names, matrix_component_write
+from .slang_pointers import pointee
 
 _MATRIX_SCALARS = ("float", "half", "float16_t", "double", "int", "uint", "bool")
 _MATRIX_TYPE = re.compile(r"(float16_t|float|half|double|int|uint|bool)([1-4])x([1-4])")
@@ -308,7 +309,13 @@ class SlangMatrixImportMixin:
         if isinstance(expr, UnaryOpNode):
             if expr.op == "!":
                 return "bool", 0
-            return self.matrix_value_type(expr.operand)
+            typed = self.matrix_value_type(expr.operand)
+            if expr.op == "*" and typed is not None:
+                element = pointee(typed[0])
+                return None if element is None else (element, 0)
+            if expr.op == "&" and typed is not None:
+                return f"{typed[0]}*", typed[1]
+            return typed
         if isinstance(expr, TernaryOpNode):
             return self.matrix_value_type(expr.true_expr) or self.matrix_value_type(
                 expr.false_expr
@@ -327,6 +334,7 @@ class SlangMatrixImportMixin:
         owner = self.matrix_value_type(expr.object)
         if owner is None or owner[1]:
             return None
+        owner = pointee(owner[0]) or owner[0], 0
         member = expr.member
         shape = self.slang_matrix_shape(owner[0])
         if shape is not None:
@@ -349,6 +357,9 @@ class SlangMatrixImportMixin:
         vtype, rank = owner
         if rank:
             return vtype, rank - 1
+        element = pointee(vtype)
+        if element is not None:
+            return element, 0
         base = str(vtype).split("<", 1)[0].strip()
         if base in _BUFFER_ELEMENT_RESOURCES:
             args = self.generic_type_arguments(vtype)
@@ -527,8 +538,11 @@ class SlangMatrixImportMixin:
 
     def matrix_member_expression(self, expr, is_main):
         """Element swizzles ``m._mRC...`` and single-component swizzles ``m[i].x`` of a row."""
-        member = expr.member
-        shape = self.matrix_shape(expr.object)
+        member, value = expr.member, expr.object
+        typed = self.matrix_value_type(value)
+        if typed is not None and not typed[1] and pointee(typed[0]):
+            value = UnaryOpNode("*", value)
+        shape = self.matrix_shape(value)
         elements = self.matrix_element_members(member) if shape else None
         if elements:
             if any(row >= shape[1] or col >= shape[2] for row, col in elements):
@@ -536,7 +550,7 @@ class SlangMatrixImportMixin:
                     f"Slang matrix swizzle .{member} is outside "
                     f"{shape[0]}{shape[1]}x{shape[2]}"
                 )
-            rendered = self._postfix_operand(expr.object, is_main)
+            rendered = self._postfix_operand(value, is_main)
             parts = [f"{rendered}[{col}][{row}]" for row, col in elements]
             if len(parts) == 1:
                 return parts[0]

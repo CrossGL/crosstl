@@ -30,6 +30,7 @@ from ..metadata_preconditions import (
     validate_codegen_metadata_preconditions,
     with_metadata_precondition_header,
 )
+from ..semantics.buffer_references import is_buffer_reference
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..semantics.declared_types import declared_type_names
 from ..semantics.structured_buffer_counters import (
@@ -976,6 +977,12 @@ class OpenGLProgramStructureMixin:
                 }
             )
 
+        # Every reference type is declared ahead, so a structure that names one does not wait for its block.
+        references = {n.name for n in data_struct_nodes if is_buffer_reference(n)}
+        for entry in entries:
+            entry["dependencies"] = [
+                name for name in entry["dependencies"] if name not in references
+            ]
         code = buffer_reference_forward_declarations(self, data_struct_nodes)
         for entry in self.order_struct_declaration_entries(entries):
             code += entry["code"]
@@ -1131,11 +1138,19 @@ class OpenGLProgramStructureMixin:
                 )
         return code
 
+    def is_glsl_reference_type(self, type_value):
+        """Whether ``type_value`` names a buffer reference, the address of a block."""
+        return type_value is not None and is_buffer_reference(
+            self.glsl_struct_node(type_value)
+        )
+
     def default_value_expression_for_type(self, type_value):
         mapped_type = self.map_type(type_value)
         base_type, array_suffix = split_array_type_suffix(str(mapped_type or ""))
         if array_suffix:
             return None
+        if self.is_glsl_reference_type(base_type):
+            return f"{base_type}(uint64_t(0))"
 
         fields = self.default_value_struct_field_types(base_type)
         if fields is None:

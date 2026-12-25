@@ -21,6 +21,7 @@ from ..common_ast import (
     UnaryOpNode,
     VectorConstructorNode,
 )
+from .buffer_pointers import is_buffer_pointer, pointed_type
 from .DirectxAst import IntegerLiteral
 from .function_templates import split_templated_name
 
@@ -111,6 +112,12 @@ _ELEMENT_BUFFERS = frozenset(
 _ELEMENT_METHODS = frozenset(
     {"Load", "Consume", "Sample", "SampleLevel", "SampleBias", "SampleGrad"}
 )
+
+
+def raw_buffer_load_type(name):
+    """The type that ``vk::RawBufferLoad<T>`` reads, ``uint`` without ``T``; ``None`` for another function."""
+    match = re.fullmatch(r"vk::RawBufferLoad(?:\s*<\s*(.+?)\s*>)?", str(name))
+    return match and (match[1] or "uint")
 
 
 def numeric_shape(type_name):
@@ -294,6 +301,8 @@ class ExpressionTypes:
         found = self.program.function_result(name, arguments)
         if found is not None:
             return found
+        if raw_buffer_load_type(name) is not None:
+            return self._named(raw_buffer_load_type(name))
         if name in {"any", "all", "WaveIsFirstLane", "WaveActiveAnyTrue"}:
             return "bool", ()
         if name in {"sizeof", "WaveGetLaneIndex", "WaveGetLaneCount"}:
@@ -363,6 +372,8 @@ class ExpressionTypes:
         owner = self.value(callee.object, env)
         if owner is None:
             return None
+        if callee.member == "Get" and is_buffer_pointer(owner):
+            return self._named(pointed_type(owner))
         found = self.program.method_result(owner, callee.member, arguments)
         if found is not None:
             return found

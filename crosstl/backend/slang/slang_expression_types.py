@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from .slang_atomic_type_import import ATOMIC_METHODS, atomic_element
+from .slang_pointers import pointee
 from .slang_type_names import (
     array_element,
     literal_type,
@@ -101,11 +102,11 @@ class ExpressionTypes:
         return written
 
     def container_element(self, kind):
-        """``T`` for ``ConstantBuffer<T>``, whose members are reached without an index."""
+        """``T`` for ``ConstantBuffer<T>`` and ``T*``, whose members are reached without an index."""
         base, arguments = split_generic(kind)
         if arguments and _HOLDER.fullmatch(base):
-            return arguments[0]
-        return kind
+            return self.container_element(arguments[0])
+        return pointee(kind) or kind
 
     def type_of(self, node):
         if isinstance(node, str):
@@ -168,7 +169,7 @@ class ExpressionTypes:
         kind = self.type_of(node.array)
         if kind is None:
             return None
-        element = array_element(kind)
+        element = array_element(kind) or pointee(kind)
         if element is not None:
             return self.resolved(element)
         base, arguments = split_generic(kind)
@@ -324,6 +325,10 @@ class ExpressionTypes:
                 if parts:
                     return f"bool{parts[1]}"
             return "bool"
+        if node.op in ("+", "-"):
+            for kind in (left, right):
+                if pointee(kind):
+                    return kind
         if left is None or right is None:
             return None
         if left == right or node.op in ("<<", ">>"):
@@ -343,7 +348,12 @@ class ExpressionTypes:
         found = self._operator_type(node.op, [node.operand])
         if found is not None:
             return found
-        return "bool" if node.op == "!" else self.type_of(node.operand)
+        if node.op == "!":
+            return "bool"
+        kind = self.type_of(node.operand)
+        if node.op == "*":
+            return self.resolved(pointee(kind))
+        return f"{kind}*" if node.op == "&" and kind else kind
 
     def _choice_type(self, node):
         for value in (node.true_expr, node.false_expr):

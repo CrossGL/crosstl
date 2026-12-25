@@ -279,6 +279,8 @@ class OpenGLStructuredBufferMixin:
         array = zero_array_value(self, None, mapped_type)
         if array is not None:
             return array
+        if self.is_glsl_reference_type(mapped_type):
+            return f"{mapped_type}(uint64_t(0))"
         struct = self.glsl_struct_node(mapped_type)
         if struct is not None:
             member_values = []

@@ -10,6 +10,8 @@ from .slang_target_switch import TargetSwitchNode
 from .SlangAst import *
 from .SlangLexer import *
 
+_SIZED_SCALAR = re.compile(r"(?:u?int|float)(?:8|16|32|64)_t")
+
 
 class SlangParser:
     """Parse Slang tokens into the Slang backend AST."""
@@ -3685,6 +3687,7 @@ class SlangParser:
                         close_pos = self.skip_type_array_suffix_tokens(close_pos)
                 except SyntaxError:
                     return False
+                star_pos = close_pos
                 close_pos = self.skip_pointer_declarator_tokens(close_pos)
                 if (
                     close_pos >= len(self.tokens)
@@ -3694,7 +3697,11 @@ class SlangParser:
                 operand_pos = close_pos + 1
                 if operand_pos >= len(self.tokens):
                     return False
-                return self.is_cast_operand_start_token(self.tokens[operand_pos][0])
+                return self.is_cast_operand_start_token(
+                    self.tokens[operand_pos][0],
+                    names_type=close_pos > star_pos
+                    or bool(_SIZED_SCALAR.fullmatch(token_value)),
+                )
         elif token_type not in (
             self.DECLARATION_TYPE_TOKENS | self.RESOURCE_TYPE_TOKENS | {"VOID"}
         ):
@@ -3716,7 +3723,9 @@ class SlangParser:
         if operand_pos >= len(self.tokens):
             return False
 
-        return self.is_cast_operand_start_token(self.tokens[operand_pos][0])
+        return self.is_cast_operand_start_token(
+            self.tokens[operand_pos][0], names_type=True
+        )
 
     def declared_struct_names(self):
         """The names every ``struct`` in the source declares."""
@@ -3728,7 +3737,13 @@ class SlangParser:
             }
         return self._declared_struct_names
 
-    def is_cast_operand_start_token(self, token_type):
+    def is_cast_operand_start_token(self, token_type, names_type=False):
+        """Whether a cast's operand can start with the token; ``names_type`` when a value cannot stand before it.
+
+        ``(a) & b`` and ``(a) * b`` are binary operations unless ``a`` certainly names a type.
+        """
+        if names_type and token_type in {"BITWISE_AND", "MULTIPLY"}:
+            return True
         return token_type in {
             "IDENTIFIER",
             "NUMBER",

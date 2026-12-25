@@ -14,6 +14,8 @@ drops blocks that nothing uses.
 
 from __future__ import annotations
 
+import re
+
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name
@@ -26,6 +28,11 @@ __all__ = [
 
 _TARGETS = frozenset({"opengl", "glsl", "cgl", "crossgl"})
 _ADDRESS_TARGETS = frozenset({"vulkan", "spirv", "slang"})
+# GLSL output computes with 32-bit numbers for 8- and 16-bit ones, so a block that holds these is read by address.
+_NARROWED = frozenset({"opengl", "glsl"})
+_NARROW_TYPE = re.compile(
+    r"(?:min)?(?:u?int|float)(?:8|16|10|12)(?:_t)?\d?|[uif](?:8|16)(?:vec\d)?|half[\dx]*|u?short\d?|u?char\d?"
+)
 
 
 class BufferReferenceUnsupportedError(TranslationDiagnostic):
@@ -50,10 +57,33 @@ def is_buffer_reference(struct) -> bool:
     )
 
 
+def _holds_narrow(program) -> bool:
+    """Whether a block of a buffer reference holds an 8- or 16-bit number, at any depth of its structures."""
+    structs = {struct.name: struct for struct in program.structs}
+    waiting = [struct for struct in program.structs if is_buffer_reference(struct)]
+    seen = set()
+    while waiting:
+        struct = waiting.pop()
+        if struct.name in seen:
+            continue
+        seen.add(struct.name)
+        for node in struct.walk():
+            name = (
+                str(getattr(node, "name", "")) if isinstance(node, A.TypeNode) else ""
+            )
+            if _NARROW_TYPE.fullmatch(name):
+                return True
+            if name in structs:
+                waiting.append(structs[name])
+    return False
+
+
 def legalize_buffer_references(program, target) -> None:
     """Refuse the buffer references ``program`` uses for a ``target`` without them, and drop the unused ones."""
     target = str(target or "").lower()
-    if target in _TARGETS or not isinstance(program, A.ShaderNode):
+    if not isinstance(program, A.ShaderNode):
+        return
+    if target in _TARGETS and not (target in _NARROWED and _holds_narrow(program)):
         return
     names = {struct.name for struct in program.structs if is_buffer_reference(struct)}
     if not names:
@@ -74,7 +104,7 @@ def legalize_buffer_references(program, target) -> None:
         else:
             continue
         if name in names:
-            if target in _ADDRESS_TARGETS:
+            if target in _ADDRESS_TARGETS | _NARROWED:
                 from .device_addresses import lower_buffer_references
 
                 lower_buffer_references(program, target)

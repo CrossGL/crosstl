@@ -202,6 +202,9 @@ class _Layouts:
             matrix = int(node.cols), int(node.rows), element.bits
         if matrix is not None:
             return self.matrix(*matrix, rules, row_major)
+        if isinstance(self.structs.get(name), A.EnumNode):
+            underlying = self.structs[name].underlying_type
+            return self.of(underlying or A.PrimitiveType("int"), rules)
         if name in self.structs:
             return self.struct(name, rules)
         raise DeviceAddressError(
@@ -502,6 +505,13 @@ class _Lowering(ScopedWalker):
         layout = place.layout
         if layout.form != "value":
             return call(self.helper("load", place), [place.expression()])
+        if self.is_half(layout) and layout.lanes > 1:
+            return call(self.helper("load", place), [place.expression()])
+        if self.is_half(layout):
+            word = _Place(**{**vars(place), "layout": _value("u", 16, 1, "scalar")})
+            bits = call("uint", [self.access("load", word)])
+            value = A.MemberAccessNode(call("unpackHalf2x16", [bits]), "x")
+            return call(layout.text, [value])
         value = self.access("load", place)
         if layout.kind == "b":
             zero = call(layout.text, [A.LiteralNode(0, A.PrimitiveType("uint"))])
@@ -520,10 +530,22 @@ class _Lowering(ScopedWalker):
         if layout.form == "value" and place.lanes is None:
             type_ = _VECTORS["u" if layout.kind == "b" else layout.kind, layout.bits]
             text = type_[0] if layout.lanes == 1 else f"{type_[1]}{layout.lanes}"
+            if self.is_half(layout) and layout.lanes > 1:
+                return call(self.helper("store", place), [place.expression(), value])
+            if self.is_half(layout):
+                zero = A.LiteralNode(0.0, A.PrimitiveType("float"))
+                pair = call("vec2", [call("float", [value]), zero])
+                word = _Place(**{**vars(place), "layout": _value("u", 16, 1, "scalar")})
+                bits = call(word.layout.text, [call("packHalf2x16", [pair])])
+                return self.access("store", word, bits)
             if node is not None or layout.kind == "b":
                 value = call(text, [value])
             return self.access("store", place, value)
         return call(self.helper("store", place), [place.expression(), value])
+
+    def is_half(self, layout):
+        """Whether the value is read and written as its bits, since SPIR-V output has no 16-bit float type."""
+        return self.target != "slang" and (layout.kind, layout.bits) == ("f", 16)
 
     def helper(self, verb, place):
         """The function that reads or writes a matrix, a structure or a swizzle at an address."""
@@ -610,6 +632,9 @@ class _Lowering(ScopedWalker):
         elif layout.form == "matrix":
             for column in range(layout.count):
                 part(layout.element, column * layout.stride, indexed(value, column))
+        elif self.is_half(layout) and layout.lanes > 1:
+            for lane in range(layout.lanes):
+                part(layout.element, lane * layout.stride, indexed(value, lane))
         elif verb == "load":
             place.address = clone(place.address)
             assignment = A.AssignmentNode(value, self.load(place))
@@ -637,12 +662,48 @@ class _Lowering(ScopedWalker):
         elif isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
             written = node.operand
         if written is not None and self.place(clone(written)) is not None:
-            self.refuse("the value of an assignment through a buffer reference", node)
+            return self.written_value(node, written)
         if isinstance(node, A.FunctionCallNode):
             return self.call(node)
         for field, key in child_slot_list(node):
             set_child(node, field, key, self.value(get_child(node, field, key)))
         return node
+
+    def written_value(self, node, target):
+        """An assignment, an increment or a decrement through a reference whose value is used, as a call."""
+        place = self.place(target)
+        if place.layout.form != "value" or place.lanes is not None:
+            self.refuse("the value of an assignment through a buffer reference", node)
+        value, name = None, "assigned"
+        if isinstance(node, A.AssignmentNode):
+            value = self.value(node.value)
+            operator = node.operator[:-1]
+        else:
+            operator = node.operator[0]
+            value = call(place.layout.text, [A.LiteralNode(1, A.PrimitiveType("int"))])
+            name = "stepped" if node.is_postfix else name
+        if operator:
+            self.check_repeatable(place, node)
+            value = A.BinaryOpNode(self.load(place), operator, value)
+        arguments = [value]
+        if name == "stepped":
+            arguments.append(self.load(place))
+        text = place.layout.text
+        alignment = math.gcd(place.alignment, place.offset)
+        name = f"{_HELPER}{name}_{place.block.name}_{text}_{alignment}"
+        if name not in self.helpers:
+            old = f", {text} old" if len(arguments) == 2 else ""
+            result = "old" if old else "value"
+            function = parse_helper_function(
+                f"{text} {name}(uint64_t address, {text} value{old}) {{ return {result}; }}"
+            )
+            base = _Place(
+                place.block, A.IdentifierNode("address"), place.layout, alignment
+            )
+            stored = self.store(base, A.IdentifierNode("value"), node)
+            function.body.statements.insert(0, A.ExpressionStatementNode(stored))
+            self.helpers[name] = function
+        return call(name, [place.expression(), *arguments])
 
     def stepped_reference(self, node):
         """``reference + n``, ``reference - n`` and ``reference[n]`` as an address, or ``None``."""
@@ -662,17 +723,27 @@ class _Lowering(ScopedWalker):
 
     def call(self, node):
         name, arguments = call_name(node), list(node.arguments or [])
+        if name == "atomicCompareExchange" and len(arguments) == 3:
+            name = "atomicCompSwap"  # .atomic_forms renames the others later
+        if name == "atomicLoad" and len(arguments) == 1:
+            if self.place(clone(arguments[0])) is not None:
+                name = "atomicOr"
+                arguments.append(A.LiteralNode(0, A.PrimitiveType("int")))
+        elif name == "atomicStore" and len(arguments) == 2:
+            if self.place(clone(arguments[0])) is not None:
+                name = "atomicExchange"
         if name in _ATOMICS and arguments:
             place = self.place(arguments[0])
             if place is not None:
                 return self.atomic(name, place, arguments[1:], node)
         written = self.written_positions(name, len(arguments))
-        for position, argument in enumerate(arguments):
-            if position in written and self.place(clone(argument)) is not None:
-                self.refuse(
-                    "memory behind a buffer reference passed to an 'out' or 'inout' parameter",
-                    node,
-                )
+        places = {
+            position: self.place(arguments[position])
+            for position in written
+            if self.place(clone(arguments[position])) is not None
+        }
+        if places:
+            return self.copied_call(node, name, arguments, places)
         referred = len(arguments) == 1 and self.reference(arguments[0]) is not None
         operand = self.scope.infer(arguments[0]) if arguments and not referred else None
         if arguments:
@@ -684,6 +755,72 @@ class _Lowering(ScopedWalker):
         if referred and name in ("uvec2", "uint2"):
             return call(self.word_helper("to"), node.arguments)
         return node
+
+    def copied_call(self, node, name, arguments, places):
+        """A call that passes memory behind a reference to ``out`` and ``inout`` parameters.
+
+        A function of its own reads the memory, makes the call with a variable and writes the variable back.
+        """
+        functions = [
+            function
+            for function in self.functions.get(name, ())
+            if len(function.parameters) == len(arguments)
+        ]
+        if len(functions) != 1:
+            self.refuse(
+                "memory behind a buffer reference passed to an 'out' or 'inout' parameter of an overloaded function",
+                node,
+            )
+        called = functions[0]
+        helper = parse_helper_function("void unnamed() { }")
+        helper.return_type = clone(called.return_type)
+        body, after, passed = [], [], []
+        suffix = ""
+        for position, parameter in enumerate(called.parameters):
+            own = clone(parameter)
+            own.name = f"cgl_{position}"
+            passed.append(A.IdentifierNode(own.name))
+            place = places.get(position)
+            if place is None:
+                helper.parameters.append(own)
+                arguments[position] = self.value(arguments[position])
+                continue
+            alignment = math.gcd(place.alignment, place.offset)
+            suffix += f"_{position}_{place.block.name}_{alignment}"
+            if place.layout.form == "column" or place.layout.row_major:
+                suffix += f"_every_{place.layout.stride}"
+            if place.lanes is not None:
+                suffix += "_" + "".join("xyzw"[lane] for lane in place.lanes)
+            arguments[position] = place.expression()
+            address = A.IdentifierNode(f"{own.name}_address")
+            own.qualifiers = []
+            own.param_type = A.NamedType(_ADDRESS)
+            own.name = address.name
+            helper.parameters.append(own)
+            base = _Place(place.block, address, place.layout, alignment, 0, place.lanes)
+            qualifiers = {str(q).lower() for q in parameter.qualifiers or []}
+            body.append(
+                A.VariableNode(
+                    passed[-1].name,
+                    clone(parameter.param_type),
+                    initial_value=None if "out" in qualifiers else self.load(base),
+                )
+            )
+            after.append(
+                A.ExpressionStatementNode(self.store(base, clone(passed[-1]), node))
+            )
+        helper.name = f"{_HELPER}copied_{name}{suffix}"
+        made = call(name, passed)
+        if getattr(called.return_type, "name", None) == "void":
+            body += [A.ExpressionStatementNode(made), *after]
+        else:
+            result = A.VariableNode(
+                "cgl_result", clone(called.return_type), initial_value=made
+            )
+            body += [result, *after, A.ReturnNode(A.IdentifierNode("cgl_result"))]
+        helper.body.statements[:] = body
+        self.helpers.setdefault(helper.name, helper)
+        return call(helper.name, arguments)
 
     def word_helper(self, direction):
         """The function that makes an address from two words, or two words from an address."""

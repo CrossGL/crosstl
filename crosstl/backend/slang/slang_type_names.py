@@ -270,6 +270,8 @@ def unify(pattern, actual, names, found: dict[str, str]) -> bool:
         return found.setdefault(pattern, actual) == actual
     if pattern == actual:
         return True
+    if pattern.endswith("*") and actual.endswith("*"):
+        return unify(pattern[:-1], actual[:-1], names, found)
     pattern_element, actual_element = array_element(pattern), array_element(actual)
     if pattern_element and actual_element:
         return unify(pattern_element, actual_element, names, found) and unify(

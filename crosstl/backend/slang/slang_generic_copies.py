@@ -17,6 +17,7 @@ from .slang_object_nodes import (
 from .slang_object_values import (
     OPTIONAL,
 )
+from .slang_pointers import pointee, pointer_text
 from .slang_type_names import (
     evaluated,
     literal_type,
@@ -100,6 +101,9 @@ class GenericCopies:
         """``name`` with every generic structure of the module replaced by its concrete copy."""
         if not isinstance(name, str):
             return name
+        element = pointee(name)
+        if element is not None:
+            return f"{self.lower_type(element)}*"
         member = _MEMBER_TYPE.fullmatch(name.strip())
         if member is not None:
             # ``T.Element`` once ``T`` is a structure of the module.
@@ -271,7 +275,12 @@ class GenericCopies:
                 # A generic argument decides the assertion.
                 wanted.add("static_assert")
             function.needs_copies = any(
-                name in self.interfaces for name in bounds
+                name in self.interfaces or pointee(name)
+                for name in (
+                    *bounds,
+                    function.return_type,
+                    *(str(item.vtype) for item in function.params),
+                )
             ) or any(
                 word in wanted
                 for text in texts(
@@ -327,7 +336,12 @@ class GenericCopies:
             if actual is None:
                 continue
             wanted = self.generic_member_type(parameter)
-            unify(wanted, self.generic_spelling(actual, wanted), names, found)
+            unify(
+                pointer_text(wanted),
+                self.generic_spelling(actual, wanted),
+                names,
+                found,
+            )
         for parameter in parameters:
             if parameter.name not in found and parameter.default is not None:
                 found[parameter.name] = substitute(parameter.default, found)

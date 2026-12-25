@@ -49,6 +49,7 @@ from .slang_object_structures import StructureImport
 from .slang_object_values import (
     ValueImport,
 )
+from .slang_pointers import pointee
 from .slang_type_names import (
     array_element,
     array_length,
@@ -102,6 +103,9 @@ _UNARY_OPERATORS = {"-": "negate", "+": "plus", "!": "not", "~": "invert"}
 _SCALAR = re.compile(
     r"bool|half|float|double|int|uint|(?:u?int|float|bfloat)(?:8|16|32|64)_t|size_t|usize_t"
 )
+
+
+_POINTER = re.compile(r"\w>?\s*\*+$|\bPtr<")
 
 
 def import_objects(ast) -> None:
@@ -171,6 +175,8 @@ def _uses_objects(ast) -> bool:
     if uses_interface_values(ast, declarations):
         return True
     found = set(texts(declarations, set()))
+    if any(_POINTER.search(text) for text in found):
+        return True
     if any(
         getattr(function, "generic_parameters", None)
         and "static_assert" in set(texts(function.body, set()))
@@ -586,11 +592,13 @@ class _Importer(
             found = self.declare_accessors(self.receiver).get(node.name)
             return (reference("this"), found, []) if found else None
         if isinstance(node, MemberAccessNode):
-            struct = self.struct_of(self.container_element(self.type_of(node.object)))
+            kind = self.type_of(node.object)
+            struct = self.struct_of(self.container_element(kind))
             if struct is None:
                 return None
             found = self.declare_accessors(struct).get(node.member)
-            return (node.object, found, []) if found else None
+            owner = UnaryOpNode("*", node.object) if pointee(kind) else node.object
+            return (owner, found, []) if found else None
         if isinstance(node, ArrayAccessNode):
             struct = self.struct_of(self.type_of(node.array))
             if struct is None:
@@ -914,6 +922,8 @@ class _Importer(
             if type_name:
                 return FunctionCallNode(f"{type_name}::{node.method}", node.args)
             node.object = self.expression(node.object)
+            if pointee(kind):
+                node.object = UnaryOpNode("*", node.object)
             return node
         free = self.builtin_methods.get((kind or node_name(node.object), method))
         if free is not None:

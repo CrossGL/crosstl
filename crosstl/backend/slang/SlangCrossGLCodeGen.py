@@ -41,6 +41,12 @@ from .slang_parameter_bindings import (
     VULKAN_SLOT_ATTRIBUTE,
     bind_parameters_in_order,
 )
+from .slang_pointers import (
+    converted_value,
+    is_pointer_type,
+    pointee,
+    pointer_to,
+)
 from .slang_rasterizer_ordered_import import (
     import_rasterizer_ordered_views,
     is_rasterizer_ordered_declaration,
@@ -2757,7 +2763,7 @@ class SlangToCrossGLConverter(
                 self.refuse_array_cast(expr)
                 # `(float4[2])0` keeps its array suffix after the mapped element type.
                 return f"{self.map_type(base_type)}[{array_suffix}({value})"
-            return f"{self.map_type(expr.target_type)}({value})"
+            return converted_value(self.map_type(expr.target_type), value)
         elif isinstance(expr, UnaryOpNode):
             self.refuse_matrix_row_update(expr)
             if expr.op in {
@@ -2782,11 +2788,17 @@ class SlangToCrossGLConverter(
                 return f"++{operand}"
             if expr.op == "PRE_DECREMENT":
                 return f"--{operand}"
-            return self.narrow_unary_result(expr, f"{expr.op}{operand}")
+            gap = " " if operand.startswith(expr.op) else ""
+            return self.narrow_unary_result(expr, f"{expr.op}{gap}{operand}")
         elif isinstance(expr, FunctionCallNode):
             function_name, is_hlsl_namespace_builtin = (
                 self.canonical_function_call_name(expr.name)
             )
+            if function_name not in self.user_function_names:
+                function_name = sized_vector_names(function_name)
+            if is_pointer_type(function_name) and len(expr.args) == 1:
+                value = self.generate_expression(expr.args[0], is_main)
+                return converted_value(self.map_type(function_name), value)
             matrix_value = self.matrix_constructor_expression(
                 function_name, expr.args, is_main
             )
@@ -2910,6 +2922,8 @@ class SlangToCrossGLConverter(
             return f"{name}({args})"
         elif isinstance(expr, MethodCallNode):
             obj = self.generate_expression(expr.object, is_main)
+            if obj.startswith("*"):
+                obj = f"({obj})"
             image_call = self.generate_storage_image_method_call(expr, obj, is_main)
             if image_call is not None:
                 return image_call
@@ -2976,7 +2990,7 @@ class SlangToCrossGLConverter(
             texel = texel_subscript(self, expr, is_main)
             if texel is not None:
                 return texel
-            array = self.generate_expression(expr.array, is_main)
+            array = self._postfix_operand(expr.array, is_main)
             index = self.generate_subscript_index(expr.index, is_main)
             return f"{array}[{index}]"
         elif isinstance(expr, TernaryOpNode):
@@ -3101,50 +3115,49 @@ class SlangToCrossGLConverter(
         """Map a Slang type name to the closest CrossGL type name."""
         if slang_type:
             slang_type = slang_type.strip()
-            pointer_suffix = ""
-            while slang_type.endswith("*"):
-                pointer_suffix += "*"
-                slang_type = slang_type[:-1].strip()
+            element = pointee(slang_type)
+            if element is not None:
+                return pointer_to(self.map_type(element))
             differential_type = self.map_associated_differential_type(slang_type)
             if differential_type:
-                return f"{differential_type}{pointer_suffix}"
+                return differential_type
             matrix_type = self.map_slang_matrix_type(slang_type)
             if matrix_type:
-                return f"{matrix_type}{pointer_suffix}"
+                return matrix_type
             if not slang_type.startswith("vector<"):
                 slang_type = sized_vector_names(slang_type)
             generic_vector_or_matrix = self.map_generic_vector_or_matrix_type(
                 slang_type
             )
             if generic_vector_or_matrix:
-                return f"{generic_vector_or_matrix}{pointer_suffix}"
+                return generic_vector_or_matrix
             self._check_unresolvable_generic_vector_or_matrix(slang_type)
             base_type = slang_type.split("<", 1)[0].strip()
             pointer_buffer_type = self.map_pointer_element_buffer_type(
                 slang_type, base_type
             )
             if pointer_buffer_type:
-                return f"{pointer_buffer_type}{pointer_suffix}"
+                return pointer_buffer_type
             packed_buffer_type = self.map_packed_element_buffer_type(
                 slang_type, base_type
             )
             if packed_buffer_type:
-                return f"{packed_buffer_type}{pointer_suffix}"
+                return packed_buffer_type
             storage_image_type = self.map_integer_storage_image_type(
                 slang_type, base_type
             )
             if storage_image_type:
-                return f"{storage_image_type}{pointer_suffix}"
+                return storage_image_type
             texture_type = sampled_texture_type(self, slang_type, base_type)
             if texture_type:
-                return f"{texture_type}{pointer_suffix}"
+                return texture_type
             mapped_type = self.type_map.get(
                 slang_type, self.type_map.get(base_type, slang_type)
             )
             mapped_type = self.sanitize_generic_type_expression_arguments(mapped_type)
             mapped_type = self.rename_struct_types(mapped_type)
             mapped_type = self.map_matrix_elements(mapped_type)
-            return f"{mapped_type}{pointer_suffix}"
+            return mapped_type
         return slang_type
 
     def sanitize_generic_type_expression_arguments(self, type_name):

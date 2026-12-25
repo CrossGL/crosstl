@@ -55,13 +55,18 @@ def call_spirv_device_memory(codegen, name, args):
             reason="device-memory-type",
         )
     value_type = codegen.map_crossgl_type(type_name)
-    width = re.fullmatch(r"[iu](?:nt)?(8|16)(?:vec[234])?|uint(8|16)", type_name)
+    stored_type = value_type
+    width = re.fullmatch(r"u?i(?:nt)?(8|16)(?:_t)?|[iu](8|16)vec([234])", type_name)
     if width is not None:
-        codegen.require_capability(_NARROW[width[1] or width[2]])
-        codegen.require_extension(f"SPV_KHR_{width[1] or width[2]}bit_storage")
+        bits = width[1] or width[2]
+        codegen.require_capability(_NARROW[bits])
+        codegen.require_extension(f"SPV_KHR_{bits}bit_storage")
+        stored_type = codegen.register_primitive_type(f"stored_u{bits}")
+        if width[3]:
+            stored_type = codegen.register_vector_type(stored_type, int(width[3]))
     codegen.require_capability(_CAPABILITY)
     codegen.require_extension("SPV_KHR_physical_storage_buffer")
-    pointer_type = codegen.register_pointer_type(value_type, "PhysicalStorageBuffer")
+    pointer_type = codegen.register_pointer_type(stored_type, "PhysicalStorageBuffer")
     address = codegen.convert_value_to_type(
         args[0], codegen.register_primitive_type("uint64_t")
     )
@@ -72,11 +77,24 @@ def call_spirv_device_memory(codegen, name, args):
     operands = f"{'Volatile|' if match['volatile'] else ''}Aligned {codegen.constant_values_by_id[args[1].id]}"
     if verb == "store":
         value = codegen.convert_value_to_type(args[2], value_type)
+        if width is not None:
+            value = _converted(codegen, "OpUConvert", stored_type, value)
         codegen.emit(f"OpStore %{pointer} %{value.id} {operands}")
         return codegen.register_constant(0, codegen.register_primitive_type("int"))
     result = codegen.get_id()
-    codegen.emit(f"%{result} = OpLoad %{value_type.id} %{pointer} {operands}")
+    codegen.emit(f"%{result} = OpLoad %{stored_type.id} %{pointer} {operands}")
+    if width is not None:
+        opcode = "OpUConvert" if type_name.startswith("u") else "OpSConvert"
+        loaded = type(value_type)(result, stored_type.type)
+        return _converted(codegen, opcode, value_type, loaded)
     return type(value_type)(result, value_type.type)
+
+
+def _converted(codegen, opcode, result_type, value):
+    """``value`` between the 32-bit type SPIR-V output computes with and the 8- or 16-bit type of its memory."""
+    result = codegen.get_id()
+    codegen.emit(f"%{result} = {opcode} %{result_type.id} %{value.id}")
+    return type(result_type)(result, result_type.type)
 
 
 def _atomic(codegen, verb, value_type, type_name, pointer, operands):
