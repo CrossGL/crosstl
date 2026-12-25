@@ -818,7 +818,7 @@ class TypeReader:
                 return None if inner is None else f"{inner} *"
             if node.op == "!":
                 return "bool"
-            if str(node.op).startswith(("++", "--")):
+            if "++" in str(node.op) or "--" in str(node.op):
                 return inner
             return (
                 (promoted_type(inner) or inner) if node.op in ("-", "+", "~") else None

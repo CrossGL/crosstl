@@ -51,6 +51,7 @@ from ..common_ast import (
 )
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default
+from .record_ranges import lower_record_ranges, returns_pointer
 from .record_types import (
     RecordTypes,
     best_overload,
@@ -144,6 +145,7 @@ def lower_record_operators(
     ``builtin`` names the structures that the importer reads as CrossGL's own types, such as the matrices CrossTL writes.
     ``derived`` gives the bases of the structures that had some, whose objects no longer contain one of the base.
     """
+    lower_record_ranges(program)
     structs = getattr(program, "structs", None) or []
     for struct in reversed(structs):
         friends = getattr(struct, "friends", None)
@@ -1101,7 +1103,13 @@ class _Operators:
             if place is not None:
                 self.changed = True
                 return place
-        elif not self.has_twins(owner, name):
+        elif returns_pointer(function):
+            # ``a.data()`` with ``return items;``: a pointer into the storage of ``a``, not of a copy.
+            place = self.place(function, owner, [receiver, *arguments])
+            if place is not None:
+                self.changed = True
+                return place
+        if not _returns_reference(function) and not self.has_twins(owner, name):
             self.check_receiver(function, owner, [receiver, *arguments])
             self.enqueue(function, owner)
             return node

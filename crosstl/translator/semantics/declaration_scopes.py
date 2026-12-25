@@ -172,6 +172,10 @@ class ScopedRenamer:
         else:
             renames.pop(node.name, None)
 
+    def binding(self, node, scope):
+        """The loop ``node`` declares its binding in ``scope``, which hides an outer variable of that name."""
+        scope.pop(node.pattern, None)
+
     def visit(self, node, renames):
         if isinstance(node, list):
             for item in node:
@@ -199,6 +203,12 @@ class ScopedRenamer:
             for field in ("condition", "update", "body"):
                 self.visit(getattr(node, field, None), scope)
             return
+        if isinstance(node, A.ForInNode):
+            self.visit(node.iterable, renames)
+            scope = dict(renames)
+            self.binding(node, scope)
+            self.visit(node.body, scope)
+            return
         for child in _children(node):
             if isinstance(child, list):
                 if any(isinstance(c, A.VariableNode) for c in child):
@@ -216,20 +226,14 @@ def separate_local_names(program, source, target) -> None:
         separate_pointer_names(program, _is_pointer_or_buffer)
 
 
-class _BindingRenamer(ScopedRenamer):
+class BindingRenamer(ScopedRenamer):
     """Renames the bindings of ``for ... in`` loops as well as variables."""
 
-    def visit(self, node, renames):
-        if not isinstance(node, A.ForInNode):
-            super().visit(node, renames)
-            return
-        self.visit(node.iterable, renames)
-        scope = dict(renames)
+    def binding(self, node, scope):
         if self.is_renamed(A.VariableNode(node.pattern, node.binding_type)):
             scope[node.pattern] = node.pattern = self.fresh(node.pattern)
         else:
             scope.pop(node.pattern, None)
-        self.visit(node.body, scope)
 
 
 class FreshNames:
@@ -247,7 +251,7 @@ class FreshNames:
 
     def hide(self, block, *names):
         """Rename the declarations of ``names`` under ``block``, so that each read of one there is of the outer."""
-        renamer = _BindingRenamer(self.taken, lambda node: node.name in names)
+        renamer = BindingRenamer(self.taken, lambda node: node.name in names)
         renamer.statements(block.statements, {})
 
 

@@ -49,6 +49,7 @@ from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
 from .float_atomics import floats_need_words
 from .hub_types import call_name, element_type_node, iter_structs, type_from_node
+from .member_array_pointers import moves_through_members
 from .memory_places import (
     INDEX,
     MEMBER,
@@ -113,6 +114,8 @@ _NATIVE_POINTERS = frozenset({"wgsl"})
 # when the program asks for it or has one that the generator would read at other bytes (:func:`_misread`).
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
 _ON_REQUEST = frozenset({"directx"}) | _GLSL_TARGETS
+# Their generators keep a pointer into a local array as an index beside the name of the array.
+_ONE_OBJECT_NAMES = frozenset({"directx", "vulkan", "spirv"})
 _OWN_REFUSALS = frozenset({"mojo", "opencl"})
 _VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _OWN_REFUSALS | _ON_REQUEST
 _VIEW_TARGETS = frozenset({"rust", "slang", "wgsl"}) | _VIEWS_ONLY
@@ -1909,6 +1912,9 @@ def lower_memory_pointers(program, target, source="") -> None:
     lost = _lost_reference(program, target) if views_only else None
     opened = _opened_unions(program)
     asked = program.annotations.get(WORD_VIEWS)
+    walks = not asked and target in _ONE_OBJECT_NAMES and moves_through_members(program)
+    if walks:
+        asked = program.annotations[WORD_VIEWS] = True
     if not asked and not any(_is_view(node) for node in program.walk()):
         pointers = _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
@@ -1944,6 +1950,8 @@ def lower_memory_pointers(program, target, source="") -> None:
     lowered = lowered_program(copy.deepcopy(program), target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
+    elif walks and target == "directx":
+        program.annotations[WORD_VIEWS] = False  # Its generator writes some of them.
     elif program.annotations.get(WORD_VIEWS) is False:
         return  # The generator has its own refusal.
     elif misread is not None:

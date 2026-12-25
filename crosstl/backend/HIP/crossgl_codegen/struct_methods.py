@@ -28,6 +28,7 @@ import re
 
 from ...CUDA.record_bases import flatten_base_structures
 from ...CUDA.record_operators import lower_record_operators
+from ...CUDA.record_types import walk
 from ...CUDA.struct_methods import StructMethodDialect, lower_struct_methods
 from ..HipAst import (
     ASTNode,
@@ -36,6 +37,7 @@ from ..HipAst import (
     FunctionNode,
     HipBuiltinNode,
     KernelNode,
+    RangeForNode,
     StructNode,
     TypeAliasNode,
     VariableNode,
@@ -201,7 +203,8 @@ def lower_hip_struct_methods(program, refuse, builtin=()):
         for statement in statements
         if isinstance(statement, StructNode)
     )
-    if not method_names and not operators:
+    loops = any(isinstance(node, RangeForNode) for node in walk(statements))
+    if not method_names and not operators and not loops:
         return
     records, function_count = [], 0
     for statement in statements:
