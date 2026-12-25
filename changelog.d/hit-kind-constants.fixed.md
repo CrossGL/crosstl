@@ -1,1 +1,0 @@
-- HLSL's `HIT_KIND_TRIANGLE_FRONT_FACE` and `HIT_KIND_TRIANGLE_BACK_FACE` are no longer refused as undeclared.

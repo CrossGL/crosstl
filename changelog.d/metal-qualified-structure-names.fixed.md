@@ -1,1 +1,0 @@
-- `Sampler<float, lib::Source>` and `Sampler<float, Source>` are one type in Metal input where both name the structure `lib::Source`, and a type that an alias names inside a nested namespace (`detail::Math<T>::type`) is found where the alias is used outside it.

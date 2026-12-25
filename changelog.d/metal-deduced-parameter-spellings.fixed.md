@@ -1,1 +1,0 @@
-Metal template functions called with a texture whose access is only spelled on one side, or with a number that converts to a parameter named by a `typedef`, are now specialized, as are templates that arrive through `#import`.

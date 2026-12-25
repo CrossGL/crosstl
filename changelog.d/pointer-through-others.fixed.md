@@ -1,1 +1,0 @@
-A pointer that takes a buffer through two others, as in `a = rest; b = a + n; c = b + m;`, no longer reads the wrong buffer. This gave wrong values in llama.cpp's attention kernels whenever the cache length is not a multiple of 32 and there is a mask. HLSL and GLSL output now also translate a kernel that assigns one buffer argument to another inside a loop or condition.
