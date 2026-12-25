@@ -23,6 +23,10 @@ class _Checker(WarpLegalizer):
             and node.get_annotation(UNPROVEN_BARRIER) is not None
         )
 
+    def combines(self, node):
+        """The votes and reductions are written out already."""
+        return False
+
     def _refuse_inside(self, function, where):
         """The barriers of a function that is not an entry point follow the entry's that call it."""
 

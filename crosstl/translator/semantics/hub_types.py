@@ -396,6 +396,10 @@ _WAVE_OPERATIONS_OF_THEIR_VALUE = frozenset(
     "WaveShuffleAndFillUp QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
 )
 
+# CUDA's warp functions that give another lane's value, their second argument.
+_WARP_MOVES = frozenset(
+    {"__shfl_sync", "__shfl_up_sync", "__shfl_down_sync", "__shfl_xor_sync"}
+)
 _WAVE_RESULTS = {
     "WaveActiveBallot": HubType("u", 32, 4),
     "WaveActiveCountBits": HubType("u", 32, 1),
@@ -734,6 +738,8 @@ class TypeScope:
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
             return result
+        if name in _WARP_MOVES and name not in self.functions and len(arguments) > 1:
+            return self.infer(arguments[1])
         if name in _C_FLOAT_FUNCTIONS and name not in self.functions and arguments:
             result = first
             for argument in arguments[1:]:

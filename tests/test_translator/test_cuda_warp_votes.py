@@ -150,20 +150,20 @@ def test_syncwarp_is_a_workgroup_barrier_at_uniform_points(tmp_path):
 
 
 def test_a_vote_result_is_not_workgroup_uniform(tmp_path):
-    # The two warps of 48 invocations see different ballots (32 and 16 lanes), so a shuffle under it may be reached
-    # by one warp only.
+    # The two warps of 48 invocations see different ballots (32 and 16 lanes), so a shuffle in a loop that depends on
+    # it may run more often for one warp.
     body = """
             uint bits = __ballot_sync(0xFFFFFFFF, count > 0);
-            if (bits == 4294967295u) { v = __shfl_sync(0xFFFFFFFF, v, 0); }
+            while (bits > 4294967290u) { bits -= 1u; v = __shfl_sync(0xFFFFFFFF, v, 0); }
 """
     assert refusal(tmp_path, program(body, 48)) == "non-uniform-control-flow"
 
 
 def test_syncwarp_requires_uniform_control_flow_for_every_warp_intrinsic(tmp_path):
     # CUDA lets a warp's lanes meet at different __syncwarp calls, which no workgroup barrier can express.
-    body = "if (v > 0) { v = __any_sync(0xFFFFFFFF, v > 3); } __syncwarp();"
+    body = "while (v > 0) { v = __any_sync(0xFFFFFFFF, v > 3); } __syncwarp();"
     assert refusal(tmp_path, program(body)) == "non-uniform-control-flow"
-    without = "if (v > 0) { v = __any_sync(0xFFFFFFFF, v > 3); }"
+    without = "while (v > 0) { v = __any_sync(0xFFFFFFFF, v > 3); }"
     assert "cgl_warp_exchange_0" in translate(tmp_path, program(without), "metal")
 
 

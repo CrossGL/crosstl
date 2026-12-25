@@ -59,6 +59,7 @@ from .hub_types import (
     is_pure_callee,
     iter_functions,
     type_from_name,
+    type_from_node,
 )
 from .local_bindings import local_bindings
 from .rewrite import (
@@ -70,7 +71,7 @@ from .rewrite import (
     is_pure,
     set_child,
 )
-from .warp_exits import returns_before
+from .warp_exits import divided_branches, returns_before
 from .warp_helpers import inline_warp_helpers, refuse_returning_warp_helpers
 
 __all__ = [
@@ -249,6 +250,9 @@ def _off_path_pure(node, ids):
 def _value_type(node):
     """A scalar or vector numeric ``TypeNode`` the exchange array can hold, or ``None``."""
     element = node.element_type if isinstance(node, A.VectorType) else node
+    if str(getattr(element, "name", "")) == "bfloat16":
+        # A shuffle only moves it, so the exchange holds it like any other type.
+        return node
     if not isinstance(element, A.PrimitiveType):
         return None
     hub = type_from_name(element.name)
@@ -354,6 +358,7 @@ class WarpLegalizer:
             self.scope.declare(constant.name, constant.const_type)
             self.uniform_globals.add(constant.name)
         self._declare_globals(getattr(self.program, "global_variables", None) or [])
+        self._declare_blocks(getattr(self.program, "cbuffers", None) or [])
         reached = _reached_functions(self.program, self.selected)
         for function in getattr(self.program, "functions", None) or []:
             if is_compute_function_entry(function) and self.mentions(function):
@@ -387,6 +392,11 @@ class WarpLegalizer:
             self.scope.declare(variable.name, variable.var_type)
             if set(variable.qualifiers or []) & _UNIFORM_QUALIFIERS:
                 self.uniform_globals.add(variable.name)
+
+    def _declare_blocks(self, blocks):
+        for block in blocks:
+            self.scope.declare_cbuffer(block)
+            self.uniform_globals.update(m.name for m in block.members or [])
 
     def _refuse_inside(self, function, where):
         if isinstance(function, A.FunctionNode) and self.mentions(function):
@@ -429,7 +439,8 @@ class WarpLegalizer:
         # lets the lanes of one warp meet at different __syncwarp calls (PTX bar.warp.sync, sm_70 and later), so an
         # entry that calls it needs uniform control flow at every warp intrinsic too.
         self.strict = (
-            self.target == "wgsl"
+            self.is_final  # Only a barrier that has to be proved is marked.
+            or self.target == "wgsl"
             or self.lanes > WARP_SIZE
             or any(
                 isinstance(node, A.FunctionCallNode) and call_name(node) == SYNCWARP
@@ -439,8 +450,14 @@ class WarpLegalizer:
         self.exchanges, self.declarations = {}, []
         self.scope.push()
         self._declare_globals(getattr(stage, "local_variables", None) or [])
+        self._declare_blocks(getattr(stage, "local_cbuffers", None) or [])
         for parameter in entry.parameters or []:
-            self.scope.declare(parameter.name, getattr(parameter, "param_type", None))
+            declared = getattr(parameter, "param_type", None)
+            self.scope.declare(parameter.name, declared)
+            # An attribute names a built-in value; without one it is a number that the host passes.
+            inputs = {attribute.name for attribute in parameter.attributes or []}
+            if inputs <= _UNIFORM_BUILTINS and type_from_node(declared) is not None:
+                self.uniform_globals.add(parameter.name)
         self.find_early_returns(entry.body)
         self.uniform_here, self.tainted, self.left_divergently = True, False, False
         if isinstance(entry.body, list):
@@ -467,22 +484,26 @@ class WarpLegalizer:
                 list(stage.local_variables or []) + self.declarations
             )
 
+    def combines(self, node):
+        """Whether ``node`` is a vote or reduction, which must know the lanes that take part."""
+        return (
+            isinstance(node, A.FunctionCallNode)
+            and self.is_warp_call(node)
+            and call_name(node) not in SHUFFLES
+            and call_name(node) != SYNCWARP
+        )
+
     def find_early_returns(self, body):
-        """Find the variables that differ between lanes, and the returns that leave a vote or reduction to others."""
+        """Find what differs between lanes, and the returns and branches that leave a vote or reduction to others."""
         strict, self.strict = self.strict, True
         self.nonuniform = self.nonuniform_locals(body)
         self.early_returns = returns_before(
-            body,
-            lambda node: isinstance(node, A.FunctionCallNode)
-            and self.is_warp_call(node)
-            and call_name(node) not in SHUFFLES
-            and call_name(node) != SYNCWARP,
-            self._uniform_expression,
-            self.divergent_exit,
+            body, self.combines, self._uniform_expression, self.divergent_exit
         )
+        self.divided = divided_branches(body, self.combines, self._uniform_expression)
         self.strict = strict
         self.running = None
-        if self.early_returns:
+        if self.early_returns or self.divided:
             self.running = self.exchange(A.PrimitiveType("uint"), "cgl_warp_running")
 
     def mark_running(self, value):
@@ -570,7 +591,14 @@ class WarpLegalizer:
         bodies[:] = [self.branch(body, uniform) for body in bodies]
         if node.else_branch is not None:
             set_child(node, "else_branch", None, self.branch(node.else_branch, uniform))
-        return prelude + [node]
+        if id(node) not in self.divided:
+            return prelude + [node]
+        # The lanes of the branch without the vote stand aside until both branches end.
+        for field in self.divided[id(node)]:
+            branch = getattr(node, field)
+            branch = branch if isinstance(branch, list) else [branch] if branch else []
+            set_child(node, field, None, A.BlockNode([self.mark_running(0), *branch]))
+        return prelude + [node, self.mark_running(1)]
 
     def loop(self, node):
         prelude = []
@@ -691,9 +719,7 @@ class WarpLegalizer:
         if self.target in _WAITS_FOR_RUNNING and self.uniform_here:
             if not self.skipped_divergently:
                 return
-        from .exits_before_barriers import TARGETS
-
-        if self.target in TARGETS and not self.is_final:
+        if not self.is_final:
             # Later passes may let every invocation reach the barrier; :mod:`.warp_barrier_checks` finds out.
             self.unproven = name
             return

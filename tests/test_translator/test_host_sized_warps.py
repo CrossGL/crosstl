@@ -5,6 +5,7 @@ exist follow from the size that the host gives.
 """
 
 import re
+import struct
 
 import pytest
 
@@ -135,7 +136,173 @@ def test_a_kernel_without_such_returns_keeps_no_flags(tmp_path):
 
 
 @pytest.mark.parametrize("target", ("vulkan", "metal", "wgsl"))
-def test_a_shuffle_that_only_some_warps_reach_stays_refused(tmp_path, target):
-    source = SOURCE.replace("int next =", "int next = v;\n  if (v < 3) next =")
+def test_a_shuffle_in_a_loop_of_uneven_length_stays_refused(tmp_path, target):
+    source = SOURCE.replace(
+        "int next =", "int next = v;\n  for (int j = 0; j < v; j++) next ="
+    )
     with pytest.raises(ValueError, match="outside uniform control flow"):
         _translate(tmp_path, target, source)
+
+
+FIRST_WARP = """
+__global__ void k(const int* in, int* out) {
+  int tid = threadIdx.x;
+  int sum = in[tid];
+  for (int offset = 16; offset > 0; offset >>= 1)
+    sum += __shfl_xor_sync(0xffffffff, sum, offset);
+  __shared__ int sums[32];
+  if (tid % 32 == 0) sums[tid / 32] = sum;
+  __syncthreads();
+  out[tid] = -1;
+  if (tid < 32) {
+    int total = tid < blockDim.x / 32 ? sums[tid] : 0;
+    for (int offset = 16; offset > 0; offset >>= 1)
+      total += __shfl_xor_sync(0xffffffff, total, offset);
+    out[tid] = total + __reduce_max_sync(0xffffffff, tid);
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("target", sorted(VALUE_TARGETS))
+def test_one_warp_of_the_block_may_shuffle_alone(tmp_path, target):
+    values = [(5 * i) % 13 for i in range(128)]
+    result = kernel_values(
+        tmp_path,
+        FIRST_WARP,
+        target,
+        [("i", values), ("i", [0] * 128)],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [128, 1, 1]},
+    )
+    assert result[1] == [sum(values) + 31] * 32 + [-1] * 96
+
+
+HELPER = """
+static __device__ int votes(const int* in, int limit) {
+  int tid = threadIdx.x;
+  if (tid >= limit) { return -1; }
+  int seen = __popc(__ballot_sync(0xffffffff, in[tid] >= 0));
+  return seen + 100 * __reduce_add_sync(0xffffffff, in[tid]);
+}
+
+__global__ void k(const int* in, int* out, const int* limits) {
+  int result = 0;
+  for (int i = 0; i < 2; i++) result = 100000 * result + votes(in, limits[i]);
+  out[threadIdx.x] = result + (int)__any_sync(0xffffffff, threadIdx.x == 63);
+}
+"""
+
+
+@pytest.mark.parametrize("target", sorted(VALUE_TARGETS))
+def test_lanes_that_left_a_function_have_no_vote_in_it(tmp_path, target):
+    values, limits = [i % 7 for i in range(64)], [40, 20]
+
+    def votes(thread, limit):
+        if thread >= limit:
+            return -1
+        warp = [i for i in range(limit) if i // 32 == thread // 32]
+        return len(warp) + 100 * sum(values[i] for i in warp)
+
+    result = kernel_values(
+        tmp_path,
+        HELPER,
+        target,
+        [("i", values), ("i", [0] * 64), ("i", limits)],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [64, 1, 1]},
+    )
+    assert result[1] == [
+        100000 * votes(i, 40) + votes(i, 20) + (i >= 32) for i in range(64)
+    ]
+
+
+NESTED = """
+static __device__ int total(int x) {
+  for (int mask = 16; mask > 0; mask >>= 1) x += __shfl_xor_sync(0xffffffff, x, mask);
+  return x;
+}
+
+static __device__ void rows(const int* in, int* out, const int n) {
+  const int row = blockIdx.x * blockDim.z + threadIdx.z;
+  if (row >= n) { return; }
+  constexpr int warps = 4;
+  const int* values = in + row * 128;
+  int sum = values[32 * threadIdx.y + threadIdx.x];
+  __shared__ int parts[2][warps - 1][32];
+  if (threadIdx.y > 0) parts[threadIdx.z][threadIdx.y - 1][threadIdx.x] = sum;
+  __syncthreads();
+  if (threadIdx.y == 0) {
+    for (int l = 0; l < warps - 1; ++l) sum += parts[threadIdx.z][l][threadIdx.x];
+    sum = total(sum);
+    if (threadIdx.x == 0) out[row] = sum;
+  }
+}
+
+__global__ void k(const int* in, int* out, const int n) { rows(in, out, n); }
+"""
+
+
+@pytest.mark.parametrize("target", sorted(VALUE_TARGETS))
+@pytest.mark.parametrize("rows", (1, 2))
+def test_a_warp_reduces_what_the_others_shared(tmp_path, target, rows):
+    values = [(5 * i) % 13 for i in range(256)]
+    result = kernel_values(
+        tmp_path,
+        NESTED.replace("const int n)", "const int* counts)", 2)
+        .replace("if (row >= n)", "if (row >= counts[0])")
+        .replace("rows(in, out, n)", "rows(in, out, counts)"),
+        target,
+        [("i", values), ("i", [0] * 2), ("i", [rows])],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [32, 4, 2]},
+    )
+    sums = [sum(values[:128]), sum(values[128:])]
+    assert result[1] == [total if row < rows else 0 for row, total in enumerate(sums)]
+
+
+@pytest.mark.parametrize("target", ("metal", "directx", "opencl", "mojo", "opengl"))
+def test_a_number_of_the_host_divides_no_warp(tmp_path, target):
+    assert "__shfl" not in _translate(tmp_path, target, NESTED)
+
+
+LARGEST = """
+__global__ void k(const {type}* in, {type}* out) {{
+  int i = threadIdx.x;
+  {type} v = in[i];
+  for (int mask = 16; mask > 0; mask >>= 1) {{
+    {type} w = __shfl_xor_sync(0xffffffff, v, mask, 32);
+    v = w > v ? w : v;
+  }}
+  out[i] = v;
+}}
+"""
+_NUMBERS = [(37 * i) % 23 - 5.5 for i in range(64)]
+
+
+def _brain_bits(number):
+    return struct.unpack("<HH", struct.pack("<f", number))[1]
+
+
+@pytest.mark.parametrize("target", tuple(VALUE_TARGETS))
+def test_a_shuffle_moves_brain_floats(tmp_path, target):
+    source = LARGEST.format(type="__nv_bfloat16")
+    # GLSL and WGSL buffers hold 32-bit floating-point numbers in place of bfloat16.
+    kind, stored = ("f", float) if target in ("opengl", "wgsl") else ("H", _brain_bits)
+    buffers = [(kind, list(map(stored, _NUMBERS))), (kind, [0] * 64)]
+    options = {"source_options": {"threadgroup_size": [64, 1, 1]}}
+    values = kernel_values(tmp_path, source, target, buffers, 1, ".cu", **options)
+    largest = [max(_NUMBERS[:32])] * 32 + [max(_NUMBERS[32:])] * 32
+    assert values[1] == list(map(stored, largest))
+
+
+@pytest.mark.parametrize("target", ("cuda", "hip"))
+def test_a_native_shuffle_moves_the_bits_of_brain_floats(tmp_path, target):
+    code = _translate(tmp_path, target, LARGEST.format(type="__nv_bfloat16"))
+    words = " ".join(code.split())
+    assert re.search(
+        r"4294967295u?, (?:uint|static_cast<unsigned int>)\(v\), mask", words
+    )

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from ..annotate import Annotator
 from ..atomic_volatile_memory import drop_atomic_volatile
+from ..barriers_in_branches import share_barriers_in_branches
 from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
 from ..bool_storage import legalize_bool_storage
@@ -50,6 +51,7 @@ def run(program, report, entry_point=None) -> None:
     convert_reference_arguments(program, report.target)
     if report.may_use(WARP_INTRINSICS):
         legalize_cuda_warp_intrinsics(program, report.target, entry_point)
+        share_barriers_in_branches(program, report.target, everywhere=True)
         keep_barriers_in_step(program, report.target)
         check_warp_barriers(program, report.target, entry_point)
         if report.target == "rust":

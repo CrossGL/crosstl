@@ -1087,8 +1087,9 @@ def keep_barriers_in_step(program, target) -> int:
     return changed
 
 
-def _uniform_parameters(entry):
+def _uniform_parameters(facts, entry):
     """The parameters of a kernel that hold one value in the workgroup."""
+    unwritten = _unwritten_parameters(facts, entry)
     return {
         parameter.name
         for parameter in entry.parameters or []
@@ -1097,6 +1098,8 @@ def _uniform_parameters(entry):
             attribute.name in _UNIFORM_INPUTS
             for attribute in parameter.attributes or []
         )
+        # A number that the host passes; an input of the invocation has an attribute.
+        or (parameter.name in unwritten and not parameter.attributes)
     }
 
 
@@ -1106,7 +1109,8 @@ def workgroup_parameters(facts, kernels):
     Such a parameter of a helper gets an argument with one value in every call.
     """
     found = {
-        id(entry): (entry, _uniform_parameters(entry)) for _, entry, _, _ in kernels
+        id(entry): (entry, _uniform_parameters(facts, entry))
+        for _, entry, _, _ in kernels
     }
     for _, _, helpers, _ in kernels:
         for function in helpers:

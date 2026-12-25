@@ -29,7 +29,9 @@ template <int N> __device__ int total(const int* x) {
 #define PART 2
 __global__ void k(const int* in, int* out) {
   out[0] = total<PART * 2>(in);
-  out[1] = total<PART + 1>(in + 1);
+  int copy[2 * PART];
+  for (int i = 0; i < 2 * PART; ++i) copy[i] = in[i] + 1;
+  out[1] = total<PART + 1>(copy + 1) + total<2 * PART>(copy);
 }
 """
 
@@ -38,7 +40,7 @@ __global__ void k(const int* in, int* out) {
 def test_a_template_argument_may_be_an_expression(tmp_path, target):
     buffers = [("i", [1, 20, 300, 4000]), ("i", [0, 0])]
     values = kernel_values(tmp_path, SIZED, target, buffers, 1, ".cu")
-    assert values[1] == [4321, 4320]
+    assert values[1] == [4321, 4323 + 4325]
 
 
 WIDE_RECORDS = """

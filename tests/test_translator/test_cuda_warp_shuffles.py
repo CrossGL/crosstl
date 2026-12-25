@@ -220,8 +220,8 @@ def test_wgsl_refuses_after_a_divergent_break(tmp_path):
     assert "cgl_warp_exchange_0" in translate(tmp_path, program(body), "metal")
 
 
-def test_wgsl_refuses_under_a_lane_dependent_condition(tmp_path):
-    body = "if (i > 4u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); }"
+def test_wgsl_refuses_in_a_loop_of_lane_dependent_length(tmp_path):
+    body = "while (v > 4) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); }"
     assert refusal(tmp_path, program(body), "wgsl") == "non-uniform-control-flow"
 
 
@@ -254,7 +254,8 @@ def test_multi_warp_glsl_validates(tmp_path):
 @pytest.mark.parametrize(
     "body",
     [
-        "if (i > 4u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); }",
+        "if (i > 4u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); } "
+        "else { v = __shfl_xor_sync(0xFFFFFFFF, v, 2); }",
         "for (int k = 0; k < v; k++) { v += __shfl_down_sync(0xFFFFFFFF, v, 1); }",
     ],
 )
@@ -263,6 +264,15 @@ def test_multi_warp_workgroup_refuses_at_lane_dependent_points(tmp_path, body, b
     # Warps may take different paths there, so not every invocation would reach the workgroup barrier.
     source = program(body, MULTI_WARP)
     assert refusal(tmp_path, source, backend) == "non-uniform-control-flow"
+
+
+@pytest.mark.parametrize("backend", EMULATING + ("wgsl",))
+def test_the_lanes_outside_a_branch_wait_for_the_shuffle_in_it(tmp_path, backend):
+    body = "if (i > 4u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); }"
+    generated = translate(tmp_path, program(body, MULTI_WARP), backend)
+    assert "__shfl" not in generated
+    if backend != "vulkan":
+        assert generated.count("if (taken)") == 3
 
 
 @pytest.mark.parametrize("backend", EMULATING + ("wgsl",))
@@ -319,7 +329,7 @@ def test_partial_workgroup_reads_only_existing_lanes(tmp_path):
         ("v = int(__reduce_or_sync(0xFFFFFFFF, v, 1));", None, "arguments"),
         ("__syncwarp(0x0000FFFF);", None, "mask"),
         (
-            "if (v > 3) { __syncwarp(); }",
+            "while (v > 3) { v--; __syncwarp(); }",
             "layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;",
             "non-uniform-control-flow",
         ),
