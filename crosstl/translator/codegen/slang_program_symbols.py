@@ -714,6 +714,12 @@ class SlangProgramSymbolsMixin:
             return self.expression_root_identifier_name(node.object)
         return None
 
+    def texture_declaration_name(self, node):
+        """The variable, parameter or function that declares which kind of texture ``node`` is."""
+        if isinstance(node, FunctionCallNode):
+            return self.expression_root_identifier_name(node.function)
+        return self.expression_root_identifier_name(node)
+
     def collect_explicit_sampler_resource_names(self, node):
         declared_types = self.collect_declared_type_names(node)
         explicit_texture_names = set()
@@ -767,9 +773,11 @@ class SlangProgramSymbolsMixin:
             if len(args) < 2:
                 continue
             texture_name = self.expression_root_identifier_name(args[0])
-            sampler_name = self.expression_root_identifier_name(args[1])
+            sampler_name = self.texture_declaration_name(args[1])
             has_explicit_sampler = self.is_sampler_state_type(
-                declared_types.get(sampler_name)
+                self.user_function_return_types.get(sampler_name)
+                if isinstance(args[1], FunctionCallNode)
+                else declared_types.get(sampler_name)
             )
             if not has_explicit_sampler:
                 if texture_name:
@@ -792,6 +800,7 @@ class SlangProgramSymbolsMixin:
             is not None,
             explicit_texture_names,
             implicit_texture_names,
+            self.separate_texture_functions,
         )
         separated_texture_names = explicit_texture_names - implicit_texture_names
         comparison_sampler_names = {

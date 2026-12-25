@@ -1,0 +1,1 @@
+- A 64-bit operand of a 32-bit atomic function, which HLSL's `InterlockedAdd(b[0], -2147483648)` has, is converted to the buffer's type instead of making invalid GLSL and HLSL.
