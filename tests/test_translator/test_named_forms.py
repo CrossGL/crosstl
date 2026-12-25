@@ -87,6 +87,24 @@ pub fn main_fs(
 """
 
 
+IMAGE_AND_BITS = """
+__kernel void fill(__write_only image2d_t image) {
+    write_imagef(image, (int2)(get_global_id(0), 0), (float4)(1.0f));
+}
+__kernel void count(__global const ulong* n, __global uint* out) {
+    size_t i = get_global_id(0);
+    out[i] = (uint)popcount(n[i]) + (uint)clz(n[i]);
+}
+"""
+
+
+def test_functions_beside_a_storage_image_pass_expressions(tmp_path):
+    path = tmp_path / "run.cl"
+    path.write_text(IMAGE_AND_BITS)
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    assert "countOneBits" in code
+
+
 @pytest.mark.parametrize("target", VALUE_TARGETS)
 def test_a_lambda_may_be_named_like_a_member(tmp_path, target):
     out, _ = kernel_values(

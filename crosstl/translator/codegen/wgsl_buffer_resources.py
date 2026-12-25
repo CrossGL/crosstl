@@ -258,7 +258,11 @@ class WGSLBufferResourceMixin:
                 if not isinstance(node, FunctionCallNode):
                     continue
                 if self.is_user_function_name(self.expression_name(node.function)):
-                    passed_on.update(self.expression_name(a) for a in node.arguments)
+                    passed_on.update(
+                        argument.name
+                        for argument in node.arguments
+                        if isinstance(argument, IdentifierNode)
+                    )
                 access = self.storage_image_operation_access_requirement(
                     self.expression_name(node.function)
                 )
