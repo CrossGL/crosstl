@@ -10,8 +10,8 @@ kernels rely on it::
     }
 
 The other targets need every invocation to reach a barrier: SPIR-V, GLSL and HLSL leave such a program undefined, and
-in WGSL it is an error (WGSL section 15.2, "Uniformity"). CUDA's ``__syncthreads()`` may hang there. :func:`share_barriers_in_branches` closes the branch before
-the barrier and opens it again behind it::
+in WGSL it is an error (WGSL section 15.2, "Uniformity"). CUDA's ``__syncthreads()`` may hang there.
+:func:`share_barriers_in_branches` closes the branch before the barrier and opens it again behind it::
 
     bool taken = lane == 0;
     if (taken) { shared[at] = sum; }
@@ -21,6 +21,9 @@ the barrier and opens it again behind it::
 A loop around a barrier runs as often for every invocation, so its header must have one value in the workgroup and must
 not depend on what the branch computes. The invocations outside the branch only wait. A branch stays as it is if its
 condition has one value in the workgroup, if a function it calls holds the barrier, or if a statement leaves it.
+
+WGSL has no barriers of a subgroup, so there the whole workgroup waits in their place. One that orders no memory, as
+``simdgroup_barrier(mem_flags::mem_none)``, has no effect that a program could see, and WGSL output leaves it out.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from .builtin_input_reads import stage_entries
 from .exits_before_barriers import TARGETS as _WITHOUT_EXITS
 from .exits_before_barriers import (
     _branches,
+    _expression,
     _jumps,
     _names,
     _nodes,
@@ -41,6 +45,7 @@ from .exits_before_barriers import (
     _written,
     workgroup_parameters,
 )
+from .hub_types import call_name, iter_functions
 from .rewrite import clone
 from .static_locals import zero_value
 
@@ -48,14 +53,17 @@ __all__ = ["share_barriers_in_branches"]
 
 TARGETS = _WITHOUT_EXITS | {"cuda", "hip", "mojo"}
 _CONSTANT = frozenset({"const", "constexpr", "let"})
+_IDLE = "subgroupExecutionBarrier"
 
 
 def share_barriers_in_branches(program, target) -> int:
     """Close and reopen the branches of ``program`` around the barriers in them; returns how many changed."""
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
+    if target == "wgsl":
+        _drop_idle_barriers(program)
     kernels = [entry for entry in stage_entries(program) if entry[0] == "compute"]
-    facts = _Program(program)
+    facts = _Program(program, target)
     if not kernels or not facts.synchronizing:
         return 0
     changed = 0
@@ -67,6 +75,20 @@ def share_barriers_in_branches(program, target) -> int:
         ):
             changed += _Branches(facts, function, uniform).block(function.body)
     return changed
+
+
+def _drop_idle_barriers(program):
+    functions = list(iter_functions(program))
+    if any(function.name == _IDLE for function in functions):
+        return
+    for function in functions:
+        for node in _nodes(function.body):
+            if isinstance(node, A.BlockNode):
+                node.statements = [
+                    statement
+                    for statement in node.statements
+                    if call_name(_expression(statement)) != _IDLE
+                ]
 
 
 class _Unreachable(Exception):

@@ -56,6 +56,22 @@ def test_the_other_targets_close_it_too(tmp_path, target):
     assert "taken" in code
 
 
+@pytest.mark.parametrize(
+    "flags, taken", [("mem_none", False), ("mem_threadgroup", True)]
+)
+def test_a_subgroup_barrier_waits_for_the_workgroup_in_wgsl(
+    tmp_path, monkeypatch, flags, taken
+):
+    source = KERNEL.replace(
+        "threadgroup_barrier(mem_flags::mem_threadgroup)",
+        f"simdgroup_barrier(mem_flags::{flags})",
+    )
+    monkeypatch.setitem(globals(), "KERNEL", source)
+    code = _translate(tmp_path, "wgsl", "(l & 1) == 0")
+    # One that orders no memory has no effect to keep.
+    assert ("taken" in code, "workgroupBarrier" in code) == (taken, taken)
+
+
 def test_metal_keeps_the_branch(tmp_path):
     assert "taken" not in _translate(tmp_path, "metal", "(l & 1) == 0")
 

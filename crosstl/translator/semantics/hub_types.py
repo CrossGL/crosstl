@@ -384,6 +384,14 @@ def _constant_block_value(declared):
     return declared if held is None else held
 
 
+# Subgroup operations whose result has the type of their first operand.
+_WAVE_OPERATIONS_OF_THEIR_VALUE = frozenset(
+    "WaveActiveSum WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor "
+    "WavePrefixSum WavePrefixProduct WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor "
+    "WaveShuffleAndFillUp QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
+)
+
+
 class TypeScope:
     """Lexical scopes of declared names, plus the program's structures, constants and functions."""
 
@@ -552,6 +560,11 @@ class TypeScope:
             return type_from_node(expr.constructor_type)
         if isinstance(expr, A.FunctionCallNode):
             return self._infer_call(expr)
+        if isinstance(expr, A.WaveOpNode):
+            arguments = expr.arguments or []
+            if expr.operation in _WAVE_OPERATIONS_OF_THEIR_VALUE and arguments:
+                return self.infer(arguments[0])
+            return None
         if isinstance(expr, A.AssignmentNode):
             return self.infer(expr.target)
         return None

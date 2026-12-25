@@ -7,12 +7,18 @@ from ....translator.lexer import KEYWORDS as CROSSGL_KEYWORDS
 from ..constant_constructor_folding import constant_initialization
 from ..MetalAst import (
     ConstantBufferNode,
+    InitializerListNode,
     StructNode,
 )
 from ..nested_template_structs import is_unusable_nested_template_struct
 from .support import (
     MetalStaticConstantResolutionError,
     MetalTemplateArgumentResolutionError,
+)
+
+_SCALAR_TYPES = frozenset(
+    "bool char uchar short ushort int uint long ulong half float bfloat size_t ptrdiff_t int8_t uint8_t int16_t "
+    "uint16_t int32_t uint32_t int64_t uint64_t".split()
 )
 
 
@@ -368,6 +374,7 @@ class MetalStructDeclarationMixin:
                     continue
                 member_name = getattr(member, "name", None)
                 if member_name:
+                    self.unwrap_scalar_member_initializer(member)
                     members[(mapped_name, member_name)] = member
 
         self.struct_static_constants = {}
@@ -379,6 +386,17 @@ class MetalStructDeclarationMixin:
         self.struct_template_parameters = template_parameters
         for key in members:
             self.resolve_struct_static_constant(key)
+
+    def unwrap_scalar_member_initializer(self, member):
+        """``static constant int n = {e};`` holds the number ``e``, not a list."""
+        value = getattr(member, "default_value", None)
+        if (
+            isinstance(value, InitializerListNode)
+            and len(value.elements) == 1
+            and not member.array_sizes
+            and str(member.vtype) in _SCALAR_TYPES
+        ):
+            member.default_value = value.elements[0]
 
     def struct_static_constant_declaration_names(self, struct_node):
         raw_name = self.normalize_qualified_type_name(

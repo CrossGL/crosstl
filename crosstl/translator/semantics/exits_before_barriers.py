@@ -56,6 +56,12 @@ _FENCES = frozenset(
     "memoryBarrier memoryBarrierShared memoryBarrierBuffer memoryBarrierImage groupMemoryBarrier allMemoryBarrier "
     "deviceMemoryBarrier GroupMemoryBarrier DeviceMemoryBarrier AllMemoryBarrier".split()
 )
+# WGSL has none of these: its barriers for one kind of memory wait for the whole workgroup, and so do the ones that
+# stand in for a subgroup's.
+_WGSL_BARRIERS = _FENCES | frozenset(
+    "subgroupBarrier subgroupMemoryBarrier subgroupMemoryBarrierBuffer subgroupMemoryBarrierImage "
+    "subgroupMemoryBarrierShared".split()
+)
 _SUBGROUP_PREFIXES = (
     "wave",
     "quad",
@@ -215,7 +221,10 @@ def _uniform_memory(declared):
 class _Program:
     """What the passes over the functions share: the uniform globals, the pure functions and the barriers inside."""
 
-    def __init__(self, program):
+    def __init__(self, program, target):
+        self.barriers = _BARRIERS | (
+            _WGSL_BARRIERS if target == "wgsl" else frozenset()
+        )
         self.functions = {}
         self.steps = _constant_values(program)
         for function in iter_functions(program):
@@ -332,7 +341,7 @@ class _Program:
             return False
         overloads = self.functions.get(call_name(call))
         if overloads is None:
-            return call_name(call) in _BARRIERS | _FENCES
+            return call_name(call) in self.barriers | _FENCES
         return all(
             function.body is not None
             and _statements(function.body)
@@ -353,7 +362,7 @@ class _Program:
                 if name in self.functions:
                     if name in self.synchronizing:
                         return True
-                elif name in _BARRIERS or self.loads_uniformly(node):
+                elif name in self.barriers or self.loads_uniformly(node):
                     return True
         return False
 
@@ -1049,7 +1058,7 @@ def keep_barriers_in_step(program, target) -> int:
     kernels = [entry for entry in stage_entries(program) if entry[0] == "compute"]
     if not kernels:
         return 0
-    facts = _Program(program)
+    facts = _Program(program, target)
     if not any(
         facts.synchronizes(function.body)
         for overloads in facts.functions.values()

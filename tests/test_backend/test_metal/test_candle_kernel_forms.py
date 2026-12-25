@@ -5,6 +5,7 @@ import re
 import pytest
 
 import crosstl
+from tools.coverage import validators
 
 MATRICES = """#include <metal_stdlib>
 #include <metal_simdgroup_matrix>
@@ -111,3 +112,82 @@ def test_matrices_that_a_class_holds(tmp_path, target):
 def test_a_constant_of_the_program_is_a_template_argument(tmp_path):
     code = _translate(tmp_path, CONSTANTS, "wgsl")
     assert "min(n, div_ceil_32767_4())" in code
+
+
+STATICS = """#include <metal_stdlib>
+using namespace metal;
+template <typename T, int N> struct S {
+  static constant constexpr const int a{N * 2};
+  static constant constexpr const int b = {N > 2 ? N + 1 : 1};
+  static float f(int i) { return float(i * b + a); }
+};
+kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { o[i] = S<float, 3>::f(int(i)); }
+"""
+REDUCERS = """#include <metal_stdlib>
+using namespace metal;
+template <typename T> struct RMS { uint count; T sum; };
+template <typename OP, typename T> struct operation { OP op; METAL_FUNC T operator()(T a, T b) { return op(a, b); } };
+template <typename OP, typename T> struct operation<OP, RMS<T>> {
+  OP op;
+  METAL_FUNC RMS<T> operator()(RMS<T> a, RMS<T> b) { return op(a, b); }
+  template <typename U> METAL_FUNC RMS<T> operator()(RMS<T> a, U b) { return this->operator()(a, RMS<T>{0, static_cast<T>(b)}); }
+};
+template <typename I> struct ix { const I last = 0; METAL_FUNC I operator()(I i) const { return i; } };
+template <typename T> struct Load { METAL_FUNC RMS<T> operator()(RMS<T> a, RMS<T> b) { a.sum += b.sum * b.sum; a.count += 1; return a; } };
+template <typename T, typename R, typename OP, typename X> struct loader { operation<OP, R> operate;
+  METAL_FUNC R operator()(R v, X x, device const T* src, uint i) { v = operate(v, src[x(i)]); return v; } };
+#define K(NAME, T) kernel void NAME(device T* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { loader<T, RMS<float>, Load<float>, ix<uint>> load; ix<uint> x; RMS<float> v = load(RMS<float>{0, 0}, x, o, i); o[i] = static_cast<T>(v.sum); }
+K(kf, float)
+K(kh, half)
+K(kb, bfloat)
+"""
+SHUFFLE = """#include <metal_stdlib>
+using namespace metal;
+METAL_FUNC bfloat simd_shuffle_down(bfloat value, ushort delta) {
+    return as_type<bfloat>(simd_shuffle_down(as_type<ushort>(value), delta));
+}
+struct Exp { template <typename T> METAL_FUNC T operator()(T a) { return fast::exp(a); }
+METAL_FUNC bfloat operator()(bfloat a) { return static_cast<bfloat>(fast::exp(a)); } };
+struct Div { METAL_FUNC bfloat operator()(bfloat a, bfloat b) { return static_cast<bfloat>(fast::divide(a, b)); } };
+kernel void k(device bfloat* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  bfloat x = o[i]; Exp e; Div d;
+  o[i] = simd_shuffle_down(x, 1) + e(x) + d(x, x); }
+"""
+OVERLOADS = """#include <metal_stdlib>
+using namespace metal;
+struct M { bfloat m; bfloat d; };
+long pick(long v, ushort n) { return v + n; }
+bfloat pick(bfloat v, ushort n) { return v * bfloat(n); }
+M join(M a, M b) { return M{a.m + b.m, a.d + b.d}; }
+M join(M a, bfloat b) { return join(a, M{b, bfloat(1)}); }
+kernel void k(device bfloat* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  M v = join(M{o[i], o[i + 1]}, o[i + 2]);
+  v = join(v, M{pick(v.m, 2), v.d});
+  o[i] = v.m / v.d;
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["wgsl", "slang"])
+@pytest.mark.parametrize(
+    "source",
+    [STATICS, REDUCERS, SHUFFLE, OVERLOADS, OVERLOADS.replace("bfloat", "half")],
+)
+def test_reductions_reach_the_compilers(tmp_path, target, source):
+    path = tmp_path / "k.metal"
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    if not validators.command("naga" if target == "wgsl" else "slangc"):
+        pytest.skip(f"no compiler for {target}")
+    result = validators.validate(target, code, "compute")
+    assert result.accepted, result.log
+
+
+def test_a_number_in_braces_is_a_static_member(tmp_path):
+    code = _translate(tmp_path, STATICS, "wgsl")
+    assert "((i * 4) + 6)" in code
+
+
+def test_a_function_object_called_in_an_index_of_another_call(tmp_path):
+    code = _translate(tmp_path, REDUCERS, "cgl")
+    assert "src[ix_uint__operator_call(x, i)]" in code

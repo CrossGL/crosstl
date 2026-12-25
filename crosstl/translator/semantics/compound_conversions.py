@@ -109,7 +109,11 @@ class _CompoundConversions(ScopedWalker):
     def __init__(self, program, source, target):
         super().__init__(program)
         self.source, self.target = source, target
-        self.pure = pure_user_function_names(iter_functions(program))
+        functions = {function.name for function in iter_functions(program)}
+        # Building a structure, or a reference to the memory at an address, has no effect either.
+        self.pure = pure_user_function_names(iter_functions(program)) | (
+            self.scope.structs.keys() - functions
+        )
         self.values = CompoundValueHoister(program)
         self.function = None
         # The declarations that go before a rewritten assignment, by the id of the assignment.

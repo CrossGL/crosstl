@@ -235,93 +235,102 @@ class MetalInternalTemplateCallMixin:
             method,
             instantiated_body,
         )
-        result: List[str] = []
-        i = 0
-        n = len(instantiated_body)
-        while i < n:
-            ch = instantiated_body[i]
-            if ch in "\"'":
-                literal, consumed = self._read_string(instantiated_body, i)
-                result.append(literal)
-                i += consumed
-                continue
-            if instantiated_body.startswith("//", i):
-                end = instantiated_body.find("\n", i)
-                if end == -1:
-                    result.append(instantiated_body[i:])
-                    break
-                result.append(instantiated_body[i:end])
-                i = end
-                continue
-            if instantiated_body.startswith("/*", i):
-                end = instantiated_body.find("*/", i + 2)
-                if end == -1:
-                    result.append(instantiated_body[i:])
-                    break
-                result.append(instantiated_body[i : end + 2])
-                i = end + 2
-                continue
-            if ch.isalpha() or ch == "_":
-                ident, consumed = self._read_identifier(instantiated_body, i)
-                ident_end = i + consumed
-                rewrite = self._try_rewrite_internal_template_call(
-                    struct,
-                    method,
-                    ident,
-                    ident_end,
-                    instantiated_body,
-                    sibling_overloads,
-                    local_view,
-                    buffer_view,
-                    instantiated_template_functions,
-                    template_methods_by_struct,
-                    local_integral_constants,
-                    local_constant_type_aliases,
-                    methods_by_struct=methods_by_struct,
-                    operator_call_structs=operator_call_structs,
-                    rewrite_structs_by_name=rewrite_structs_by_name,
-                )
-                if rewrite is not None:
-                    end, replacement = rewrite
-                    result.append(replacement)
+
+        def rewrite_range(start: int, stop: int) -> str:
+            result: List[str] = []
+            i = start
+            n = stop
+            while i < n:
+                ch = instantiated_body[i]
+                if ch in "\"'":
+                    literal, consumed = self._read_string(instantiated_body, i)
+                    result.append(literal)
+                    i += consumed
+                    continue
+                if instantiated_body.startswith("//", i):
+                    end = instantiated_body.find("\n", i, n)
+                    if end == -1:
+                        result.append(instantiated_body[i:n])
+                        break
+                    result.append(instantiated_body[i:end])
                     i = end
                     continue
-                rewrite = self._try_rewrite_call_at(
-                    instantiated_body,
-                    i,
-                    ident,
-                    ident_end,
-                    rewrite_struct_names,
-                    methods_by_struct,
-                    template_methods_by_struct,
-                    operator_call_structs,
-                    positioned_local_types,
-                    rewrite_structs_by_name,
-                    positioned_buffer_types,
-                    positioned_local_types,
-                    instantiated_template_functions,
-                    field_variable_types=positioned_local_types,
-                    field_structs_by_name=rewrite_structs_by_name,
-                    struct_type_aliases=struct_type_aliases,
-                    local_integral_constants=local_integral_constants,
-                    type_aliases=local_constant_type_aliases,
-                    type_alias_fallback_position=method.span[0],
-                    implicit_receiver_contract=self._method_body_receiver_contract(
+                if instantiated_body.startswith("/*", i):
+                    end = instantiated_body.find("*/", i + 2, n)
+                    if end == -1:
+                        result.append(instantiated_body[i:n])
+                        break
+                    result.append(instantiated_body[i : end + 2])
+                    i = end + 2
+                    continue
+                if ch.isalpha() or ch == "_":
+                    ident, consumed = self._read_identifier(instantiated_body, i)
+                    ident_end = i + consumed
+                    rewrite = self._try_rewrite_internal_template_call(
                         struct,
                         method,
-                    ),
-                )
-                if rewrite is not None:
-                    end, replacement = rewrite
-                    result.append(replacement)
-                    i = end
+                        ident,
+                        ident_end,
+                        instantiated_body,
+                        sibling_overloads,
+                        local_view,
+                        buffer_view,
+                        instantiated_template_functions,
+                        template_methods_by_struct,
+                        local_integral_constants,
+                        local_constant_type_aliases,
+                        methods_by_struct=methods_by_struct,
+                        operator_call_structs=operator_call_structs,
+                        rewrite_structs_by_name=rewrite_structs_by_name,
+                    )
+                    if rewrite is not None:
+                        end, replacement = rewrite
+                        result.append(replacement)
+                        i = end
+                        continue
+                    rewrite = self._try_rewrite_call_at(
+                        instantiated_body,
+                        i,
+                        ident,
+                        ident_end,
+                        rewrite_struct_names,
+                        methods_by_struct,
+                        template_methods_by_struct,
+                        operator_call_structs,
+                        positioned_local_types,
+                        rewrite_structs_by_name,
+                        positioned_buffer_types,
+                        positioned_local_types,
+                        instantiated_template_functions,
+                        field_variable_types=positioned_local_types,
+                        field_structs_by_name=rewrite_structs_by_name,
+                        struct_type_aliases=struct_type_aliases,
+                        local_integral_constants=local_integral_constants,
+                        type_aliases=local_constant_type_aliases,
+                        type_alias_fallback_position=method.span[0],
+                        implicit_receiver_contract=self._method_body_receiver_contract(
+                            struct,
+                            method,
+                        ),
+                    )
+                    if rewrite is not None:
+                        end, replacement = rewrite
+                        result.append(replacement)
+                        i = end
+                        continue
+                    result.append(ident)
+                    i = ident_end
                     continue
-                result.append(ident)
-                i = ident_end
-                continue
-            result.append(ch)
-            i += 1
-        return "".join(result)
+                result.append(ch)
+                i += 1
+            return "".join(result)
+
+        # A template member call rewrites its own arguments through this (_rewritten_call_arguments).
+        self._call_argument_rewriters.append((instantiated_body, rewrite_range))
+        try:
+            return rewrite_range(0, len(instantiated_body))
+        finally:
+            self._call_argument_rewriters.pop()
 
     def _method_body_local_pointer_types(
         self, body: str

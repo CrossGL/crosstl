@@ -607,17 +607,22 @@ class _Lowering:
         if len(callees) < 2:
             return callees
 
-        def takes(function):
+        def takes(function, converting):
             for parameter, argument in zip(function.parameters or [], node.arguments):
                 declared = parameter_type(parameter)
                 if self.lanes(argument) != _lanes_of(declared):
                     return False
                 given, wanted = self.scope.infer(argument), type_from_node(declared)
-                if given is not None and wanted is not None and given != wanted:
+                if given is None or wanted is None or given == wanted:
+                    continue
+                if not converting or given.lanes != wanted.lanes:
                     return False
             return True
 
-        return [item for item in callees if takes(item)]
+        # A literal ``2`` for a ``ushort`` converts, which is worse than an overload that takes an ``int``.
+        return [item for item in callees if takes(item, False)] or [
+            item for item in callees if takes(item, True)
+        ]
 
     def infer(self, expr):
         """The type of a value that is not a bfloat16, also of a call of an overload or a C library function."""
