@@ -18476,15 +18476,8 @@ class TestHipCodeGen:
         assert "Outer::Remainder" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
 
-    @pytest.mark.parametrize(
-        "code",
-        [
-            """
-            class Base { public: int value; int get() { return value; } };
-            class Derived : public Base { public: int own; };
-            int host() { Derived state; return state.get() + state.own; }
-            """,
-            """
+    def test_dropped_record_method_calls_fail_closed(self):
+        code = """
             class Outer {
             public:
                 class Inner {
@@ -18494,8 +18487,26 @@ class TestHipCodeGen:
                 } item;
             };
             int host() { Outer state; return state.item.get(); }
-            """,
             """
+        ast = HipParser(HipLexer(code).tokenize()).parse()
+
+        with pytest.raises(ValueError, match="HIP record method call"):
+            HipToCrossGLConverter().generate(ast)
+
+    @pytest.mark.parametrize(
+        ("code", "called", "body"),
+        [
+            (
+                """
+            class Base { public: int value; int get() { return value; } };
+            class Derived : public Base { public: int own; };
+            int host() { Derived state; return state.get() + state.own; }
+            """,
+                "return (Derived_get(state) + state.own);",
+                "return this_.value;",
+            ),
+            (
+                """
             class Base {
             public:
                 static int twice(int value) { return value * 2; }
@@ -18503,18 +18514,20 @@ class TestHipCodeGen:
             class Derived : public Base {};
             int host(int value) { return Derived::twice(value); }
             """,
+                "_twice(value);",
+                "return (value * 2);",
+            ),
         ],
-        ids=(
-            "inherited-instance",
-            "nested-instance",
-            "inherited-static",
-        ),
+        ids=("inherited-instance", "inherited-static"),
     )
-    def test_dropped_record_method_calls_fail_closed(self, code):
+    def test_inherited_member_functions_are_called(self, code, called, body):
         ast = HipParser(HipLexer(code).tokenize()).parse()
 
-        with pytest.raises(ValueError, match="HIP record method call"):
-            HipToCrossGLConverter().generate(ast)
+        result = HipToCrossGLConverter().generate(ast)
+
+        assert called in result
+        assert body in result
+        CrossGLParser(CrossGLLexer(result).tokens).parse()
 
     def test_inherited_nested_record_type_and_static_constant_convert(self):
         code = """
@@ -19244,14 +19257,6 @@ class TestHipCodeGen:
                 "Derived state; state.value=2; state.extra=3; "
                 "base=state; output[0]=base.value; }",
                 "derived-to-base assignment",
-            ),
-            (
-                "inherited-function-style-conversion",
-                "class Base { public: int value; operator int() const "
-                "{ return value+1; } }; struct Derived : Base { int extra; }; "
-                "__global__ void probe(int* output) { Derived state; "
-                "state.value=1; output[0]=int(state); }",
-                "conversion operator",
             ),
         ],
     )

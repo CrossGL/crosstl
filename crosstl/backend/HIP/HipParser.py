@@ -7,7 +7,6 @@ from crosstl.translator.loop_controls import hinted_loop, pragma_loop_attribute
 from crosstl.translator.refusals import HipSyntaxError
 
 from ..CUDA.comparison_tokens import mark_comparisons
-from ..CUDA.dependent_names import drop_dependent_typename
 from ..CUDA.member_definitions import place_member_definitions
 from ..CUDA.namespace_qualifiers import (
     refuse_namespace_member_collisions,
@@ -465,7 +464,7 @@ class HipParser(
             tokens, kind=lambda token: token.type, value=lambda token: token.value
         )
         tokens = place_member_definitions(
-            drop_dependent_typename(tokens, lambda token: token.value),
+            tokens,
             lambda token: token.value,
             lambda token, text: Token(token.type, text, token.line, token.column),
         )

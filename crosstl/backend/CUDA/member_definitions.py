@@ -260,6 +260,14 @@ def _signature(text, start, end, renamed):
     return [] if signature == [("void",)] else signature
 
 
+def _is_for_device(specifiers):
+    """Whether a function declared with ``specifiers`` can run on the device; one of the host stays where it is."""
+    return any(
+        "device" in word.lower() or word in ("constexpr", "consteval")
+        for word in specifiers
+    )
+
+
 def _declaration(source, owner, member, signature, renamed_is_const):
     """The parameter list and the end of the declaration of ``member`` in ``owner``: ``(open, close, semicolon)``."""
     text = source.text
@@ -326,6 +334,11 @@ def place_member_definitions(tokens, value, renamed_token):
             "const" in text[closed:body],
         )
         if declared is None or declared[2] in replaced:
+            continue
+        first = declared[0]
+        while first > owner.start and text[first - 1] not in (";", "{", "}"):
+            first -= 1
+        if not _is_for_device(text[start:opened] + text[first : declared[0]]):
             continue
 
         def moved(first, last, renamed=renamed):

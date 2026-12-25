@@ -3,6 +3,8 @@
 The expected values are those that clang++ computes for the same source.
 """
 
+import re
+
 import pytest
 
 import crosstl
@@ -76,6 +78,47 @@ __global__ void k(float* o, const float* in) {
 }
 """
 
+MEMBERS = """
+template<typename T> struct Complex {
+  T re, im;
+  __device__ Complex() : re(0), im(0) {}
+  __device__ Complex(T r, T i = T(0)) : re(r), im(i) {}
+  __device__ Complex operator*(const Complex& o) const { return Complex(re * o.re - im * o.im, re * o.im + im * o.re); }
+  __device__ Complex operator+(const Complex& o) const { return {re + o.re, im + o.im}; }
+  __device__ bool operator==(const Complex& o) const { return re == o.re && im == o.im; }
+  __device__ T norm() const { return re * re + im * im; }
+  __device__ static Complex polar(T r) { return Complex(r, r); }
+  __device__ operator T() const { return re; }
+};
+typedef Complex<float> cf;
+using cd = Complex<double>;
+template<typename T> using C = Complex<T>;
+template<typename T, int N> struct Stack {
+  T data[N]; int top = 0;
+  typedef T value_type;
+  __device__ void push(T v) { data[top++] = v; }
+  __device__ T pop() { return data[--top]; }
+  __device__ bool empty() const { return top == 0; }
+};
+template<typename S> __device__ typename S::value_type drain(S& s) { typename S::value_type t = 0; while (!s.empty()) t += s.pop(); return t; }
+template<bool B, typename T, typename F> struct If { using type = T; };
+template<typename T, typename F> struct If<false, T, F> { using type = F; };
+template<int N> struct Fact { enum { value = N * Fact<N - 1>::value }; };
+template<> struct Fact<0> { enum { value = 1 }; };
+struct Add { template<typename T> __device__ T operator()(T a, T b) const { return a + b; } };
+template<typename T, class Op> __device__ T reduce(const T* p, int n, T init, Op op) { for (int i = 0; i < n; ++i) init = op(init, p[i]); return init; }
+__device__ cf square(cf z) { return z * z; }
+__global__ void k(float* o, const float* in) {
+  cf a(in[0], in[1]), b(2.0f); cf c = a * b + square(a); o[0] = c.re; o[1] = c.im; o[2] = c.norm();
+  o[3] = (a == b) ? 1.0f : 2.0f; o[4] = cf::polar(3.0f).norm();
+  C<float> e(1.0f, 7.0f); o[5] = e.im;
+  Stack<int, 8> s; s.push(3); s.push(4); o[6] = drain(s);
+  typename If<(sizeof(float) > 2), float, int>::type w = 2.5f; o[7] = w;
+  o[8] = Fact<4>::value;
+  o[9] = reduce(in, 3, 0.0f, Add());
+}
+"""
+
 LANGUAGES = (".cu", ".hip")
 
 
@@ -92,8 +135,9 @@ def crossgl(tmp_path, source, suffix, target="cgl"):
     (
         (VECTORS, [3.5, 5.5, 18.5, 84, 10.5, 21, 8412, 8, 15, 20]),
         (STRUCTURES, [10, 8, 5, 16, 7, 9, 3, 4, 3, 12]),
+        (MEMBERS, [-1, 8, 65, 2, 18, 7, 7, 2.5, 24, 7]),
     ),
-    ids=("vectors", "structures"),
+    ids=("vectors", "structures", "members"),
 )
 def test_values_equal_cpp(tmp_path, source, expected, target, suffix):
     buffers = [("f", [0.0] * 10), ("f", [1.0, 2.0, 4.0])]
@@ -106,7 +150,11 @@ def test_values_equal_cpp(tmp_path, source, expected, target, suffix):
     "target",
     ("metal", "cuda", "hip", "slang", "opencl", "rust", "mojo", "directx", "opengl"),
 )
-@pytest.mark.parametrize("source", (VECTORS, STRUCTURES), ids=("vectors", "structures"))
+@pytest.mark.parametrize(
+    "source",
+    (VECTORS, STRUCTURES, MEMBERS),
+    ids=("vectors", "structures", "members"),
+)
 def test_every_compute_target_takes_the_structures(tmp_path, source, target, suffix):
     assert crossgl(tmp_path, source, suffix, target)
 
@@ -198,3 +246,95 @@ def test_static_member_functions_are_functions_of_the_program(tmp_path, suffix):
         suffix=suffix,
     )
     assert list(values[0]) == [50.0, 16.0, 18.0]
+
+
+@pytest.mark.parametrize("suffix", LANGUAGES)
+def test_member_templates_give_one_function_for_each_list_of_arguments(
+    tmp_path, suffix
+):
+    source = """
+    template <typename T> struct Store {
+        T item;
+        template <typename U> __device__ U as() const { return U(item); }
+        template <typename U> __device__ void set(U value) { item = T(value); }
+        template <int N> __device__ static T times(T x) { return x * N; }
+    };
+    struct Twice {
+        __device__ int operator()(int x) const { return x * 20; }
+        template <typename T> __device__ T operator()(T x) const { return x * T(2); }
+    };
+    __global__ void k(float* o, const float* in) {
+        Store<float> s; s.set(3); o[0] = s.as<int>(); s.set(in[0]); o[1] = s.as<float>();
+        o[2] = Store<int>::times<4>(5);
+        Twice twice; o[3] = twice(1.5f); o[4] = twice(2);
+    }
+    """
+    output = crossgl(tmp_path, source, suffix)
+    for name in ("set_int", "set_float", "as_int", "as_float"):
+        assert len(re.findall(rf"^\w+ Store_float_{name}\(", output, re.M)) == 1
+    values = kernel_values(
+        tmp_path, source, "opengl", [("f", [0.0] * 5), ("f", [2.5])], 1, suffix=suffix
+    )
+    assert list(values[0]) == [3.0, 2.5, 20.0, 3.0, 40.0]
+
+
+@pytest.mark.parametrize("suffix", LANGUAGES)
+def test_types_and_enumerators_of_a_structure(tmp_path, suffix):
+    source = """
+    struct Config {
+        typedef unsigned int index_type;
+        using value_type = float;
+        enum { kFirst = 2, kSecond, kLast = kSecond * 4 };
+        value_type gain;
+        __device__ value_type scaled(index_type i) const { value_type v = gain; return v * i; }
+    };
+    __global__ void k(float* o) {
+        Config c; c.gain = 1.5f;
+        Config::index_type i = 4; Config::value_type table[3];
+        table[2] = Config::kLast; o[0] = c.scaled(i); o[1] = table[2] + Config::kFirst;
+    }
+    """
+    output = crossgl(tmp_path, source, suffix)
+    assert "::" not in output
+    values = kernel_values(
+        tmp_path, source, "opengl", [("f", [0.0] * 2)], 1, suffix=suffix
+    )
+    assert list(values[0]) == [6.0, 14.0]
+
+
+@pytest.mark.parametrize("suffix", LANGUAGES)
+def test_an_alias_alone_makes_no_structure(tmp_path, suffix):
+    source = """
+    template <typename T> struct Pair { T a, b; };
+    using Wide = Pair<double>;
+    using Narrow = Pair<float>;
+    __global__ void k(float* o) { Narrow n; n.a = 1.0f; n.b = 2.0f; o[0] = n.a + n.b; }
+    """
+    output = crossgl(tmp_path, source, suffix)
+    assert "Pair_float" in output
+    assert "double" not in output
+
+
+@pytest.mark.parametrize("suffix", LANGUAGES)
+def test_a_structure_inherits_conversion_functions(tmp_path, suffix):
+    source = """
+    struct Base { int value; __device__ operator int() const { return value + 1; } };
+    struct Derived : Base { int extra; };
+    struct Own : Base { __device__ operator int() const { return value + 10; } };
+    __global__ void k(float* o) {
+        Derived d; d.value = 1; Own w; w.value = 1; o[0] = int(d); o[1] = int(w);
+    }
+    """
+    values = kernel_values(
+        tmp_path, source, "opengl", [("f", [0.0] * 2)], 1, suffix=suffix
+    )
+    assert list(values[0]) == [2.0, 11.0]
+
+
+def test_functions_of_the_host_stay_outside_the_class(tmp_path):
+    source = """
+    struct Runner { int size; void report(int n); };
+    void Runner::report(int n) { puts("done"); }
+    __global__ void k(float* o) { o[0] = 1.0f; }
+    """
+    assert "puts" not in crossgl(tmp_path, source, ".cu")

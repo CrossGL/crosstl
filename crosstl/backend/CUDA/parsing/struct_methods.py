@@ -30,6 +30,7 @@ class _StructMethodSink:
         self.friends = []
         self.static_methods = []
         self.member_types = []
+        self.method_templates = []
 
 
 class CudaStructMethodMixin:
@@ -74,6 +75,7 @@ class CudaStructMethodMixin:
         node.friends = list(sink.friends)
         node.static_methods = list(sink.static_methods)
         node.member_types = list(sink.member_types)
+        node.method_templates = list(sink.method_templates)
         return node
 
     def parse_friend_function(self):
@@ -209,6 +211,8 @@ class CudaStructMethodMixin:
             self.parse_struct_constructor(sink) or self.parse_conversion_function(sink)
         ):
             return
+        if sink is not None and self.parse_method_template(sink):
+            return
         name, plain, is_const = self.struct_method_signature_at(
             self.current_index, owner
         )
@@ -221,6 +225,9 @@ class CudaStructMethodMixin:
                 )
         if sink is not None and sink.keep and (plain or is_static):
             known_functions = set(self.user_function_names)
+            self.move_to_token(
+                self.skip_cpp_attribute_specifiers_at_index(self.current_index)
+            )
             function = self.parse_function()
             # A member function's name is not a free function name of the program.
             self.user_function_names = known_functions
@@ -240,6 +247,36 @@ class CudaStructMethodMixin:
                     sink.methods.append(function)
             return
         self.skip_struct_method()
+
+    def parse_method_template(self, sink):
+        """Keep the member template at the current token for :mod:`..member_templates`; return whether there is one."""
+        if self.current_token[0] != "TEMPLATE" or not sink.keep:
+            return False
+        name, _plain, is_const = self.struct_method_signature_at(
+            self.current_index, sink.owner
+        )
+        if name is None:
+            return False
+        start, known_functions = self.current_index, set(self.user_function_names)
+        try:
+            self.parse_template_declaration()
+            function = self.parse_function()
+        except CudaSyntaxError:
+            function = None
+        self.user_function_names = known_functions
+        if (
+            not isinstance(function, FunctionNode)
+            or isinstance(function, KernelNode)
+            or not function.template_parameters
+            or function.body is None
+        ):
+            self.move_to_token(start)
+            return False
+        self.struct_method_names.add(name)
+        function.struct_method_owner = str(sink.owner)
+        function.struct_method_is_const = is_const
+        sink.method_templates.append(function)
+        return True
 
     def struct_method_signature_at(self, index, owner, allow_static=False):
         """``(name, plain, is_const)`` of the member function that starts at ``index``.

@@ -49,6 +49,7 @@ from .array_extents import (
 )
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
+from .member_templates import MemberTemplates, member_templates
 from .minifloats import MINIFLOAT
 from .numeric_limits import NUMERIC_LIMITS
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
@@ -238,6 +239,7 @@ class _Instances:
                 self.requested.append(item.name)
         self.made, self.instances, self.pending = {}, {}, []
         self.records = RecordTemplates(program, self)
+        self.members = MemberTemplates(self)
         self.needed = self.needed_templates()
 
     def needed_templates(self):
@@ -353,6 +355,7 @@ class _Instances:
             isinstance(item, StructNode)
             and (
                 getattr(item, "member_types", None)
+                or member_templates(item)
                 or any(isinstance(m, TypeAliasNode) for m in item.members or [])
             )
             for items in self.records.lists
@@ -386,9 +389,12 @@ class _Instances:
         for items in self.records.lists:
             for item in items:
                 self.own(item)
+                if isinstance(item, StructNode) and not is_record_template(item):
+                    self.members.declare(item)
         for item in self.records.instances:
             self.types.add_record(item)
             self.own(item)
+            self.members.declare(item)
 
     def own(self, record):
         """Tell the type reader which structure the names in the member functions of ``record`` belong to."""
@@ -420,8 +426,16 @@ class _Instances:
         """Take in a new instance of a class template."""
         self.types.add_record(record)
         self.own(record)
+        self.members.declare(record)
         self.pending.extend(self.member_functions(record))
 
+    def add_member(self, record, function):
+        """Take in a member function made from a member template of ``record``."""
+        self.types.add_record(record)
+        self.types.owners[id(function)] = (function, str(record.name))
+        self.pending.append(function)
+
+    substitute = staticmethod(lambda node, bound: _substitute(node, bound))
     replace_words = staticmethod(lambda text, bound: _replace_words(text, bound))
 
     def kept(self, item):
@@ -445,10 +459,11 @@ class _Instances:
         try:
             self.declare_locals(function)
             self.records.rewrite(function)
-            if self.records.active:
+            if self.records.active or self.members.records:
                 for node in _operands_first(function.body):
                     self.deduce_auto(node, function)
                     self.rewrite_operator(node, function)
+                    self.members.rewrite_call(node, function)
                     self.rewrite_call(node, function)
             else:
                 for node in _walk(function.body):
@@ -694,6 +709,11 @@ class TypeReader:
             if isinstance(item, FunctionNode) and not template_parameters(item):
                 methods.setdefault(str(item.name), []).append(item)
 
+    def owner_of(self, function):
+        """The structure that has the member function ``function``, or ``None``."""
+        known = self.owners.get(id(function))
+        return known[1] if known is not None else None
+
     def method_result(self, owner, name, count):
         """The type that the member function ``name`` of the structure ``owner`` returns, or ``None``."""
         words = _type_words(owner or "")
@@ -800,7 +820,8 @@ class TypeReader:
         if len(found) != 1:
             return None
         vtype = (found.pop() or "auto").strip()
-        vtype = self.aliases.get(vtype, vtype)
+        if vtype in self.aliases:
+            vtype = self.aliases[vtype]
         return None if "auto" in vtype.split() else vtype
 
     def initializer_type(self, item, caller):

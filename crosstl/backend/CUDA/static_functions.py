@@ -143,4 +143,5 @@ def _name_calls(node, bare, names, selected):
             if match is not None:
                 call.name = names.get(match["owner"], {}).get(match["name"], name)
         elif isinstance(name, str):
-            call.name = bare.get(name, name)
+            if name in bare:
+                call.name = bare[name]

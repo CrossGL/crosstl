@@ -23,6 +23,7 @@ from ..common_ast import FunctionNode, StructNode, TypeAliasNode
 from .array_extents import fold_integer_constant
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import unused_identifier_name
+from .member_templates import member_templates
 from .record_types import base_names
 
 __all__ = ["RecordTemplates", "is_record_template", "strip_declarator"]
@@ -82,6 +83,10 @@ def _split_name(name):
     return base.strip(), [
         item.strip() for item in _split_top_level(rest[:end]) if item.strip()
     ]
+
+
+def _member_templates(struct):
+    return [function for _functions, function in member_templates(struct)]
 
 
 def rewrite_text(node, change):
@@ -148,6 +153,13 @@ class RecordTemplates:
             for value in (getattr(program, name, None) for name in _LISTS)
             if isinstance(value, list)
         ]
+        self.functions = [
+            value
+            for value in (
+                getattr(program, name, None) for name in ("functions", "kernels")
+            )
+            if isinstance(value, list)
+        ]
         self.templates, self.special = {}, {}
         self.alias_templates, self.member_types = {}, {}
         for items in self.lists:
@@ -198,13 +210,20 @@ class RecordTemplates:
             return
         for item in nodes:
             own[str(item.name)] = self.resolve(_replaced(str(item.alias_type), own))
+        self.member_types[str(struct.name)] = own
+        if not hasattr(struct, "member_types") and str(struct.name) not in self.origins:
+            # The HIP importer resolves the types of a structure that no template makes, but its member functions leave it.
+            for item in struct.members or []:
+                if isinstance(item, FunctionNode):
+                    rewrite_text(item, lambda text: _replaced(text, own))
+            return
         taken = {id(item) for item in nodes}
         struct.member_types = []
         struct.members = [
             item for item in struct.members or [] if id(item) not in taken
         ]
-        self.member_types[str(struct.name)] = own
-        rewrite_text(struct, lambda text: _replaced(text, own))
+        for item in (struct, *_member_templates(struct)):
+            rewrite_text(item, lambda text: _replaced(text, own))
 
     # Names -------------------------------------------------------------------------------------------------------
     def rewrite(self, node):
@@ -216,7 +235,8 @@ class RecordTemplates:
         """``text`` with the structures and types in place of the templates and members that name them."""
         if text.startswith('"'):
             return text
-        text = self.instantiated(text)
+        # ``typename`` says that the name after it is a type, and changes nothing ([temp.res]p2).
+        text = self.instantiated(re.sub(r"\btypename\s+(?=[\w:])", "", text))
         for _level in range(8):
             if "::" not in text:
                 break
@@ -330,6 +350,13 @@ class RecordTemplates:
             ),
         )
         clone.name = spelled
+        for function in _member_templates(clone):
+            rewrite_text(
+                function,
+                lambda text: injected.sub(
+                    spelled, self.owner.replace_words(text, bound)
+                ),
+            )
         self.declare_types(clone)
         self.instances.append(clone)
         self.owner.added(clone)
@@ -414,18 +441,75 @@ class RecordTemplates:
         ]
 
     # The program -------------------------------------------------------------------------------------------------
-    def place(self):
-        """Put each structure before its first use and take the class templates out of the program."""
-        if self.pattern is None:
+    def drop_templates(self):
+        """Take out the templates, except one that no parameter changes or that something generic still names."""
+        named, alone = set(), True
+        for items in (*self.lists, *self.functions):
+            for item in items:
+                if not self.is_template(item):
+                    named |= _words(item)
+                    alone = alone and not isinstance(item, (StructNode, FunctionNode))
+        if alone:
+            # A header of templates alone: nothing here says which ones a program makes.
             return
+        for items in self.lists:
+            kept = []
+            for item in items:
+                if self.is_template(item):
+                    base = _split_name(item.name)[0]
+                    made = any(origin[0] == base for origin in self.origins.values())
+                    names = {part.name for part in template_parameters(item) or []}
+                    body = getattr(item, "members", None) or [
+                        str(getattr(item, "alias_type", ""))
+                    ]
+                    if made or (base not in named and names & _words(body)):
+                        continue
+                kept.append(item)
+            items[:] = kept
+
+    @staticmethod
+    def is_template(item):
+        return is_record_template(item) or (
+            isinstance(item, TypeAliasNode) and bool(template_parameters(item))
+        )
+
+    def drop_unused_names(self, waiting, words):
+        """Drop the aliases that nothing uses, and the structures that only they name.
+
+        C++ makes no structure for ``using D = Complex<double>;`` alone, and a target may have no ``double``.
+        """
+        aliases, used, pending = {}, set(), []
+        for items in self.lists:
+            for item in items:
+                if isinstance(item, TypeAliasNode):
+                    aliases[str(item.name)] = _words(str(item.alias_type).split())
+                elif not is_record_template(item):
+                    pending.append(_words(item))
+        for functions in self.functions:
+            pending += [_words(item) for item in functions]
+        while pending:
+            for name in pending.pop() - used:
+                used.add(name)
+                pending += [table[name] for table in (aliases, words) if name in table]
+        for name in waiting.keys() - used:
+            del waiting[name]
         for items in self.lists:
             items[:] = [
                 item
                 for item in items
-                if not (isinstance(item, TypeAliasNode) and template_parameters(item))
+                if not isinstance(item, TypeAliasNode)
+                or str(item.name) in used
+                or aliases[str(item.name)].isdisjoint(words)
             ]
+
+    def place(self):
+        """Put each structure before its first use and take the class templates out of the program."""
+        if self.pattern is None:
+            return
+        self.drop_templates()
         waiting = {str(item.name): item for item in self.instances}
         words = {name: _words(item) for name, item in waiting.items()}
+        self.drop_unused_names(waiting, words)
         for items in self.lists:
             if not any(isinstance(item, (StructNode, FunctionNode)) for item in items):
                 continue
@@ -438,8 +522,7 @@ class RecordTemplates:
                 result.append(item)
 
             for item in items:
-                if not is_record_template(item):
-                    emit(item, _words(item) if waiting else set())
+                emit(item, _words(item) if waiting else set())
             for name in list(waiting):
                 if name in waiting:
                     emit(waiting.pop(name), words[name])

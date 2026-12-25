@@ -147,6 +147,13 @@ class HipRecordSemanticMixin:
                 definitions.append(definition)
         return definitions
 
+    def record_all_bases(self, node):
+        """The bases of ``node``, also those whose members :mod:`...CUDA.record_bases` gave to it."""
+        return [
+            *self.record_base_definitions(node),
+            *(getattr(node, "flattened_bases", None) or []),
+        ]
+
     def record_own_constructors(self, node):
         name = getattr(node, "name", None)
         return [
@@ -291,7 +298,7 @@ class HipRecordSemanticMixin:
             for member in getattr(node, "members", []) or []
         ):
             return ("record conversion operator use", node)
-        for base in self.record_base_definitions(node):
+        for base in self.record_all_bases(node):
             issue = self.record_conversion_operator_issue(base, visiting)
             if issue is not None:
                 return issue
@@ -491,7 +498,7 @@ class HipRecordSemanticMixin:
             for member in getattr(node, "members", []) or []
         ):
             return ("external polymorphic record virtual member/vptr layout", node)
-        for base in self.record_base_definitions(node):
+        for base in self.record_all_bases(node):
             issue = self.record_external_abi_issue(base, visiting)
             if issue is not None:
                 return issue
