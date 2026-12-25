@@ -34,6 +34,8 @@ from ..written_stage_inputs import copy_written_stage_inputs
 
 __all__ = ["run"]
 
+from ..wgsl_resource_arrays import lower_buffer_arrays
+
 
 def _lay_out_structures(program, source, target):
     """Store buffers as words where ``target`` lays their elements out differently.
@@ -65,6 +67,7 @@ def run(program, report, entry_point=None) -> None:
     normalize_spirv_storage_blocks(program, report.source, report.target)
     wrap_array_elements(program, report.target)
     split_block_increments(program, report.target)
+    lower_buffer_arrays(program, report.target)
     split_block_tails(program, report.target)
     declare_blocks_as_buffers(program, report.target)
     declare_bound_uniform_values(program, report.target)

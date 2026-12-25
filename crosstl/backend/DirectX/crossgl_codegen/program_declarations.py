@@ -417,6 +417,10 @@ class ProgramDeclarationMixin:
         precise_prefix = self.format_precise_qualifier_prefix(node)
         array_suffix = self.format_array_suffixes(node)
         variable_type = self.map_variable_type(node)
+        if id(node) in self.hlsl_program_constant_global_ids:
+            spread = self.spread_constant_declaration(node, self.global_variable_types)
+            if spread is not None:
+                variable_type, array_suffix = spread
         if self.is_vk_push_constant_global(node) and str(
             getattr(node, "vtype", "")
         ) in getattr(self, "struct_type_names", set()):

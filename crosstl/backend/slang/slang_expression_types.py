@@ -9,17 +9,20 @@ from __future__ import annotations
 import re
 
 from .slang_atomic_type_import import ATOMIC_METHODS, atomic_element
+from .slang_descriptor_handles import handle_element
+from .slang_packs import concrete_type
+from .slang_pointers import pointee
 from .slang_type_names import (
     array_element,
     literal_type,
     split_generic,
-    substitute,
     vector_parts,
 )
 from .SlangAst import (
     ArrayAccessNode,
     AssignmentNode,
     BinaryOpNode,
+    CallNode,
     CastNode,
     FunctionCallNode,
     MemberAccessNode,
@@ -30,7 +33,7 @@ from .SlangAst import (
     VectorConstructorNode,
 )
 
-__all__ = ["ExpressionTypes"]
+__all__ = ["ExpressionTypes", "matrix_parts"]
 
 _COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
 _BUFFER = re.compile(r"\w*StructuredBuffer|(?:RW|RasterizerOrdered)?Buffer")
@@ -41,7 +44,7 @@ _CONSTRUCTIBLE = re.compile(
 # Built-in functions whose result has the type of their first argument.
 _SAME_TYPE = frozenset(
     "abs acos asin atan atan2 ceil clamp cos cosh cross exp exp2 floor fmod frac lerp log log2 log10 mad max min "
-    "normalize pow radians degrees reflect refract round rsqrt saturate sin sinh smoothstep sqrt step tan tanh trunc "
+    "normalize pow radians rcp degrees reflect refract round rsqrt saturate sin sinh smoothstep sqrt step tan tanh trunc "
     "ddx ddy fwidth sign reversebits firstbithigh firstbitlow WaveReadLaneFirst WaveReadLaneAt WaveActiveSum "
     "WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor WavePrefixSum "
     "WavePrefixProduct QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal QuadReadLaneAt".split()
@@ -68,7 +71,30 @@ _FIXED = {
     "WavePrefixCountBits": "uint",
     "WaveIsFirstLane": "bool",
 }
+_MATRIX = re.compile(
+    r"((?:u?int|float)(?:8|16|32|64)_t|half|float|double|int|uint|bool)([1-4])x([1-4])"
+)
 _RANKS = {"bool": 0, "int": 1, "uint": 2, "half": 3, "float": 4, "double": 5}
+
+
+def matrix_parts(kind):
+    """``("float", "3", "4")`` for ``float3x4``."""
+    match = _MATRIX.fullmatch(str(kind or ""))
+    return match.groups() if match else None
+
+
+def product_type(left, right):
+    """The type of ``mul(left, right)``."""
+    first, second = matrix_parts(left), matrix_parts(right)
+    if first and second:
+        return f"{first[0]}{first[1]}x{second[2]}"
+    if first:
+        return f"{first[0]}{first[1]}" if vector_parts(right) else left
+    if second:
+        return f"{second[0]}{second[2]}" if vector_parts(left) else right
+    if vector_parts(left) and vector_parts(right):
+        return vector_parts(left)[0]
+    return right if vector_parts(right) else left
 
 
 class ExpressionTypes:
@@ -87,6 +113,9 @@ class ExpressionTypes:
             for member in self.receiver.members:
                 if member.name == name:
                     return self.resolved(self.member_type(member))
+            base = self.named_base(name)
+            if base is not None:
+                return self.type_of(MemberAccessNode(base, name))
         return self.resolved(self.scopes[0].get(name))
 
     def member_type(self, variable):
@@ -101,11 +130,14 @@ class ExpressionTypes:
         return written
 
     def container_element(self, kind):
-        """``T`` for ``ConstantBuffer<T>``, whose members are reached without an index."""
+        """``T`` for ``ConstantBuffer<T>`` and ``T*``, whose members are reached without an index."""
         base, arguments = split_generic(kind)
         if arguments and _HOLDER.fullmatch(base):
-            return arguments[0]
-        return kind
+            return self.container_element(arguments[0])
+        handled = handle_element(kind)
+        if handled is not None:
+            return self.container_element(handled)
+        return pointee(kind) or kind
 
     def type_of(self, node):
         if isinstance(node, str):
@@ -122,6 +154,7 @@ class ExpressionTypes:
             UnaryOpNode: self._unary_type,
             TernaryOpNode: self._choice_type,
             AssignmentNode: lambda item: self.type_of(item.left),
+            CallNode: self.derivative_type,
         }.get(type(node))
         return handler(node) if handler else None
 
@@ -151,6 +184,8 @@ class ExpressionTypes:
                 found = self._static_member_type(name, node.member)
                 if found is not None:
                     return found
+        self.name_pair_member(node)
+        self.through_base(node)
         kind = self.container_element(self.type_of(node.object))
         struct = self.struct_of(kind)
         if struct is not None:
@@ -166,9 +201,10 @@ class ExpressionTypes:
 
     def _element_type(self, node):
         kind = self.type_of(node.array)
+        kind = handle_element(kind) or kind
         if kind is None:
             return None
-        element = array_element(kind)
+        element = array_element(kind) or pointee(kind)
         if element is not None:
             return self.resolved(element)
         base, arguments = split_generic(kind)
@@ -177,15 +213,25 @@ class ExpressionTypes:
         parts = vector_parts(kind)
         if parts:
             return parts[0]
+        matrix = matrix_parts(kind)
+        if matrix:
+            return f"{matrix[0]}{matrix[2]}"
         struct = self.struct_of(kind)
         if struct is not None:
             indices = getattr(node.index, "expressions", None) or [node.index]
+            indices = [item for item in indices if item is not None]
             found = self.declare_accessors(struct).get(("[]", len(indices)))
             return self.resolved(found["type"]) if found else None
         return None
 
     def _call_type(self, node):
         name = str(node.name)
+        if name in ("diffPair", "detach") and name not in self.functions:
+            return self.derivative_type(node)
+        if handle_element(name) is not None:
+            return name
+        if name == "nonuniform" and len(node.args) == 1:
+            return self.type_of(node.args[0])
         if name == "makeTuple" and name not in self.functions:
             types = [self.type_of(item) for item in node.args]
             if None in types:
@@ -215,7 +261,7 @@ class ExpressionTypes:
             types = [self.type_of(item) for item in node.args]
             values = self.call_values(function, explicit, types)
             if values is not None:
-                return self.resolved(substitute(function.return_type, values))
+                return self.resolved(concrete_type(function.return_type, values))
         if base in _SAME_TYPE and node.args:
             return self.type_of(node.args[0])
         if base in _FIXED:
@@ -228,7 +274,15 @@ class ExpressionTypes:
             return self.type_of(node.args[1])
         if base in ("dot", "length", "distance") and node.args:
             parts = vector_parts(self.type_of(node.args[0]))
-            return parts[0] if parts else None
+            return parts[0] if parts else self.type_of(node.args[0])
+        if base == "mul" and len(node.args) == 2:
+            return product_type(*(self.type_of(item) for item in node.args))
+        if base in ("transpose", "determinant") and node.args:
+            matrix = matrix_parts(self.type_of(node.args[0]))
+            if matrix is None:
+                return None
+            scalar, rows, columns = matrix
+            return f"{scalar}{columns}x{rows}" if base == "transpose" else scalar
         return None
 
     def _result(self, functions, arguments):
@@ -267,10 +321,15 @@ class ExpressionTypes:
         for method in methods:
             values = self.call_values(method, split_generic(name)[1], types)
             if values is not None:
-                return self.resolved(substitute(method.return_type, values))
+                return self.resolved(concrete_type(method.return_type, values))
         return None
 
     def _method_type(self, node):
+        self.through_base(node)
+        if node.method in ("dzero", "dadd"):
+            made = self.differential_method_type(node)
+            if made is not None:
+                return made
         kind = self.type_of(node.object)
         element = atomic_element(kind)
         if element is not None and node.method in ATOMIC_METHODS:
@@ -310,7 +369,7 @@ class ExpressionTypes:
         for function in self.generic_functions.get(name, []):
             values = self.call_values(function, None, types)
             if values is not None:
-                return self.resolved(substitute(function.return_type, values))
+                return self.resolved(concrete_type(function.return_type, values))
         return None
 
     def _binary_type(self, node):
@@ -324,10 +383,16 @@ class ExpressionTypes:
                 if parts:
                     return f"bool{parts[1]}"
             return "bool"
+        if node.op in ("+", "-"):
+            for kind in (left, right):
+                if pointee(kind):
+                    return kind
         if left is None or right is None:
             return None
         if left == right or node.op in ("<<", ">>"):
             return left
+        if matrix_parts(left) or matrix_parts(right):
+            return left if matrix_parts(left) else right
         left_parts, right_parts = vector_parts(left), vector_parts(right)
         scalars = [
             parts[0] if parts else kind
@@ -343,11 +408,16 @@ class ExpressionTypes:
         found = self._operator_type(node.op, [node.operand])
         if found is not None:
             return found
-        return "bool" if node.op == "!" else self.type_of(node.operand)
+        if node.op == "!":
+            return "bool"
+        kind = self.type_of(node.operand)
+        if node.op == "*":
+            return self.resolved(pointee(kind) or handle_element(kind))
+        return f"{kind}*" if node.op == "&" and kind else kind
 
     def _choice_type(self, node):
-        for value in (node.true_expr, node.false_expr):
-            kind = self.type_of(value)
-            if kind is not None:
-                return kind
-        return None
+        kinds = [self.type_of(item) for item in (node.true_expr, node.false_expr)]
+        known = [kind for kind in kinds if kind is not None]
+        if len(known) == 2 and all(kind in _RANKS for kind in known):
+            return max(known, key=_RANKS.__getitem__)
+        return known[0] if known else None

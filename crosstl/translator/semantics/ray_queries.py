@@ -19,6 +19,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..ray_query_vocabulary import hlsl_ray_query_constant
 from .hub_types import iter_functions
 from .rewrite import child_slot_list, get_child, set_child
+from .scoped_walk import program_stages
 
 __all__ = ["RayQueryUnsupportedError", "adapt_ray_queries"]
 
@@ -58,6 +59,7 @@ class RayQueryUnsupportedError(TranslationDiagnostic):
 
 def adapt_ray_queries(program, target) -> None:
     """Rewrite the ray queries of ``program`` in place for ``target``."""
+    _declare_queries_locally(program)
     if target not in HLSL_TARGETS | SLANG_TARGETS | GLSL_TARGETS | SPIRV_TARGETS:
         return
     for function in iter_functions(program):
@@ -68,6 +70,36 @@ def adapt_ray_queries(program, target) -> None:
         for root in body if isinstance(body, list) else [body]:
             if root is not None:
                 _rewrite(root, target)
+
+
+def _declare_queries_locally(program):
+    """Declare a private query that one entry point alone uses, as SPIR-V has it, in that entry point.
+
+    Every invocation runs its entry point once, so the query is as private there. Slang and WGSL have local queries only.
+    """
+    variables = getattr(program, "global_variables", None)
+    queries = [
+        variable
+        for variable in variables or []
+        if _is_query(getattr(variable, "var_type", None))
+    ]
+    if not queries:
+        return
+    entries = {
+        id(getattr(stage, "entry_point", None)) for stage in program_stages(program)
+    }
+    functions = [
+        (function, {node.name for node in nodes if isinstance(node, A.IdentifierNode)})
+        for function in iter_functions(program)
+        if isinstance(function.body, A.BlockNode)
+        for nodes in [list(function.body.walk())]
+    ]
+    for variable in queries:
+        users = [function for function, names in functions if variable.name in names]
+        if len(users) == 1 and id(users[0]) in entries:
+            variable.qualifiers = []
+            variables.remove(variable)
+            users[0].body.statements.insert(0, variable)
 
 
 def _is_query(declared) -> bool:
