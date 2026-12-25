@@ -18,6 +18,7 @@ from .backend.OpenCL.target_lowering import (
     normalize_opencl_intermediate_for_target,
     validate_opencl_intermediate_for_target,
 )
+from .backend.SPIRV.binary_module import assembly_from_binary, is_binary_module
 from .output_target import target_for_output
 from .translator.codegen import (
     backend_names,
@@ -51,7 +52,6 @@ from .translator.semantics.word_view_fallback import (
 )
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
-    BINARY_SPIRV_UNSUPPORTED_MESSAGE,
     SOURCE_REGISTRY,
     register_default_sources,
 )
@@ -65,7 +65,6 @@ except ImportError:
     FORMATTER_AVAILABLE = False
 
 
-SPIRV_BINARY_MAGIC_PREFIXES = (b"\x03\x02\x23\x07", b"\x07\x23\x02\x03")
 STDOUT_OUTPUT_PATH = "-"
 CLI_PROG = "crosstl"
 
@@ -140,12 +139,26 @@ def _non_empty_project_arg(option):
     return parse
 
 
+_BINARY_SPIRV_EXTENSIONS = (".spv", ".spirv")
+
+
+def _source_of_file(file_path: str):
+    if file_path.lower().endswith(_BINARY_SPIRV_EXTENSIONS):
+        return SOURCE_REGISTRY.get("vulkan")
+    return SOURCE_REGISTRY.get_by_extension(file_path)
+
+
 def _read_shader_source(file_path: str, source_name: str) -> str:
     with open(file_path, "rb") as file:
         shader_bytes = file.read()
 
-    if source_name == "vulkan" and shader_bytes.startswith(SPIRV_BINARY_MAGIC_PREFIXES):
-        raise ValueError(BINARY_SPIRV_UNSUPPORTED_MESSAGE)
+    # Some tools write the assembly text to a ``.spv`` file; text has no zero byte.
+    if source_name == "vulkan" and (
+        is_binary_module(shader_bytes)
+        or file_path.lower().endswith(_BINARY_SPIRV_EXTENSIONS)
+        and (b"\0" in shader_bytes or b"Op" not in shader_bytes)
+    ):
+        return assembly_from_binary(shader_bytes)
 
     return shader_bytes.decode("utf-8", errors="replace")
 
@@ -312,7 +325,7 @@ def _target_program(
     source_spec = (
         SOURCE_REGISTRY.get(source_backend)
         if source_backend
-        else SOURCE_REGISTRY.get_by_extension(file_path)
+        else _source_of_file(file_path)
     )
     if not source_spec:
         if source_backend:

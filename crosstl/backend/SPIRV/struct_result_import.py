@@ -194,6 +194,12 @@ def constructed_element(expression, type_info, index):
     if isinstance(expression, InitializerListNode):
         elements = expression.elements
     elif (
+        type_info.get("kind") == "struct"
+        and getattr(expression, "spirv_struct_type_id", None) is not None
+        and len(expression.args) == len(type_info["member_types"])
+    ):
+        elements = expression.args
+    elif (
         isinstance(expression, FunctionCallNode)
         and type_info.get("kind") == "vector"
         and expression.name == type_info.get("name")

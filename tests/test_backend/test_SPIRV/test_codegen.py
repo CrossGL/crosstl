@@ -13,7 +13,6 @@ from crosstl.translator import parse as parse_crossgl
 from crosstl.translator.ast import ShaderStage
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.SPIRV_codegen import VulkanSPIRVCodeGen
-from crosstl.translator.source_registry import BINARY_SPIRV_UNSUPPORTED_MESSAGE
 
 
 def generate_code(ast_node):
@@ -5844,7 +5843,7 @@ def test_translate_api_rejects_binary_spv_source_with_clear_error(tmp_path):
     shader_path = tmp_path / "fragment.spv"
     shader_path.write_bytes(b"\x03\x02\x23\x07")
 
-    with pytest.raises(ValueError, match=re.escape(BINARY_SPIRV_UNSUPPORTED_MESSAGE)):
+    with pytest.raises(ValueError, match="this file has 4 bytes"):
         crosstl.translate(str(shader_path), backend="rust", format_output=False)
 
 
@@ -5854,7 +5853,7 @@ def test_translate_api_rejects_binary_spv_mislabeled_as_spvasm(tmp_path):
     shader_path = tmp_path / "fragment.spvasm"
     shader_path.write_bytes(b"\x03\x02\x23\x07")
 
-    with pytest.raises(ValueError, match=re.escape(BINARY_SPIRV_UNSUPPORTED_MESSAGE)):
+    with pytest.raises(ValueError, match="this file has 4 bytes"):
         crosstl.translate(str(shader_path), backend="rust", format_output=False)
 
 
@@ -6726,7 +6725,7 @@ def test_spirv_spec_undef_codegen_reparse():
 
     parse_crossgl(generated_code)
     assert "float4 outVec @output @location(0);" in generated_code
-    assert generated_code.count("outVec = spirvUndef_vec4();") == 2
+    assert generated_code.count("outVec = float4(0.0);") == 2
     assert "outVec = undefValue;" not in generated_code
     assert "outVec = bodyUndef;" not in generated_code
     assert "OpUndef" not in generated_code
@@ -6740,7 +6739,7 @@ def test_spirv_spec_constant_null_codegen_reparse():
 
     parse_crossgl(generated_code)
     assert "float4 outVec @output @location(0);" in generated_code
-    assert generated_code.count("outVec = spirvNull_vec4();") == 2
+    assert generated_code.count("outVec = float4(0.0);") == 2
     assert "outVec = nullVec;" not in generated_code
     assert "outVec = bodyNull;" not in generated_code
     assert "OpConstantNull" not in generated_code

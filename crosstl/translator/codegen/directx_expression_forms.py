@@ -571,6 +571,9 @@ class DirectXExpressionFormMixin:
             obj = self.generate_expression_with_expected(obj_expr, None)
         finally:
             self.hlsl_image_load_swizzle_extent = previous_extent
+        if obj.startswith("(") and obj.endswith(")0"):
+            # ``.`` binds closer than the cast of a zero structure.
+            obj = f"({obj})"
         return f"{obj}.{member}"
 
     def generate_hlsl_ternary_expression(
