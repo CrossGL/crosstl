@@ -268,6 +268,8 @@ MOJO_DTYPE_SUFFIX = {
     "DType.bool": "bool",
 }
 MOJO_SCALAR_DTYPES = {
+    "float16": "DType.float16",
+    "float16_t": "DType.float16",
     "f16": "DType.float16",
     "f32": "DType.float32",
     "f64": "DType.float64",

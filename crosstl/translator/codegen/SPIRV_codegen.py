@@ -17,6 +17,7 @@ from ..ast import (
     LiteralNode,
     MemberAccessNode,
     MeshOpNode,
+    PointerAccessNode,
     RayQueryOpNode,
     RayTracingOpNode,
     ReturnNode,
@@ -1012,6 +1013,10 @@ class VulkanSPIRVCodeGen(
 
         elif is_comma_expression(expr):
             return spirv_comma_expression(self, expr)
+
+        elif isinstance(expr, PointerAccessNode):
+            # A member through a pointer that is not the index of a buffer's element yet (word_view_fallback).
+            raise self.unsupported_pointer_dereference_error(expr)
 
         else:
             self.refuse_lowering(f"Unknown expression type {type(expr).__name__}")

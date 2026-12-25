@@ -183,11 +183,10 @@ __global__ void probe(float* outp) {{
 
 
 @pytest.mark.parametrize("name", KEYWORDS)
-def test_cuda_sizeof_names_the_renamed_struct(tmp_path, name):
-    # HIP input refuses ``sizeof`` of a struct with ``HipRecordSemanticError``.
+def test_cuda_sizeof_measures_the_renamed_struct(tmp_path, name):
     code = _translate(tmp_path, "probe.cu", SIZEOF.format(name=name))
 
-    assert f"(f32(sizeof({name}_)) + f32(sizeof({name}_ [2])))" in code
+    assert "(f32(4) + f32(8))" in code
     Parser(Lexer(code).tokens).parse()
 
 

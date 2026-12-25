@@ -23,7 +23,7 @@ from .record_types import (
 __all__ = ["flatten_base_structures"]
 
 
-def flatten_base_structures(program, refuse) -> dict:
+def flatten_base_structures(program, refuse, language="CUDA") -> dict:
     """Write the bases of the structures of ``program`` into them; return the bases of each derived structure."""
     records, derived = {}, {}
     for struct in getattr(program, "structs", None) or []:
@@ -38,12 +38,12 @@ def flatten_base_structures(program, refuse) -> dict:
             continue
         reason = _flatten(struct, name, bases)
         if reason:
-            refuse(f"CUDA structure '{name}' {reason}")
+            refuse(f"{language} structure '{name}' {reason}")
             continue
         derived[name] = {str(base.name) for base in bases}.union(
             *(derived.get(str(base.name), ()) for base in bases)
         )
-        struct.base_classes = []
+        struct.flattened_bases, struct.base_classes = bases, []
     if derived:
         _splice_lists(program, records, derived)
     return derived
@@ -90,6 +90,14 @@ def _flatten(struct, name, bases):
     for method in inherited:
         method.struct_method_owner = name
     struct.methods = [*inherited, *(getattr(struct, "methods", None) or [])]
+    conversions = list(getattr(struct, "conversions", None) or [])
+    declared = {type_words(str(item.return_type)) for item in conversions}
+    for item in (item for base in bases for item in getattr(base, "conversions", ())):
+        if type_words(str(item.return_type)) not in declared:
+            conversions.append(copy.deepcopy(item))
+            if hasattr(item, "struct_method_owner"):
+                conversions[-1].struct_method_owner = name
+    struct.conversions = conversions
     struct.members = [
         *(copy.deepcopy(field) for base in bases for field in _fields(base)),
         *(getattr(struct, "members", None) or []),

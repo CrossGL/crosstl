@@ -7841,11 +7841,11 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var h: std::array<float, 4> = {1.0f, 2.0f, 3.0f, 4.0f};" in result
-        assert "var zeros: std::array<float, 4> = {};" in result
+        assert "var h: array<f32, 4> = {1.0f, 2.0f, 3.0f, 4.0f};" in result
+        assert "var zeros: array<f32, 4> = {};" in result
         assert (
-            "// CUDA memory copy: h.data() -> d, bytes: "
-            "(h.size() * sizeof(float)), kind: cudaMemcpyHostToDevice"
+            "// CUDA memory copy: (&h[0]) -> d, bytes: "
+            "(4u * sizeof(float)), kind: cudaMemcpyHostToDevice"
         ) in result
 
     def test_host_index_fill_scalar_constructor_conversion(self):
@@ -8737,7 +8737,7 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var ids: std::array<unsigned int, 4> = {};" in result
+        assert "var ids: array<u32, 4> = {};" in result
         assert "var flags: std::vector<const unsigned int>;" in result
         assert "cudaTextureObject_t sharedName;" in result
         assert "var sharedName: cudaTextureObject_t;" in result

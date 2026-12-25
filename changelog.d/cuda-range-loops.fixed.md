@@ -1,0 +1,1 @@
+CUDA and HIP `for (auto& x : a)` writes the elements of `a`; the writes were lost. It also goes over structures with `begin()` and `end()`, and a member function may return a pointer into its structure.

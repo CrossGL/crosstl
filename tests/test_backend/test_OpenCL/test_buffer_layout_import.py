@@ -129,6 +129,18 @@ def test_a_three_component_vector_has_the_size_of_four(tmp_path):
     assert re.findall(r"o\[\d\] = (\d+)", crossgl) == ["32", "32", "8"]
 
 
+def test_the_size_of_a_structure_is_the_one_of_its_c_layout(tmp_path):
+    # The numbers are those of clang with its vector types.
+    crossgl = _translate(
+        tmp_path,
+        "typedef struct { float3 p; uchar c; } A;"
+        "typedef struct { A a[2]; float8 w; ulong n; char t; } B;"
+        "__kernel void k(__global uint *o) {"
+        " B b; o[0] = sizeof(A); o[1] = sizeof(B); o[2] = sizeof(b.a); o[3] = offsetof(B, n); }",
+    )
+    assert re.findall(r"o\[\d\] = (\d+)", crossgl) == ["32", "128", "64", "96"]
+
+
 @pytest.mark.parametrize("target", ["glsl", "slang", "wgsl", "spirv"])
 def test_struct_members_are_read_and_written_where_the_host_stores_them(
     tmp_path, target

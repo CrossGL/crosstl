@@ -1,0 +1,1 @@
+`extern __shared__ T name[]` of CUDA and HIP kernels translates to every target: as a threadgroup memory argument in Metal, OpenCL C and Mojo, and as shared memory with a constant or macro for its size in the others.

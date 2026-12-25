@@ -64,3 +64,32 @@ def test_a_pointer_that_moves_or_is_kept_is_refused(tmp_path, use, suffix):
     source = SOURCES[suffix].replace("rows[i][2] = 7.0f;", use)
     with pytest.raises((ArrayPointerUnsupportedError, SyntaxError)):
         _translate(tmp_path, source, "opengl", suffix)
+
+
+LOCALS = """struct S { float m[2][2]; };
+__device__ float sum(float (*p)[2]) { return p[0][0] + p[1][1]; }
+__global__ void k(float* o) {
+    int n[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    int (*row)[3] = n;
+    o[0] = row[1][2] + (*row)[0];
+    row++;
+    o[1] = (*row)[1];
+    S s;
+    s.m[0][0] = 1; s.m[0][1] = 2; s.m[1][0] = 4; s.m[1][1] = 8;
+    float (*q)[2] = s.m;
+    float (&r)[2] = s.m[1];
+    q[1][0] += 16; r[1] += 32;
+    o[2] = sum(q) + (*(q + 1))[0];
+    o[3] = s.m[1][1] + s.m[1][0];
+}
+"""
+
+
+@pytest.mark.parametrize("target", ("opengl", "directx", "vulkan", "wgsl"))
+@pytest.mark.parametrize("suffix", ("cu", "hip"))
+def test_local_pointers_and_references_to_arrays(tmp_path, suffix, target):
+    # The numbers are those of the same source compiled as C++.
+    written = kernel_values(
+        tmp_path, LOCALS, target, [("f", [0.0] * 4)], 1, suffix=f".{suffix}"
+    )
+    assert list(written[0]) == [7.0, 5.0, 61.0, 60.0]

@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import re
 
-from ..common_ast import FunctionNode, MemberAccessNode, VariableNode
+from ..common_ast import BinaryOpNode, FunctionNode, MemberAccessNode, VariableNode
 from .keyword_renames import source_identifier_names
-from .record_types import parameter_name, walk
+from .record_types import base_names, parameter_name, walk
 
 __all__ = [
+    "enumerator_constants",
     "hoist_static_members",
     "hoist_static_members_of_statements",
     "is_static_member",
@@ -34,6 +35,22 @@ def is_static_member(member) -> bool:
     return isinstance(member, VariableNode) and "static" in (
         getattr(member, "qualifiers", None) or []
     )
+
+
+def enumerator_constants(enum):
+    """The enumerators of the unscoped ``enum`` that a structure declares, as its static members."""
+    if getattr(enum, "is_scoped", False):
+        return []
+    constants, previous = [], None
+    for name, value in enum.members or []:
+        if value is None:
+            value = "0" if previous is None else BinaryOpNode(previous, "+", "1")
+        kind = getattr(enum, "underlying_type", None) or "int"
+        constants.append(
+            VariableNode(kind, name, value, qualifiers=["static", "constexpr"])
+        )
+        previous = name
+    return constants
 
 
 def hoist_static_members(program, builtin=()) -> None:
@@ -95,8 +112,8 @@ def _hoist(program, structs, declared, literals=False):
     for struct in structs:
         owner = str(struct.name)
         names = owned.setdefault(owner, {})
-        for base in getattr(struct, "base_classes", None) or []:
-            names.update(owned.get(str(base), {}))
+        for base in base_names(struct):
+            names.update(owned.get(base, {}))
         kept = []
         for member in struct.members:
             if not is_static_member(member) or not _is_constant(
@@ -188,7 +205,14 @@ def _strings(value):
 def _rewrite_in_structure(struct, names):
     """Write the constants for the bare names that the declarations and member functions of ``struct`` read."""
     functions = []
-    for field in ("members", "methods", "constructors", "conversions", "friends"):
+    for field in (
+        "members",
+        "methods",
+        "static_methods",
+        "constructors",
+        "conversions",
+        "friends",
+    ):
         for item in getattr(struct, field, None) or []:
             if isinstance(item, FunctionNode):
                 functions.append(item)

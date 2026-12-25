@@ -1029,20 +1029,20 @@ class TestHipParser:
         """
         ast = self.parse_code(code)
 
-        outer = ast.statements[0]
-        assert isinstance(outer, StructNode)
-        assert all(not isinstance(member, list) for member in outer.members)
-        middle, middle_object = outer.members
-        assert isinstance(middle, StructNode)
+        inner, middle, outer = ast.statements
+        assert all(isinstance(item, StructNode) for item in ast.statements)
+        assert outer.name == "Outer"
+        (middle_object,) = outer.members
+        assert middle.name == "Outer_Middle"
         assert getattr(middle, "is_class", False) is True
-        assert middle_object.vtype == "class Middle"
+        assert middle_object.vtype == "Outer_Middle"
         assert middle_object.name == "middle"
 
-        inner, inner_object = middle.members
-        assert isinstance(inner, StructNode)
+        (inner_object,) = middle.members
+        assert inner.name == "Outer_Middle_Inner"
         assert getattr(inner, "is_class", False) is True
         assert [member.name for member in inner.members] == ["value"]
-        assert inner_object.vtype == "class Inner"
+        assert inner_object.vtype == "Outer_Middle_Inner"
         assert inner_object.name == "item"
 
     def test_class_trailing_declarators_are_preserved_at_top_level_and_locally(self):
@@ -1097,14 +1097,14 @@ class TestHipParser:
         """
         ast = self.parse_code(code)
 
-        base, outer, final_state, state, token, final_object = ast.statements
+        base, inner, outer, final_state, state, token, final_object = ast.statements
         assert base.name == "Base"
-        inner, item = outer.members
-        assert inner.name == "Inner"
+        (item,) = outer.members
+        assert inner.name == "Outer_Inner"
         assert getattr(inner, "is_class", False) is True
         assert getattr(inner, "is_final", False) is True
         assert [member.name for member in inner.members] == ["value"]
-        assert item.vtype == "class Inner"
+        assert item.vtype == "Outer_Inner"
         assert item.name == "item"
         assert final_state.name == "FinalState"
         assert getattr(final_state, "is_final", False) is True
@@ -1174,12 +1174,12 @@ class TestHipParser:
         """
         ast = self.parse_code(code)
 
-        base, derived = ast.statements
-        item, item_object, constant, instance_method, static_method = base.members
+        item, base, derived = ast.statements
+        item_object, constant, instance_method, static_method = base.members
         assert isinstance(item, StructNode)
-        assert item.name == "Item"
+        assert item.name == "Base_Item"
         assert isinstance(item_object, VariableNode)
-        assert item_object.vtype == "class Item"
+        assert item_object.vtype == "Base_Item"
         assert constant.qualifiers == ["static", "constexpr"]
         assert constant.name == "Value"
         assert isinstance(instance_method, FunctionNode)

@@ -1,7 +1,7 @@
 """Template-prefixed declarations, explicit instantiations, typedef and using aliases, C++ attributes and namespaces in the HIP parser."""
 
 from ...CUDA.function_templates import parse_template_parameters
-from ..HipAst import EnumNode, FunctionNode, StructNode, TypeAliasNode
+from ..HipAst import EnumNode, FunctionNode, StructNode, TypeAliasNode, VariableNode
 
 
 class HipAliasMixin:
@@ -15,12 +15,16 @@ class HipAliasMixin:
 
         parameters = parse_template_parameters(self.parse_template_suffix())
         declaration = self.parse_template_prefixed_declaration_body()
-        if isinstance(declaration, FunctionNode) and parameters:
+        if (
+            isinstance(declaration, (FunctionNode, TypeAliasNode, VariableNode))
+            and parameters
+        ):
             declaration.template_parameters = parameters
         for record in declaration if isinstance(declaration, list) else [declaration]:
             if isinstance(record, StructNode):
-                # The member functions of a record template depend on its parameters, so the importer keeps none.
+                # The member functions of a record template depend on its parameters: only its instances have any.
                 record.is_record_template = True
+                record.template_parameters = parameters or None
         return declaration
 
     def parse_template_prefixed_declaration_body(self):

@@ -1,0 +1,1 @@
+SPIR-V output reads and writes the members of a structure in a buffer through a local pointer (`P* s = &ps[1]; s->pos.xyz`), and functions of CUDA and HIP programs take pointers to structures with three-component vectors in SPIR-V and GLSL output.

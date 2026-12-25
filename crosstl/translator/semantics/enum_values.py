@@ -1,39 +1,56 @@
 """CrossGL enum values where a target needs an integer: array extents and conversions to an enum type.
 
 Every generator declares a CrossGL enumerator ``E::A`` as an integer constant of its own (``E_A``) and an enum-typed
-variable as its underlying integer type, but two uses of an enum still reached the targets as written:
+variable as its underlying integer type, but these uses of an enum still reached the targets as written:
 
 * an array extent that names an enumerator, ``float weights[Mode::Count]``, which HLSL and GLSL emitted verbatim and
   SPIR-V could not size;
+* an enumerator computed from others, ``Large = Small << 2``: GLSL counted on from 0 behind it, and SPIR-V took the
+  number behind the previous one instead;
 * a conversion to the enum type, ``Mode(value)`` (C++ functional cast), which HLSL and Metal emitted as a call to an
   undeclared function.
 
-:func:`lower_enum_values` folds each enumerator extent to its integer, following C's rules (an enumerator without an
+:func:`lower_enum_values` folds each such enumerator and extent to its integer, following C's rules (an enumerator without an
 initializer is one more than the previous one, C++17 section 10.2), and rewrites each conversion to a conversion to
 the underlying type (``int`` unless the enum names one). An extent whose value cannot be computed keeps its spelling.
+
+The generators give every enum the size of ``int``. ``enum class Kind : unsigned char`` takes one byte, so a buffer of
+a structure that holds it has other offsets. Such an enum becomes its underlying type everywhere, and its enumerators
+numbers of that type (:mod:`.sized_enums`). OpenCL C output declares the underlying type itself.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
 from .rewrite import child_slots, get_child, set_child
+from .sized_enums import lower_sized_enums
 
 __all__ = [
     "enum_values",
     "enumerator_names",
+    "integer_value",
     "lower_enum_values",
     "scalar_enum_names",
 ]
 
 _CARRYING = frozenset({"cgl", "crossgl", ""})
+# Their generators compute an enumerator without the names of others, or count on from 0 behind one.
+_UNNAMED = frozenset(
+    {"opengl", "glsl", "gles", "essl", "webgl", "vulkan", "spirv", "spir-v"}
+)
 _OPERATORS = {
     "+": lambda a, b: a + b,
     "-": lambda a, b: a - b,
     "*": lambda a, b: a * b,
-    "<<": lambda a, b: a << b,
+    "<<": lambda a, b: a << b if 0 <= b < 64 else None,
+    ">>": lambda a, b: a >> b if 0 <= b < 64 else None,
+    "/": lambda a, b: int(a / b) if b and abs(a) < 2**52 else None,
+    "%": lambda a, b: a - b * int(a / b) if b and abs(a) < 2**52 else None,
+    "^": lambda a, b: a ^ b,
     "|": lambda a, b: a | b,
     "&": lambda a, b: a & b,
 }
+_SIGNS = {"-": lambda a: -a, "+": lambda a: a, "~": lambda a: ~a}
 
 
 def _enums(program):
@@ -44,8 +61,8 @@ def _enums(program):
     ]
 
 
-def _integer(node, values):
-    """The integer ``node`` denotes, or ``None``: literals, enumerators and their sums, products and shifts."""
+def integer_value(node, values):
+    """The integer ``node`` denotes, or ``None``: literals, enumerators in ``values`` and operators between them."""
     if isinstance(node, A.LiteralNode):
         text = str(node.value).rstrip("uUlL")
         try:
@@ -56,17 +73,16 @@ def _integer(node, values):
         return values.get(node.name)
     if isinstance(node, A.BinaryOpNode):
         operation = _OPERATORS.get(getattr(node, "operator", getattr(node, "op", None)))
-        left = _integer(getattr(node, "left", None), values)
-        right = _integer(getattr(node, "right", None), values)
+        left = integer_value(getattr(node, "left", None), values)
+        right = integer_value(getattr(node, "right", None), values)
         if operation is None or left is None or right is None:
             return None
         return operation(left, right)
-    if (
-        isinstance(node, A.UnaryOpNode)
-        and getattr(node, "operator", getattr(node, "op", None)) == "-"
-    ):
-        operand = _integer(getattr(node, "operand", None), values)
-        return None if operand is None else -operand
+    if isinstance(node, A.UnaryOpNode):
+        operator = getattr(node, "operator", getattr(node, "op", None))
+        operand = integer_value(getattr(node, "operand", None), values)
+        if operand is not None and operator in _SIGNS:
+            return _SIGNS[operator](operand)
     return None
 
 
@@ -74,16 +90,16 @@ def enum_values(program) -> dict:
     """``{"E::A": value}`` for every enumerator whose value is an integer expression of earlier ones."""
     values = {}
     for enum in _enums(program):
-        next_value = 0
+        next_value, own = 0, {}
         for variant in getattr(enum, "variants", None) or []:
             value = next_value
             if getattr(variant, "value", None) is not None:
-                value = _integer(variant.value, values)
+                # An initializer may also name an earlier enumerator of its own enum unqualified.
+                value = integer_value(variant.value, {**values, **own})
             if value is None:
                 next_value = None
                 continue
-            values[f"{enum.name}::{variant.name}"] = value
-            # An initializer may also name an earlier enumerator of its own enum unqualified.
+            values[f"{enum.name}::{variant.name}"] = own[variant.name] = value
             values.setdefault(variant.name, value)
             next_value = value + 1
     return values
@@ -135,7 +151,11 @@ def lower_enum_values(program, target) -> int:
                 # ``enum Flag : bool { Off = false }``: the constants are integers.
                 variant.value = A.LiteralNode(int(value), A.PrimitiveType("int"))
     values = enum_values(program)
-    changed = 0
+    always = str(target or "").lower() in _UNNAMED
+    if str(target or "").lower() != "opencl":
+        for enum in lower_sized_enums(program, enums.values(), values):
+            del enums[enum.name]
+    changed = sum(_fold_enumerators(enum, values, always) for enum in enums.values())
 
     def visit(node):
         nonlocal changed
@@ -163,11 +183,36 @@ def lower_enum_values(program, target) -> int:
     return changed
 
 
+def _is_signed_literal(node):
+    if isinstance(node, A.UnaryOpNode):
+        node = node.operand
+    return isinstance(node, A.LiteralNode)
+
+
+def _fold_enumerators(enum, values, always) -> int:
+    """Give each enumerator that is computed from others, ``B = A << 2``, its value, for a target that may not see ``A``."""
+    changed = 0
+    for variant in enum.variants:
+        value = values.get(f"{enum.name}::{variant.name}")
+        if variant.value is None or value is None or _is_signed_literal(variant.value):
+            continue
+        if not always and all(
+            "::" in node.name
+            for node in (variant.value, *variant.value.walk())
+            if isinstance(node, A.IdentifierNode)
+        ):
+            continue
+        literal = A.LiteralNode(abs(value), A.PrimitiveType("int"))
+        variant.value = A.UnaryOpNode("-", literal) if value < 0 else literal
+        changed += 1
+    return changed
+
+
 def _fold_extent(type_node, values) -> int:
     changed = 0
     while isinstance(type_node, A.ArrayType):
         size = getattr(type_node, "size", None)
-        value = _integer(size, values) if isinstance(size, A.ASTNode) else None
+        value = integer_value(size, values) if isinstance(size, A.ASTNode) else None
         if value is not None and not isinstance(size, A.LiteralNode):
             type_node.size = A.LiteralNode(value, A.PrimitiveType("int"))
             changed += 1
