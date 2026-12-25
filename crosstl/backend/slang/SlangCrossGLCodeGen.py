@@ -32,7 +32,7 @@ from .slang_core_function_import import (
 )
 from .slang_defer import lower_defers
 from .slang_errors import lower_errors
-from .slang_generic_arguments import converted_generic_arguments, generic_joins
+from .slang_generic_arguments import generic_joins, user_function_call
 from .slang_image_format_inference import slang_inferred_image_format
 from .slang_labeled_jumps import lower_labeled_jumps
 from .slang_loose_uniforms import gather_loose_uniforms
@@ -2938,13 +2938,8 @@ class SlangToCrossGLConverter(
             if not generic_type_name:
                 self._check_unresolvable_generic_vector_or_matrix(function_name)
             if not is_hlsl_namespace_builtin and expr.name in self.user_function_names:
-                name = self.format_function_name(expr.name)
-                args = ", ".join(
-                    converted_generic_arguments(
-                        self, expr.name, expr.args, rendered_args
-                    )
-                )
-            elif generic_type_name:
+                return user_function_call(self, expr, rendered_args)
+            if generic_type_name:
                 name = generic_type_name
             elif function_name in getattr(self, "struct_name_map", {}):
                 name = self.struct_name_map[function_name]

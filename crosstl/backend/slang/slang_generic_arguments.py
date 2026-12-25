@@ -10,7 +10,7 @@ from __future__ import annotations
 from .slang_object_nodes import generic_parameters_of
 from .slang_type_names import vector_parts
 
-__all__ = ["converted_generic_arguments", "generic_joins", "joined_type"]
+__all__ = ["generic_joins", "joined_type", "user_function_call"]
 
 # A pair of scalars joins to the later one.
 _RANKS = {
@@ -34,7 +34,7 @@ _SPELLINGS = {
 def _shape(name):
     parts = vector_parts(str(name))
     scalar, size = parts if parts else (str(name), "")
-    return _SPELLINGS.get(scalar, scalar), str(size)
+    return scalar if scalar in _RANKS else _SPELLINGS.get(scalar), str(size)
 
 
 def joined_type(types):
@@ -77,7 +77,7 @@ def generic_joins(functions):
     return found
 
 
-def converted_generic_arguments(converter, name, arguments, rendered):
+def _converted(converter, name, arguments, rendered):
     """The rendered arguments of a call of the function ``name``, converted where one type parameter gets several types."""
     made = list(rendered)
     for places in converter.generic_joins.get(name, ()):
@@ -92,3 +92,9 @@ def converted_generic_arguments(converter, name, arguments, rendered):
             if _shape(value[0]) != _shape(wanted):
                 made[index] = f"{converter.map_type(wanted)}({made[index]})"
     return made
+
+
+def user_function_call(converter, call, rendered):
+    """The call of a function the source defines, with its arguments converted."""
+    arguments = _converted(converter, call.name, call.args, rendered)
+    return f"{converter.format_function_name(call.name)}({', '.join(arguments)})"
