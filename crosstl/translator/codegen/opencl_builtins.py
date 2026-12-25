@@ -93,6 +93,11 @@ _BITCASTS = {
     "asint": INT,
     "asuint": UINT,
     "asfloat": value("f", 32),
+    "asint16": value("i", 16),
+    "asuint16": value("u", 16),
+    "asfloat16": value("f", 16),
+    "doubleBitsToLong": value("i", 64),
+    "longBitsToDouble": value("f", 64),
 }
 _ATOMICS = {
     "atomicAdd": ("atomic_add", 1),
@@ -278,9 +283,10 @@ def lower_builtin_call(gen, name, arguments):
     if name in _BITCASTS:
         arity(1)
         source = types[0]
-        if not source.is_value or source.value.bits != 32 or source.is_bool:
-            refuse(f"function: {name} takes 32-bit operands")
         result = _BITCASTS[name].with_lanes(source.lanes)
+        bits = result.value.bits
+        if not source.is_value or source.value.bits != bits or source.is_bool:
+            refuse(f"function: {name} takes {bits}-bit operands")
         return f"as_{spell(result)}({texts[0]})", result
     if name == "abs":
         arity(1)

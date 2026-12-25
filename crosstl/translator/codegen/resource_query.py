@@ -275,6 +275,11 @@ class ResourceQueryMixin:
         self.resource_query_info_required = True
         return True
 
+    def takes_query_metadata(self, parameter):
+        """Whether :meth:`needs_query_metadata` can declare a metadata parameter for ``parameter``'s type."""
+        type_name = self.query_type_name(self.get_parameter_type(parameter))
+        return self.dimension_query_spec(self.resource_base_type(type_name)) is not None
+
     def query_metadata_parameter(self, name, type_name):
         """Return an extra metadata parameter declaration when required."""
         if not self.needs_query_metadata(name, type_name):
@@ -314,7 +319,9 @@ class ResourceQueryMixin:
             if index >= len(params) or index >= len(raw_args):
                 continue
             param_name = getattr(params[index], "name", None)
-            if param_name not in query_params:
+            if param_name not in query_params or not self.takes_query_metadata(
+                params[index]
+            ):
                 continue
             metadata_arg = self.query_metadata_expression(raw_args[index])
             if metadata_arg:

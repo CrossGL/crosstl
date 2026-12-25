@@ -20,9 +20,7 @@ from crosstl.backend.Metal.MetalParser import MetalParser
 from crosstl.translator.codegen.fixed_sampler_contracts import (
     parse_fixed_sampler_contract,
 )
-from crosstl.translator.semantics.sampler_states import (
-    FixedSamplerStateUnsupportedError,
-)
+from tools.coverage import validators
 
 DEFAULT_SAMPLER = textwrap.dedent("""
     #include <metal_stdlib>
@@ -111,9 +109,16 @@ def test_vulkan_binds_the_default_state(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_webgl_refuses_the_default_state(tmp_path):
-    with pytest.raises(FixedSamplerStateUnsupportedError):
-        _translate(tmp_path, DEFAULT_SAMPLER, "webgl")
+def test_webgl_writes_the_default_state_as_a_fetch(tmp_path):
+    # The default state is nearest filtering, clamped to the edge, of level 0 (MSL 3.2 section 2.10).
+    code = _translate(tmp_path, DEFAULT_SAMPLER, "webgl")
+    assert (
+        "texelFetch(t, cgl_rule_sampler_unit_2d_nearest_clamp_clamp(uv, textureSize(t, 0)), 0)"
+        in code
+    )
+    if not validators.missing("webgl"):
+        verdict = validators.validate("webgl", code, "fragment")
+        assert verdict.accepted, verdict.log + code
 
 
 def test_opengl_binds_the_default_state_through_a_sampler_object(tmp_path):
