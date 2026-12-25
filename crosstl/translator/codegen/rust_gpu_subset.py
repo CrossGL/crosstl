@@ -288,6 +288,11 @@ _HOST_ONLY = (
         "strings need an allocator, which rust-gpu shaders do not have",
     ),
     (re.compile(r"&'static str\b"), "rust-gpu cannot lower string constants"),
+    # A structure's or a local array's pointer that no pass gave a place.
+    (
+        re.compile(r"[:<\[]\s*ptr<"),
+        "a pointer without a known memory (ptr) is not lowered to rust-gpu",
+    ),
     # Indexing a CrossGL pointer is written as ``*(p).add(i)``; rust-gpu's logical addressing cannot offset a pointer.
     (
         re.compile(r"\*\([\w.]+\)\.add\("),
