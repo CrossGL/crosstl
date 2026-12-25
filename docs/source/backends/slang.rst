@@ -51,3 +51,20 @@ A CrossGL storage buffer, ``buffer T* name``, is declared at the interface as
 pointer becomes an implicit shader parameter holding one buffer-device address,
 which a host cannot bind as a storage buffer on any ``slangc`` target. An
 interface block instance, ``buffer BlockName name``, keeps its block lowering.
+
+Cooperative Vectors
+-------------------
+
+``CoopVec<T, N>`` and the ``coopVec*`` functions are read from Slang, GLSL
+(``GL_NV_cooperative_vector``) and SPIR-V (``SPV_NV_cooperative_vector``) and
+become ordinary code: a structure that holds the elements, and helper functions
+that loop over them. The translated program needs no extension, in Slang and
+SPIR-V output too, and runs on every device, without the hardware's speed. The
+values follow the extension: inputs are converted with rounding and saturation,
+sums of ``half`` elements are computed in ``float`` and rounded once, and each
+addition of the training functions is atomic.
+
+A matrix in the ``InferencingOptimal`` or ``TrainingOptimal`` layout is refused
+with ``project.translate.cooperative-vector-unsupported``, because only the
+driver knows the order of its elements. Convert it to ``RowMajor`` on the host
+first. The 8-bit floating-point component types are refused as well.
