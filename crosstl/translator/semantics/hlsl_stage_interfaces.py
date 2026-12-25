@@ -175,11 +175,15 @@ def _supply_dispatch_mesh_payloads(program):
 
 
 def legalize_hlsl_stage_interfaces(program, target):
-    """Rewrite or refuse GLSL-style mesh and ray stage interfaces when ``target`` is HLSL."""
-    if (
-        not isinstance(program, A.ShaderNode)
-        or str(target or "").lower() not in _HLSL_TARGETS
-    ):
+    """Rewrite or refuse GLSL-style mesh and ray stage interfaces when ``target`` is HLSL.
+
+    Slang's ``DispatchMesh`` takes a payload too.
+    """
+    if not isinstance(program, A.ShaderNode):
+        return
+    if target == "slang":
+        _supply_dispatch_mesh_payloads(program)
+    if str(target or "").lower() not in _HLSL_TARGETS:
         return
     lower_glsl_ray_interfaces(program)
     _refuse_ray_interfaces(program)

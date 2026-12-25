@@ -47,6 +47,7 @@ from ..inout_stage_parameters import (
 from ..interface_block_instances import declare_interface_block_instances
 from ..linked_varyings import locate_tessellation_varyings
 from ..memory_pointers import lower_memory_pointers
+from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_primitive_inputs import mark_primitive_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
@@ -61,6 +62,8 @@ from ..private_views import lower_private_views
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
+from ..slang_patch_constants import drop_unread_patch_primitive_ids
+from ..slang_point_size import drop_fragment_point_sizes
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..static_members import drop_static_members
@@ -81,6 +84,7 @@ from ..wgsl_mesh_stages import lower_wgsl_mesh_stages
 from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
 from ..wgsl_ray_stages import lower_wgsl_ray_stages
+from ..wgsl_read_only_blocks import mark_unwritten_blocks
 
 __all__ = ["run"]
 
@@ -139,6 +143,9 @@ def run(program, report, entry_point=None) -> None:
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
     drop_unit_point_size(program, report.target)
+    drop_fragment_point_sizes(program, report.target)
+    drop_unread_patch_primitive_ids(program, report.target)
+    mark_unwritten_blocks(program, report.target)
     place_blend_sources(program, report.target)
     fit_tess_factors_to_domain(program, report.target)
     unwrap_struct_copies(program)
@@ -152,6 +159,7 @@ def run(program, report, entry_point=None) -> None:
     lower_geometry_streams(program, report.target)
     raise_glsl_geometry_streams(program, report.target)
     raise_glsl_mesh_stages(program, report.target)
+    set_counts_in_every_invocation(program, report.target)
     declare_task_payload_storage(program, report.target)
     lower_wgsl_mesh_stages(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)

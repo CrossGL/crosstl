@@ -301,11 +301,11 @@ class SlangResourceBindingsMixin:
         self.slang_vulkan_slots.update(self.slang_entry_bindings.place(node))
 
     def slang_arrays_without_register(self, declarations):
-        """Unsized arrays whose Vulkan binding cannot be a register as well.
+        """Arrays whose Vulkan binding cannot be a register as well.
 
-        The array takes one Vulkan binding but every register from its number
-        on, so it runs into resources with later bindings.  slangc then picks
-        a register space for it.
+        The array takes one Vulkan binding but a register for every element
+        from its number on, so it runs into resources with later bindings.
+        slangc then picks registers for it.
         """
         spaces = {}
         for declaration, type_name, forced_prefix in declarations:
@@ -319,26 +319,25 @@ class SlangResourceBindingsMixin:
             if number is None or prefix is None:
                 continue
             space = self.slang_resource_register_space_key(descriptor_set, written[3])
-            unsized = (
-                written[1] is None
-                and self.slang_resource_array_count(declaration, type_name) is None
-            )
-            spaces.setdefault((prefix, space), []).append(
-                (number, unsized, declaration)
-            )
+            count = self.slang_resource_array_count(declaration, type_name)
+            if count is None:
+                end = float("inf") if written[1] is None else number
+            else:
+                end = number + max(count, 1) - 1
+            spaces.setdefault((prefix, space), []).append((number, end, declaration))
         return {
             id(declaration)
             for used in spaces.values()
-            for number, unsized, declaration in used
-            if unsized
+            for number, end, declaration in used
+            if end > number
             and any(
                 other is not declaration
-                and later >= number
+                and number <= later <= end
                 and self.slang_entry_bindings.resources.meet(
                     self.slang_resource_name(declaration),
                     self.slang_resource_name(other),
                 )
-                for later, _unsized, other in used
+                for later, _end, other in used
             )
         }
 

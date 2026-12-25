@@ -2218,6 +2218,9 @@ class WGSLCodeGen(
                 return mixed_integer_call_type(self, expr.arguments)
             if is_nan_aware_min_max_call(self, expr):
                 return wgsl_nan_aware_min_max_type(self, expr)
+            size_type = self.texture_size_call_type(function_name, expr.arguments)
+            if size_type is not None:
+                return size_type
             math_call_type = self.builtin_math_call_type(function_name, expr.arguments)
             if math_call_type is not None:
                 return math_call_type

@@ -43,7 +43,8 @@ from .scoped_walk import ScopedWalker
 
 __all__ = ["lower_missing_wave_operations"]
 
-_TARGETS = frozenset({"wgsl"})
+# Slang has every operation but the arithmetic on ballots.
+_TARGETS = frozenset({"wgsl", "slang"})
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 _GROUP_WAVE_INPUTS = {
     "GetGroupWaveIndex": "gl_SubgroupID",
@@ -227,8 +228,9 @@ def _every_lane():
 class _MissingWaveOperations(ScopedWalker):
     infers_locals = True
 
-    def __init__(self, program):
+    def __init__(self, program, ballots_only=False):
         super().__init__(program)
+        self.ballots_only = ballots_only
         self.functions = {}
         self.taken = {
             getattr(node, "name", None)
@@ -256,9 +258,13 @@ class _MissingWaveOperations(ScopedWalker):
                 set_child(node, field, key, written)
 
     def _is_mask(self, name):
+        if self.ballots_only:
+            return False
         return name in _MASKS and not self.scope.is_declared(name)
 
     def _written(self, operation, arguments):
+        if self.ballots_only and operation not in WAVE_BALLOT_BIT_OPERATIONS:
+            return None
         if operation == "WaveMultiPrefixCountBits" and len(arguments) == 2:
             ones = A.TernaryOpNode(arguments[0], _unsigned(1), _unsigned(0))
             return A.WaveOpNode("WaveMultiPrefixSum", [ones, arguments[1]])
@@ -364,7 +370,7 @@ def lower_missing_wave_operations(program, target) -> int:
         for node in program.walk()
     ):
         return 0
-    lowering = _MissingWaveOperations(program)
+    lowering = _MissingWaveOperations(program, target == "slang")
     lowering.run_program()
     program.functions = [
         *lowering.functions.values(),

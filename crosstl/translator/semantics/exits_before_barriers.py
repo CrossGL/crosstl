@@ -183,6 +183,7 @@ class _Program:
 
     def __init__(self, program):
         self.functions = {}
+        self.steps = _constant_values(program)
         for function in iter_functions(program):
             self.functions.setdefault(function.name, []).append(function)
         self.uniform = {
@@ -825,7 +826,8 @@ class _Exits:
         """Whether the loop ends whatever values the invocations that left have not checked.
 
         ``if (count == 0) return; for (i = 0; i < n; i += count)`` never ends for a workgroup that left as a whole,
-        so a variable of the condition has to change by a literal step.
+        so a variable of the condition has to change by a literal step or by a constant of the module. A
+        specialization constant counts by its default: with a zero, no other invocation would leave the loop either.
         """
         steered = _names(loop.condition)
         for node in _nodes(
@@ -843,6 +845,8 @@ class _Exits:
                 and _root(place) in _names(value.left)
             ):
                 value, operator = value.right, value.operator + "="
+            if isinstance(value, A.IdentifierNode):
+                value = self.program.steps.get(value.name)
             if isinstance(value, A.LiteralNode) and value.value not in (0, False, None):
                 if operator in ("+=", "-=", "<<=", ">>="):
                     return True
@@ -898,6 +902,23 @@ class _Exits:
             )
             return statement
         raise _Unproven
+
+
+def _constant_values(program):
+    """``{name: literal}`` for the constants of the module that a literal initialises."""
+    values = {
+        constant.name: getattr(constant, "value", None)
+        for constant in program.constants or []
+    }
+    for variable in program.global_variables or []:
+        names = {str(name).lower() for name in variable.qualifiers or []}
+        if "const" in names:
+            values[variable.name] = variable.initial_value
+    return {
+        name: value
+        for name, value in values.items()
+        if isinstance(value, A.LiteralNode)
+    }
 
 
 def _is_void(function):
