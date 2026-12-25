@@ -70,18 +70,18 @@ class OpenCLMemoryMixin:
     def dereference(self, node):
         """The text, type and address space of ``*node``."""
         text, t = self.pointer_value(node)
-        if t is None:
+        if t is None or t.kind == "null":
             refuse("pointer: a dereference of a value that is not a pointer")
         return f"(*{text})", t.element, t.space
 
     def pointer_value(self, node):
         """``node`` as a pointer, an array as the address of its first element; the type is None for a value."""
         text, t = self.expression(node)
-        if t.kind == "pointer":
+        if t.kind in ("pointer", "null"):
             return text, t
         if t.kind == "array":
             if isinstance(node, TernaryOpNode):
-                return self.chosen_pointer(self.truth(node.condition), node)
+                return self.either_pointer(self.truth(node.condition), node)
             space = self.lvalue(node)[2]
             return text, CLType("pointer", element=t.element, space=space)
         return text, None
@@ -92,6 +92,10 @@ class OpenCLMemoryMixin:
             return f"({left} {op} {right})", lt
         if op == "+" and rt.kind == "pointer" and lt.is_integer:
             return f"({left} + {right})", rt
+        if op in ("==", "!=") and "null" in (lt.kind, rt.kind):
+            other = rt if lt.kind == "null" else lt
+            if other.kind in ("pointer", "null"):
+                return f"({left} {op} {right})", value("b", 1)
         if lt.kind == rt.kind == "pointer" and lt.element == rt.element:
             if op == "-":
                 return f"({left} - {right})", _LONG
@@ -99,22 +103,23 @@ class OpenCLMemoryMixin:
                 return f"({left} {op} {right})", value("b", 1)
         refuse(f"operator: {op} on {lt.kind} and {rt.kind} operands")
 
-    def chosen_pointer(self, condition, node):
-        """``condition ? p : q``, whose pointers have one address space, which is part of their type."""
-        left, lt = self.pointer_value(node.true_expr)
-        right, rt = self.pointer_value(node.false_expr)
-        if lt is None or rt is None or (lt.element, lt.space) != (rt.element, rt.space):
+    def either_pointer(self, condition, node):
+        """``condition ? p : q``, whose pointers have one element type and address space, or are null."""
+        first, ft = self.pointer_value(node.true_expr)
+        second, st = self.pointer_value(node.false_expr)
+        kinds = [t for t in (ft, st) if t is not None and t.kind == "pointer"]
+        if ft is None or st is None or len({(t.element, t.space) for t in kinds}) != 1:
             refuse(
-                "operator: ?: of pointers to different types or address spaces, which OpenCL C has no type for"
+                "operator: ?: of pointers to different memory, which OpenCL C has no type for"
             )
-        chosen = CLType(
-            "pointer", element=lt.element, space=lt.space, const=lt.const or rt.const
-        )
-        return f"({condition} ? {left} : {right})", chosen
+        t = replace(kinds[0], const=any(t.const for t in kinds))
+        return f"({condition} ? {first} : {second})", t
 
     def pointer_as(self, node, target, what="a value", reads=False):
         """``node`` where a pointer of type ``target`` is expected, which is only read through with ``reads``."""
         text, source = self.pointer_value(node)
+        if source is not None and source.kind == "null":
+            return text
         if (
             source is None
             or source.element != target.element
@@ -148,7 +153,7 @@ class OpenCLMemoryMixin:
             const = const or source.const
         if spaces:
             t = replace(t, space=spaces.pop())
-        elif t.space == "" and source is not None:
+        elif t.space == "" and source is not None and source.kind == "pointer":
             t = replace(t, space=source.space)
         return replace(t, const=const or t.space == "__constant")
 

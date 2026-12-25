@@ -12,6 +12,7 @@ from ..ast import (
 )
 from ..refusals import RustRefusal
 from .assignment_values import is_reevaluable_place
+from .rust_integer_casts import integer_cast
 from .rust_narrow_integers import promoted_operand_type
 
 
@@ -1213,4 +1214,4 @@ class RustOperatorMixin:
                 return f"({generated_expr} as f16)"
             return self.retyped_integer_literal(expr, generated_expr, target_type)
 
-        return f"({generated_expr} as {target_type})"
+        return integer_cast(generated_expr, source_type, target_type)
