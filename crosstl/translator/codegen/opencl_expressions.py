@@ -731,7 +731,7 @@ class OpenCLExpressionMixin:
     def _struct_constructor(self, name, arguments, partial=False):
         """A C99 compound literal; the members after the last value given are zero (section 6.7.8)."""
         members = self.struct_members(name)
-        if members and not arguments:
+        if not arguments:
             return f"(({self.struct_name(name)}){{0}})", CLType("struct", name=name)
         if len(arguments) > len(members) or not (
             partial or len(arguments) == len(members)
@@ -746,16 +746,6 @@ class OpenCLExpressionMixin:
         if name in self.placed_structs:
             # Padding members take no value.
             values = [f".{cl} = {text}" for (cl, _), text in zip(members, values)]
-        return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
-            "struct", name=name
-        )
-
-    def _named_struct_constructor(self, name, named):
-        """A C99 compound literal with designators; members without a value are zero (section 6.7.8)."""
-        values = []
-        for source_name, value in named.items():
-            member, t = self.struct_member(name, source_name)
-            values.append(f".{member} = {self.typed(value, t)}")
         return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
             "struct", name=name
         )

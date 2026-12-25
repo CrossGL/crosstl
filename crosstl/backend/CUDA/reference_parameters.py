@@ -10,8 +10,9 @@ function of a program and decides how each parameter imports:
   as ``inout``. CrossGL's
   ``inout`` copies the argument in at the call and back out at the return;
 * a reference the callee only reads, and every ``const T&``, imports as a value parameter, which reads the same value;
-* a written rvalue reference (``T&&``) and a written reference to a pointer (``T*&``) raise
-  :class:`ReferenceParameterError`: ``inout`` needs an lvalue argument, and CrossGL cannot rebind a caller's pointer.
+* a reference to a pointer that the callee moves (``T*&``) imports as an ``inout`` pointer; one whose pointee alone is
+  written imports as a pointer;
+* a written rvalue reference (``T&&``) raises :class:`ReferenceParameterError`: ``inout`` needs an lvalue argument.
 
 Copy-in and copy-out matches a reference only while nothing else reaches the argument's object during the call. A
 call that passes an argument to an ``inout`` parameter names either storage of the caller's own (a by-value local or
@@ -400,10 +401,13 @@ class ReferenceParameters:
             kind = reference_kind(
                 self.resolve(_parameter_type(_parameters(function)[index]))
             )
-            if kind in ("rvalue", "pointer"):
-                self._refuse_kind(_parameter_name(_parameters(function)[index]), kind)
-            return "inout" if kind == "lvalue" else None
-        if kinds[index] == "lvalue" and index in self.written[id(function)]:
+            if kind == "rvalue":
+                self._refuse_rvalue(_parameter_name(_parameters(function)[index]))
+            return "inout" if kind in ("lvalue", "pointer") else None
+        if (
+            kinds[index] in ("lvalue", "pointer")
+            and index in self.written[id(function)]
+        ):
             return "inout"
         return None
 
@@ -514,21 +518,14 @@ class ReferenceParameters:
     def _check_kinds(self):
         for function in self.functions:
             for index in sorted(self.written[id(function)]):
-                kind = self.kinds[id(function)][index]
-                if kind in ("rvalue", "pointer"):
-                    self._refuse_kind(
-                        _parameter_name(_parameters(function)[index]), kind
-                    )
+                if self.kinds[id(function)][index] == "rvalue":
+                    self._refuse_rvalue(_parameter_name(_parameters(function)[index]))
 
-    def _refuse_kind(self, name, kind):
-        if kind == "rvalue":
-            reason = f"parameter '{name}' is an rvalue reference the function writes, which CrossGL cannot express"
-        else:
-            reason = (
-                f"parameter '{name}' is a reference to a pointer the function writes; CrossGL cannot rebind "
-                "the caller's pointer"
-            )
-        raise ReferenceParameterError(reason, target=self.target)
+    def _refuse_rvalue(self, name):
+        raise ReferenceParameterError(
+            f"parameter '{name}' is an rvalue reference the function writes, which CrossGL cannot express",
+            target=self.target,
+        )
 
     # Isolated callees --------------------------------------------------------------------------------------------
     def _locally_isolated(self, function):
@@ -634,6 +631,23 @@ class ReferenceParameters:
                     other.add(root)
         return local - other
 
+    def _own_pointers(self, function):
+        """Pointer variables of ``function`` that only it can move, wherever they point."""
+        own, other = set(), set()
+        for parameter in _parameters(function):
+            raw = self.resolve(_parameter_type(parameter))
+            if reference_kind(raw) is None and "*" in _top_level_tokens(raw):
+                own.add(_parameter_name(parameter))
+        for node in _walk(getattr(function, "body", None)):
+            if type(node) is VariableNode:
+                raw = self.resolve(str(node.vtype or ""))
+                tokens = _top_level_tokens(raw)
+                plain = "*" in tokens and "&" not in tokens and "[" not in raw
+                (own if plain else other).add(str(node.name))
+            elif isinstance(node, UnaryOpNode) and node.op == "&":
+                other.add(_root(node.operand))
+        return own - other
+
     def _reference_names(self, function):
         """Names ``function`` declares as references, which a copy in and out of the referred object cannot bind."""
         names = {
@@ -678,7 +692,7 @@ class ReferenceParameters:
 
     def _refused_call(self, function):
         """The first call in ``function`` that a copy in and out cannot express, and why; ``None`` without one."""
-        local = reference_locals = None
+        local = pointers = reference_locals = None
         for node in _walk(getattr(function, "body", None)):
             if not isinstance(node, FunctionCallNode):
                 continue
@@ -688,6 +702,7 @@ class ReferenceParameters:
                 continue
             if local is None:
                 local = self._local_storage(function)
+                pointers = self._own_pointers(function)
                 reference_locals = self._reference_names(function)
             references = self._reference_indices(node.name, len(arguments))
             name = _short_name(node.name)
@@ -697,8 +712,10 @@ class ReferenceParameters:
                 if index not in references and not address:
                     continue
                 path = _path(argument.operand if address else argument)
+                moved = path is not None and not path[1] and path[0] in pointers
                 if (
                     index in inout
+                    and not moved
                     and (path is None or path[0] not in local)
                     and (
                         path is None

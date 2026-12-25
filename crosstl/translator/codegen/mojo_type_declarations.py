@@ -461,6 +461,8 @@ class MojoTypeDeclarationMixin:
             fields.append((field_name, mapped))
             code += f"    var {field_name}: {self.mojo_member_pointer(mapped)}{semantic_comment}\n"
 
+        if not fields:
+            code += "    pass\n"
         constructor = self.mojo_pointer_member_constructor(fields)
         decorator = "" if constructor else "@fieldwise_init\n"
         return f"{decorator}{code}{constructor}\n"

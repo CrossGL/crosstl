@@ -332,6 +332,9 @@ class RustValueTypeMixin:
             literal_type = self.infer_numeric_literal_type(expression)
             if literal_type is not None:
                 return literal_type
+            constant = self.core_constant(expression)
+            if constant is not None:
+                return constant[0]
             path_type = self.infer_path_value_type(expression)
             if path_type is not None:
                 return path_type
@@ -765,6 +768,8 @@ class RustValueTypeMixin:
             return scalar_type
         if method_name == "extend" and len(args) == 1:
             return self.extended_vector_constructor(receiver_type)
+        if not args and self.is_swizzle_member(method_name):
+            return self.swizzled_type(receiver_type, method_name)
         if method_name == "truncate" and not args:
             return self.truncated_vector_constructor(receiver_type)
         if method_name in {"max_element", "min_element"} and not args:

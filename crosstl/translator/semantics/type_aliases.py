@@ -9,7 +9,7 @@ arguments, the element type of a vector such as ``vec2<real>``), turns a constru
 alias of an alias resolves to the type at the end of the chain.
 
 The MSL, HLSL and GLSL generators declare a program-scope alias themselves, so for those targets the program's
-aliases are kept and only those of stages and blocks are resolved; every other generator then reads no alias at all.
+aliases are kept, but for those of arrays and those that spell a built-in type, and only those of stages and blocks are resolved; every other generator then reads no alias at all.
 A block alias is visible from its declaration to the end of its block, and a variable, parameter or structure of the
 same name hides it, as in C. Two forms cannot be resolved faithfully and are refused with
 :class:`TypeAliasUnsupportedError`: an alias carrying a qualifier or attribute (``typedef const float cf;``), whose
@@ -26,6 +26,7 @@ from copy import deepcopy
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_type_names import vector_type_name
+from .hub_types import type_from_name, type_from_node
 
 __all__ = [
     "TypeAliasUnsupportedError",
@@ -526,6 +527,25 @@ def _resolve_alias_chains(resolver, variables):
     resolver.kept_aliases = chain
 
 
+def _take_redundant_aliases(resolver, variables):
+    """Drop the aliases of arrays and those that spell a built-in type; returns the type each of them names.
+
+    These languages write an array's extents behind the declared name, so no generator can put such an alias in the
+    place of a member's type. ``typedef unsigned int uint;`` names the type that ``uint`` is anyway.
+    """
+    env = {}
+    for alias in list(variables):
+        if not _is_alias(alias) or alias.qualifiers or alias.attributes:
+            continue
+        named = type_from_name(alias.name)
+        if isinstance(alias.var_type, A.ArrayType) or (
+            named is not None and named == type_from_node(alias.var_type)
+        ):
+            env = resolver.declare(alias, env)
+            variables.remove(alias)
+    return env
+
+
 def resolve_program_alias_types(program) -> dict:
     """The type each remaining program-scope alias names, by the alias's name.
 
@@ -555,6 +575,7 @@ def resolve_type_aliases(program, target, keep=True) -> int:
     env = {}
     if keep and target in NATIVE_PROGRAM_ALIAS_TARGETS:
         _resolve_alias_chains(resolver, variables or [])
+        env = _take_redundant_aliases(resolver, variables or [])
     elif variables:
         env = resolver.declarations(variables, env)
     resolver.node(program, env)

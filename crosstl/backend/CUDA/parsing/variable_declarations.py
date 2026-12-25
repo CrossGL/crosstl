@@ -2,6 +2,8 @@
 
 import re
 
+from crosstl.translator.refusals import CudaSyntaxError
+
 from ..CudaAst import (
     ConstantMemoryNode,
     FunctionCallNode,
@@ -39,7 +41,7 @@ class CudaVariableDeclarationMixin:
         self.skip_gnu_attributes()
         name = self.parse_name_component()
         vtype += self.parse_array_suffix()
-        self.skip_bitfield_width()
+        self.parse_bitfield_width()
 
         value = None
         if self.current_token[0] == "ASSIGN":
@@ -122,9 +124,10 @@ class CudaVariableDeclarationMixin:
         declarator_qualifiers = list(qualifiers)
         self.parse_interleaved_declaration_qualifiers(declarator_qualifiers)
         layout = [*layout, *self.parse_alignment_attributes()]
-        name = self.parse_name_component()
+        name = "" if self.current_token[0] == "COLON" else self.parse_name_component()
         vtype += self.parse_array_suffix()
-        if self.skip_bitfield_width():
+        width = self.parse_bitfield_width()
+        if width is not None:
             layout.append("a bit-field width")
         value = self.parse_variable_initializer(vtype)
 
@@ -136,6 +139,8 @@ class CudaVariableDeclarationMixin:
             node = ConstantMemoryNode(vtype, name, value, declarator_qualifiers)
         else:
             node = VariableNode(vtype, name, value, declarator_qualifiers)
+        if width is not None:
+            node.bitfield_width = width
         return self.mark_declared_layout(node, layout)
 
     @staticmethod
@@ -204,15 +209,15 @@ class CudaVariableDeclarationMixin:
             return self.parse_initializer_list()
         return None
 
-    def skip_bitfield_width(self):
-        """Skip a ``: width`` bit-field suffix; return whether there was one."""
+    def parse_bitfield_width(self):
+        """Read a ``: width`` bit-field suffix; return the width, or ``None`` without one."""
         if self.current_token[0] != "COLON":
-            return False
+            return None
 
         self.eat("COLON")
         if self.current_token[0] not in {"COMMA", "SEMICOLON", "EOF"}:
-            self.parse_expression()
-        return True
+            return self.parse_expression()
+        raise CudaSyntaxError("Expected the width of a bit-field")
 
     def constructor_initializer_name(self, vtype):
         return " ".join(
@@ -243,7 +248,13 @@ class CudaVariableDeclarationMixin:
         if self.current_token[0] == "LPAREN":
             params = self.parse_parameters()
 
-        vtype = f"{return_type} ({pointer_prefix})".strip()
+        suffix = self.parse_array_suffix()
+        if suffix and pointer_prefix.split()[:1] == ["*"]:
+            vtype = f"{return_type} (*){suffix}"
+        elif suffix:
+            vtype = f"{return_type} {pointer_prefix} {suffix}"
+        else:
+            vtype = f"{return_type} ({pointer_prefix})".strip()
         value = self.parse_variable_initializer(vtype)
         variable = VariableNode(vtype, name, value, qualifiers)
         variable.params = params

@@ -389,7 +389,7 @@ def test_public_translate_rejects_reachable_selected_metal_pointer_reinterpret(
             compute blocked {
                 void main() {
                     uint word = 0u;
-                    auto bytes = (uint8_t*)&word;
+                    auto bytes = (uint8_t*)word;
                 }
             }
         }

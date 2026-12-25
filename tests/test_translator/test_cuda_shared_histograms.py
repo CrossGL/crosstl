@@ -47,4 +47,4 @@ def test_wgsl_loops_over_a_constant_array(tmp_path):
     path = tmp_path / "loop.cu"
     path.write_text(CONSTANT_LOOP)
     code = crosstl.translate(str(path), backend="wgsl", format_output=False)
-    assert "i32(3)" in code
+    assert "< 3" in code
