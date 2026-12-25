@@ -408,6 +408,12 @@ _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 _QUALIFIER_BEFORE = re.compile(r"(?:\.|->|::)\s*$")
 
 
+def _blank_non_code(match: re.Match[str]) -> str:
+    span = match.group(0)
+    newlines = span.count("\n")
+    return " " + "\n" * newlines if newlines else " "
+
+
 def written_foreign_type_names(code, foreign_names):
     """The names of ``foreign_names`` that ``code`` uses as unqualified identifiers and does not declare, sorted.
 
@@ -417,16 +423,27 @@ def written_foreign_type_names(code, foreign_names):
     """
     if not foreign_names or not isinstance(code, str):
         return []
-    text = _NON_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), code)
-    declared = set(_DEFINE.findall(text))
-    text = _PREPROCESSOR_LINE.sub("", text)
+    present = {name for name in foreign_names if name in code}
+    if not present:
+        return []
+    text = _NON_CODE.sub(_blank_non_code, code)
+    declared = set(_DEFINE.findall(text)) if "#" in text else set()
+    text = _PREPROCESSOR_LINE.sub("", text) if "#" in text else text
     for pattern in _DECLARATIONS:
         declared.update(pattern.findall(text))
-    candidates = set(foreign_names) - declared
+    candidates = present - declared
+    if not candidates:
+        return []
+    alternation = "|".join(
+        sorted((re.escape(name) for name in candidates), key=len, reverse=True)
+    )
+    candidate_pattern = re.compile(
+        rf"(?<![A-Za-z0-9_])(?:{alternation})(?![A-Za-z0-9_])"
+    )
     used = set()
-    for match in _IDENTIFIER.finditer(text):
+    for match in candidate_pattern.finditer(text):
         name = match.group(0)
-        if name in candidates and name not in used:
+        if name not in used:
             if not _QUALIFIER_BEFORE.search(
                 text[max(0, match.start() - 8) : match.start()]
             ):

@@ -174,8 +174,14 @@ def _iter_templated_calls(body: str):
         yield ident_start, body[ident_start:ident_end]
 
 
+def _blank(match: re.Match[str]) -> str:
+    span = match.group(0)
+    newlines = span.count("\n")
+    return " " + "\n" * newlines if newlines else " "
+
+
 def _code_text(code):
-    return _NON_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), code)
+    return _NON_CODE.sub(_blank, code)
 
 
 def _is_declaration_prefix(prefix):
@@ -199,23 +205,33 @@ def _is_declaration_prefix(prefix):
 
 def _declared_names(text, names):
     """The members of ``names`` that ``text`` declares as a function, a macro or a type."""
+    if not names:
+        return set()
     declared = set(_DEFINE.findall(text)) & names
     body = _PREPROCESSOR_LINE.sub("", text)
     for pattern in _TYPE_DECLARATIONS:
         declared.update(name for name in pattern.findall(body) if name in names)
-    for match in _PLAIN_CALL.finditer(body):
+    remaining = names - declared
+    if not remaining:
+        return declared
+    alternation = "|".join(
+        sorted((re.escape(name) for name in remaining), key=len, reverse=True)
+    )
+    candidate_plain = re.compile(rf"(?<![\w.:])(?<!->)({alternation})[ \t]*\(")
+    for match in candidate_plain.finditer(body):
         name = match.group(1)
-        if name not in names or name in declared:
+        if name in declared:
             continue
         line_start = body.rfind("\n", 0, match.start()) + 1
         if _is_declaration_prefix(body[line_start : match.start()]):
             declared.add(name)
-    for name_start, name in _iter_templated_calls(body):
-        if name not in names or name in declared:
-            continue
-        line_start = body.rfind("\n", 0, name_start) + 1
-        if _is_declaration_prefix(body[line_start:name_start]):
-            declared.add(name)
+    if len(declared) < len(names) and ">" in body:
+        for name_start, name in _iter_templated_calls(body):
+            if name not in names or name in declared:
+                continue
+            line_start = body.rfind("\n", 0, name_start) + 1
+            if _is_declaration_prefix(body[line_start:name_start]):
+                declared.add(name)
     return declared
 
 
@@ -230,27 +246,23 @@ def written_foreign_call_names(
     preprocessor line or an attribute, a method or qualified call (``tex.Sample(...)``, ``metal::fast::sin(...)``) and
     a call to a function, macro or type the output declares is not a call to a foreign built-in function.
     """
-    if not isinstance(code, str):
+    if not isinstance(code, str) or "(" not in code:
         return []
     text = _code_text(code)
     for pattern in non_calls:
-        text = pattern.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), text)
-    body = _PREPROCESSOR_LINE.sub(
-        lambda match: re.sub(r"[^\n]", " ", match.group(0)), text
-    )
-    called = {
-        match.group(1)
-        for match in _PLAIN_CALL.finditer(body)
-        if match.group(1) in BUILTIN_FUNCTION_NAMES
-        and match.group(1) not in callable_names
-    }
-    for _, name in _iter_templated_calls(body):
-        if (
-            name in BUILTIN_FUNCTION_NAMES
-            and name not in callable_names
-            and name not in templated_callable_names
-        ):
-            called.add(name)
+        if pattern is HLSL_PAYLOAD_ACCESS_QUALIFIER and ":" not in text:
+            continue
+        text = pattern.sub(_blank, text)
+    body = _PREPROCESSOR_LINE.sub("", text) if "#" in text else text
+    called = (set(_PLAIN_CALL.findall(body)) & BUILTIN_FUNCTION_NAMES) - callable_names
+    if ">" in body:
+        for _, name in _iter_templated_calls(body):
+            if (
+                name in BUILTIN_FUNCTION_NAMES
+                and name not in callable_names
+                and name not in templated_callable_names
+            ):
+                called.add(name)
     if not called:
         return []
     return sorted(called - _declared_names(text, frozenset(called)))
