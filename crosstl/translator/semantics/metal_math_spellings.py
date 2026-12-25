@@ -11,14 +11,15 @@ SPIR-V generator refused them. :func:`lower_metal_math_spellings` handles them f
   both math libraries declare ``exp10`` for ``double`` and ``exp10f`` for ``float`` (2 ulp in CUDA), closer than the
   rewrite for large operands.
 * ``length_squared(x)`` is ``dot(x, x)`` and ``distance_squared(x, y)`` that of ``x - y`` (MSL 3.2 section 6.9). An
-  operand that cannot be evaluated twice keeps the call, which the generator refuses. Rust keeps both calls: ``glam``
+  operand that cannot be evaluated twice goes to a function (:mod:`.builtin_definitions`). Rust keeps both calls: ``glam``
   has the methods.
-* ``sinpi``, ``cospi``, ``tanpi``, ``asinpi``, ``acospi``, ``atanpi`` and ``atan2pi`` are exact at integers and
+* ``sinpi``, ``cospi`` and ``tanpi`` reach this pass only where :mod:`.portable_math` does not lower them. They,
+  ``asinpi``, ``acospi``, ``atanpi`` and ``atan2pi`` are exact at integers and
   half-integers in MSL (``sinpi(1.0)`` is ``0``), which ``sin(x * pi)`` is not. They are refused with
   :class:`MetalMathFunctionUnsupportedError` until an exact range reduction lowers them. CUDA and HIP keep ``sinpi``
   and ``cospi``: both math libraries declare ``sinpi``/``cospi`` for ``double`` and ``sinpif``/``cospif`` for
   ``float``, exact at integers and half-integers, and their generators pick the spelling for the operand's precision
-  and apply it per component to vectors. Neither declares the other five, so those stay refused there too.
+  and apply it per component to vectors. Neither declares the inverse functions, so those stay refused there too.
 
 OpenCL C keeps every call: it declares ``powr``, ``exp10`` and the seven ``pi`` functions with MSL's meaning
 (OpenCL C 3.0 section 6.15.2), so its generator spells them itself.
@@ -118,13 +119,21 @@ def _rewrite(node, replace):
             set_child(node, field, key, replacement)
 
 
-def lower_metal_math_spellings(program, target) -> int:
-    """Rewrite or refuse ``program``'s MSL-only math calls for ``target``; returns how many were rewritten."""
+def write_squared_lengths(program, target) -> int:
+    """Write the squared lengths of operands that can be evaluated twice as dot products; returns how many.
+
+    It runs before :mod:`.builtin_definitions`, which gives the calls that stay a function of their own.
+    """
+    return lower_metal_math_spellings(program, target, _SQUARED)
+
+
+def lower_metal_math_spellings(program, target, calls=_ARITY) -> int:
+    """Rewrite or refuse ``program``'s MSL-only math ``calls`` for ``target``; returns how many were rewritten."""
     target = str(target or "").lower()
     if target in _CARRYING or not isinstance(program, A.ShaderNode):
         return 0
     functions = list(iter_functions(program))
-    names = set(_ARITY) - {getattr(function, "name", None) for function in functions}
+    names = set(calls) - {getattr(function, "name", None) for function in functions}
     # Two reads of one element in an expression that does not write memory give the same value.
     pure_functions = pure_user_function_names(functions) | {"buffer_load"}
     changed = 0

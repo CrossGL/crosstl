@@ -119,15 +119,36 @@ SamplerState s;
     [
         "[[vk::binding(3)]] SamplerState s;",
         "SamplerState s : register(s3);",
-        "uniform float loose;",
-        "struct Pair { Texture2D a; SamplerState b; }; Pair pair;",
-        "struct Pair { float a; }; ParameterBlock<Pair> pair;",
         "import other;",
     ],
 )
 def test_modules_with_other_binding_rules_are_left_alone(tmp_path, first):
     source = first + "\nTexture2D<float4> t;\ncbuffer Params { float scale; };\n"
     assert "vk_binding" not in translate(tmp_path, source, "cgl")
+
+
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [
+        (
+            "uniform float loose;",
+            {"GlobalParams": (0, 0), "t": (1, 0), "Params": (2, 0)},
+        ),
+        (
+            "struct Pair { Texture2D a; SamplerState b; }; Pair pair;",
+            {"pair_a": (0, 0), "pair_b": (1, 0), "t": (2, 0), "Params": (3, 0)},
+        ),
+        (
+            "struct Pair { float a; }; ParameterBlock<Pair> pair;",
+            {"pair": (0, 1), "t": (0, 0), "Params": (1, 0)},
+        ),
+    ],
+)
+def test_loose_uniforms_and_structures_take_slangcs_slots(tmp_path, first, expected):
+    source = first + "\nTexture2D<float4> t;\ncbuffer Params { float scale; };\n"
+    crossgl = translate(tmp_path, source, "cgl")
+    found = re.findall(r"(\w+) @vk_binding\((\d+), (\d+)\)", crossgl)
+    assert {name: (int(n), int(group)) for name, n, group in found} == expected
 
 
 def test_a_shared_slot_is_left_to_the_generators(tmp_path):

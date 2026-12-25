@@ -5,7 +5,7 @@ from ..ast import (
     MemberAccessNode,
 )
 from .array_utils import split_array_type_suffix
-from .slang_structured_atomics import structured_buffer_atomic_location
+from .slang_structured_atomics import FLOAT_ATOMICS, structured_buffer_atomic_location
 
 
 class SlangStructuredBuffersMixin:
@@ -185,7 +185,10 @@ class SlangStructuredBuffersMixin:
                 "requires RWStructuredBuffer resource",
                 result_type,
             )
-        if element_type not in {"int", "uint"}:
+        # slangc declares the float forms itself (OpAtomicFAddEXT, OpAtomicFMinEXT, OpAtomicFMaxEXT).
+        if element_type == "float" and func_name in FLOAT_ATOMICS:
+            result_type = element_type
+        elif element_type not in {"int", "uint"}:
             return diagnostic(
                 func_name,
                 "requires scalar int or uint RWStructuredBuffer element",
@@ -289,7 +292,8 @@ class SlangStructuredBuffersMixin:
         result_type = self.convert_type(result_type)
         if not expected_type or not result_type:
             return None
-        if expected_type == result_type:
+        if expected_type in (result_type, result_type.removeprefix("u")):
+            # Slang converts ``uint`` words to ``int`` where they are used, keeping the bits.
             return None
         return f"returns {result_type} but target expects {expected_type}"
 
@@ -523,6 +527,14 @@ class SlangStructuredBuffersMixin:
 
             helper_name = self.buffer_dimensions_helper_name(buffer_type)
             return f"{helper_name}({buffer})"
+
+        kind = str(buffer_type or "").split("<", 1)[0]
+        if len(args) == 3 and kind in {
+            "AppendStructuredBuffer",
+            "ConsumeStructuredBuffer",
+        }:
+            outputs = ", ".join(map(self.generate_expression, args[1:]))
+            return f"{self.generate_expression(args[0])}.GetDimensions({outputs})"
 
         if not self.is_structured_buffer_resource_type(buffer_type):
             return self.unsupported_structured_buffer_call(

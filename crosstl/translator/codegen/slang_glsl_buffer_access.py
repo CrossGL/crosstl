@@ -29,6 +29,7 @@ from .hlsl_byteaddress_typed_access import (
     hlsl_byteaddress_wide_column,
     is_stored_value_path,
 )
+from .slang_byte_address_words import typed_byte_address_atomic_helper
 
 
 class SlangGlslBufferAccessMixin:
@@ -780,6 +781,13 @@ class SlangGlslBufferAccessMixin:
                     "}\n\n"
                 )
                 continue
+            if component_type != "uint" and operation in {"min", "max"}:
+                helpers.append(
+                    typed_byte_address_atomic_helper(
+                        helper_name, operation, component_type
+                    )
+                )
+                continue
             helpers.append(
                 f"{value_type} {helper_name}(RWByteAddressBuffer buffer, uint offset, "
                 f"{value_type} value) {{\n"
@@ -828,7 +836,15 @@ class SlangGlslBufferAccessMixin:
             return self.unsupported_glsl_buffer_block_atomic_call(
                 target, func_name, "requires a scalar int or uint buffer member", access
             )
-        if access.get("component_type") not in {"int", "uint"}:
+        floats = {
+            "atomicAdd": "InterlockedAddF32",
+            "atomicExchange": "InterlockedExchangeFloat",
+            "atomicMin": "min",
+            "atomicMax": "max",
+        }
+        if access.get("component_type") == "float" and func_name in floats:
+            intrinsic = floats[func_name]
+        elif access.get("component_type") not in {"int", "uint"}:
             return self.unsupported_glsl_buffer_block_atomic_call(
                 target,
                 func_name,
