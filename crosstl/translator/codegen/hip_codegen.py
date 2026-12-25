@@ -399,10 +399,12 @@ class HipCodeGen(
             collect_constant_and_cbuffer_member_types(self, node),
             ast=node,
         )
-        self.function_return_types.update({
-            func.name: self.type_name_string(getattr(func, "return_type", "void"))
-            for func in generic_function_specializations.values()
-        })
+        self.function_return_types.update(
+            {
+                func.name: self.type_name_string(getattr(func, "return_type", "void"))
+                for func in generic_function_specializations.values()
+            }
+        )
         self.reject_unsupported_generic_functions(node)
         (
             self.query_resource_names,

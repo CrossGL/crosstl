@@ -430,10 +430,12 @@ class CudaCodeGen(
             collect_constant_and_cbuffer_member_types(self, ast_node),
             ast=ast_node,
         )
-        self.function_return_types.update({
-            func.name: self.type_name_string(getattr(func, "return_type", "void"))
-            for func in generic_function_specializations.values()
-        })
+        self.function_return_types.update(
+            {
+                func.name: self.type_name_string(getattr(func, "return_type", "void"))
+                for func in generic_function_specializations.values()
+            }
+        )
         self.reject_unsupported_generic_functions(ast_node)
         self.helper_functions = {}
         self.volatile_memory_names = set()
