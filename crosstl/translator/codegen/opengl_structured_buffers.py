@@ -8,6 +8,7 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics.aliased_buffers import is_aliased_buffer
 from ..semantics.member_placements import block_array_member_offsets
 from ..semantics.shader_records import (
     is_shader_record_buffer,
@@ -1045,6 +1046,12 @@ class OpenGLStructuredBufferMixin:
         self.glsl_hlsl_register_by_id = {}
         used_source_bindings = {}
         deferred_registers = []
+        # Buffers that share one memory (semantics/aliased_buffers.py) take the same binding.
+        self.aliased_buffer_names = {
+            self.resource_node_name(node)
+            for node in global_vars
+            if is_aliased_buffer(node)
+        }
         for order, node in enumerate(global_vars):
             metadata = self.global_resource_binding_metadata(node)
             if metadata is None:
@@ -1225,11 +1232,13 @@ class OpenGLStructuredBufferMixin:
     ):
         count = max(count or 1, 1)
         end = start + count - 1
+        shared = getattr(self, "aliased_buffer_names", frozenset())
         ranges = used_bindings.setdefault(namespace, [])
         for used_start, used_end, used_name in ranges:
             if start <= used_end and used_start <= end:
-                if used_start == start and used_end == end and used_name == name:
-                    return
+                if used_start == start and used_end == end:
+                    if used_name == name or {used_name, name} <= shared:
+                        return
                 raise OpenGLRefusal(
                     f"Conflicting {target} resource binding for '{name}': "
                     f"{self.resource_binding_range_label(namespace, start, end)} "

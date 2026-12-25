@@ -38,7 +38,7 @@ from .storage_blocks import (
     _walk,
 )
 
-__all__ = ["TARGETS", "declare_blocks_as_buffers"]
+__all__ = ["TARGETS", "declare_array_blocks", "declare_blocks_as_buffers"]
 
 TARGETS = frozenset({"mojo", "opencl", "rust"})
 _FLOAT_ATOMIC_TARGETS = frozenset({"opengl", "glsl", "directx", "hlsl"})
@@ -90,6 +90,34 @@ def declare_blocks_as_buffers(program, target) -> None:
             _declare_elements(program, variable, struct, uses[name], parents)
         else:
             _declare_single_element(variable, struct, uses[name], parents)
+
+
+def declare_array_blocks(program, variables) -> bool:
+    """Declare each block of ``variables`` as the structured buffer of its runtime array, or change none of them."""
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    if not all(_is_std430_block(variable, structs) for variable in variables):
+        return False
+    _make_names_unique(program, list(iter_functions(program)), list(variables))
+    parents = _parents(program)
+    names = {variable.name for variable in variables}
+    uses = {name: [] for name in names}
+    for function in iter_functions(program):
+        for node in _walk(function.body):
+            if isinstance(node, A.IdentifierNode) and node.name in names:
+                uses[node.name].append(node)
+    blocks = [(v, structs[v.var_type.name], uses[v.name]) for v in variables]
+    for _variable, struct, accesses in blocks:
+        member = struct.members[-1]
+        if (
+            len(struct.members) != 1
+            or getattr(member, "attributes", None)
+            or not _ends_in_runtime_array(struct)
+            or any(_array_use(use, member.name, parents) is None for use in accesses)
+        ):
+            return False
+    for variable, struct, accesses in blocks:
+        _declare_elements(program, variable, struct, accesses, parents)
+    return True
 
 
 def _float_atomic_blocks(program, blocks):

@@ -266,6 +266,11 @@ class SpirvModuleAssemblyMixin:
             )
 
         annotations.extend(self.decorations)
+        annotations.extend(
+            f"OpDecorate %{self.global_variables[name].id} Aliased"
+            for name in sorted(self.aliased_buffer_names)
+            if name in self.global_variables
+        )
         if getattr(self, "geometry_streams_used", False):
             stream_annotations, unplaced = stream_decorations(
                 global_variables, debug_names, self.geometry_output_streams

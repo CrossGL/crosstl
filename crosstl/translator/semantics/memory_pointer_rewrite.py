@@ -618,9 +618,24 @@ class InstanceWriter(ViewWriter):
                 passed.append(self.integer(terms))
         return passed
 
+    def _buffer_length(self, node):
+        """``buffer_dimensions(b)`` of a whole buffer, whose name stays the buffer and not its first element."""
+        buffer = node.arguments[0]
+        if (
+            not isinstance(buffer, A.IdentifierNode)
+            or buffer.name in self.info.pointers
+        ):
+            return None
+        name = self.renames.get(buffer.name, buffer.name)
+        return A.FunctionCallNode(
+            A.IdentifierNode("buffer_dimensions"), [A.IdentifierNode(name)]
+        )
+
     def _builtin_call(self, node):
         """A call of a built-in that writes through the pointers it is given: it takes the variables they point at."""
         name = str(call_name(node) or "")
+        if name == "buffer_dimensions" and len(node.arguments) == 1:
+            return self._buffer_length(node)
         if not (name.lower().startswith("atomic") or name in _WRITING_BUILTINS):
             return None
         places = [self.lowering.pointer(self.instance, a) for a in node.arguments]

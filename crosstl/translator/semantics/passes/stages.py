@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..aliased_buffers import share_aliased_buffers
 from ..aliased_references import point_aliased_references
 from ..atomic_counters import lower_atomic_counters
 from ..blend_sources import place_blend_sources
@@ -109,6 +110,7 @@ def run(program, report, entry_point=None) -> None:
     declare_host_threadgroup_memory(program, report.target, report.source)
     lower_atomic_counters(program, report.target)
     lower_buffer_objects(program, report.target)
+    share_aliased_buffers(program, report.target, report.source)
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
     split_pointer_members(program, report.target, report.source)
