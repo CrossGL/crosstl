@@ -144,6 +144,7 @@ from .glsl_invariant_builtins import invariant_builtin_redeclarations
 from .glsl_lane_queries import LANE_QUERY, reads_system_input
 from .glsl_lane_symmetry import LaneSymmetryFacts, lane_symmetry_facts
 from .glsl_narrow_vectors import GLSLNarrowVectorMixin, narrow_scalars_promote
+from .glsl_per_vertex_inputs import sized_per_vertex_inputs
 from .glsl_program_requirements import finish_glsl_program_requirements
 from .glsl_quad_lane_reads import glsl_quad_lane_read_call, quad_lane_read_needs_helper
 from .glsl_ray_queries import (
@@ -3837,6 +3838,7 @@ class GLSLCodeGen(
         code += stage_io_code
         code += invariant_builtin_redeclarations(self, target_stage)
         code += entry_depth_redeclarations(self, target_stage)
+        code += sized_per_vertex_inputs(ast)
         code += self.generate_glsl_enum_constructor_functions(self.struct_payload_enums)
         code += self.generate_glsl_generic_enum_constructor_functions(
             self.generic_enum_specializations,

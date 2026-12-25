@@ -43,16 +43,19 @@ is rasterized by default (GLSL 4.60 section 4.4.2.2, Vulkan ``rasterizationStrea
 neighbouring stages' locations, the built-in outputs belong to it, and a member of a later stream keeps its semantic
 location only when no earlier stream uses it: GLSL refuses two outputs at one location even in different streams,
 and an unrasterized stream links to no stage. Several streams of another kind (D3D11 and GLSL require points),
-built-ins in a later stream, clip and cull distances and other system values in the vertex structures are refused
+built-ins in a later stream and other system values in the vertex structures than clip and cull distances are refused
 with :class:`GeometryStreamUnsupportedError` until they are lowered.
 """
 
 from __future__ import annotations
 
+import copy
+
 from .. import ast as A
 from ..codegen.stage_io_semantic_locations import semantic_location
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name
+from .stage_distances import distance_reads, distance_writes, is_distance
 from .stage_varyings import GLSL_TARGETS as _GLSL_TARGETS
 from .stage_varyings import SPIRV_TARGETS as _SPIRV_TARGETS
 from .stage_varyings import FreshNames, allocated_locations
@@ -344,12 +347,16 @@ class _GeometryLowering:
         struct = self.structs.get(_type_name(element))
         members = struct.members if struct is not None else [primitive]
         sources = {}
+        if struct is not None:
+            sources = distance_reads(struct, "gl_in", self.refuse)
         allocated = allocated_locations(members)
         for member in members:
             # A primitive of plain values is the array itself; each vertex reads one element.
             member_type = _member_type(member) if struct is not None else element
             key = member.name if struct is not None else None
             builtin = _builtin(member)
+            if struct is not None and is_distance(member):
+                continue
             if builtin in _INPUT_BUILTINS:
                 sources[key] = per_vertex_builtin("gl_in", builtin)
             elif builtin is not None or _is_system_value(member):
@@ -404,6 +411,14 @@ class _GeometryLowering:
                 )
             if builtin in _OUTPUT_BUILTINS:
                 outputs[member.name] = (builtin, _OUTPUT_BUILTINS[builtin])
+            elif is_distance(member) and not k:
+                outputs[member.name] = [
+                    (target, part)
+                    for name, target, part in distance_writes(
+                        self.structs[element_name], self.refuse
+                    )
+                    if name == member.name
+                ]
             elif builtin is not None or _is_system_value(member):
                 self.refuse(
                     f"output vertex member '{member.name}' carries {builtin or _semantic(member)}, which the "
@@ -566,8 +581,18 @@ class _GeometryLowering:
                 )
             )
             value = A.IdentifierNode(name)
-        for member_name, (target_name, glsl_type) in outputs.items():
+        for member_name, output in outputs.items():
             source = A.MemberAccessNode(A.IdentifierNode(value.name), member_name)
+            if isinstance(output, list):
+                statements += [
+                    A.AssignmentNode(
+                        copy.deepcopy(target),
+                        copy.deepcopy(source) if part is None else part(source),
+                    )
+                    for target, part in output
+                ]
+                continue
+            target_name, glsl_type = output
             member = next(
                 m for m in self.structs[element_name].members if m.name == member_name
             )

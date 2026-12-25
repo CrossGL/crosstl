@@ -349,29 +349,6 @@ def test_quad_domain_with_point_output(tmp_path):
     _spirv_val(tmp_path, spirv)
 
 
-CLIP_HULL_HLSL = """
-struct Clip { float4 Pos : SV_Position; float c : SV_ClipDistance0; };
-PatchOut ClipConstants(InputPatch<VSOut, 3> patch)
-{
-    PatchOut o = (PatchOut)0;
-    o.Edges[0] = 1.0; o.Edges[1] = 1.0; o.Edges[2] = 1.0; o.Inside = 1.0;
-    return o;
-}
-[domain("tri")]
-[partitioning("integer")]
-[outputtopology("triangle_cw")]
-[outputcontrolpoints(3)]
-[patchconstantfunc("ClipConstants")]
-Clip ClipHull(InputPatch<VSOut, 3> patch, uint id : SV_OutputControlPointID)
-{
-    Clip o;
-    o.Pos = patch[id].Pos;
-    o.c = 0.0;
-    return o;
-}
-"""
-
-
 @pytest.mark.parametrize(
     ("source", "reason"),
     [
@@ -379,7 +356,6 @@ Clip ClipHull(InputPatch<VSOut, 3> patch, uint id : SV_OutputControlPointID)
             HULL_HLSL.replace('[patchconstantfunc("PatchFunc")]\n', ""),
             "patchconstantfunc",
         ),
-        (CLIP_HULL_HLSL, "system-value"),
     ],
 )
 def test_unlowered_tessellation_constructs_are_refused(tmp_path, source, reason):

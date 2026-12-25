@@ -1,0 +1,2 @@
+- GLSL's `out float gl_ClipDistance[2];` and `gl_PerVertex` blocks with distances or a point size keep the built-in. Every target but GLSL wrote an ordinary value, so nothing was clipped.
+- SPIR-V and GLSL output carry clip and cull distances through tessellation and geometry stages, and the layer and viewport of a tessellation evaluation stage. HLSL hull inputs whose semantic has no number link by name in GLSL.

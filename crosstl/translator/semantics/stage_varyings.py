@@ -158,7 +158,8 @@ def allocated_locations(members):
 def neighbour_location(target, struct_name, member, running, refuse):
     """The location of a user varying the neighbouring stage declares from the same structure member.
 
-    ``refuse(detail, reason)`` raises the caller's diagnostic when GLSL would link the member by name.
+    ``refuse(detail, reason)`` raises the caller's diagnostic when GLSL would link the member by name. Without it the
+    location is then ``None``.
     """
     explicit = explicit_location(member)
     if explicit is not None:
@@ -166,7 +167,7 @@ def neighbour_location(target, struct_name, member, running, refuse):
     found = semantic(member)
     if target in GLSL_TARGETS:
         location = semantic_location(found)
-        if location is None:
+        if location is None and refuse is not None:
             refuse(
                 f"member '{struct_name}.{member.name}' (semantic {found or 'none'}) has no GLSL location, "
                 "so it would link by name, and the lowered stage cannot declare an input and an output of "
@@ -179,8 +180,10 @@ def neighbour_location(target, struct_name, member, running, refuse):
 
 
 def varying_declaration(name, member, var_type, location, qualifiers):
-    """A located stage variable for ``member``, keeping its semantic and interpolation attributes."""
-    attributes = [A.AttributeNode("location", [int_literal(location)])]
+    """A stage variable for ``member`` at ``location``, if any, with its semantic and interpolation attributes."""
+    attributes = []
+    if location is not None:
+        attributes.append(A.AttributeNode("location", [int_literal(location)]))
     found = semantic(member)
     if found is not None:
         # Kept so that cross-stage validation matches the varying with the neighbouring stage's member.
