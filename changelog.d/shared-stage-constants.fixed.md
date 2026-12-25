@@ -1,1 +1,0 @@
-A specialization constant declared inside a stage (`@constant_id(3) const int N = 4;`) keeps its declaration in HLSL and GLSL output and its id on the other targets. In WGSL, Rust and Mojo output, two stages that declare different constants of one name each read their own; the second stage read the first one's value.

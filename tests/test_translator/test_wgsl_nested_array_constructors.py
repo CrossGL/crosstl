@@ -17,7 +17,10 @@ import pytest
 import crosstl
 from crosstl.translator.ast import FunctionCallNode, IdentifierNode, LiteralNode
 from crosstl.translator.codegen.wgsl_array_constructors import wgsl_array_constructor
-from crosstl.translator.codegen.wgsl_codegen import WGSLCodeGen
+from crosstl.translator.codegen.wgsl_codegen import (
+    WGSLAggregateInitializerError,
+    WGSLCodeGen,
+)
 from crosstl.translator.refusals import WGSLRefusal
 
 PROGRAM = """shader Probe {{
@@ -134,6 +137,38 @@ def test_constructor_longer_than_its_first_dimension_is_refused(tmp_path):
             "float a[1][2] = float[1][2](float[2](1.0, 2.0), float[2](3.0, 4.0));\n"
             "outp[i] = a[0][0];",
         )
+
+
+@pytest.mark.parametrize(
+    "constants",
+    [
+        "const int N = 3;",
+        "const uint N = 3u;",
+        "const int HALF = 2; const int N = HALF * 2 - 1;",
+    ],
+    ids=["int", "uint", "expression"],
+)
+def test_constructor_sized_by_a_constant_is_counted(tmp_path, constants):
+    # The arguments were only counted for an integer literal size (#3709).
+    def translate(body):
+        path = tmp_path / "probe.cgl"
+        path.write_text(
+            PROGRAM.format(body=body)
+            .replace("const int N = 3;", "")
+            .replace("struct Pair", f"{constants}\n    struct Pair", 1)
+        )
+        return crosstl.translate(str(path), backend="wgsl", format_output=False)
+
+    short = "float[N](fin[i])"
+    code = translate(f"float a[N] = {short}; a = {short}; outp[i] = a[2];")
+    assert code.count("array<f32, N>(fin[i], f32(), f32());") == 2
+    _naga(tmp_path, code)
+
+    with pytest.raises(
+        WGSLAggregateInitializerError,
+        match=r"float\[N\] for 'array<f32, 3>' expects at most 3 elements, got 4",
+    ):
+        translate("float a[N] = float[N](fin[i], 1.0, 2.0, 3.0);")
 
 
 def test_unsized_inner_dimension_is_refused():

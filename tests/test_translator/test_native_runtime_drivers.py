@@ -1,4 +1,5 @@
 import copy
+import ctypes
 import hashlib
 import json
 import math
@@ -3366,6 +3367,61 @@ def test_opengl_spirv_api_reads_the_version_before_an_extension_entry_point():
 
     assert api.specialize_shader is specialize
     assert api.specialize_entry_point == "glSpecializeShaderARB"
+
+
+def test_opengl_spirv_api_resolves_specialize_when_pyopengl_reports_it_missing():
+    """A false first extension lookup stays cached for the context in PyOpenGL.
+
+    The moderngl context already advertises GL_ARB_gl_spirv, so the entry
+    point is resolved from the platform instead of trusting that lookup.
+    """
+
+    driver = _FakeOpenGLSPIRVDriver()
+    calls = []
+    signature = ctypes.CFUNCTYPE(
+        None,
+        ctypes.c_uint,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.POINTER(ctypes.c_uint),
+    )
+    callback = signature(
+        lambda shader, entry, count, ids, values: calls.append(
+            (shader, entry, count, list(ids[:count]), list(values[:count]))
+        )
+    )
+    address = ctypes.cast(callback, ctypes.c_void_p).value
+
+    class MissingSpecialize:
+        def __bool__(self):
+            return False
+
+        def __call__(self, *arguments):
+            raise AssertionError("the cached missing entry point must not be called")
+
+    modules = {
+        "OpenGL.GL": driver,
+        "OpenGL.GL.ARB.gl_spirv": SimpleNamespace(
+            glSpecializeShaderARB=MissingSpecialize()
+        ),
+        "OpenGL.platform": SimpleNamespace(
+            PLATFORM=SimpleNamespace(
+                getExtensionProcedure=lambda name: (
+                    address if name == b"glSpecializeShaderARB" else None
+                )
+            )
+        ),
+    }
+    runtime = OpenGLComputeRuntime(module_loader=modules.__getitem__)
+
+    api = runtime._load_opengl_spirv_api(_FakeOpenGLSPIRVContext())
+    ids = (ctypes.c_uint * 1)(7)
+    values = (ctypes.c_uint * 1)(2)
+    api.specialize_shader(11, b"main", 1, ids, values)
+
+    assert api.specialize_entry_point == "glSpecializeShaderARB"
+    assert calls == [(11, b"main", 1, [7], [2])]
 
 
 def test_opengl_compute_runtime_loads_utf8_glsl(tmp_path):

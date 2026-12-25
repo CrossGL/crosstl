@@ -18,7 +18,8 @@ The comma operator keeps the read, and the store of its Status, where HLSL evalu
 arm, a short-circuit operand or a loop condition; only the declaration of the texel local moves. A read whose texel
 HLSL narrows (``Texture2D<float>`` returns ``float``) narrows the local the same way. ``CheckAccessFullyMapped(x)``
 becomes ``textureResident(int(x))``: Status holds the code CrossGL's read returned, so the HLSL generator writes it
-back as the read's own Status and ``CheckAccessFullyMapped``, and every other target interprets its own code.
+back as the read's own Status and ``CheckAccessFullyMapped``, and every other target interprets its own code. A
+gather with four offsets is four gathers, and its Status is that of the first, as in DXC's output.
 
 The byte-address and structured-buffer Status overloads stay refused: CrossGL's residency query wraps texture
 reads only, and a buffer load has no residency form in GLSL, MSL or SPIR-V. A Status read outside a function body,
@@ -203,6 +204,12 @@ def status_read_expression(
     call_text = text[: swizzle.start()] if swizzle else text
     parts = split_call_text(call_text)
     callee = parts[0] if parts else ""
+    others = []
+    if len(arguments) == _FOUR_OFFSET_STATUS_COUNTS.get(member) and parts:
+        # The read is a vector of one gather per offset. DXC's Status is that of the first.
+        vector, (first, *others) = callee, parts[1]
+        call_text = first.removesuffix(".x")
+        callee = (split_call_text(call_text) or ("",))[0]
     if callee not in TEXTURE_RESIDENCY_READS:
         return codegen.refuse_import(
             f"DirectX tiled-resource status for {resource}.{member}: the read imports as '{text}', not as one "
@@ -214,6 +221,8 @@ def status_read_expression(
     scopes[-1].append(f"{_texel_type(codegen, callee, resource_type)} {texel};")
     status_text = codegen.generate_expression(status, is_main)
     value = f"{texel}{swizzle.group(0)}" if swizzle else texel
+    if others:
+        value = f"{vector}({', '.join([f'{texel}.x', *others])})"
     return (
         f"({status_text} = uint({TEXTURE_RESIDENCY_OPERATION}({call_text}, {texel})), "
         f"{value})"

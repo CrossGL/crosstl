@@ -1140,7 +1140,9 @@ class DirectXWaveIntrinsicMixin:
                 rendered_resource=buffer,
                 resource_type=resource_type,
             )
-            rendered = f"{buffer}.Load({index})"
+            rendered = self.hlsl_storage_array_elements.element(
+                f"{buffer}.Load({index})", resource_type
+            )
             logical = self.hlsl_half_storage.binding_type(
                 self.hlsl_resource_pointer_binding(args[0])
             )
@@ -1454,7 +1456,8 @@ class DirectXWaveIntrinsicMixin:
                 rendered_resource=buffer,
                 resource_type=resource_type,
             )
-            return f"{buffer}.{method_name}({', '.join(rendered_args)})"
+            load = f"{buffer}.{method_name}({', '.join(rendered_args)})"
+            return self.hlsl_storage_array_elements.element(load, resource_type)
         if resource_name not in {
             "ByteAddressBuffer",
             "RWByteAddressBuffer",

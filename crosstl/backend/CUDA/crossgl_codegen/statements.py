@@ -321,7 +321,7 @@ class CudaImportStatementMixin:
         condition = self.visit(node.condition) if node.condition else ""
         update = self.format_statement_fragment(node.update)
 
-        self.emit(f"for ({init}; {condition}; {update}) {{")
+        self.emit(f"{node.loop_attribute}for ({init}; {condition}; {update}) {{")
 
         self.indent_level += 1
         if isinstance(node.body, list):
@@ -338,7 +338,7 @@ class CudaImportStatementMixin:
 
     def visit_RangeForNode(self, node):
         iterable = self.visit(node.iterable)
-        self.emit(f"for {node.name} in {iterable} {{")
+        self.emit(f"{node.loop_attribute}for {node.name} in {iterable} {{")
 
         self.indent_level += 1
         if isinstance(node.body, list):
@@ -352,7 +352,7 @@ class CudaImportStatementMixin:
 
     def visit_WhileNode(self, node):
         condition = self.visit(node.condition)
-        self.emit(f"while ({condition}) {{")
+        self.emit(f"{node.loop_attribute}while ({condition}) {{")
 
         self.indent_level += 1
         if isinstance(node.body, list):
@@ -366,7 +366,7 @@ class CudaImportStatementMixin:
 
     def visit_DoWhileNode(self, node):
         condition = self.visit(node.condition)
-        self.emit("do {")
+        self.emit(f"{node.loop_attribute}do {{")
 
         self.indent_level += 1
         if isinstance(node.body, list):

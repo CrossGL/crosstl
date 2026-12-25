@@ -1,8 +1,9 @@
-"""WGSL output refuses numeric types WGSL cannot represent.
+"""WGSL output refuses numeric types it cannot represent, and computes 64-bit integers and bfloat16 in other types.
 
 WGSL's scalar types are bool, i32, u32, f32 and f16 (WGSL section 6.2). A 64-bit float, a 64-bit integer or a
 bfloat16 must not be narrowed to f32 or i32, which changes its range, precision and host layout, nor be written
-verbatim, which no WGSL implementation accepts.
+verbatim, which no WGSL implementation accepts. The semantic passes write 64-bit integers as pairs of words and
+round bfloat16 values themselves.
 """
 
 import pytest
@@ -13,6 +14,7 @@ from crosstl.translator.codegen.wgsl_numeric_types import (
     unsupported_wgsl_numeric_family,
 )
 from crosstl.translator.diagnostics import TranslationDiagnostic
+from tools.coverage import validators
 
 BUFFER = "layout(std430, binding = 0) buffer Data { float values[]; } data;"
 
@@ -126,35 +128,6 @@ def test_wgsl_representable_and_unrelated_spellings_are_not_refused(spelling):
             "dmat2",
         ),
         (
-            "long-local",
-            compute("long x = long(1); data.values[0] = float(x);"),
-            "long",
-        ),
-        (
-            "long-c-cast",
-            compute("float x = 1.0; data.values[0] = float((long)x);"),
-            "long",
-        ),
-        (
-            "ulong-local",
-            compute("ulong x = ulong(1u); data.values[0] = float(x);"),
-            "ulong",
-        ),
-        (
-            "i64-generic-vector",
-            compute("vec3<i64> v = vec3<i64>(1); data.values[0] = float(v.x);"),
-            "i64",
-        ),
-        (
-            "int64-storage-buffer",
-            compute(
-                "data.values[0] = 1;",
-                declarations="layout(std430, binding = 0) buffer Data "
-                "{ int64_t values[]; } data;",
-            ),
-            "int64_t",
-        ),
-        (
             "double-uniform",
             compute(
                 "data.values[0] = float(scale);",
@@ -178,11 +151,6 @@ def test_wgsl_representable_and_unrelated_spellings_are_not_refused(spelling):
             ),
             "double",
         ),
-        (
-            "bfloat16-local",
-            compute("bfloat16 x = bfloat16(1.0); data.values[0] = float(x);"),
-            "bfloat16",
-        ),
     ],
 )
 def test_unrepresentable_numeric_types_fail_closed(tmp_path, case, source, spelling):
@@ -196,6 +164,46 @@ def test_unrepresentable_numeric_types_fail_closed(tmp_path, case, source, spell
     assert error.spelling == spelling
     assert f"type '{spelling}'" in str(error)
     assert "WGSL section 6.2" in str(error)
+
+
+@pytest.mark.parametrize(
+    "case,source",
+    [
+        (
+            "long-local",
+            compute("long x = long(1); data.values[0] = float(x);"),
+        ),
+        (
+            "long-c-cast",
+            compute("float x = 1.0; data.values[0] = float((long)x);"),
+        ),
+        (
+            "ulong-local",
+            compute("ulong x = ulong(1u); data.values[0] = float(x);"),
+        ),
+        (
+            "i64-generic-vector",
+            compute("vec3<i64> v = vec3<i64>(1); data.values[0] = float(v.x);"),
+        ),
+        (
+            "int64-storage-buffer",
+            compute(
+                "data.values[0] = 1;",
+                declarations="layout(std430, binding = 0) buffer Data "
+                "{ int64_t values[]; } data;",
+            ),
+        ),
+        (
+            "bfloat16-local",
+            compute("bfloat16 x = bfloat16(1.0); data.values[0] = float(x);"),
+        ),
+    ],
+)
+def test_types_wgsl_computes_in_other_types(tmp_path, case, source):
+    code = translate_wgsl(tmp_path, source)
+    if validators.available("wgsl"):
+        verdict = validators.validate("wgsl", code, "compute")
+        assert verdict.accepted, verdict.log
 
 
 def test_struct_named_like_a_wide_vector_is_still_a_struct(tmp_path):

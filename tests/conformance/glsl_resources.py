@@ -13,8 +13,10 @@ array elements), its slice and its texel index, so a native probe and its transl
 declare the same resources in the same order. The ordinal, not the unit, decides the texels: CrossTL renumbers units,
 so the probe's ``binding = 8`` sampler is unit 0 in its translation. The shapes are those of
 :mod:`.metal_textures`: one-dimensional and buffer textures are 64 texels wide, the others 4 texels on a side with 2
-array layers, a cube has 6 faces per layer, and a multisampled texture has 4 samples, all zero. Every texture has one
-level, nearest filtering and repeat addressing.
+array layers, a cube has 6 faces per layer, and a multisampled texture has 4 samples, all zero. A sampled texture has
+2 levels, whose texels differ at every coordinate, but for a buffer or multisampled texture; an image has one. Every
+texture filters to the nearest texel of the nearest level and repeats its coordinates. A shadow sampler's texture holds
+32-bit float depths between 0 and 1, and a lookup passes when the reference is at most the texel.
 
 A texture or counter a shader writes is not read back: the probes that write one write a single texel or counter from
 every invocation. Image atomics and counters return values that depend on the order the invocations ran in, so the
@@ -34,6 +36,7 @@ from .interface import InterfaceChanged
 _WIDE = 64
 _SIDE = 4
 _LAYERS = 2
+_LEVELS = 2
 _SAMPLES = 4
 _CUBE_FACES = 6
 
@@ -57,10 +60,16 @@ GL_TEXTURE_WRAP_S = 0x2802
 GL_TEXTURE_WRAP_T = 0x2803
 GL_TEXTURE_WRAP_R = 0x8072
 GL_TEXTURE_MAX_LEVEL = 0x813D
+GL_TEXTURE_COMPARE_MODE = 0x884C
+GL_TEXTURE_COMPARE_FUNC = 0x884D
+GL_COMPARE_REF_TO_TEXTURE = 0x884E
+GL_LEQUAL = 0x0203
 GL_NEAREST = 0x2600
+GL_NEAREST_MIPMAP_NEAREST = 0x2700
 GL_REPEAT = 0x2901
 GL_RGBA = 0x1908
 GL_RGBA_INTEGER = 0x8D99
+GL_DEPTH_COMPONENT = 0x1902
 GL_FLOAT = 0x1406
 GL_INT = 0x1404
 GL_UNSIGNED_INT = 0x1405
@@ -118,6 +127,9 @@ _FORMATS = {
     "rg32ui": (0x823C, 2, "uint"),
     "r32ui": (0x8236, 1, "uint"),
 }
+# The format of a texture whose lookups compare its texels with a reference. No image qualifier names it.
+DEPTH = "depth32f"
+_FORMATS[DEPTH] = (0x8CAC, 1, "depth")
 _SAMPLED = {"float": "rgba32f", "int": "rgba32i", "uint": "rgba32ui"}
 # The bytes of one component of a buffer texture, which GL reads as stored: struct code per kind.
 _BUFFER_CODES = {
@@ -164,8 +176,8 @@ def declarations(text: str) -> list[dict]:
     counters. A texture or sampler declared apart, or a subpass input, which GLSL defines only for Vulkan, is a
     ``vulkan`` record with its ``type`` and ``name``, and an array without a size has a ``count`` of ``None``: OpenGL
     rejects the shader, which then runs on Vulkan instead, and :func:`bind` refuses both if a driver does not. Raises
-    :class:`InterfaceChanged` for any other the harness cannot create: a shadow or rectangle sampler, a declaration
-    without an explicit binding, and an image format not in ``_FORMATS``.
+    :class:`InterfaceChanged` for any other the harness cannot create: a rectangle sampler, a declaration without an
+    explicit binding, and an image format not in ``_FORMATS``.
     """
     records, ordinals, offsets = [], {"sampler": 0, "image": 0, "counter": 0}, {}
     for found in _DECLARATION.finditer(text):
@@ -212,7 +224,7 @@ def declarations(text: str) -> list[dict]:
             continue
         prefix, kind, dimension, array, shadow = opaque.groups()
         dimension += array or ""
-        if shadow or dimension not in _SHAPES:
+        if dimension not in _SHAPES:
             raise InterfaceChanged(f"The GLSL harness creates no {type_name} ({name})")
         element = {"": "float", "i": "int", "u": "uint"}[prefix]
         if kind == "image":
@@ -224,7 +236,7 @@ def declarations(text: str) -> list[dict]:
                 )
             image_format = qualifier.group(1)
         else:
-            image_format = _SAMPLED[element]
+            image_format = DEPTH if shadow else _SAMPLED[element]
         records.append(
             {
                 "kind": kind,
@@ -268,35 +280,43 @@ def resources(records: list[dict], text: str) -> dict:
     return entries
 
 
-def texels(record: dict, ordinal: int) -> bytes:
-    """The contents of the texture ``record`` creates for the resource of ``ordinal``: every slice in order, each
-    texel four components, as ``glTexSubImage*`` reads them with the external type of the record's format.
+def levels(dimension: str, storage: bool) -> int:
+    """How many mipmap levels a texture of ``dimension`` has: a ``storage`` image and a shape without levels have one."""
+    return 1 if storage or dimension in {"Buffer", "2DMS", "2DMSArray"} else _LEVELS
+
+
+def extents(dimension: str, level: int) -> tuple[int, ...]:
+    """The storage extents of ``level`` of a texture of ``dimension``: each level halves the axes but not the layers."""
+    axes = 2 if dimension.startswith("Cube") else int(dimension[0])
+    size = _SHAPES[dimension][1]
+    return (*(max(1, extent >> level) for extent in size[:axes]), *size[axes:])
+
+
+def texels(record: dict, ordinal: int, level: int = 0) -> bytes:
+    """The contents of ``level`` of the texture ``record`` creates for the resource of ``ordinal``: every slice in
+    order, each texel four components, or one in a depth texture, as ``glTexSubImage*`` reads them with the external
+    type of the record's format.
     """
-    slices = _SHAPES[record["dimension"]][2]
-    count = 4 * _texel_count(record["dimension"])
-    per_slice = count // slices
+    dimension = record["dimension"]
+    slices = _SHAPES[dimension][2]
     kind = _FORMATS[record["format"]][2]
+    count = (1 if kind == "depth" else 4) * (_CUBE_FACES if dimension == "Cube" else 1)
+    for extent in extents(dimension, level):
+        count *= extent
     code = {"int": "i", "uint": "I"}.get(kind, "f")
+    # The texel at the same place of level 1 always differs: 5 is no difference of two texels there, modulo 61.
     values = [
-        _value(kind, (texel * 7 + index * 13 + ordinal * 29) % 61, ordinal)
+        _value(kind, (texel * 7 + index * 13 + ordinal * 29 + level * 5) % 61, ordinal)
         for index in range(slices)
-        for texel in range(per_slice)
+        for texel in range(count // slices)
     ]
     return struct.pack(f"<{count}{code}", *values)
-
-
-def _texel_count(dimension: str) -> int:
-    _, extents, _, _ = _SHAPES[dimension]
-    count = 1
-    for extent in extents:
-        count *= extent
-    return count * (_CUBE_FACES if dimension == "Cube" else 1)
 
 
 def _value(kind: str, word: int, ordinal: int):
     if kind == "float":
         return word * 0.125 + 0.0625
-    if kind == "unorm":
+    if kind in ("unorm", "depth"):
         return word / 64.0
     if kind == "snorm":
         return (word - 30) / 32.0
@@ -466,8 +486,8 @@ class _GL:
 
 
 def _texture(gl: _GL, record: dict, ordinal: int, made: dict) -> int:
-    target, extents, _, _ = _SHAPES[record["dimension"]]
-    width, height, depth = (*extents, 1, 1)[:3]
+    target, storage, _, _ = _SHAPES[record["dimension"]]
+    width, height, depth = (*storage, 1, 1)[:3]
     internal = _FORMATS[record["format"]][0]
     kind = _FORMATS[record["format"]][2]
     external = GL_RGBA_INTEGER if kind in ("int", "uint") else GL_RGBA
@@ -497,42 +517,48 @@ def _texture(gl: _GL, record: dict, ordinal: int, made: dict) -> int:
         gl.glClearTexImage(name.value, 0, external, component, None)
         gl.check(f"creating a {record['type']}")
         return name.value
-    for parameter, value in (
-        (GL_TEXTURE_MIN_FILTER, GL_NEAREST),
-        (GL_TEXTURE_MAG_FILTER, GL_NEAREST),
-        (GL_TEXTURE_WRAP_S, GL_REPEAT),
-        (GL_TEXTURE_WRAP_T, GL_REPEAT),
-        (GL_TEXTURE_WRAP_R, GL_REPEAT),
-        (GL_TEXTURE_MAX_LEVEL, 0),
-    ):
+    mipmaps = levels(dimension, record["kind"] == "image")
+    parameters = {
+        GL_TEXTURE_MIN_FILTER: GL_NEAREST_MIPMAP_NEAREST,
+        GL_TEXTURE_MAG_FILTER: GL_NEAREST,
+        GL_TEXTURE_WRAP_S: GL_REPEAT,
+        GL_TEXTURE_WRAP_T: GL_REPEAT,
+        GL_TEXTURE_WRAP_R: GL_REPEAT,
+        GL_TEXTURE_MAX_LEVEL: mipmaps - 1,
+    }
+    if kind == "depth":
+        external = GL_DEPTH_COMPONENT
+        parameters[GL_TEXTURE_COMPARE_MODE] = GL_COMPARE_REF_TO_TEXTURE
+        parameters[GL_TEXTURE_COMPARE_FUNC] = GL_LEQUAL
+    for parameter, value in parameters.items():
         gl.glTexParameteri(target, parameter, value)
-    data = texels(record, ordinal)
     if dimension == "1D":
-        gl.glTexStorage1D(target, 1, internal, width)
-        gl.glTexSubImage1D(target, 0, 0, width, external, component, data)
-    elif dimension in ("1DArray", "2D"):
-        gl.glTexStorage2D(target, 1, internal, width, height)
-        gl.glTexSubImage2D(target, 0, 0, 0, width, height, external, component, data)
-    elif dimension == "Cube":
-        gl.glTexStorage2D(target, 1, internal, width, height)
-        face = len(data) // _CUBE_FACES
-        for index in range(_CUBE_FACES):
-            gl.glTexSubImage2D(
-                GL_TEXTURE_CUBE_MAP_POSITIVE_X + index,
-                0,
-                0,
-                0,
-                width,
-                height,
-                external,
-                component,
-                data[index * face : (index + 1) * face],
-            )
+        gl.glTexStorage1D(target, mipmaps, internal, width)
+    elif dimension in ("1DArray", "2D", "Cube"):
+        gl.glTexStorage2D(target, mipmaps, internal, width, height)
     else:
-        gl.glTexStorage3D(target, 1, internal, width, height, depth)
-        gl.glTexSubImage3D(
-            target, 0, 0, 0, 0, width, height, depth, external, component, data
-        )
+        gl.glTexStorage3D(target, mipmaps, internal, width, height, depth)
+    for level in range(mipmaps):
+        size = extents(dimension, level)
+        data = texels(record, ordinal, level)
+        if dimension == "Cube":
+            face = len(data) // _CUBE_FACES
+            for index in range(_CUBE_FACES):
+                gl.glTexSubImage2D(
+                    GL_TEXTURE_CUBE_MAP_POSITIVE_X + index,
+                    level,
+                    0,
+                    0,
+                    *size,
+                    external,
+                    component,
+                    data[index * face : (index + 1) * face],
+                )
+            continue
+        upload = (gl.glTexSubImage1D, gl.glTexSubImage2D, gl.glTexSubImage3D)[
+            len(size) - 1
+        ]
+        upload(target, level, *(0 for _ in size), *size, external, component, data)
     gl.check(f"creating a {record['type']}")
     return name.value
 

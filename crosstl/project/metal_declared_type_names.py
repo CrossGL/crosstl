@@ -68,6 +68,18 @@ class DeclaredTypeNames:
                 scopes.setdefault(name, []).append(self._scope_at(position))
         return scopes
 
+    def declares_constant(self, name: str) -> bool:
+        """Whether ``name`` is a constant at namespace scope, as ``TILE`` in ``threadgroup T tile[TILE][TILE]``."""
+        return any(
+            self._scope_at(match.start("name")) in (None, (0, len(self._source)))
+            and self._preprocessor._containing_span(match.start(), self._template_spans)
+            is None
+            for match in re.finditer(
+                rf"\b(?:constant|constexpr|const)\s+[\w:\s]*?\b(?P<name>{re.escape(name)})\s*[={{]",
+                self._code,
+            )
+        )
+
     def _typedef_names(self, start: int) -> list[str]:
         code = self._code
         end = code.find(";", start)

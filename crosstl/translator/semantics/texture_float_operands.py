@@ -24,7 +24,7 @@ from .memory_places import literal_int
 from .rewrite import call
 from .scoped_walk import ScopedWalker
 
-__all__ = ["convert_texture_operands"]
+__all__ = ["convert_texture_operands", "coordinate_position", "resource_type_name"]
 
 _KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "directx", "hlsl"})
 # Targets whose sampling functions convert an integer level or bias themselves.
@@ -47,10 +47,25 @@ _SAMPLERS = frozenset(
 )
 
 
-def _type_name(type_node):
+def resource_type_name(type_node):
+    """The name of a texture, image or sampler type, or of the element of an array of them."""
     element = element_type_node(type_node) if type_node is not None else None
     node = element if element is not None else type_node
     return node if isinstance(node, str) else getattr(node, "name", None)
+
+
+def coordinate_position(scope, arguments):
+    """The coordinate's position in a sampling call: after the texture, and after the sampler of a call that names one."""
+    if len(arguments) < 2:
+        return None
+    if scope.infer(arguments[1]) is not None:
+        return 1
+    sampler = arguments[1]
+    if resource_type_name(scope.node_type(sampler)) in _SAMPLERS or (
+        isinstance(sampler, A.FunctionCallNode) and call_name(sampler) == "sampler"
+    ):
+        return 2
+    return None
 
 
 class _Conversions(ScopedWalker):
@@ -64,8 +79,10 @@ class _Conversions(ScopedWalker):
         name, arguments = call_name(node), node.arguments or []
         if name not in _OPERATIONS or name in self.scope.functions:
             return
-        image = _IMAGE.search(str(_type_name(self.scope.node_type(arguments[0]))))
-        position = self._coordinate_position(arguments)
+        image = _IMAGE.search(
+            str(resource_type_name(self.scope.node_type(arguments[0])))
+        )
+        position = coordinate_position(self.scope, arguments)
         if image is None or position is None or position >= len(arguments):
             return
         shape, _multisample, array = image.groups()
@@ -90,19 +107,6 @@ class _Conversions(ScopedWalker):
         for index in range(position, len(arguments)):
             # A level clamp, a bias.
             self._convert_level(arguments, index)
-
-    def _coordinate_position(self, arguments):
-        """The coordinate's position: after the texture, and after the sampler of a call that names one."""
-        if len(arguments) < 2:
-            return None
-        if self.scope.infer(arguments[1]) is not None:
-            return 1
-        sampler = arguments[1]
-        if _type_name(self.scope.node_type(sampler)) in _SAMPLERS or (
-            isinstance(sampler, A.FunctionCallNode) and call_name(sampler) == "sampler"
-        ):
-            return 2
-        return None
 
     def _convert_level(self, arguments, index):
         if self.converts_levels:

@@ -697,7 +697,9 @@ class RustCallMixin:
         bitcast_info = self.primitive_float_bitcast_info(receiver_type)
         if bitcast_info is None:
             return None
-        return f"{bitcast_info['to_bits']}({obj})"
+        bits = f"{bitcast_info['to_bits']}({obj})"
+        # CrossGL's doubleBitsToLong is signed, and Rust's bits are a u64.
+        return f"uint64_t({bits})" if bitcast_info["bits_type"] == "uint64_t" else bits
 
     def format_primitive_float_bitcast_associated_call(self, function_name, args):
         bitcast_info = self.primitive_float_bitcast_associated_info(
