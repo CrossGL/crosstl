@@ -50,6 +50,8 @@ _BITWISE = {"&", "|", "^"}
 _SHIFTS = {"<<", ">>"}
 _RELATIONAL = {"<", ">", "<=", ">="}
 _EQUALITY = {"==", "!="}
+# The operators on pointers, for which an array stands for the address of its first element.
+_ON_POINTERS = {"+", "-"} | _RELATIONAL | _EQUALITY
 _LOGICAL = {"&&": "&&", "||": "||", "and": "&&", "or": "||"}
 
 
@@ -263,7 +265,7 @@ class OpenCLExpressionMixin:
         op = node.operator
         left, lt = self.expression(node.left)
         right, rt = self.expression(node.right)
-        if op in ("+", "-") and "array" in (lt.kind, rt.kind):
+        if op in _ON_POINTERS and "array" in (lt.kind, rt.kind):
             # An array operand is the address of its first element (C99 6.3.2.1).
             left, lt = self.array_as_pointer(node.left, left, lt)
             right, rt = self.array_as_pointer(node.right, right, rt)

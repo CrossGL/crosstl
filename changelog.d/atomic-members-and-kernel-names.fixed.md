@@ -1,0 +1,1 @@
+WGSL output reads an atomic with `atomicLoad` in the named members of a structure, HIP output accepts a kernel with a name such as `step`, and OpenCL C output compares a pointer with an array and passes read-only buffers to functions that follow the indices in them.

@@ -37,6 +37,7 @@ from .metal_argument_tables import (
     _rename_references,
     _shape,
 )
+from .stage_utils import function_stage_name
 
 __all__ = [
     "SPIRV_ENTRY_SCOPE_ANNOTATION",
@@ -59,10 +60,26 @@ def spirv_entry_scopes_meet(first, second):
     return first is None or second is None or bool(first & second)
 
 
+class _FunctionStage:
+    """A compute entry point declared among the program's functions, in the shape of a stage of its own."""
+
+    def __init__(self, function):
+        self.entry_point = function
+        self.local_functions = []
+
+
 def _entries(ast):
+    stages = [
+        *program_stages(ast),
+        *(
+            _FunctionStage(function)
+            for function in getattr(ast, "functions", None) or []
+            if function_stage_name(function) == "compute"
+        ),
+    ]
     return [
         (stage, stage.entry_point)
-        for stage in program_stages(ast)
+        for stage in stages
         if isinstance(getattr(stage, "entry_point", None), A.FunctionNode)
         and isinstance(getattr(stage.entry_point, "name", None), str)
     ]
@@ -133,7 +150,11 @@ def scope_spirv_entry_resources(ast):
                     f"SPIR-V output cannot declare two different constant blocks named '{source_name}' for two "
                     "entries of one module"
                 )
-            readers = _program_function_names_reading(ast, source_name)
+            readers = [
+                name
+                for name in _program_function_names_reading(ast, source_name)
+                if name not in stages
+            ]
             if readers:
                 raise VulkanRefusal(
                     f"SPIR-V output cannot tell which entry's '{source_name}' function '{readers[0]}' reads: "

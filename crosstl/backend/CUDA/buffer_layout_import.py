@@ -44,6 +44,7 @@ import re
 from dataclasses import dataclass, field, replace
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .aligned_records import pad_aligned_records
 
 __all__ = [
     "HLSL_STRUCTURED",
@@ -469,6 +470,52 @@ class KernelBufferLayouts:
             return False
         return True
 
+    def declares_alignment(self, name):
+        """Whether structure ``name`` or one of its members is written with an alignment."""
+        struct = self.structs[name]
+        return bool(
+            struct.alignment
+            or any(_placement(m).attributes.alignment for m in struct.members)
+        )
+
+    def structure_names(self, text):
+        """The structures that type ``text`` holds, itself first, or none where a part of it has no layout."""
+        try:
+            return list(_struct_names(self._type(self._key(text), _ARGUMENT)))
+        except _Unknown:
+            return []
+
+    def alignment_gaps(self, name):
+        """``{member index: bytes}`` of the gaps before the members of ``name``, and before its end, that its
+        CrossGL type does not have; empty where bytes cannot make the two layouts agree.
+        """
+        node = self._type(name, _ARGUMENT)
+        packs = self.rules in ("cuda", "cuda32")
+        names = frozenset(_struct_names(node)) if packs else frozenset()
+        gaps, offset, widest, natural = {}, 0, 1, 1
+        for index, (member, placement) in enumerate(zip(node.members, node.placements)):
+            size, alignment, _leaves = _place(member, self.rules, names)
+            plain_size, plain, _leaves = _place(
+                member, "metal", names, packs and _packable(member)
+            )
+            alignment = max(alignment, placement.alignment)
+            alignment = placement.attributes.place(
+                min(alignment, node.pack or alignment)
+            )
+            start = _round(offset, alignment)
+            if size != plain_size or start < _round(offset, plain) or start % plain:
+                return {}
+            if start != _round(offset, plain):
+                gaps[index] = start - offset
+            offset = start + size
+            widest, natural = max(widest, alignment), max(natural, plain)
+        end = _round(offset, max(widest, node.alignment))
+        if end % natural:
+            return {}
+        if end != _round(offset, natural):
+            gaps[len(node.members)] = end - offset
+        return gaps
+
     @staticmethod
     def _key(text):
         return re.sub(r"\s+", "", str(text or ""))
@@ -610,7 +657,7 @@ class KernelBufferLayouts:
             return METAL
         reason = f"the {self.label} layout of its element matches neither the HLSL structured-buffer layout nor the "
         reason += "natural MSL layout of its CrossGL type"
-        if any(self.structs[name].alignment for name in _struct_names(node)):
+        if any(self.declares_alignment(name) for name in _struct_names(node)):
             reason += ", which does not keep the declared alignment of its structs"
         elif any(self.structs[name].pack for name in _struct_names(node)):
             reason += ", which does not keep the packing of its structs"
@@ -705,6 +752,13 @@ class EmittedBufferLayouts:
             self.aliases,
             self.label,
             self.rules,
+        )
+        pad_aligned_records(
+            planner,
+            [element for _context, element, _index in self.buffers + held]
+            + [kind for _context, values in self.arguments for kind, _index in values],
+            self.members,
+            output,
         )
         blocks = self._argument_blocks(planner)
         planner.plan(
