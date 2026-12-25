@@ -103,4 +103,4 @@ def test_casts_of_buffer_elements_translate(tmp_path, target):
     )
     code = crosstl.translate(str(path), backend=target, format_output=False)
     if target != "vulkan":  # Its names may be numbers.
-        assert ("cgl_rule_bits_" in code) == (target not in ("metal", "slang"))
+        assert ("cgl_rule_bits_" in code) == (target != "metal")
