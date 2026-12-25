@@ -319,6 +319,9 @@ def _split_member_initializers(codegen, name, argument, lowering):
     split_fields = lowering.get("fields") or []
     if lowering.get("kind") == "array" and isinstance(argument, ArrayLiteralNode):
         elements = list(argument.elements or [])
+        if len(elements) == 1 and getattr(elements[0], "value", None) in (0, 0.0):
+            # ``vec3[2](0)`` is zero in every element.
+            elements *= len(split_fields)
         if len(elements) != len(split_fields):
             return [
                 codegen.refuse_lowering(
