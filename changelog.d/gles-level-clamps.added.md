@@ -1,0 +1,1 @@
+GLSL ES and WebGL output now translate samples with a lowest level of detail, such as `min_lod_clamp` in Metal and the clamp of `Sample` in HLSL. A generated function works out the level and limits it.
