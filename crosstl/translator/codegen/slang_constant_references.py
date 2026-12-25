@@ -12,9 +12,12 @@ implicitly, and slangc lowers it to a Metal ``constant T* [[buffer(n)]]`` argume
 
 from __future__ import annotations
 
-from ..ast import ReferenceType
+from ..ast import AssignmentNode, FunctionCallNode, IdentifierNode, ReferenceType
 
-__all__ = ["slang_constant_reference_parameter"]
+__all__ = [
+    "slang_constant_reference_operand",
+    "slang_constant_reference_parameter",
+]
 
 
 def slang_constant_reference_parameter(codegen, parameter):
@@ -29,4 +32,26 @@ def slang_constant_reference_parameter(codegen, parameter):
     value_type = codegen.convert_type(
         codegen.convert_type_node_to_string(reference.referenced_type)
     )
+    codegen.slang_constant_references[parameter.name] = value_type
     return f"ConstantBuffer<{value_type}> {parameter.name}", value_type
+
+
+def slang_constant_reference_operand(codegen, node):
+    """The compound assignment ``node`` with its constant buffer operand converted to the value it holds.
+
+    slangc takes ``t += C`` for a ``ConstantBuffer<uint> C`` as an operator on one-component vectors, whose first
+    argument ``t`` is not. Every other operator dereferences the buffer.
+    """
+    value = getattr(node, "value", None)
+    if (
+        not isinstance(node, AssignmentNode)
+        or node.operator == "="
+        or not isinstance(value, IdentifierNode)
+        or value.name not in codegen.slang_constant_references
+    ):
+        return node
+    value_type = codegen.slang_constant_references[value.name]
+    read = FunctionCallNode(IdentifierNode(value_type), [value])
+    converted = AssignmentNode(node.target, read, node.operator)
+    converted.source_location = getattr(node, "source_location", None)
+    return converted

@@ -139,3 +139,29 @@ def test_glsl_double_constants_round_trip(tmp_path):
     glsl = _translate(tmp_path, "probe.comp", source)
     assert "(0.1lf * out_.values[1])" in glsl
     _spirv_constants(tmp_path, glsl)
+
+
+GLSL_LITERALS = """#version 450
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Out { double d[]; };
+void main() {
+    d[0] = 0.1lf * 3.0LF;
+    float f = float(0.1lf * 3.3lf);
+    bool same = 0.1lf + 0.2lf == 0.3lf;
+    d[1] = d[2] > 0.1lf ? 0.5 : 1e-3lf;
+}
+"""
+
+
+def test_glsl_double_literals_stay_doubles_in_arithmetic_of_literals(tmp_path):
+    glsl = _translate(tmp_path, "probe.comp", GLSL_LITERALS)
+
+    # Before: double((0.1 * 3.0)) and ((0.1 + 0.2) == 0.3), in single precision.
+    for expected in (
+        "= (0.1lf * 3.0lf);",
+        "float((0.1lf * 3.3lf))",
+        "((0.1lf + 0.2lf) == 0.3lf)",
+        "> 0.1lf) ? 0.5lf : 0.001lf);",
+    ):
+        assert expected in glsl, glsl
+    _spirv_constants(tmp_path, glsl)

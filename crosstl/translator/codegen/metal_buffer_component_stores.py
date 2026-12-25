@@ -26,6 +26,7 @@ from .glsl_buffer_layout import (
     byte_offset_expression,
     glsl_buffer_component_size_refusal,
     glsl_buffer_compound_binary_operator,
+    glsl_buffer_member_leaves,
 )
 
 __all__ = [
@@ -76,8 +77,15 @@ def metal_glsl_buffer_component_refusal(member_info):
     """Why a byte-addressed Metal buffer cannot hold ``member_info``, or ``None``.
 
     MSL addresses device memory in bytes and has 8-, 16-, 32- and 64-bit scalars, so every
-    component width a buffer block lays out reads and writes at its own width.
+    component width a buffer block lays out reads and writes at its own width. A ``double`` has no MSL type.
     """
+    for leaf in glsl_buffer_member_leaves(member_info):
+        component_type = leaf.get("component_type")
+        if component_type == "double":
+            return (
+                "type is not supported by Metal pointer/offset lowering (MSL has no "
+                "64-bit floating-point type)"
+            )
     return glsl_buffer_component_size_refusal(member_info, frozenset({1, 2, 4, 8}))
 
 

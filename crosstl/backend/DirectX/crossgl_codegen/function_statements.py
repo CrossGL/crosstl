@@ -2,6 +2,8 @@
 
 import re
 
+from crosstl.translator.loop_controls import source_loop_attribute
+
 from ...common_ast import (
     ArrayAccessNode,
     BreakNode,
@@ -89,6 +91,7 @@ class FunctionStatementMixin:
         self.current_template_type_names = template_type_parameter_names(func)
         code += "    " * indent + template_function_generic_prefix(self, func)
         previous_variable_types = self.current_variable_types
+        previous_aliases = self.source_type_aliases, self.type_alias_array_sizes
         previous_resource_array_dims = self.current_resource_array_dims
         previous_identifier_renames = self.current_identifier_renames
         previous_stage_struct_parameter_member_aliases = (
@@ -155,6 +158,7 @@ class FunctionStatementMixin:
         self.current_source_function = previous_source_function
         code += "    " * indent + "}\n\n"
         self.current_variable_types = previous_variable_types
+        self.source_type_aliases, self.type_alias_array_sizes = previous_aliases
         self.current_resource_array_dims = previous_resource_array_dims
         self.current_identifier_renames = previous_identifier_renames
         self.current_template_type_names = previous_template_type_names
@@ -333,10 +337,13 @@ class FunctionStatementMixin:
                 )
                 code += f"return {value};\n"
         elif isinstance(stmt, ForNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_for_loop(stmt, indent, is_main)
         elif isinstance(stmt, WhileNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_while_loop(stmt, indent, is_main)
         elif isinstance(stmt, DoWhileNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_do_while_loop(stmt, indent, is_main)
         elif isinstance(stmt, IfNode):
             code += self.generate_if_statement(stmt, indent, is_main)
@@ -353,6 +360,7 @@ class FunctionStatementMixin:
         elif isinstance(stmt, str):
             code += f"{stmt};\n"
         elif isinstance(stmt, TypeAliasNode):
+            self.declare_local_type_alias(stmt)
             code += f"{self.generate_type_alias_declaration(stmt)}\n"
         elif isinstance(stmt, StructNode):
             code += self.generate_local_struct(stmt, indent, is_main)

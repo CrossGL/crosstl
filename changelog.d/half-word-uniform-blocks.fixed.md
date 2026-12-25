@@ -1,0 +1,1 @@
+HLSL and Slang output now translates uniform blocks and push constants with 16-bit members (`float16_t`, `int16_t`, `uint16_t` and their vectors), which were refused. Each value is read from the bytes the source language gives it.

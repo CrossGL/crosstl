@@ -1,1 +1,0 @@
-WebGL output accepts the bit, packing and exponent functions that GLSL ES 3.00 lacks, such as `bitCount`, `findMSB`, `bitfieldExtract`, `packUnorm4x8`, `umulExtended`, `frexp` and `ldexp`, which it refused. Each becomes a helper function that gives the same result.

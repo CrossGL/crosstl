@@ -14,8 +14,10 @@ from ..array_element_receivers import (
     array_extents_at,
     array_subscript_element_type,
 )
+from ..atomic_handle_parameters import is_library_atomic_type
 from ..auto_placeholders import deduced_auto_type
 from ..declarator_lists import plain_declarators_after
+from ..library_arrays import library_array_declarations
 from ..text_scanners import declares_function, find_named_type_declarations
 from .support import (
     IDENTIFIER_RE,
@@ -966,6 +968,12 @@ class MetalDeclaredTypeMixin:
                 pointer_type,
             )
 
+        for name, element, position in library_array_declarations(
+            self, code, recognized_aggregates
+        ):
+            if self._containing_span(position, struct_spans) is None:
+                record(name, element, position)
+
         for entries in element_types.values():
             entries.sort(key=lambda item: item[0])
         return element_types
@@ -1046,6 +1054,7 @@ class MetalDeclaredTypeMixin:
             if (
                 not self._is_metal_scalar_or_vector_type(normalized)
                 and normalized not in recognized_aggregates
+                and not is_library_atomic_type(normalized)
             ):
                 continue
             pointer_type = None

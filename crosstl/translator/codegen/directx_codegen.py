@@ -44,6 +44,8 @@ from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.constant_buffers import constant_buffer_element
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
+from ..semantics.hub_types import iter_functions
+from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..source_licenses import source_license_comments
 from . import hlsl_private_pointer_call_intervals
@@ -205,7 +207,7 @@ from .glsl_buffer_block_arrays import (
     glsl_buffer_indexed_value_type,
     glsl_buffer_whole_array_reason,
 )
-from .glsl_buffer_layout import collect_lowered_glsl_buffer_blocks
+from .glsl_buffer_layout import GLSL_BUFFER_LAYOUTS, collect_lowered_glsl_buffer_blocks
 from .helper_buffer_parameters import lower_helper_buffer_parameters
 from .hlsl_array_value_arguments import HlslArrayValueArguments
 from .hlsl_atomic_resources import HLSLAtomicResources
@@ -250,6 +252,7 @@ from .hlsl_initialized_globals import (
     hlsl_initialized_private_global,
     hlsl_static_global_initializer,
 )
+from .hlsl_library_linkage import internal_resource_functions
 from .hlsl_matrix_initializers import hlsl_matrix_aggregate_initializer
 from .hlsl_matrix_orientation import HLSLMatrixOrientation
 from .hlsl_mesh_semantics import collect_hlsl_mesh_output_struct_offsets
@@ -648,6 +651,7 @@ class HLSLCodeGen(
         self.generic_function_specialized_names = {}
         self.current_generic_function_substitutions = {}
         self.current_hlsl_available_functions = {}
+        self.pure_user_function_names = frozenset()
         self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
         self.hlsl_program_functions = None
         self.hlsl_entry_resources = None
@@ -1583,6 +1587,7 @@ class HLSLCodeGen(
             component_refusal=lambda info: hlsl_byteaddress_component_refusal(
                 self, info
             ),
+            layouts=GLSL_BUFFER_LAYOUTS,
         )
         self.record_unsupported_glsl_buffer_block_layout_failures(
             global_vars,
@@ -2550,6 +2555,7 @@ class HLSLCodeGen(
             and func.name not in self.hlsl_omitted_function_names
         }
         self.current_hlsl_available_functions = global_functions_by_name
+        self.pure_user_function_names = pure_user_function_names(iter_functions(ast))
         functions_code = ""
         function_declaration_sources = []
         ordered_functions = order_functions_by_dependencies(
@@ -2722,7 +2728,7 @@ class HLSLCodeGen(
             + hlsl_ray_query_helpers(self)
             + code[storage_helper_offset:]
         )
-        return (
+        code = (
             self.hlsl_half_storage.header()
             + code[:half_helper_offset]
             + self.generate_hlsl_explicit_bitcast_helpers()
@@ -2731,6 +2737,7 @@ class HLSLCodeGen(
             + self.generate_hlsl_half_selection_helpers()
             + code[half_helper_offset:]
         )
+        return internal_resource_functions(ast, code)
 
     def hlsl_software_subgroup_operation_records(self, root):
         records = []
@@ -4190,6 +4197,7 @@ class HLSLCodeGen(
         param_list = getattr(func, "parameters", getattr(func, "params", []))
         params = []
         parameter_prologue_statements = []
+        narrowed_parameters = 0
         parameter_epilogue_statements = []
         sampler_parameters = set()
         texture_parameters = {}
@@ -4568,11 +4576,9 @@ class HLSLCodeGen(
                 )
             if dispatch_thread_id_bridge is not None:
                 declaration, local_alias = dispatch_thread_id_bridge
-                semantic_attr = self.map_semantic(semantic)
-                params.append(
-                    f"{declaration} {semantic_attr}" if semantic_attr else declaration
-                )
-                parameter_prologue_statements.append(local_alias)
+                params.append(f"{declaration} {self.map_semantic(semantic)}")
+                parameter_prologue_statements.insert(narrowed_parameters, local_alias)
+                narrowed_parameters += 1
                 continue
 
             if effective_shader_type == "compute":
@@ -4764,7 +4770,7 @@ class HLSLCodeGen(
                 helper_name = self.hlsl_physical_subgroup_id_helper_name()
                 group_index_name = self.current_hlsl_compute_subgroup_id_group_index
                 parameter_prologue_statements.insert(
-                    0,
+                    narrowed_parameters,
                     f"uint {subgroup_id_local} = "
                     f"{helper_name}({group_index_name});",
                 )
@@ -5946,7 +5952,8 @@ class HLSLCodeGen(
                 expr.object
             ) or self.unsupported_glsl_buffer_block_expression_type(expr.object)
             element_type = self.hlsl_typed_buffer_element_type(
-                object_type, {"StructuredBuffer", "RWStructuredBuffer"}
+                object_type,
+                {"StructuredBuffer", "RWStructuredBuffer", "ConstantBuffer"},
             )
             if element_type is not None:
                 object_type = element_type

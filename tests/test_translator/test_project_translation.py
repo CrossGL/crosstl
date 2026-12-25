@@ -724,6 +724,10 @@ def test_project_package_exposes_public_api_surface():
         "RuntimeVerificationError",
         "VulkanComputeRuntime",
         "VulkanRuntimeParityAdapter",
+        "CudaComputeRuntime",
+        "CudaRuntimeParityAdapter",
+        "HipComputeRuntime",
+        "HipRuntimeParityAdapter",
         "WebGPUComputeRuntime",
         "WebGPURuntimeParityAdapter",
         "build_runtime_artifact_manifest",
@@ -21190,10 +21194,10 @@ def test_translate_project_rust_option_helpers_lower_to_opengl_compute(tmp_path)
     )
 
     assert payload["summary"]["translatedCount"] == 1
-    assert "struct Option_u32" in opengl_output
-    assert "Option_u32 collatz(uint n)" in opengl_output
-    assert "uint value = unwrap_Some_u32(item);" in opengl_output
-    assert "(item.variant == Option_None)" in opengl_output
+    assert "struct Option_uint" in opengl_output
+    assert "Option_uint collatz(uint n)" in opengl_output
+    assert "uint value = item.value;" in opengl_output
+    assert "&& item.is_some)" in opengl_output
     assert "Option<" not in opengl_output
     assert "Option::" not in opengl_output
     assert re.search(r"\bSome\s*\(", opengl_output) is None
@@ -21269,7 +21273,7 @@ def test_translate_project_rust_gpu_storage_buffer_declares_opengl_ssbo(tmp_path
     assert "void main()" in opengl_output
     assert (
         "prime_indices[index] = "
-        "collatz_unwrap_or(prime_indices[index], 4294967295u);"
+        "Option_uint_unwrap_or(collatz(prime_indices[index]), 4294967295u);"
     ) in opengl_output
     assert "prime_indices[" in opengl_output
     assert "uint prime_indices[]" not in opengl_output.split("void main()", 1)[1]
@@ -21342,7 +21346,7 @@ def test_translate_project_rust_gpu_storage_buffer_declares_directx_resource(
     assert "void CSMain(uint3 id : SV_DispatchThreadID)" in directx_output
     assert (
         "prime_indices[index] = "
-        "collatz_unwrap_or(prime_indices[index], 4294967295u);"
+        "Option_uint_unwrap_or(collatz(prime_indices[index]), 4294967295u);"
     ) in directx_output
     assert "uint prime_indices[]" not in directx_output
     assert re.search(r"void CSMain\([^)]*prime_indices", directx_output) is None
@@ -21395,17 +21399,14 @@ def test_translate_project_rust_option_helpers_lower_to_directx_compute(tmp_path
 
     assert payload["summary"]["translatedCount"] == 1
     assert payload["diagnostics"] == []
-    assert "struct Option_u32" in directx_output
-    assert "Option_u32 Option_u32_Some_make(uint payload0)" in directx_output
-    assert "Option_u32 Option_u32_Absent_make()" in directx_output
-    assert "bool is_Some_u32(Option_u32 item)" in directx_output
-    assert "uint unwrap_Some_u32(Option_u32 item)" in directx_output
-    assert "Option_u32 collatz(uint n)" in directx_output
-    assert "uint read_option(Option_u32 item)" in directx_output
-    assert "return Option_u32_Absent_make();" in directx_output
-    assert "return Option_u32_Some_make(n);" in directx_output
-    assert "uint value = unwrap_Some_u32(item);" in directx_output
-    assert "(item.variant == Option_Absent)" in directx_output
+    assert "struct Option_uint" in directx_output
+    assert "Option_uint collatz(uint n)" in directx_output
+    assert "uint read_option(Option_uint item)" in directx_output
+    assert ".is_some = false;" in directx_output
+    assert ".is_some = true;" in directx_output
+    assert ".value = n;" in directx_output
+    assert "uint value = item.value;" in directx_output
+    assert "&& item.is_some)" in directx_output
     assert "Option<" not in directx_output
     assert "Option::" not in directx_output
     assert re.search(r"\bSome\s*\(", directx_output) is None
@@ -21464,16 +21465,14 @@ def test_translate_project_rust_option_helpers_lower_to_wgsl_compute(tmp_path):
     if shutil.which("naga"):
         assert validation["validation"]["toolchainRuns"][0]["status"] == "ok"
     assert payload["summary"]["translatedCount"] == 1
-    assert "struct Option_u32" in wgsl_output
-    assert "fn Option_u32_Some_make(payload0: u32) -> Option_u32" in wgsl_output
-    assert "fn Option_u32_None_make() -> Option_u32" in wgsl_output
-    assert "fn collatz(n: u32) -> Option_u32" in wgsl_output
-    assert "fn read_option(item: Option_u32) -> u32" in wgsl_output
-    assert "return Option_u32_None_make();" in wgsl_output
-    assert "return Option_u32_Some_make(n);" in wgsl_output
-    assert "var value: u32 = item.Some_0;" in wgsl_output
-    assert "(item.variant == Option_None)" in wgsl_output
-    assert "return u32(0);" in wgsl_output
+    assert "struct Option_uint" in wgsl_output
+    assert "fn collatz(n: u32) -> Option_uint" in wgsl_output
+    assert "fn read_option(item: Option_uint) -> u32" in wgsl_output
+    assert "return Option_uint(false, 0u);" in wgsl_output
+    assert "return Option_uint(true, n);" in wgsl_output
+    assert "var value: u32 = item.value;" in wgsl_output
+    assert "&& item.is_some)" in wgsl_output
+    assert "return 0u;" in wgsl_output
     assert "Option<" not in wgsl_output
     assert "Option::" not in wgsl_output
     assert re.search(r"\bSome\s*\(", wgsl_output) is None
@@ -53304,8 +53303,8 @@ def test_translate_project_preserves_qualified_metal_storage_pointer_view(tmp_pa
 
 # WebGL refuses this compute kernel for its stage before the pointer is reached
 # (tests/test_translator/test_webgl_stage_precheck.py). CUDA and HIP cast the pointer, and
-# the other targets read the words of a view of one buffer
-# (tests/test_translator/test_memory_views.py), but this view may be of either of two.
+# the other targets read the words of a buffer or of a local variable
+# (test_memory_views.py, test_pointer_casts.py), but this view moves over 16-bit values.
 @pytest.mark.parametrize("target", ["mojo", "rust"])
 def test_translate_project_rejects_pointer_reinterpretation_without_target_lowering(
     tmp_path, target
@@ -53321,8 +53320,9 @@ def test_translate_project_rejects_pointer_reinterpretation_without_target_lower
                 const device uint32_t* words [[buffer(0)]],
                 device uint8_t* out_values [[buffer(1)]],
                 uint gid [[thread_position_in_grid]]) {
-                const device uint8_t* bytes = (const device uint8_t*)words;
-                if (gid > 2) bytes = (const device uint8_t*)out_values;
+                uint16_t halves[4] = {1, 2, 3, ushort(words[0])};
+                const thread uint8_t* bytes = (const thread uint8_t*)halves;
+                if (gid > 2) bytes = bytes + gid;
                 out_values[gid] = bytes[gid];
             }
             """).strip(),
