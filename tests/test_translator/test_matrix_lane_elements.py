@@ -4,8 +4,10 @@ import json
 
 import pytest
 
+import crosstl
 from crosstl.project import ProjectConfig, translate_project
 from tests.kernel_value_helpers import run_code
+from tools.coverage import validators
 
 # The compute languages of the targets with software subgroups, which have 32 lanes on any device.
 SOFTWARE = {"directx": "hlsl", "opengl": "glsl"}
@@ -141,3 +143,24 @@ def test_lanes_hold_the_elements_that_they_hold_on_apple_gpus(tmp_path, target, 
     inputs = [lanes_of(A), lanes_of(B)] if as_held else [A, B]
     buffers = [("f", inputs[0]), ("f", inputs[1]), ("f", [0.0] * 64)]
     assert run_code(tmp_path, SOFTWARE[target], code, buffers, 1)[2] == expected
+
+
+@pytest.mark.parametrize(
+    "target,language",
+    {
+        "vulkan": "spirv",
+        "wgsl": "wgsl",
+        "slang": "slang",
+        "opencl": "opencl",
+        "rust": "rust",
+    }.items(),
+)
+def test_targets_with_wave_operations_compile(tmp_path, target, language):
+    if not validators.available(language):
+        pytest.skip(f"requires a {language} compiler")
+    source = tmp_path / "kernel.metal"
+    for body, _expected in KERNELS.values():
+        source.write_text(KERNEL.format(body=body))
+        code = crosstl.translate(str(source), backend=target, format_output=False)
+        result = validators.validate(language, code, "compute")
+        assert result.accepted, result.log
