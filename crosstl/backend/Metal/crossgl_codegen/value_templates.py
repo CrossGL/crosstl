@@ -231,6 +231,18 @@ class MetalValueTemplateMixin:
         if "<" not in text or not text.endswith(">"):
             return None
         called = canonical_scalar_type_spelling(text).replace(" ", "")
+        if "::" in called[: called.index("<")]:
+            for overloads in self.user_function_overloads_by_name.values():
+                for function in overloads:
+                    declared = str(getattr(function, "qualified_name", None) or "")
+                    if "<" in declared and (
+                        canonical_scalar_type_spelling(declared).replace(" ", "")
+                        == called.removeprefix("::")
+                    ):
+                        # ``lib::f<uint>`` names the explicit specialization ``f<uint>`` of namespace ``lib``.
+                        return self.sanitize_identifier(
+                            self.function_output_name(function)
+                        )
         if any(
             canonical_scalar_type_spelling(str(function_name)).replace(" ", "")
             == called
@@ -263,6 +275,10 @@ class MetalValueTemplateMixin:
             self.map_type(self.normalized_metal_type(self.resolve_type_alias(argument)))
             for argument in arguments
         ]
+        # ``lib::twice<float>`` calls the function that is emitted as ``twice``.
+        output_names = {self.function_output_name(function) for function in candidates}
+        if "::" in base and len(output_names) == 1:
+            base = output_names.pop()
         return f"{self.sanitize_identifier(base)}<{', '.join(mapped)}>"
 
     def value_template_overload_signature(self, function):

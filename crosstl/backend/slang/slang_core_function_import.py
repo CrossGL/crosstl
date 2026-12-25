@@ -34,6 +34,7 @@ __all__ = [
     "SLANG_CORE_FUNCTION_IMPORTS",
     "crossgl_half_unpack_call",
     "crossgl_pi_function_call",
+    "crossgl_ray_hit_call",
     "is_double_operand",
 ]
 
@@ -43,6 +44,7 @@ SLANG_CORE_FUNCTION_IMPORTS = {
     "unpackSnorm4x8ToFloat": "unpackSnorm4x8",
     "unpackUnorm2x16ToFloat": "unpackUnorm2x16",
     "unpackUnorm4x8ToFloat": "unpackUnorm4x8",
+    "debugBreak": "DebugBreak",
     "copysign_half": "copysign",
     "copysign_float": "copysign",
     "copysign_double": "copysign",
@@ -68,6 +70,19 @@ _HALF_UNPACKS = {
     "unpackUnorm2x16ToHalf": ("unpackUnorm2x16", "f16vec2"),
     "unpackUnorm4x8ToHalf": ("unpackUnorm4x8", "f16vec4"),
 }
+
+
+def crossgl_ray_hit_call(name, rendered_args):
+    """CrossGL source of ``HitTriangleVertexPosition(i)`` or ``GetClusterID()``, or ``None`` for any other callee.
+
+    The first is an element of GLSL's array of the hit triangle's vertices, the second HLSL's ``ClusterID()`` as an
+    ``int``.
+    """
+    if name == "HitTriangleVertexPosition" and len(rendered_args) == 1:
+        return f"gl_HitTriangleVertexPositionsEXT[{rendered_args[0]}]"
+    if name == "GetClusterID" and not rendered_args:
+        return "int(ClusterID())"
+    return None
 
 
 def crossgl_half_unpack_call(name, rendered_args):

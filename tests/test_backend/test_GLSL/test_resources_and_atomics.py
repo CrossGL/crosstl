@@ -3810,7 +3810,7 @@ def test_codegen_mixed_ssbo_unsupported_nested_fallback_keeps_expression_type():
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedVectorBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedVectorBlock\b.*unsupported member flag",
@@ -3875,7 +3875,7 @@ def test_codegen_mixed_ssbo_unsupported_bool_conditions_are_boolean_diagnostics(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedBoolBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedBoolBlock\b.*unsupported member flag",
@@ -3944,7 +3944,7 @@ def test_codegen_mixed_ssbo_unsupported_integer_bounds_are_typed_diagnostics():
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedIndexBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedIndexBlock\b.*unsupported member flag",
@@ -4012,7 +4012,7 @@ def test_codegen_mixed_ssbo_unsupported_resource_indices_are_typed_diagnostics()
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedResourceIndexBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedResourceIndexBlock\b.*unsupported member flag",
@@ -4116,7 +4116,7 @@ def test_codegen_mixed_ssbo_resource_array_helpers_infer_fallback_arg_types():
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedArrayArgBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedArrayArgBlock\b.*unsupported member flag",
@@ -4221,7 +4221,7 @@ def test_codegen_mixed_ssbo_shadow_resource_array_helpers_infer_fallback_arg_typ
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedShadowArrayBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedShadowArrayBlock\b.*unsupported member flag",
@@ -4438,7 +4438,7 @@ def test_codegen_mixed_ssbo_multisample_resource_arrays_infer_fallback_arg_types
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedMultisampleBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedMultisampleBlock\b.*unsupported member flag",
@@ -4574,7 +4574,7 @@ def test_codegen_mixed_ssbo_multisample_diagnostics_preserve_fallback_arg_types(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedMultisampleDiagnosticBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedMultisampleDiagnosticBlock\b.*unsupported member flag",
@@ -4709,7 +4709,7 @@ def test_codegen_mixed_ssbo_multisample_image_args_infer_fallback_types():
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedMsImageBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedMsImageBlock\b.*unsupported member flag",
@@ -13281,7 +13281,7 @@ def test_codegen_mixed_ssbo_multisample_integer_image_values_pack_fallbacks():
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedMsIntBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedMsIntBlock\b.*unsupported member flag",
@@ -13391,7 +13391,7 @@ def test_codegen_mixed_ssbo_multisample_image_atomics_use_sample_fallbacks():
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedMsAtomicBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedMsAtomicBlock\b.*unsupported member flag",
@@ -14523,7 +14523,7 @@ def test_codegen_mixed_ssbo_unsupported_sampling_vectors_are_typed_diagnostics()
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedSamplerCoordBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedSamplerCoordBlock\b.*unsupported member flag",
@@ -14604,7 +14604,7 @@ def test_codegen_mixed_ssbo_unsupported_sampling_offsets_are_typed_diagnostics()
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedSamplerOffsetBlock",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedSamplerOffsetBlock",
@@ -14699,7 +14699,7 @@ def test_codegen_mixed_ssbo_unsupported_projected_compare_calls_infer_types():
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedProjectedShadowBlock",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedProjectedShadowBlock",
@@ -14813,7 +14813,7 @@ def test_codegen_mixed_ssbo_unsupported_gather_compare_calls_infer_types():
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedGatherCompareBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedGatherCompareBlock\b.*unsupported member flag",
@@ -15040,7 +15040,7 @@ def test_codegen_mixed_ssbo_unsupported_query_and_atomic_args_infer_types():
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedQueryAtomicBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedQueryAtomicBlock\b.*unsupported member flag",
@@ -15152,7 +15152,7 @@ def test_codegen_mixed_ssbo_unsupported_image_format_args_infer_types():
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedImageFormatBlock\b.*unsupported member flag",
     ):
-        HLSLCodeGen().generate(parse_crossgl(crossgl))
+        HLSLCodeGen(target_profile="dx11").generate(parse_crossgl(crossgl))
     with pytest.raises(
         BufferBlockUnsupportedError,
         match=r"GLSL buffer block declaration: UnsupportedImageFormatBlock\b.*unsupported member flag",

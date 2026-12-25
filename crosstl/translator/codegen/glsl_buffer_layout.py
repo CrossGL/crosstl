@@ -72,6 +72,9 @@ def matrix_column_offsets(base_offset, columns, column_stride):
     return byte_offset_sequence(base_offset, columns, column_stride)
 
 
+SCALAR_BUFFER_LAYOUT = "scalar"
+GLSL_STANDARD_BUFFER_LAYOUTS = frozenset({"std140", "std430"})
+GLSL_BUFFER_LAYOUTS = GLSL_STANDARD_BUFFER_LAYOUTS | {SCALAR_BUFFER_LAYOUT}
 GLSL_BUFFER_COMPOUND_BINARY_OPERATORS = {
     "+=": "+",
     "-=": "-",
@@ -88,7 +91,7 @@ GLSL_BUFFER_COMPOUND_BINARY_OPERATORS = {
 GLSL_BUFFER_FLOAT_COMPOUND_OPERATORS = {"+=", "-=", "*=", "/="}
 
 
-GLSL_BUFFER_FLOAT_COMPONENT_TYPES = frozenset({"float", "float16_t"})
+GLSL_BUFFER_FLOAT_COMPONENT_TYPES = frozenset({"float", "float16_t", "double"})
 GLSL_BUFFER_INTEGER_COMPONENT_TYPES = frozenset(
     {"int", "uint", "int16_t", "uint16_t", "int64_t", "uint64_t", "int8_t", "uint8_t"}
 )
@@ -130,38 +133,38 @@ def std430_vector_type_info(component_type, components, component_size=4):
     return info
 
 
-def std430_matrix_type_info(columns, rows):
-    column_size = rows * 4
-    column_align = 8 if rows == 2 else 16
-    column_stride = align_to(column_size, column_align)
+def _matrix_type_info(columns, rows, column_stride, component_type, component_size):
     return {
         "size": columns * column_stride,
-        "align": column_align,
+        "align": column_stride,
         "matrix_columns": columns,
         "matrix_rows": rows,
         "column_stride": column_stride,
-        "component_type": "float",
-        "component_size": 4,
+        "component_type": component_type,
+        "component_size": component_size,
     }
 
 
-def std140_matrix_type_info(columns, rows):
-    column_stride = 16
-    return {
-        "size": columns * column_stride,
-        "align": 16,
-        "matrix_columns": columns,
-        "matrix_rows": rows,
-        "column_stride": column_stride,
-        "component_type": "float",
-        "component_size": 4,
-    }
+def std430_matrix_type_info(columns, rows, component_type="float", component_size=4):
+    # A column takes the alignment of its vector type, which is also its stride (GLSL 4.60 section 7.6.2.2 rule 5).
+    column_stride = component_size * (2 if rows == 2 else 4)
+    return _matrix_type_info(
+        columns, rows, column_stride, component_type, component_size
+    )
+
+
+def std140_matrix_type_info(columns, rows, component_type="float", component_size=4):
+    column_stride = align_to(component_size * (2 if rows == 2 else 4), 16)
+    return _matrix_type_info(
+        columns, rows, column_stride, component_type, component_size
+    )
 
 
 def std430_scalar_vector_type_entries():
     entries = {
         "bool": std430_scalar_type_info("bool"),
         "float": std430_scalar_type_info("float"),
+        "double": std430_scalar_type_info("double", 8),
         "int": std430_scalar_type_info("int"),
         "uint": std430_scalar_type_info("uint"),
         "int64_t": std430_scalar_type_info("int64_t", 8),
@@ -177,6 +180,7 @@ def std430_scalar_vector_type_entries():
     vector_prefixes = {
         "bool": (("bvec", "bool"), 4),
         "float": (("vec", "float"), 4),
+        "double": (("dvec", "double"), 8),
         "int": (("ivec", "int"), 4),
         "uint": (("uvec", "uint"), 4),
         "int64_t": (("i64vec", "int64_t"), 8),
@@ -201,30 +205,32 @@ def std140_scalar_vector_type_entries():
     return std430_scalar_vector_type_entries()
 
 
-def std430_matrix_type_entries():
+def _matrix_type_entries(type_info):
     entries = {}
-    for columns in range(2, 5):
-        for rows in range(2, 5):
-            info = std430_matrix_type_info(columns, rows)
-            names = {f"mat{columns}x{rows}", f"float{rows}x{columns}"}
-            if columns == rows:
-                names.add(f"mat{columns}")
-            for name in names:
-                entries[name] = info
+    for prefix, component_type, component_size in (
+        ("mat", "float", 4),
+        ("dmat", "double", 8),
+    ):
+        for columns in range(2, 5):
+            for rows in range(2, 5):
+                info = type_info(columns, rows, component_type, component_size)
+                names = {
+                    f"{prefix}{columns}x{rows}",
+                    f"{component_type}{rows}x{columns}",
+                }
+                if columns == rows:
+                    names.add(f"{prefix}{columns}")
+                for name in names:
+                    entries[name] = info
     return entries
+
+
+def std430_matrix_type_entries():
+    return _matrix_type_entries(std430_matrix_type_info)
 
 
 def std140_matrix_type_entries():
-    entries = {}
-    for columns in range(2, 5):
-        for rows in range(2, 5):
-            info = std140_matrix_type_info(columns, rows)
-            names = {f"mat{columns}x{rows}", f"float{rows}x{columns}"}
-            if columns == rows:
-                names.add(f"mat{columns}")
-            for name in names:
-                entries[name] = info
-    return entries
+    return _matrix_type_entries(std140_matrix_type_info)
 
 
 STD430_SCALAR_TYPE_ALIASES = {
@@ -284,9 +290,26 @@ def std140_value_type_info(type_name):
     return None if info is None else dict(info)
 
 
+def scalar_value_type_info(type_name):
+    """A value under the ``scalar`` layout (GL_EXT_scalar_block_layout): aligned to its scalar, without padding."""
+    info = std430_value_type_info(type_name)
+    if info is None:
+        return None
+    component_size = info["component_size"]
+    info["align"] = component_size
+    if "matrix_columns" in info:
+        info["column_stride"] = info["matrix_rows"] * component_size
+        info["size"] = info["matrix_columns"] * info["column_stride"]
+    info.pop("array_stride", None)
+    return info
+
+
 def glsl_buffer_layout_value_type_info(type_name, layout):
-    if str(layout).lower() == "std140":
+    layout = str(layout).lower()
+    if layout == "std140":
         return std140_value_type_info(type_name)
+    if layout == SCALAR_BUFFER_LAYOUT:
+        return scalar_value_type_info(type_name)
     return std430_value_type_info(type_name)
 
 
@@ -306,6 +329,17 @@ def glsl_buffer_array_stride(member_info, layout):
     if str(layout).lower() == "std140":
         return max(16, align_to(member_info["size"], member_info["align"]))
     return std430_array_stride(member_info)
+
+
+def glsl_buffer_array_extent(member_info, layout, stride, count):
+    """The bytes that ``count`` elements ``stride`` apart take.
+
+    The scalar layout does not reserve the padding after the last element, so the next member may start in it.
+    """
+    extent = stride * count
+    if str(layout).lower() == SCALAR_BUFFER_LAYOUT:
+        extent -= glsl_buffer_array_stride(member_info, layout) - member_info["size"]
+    return extent
 
 
 def glsl_buffer_block_is_readonly(node):
@@ -401,7 +435,7 @@ def glsl_buffer_struct_type_info(
             members[member_name] = glsl_buffer_array_member(
                 member_info, offset, stride, inner, array_count
             )
-            offset += stride * array_count
+            offset += glsl_buffer_array_extent(member_info, layout, stride, array_count)
             max_align = max(max_align, member_align)
             continue
 
@@ -421,7 +455,12 @@ def glsl_buffer_struct_type_info(
     if str(layout).lower() == "std140":
         struct_align = max(16, struct_align)
     return {
-        "size": align_to(offset, struct_align),
+        # The scalar layout pads a structure only between the elements of an array.
+        "size": (
+            offset
+            if str(layout).lower() == SCALAR_BUFFER_LAYOUT
+            else align_to(offset, struct_align)
+        ),
         "align": struct_align,
         "members": members,
         "is_struct": True,
@@ -581,8 +620,9 @@ def collect_lowered_glsl_buffer_blocks(
     target_type_key,
     unsupported_type_message,
     component_refusal=None,
+    layouts=GLSL_STANDARD_BUFFER_LAYOUTS,
 ):
-    """Lay out each std140 or std430 buffer block in ``global_vars`` for byte-offset access.
+    """Lay out each buffer block in ``global_vars`` whose layout is one of ``layouts`` for byte-offset access.
 
     ``component_refusal(member_info)`` names why the target cannot read or write a
     member, or returns ``None``; by default only 32- and 64-bit components lower.
@@ -606,7 +646,7 @@ def collect_lowered_glsl_buffer_blocks(
             continue
         layout = glsl_buffer_block_layout(node)
         layout_key = str(layout).lower()
-        if layout_key not in {"std140", "std430"}:
+        if layout_key not in layouts:
             continue
 
         type_name = str(resource_base_type(node_type))
@@ -685,7 +725,9 @@ def collect_lowered_glsl_buffer_blocks(
                 members[member_name] = glsl_buffer_array_member(
                     member_info, offset, stride, inner, array_count
                 )
-                offset += stride * array_count
+                offset += glsl_buffer_array_extent(
+                    member_info, layout, stride, array_count
+                )
                 continue
             offset = align_to(offset, member_info["align"])
             members[member_name] = {

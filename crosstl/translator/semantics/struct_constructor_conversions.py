@@ -132,7 +132,7 @@ class _ConversionWalker(ScopedWalker):
 
 def _takes_member_type(value, member_type):
     """Whether ``value`` is a number the generators write with the precision of the ``double`` member it sets."""
-    if isinstance(value, A.UnaryOpNode) and value.operator == "-":
+    if isinstance(value, A.UnaryOpNode) and value.operator in ("-", "+"):
         value = value.operand
     hub = None if member_type is None else type_from_node(member_type)
     return (

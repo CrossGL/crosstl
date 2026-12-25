@@ -180,11 +180,23 @@ def test_a_pointer_that_moves_within_a_buffer_is_its_index(tmp_path, body, lines
     assert output[start : start + len(lines) + 1] == [*lines, "}"]
 
 
-def test_re_pointing_a_pointer_to_another_variable_is_refused(tmp_path):
-    message = refusal(
+def test_a_pointer_to_another_module_variable_is_a_number_and_an_index(tmp_path):
+    output = translate(
         tmp_path,
         """float* p = &outp[i];
             p = &tile[1];
+            *p = 1.0;""",
+    )
+    assert "p_memory = 2;" in output
+    assert "cgl_store_float_outp_or_tile(p_memory, u32((p * 4)), f32(1.0));" in output
+
+
+def test_re_pointing_a_pointer_to_a_local_variable_is_refused(tmp_path):
+    message = refusal(
+        tmp_path,
+        """float local[2] = {1.0, 2.0};
+            float* p = &outp[i];
+            p = &local[1];
             *p = 1.0;""",
     )
     assert "pointer local 'p'" in message

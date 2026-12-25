@@ -2493,14 +2493,14 @@ class _Lowering:
             return result
         if isinstance(node, ForNode):
             scoped = dict(env)
-            return ForNode(
-                self.statement(node.init, scoped),
-                self.expression(node.condition, scoped),
-                self.pointer_step(node.update, scoped)
-                or self.expression(node.update, scoped),
-                self.statement(node.body, scoped),
-                source_location=node.source_location,
+            result = copy(node)
+            result.init = self.statement(node.init, scoped)
+            result.condition = self.expression(node.condition, scoped)
+            result.update = self.pointer_step(node.update, scoped) or self.expression(
+                node.update, scoped
             )
+            result.body = self.statement(node.body, scoped)
+            return result
         if isinstance(node, (WhileNode, DoWhileNode)):
             result = copy(node)
             result.condition = self.expression(node.condition, env)

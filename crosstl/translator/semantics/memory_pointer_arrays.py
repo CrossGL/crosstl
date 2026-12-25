@@ -145,7 +145,20 @@ def _index_array(program, body, nodes, declaration, fixed):
             else A.PointerReinterpretNode(moved, copy.deepcopy(cast))
         )
 
+    def subscripted(node):
+        """Write ``pointers[k][i]`` as ``base[offsets[k] + int(i)]``: a generator cannot subscript a sum."""
+        node.array_expr.array_expr.name = offsets
+        place = A.BinaryOpNode(node.array_expr, "+", call("int", [node.index_expr]))
+        set_child(node, "array_expr", None, copy.deepcopy(base))
+        set_child(node, "index_expr", None, place)
+
     def rewrite(node):
+        if (
+            cast is None
+            and isinstance(node, A.ArrayAccessNode)
+            and _element_of(node.array_expr, name)
+        ):
+            subscripted(node)
         for field, key in list(child_slots(node)):
             child = get_child(node, field, key)
             if not isinstance(child, A.ASTNode):

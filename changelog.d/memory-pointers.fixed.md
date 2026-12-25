@@ -1,1 +1,0 @@
-Slang, WGSL and Rust output translate functions that take pointers to buffers, workgroup memory, local arrays or parts of them, including pointer arithmetic and local pointer variables. A pointer that can point into more than one memory object is still refused.

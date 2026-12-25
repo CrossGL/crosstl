@@ -305,20 +305,24 @@ def _numeric_type_names():
     return frozenset(names)
 
 
+# DXC 1.9 declares ``dx::HitObject`` and other types in this namespace.
+_HLSL_NAMESPACES = frozenset({"dx"})
+
 HLSL_KEYWORD_NAMES = (
     _HLSL_MODIFIER_NAMES
     | _HLSL_PRIMITIVE_NAMES
     | _HLSL_EFFECT_NAMES
     | _HLSL_RESERVED_WORDS
     | _HLSL_OBJECT_TYPE_NAMES
+    | _HLSL_NAMESPACES
     | _numeric_type_names()
 )
 HLSL_TYPE_KEYWORD_NAMES = HLSL_KEYWORD_NAMES | _HLSL_TYPE_ONLY_NAMES
-# Built-in type spellings DXC accepts as a local variable, a value parameter or
+# Built-in type and namespace spellings DXC accepts as a local variable, a value parameter or
 # a struct member, and rejects only at program scope: as a global, a function,
 # a ``cbuffer`` member or a resource.
 HLSL_SCOPED_KEYWORD_NAMES = (
-    _HLSL_OBJECT_TYPE_NAMES | _numeric_type_names() | {"string"}
+    _HLSL_OBJECT_TYPE_NAMES | _HLSL_NAMESPACES | _numeric_type_names() | {"string"}
 ) - _HLSL_RESERVED_WORDS
 
 # Declarations that name values: variables, constants, resources, functions,

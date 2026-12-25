@@ -54,9 +54,11 @@ from .rust_gpu_mesh import (
     lower_rust_mesh_stages,
     rust_mesh_stage_attribute,
 )
+from .rust_gpu_per_vertex import lower_per_vertex_builtins
 from .rust_gpu_ray_queries import (
     add_rust_gpu_ray_query_imports,
     prepare_rust_gpu_ray_queries,
+    register_rust_gpu_ray_query_parameter,
 )
 from .rust_gpu_ray_stages import (
     RAY_STAGES,
@@ -459,6 +461,7 @@ class RustCodeGen(
             ast = copy.deepcopy(ast)
         # HLSL-style hull and domain stages take GLSL's form, which rust-gpu entry points declare (on a copy).
         ast = lower_rust_tessellation_program(ast)
+        ast = lower_per_vertex_builtins(ast, program_stage_names(ast))
         ast = canonicalize_separate_textures(ast)
         rewrite_rust_gpu_lane_queries(ast)
         self.rust_current_program = ast
@@ -914,6 +917,7 @@ class RustCodeGen(
                     continue
 
             self.register_variable_type(source_param_name, param_type, scope="local")
+            register_rust_gpu_ray_query_parameter(self, p)
             param_name = self.rust_identifier(source_param_name)
             if shader_type is None and is_output_parameter(p):
                 # GLSL copy-in/copy-out; see rust_output_parameters.

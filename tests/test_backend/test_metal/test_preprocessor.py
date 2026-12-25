@@ -3554,7 +3554,7 @@ def test_preprocessor_preserves_dependent_non_type_default_precedence():
         True,
         32,
     )
-    assert "i += (128 /(32 /((32*32)/(128))))" in materialized
+    assert "i += 32" in materialized
     assert "i += (((128 / 32) / (32 * 32)) / 128)" not in materialized
 
 
@@ -3943,18 +3943,18 @@ def test_preprocessor_folds_recursive_struct_non_type_arguments_for_partial_sele
         allow_partial_object_specializations=True,
     )
 
-    # Preserve the existing source-spelling identity for the caller-visible
-    # specialization, but fold the recursively substituted Dim/General values so
-    # the terminal partial specialization is selected after one bounded step.
-    assert "Looped_2_int_2_2 loop;" in output
+    # `(2 > 2)` and `false` name one specialization, and the recursively
+    # substituted Dim/General values are folded, so the terminal partial
+    # specialization is selected after one bounded step.
+    assert "Looped_2_int_false loop;" in output
     assert "Looped_1_int_false inner;" in output
-    assert output.count("struct Looped_2_int_2_2 {") == 1
+    assert output.count("struct Looped_2_int_false {") == 1
     assert output.count("struct Looped_1_int_false {") == 1
     assert "Looped_2_1" not in output
     assert work_budget.used == 2
     assert preprocessor._materialized_struct_specializations == {
         "Looped_1_int_false": ("Looped", ("1", "int", "false")),
-        "Looped_2_int_2_2": ("Looped", ("2", "int", "(2>2)")),
+        "Looped_2_int_false": ("Looped", ("2", "int", "false")),
     }
 
 
@@ -4041,7 +4041,7 @@ def test_preprocessor_concretizes_nested_ternary_stride_arguments():
         "};", 1
     )[0]
 
-    expected_alias = "using block_t = Block_half_false_64_8_16_8_false_16_8_64_8;"
+    expected_alias = "using block_t = Block_half_24_72;"
     assert expected_alias in concrete
     assert "sizeof_half" not in concrete
     assert "BM" not in concrete
@@ -4332,9 +4332,9 @@ def test_preprocessor_resolves_function_local_integral_constants_lexically():
 
     output = MetalPreprocessor().preprocess(code)
 
-    outer = "BlockLoader_float_32_32_8_4_1"
-    inner = "BlockLoader_float_32_32_8_2_1"
-    conflicting = "BlockLoader_float_32_32_8_1_1"
+    outer = "BlockLoader_float_32_1"
+    inner = "BlockLoader_float_32_2"
+    conflicting = "BlockLoader_float_32_4"
     assert f"{outer} outer;" in output
     assert f"{outer} before_shadow;" in output
     assert f"{inner} inner;" in output
@@ -9715,7 +9715,9 @@ def test_preprocessor_reachable_out_of_line_member_overload_fails_closed():
     code = """
     struct complex64_t { float real; float imag; };
 
+    // Overloads with different results leave the argument's type unknown.
     complex64_t opaque(complex64_t value) { return value; }
+    float opaque(float value) { return value; }
 
     struct Log {
       template <typename T>
@@ -11406,12 +11408,13 @@ def test_preprocessor_template_method_instantiations_are_deduplicated():
 
 
 def test_preprocessor_template_method_uninferable_argument_clean_fails():
-    # An un-inferable argument shape (a function-call result) raises a clean
+    # An un-inferable argument shape (a call of overloads whose results differ) raises a clean
     # MetalStructMethodError that PROPAGATES out of preprocess rather than
     # leaving a dangling `op.reduce(...)` / broken output.
     code = """
     struct Sum { template <typename T> T reduce(T val){ return val; } };
     float helper(uint i){ return 1.0; }
+    int helper(float i){ return 1; }
 
     kernel void k(
         device float* out [[buffer(0)]],
@@ -11427,6 +11430,27 @@ def test_preprocessor_template_method_uninferable_argument_clean_fails():
     assert (
         excinfo.value.project_diagnostic_code == "project.translate.metal-struct-method"
     )
+
+
+def test_preprocessor_template_method_takes_the_result_of_a_source_function():
+    code = """
+    struct Sum { template <typename T> T reduce(T val){ return val; } };
+    struct Log { template <typename T> T operator()(T value) thread { return value; } };
+    float helper(uint i){ return 1.0; }
+
+    kernel void k(
+        device float* out [[buffer(0)]],
+        uint i [[thread_position_in_grid]]) {
+        Sum op;
+        out[i] = op.reduce(helper(i)) + Log{}(helper(i));
+    }
+    """
+
+    output = MetalPreprocessor().preprocess(code)
+
+    assert "Sum__reduce__float(op, helper(i)) + " in output
+    assert "Log__operator_call__float__temporary(helper(i))" in output
+    assert "template" not in output
 
 
 def test_preprocessor_skips_unreachable_uninferable_template_method_call():
@@ -11463,6 +11487,7 @@ def test_preprocessor_reachable_uninferable_template_method_call_clean_fails():
     };
 
     float opaque(float value) { return value; }
+    int opaque(int value) { return value; }
 
     kernel void selected(device float* out [[buffer(0)]]) {
       out[0] = Log{}(opaque(1.0));
