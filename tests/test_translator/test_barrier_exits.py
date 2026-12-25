@@ -9,6 +9,7 @@ import pytest
 
 import crosstl
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tools.coverage import execution, lowering, tint
 
 TARGETS = ("directx", "opengl", "vulkan", "wgsl", "slang", "rust", "opencl")
@@ -346,3 +347,48 @@ def test_the_invocations_that_stay_compute_what_they_did(tmp_path, target):
         assert ran.stdout.startswith("ok"), ran.stdout + ran.stderr
         results = list(struct.unpack("<24f", files[2].read_bytes()))
         assert results == _expected(values, count, rounds, 3), (count, rounds)
+
+
+# Read from Metal, HLSL and GLSL output keep the pointer as an offset of their own.
+POINTERS = """#include <metal_stdlib>
+using namespace metal;
+template <typename T> void raise(threadgroup T* part, const int n) {
+  for (int k = 0; k < n; ++k) part[k] += k;
+}
+float ends(threadgroup float* part) { return part[0] * 100 + part[7]; }
+kernel void k(const device float* in [[buffer(0)]], device float* out [[buffer(1)]],
+              constant uint& count [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  threadgroup float lanes[16];
+  if (i >= count) return;
+  int half_ = i % 2;
+  int first = half_ * 8;
+  threadgroup float* part = &lanes[first];
+  for (int k = 0; k < 8; ++k) part[k] = in[i];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  int start = HALF * 8;
+  threadgroup float* same = &lanes[start];
+  raise(same, 8);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  out[i] = ENDS;
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "index, ends",
+    [
+        # Every invocation computes this index, whose range HLSL and GLSL output need for a helper's literal indices.
+        ("(i % 2)", "ends(same)"),
+        # Only the invocations that stay may read the buffer.
+        ("(int(in[i]) - 1) % 2", "same[0] * 100 + lanes[start + 7]"),
+    ],
+    ids=["computed", "read"],
+)
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_pointers_formed_after_an_early_return_follow_their_index(
+    tmp_path, target, index, ends
+):
+    source = POINTERS.replace("HALF", index).replace("ENDS", ends)
+    buffers = [("f", [1.0, 2.0, 3.0, 4.0]), ("f", [-1.0] * 4), ("I", [3])]
+    values = kernel_values(tmp_path, source, target, buffers, 4)
+    assert values[1] == [108.0, 209.0, 310.0, -1.0]
