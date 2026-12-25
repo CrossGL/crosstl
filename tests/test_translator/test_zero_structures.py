@@ -183,10 +183,17 @@ def test_the_zero_of_a_stage_output_has_a_value_for_each_member(tmp_path, start)
     metal = crosstl.translate(str(path), backend="metal", format_output=False)
     zeros = "float4(0.0), float3(0.0), float3(0.0), float3(0.0), 0.0, 0.0, 0.0, 0"
     assert f"V{{{zeros}}}" in metal
-    glsl = crosstl.translate(str(path), backend="opengl", format_output=False)
+
+
+@pytest.mark.parametrize("target", ["opengl", "webgl"])
+@pytest.mark.parametrize("start", ["V()", "make()"])
+def test_a_zero_stage_output_is_glsl(tmp_path, start, target):
+    path = tmp_path / "shader.cgl"
+    path.write_text(INTERFACE.replace("START", start))
+    glsl = crosstl.translate(str(path), backend=target, format_output=False)
     if start == "V()":
         assert "V v" not in glsl
-        assert "colours = vec3[2](vec3(0.0), vec3(0.0));" in glsl
+        assert " = vec3[2](vec3(0.0), vec3(0.0));" in glsl
     if shutil.which("glslangValidator"):
         shader = tmp_path / "shader.vert"
         shader.write_text(glsl)

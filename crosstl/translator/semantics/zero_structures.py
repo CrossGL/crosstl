@@ -34,7 +34,7 @@ __all__ = ["shorten_zero_structures"]
 
 # CrossGL output keeps the program as written.
 _CARRYING = frozenset({"cgl", "crossgl", ""})
-_REPLACING_INTERFACES = frozenset({"metal", "opengl"})
+_REPLACING_INTERFACES = frozenset({"metal", "opengl", "glsl", "webgl", "gles", "essl"})
 _MATRIX = re.compile(
     r"(?:[df]|f16)?mat[234](?:x[234])?|(?:float|half|double)[234]x[234]"
 )
