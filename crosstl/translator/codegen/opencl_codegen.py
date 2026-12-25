@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from .. import ast as A
+from ..semantics.builtin_values import glsl_builtin_name
 from ..semantics.double_literals import type_double_literals
 from ..semantics.helpers import helper_resource_names, is_helper
 from .host_workgroup_size_ids import is_host_sized_workgroup
@@ -394,6 +395,14 @@ class OpenCLCodeGen(
             self.collect_enumeration(node)
             self.structs[node.name] = self.enums[node.name]
         nodes = [node for node in nodes if not isinstance(node, A.EnumNode)]
+        if not all(node.members for node in nodes):
+            # C has no structure without members. One that only names functions has no values to declare.
+            used = {
+                getattr(node, "name", None)
+                for node in ast.walk()
+                if isinstance(node, (A.NamedType, A.IdentifierNode))
+            }
+            nodes = [node for node in nodes if node.members or node.name in used]
         for node in nodes:
             if node.name in self.structs:
                 refuse(f"structure: '{node.name}' is declared twice")
@@ -829,7 +838,12 @@ class OpenCLCodeGen(
                 and q not in ADDRESS_SPACES
                 and q != "readonly"
             ]
-            attributes = {a.name for a in getattr(parameter, "attributes", None) or []}
+            # A built-in value names an argument of an entry point. A helper takes what its calls pass.
+            attributes = {
+                a.name
+                for a in getattr(parameter, "attributes", None) or []
+                if glsl_builtin_name(a) is None
+            }
             if image_kind(parameter.param_type):
                 attributes = {a for a in attributes if not is_image_attribute(a)}
             unknown.extend(sorted(attributes))
