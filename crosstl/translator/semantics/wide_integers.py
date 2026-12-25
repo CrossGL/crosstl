@@ -524,6 +524,12 @@ class WideLegalizer:
                 expected = type_from_node(self.return_type)
                 set_child(node, "value", None, self.take(node.value, expected))
             return node
+        if isinstance(node, A.SwitchNode):
+            # A reader gives a label past the range of an int 64 bits, though the selector is a uint.
+            selected = self.scope.infer(node.expression)
+            for case in node.cases if selected is not None else ():
+                if case.value is not None:
+                    case.value = self.take(case.value, selected)
         rewrite = {
             A.LiteralNode: self.literal,
             A.UnaryOpNode: self.unary,
