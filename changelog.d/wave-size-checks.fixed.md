@@ -1,0 +1,1 @@
+A kernel that requires a subgroup size (`[WaveSize(32)]`) checks it at the start in WGSL, Metal, HIP, OpenCL C, Rust and Mojo output, which cannot state it. The requirement was dropped. `WaveGetLaneCount()` in OpenCL C output gives the width of the subgroups also in a smaller last subgroup.

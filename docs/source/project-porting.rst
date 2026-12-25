@@ -2768,9 +2768,15 @@ loads, stores, products and elementwise operations become loops over them. The
 lanes share the work: of a matrix that is only stored, a lane computes one
 element of every ``lanes``. Sums of products are computed in ``float`` and
 rounded once to the element type of the result. A transposed load or store at a
-matrix origin other than zero is refused. ``thread_elements()`` reads the
-elements that one lane holds, so it depends on the lane mapping, and those
-programs use the policies below.
+matrix origin other than zero is refused.
+
+``thread_elements()`` reads the two elements that one lane holds. Metal does not
+document which elements these are; the ``tile_4x4_row_pair`` mapping, which Apple
+GPUs use, is the default for matrices of 8 by 8 elements in subgroups of 32
+lanes. Such a matrix becomes the vector of the lane's two elements, and a product
+reads the elements of the other lanes. The kernel requires subgroups of exactly
+32 lanes: the host has to ask for that width where the target can state it, and
+the shader does nothing on a device that runs it with another one.
 
 Two optional target policies are available through project source options:
 

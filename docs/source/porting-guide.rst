@@ -926,16 +926,16 @@ whole-source ``source instantiations x template declarations`` Cartesian
 estimate, and repeated scans of progressively expanded source text are not work
 items merely because the text was scanned again.
 
-Metal cooperative-matrix fragment mappings are opt-in. Configure
+A Metal ``simdgroup_matrix`` whose ``thread_elements()`` a program reads needs a
+mapping from lanes to elements. The default for an 8x8 matrix in subgroups of 32
+lanes is the built-in ``tile_4x4_row_pair`` profile, two adjacent row elements
+per lane, which Apple GPUs use. For a target that expands the matrix through the
+``cooperative_matrix_software_lowering`` policy, configure
 ``cooperative_matrix_fragment_mapping`` together with
-``cooperative_matrix_fragment_mapping_provenance`` only for source files whose
-lane-coordinate contract has been established independently. The built-in
-``tile_4x4_row_pair`` profile is exact for an 8x8 matrix distributed over 32
-lanes with two adjacent row elements per lane. The Metal
-``thread_elements()`` identity and matching cardinality do not select that
-profile automatically. Unknown, incomplete, or shape-incompatible profiles
-fail before target emission, and selected profile metadata is retained in
-project diagnostics.
+``cooperative_matrix_fragment_mapping_provenance`` for source files whose
+lane-coordinate contract has been established independently. Unknown, incomplete,
+or shape-incompatible profiles fail before target emission, and selected profile
+metadata is retained in project diagnostics.
 
 Direct ``translate()`` calls from Metal to template-hostile targets use the
 same reachable-specialization preparation as one-unit project translation.
