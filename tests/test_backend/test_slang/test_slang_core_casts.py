@@ -132,7 +132,6 @@ void main(uint3 id : SV_DispatchThreadID) {{
 @pytest.mark.parametrize(
     "body, reason",
     [
-        # One 64-bit value is cast to one of its size alone.
         ("float bits = bit_cast<float>(outd[0]);", "64 bits and the result 32"),
         ("int2 v = bit_cast<int2>(f);", "128 bits and the result 64"),
         ("bool v = bit_cast<bool>(f.x);", "a bool has no bits to read"),

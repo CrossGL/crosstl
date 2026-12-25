@@ -1,0 +1,1 @@
+Rust input supports `map` on vectors, `index_unchecked`, textures in a `RuntimeArray`, `vector_insert_dynamic`, checked integer vector arithmetic, `to_cols_array_2d`, `Quat::from_affine3`, `Vec4::from` an array, subpass reads and `demote_to_helper_invocation`.

@@ -672,6 +672,9 @@ class RustValueTypeMixin:
     def infer_impl_method_call_return_type(self, expression):
         member_access = expression.name
         method_name = getattr(member_access, "member", None)
+        element = self.indexed_element(expression)
+        if element is not None:
+            return self.infer_value_type(element)
         builtin_return_type = self.infer_builtin_method_return_type(
             method_name,
             self.infer_value_type(member_access.object),

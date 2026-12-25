@@ -243,7 +243,8 @@ def _definition(given, result, packing):
 def lower_lane_bit_casts(program, target) -> int:
     """Rewrite the bit casts that ``target`` does not write itself; returns how many there were."""
     target = str(target or "").lower()
-    target = _ALIASES.get(target, target)
+    if target in _ALIASES:
+        target = _ALIASES[target]
     written = _WRITTEN.get(target)
     if written is None or not isinstance(program, A.ShaderNode):
         return 0

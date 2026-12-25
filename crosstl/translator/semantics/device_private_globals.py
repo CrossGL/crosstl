@@ -38,7 +38,7 @@ from .stage_private_variables import (
     _walk,
     _without_aliases,
 )
-from .static_locals import _declared_names, _fresh_name, _Renamer, _zero_value
+from .static_locals import _declared_names, _fresh_name, _Renamer, zero_value
 from .written_globals import written_global_names
 
 __all__ = [
@@ -297,7 +297,7 @@ def _declare_locals(entry, privates, required, initializer_needs):
             continue
         value = getattr(variable, "initial_value", None)
         if value is None:
-            value = _zero_value(variable.var_type) or A.ArrayLiteralNode([])
+            value = zero_value(variable.var_type) or A.ArrayLiteralNode([])
         else:
             value = deepcopy(value)
         declarations.append(
