@@ -45,6 +45,8 @@ GLSL_ES_TARGET_PROFILES = frozenset({"gles", "opengles", "opengl-es"})
 ES_EXTENSIONS_IN_DESKTOP_CORE = {
     # Derivatives: GLSL 1.10.
     "GL_OES_standard_derivatives": 110,
+    # Fragment outputs that are the second colour of blending: GLSL 3.30.
+    "GL_EXT_blend_func_extended": 330,
     # Texture buffers: GLSL 1.40.
     "GL_EXT_texture_buffer": 140,
     "GL_OES_texture_buffer": 140,
@@ -128,6 +130,8 @@ DESKTOP_EXTENSIONS_IN_ES_CORE = frozenset(
 ES_EXTENSIONS_ENABLED_BY_USE = frozenset(
     {
         "GL_EXT_nonuniform_qualifier",
+        "GL_ARB_blend_func_extended",
+        "GL_EXT_blend_func_extended",
         "GL_ANGLE_clip_cull_distance",
         "GL_EXT_clip_cull_distance",
     }
