@@ -210,6 +210,7 @@ class ValueImport:
     def coerced(self, node, expected):
         if expected is not None and self.is_interface_value(expected):
             return self.interface_value(node, expected)
+        node = self.converted_handle(node, expected)
         node = self.base_value(node, expected)
         if expected is None or not self.is_optional(expected):
             return node

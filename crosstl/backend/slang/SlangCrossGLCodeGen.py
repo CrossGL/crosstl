@@ -1296,6 +1296,14 @@ class SlangToCrossGLConverter(
                 self.register_identifier_declaration(declaration)
         for instance in self.glsl_block_instances(ast):
             self.register_identifier_declaration(instance)
+        renames = self.identifier_rename_scopes[-1]
+        for block in getattr(ast, "cbuffers", []) or []:
+            # The members of a block are names of the module, spelled as the block declares them.
+            for name, safe_name in self.struct_member_name_maps.get(
+                block.name, {}
+            ).items():
+                if name != safe_name:
+                    renames.setdefault(name, safe_name)
 
     def push_identifier_scope(self):
         self.identifier_rename_scopes.append({})

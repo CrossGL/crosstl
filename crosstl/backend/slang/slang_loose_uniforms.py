@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from .slang_descriptor_handles import handle_element
 from .slang_object_nodes import generic_parameters_of, nodes_below, rename
 from .slang_type_names import split_generic, strip_array, vector_parts
 from .SlangAst import AssignmentNode, StructNode, VariableNode
@@ -51,6 +52,8 @@ class _Types:
         if _NUMBER.fullmatch(name) or vector_parts(name) or name in self.enums:
             return True
         base, arguments = split_generic(name)
+        if handle_element(name) is not None:
+            return True
         if arguments and base in ("matrix", "Array"):
             return self.holds_numbers(arguments[0], seen)
         if arguments and base == "Tuple":
@@ -94,6 +97,9 @@ def _is_loose(node, types, needs_uniform):
     if not isinstance(node, VariableNode) or getattr(node, "value", None) is not None:
         return False
     qualifiers = {str(item).strip().lower() for item in node.qualifiers or []}
+    if handle_element(strip_array(node.vtype)) is not None:
+        # No stage has a handle as an input, so an entry point's is a uniform without the word.
+        qualifiers.add("uniform")
     if qualifiers - _QUALIFIERS or (needs_uniform and "uniform" not in qualifiers):
         return False
     if any(

@@ -53,7 +53,7 @@ def run(program, report, entry_point=None) -> None:
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
     lower_struct_methods(program, report.target)
-    lower_descriptor_heaps(program, report.target)
+    lower_descriptor_heaps(program, report.target, report.source)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
     lower_subgroup_matrices(program, report.target)

@@ -191,29 +191,37 @@ def _next_free_binding(codegen, descriptor_set, start):
     return binding
 
 
+# slangc's bindings of the heaps, in a descriptor set of their own.
+_SLANG_HEAP_BINDINGS = {"sampler": 0, "combined": 1, "resource": 2}
+
+
 def _descriptor_heap(node):
-    """The heap (``resource`` or ``sampler``) whose descriptors an array of the program views, or ``None``."""
+    """``(heap, whether Slang names it)`` for an array that views a descriptor heap, or ``None``."""
     for attr in getattr(node, "attributes", None) or []:
         if attr.name == HEAP_ATTRIBUTE:
-            return attr.arguments[0].name
+            heap, *source = (argument.name for argument in attr.arguments)
+            return heap, source == ["slang"]
     return None
 
 
 def _place_descriptor_heaps(codegen, nodes):
     """Give the arrays of each descriptor heap one binding, behind every binding the program states, as DXC does."""
     slots = {}
-    for heap in ("resource", "sampler"):
-        views = [node for node in nodes if _descriptor_heap(node) == heap]
+    heaps = [(node, *found) for node in nodes if (found := _descriptor_heap(node))]
+    reserved = codegen.reserved_resource_bindings
+    sets = {descriptor_set for descriptor_set, _ in reserved} | {0}
+    free_set = next(number for number in range(len(sets) + 1) if number not in sets)
+    for heap, binding in reversed(list(_SLANG_HEAP_BINDINGS.items())):
+        views = [(node, slang) for node, kind, slang in heaps if kind == heap]
         if not views:
             continue
-        stated = [
-            binding
-            for descriptor_set, binding in codegen.reserved_resource_bindings
-            if descriptor_set == 0
-        ]
-        slot = (0, max(stated, default=-1) + 1)
-        codegen.reserved_resource_bindings.add(slot)
-        slots.update((id(node), slot) for node in views)
+        if views[0][1]:
+            slot = (free_set, binding)
+        else:
+            stated = [number for in_set, number in reserved if in_set == 0]
+            slot = (0, max(stated, default=-1) + 1)
+        reserved.add(slot)
+        slots.update((id(node), slot) for node, _ in views)
     return slots
 
 

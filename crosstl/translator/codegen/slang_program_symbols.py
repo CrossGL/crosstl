@@ -773,9 +773,11 @@ class SlangProgramSymbolsMixin:
             if len(args) < 2:
                 continue
             texture_name = self.expression_root_identifier_name(args[0])
-            sampler_name = self.expression_root_identifier_name(args[1])
+            sampler_name = self.texture_declaration_name(args[1])
             has_explicit_sampler = self.is_sampler_state_type(
-                declared_types.get(sampler_name)
+                self.user_function_return_types.get(sampler_name)
+                if isinstance(args[1], FunctionCallNode)
+                else declared_types.get(sampler_name)
             )
             if not has_explicit_sampler:
                 if texture_name:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from .slang_atomic_type_import import ATOMIC_METHODS, atomic_element
+from .slang_descriptor_handles import handle_element
 from .slang_packs import concrete_type
 from .slang_pointers import pointee
 from .slang_type_names import (
@@ -133,6 +134,9 @@ class ExpressionTypes:
         base, arguments = split_generic(kind)
         if arguments and _HOLDER.fullmatch(base):
             return self.container_element(arguments[0])
+        handled = handle_element(kind)
+        if handled is not None:
+            return self.container_element(handled)
         return pointee(kind) or kind
 
     def type_of(self, node):
@@ -197,6 +201,7 @@ class ExpressionTypes:
 
     def _element_type(self, node):
         kind = self.type_of(node.array)
+        kind = handle_element(kind) or kind
         if kind is None:
             return None
         element = array_element(kind) or pointee(kind)
@@ -223,6 +228,10 @@ class ExpressionTypes:
         name = str(node.name)
         if name in ("diffPair", "detach") and name not in self.functions:
             return self.derivative_type(node)
+        if handle_element(name) is not None:
+            return name
+        if name == "nonuniform" and len(node.args) == 1:
+            return self.type_of(node.args[0])
         if name == "makeTuple" and name not in self.functions:
             types = [self.type_of(item) for item in node.args]
             if None in types:
@@ -403,7 +412,7 @@ class ExpressionTypes:
             return "bool"
         kind = self.type_of(node.operand)
         if node.op == "*":
-            return self.resolved(pointee(kind))
+            return self.resolved(pointee(kind) or handle_element(kind))
         return f"{kind}*" if node.op == "&" and kind else kind
 
     def _choice_type(self, node):

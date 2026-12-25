@@ -2,6 +2,7 @@
 
 from ..ast import (
     ArrayAccessNode,
+    FunctionCallNode,
     IdentifierNode,
     VariableNode,
 )
@@ -386,6 +387,9 @@ class SlangTextureQueriesMixin:
         )
 
     def get_expression_type(self, node):
+        if isinstance(node, FunctionCallNode):
+            name = self.expression_root_identifier_name(node.function)
+            return self.user_function_return_types.get(name)
         name = self.get_expression_name(node)
         if name is None:
             return None

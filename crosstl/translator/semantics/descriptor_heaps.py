@@ -14,7 +14,8 @@ each type a heap is used with, as DXC does for SPIR-V::
 
 The arrays of a heap share one descriptor binding, since they are views of one table: index ``i`` is the same
 descriptor in all of them, and Vulkan hosts create the binding with ``VK_DESCRIPTOR_TYPE_MUTABLE_EXT`` where the
-descriptors differ in type. A target without unsized resource arrays refuses them as it does those of a program.
+descriptors differ in type. For a program that comes from Slang the bindings are slangc's: 2 for resources, 1 for
+textures with their sampler and 0 for samplers, in the first descriptor set the program leaves free. A target without unsized resource arrays refuses them as it does those of a program.
 
 A cast of an element, ``(Texture2D<float4>)ResourceDescriptorHeap[i]``, has no counterpart in CrossGL's types. HLSL and
 Slang get a function that returns the element with that type.
@@ -47,6 +48,7 @@ HEAP_ATTRIBUTE = "descriptor_heap"
 _NATIVE = frozenset({"directx", "hlsl", "slang"})
 _TEXT = frozenset({"cgl", "crossgl", ""})
 _NON_UNIFORM = frozenset({"NonUniformResourceIndex", "nonuniformEXT"})
+_COMBINED = re.compile(r"[iu]?sampler(?:[123]D|Cube)\w*", re.IGNORECASE)
 _IMAGE = re.compile(r"[iu]?image\w+", re.IGNORECASE)
 
 
@@ -72,6 +74,22 @@ def _heap_of(node):
     return name if name in DESCRIPTOR_HEAPS else None
 
 
+def _named_type(text):
+    """The type node of ``StructuredBuffer<Item>``, which a cast keeps as one name."""
+    base, opened, rest = text.partition("<")
+    if not opened:
+        return A.NamedType(text.strip())
+    arguments, depth, start = [], 0, 0
+    inner = rest[: rest.rindex(">")]
+    for index, character in enumerate(inner):
+        depth += (character == "<") - (character == ">")
+        if character == "," and depth == 0:
+            arguments.append(inner[start:index])
+            start = index + 1
+    arguments.append(inner[start:])
+    return A.NamedType(base.strip(), [_named_type(item) for item in arguments])
+
+
 def _spelling(type_node):
     name = str(getattr(type_node, "name", type_node))
     arguments = getattr(type_node, "generic_args", None) or []
@@ -81,8 +99,9 @@ def _spelling(type_node):
 
 
 class _Heaps(ScopedWalker):
-    def __init__(self, program, target):
+    def __init__(self, program, target, source=None):
         super().__init__(program)
+        self.source = str(source or "").lower()
         self.target = target
         self.arrays = {}
         self.taken = {variable.name for variable in program.global_variables}
@@ -111,10 +130,14 @@ class _Heaps(ScopedWalker):
         return A.ArrayAccessNode(A.IdentifierNode(name), access.index_expr)
 
     def array(self, name, heap, type_node):
-        attributes = [
-            A.AttributeNode(HEAP_ATTRIBUTE, [A.IdentifierNode(DESCRIPTOR_HEAPS[heap])])
-        ]
         type_name = str(getattr(type_node, "name", ""))
+        kind = DESCRIPTOR_HEAPS[heap]
+        if _COMBINED.fullmatch(type_name):
+            kind = "combined"
+        arguments = [A.IdentifierNode(kind)]
+        if self.source == "slang":
+            arguments.append(A.IdentifierNode("slang"))
+        attributes = [A.AttributeNode(HEAP_ATTRIBUTE, arguments)]
         if type_name.endswith("StructuredBuffer"):
             attributes.append(
                 A.AttributeNode("buffer_layout", [A.IdentifierNode("hlsl_structured")])
@@ -167,7 +190,7 @@ class _Heaps(ScopedWalker):
         name = call_name(node)
         if not name or name in self.functions:
             return None
-        return self.element(arguments[0], A.NamedType(name))
+        return self.element(arguments[0], _named_type(name))
 
 
 class _Casts(_Heaps):
@@ -222,7 +245,7 @@ def _heap_elements(node):
     return found
 
 
-def lower_descriptor_heaps(program, target) -> None:
+def lower_descriptor_heaps(program, target, source=None) -> None:
     """Declare the arrays that ``program`` reads its descriptor heaps through, and index those."""
     target_name = str(target or "").lower()
     if target_name in _TEXT or not isinstance(program, A.ShaderNode):
@@ -235,7 +258,7 @@ def lower_descriptor_heaps(program, target) -> None:
         return
     arrays = ()
     if used:
-        heaps = _Heaps(program, target)
+        heaps = _Heaps(program, target, source)
         heaps.run_program()
         for access in _heap_elements(program):
             raise DescriptorHeapTypeError(

@@ -30,6 +30,7 @@ from .slang_atomic_type_import import (
 )
 from .slang_byte_address_import import ByteAddressImport
 from .slang_derivatives import DERIVATIVE_NAMES, Derivatives
+from .slang_descriptor_handles import DescriptorHandles, uses_handles
 from .slang_expression_types import ExpressionTypes
 from .slang_function_values import FunctionValues
 from .slang_generic_copies import GenericCopies, needs_values
@@ -136,7 +137,7 @@ def _methods(structs):
 
 def _uses_objects(ast) -> bool:
     structs = _items(ast, StructNode, "structs")
-    if inherits(structs):
+    if inherits(structs) or uses_handles(ast):
         return True
     for struct in structs:
         if getattr(struct, "buffer_kind", None):
@@ -214,6 +215,7 @@ def _uses_objects(ast) -> bool:
 
 
 class _Importer(
+    DescriptorHandles,
     GenericCopies,
     ByteAddressImport,
     InterfaceValues,
@@ -276,6 +278,7 @@ class _Importer(
 
     def run(self):
         ast = self.ast
+        self.has_handles = uses_handles(ast)
         structs = _items(ast, StructNode, "structs")
         self.names.update(
             text for text in texts([vars(ast)], set()) if text.isidentifier()
@@ -556,6 +559,8 @@ class _Importer(
             return node
         if getattr(node, "is_finished", False):
             return node
+        if self.has_handles:
+            node = self.open_operands(node)
         if isinstance(node, (CallNode, FunctionCallNode, MethodCallNode)):
             made = self.derivative_call(node, expected)
             if made is not None:
@@ -1060,6 +1065,7 @@ class _Importer(
                 text = made
             return text
 
+        self.store_handles(ast)
         map_texts(ast, plain, set())
         for struct in ast.structs:
             struct.members = [*struct.members]

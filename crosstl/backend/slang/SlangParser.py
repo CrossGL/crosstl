@@ -7,6 +7,7 @@ from crosstl.translator.refusals import SlangSyntaxError
 
 from ..import_refusals import SlangImportRefused
 from .slang_classes import NewNode
+from .slang_descriptor_handles import handle_type
 from .slang_spirv_assembly import has_counterparts, parse_spirv_assembly
 from .slang_stage_switch import StageSwitchNode
 from .slang_strings import print_arguments, string_literal
@@ -1165,7 +1166,7 @@ class SlangParser:
             if "norm " in type_name and "StructuredBuffer" in type_name:
                 # Only a texture or typed buffer stores normalized values; elsewhere the word says nothing.
                 type_name = re.sub(r"\b[su]norm (?=\w)", "", type_name)
-        type_name += self.parse_qualified_type_suffix()
+        type_name = handle_type(type_name + self.parse_qualified_type_suffix())
         if allow_array_suffix and self.current_token[0] == "LBRACKET":
             type_name += self.parse_type_array_suffixes()
         return type_name
