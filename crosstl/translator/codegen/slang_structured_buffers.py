@@ -1,5 +1,7 @@
 """Structured and typed buffers in the Slang generator: resource predicates, atomics, loads, stores, counters and member calls."""
 
+import re
+
 from ..ast import (
     ArrayAccessNode,
     MemberAccessNode,
@@ -119,6 +121,8 @@ class SlangStructuredBuffersMixin:
         suffix = 1
         used_names = set(self.user_symbol_names) | set(self.expression_temp_names)
         used_names.update(name for name in self.variable_types if name)
+        # Also those the function declares later.
+        used_names |= self.slang_variable_names
         while candidate in used_names:
             candidate = f"{base_name}_{suffix}"
             suffix += 1
@@ -559,6 +563,8 @@ class SlangStructuredBuffersMixin:
             return f"{buffer}.GetDimensions({dimensions})"
 
         # A structured buffer's GetDimensions always writes the stride as well, so a lone output takes the count.
+        if self.get_expression_name(args[0]) in self.slang_scalar_buffer_names:
+            buffer_type = re.sub(r">$", ", ScalarDataLayout>", str(buffer_type).strip())
         helper_name = self.buffer_dimensions_helper_name(buffer_type)
         if len(args) == 2:
             return f"{self.generate_expression(args[1])} = {helper_name}({buffer})"

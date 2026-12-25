@@ -217,6 +217,8 @@ class _Shape:
     alignment: int = 0
     # The storage bits of a scalar or of a vector's lanes. Only :mod:`.narrow_storage` splits other widths than 32.
     bits: int = 32
+    # The least distance in bytes of this value's elements or columns, and of itself in an array: 16 under std140.
+    spacing: int = 1
 
     @property
     def lowerable(self) -> bool:
@@ -230,7 +232,18 @@ class _Shape:
     def stride(self) -> int:
         """The element stride of an array of this value under its source rules, in bytes."""
         size, alignment, _leaves = _layout(self, self.source)
-        return _round(size, alignment)
+        return _round(_round(size, alignment), self.spacing)
+
+    @property
+    def column(self) -> _Shape:
+        """The shape of one column of this matrix."""
+        return _Shape(
+            "vector",
+            kind=self.kind,
+            lanes=self.lanes,
+            source=self.source,
+            spacing=self.spacing,
+        )
 
     @property
     def words(self) -> int:
@@ -345,14 +358,15 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
     if shape.form == "opaque":
         packed = shape.packed and rules == "metal"
         return _opaque_layout(shape.opaque, "hlsl" if packed else rules)
-    if shape.form == "matrix":
+    if shape.form == "matrix" and shape.spacing == 1:
         return _opaque_layout(("f", 32, shape.lanes, shape.count), rules)
-    if shape.form == "array":
-        size, alignment, leaves = _layout(shape.element, rules)
-        stride = _round(size, alignment)
+    if shape.form in ("array", "matrix"):
+        element = shape.element or shape.column
+        size, alignment, leaves = _layout(element, rules)
+        stride = _round(_round(size, alignment), element.spacing)
         return (
             stride * shape.count,
-            alignment,
+            max(alignment, shape.spacing),
             tuple(
                 (index * stride + offset, width)
                 for index in range(shape.count)
@@ -370,6 +384,7 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
         alignment = max(alignment, member_alignment)
     if rules == "metal":
         alignment = max(alignment, shape.alignment)
+    alignment = max(alignment, shape.spacing)
     return _round(offset, alignment), alignment, tuple(leaves)
 
 
@@ -757,7 +772,7 @@ class _Access:
 
 def _component(shape):
     """The shape of one lane of the vector ``shape``."""
-    return replace(shape, form="scalar", lanes=1, packed=False)
+    return replace(shape, form="scalar", lanes=1, packed=False, spacing=1)
 
 
 def _uint(expression):
@@ -923,9 +938,7 @@ class _Rewriter:
             if shape.form == "array":
                 element = shape.element
             elif shape.form == "matrix":
-                element = _Shape(
-                    "vector", kind=shape.kind, lanes=shape.lanes, source=shape.source
-                )
+                element = shape.column
             else:
                 element = _component(shape)
             if (
@@ -1525,9 +1538,7 @@ def _value_text(buffer, shape, offset, base="base"):
         ]
         return f"{shape.name}({', '.join(members)})"
     if shape.form == "matrix":
-        column = _Shape(
-            "vector", kind=shape.kind, lanes=shape.lanes, source=shape.source
-        )
+        column = shape.column
         columns = [
             _value_text(buffer, column, offset + index * column.words, base)
             for index in range(shape.count)
@@ -1596,9 +1607,7 @@ def _store_lines(buffer, shape, offset, value, base="base"):
         return lines
     element = shape.element
     if shape.form == "matrix":
-        element = _Shape(
-            "vector", kind=shape.kind, lanes=shape.lanes, source=shape.source
-        )
+        element = shape.column
     lines = []
     for index in range(shape.count):
         lines.extend(

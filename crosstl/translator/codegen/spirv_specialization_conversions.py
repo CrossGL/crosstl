@@ -17,7 +17,13 @@ of emitting an invalid module.
 
 from __future__ import annotations
 
-from ..ast import CastNode, FunctionCallNode, IdentifierNode, PrimitiveType
+from ..ast import (
+    CastNode,
+    FunctionCallNode,
+    IdentifierNode,
+    PrimitiveType,
+    TernaryOpNode,
+)
 
 INTEGER_WIDTHS = {"int": 32, "uint": 32, "i64": 64, "u64": 64}
 FLOAT_WIDTHS = {"float": 32, "double": 64}
@@ -139,12 +145,14 @@ def conversion_target_name(expr) -> str | None:
     return None
 
 
-def specialization_conversion_expression(codegen, expr):
-    """Lower a scalar conversion of a specialization constant in a module-scope constant.
+def specialization_conversion_expression(codegen, expr, target_type=None):
+    """Lower a scalar conversion or a selection of specialization constants in a module-scope constant.
 
     Returns None when ``expr`` is not a scalar conversion or its operand does not follow a specialization
     constant, so ordinary constant folding keeps handling it.
     """
+    if isinstance(expr, TernaryOpNode):
+        return specialization_select(codegen, expr, target_type)
     target_name = conversion_target_name(expr)
     if not isinstance(target_name, str):
         return None
@@ -161,3 +169,35 @@ def specialization_conversion_expression(codegen, expr):
     if converted is None:
         return codegen.default_value_for_type(target_type)
     return converted
+
+
+def specialization_select(codegen, expr, target_type):
+    """``SPEC ? a : b`` over a scalar or Boolean condition as ``OpSpecConstantOp Select``.
+
+    Returns None when the condition does not follow a specialization constant or a branch is not a scalar constant.
+    """
+    condition = codegen.process_constant_expression(expr.condition)
+    if condition is None or not codegen.is_specialization_constant_value(condition):
+        return None
+    if scalar_type_name(codegen, codegen.registered_value_type(condition)) is None:
+        return None
+    if target_type is not None and scalar_type_name(codegen, target_type) is None:
+        return None
+    branches = []
+    for branch in (expr.true_expr, expr.false_expr):
+        value = codegen.process_constant_expression(branch, target_type)
+        if value is None:
+            return None
+        target_type = target_type or codegen.registered_value_type(value)
+        value = specialization_constituent(codegen, value, target_type)
+        value = codegen.coerce_scalar_constant_to_type(value, target_type)
+        value_type = codegen.registered_value_type(value)
+        if value_type is None or value_type.id != target_type.id:
+            return None
+        branches.append(value)
+    condition = converted_or_refused(
+        codegen, condition, codegen.register_primitive_type("bool")
+    )
+    if condition is None:
+        return branches[0]
+    return codegen.emit_spec_constant_op("Select", target_type, [condition, *branches])

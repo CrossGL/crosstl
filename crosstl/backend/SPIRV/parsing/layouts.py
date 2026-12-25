@@ -6,13 +6,14 @@ from ..block_arrays import (
 )
 from ..block_layout_import import spirv_block_layout
 from ..buffer_memory_qualifiers import storage_block_memory_qualifiers
+from ..cooperative_matrix_import import cooperative_matrix_type_name
 from ..image_formats import crossgl_image_format
 from ..import_exact_lookups import (
     builtin_variable_name,
     constant_or_literal,
 )
 from ..matrix_order_import import member_is_row_major
-from ..storage_layout_import import storage_block_member_offsets
+from ..storage_layout_import import storage_block_placement
 from ..type_declaration_names import declarable_struct_name
 from ..VulkanAst import LayoutNode
 
@@ -174,7 +175,7 @@ class VulkanLayoutMixin:
                         for index in struct_field_indices
                     )
         elif layout_type == "BUFFER":
-            member_offsets = storage_block_member_offsets(
+            node.buffer_layout, member_offsets = storage_block_placement(
                 block_name,
                 struct_type_id,
                 types,
@@ -655,34 +656,16 @@ class VulkanLayoutMixin:
         return f"{prefix}{column_count}x{row_count}"
 
     def spirv_cooperative_matrix_type_name(self, opcode, operands, types, constants):
-        component_type = self.spirv_type_name(operands[0], types) or operands[0]
-        variant = "khr" if opcode.endswith("KHR") else "nv"
-        parts = [
-            "spirvCoopMat",
-            variant,
-            component_type,
-            "scope",
-            self.spirv_cooperative_matrix_dimension_name(operands[1], constants),
-            "rows",
-            self.spirv_cooperative_matrix_dimension_name(operands[2], constants),
-            "cols",
-            self.spirv_cooperative_matrix_dimension_name(operands[3], constants),
-        ]
-        if len(operands) >= 5:
-            parts.extend(
-                [
-                    "use",
-                    self.spirv_cooperative_matrix_dimension_name(
-                        operands[4], constants
-                    ),
-                ]
-            )
-        return "_".join(self.spirv_fallback_identifier(part, "part") for part in parts)
-
-    def spirv_cooperative_matrix_dimension_name(self, operand, constants):
-        value = constant_or_literal(constants, operand)
-        text = self.spirv_constant_expression_text(value)
-        return self.spirv_fallback_identifier(text, "value")
+        return cooperative_matrix_type_name(
+            opcode,
+            operands,
+            self.spirv_type_name(operands[0], types),
+            lambda operand: (
+                None
+                if operand in self.spirv_module_spec_constants
+                else self.spirv_cooperative_matrix_static_dimension(operand, constants)
+            ),
+        )
 
     def spirv_cooperative_matrix_length(self, type_id, types, constants):
         type_info = types.get(type_id, {})

@@ -78,7 +78,7 @@ from .memory_places import (
     storage_buffer,
     writes_to,
 )
-from .memory_pointer_arrays import index_pointer_arrays
+from .memory_pointer_arrays import index_pointer_arrays, is_pointer_array
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
 from .memory_view_constants import constant_words
 from .memory_view_unions import drop_unused_unions
@@ -1306,9 +1306,7 @@ def _declare_globally(lowering, info, name):
             parameter not in resources and _is_resource(parameter)
             for parameter in function.parameters
         ):
-            if not lowering.viewed:
-                # The remaining resource parameters would be numbered after the globals.
-                raise _Unlowerable(name)
+            # A resource that stays a parameter would be numbered after the globals.
             resources = [
                 p for p in function.parameters if p in resources or _is_resource(p)
             ]
@@ -1730,8 +1728,11 @@ def _space(pointer):
 def _refuse_pointer_arrays(program, target):
     """Refuse a local array of pointers, which Slang output would declare as one of ``T*``."""
     for node in program.walk():
-        pointee = pointer_array(node)
-        if pointee is not None:
+        declared = getattr(node, "var_type", None)
+        if is_pointer_array(declared):
+            while isinstance(declared, A.ArrayType):
+                declared = declared.element_type
+            pointee = declared.pointee_type
             raise PointerReinterpretationError(
                 f"Slang output cannot write the array of pointers '{node.name}' as indices: its elements point into "
                 "more than one memory, or one is moved or passed on",
@@ -1943,7 +1944,10 @@ def lower_memory_pointers(program, target, source="") -> None:
                 opened
                 or moved
                 or any(_reads_a_sum(node) for node in program.walk())
-                or any(pointer_array(node) for node in program.walk())
+                or any(
+                    is_pointer_array(getattr(node, "var_type", None))
+                    for node in program.walk()
+                )
                 or _passes_null_pointers(program)
                 or (pointers and not views_only)
                 or floats_need_words(program, target, source)

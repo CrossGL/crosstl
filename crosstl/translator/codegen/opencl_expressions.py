@@ -229,6 +229,9 @@ class OpenCLExpressionMixin:
             return f"{constant.decimal}f", FLOAT
         if is_null_pointer(node):
             return "NULL", NULL
+        if name in FLOAT_LIMIT_CONSTANTS:
+            # OpenCL C 3.0 section 6.15.2 has the macros CrossGL took the names from.
+            return name, FLOAT
         refuse(f"identifier: '{node.name}' is not declared for OpenCL C")
 
     def work_item_builtin(self, name):

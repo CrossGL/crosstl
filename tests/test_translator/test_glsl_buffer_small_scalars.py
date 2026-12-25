@@ -148,19 +148,32 @@ def test_metal_addresses_8_bit_members_by_the_byte(tmp_path):
     assert "(*reinterpret_cast<device uint*>(bytes + 8)) = " in metal
 
 
-@pytest.mark.parametrize("backend", ["directx", "slang"])
-def test_8_bit_members_are_refused_without_byte_access(tmp_path, backend):
+def test_hlsl_refuses_8_bit_members(tmp_path):
     with pytest.raises(
         Exception, match=r"8-bit uint8_t components have no ByteAddressBuffer"
     ):
-        _translate(tmp_path, BYTES, backend)
+        _translate(tmp_path, BYTES, "directx")
+
+
+def test_slang_moves_8_bit_members_by_the_byte(tmp_path):
+    slang = _translate(tmp_path, BYTES, "slang")
+
+    assert "bytes.Load<uint8_t>(0)" in slang
+    assert "bytes.Load<int8_t>(2)" in slang
+    assert "bytes.Store<int8_t>(3, " in slang
 
 
 def test_slang_refuses_a_block_it_cannot_lay_out(tmp_path):
+    source = """#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(std430, set = 0, binding = 0) buffer Bytes { uint n; f16mat2 m; } bytes;
+void main() { bytes.n = 1u; }
+"""
     with pytest.raises(
         Exception, match=r"unsupported Slang GLSL buffer block Bytes bytes"
     ):
-        _translate(tmp_path, BYTES, "slang")
+        _translate(tmp_path, source, "slang")
 
 
 def test_float16_members_refuse_widened_binary16(tmp_path):
