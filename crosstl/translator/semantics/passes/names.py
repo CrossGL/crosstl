@@ -80,13 +80,9 @@ def run(program, report, entry_point=None) -> None:
     point_into_arrays(program)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
-<<<<<<< HEAD
+    lower_lane_matrices(program, report.target)
     if report.may_use(SUBGROUP_MATRIX_NODES):
         lower_subgroup_matrices(program, report.target)
-=======
-    lower_lane_matrices(program, report.target)
-    lower_subgroup_matrices(program, report.target)
->>>>>>> kernel-array-pointers
     specialize_block_parameters(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_rectangle_textures(program, report.target)

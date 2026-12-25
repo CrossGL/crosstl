@@ -40,12 +40,9 @@ from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 from .scoped_walk import parameter_type, program_stages
 
 __all__ = [
-<<<<<<< HEAD
     "SUBGROUP_MATRIX_NODES",
-=======
     "Matrices",
     "MatrixFunction",
->>>>>>> kernel-array-pointers
     "SubgroupMatrixUnsupportedError",
     "is_native",
     "keep_native_matrices",

@@ -101,19 +101,12 @@ def run(program, report, entry_point=None) -> None:
         convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
-<<<<<<< HEAD
     if report.may_use_part(*ATOMIC_WORDS):
         lower_float_bit_atomics(program, report.target)
+        lower_atomic_subtraction(program, report.target)
         canonicalize_atomic_calls(program, report.target)
         convert_atomic_operands(program, report.target)
         lower_weak_compare_exchange(program, report.target)
-=======
-    lower_float_bit_atomics(program, report.target)
-    lower_atomic_subtraction(program, report.target)
-    canonicalize_atomic_calls(program, report.target)
-    convert_atomic_operands(program, report.target)
-    lower_weak_compare_exchange(program, report.target)
->>>>>>> kernel-array-pointers
     lower_atomic_fences(program, report.target)
     if report.may_use_part(*ATOMIC_WORDS):
         hlsl_out_argument_atomics(program, report.target)
