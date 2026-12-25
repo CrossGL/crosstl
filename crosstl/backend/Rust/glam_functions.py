@@ -38,6 +38,12 @@ _VECTORS = "vec2 vec3 vec4 dvec2 dvec3 dvec4"
 _MATRICES = "mat2 mat3 mat4 dmat2 dmat3 dmat4"
 
 TEMPLATES = (
+    (
+        "vec2 vec3 vec4 dvec2 dvec3 dvec4 ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 bvec2 bvec3 bvec4",
+        """
+T T_insert_dynamic(T v, uint index, S x) { v[index] = x; return v; }
+""",
+    ),
     ("float", FLOAT_TEMPLATES),
     (
         _VECTORS,
@@ -174,10 +180,7 @@ OPTION(T) T_checked_sub(T a, T b) {
   return OPTION(T)(!overflows, overflows ? 0 : difference);
 }
 OPTION(T) T_checked_mul(T a, T b) {
-  uint x = a < 0 ? 0u - uint(a) : uint(a);
-  uint y = b < 0 ? 0u - uint(b) : uint(b);
-  uint limit = (a < 0) != (b < 0) ? 0x80000000u : 0x7fffffffu;
-  bool overflows = y != 0u && x > limit / y;
+  bool overflows = T_product_overflows(a, b);
   return OPTION(T)(!overflows, overflows ? 0 : T(uint(a) * uint(b)));
 }
 OPTION(T) T_checked_div(T a, T b) {
@@ -198,6 +201,20 @@ OPTION(T) T_checked_abs(T a) {
 }
 OPTION(T) T_checked_shl(T a, uint n) { return OPTION(T)(n < 32u, n < 32u ? a << n : 0); }
 OPTION(T) T_checked_shr(T a, uint n) { return OPTION(T)(n < 32u, n < 32u ? a >> n : 0); }
+OPTION(T) T_checked_add_unsigned(T a, uint b) {
+  bool overflows = b > 0x7fffffffu - uint(a);
+  return OPTION(T)(!overflows, overflows ? 0 : T(uint(a) + b));
+}
+OPTION(T) T_checked_sub_unsigned(T a, uint b) {
+  bool overflows = b > uint(a) - 0x80000000u;
+  return OPTION(T)(!overflows, overflows ? 0 : T(uint(a) - b));
+}
+bool T_product_overflows(T a, T b) {
+  uint x = a < 0 ? 0u - uint(a) : uint(a);
+  uint y = b < 0 ? 0u - uint(b) : uint(b);
+  return y != 0u && x > ((a < 0) != (b < 0) ? 0x80000000u : 0x7fffffffu) / y;
+}
+bool T_quotient_is_undefined(T a, T b) { return b == 0 || (b == -1 && a == -2147483647 - 1); }
 uint T_abs_diff(T a, T b) { return a > b ? uint(a) - uint(b) : uint(b) - uint(a); }
 """,
     ),
@@ -209,6 +226,12 @@ T T_saturating_add_signed(T a, int b) {
   return 0u - T(b) > a ? 0u : a + T(b);
 }
 T T_abs_diff(T a, T b) { return a > b ? a - b : b - a; }
+OPTION(T) T_checked_add_signed(T a, int b) {
+  bool overflows = b < 0 ? 0u - T(b) > a : T(b) > 0xffffffffu - a;
+  return OPTION(T)(!overflows, overflows ? 0u : a + T(b));
+}
+bool T_product_overflows(T a, T b) { return b != 0u && a > 0xffffffffu / b; }
+bool T_quotient_is_undefined(T a, T b) { return b == 0u; }
 T T_pow(T base, uint n) {
   T result = T(1);
   while (n > 0u) {
@@ -227,7 +250,7 @@ OPTION(T) T_checked_sub(T a, T b) {
   return OPTION(T)(!overflows, overflows ? 0u : a - b);
 }
 OPTION(T) T_checked_mul(T a, T b) {
-  bool overflows = b != 0u && a > 0xffffffffu / b;
+  bool overflows = T_product_overflows(a, b);
   return OPTION(T)(!overflows, overflows ? 0u : a * b);
 }
 OPTION(T) T_checked_div(T a, T b) {
@@ -253,16 +276,66 @@ T T_saturating_add_unsigned(T a, U b) { return T(EACH(S_saturating_add_unsigned(
 T T_saturating_sub_unsigned(T a, U b) { return T(EACH(S_saturating_sub_unsigned(a.#, b.#))); }
 T T_saturating_div(T a, T b) { return T(EACH(S_saturating_div(a.#, b.#))); }
 T T_wrapping_div(T a, T b) { return T(EACH(S_wrapping_div(a.#, b.#))); }
+OPTION(T) T_checked_add(T a, T b) {
+  T sum = T(U(a) + U(b));
+  bool overflows = any(lessThan((a ^ sum) & (b ^ sum), T(0)));
+  return OPTION(T)(!overflows, overflows ? T(0) : sum);
+}
+OPTION(T) T_checked_sub(T a, T b) {
+  T difference = T(U(a) - U(b));
+  bool overflows = any(lessThan((a ^ b) & (a ^ difference), T(0)));
+  return OPTION(T)(!overflows, overflows ? T(0) : difference);
+}
+OPTION(T) T_checked_add_unsigned(T a, U b) {
+  bool overflows = any(greaterThan(b, U(0x7fffffffu) - U(a)));
+  return OPTION(T)(!overflows, overflows ? T(0) : T(U(a) + b));
+}
+OPTION(T) T_checked_sub_unsigned(T a, U b) {
+  bool overflows = any(greaterThan(b, U(a) - U(0x80000000u)));
+  return OPTION(T)(!overflows, overflows ? T(0) : T(U(a) - b));
+}
 """,
     ),
     (
         "uvec2 uvec3 uvec4",
-        "T T_saturating_add_signed(T a, I b) { return T(EACH(S_saturating_add_signed(a.#, b.#))); }",
+        """
+T T_saturating_add_signed(T a, I b) { return T(EACH(S_saturating_add_signed(a.#, b.#))); }
+OPTION(T) T_checked_add(T a, T b) {
+  bool overflows = any(greaterThan(b, T(0xffffffffu) - a));
+  return OPTION(T)(!overflows, overflows ? T(0u) : a + b);
+}
+OPTION(T) T_checked_sub(T a, T b) {
+  bool overflows = any(greaterThan(b, a));
+  return OPTION(T)(!overflows, overflows ? T(0u) : a - b);
+}
+OPTION(T) T_checked_add_signed(T a, I b) {
+  T sum = a + T(b);
+  bool overflows = ANY((b[#] < 0) == (sum[#] >= a[#]));
+  return OPTION(T)(!overflows, overflows ? T(0u) : sum);
+}
+""",
     ),
     (
         "ivec2 ivec3 ivec4 uvec2 uvec3 uvec4",
         """
 uint T_manhattan_distance(T a, T b) { return SUM(S_abs_diff(a.#, b.#)); }
+OPTION(uint) T_checked_manhattan_distance(T a, T b) {
+  uint sum = 0u;
+  for (uint i = 0u; i < WIDTHu; i++) {
+    uint part = S_abs_diff(a[i], b[i]);
+    if (part > 0xffffffffu - sum) { return OPTION(uint)(false, 0u); }
+    sum += part;
+  }
+  return OPTION(uint)(true, sum);
+}
+OPTION(T) T_checked_mul(T a, T b) {
+  bool overflows = ANY(S_product_overflows(a[#], b[#]));
+  return OPTION(T)(!overflows, overflows ? T(0) : T(U(a) * U(b)));
+}
+OPTION(T) T_checked_div(T a, T b) {
+  if (ANY(S_quotient_is_undefined(a[#], b[#]))) { return OPTION(T)(false, T(0)); }
+  return OPTION(T)(true, a / b);
+}
 uint T_chebyshev_distance(T a, T b) {
   uint most = 0u;
   for (uint i = 0u; i < WIDTHu; i++) { most = max(most, S_abs_diff(a[i], b[i])); }

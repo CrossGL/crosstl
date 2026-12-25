@@ -9,7 +9,10 @@ from ..aggregate_constructors import (
     aggregate_constructor_arguments,
     has_every_member,
 )
-from ..aggregate_scalar_conversions import render_aggregate_scalar_conversion
+from ..aggregate_scalar_conversions import (
+    generate_condition,
+    render_aggregate_scalar_conversion,
+)
 from ..atomic_result_conversions import (
     convert_atomic_result,
     is_atomic_result_call,
@@ -19,6 +22,7 @@ from ..implicit_constructor_conversions import converted_assignment_value
 from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
+    ASTNode,
     BinaryOpNode,
     CastNode,
     DesignatedInitializerNode,
@@ -64,7 +68,11 @@ class MetalStatementMixin:
                 )
 
             init = self.generate_for_clause(node.init, is_main)
-            condition = self.generate_for_clause(node.condition, is_main)
+            condition = (
+                generate_condition(self, node.condition, is_main)
+                if isinstance(node.condition, ASTNode)
+                else self.generate_for_clause(node.condition, is_main)
+            )
             update = self.generate_for_clause(node.update, is_main)
 
             code = f"for ({init}; {condition}; {update}) {{\n"
@@ -134,14 +142,14 @@ class MetalStatementMixin:
             self.current_variable_type_qualifiers = previous_variable_qualifiers
 
     def generate_while_loop(self, node, indent, is_main):
-        condition = self.generate_expression(node.condition, is_main)
+        condition = generate_condition(self, node.condition, is_main)
         code = f"while ({condition}) {{\n"
         code += self.generate_scoped_function_body(node.body, indent + 1, is_main)
         code += "    " * indent + "}\n"
         return code
 
     def generate_do_while_loop(self, node, indent, is_main):
-        condition = self.generate_expression(node.condition, is_main)
+        condition = generate_condition(self, node.condition, is_main)
         code = "do {\n"
         code += self.generate_scoped_function_body(node.body, indent + 1, is_main)
         code += "    " * indent + f"}} while ({condition});\n"
@@ -155,13 +163,13 @@ class MetalStatementMixin:
         code = ""
         if node.if_chain:
             for condition, body in node.if_chain:
-                code += f"if ({self.generate_expression(condition, is_main)}) {{\n"
+                code += f"if ({generate_condition(self, condition, is_main)}) {{\n"
                 code += self.generate_scoped_function_body(body, indent + 1, is_main)
                 code += "    " * indent + "}"
         if node.else_if_chain:
             for condition, body in node.else_if_chain:
                 code += (
-                    f" else if ({self.generate_expression(condition, is_main)}) {{\n"
+                    f" else if ({generate_condition(self, condition, is_main)}) {{\n"
                 )
                 code += self.generate_scoped_function_body(body, indent + 1, is_main)
                 code += "    " * indent + "}"
@@ -189,7 +197,7 @@ class MetalStatementMixin:
                 for index, (condition, body) in enumerate(chain)
             )
         for condition, body, is_constexpr in branches:
-            rendered = self.generate_expression(condition, is_main)
+            rendered = generate_condition(self, condition, is_main)
             if is_constexpr:
                 value = self.evaluate_value_template_constant_expression(
                     self.substitute_local_integral_constant_text(rendered),
@@ -222,7 +230,7 @@ class MetalStatementMixin:
 
     def generate_small_vector_component_read(self, expression, info, is_main=False):
         vector = self.generate_postfix_operand(expression.array, is_main)
-        index = self.generate_expression(expression.index, is_main)
+        index = self.generate_index(expression.index, is_main)
         helper = self.small_vector_index_helper_name(info, "get")
         return f"{helper}({vector}, {index})"
 
@@ -237,7 +245,7 @@ class MetalStatementMixin:
         vector = self.generate_with_structured_buffer_lvalue(
             target.array, lambda: self.generate_postfix_operand(target.array, is_main)
         )
-        return f"{vector}[{self.generate_expression(target.index, is_main)}]"
+        return f"{vector}[{self.generate_index(target.index, is_main)}]"
 
     def generate_small_vector_component_assignment(
         self,
@@ -269,7 +277,7 @@ class MetalStatementMixin:
             return f"{component} {operator} {rendered_value}"
 
         vector = self.generate_postfix_operand(target.array, is_main)
-        index = self.generate_expression(target.index, is_main)
+        index = self.generate_index(target.index, is_main)
         helper = self.small_vector_index_helper_name(
             info,
             operation,
@@ -295,7 +303,7 @@ class MetalStatementMixin:
         if component is not None:
             return f"{component}{operator}" if postfix else f"({operator}{component})"
         vector = self.generate_postfix_operand(target.array, is_main)
-        index = self.generate_expression(target.index, is_main)
+        index = self.generate_index(target.index, is_main)
         helper = self.small_vector_index_helper_name(
             info, operation, computation_type=computation_type
         )
@@ -528,13 +536,17 @@ class MetalStatementMixin:
         ):
             initializer_type = self.expression_metal_type(node.left)
         converted_rhs = None
-        if component_info is None and lhs_info is None:
+        if lhs_info is None:
             converted_rhs = render_aggregate_scalar_conversion(
                 self,
                 (
-                    getattr(node.left, "vtype", None)
-                    if isinstance(node.left, VariableNode)
-                    else None
+                    initializer_type
+                    if component_info is not None
+                    else (
+                        getattr(node.left, "vtype", None)
+                        if isinstance(node.left, VariableNode)
+                        else None
+                    )
                 )
                 or self.expression_metal_type(node.left),
                 node.right,

@@ -833,10 +833,10 @@ def test_vulkan_shader_examples_compute_atomic_const_generics_codegen():
 
     assert "compute main_cs {" in result
     assert "void main(uvec3 global_id @ gl_GlobalInvocationID" in result
-    assert "UBOOut ubo_out @ set(0) @ binding(3)" in result
+    assert "RWStructuredBuffer<UBOOut> ubo_out @ set(0) @ binding(3)" in result
     assert "int lod_count[6];" in result
     # A relaxed device-scope OpAtomicIAdd is CrossGL's atomicAdd.
-    assert "atomicAdd(ubo_out.lod_count[uint(lod_level)], 1);" in result
+    assert "atomicAdd(ubo_out[0].lod_count[uint(lod_level)], 1);" in result
     assert "atomic_i_add" not in result.split("compute main_cs", 1)[1]
 
 
@@ -1433,7 +1433,7 @@ def test_vulkan_shader_examples_oit_block_scoped_use_codegen():
     assert "// use spirv_std::arch::atomic_exchange" in result
     assert "current = imageLoad(head_index_image, coord).x;" in result
     assert "prev_head_idx = current;" in result
-    assert "atomicAdd(geometry_sbo.count, 1)" in result
+    assert "atomicAdd(geometry_sbo[0].count, 1)" in result
 
 
 def test_rust_gpu_image_query_and_fetch_methods_codegen_from_upstream_compiletests():
@@ -1473,7 +1473,7 @@ def test_rust_gpu_image_query_and_fetch_methods_codegen_from_upstream_compiletes
     assert "sampler2D sampled_image @ set(0) @ binding(0)" in result
     assert "image2D storage_image @ set(0) @ binding(1)" in result
     assert "sampler2DMS ms_image @ set(0) @ binding(2)" in result
-    assert "let texel = texelFetch(sampled_image, ivec2(0, 1));" in result
+    assert "let texel = texelFetch(sampled_image, ivec2(0, 1), 0);" in result
     assert "let sampled = texture(sampled_image, sampler_, vec2(0.0, 1.0));" in result
     assert "let stored = imageLoad(storage_image, ivec2(0, 1));" in result
     assert "imageStore(storage_image, uvec2(0, 1), stored);" in result
@@ -1633,7 +1633,7 @@ def test_rust_gpu_vector_splat_codegen_from_image_components_compiletest():
 
     assert "sampler2D image1 @ set(0) @ binding(0)" in result
     # components=1: rust-gpu's fetch returns the f32 texel, CrossGL's texelFetch the vec4 one.
-    assert "float t1 = texelFetch(image1, coords).x;" in result
+    assert "float t1 = texelFetch(image1, coords, 0).x;" in result
     assert "output = vec4(t1);" in result
     assert "::splat" not in result
     crosstl.translator.parse(result)
@@ -1901,7 +1901,7 @@ def test_rust_gpu_arch_kill_codegen_from_spirv_std_docs():
     result = parse_and_generate(code)
 
     assert "fragment main_fs {" in result
-    assert result.count("discard();") == 2
+    assert result.count("discard;") == 2
     assert "spirv_std::arch::kill();" not in result
     assert "kill();" not in result
     crosstl.translator.parse(result)
@@ -5726,7 +5726,7 @@ def test_lifetime_generic_type_arguments_codegen_reparse_from_corpus():
         "File>> created_files;" in result
     )
     assert "Option<MatrixMotionTransform> matrix_motion_transform_from_handle" in result
-    assert "void compute(FunctionDebugContext debug_context)" in result
+    assert "void compute_(FunctionDebugContext debug_context)" in result
     crosstl.translator.parse(result)
 
 
