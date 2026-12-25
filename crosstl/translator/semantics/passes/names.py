@@ -14,6 +14,8 @@ from ..block_parameters import specialize_block_parameters
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
+from ..descriptor_heaps import lower_descriptor_heaps
+from ..device_pointers import write_pointers_as_references
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
@@ -24,7 +26,9 @@ from ..lane_matrices import lower_lane_matrices
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
 from ..metal_half_unpacks import lower_metal_half_unpacks
+from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
+from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
@@ -34,6 +38,7 @@ from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
 from ..subgroup_matrices import lower_subgroup_matrices
 from ..subroutines import lower_subroutines
+from ..switch_scopes import declare_switch_locals_first
 from ..template_assertions import resolve_template_assertions
 from ..tuple_fields import refuse_tuple_fields
 from ..untyped_declarations import type_untyped_declarations
@@ -53,6 +58,7 @@ def run(program, report, entry_point=None) -> None:
     lower_metal_half_unpacks(program, report.target)
     lower_render_target_samples(program, report.target)
     hoist_local_structs(program, report.target)
+    declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
     fill_generic_struct_defaults(program, report.target)
     refuse_endless_generic_structs(program)
@@ -60,11 +66,15 @@ def run(program, report, entry_point=None) -> None:
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
     lower_struct_methods(program, report.target)
+    lower_descriptor_heaps(program, report.target, report.source)
+    write_pointers_as_references(program, report.target, report.source)
+    write_raw_buffer_access_as_references(program, report.target)
     lower_lane_matrices(program, report.target)
     lower_subgroup_matrices(program, report.target)
     specialize_block_parameters(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_rectangle_textures(program, report.target)
+    widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
     distribute_block_matrix_orders(program, report.target)

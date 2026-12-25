@@ -10,6 +10,7 @@ from __future__ import annotations
 from .glsl_buffer_references import finish_buffer_reference_program
 from .glsl_builtin_block_members import omit_implicit_es_builtin_blocks
 from .glsl_builtin_extensions import require_builtin_extensions
+from .glsl_device_memory import declare_device_memory
 from .glsl_es_extensions import require_es_extensions
 from .glsl_fragment_depth_layout import require_conservative_depth_extension
 from .glsl_shadow_lod import require_shadow_lod_extension
@@ -31,7 +32,7 @@ def finish_glsl_program_requirements(codegen, code: str) -> str:
     code = codegen.ensure_glsl_version_supports_generated_layouts(code)
     if getattr(codegen, "glsl_shadow_lod_extension_used", False):
         code = require_shadow_lod_extension(code)
-    code = finish_buffer_reference_program(code)
+    code = finish_buffer_reference_program(declare_device_memory(code))
     code = codegen.ensure_glsl_formatted_image_load_support(code)
     code = codegen.ensure_glsl_precise_support(code)
     code = require_builtin_extensions(

@@ -53,6 +53,7 @@ from .wgsl_pointer_locals import addressable_module_names
 from .wgsl_primitive_index import (
     PRIMITIVE_INDEX_ENABLE_DIRECTIVE,
 )
+from .wgsl_ray_queries import RAY_QUERY_ENABLE_DIRECTIVE
 from .wgsl_read_only_globals import (
     read_only_module_names,
 )
@@ -161,6 +162,7 @@ class WGSLProgramSectionMixin:
         self._builtin_option_specializations = {}
         self._generic_function_specializer = None
         self._uses_primitive_index = False
+        self._uses_ray_queries = False
         self._blends_two_sources = declares_second_source(ast)
         self._uses_clip_distances = False
         self._clip_distance_members = set()
@@ -553,6 +555,7 @@ class WGSLProgramSectionMixin:
             for used, directive in (
                 (self._uses_clip_distances, CLIP_DISTANCES_ENABLE_DIRECTIVE),
                 (self._uses_primitive_index, PRIMITIVE_INDEX_ENABLE_DIRECTIVE),
+                (self._uses_ray_queries, RAY_QUERY_ENABLE_DIRECTIVE),
                 (self._blends_two_sources, DUAL_SOURCE_ENABLE_DIRECTIVE),
             )
             if used
