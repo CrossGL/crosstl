@@ -6264,8 +6264,9 @@ def test_codegen_append_consume_multidimensional_buffer_arrays_roundtrip():
 
     hlsl = TranslatorHLSLCodeGen().generate(parse_crossgl(crossgl))
 
+    # DXC refuses the source: the first array takes every register after u0, u8 included. It moves to its own space.
     assert (
-        "AppendStructuredBuffer<uint> appendQueues[][2] : register(u0, space6);" in hlsl
+        "AppendStructuredBuffer<uint> appendQueues[][2] : register(u0, space7);" in hlsl
     )
     assert "ConsumeStructuredBuffer<uint> consumeQueues[] : register(u8, space6);" in (
         hlsl

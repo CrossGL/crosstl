@@ -1640,7 +1640,7 @@ def test_current_cccl_multiword_integer_spellings_codegen_reparse():
     crossgl = cuda_to_crossgl(source)
 
     assert "u64 triangle_count(i64 clock_cnt, i8 lane)" in crossgl
-    assert "var count: u64 = 1u;" in crossgl
+    assert "var count: u64 = 1ul;" in crossgl
     assert "var delta: i64 = i64(clock_cnt);" in crossgl
     assert "u64(delta)" in crossgl
     assert_crossgl_reparse(crossgl)
@@ -3904,7 +3904,7 @@ def test_current_hip_tests_member_function_pointer_typedef_and_ull_reparse():
     assert ast.structs[1].members == []
     assert "funPtr" not in crossgl
     assert "203277748ull" not in crossgl
-    assert "var expectedIters: array<u64, 2> = {203277748u, 2147483648u};" in crossgl
+    assert "var expectedIters: array<u64, 2> = {203277748ul, 2147483648ul};" in crossgl
     assert_crossgl_reparse(crossgl)
 
 

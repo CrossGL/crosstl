@@ -195,6 +195,15 @@ class SpirvFunctionStructure:
         )
         return declaration, VariableNode("", name)
 
+    def leave_flag(self, label):
+        name = stem = f"leave_{str(label).lstrip('%')}"
+        count = 0
+        while name in self._taken_names:
+            count += 1
+            name = f"{stem}_{count}"
+        self._taken_names.add(name)
+        return VariableNode("bool", name), VariableNode("", name)
+
     def structured_body(self, statements, expressions):
         body = self._structured_body(statements, expressions)
         rename_shadowing_locals(

@@ -16,6 +16,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..semantics.hub_types import type_from_node
 from .stage_utils import function_stage_name
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 
 __all__ = ["lower_workgroup_size_inputs"]
 
@@ -34,7 +35,7 @@ def _entries(program):
     return entries + [
         function
         for function in getattr(program, "functions", None) or []
-        if function_stage_name(function) == "compute"
+        if function_stage_name(function) in WORKGROUP_STAGES
     ]
 
 
