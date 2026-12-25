@@ -495,10 +495,11 @@ class PointerLowering:
         members = self.several.get((id(info.function), name))
         if members is None or place is None:
             return place
-        if place.members and not set(members).issuperset(place.members):
-            # The pointer that this one takes has come to point into more memories since.
-            self._point_at_several(instance, name, (place,))
-        return self._one_of(instance, place, members)
+        shared = self._one_of(instance, place, members)
+        # The variable's first value, or the pointer that this one takes, can have set fewer of them.
+        if not set(_members(place)) <= set(members):
+            raise _OneOfSeveral(info.function, name, {*members, *_members(place)})
+        return shared
 
     def _null(self, place):
         """The null pointer among the pointers to ``place``'s memories."""
