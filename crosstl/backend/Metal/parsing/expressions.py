@@ -177,9 +177,14 @@ class MetalExpressionParsingMixin:
         ):
             self.eat("LPAREN")
             type_name, qualifiers = self.parse_type_specifier()
+            extents = self.parse_abstract_array_pointer()
             self.eat("RPAREN")
             operand = self.parse_unary()
-            return CastNode(type_name, operand, qualifiers=qualifiers)
+            cast = CastNode(type_name, operand, qualifiers=qualifiers)
+            if extents:
+                cast.target_type = f"{type_name}*"
+                cast.array_pointer_extents = extents
+            return cast
         if self.current_token[0] in [
             "PLUS",
             "MINUS",
@@ -260,6 +265,8 @@ class MetalExpressionParsingMixin:
             saw_pointer_suffix = True
             idx += 1
         type_name_evidence = type_name_evidence or saw_pointer_suffix
+        if require_cast_operand and self.is_abstract_array_pointer_at(idx):
+            return True
         if idx >= len(self.tokens) or self.tokens[idx][0] != "RPAREN":
             return False
         if require_cast_operand:
@@ -268,6 +275,23 @@ class MetalExpressionParsingMixin:
                 allow_unary=type_name_evidence,
             )
         return True
+
+    def is_abstract_array_pointer_at(self, idx):
+        """Whether ``(*)[`` starts at ``idx``, as in the cast ``(device float (*)[4])data``."""
+        return [token[0] for token in self.tokens[idx : idx + 4]] == [
+            "LPAREN",
+            "MULTIPLY",
+            "RPAREN",
+            "LBRACKET",
+        ]
+
+    def parse_abstract_array_pointer(self):
+        """The extents of a ``(*)[N]`` in a cast's type, or ``None``."""
+        if not self.is_abstract_array_pointer_at(self.pos):
+            return None
+        for token in ("LPAREN", "MULTIPLY", "RPAREN"):
+            self.eat(token)
+        return self.parse_declarator_array_sizes()
 
     def scoped_type_tail_name_at(self, start, end):
         tail_name = self.tokens[start][1]

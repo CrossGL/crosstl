@@ -16,8 +16,9 @@ declarations the C++ rules make it equal to:
 - a second name of an enumeration is spelled with its first one, since CrossGL aliases name no enumerations;
 - a name for an array type is replaced by the declarator it stands for, ``Weights w[2]`` by ``float w[2][4]`` and
   ``thread Weights& w`` by ``thread float (&w)[4]`` ([dcl.array]), because CrossGL aliases name types without extents.
+  A pointer to it, ``device Weights* w``, is ``device float (*w)[4]``, which :mod:`.array_pointers` lowers.
 
-A use of an array name that has no such spelling, a pointer to it or a template argument, is refused with
+A use of an array name that has no such spelling, a pointer to a pointer to it or a template argument, is refused with
 :class:`MetalArrayAliasUnsupportedError`; dropping the extents would read or write other elements.
 """
 
@@ -68,6 +69,10 @@ _SPECIFIERS = re.compile(
     r"(?:\b(?:const|volatile|constexpr|static|thread|threadgroup|device|constant|mutable)\b\s*)*$"
 )
 _SCOPE = re.compile(r"\s*::")
+# A pointer to an array name that declares a name, or that ends a cast's type.
+_ARRAY_POINTER = re.compile(
+    r"(?P<cv>(?:\s*\b(?:const|volatile)\b)*)\s*\*\s*(?:(?P<name>[A-Za-z_]\w*)(?=\s*[;,)=\[:])(?!\s*\[(?!\[))|(?=\)))"
+)
 _ARRAY_USE = re.compile(
     rf"(?P<cv>(?:\s+(?:const|volatile|thread|threadgroup|device|constant)\b)*)\s*(?P<reference>&\s*)?"
     rf"(?P<name>{_IDENT})\b(?P<extents>{_EXTENTS}*)"
@@ -268,7 +273,11 @@ def _expand_array_names(code: str) -> str:
         start, end, name, element, extents = found
         scope_end = _scope_end(masked, end)
         if re.search(rf"\b{name}\b", masked[end:scope_end]) is None:
-            position = end  # An unused name loses no extents.
+            # An unused name loses no extents, but the parser reads none in an alias declaration.
+            if masked.startswith("using", start):
+                code = f"{code[:start]}{code[end:]}"
+                end = start
+            position = end
             continue
         body = _expand_uses(
             code[end:scope_end], masked[end:scope_end], name, element, extents
@@ -348,6 +357,10 @@ def _expand_uses(code: str, masked: str, name: str, element: str, extents: str) 
 
 def _expand_use(masked: str, match, name: str, element: str, extents: str):
     before = _text_before(masked, match.start())
+    pointer = _ARRAY_POINTER.match(masked, match.end())
+    if pointer is not None and not before.endswith(("::", "<")):
+        text = f"{element}{pointer['cv']} (*{pointer['name'] or ''}){extents}"
+        return text, pointer.end()
     use = _ARRAY_USE.match(masked, match.end())
     following = _character_after(masked, use.end()) if use is not None else ""
     if use is None or following not in tuple(";,)={[:") or before.endswith(("::", "<")):
@@ -370,14 +383,16 @@ def _expand_use(masked: str, match, name: str, element: str, extents: str):
             text += rest[0]
             for piece in rest[1:]:
                 other = _DECLARATOR.match(piece)
-                if other is None or other["indirection"]:
+                if other is None or other["indirection"] and other["extents"]:
                     raise MetalArrayAliasUnsupportedError(
-                        f"Metal input declares a pointer to the array type '{name}' ('{element}{extents}'), "
-                        "which CrossGL has no form for"
+                        f"Metal input declares pointers to the array type '{name}' ('{element}{extents}') in a form "
+                        "CrossGL has no equivalent for"
                     )
-                text += (
-                    f", {declarator(other['name'], other['extents'], None)}"
-                    f"{piece[other.end():]}"
+                named = (
+                    f"({other['indirection'].strip()}{other['name']}){extents}"
+                    if other["indirection"]
+                    else declarator(other["name"], other["extents"], None)
                 )
+                text += f", {named}{piece[other.end():]}"
             end = stop
     return text, end

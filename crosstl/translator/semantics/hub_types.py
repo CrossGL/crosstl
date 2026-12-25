@@ -631,6 +631,14 @@ class TypeScope:
             return INT32.with_lanes(lanes)
         if name in ("asfloat", "intBitsToFloat", "uintBitsToFloat"):
             return FLOAT32.with_lanes(lanes)
+        if name in ("asuint16", "asint16", "asfloat16"):
+            return HubType(name[2], 16, lanes)
+        if name == "doubleBitsToLong":
+            return HubType("i", 64, lanes)
+        if name == "longBitsToDouble":
+            return HubType("f", 64, lanes)
+        if name in ("unpackDouble2x32", "packDouble2x32"):
+            return UINT32.with_lanes(2) if name[0] == "u" else HubType("f", 64)
         if name in _BOOL_RESULT_CALLS:
             return BOOL.with_lanes(lanes) if name.startswith("is") else BOOL
         if name in _FLOAT_RESULT_CALLS:
@@ -712,7 +720,9 @@ def is_pure_callee(name: str) -> bool:
         or name in ("asint", "asuint", "asfloat", "floatBitsToInt", "floatBitsToUint")
         or name in ("intBitsToFloat", "uintBitsToFloat", "dot", "length", "distance")
         or name in _SAME_AS_ARGUMENTS
-        or name in ("ldexp", "ilogb")
+        or name in ("ldexp", "ilogb", "doubleBitsToLong", "longBitsToDouble")
+        or name in ("asuint16", "asint16", "asfloat16")
+        or name in ("packDouble2x32", "unpackDouble2x32")
     )
 
 
