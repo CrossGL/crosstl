@@ -40,6 +40,7 @@ from ..thread_hierarchy import (
     kernel_workgroup_size_attribute,
     normalize_threadgroup_size_option,
 )
+from ..union_initializers import construct_unions_of_statements
 from .crossgl_codegen.declarations import HipDeclarationMixin
 from .crossgl_codegen.expressions import HipExpressionMixin
 from .crossgl_codegen.intrinsics import HipIntrinsicMixin
@@ -143,6 +144,8 @@ class HipToCrossGLConverter(
     IMPORT_REFUSAL_TYPE = HipImportRefused
 
     SOURCE_LANGUAGE_NAME = "HIP"
+    # The qualifiers of a program variable that nothing can set, not even the host.
+    CONSTANT_QUALIFIERS = ("const", "constexpr")
     # Whether a file-scope FP_CONTRACT OFF pragma is in effect (crosstl/backend/no_contraction.py).
     fp_contract_file_scope_off = False
     ERASE_CONCRETE_TYPE_ALIASES = True
@@ -670,6 +673,9 @@ class HipToCrossGLConverter(
         share_switch_declarations(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals_of_statements(ast_node, self.refuse_import)
+        construct_unions_of_statements(
+            ast_node, source_identifier_names(ast_node), self.CONSTANT_QUALIFIERS
+        )
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []

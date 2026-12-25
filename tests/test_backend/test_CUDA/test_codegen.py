@@ -10059,10 +10059,11 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var values: array<i32, 4> = {[2] = 7, [0] = 1};" in result
-        assert "var point: Pair = {.y = 2.0f, .x = 1.0f};" in result
+        assert "var values: array<i32, 4> = i32[4](1, 0, 7, 0);" in result
+        assert "var point: Pair = Pair(1.0f, 2.0f);" in result
         assert (
-            "var points: array<Pair, 2> = " "{[0].y = 2.0f, [1].x = 3.0f};"
+            "var points: array<Pair, 2> = "
+            "Pair[2](Pair(0.0f, 2.0f), Pair(3.0f, 0.0f));"
         ) in result
 
     def test_kernel_pointer_parameters_lower_to_storage_arrays(self):
