@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 
+from ..array_element_buffers import wrap_array_elements
 from ..array_parameters import copy_written_array_parameters
 from ..array_values import hoist_array_constructors
 from ..block_buffers import declare_blocks_as_buffers
@@ -62,6 +63,7 @@ def _lay_out_structures(program, source, target):
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     normalize_spirv_storage_blocks(program, report.source, report.target)
+    wrap_array_elements(program, report.target)
     split_block_increments(program, report.target)
     split_block_tails(program, report.target)
     declare_blocks_as_buffers(program, report.target)
