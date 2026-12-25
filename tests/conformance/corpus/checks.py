@@ -215,7 +215,8 @@ def check_hlsl(path, scratch, stages):
 
 
 # Stages the GLSL generator writes with an extension defined only for SPIR-V generation.
-VULKAN_ONLY_STAGES = RAY_TRACING | {"mesh", "task"}
+# "object" is the name of the task stage in Metal, which translated artifacts keep.
+VULKAN_ONLY_STAGES = RAY_TRACING | {"mesh", "task", "object"}
 
 
 # A buffer reference block, whose pointers GLSL output writes as addresses of device memory.

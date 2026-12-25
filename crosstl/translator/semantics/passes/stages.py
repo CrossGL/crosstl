@@ -40,6 +40,7 @@ from ..inout_stage_parameters import (
 )
 from ..interface_block_instances import declare_interface_block_instances
 from ..memory_pointers import lower_memory_pointers
+from ..mesh_primitive_inputs import mark_primitive_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_simd_group_width import require_metal_simd_group_width
@@ -76,6 +77,7 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_static_members(program, report.target)
     split_webgl_interface_blocks(program, report.target)
+    mark_primitive_inputs(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)
