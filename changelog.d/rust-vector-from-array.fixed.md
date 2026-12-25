@@ -1,0 +1,1 @@
+Rust input now translates `Vec4::from(v.to_array())` and `Vec4::from_array(m.to_cols_array_2d()[0])`, and the same for the other glam vectors and for `from_slice`. The importer used to refuse an array taken from a vector, and one taken from a matrix column unless `from` read it.

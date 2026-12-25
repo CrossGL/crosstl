@@ -7,8 +7,9 @@ CrossGL has no quaternion type: ``Quat`` is the ``vec4`` of its elements, and ``
 keeps the Rust type of a value beside its text, so ``q * r`` and ``q * v`` are the Hamilton product and the rotation,
 not the elementwise products. A structure the program declares under one of glam's names is the program's own.
 
-Arrays and slices are read element by element: ``Vec3::from_array(a)`` is ``vec3(a[0], a[1], a[2])``, for a named
-array, an array literal, or a slice of a buffer.
+Arrays and slices are read element by element: ``Vec3::from_array(a)`` and ``Vec3::from(a)`` are
+``vec3(a[0], a[1], a[2])``, for a named array, an array literal, or a slice of a buffer. An array taken from a vector
+or a matrix column is that vector: ``Vec4::from_array(m.to_cols_array_2d()[0])`` is ``vec4(m[0])``.
 """
 
 from __future__ import annotations
@@ -320,22 +321,13 @@ class RustGlamLibraryMixin:
     def _format_glam_conversion(self, type_name, text, arg_nodes):
         """glam's ``Vec3A::from_vec4(v)``, and ``From`` between a type and its aligned form or its elements' vector."""
         node = _referenced(arg_nodes[0]) if arg_nodes else None
-        if (
-            isinstance(node, ArrayAccessNode)
-            and _VECTOR.match(type_name)
-            and isinstance(node.array, FunctionCallNode)
-            and str(getattr(node.array.name, "member", "")).endswith("_array_2d")
-        ):
-            # ``Vec4::from(m.to_cols_array_2d()[0])`` is a column of the matrix.
-            column = self.format_glam_array_element(node)
-            return column and f"{type_name}({column})"
         source = arg_nodes and self.glam_library_type(
             self.infer_value_type(arg_nodes[0])
         )
         vector = _VECTOR.match(type_name)
         if not source and vector and self._is_array_value(node):
             # ``Vec4::from([x, y, z, w])``
-            return self._format_glam_from_array(type_name, "from_array", node)
+            return self._format_glam_from_array(type_name, "from", node)
         if not source or type_name in _SCALARS:
             return None
         source = _crossgl_type(source)
@@ -509,10 +501,35 @@ class RustGlamLibraryMixin:
             return f"{obj}[{column}][{row}]"
         return f"{obj}[{index} / {matrix[2]}u][{index} % {matrix[2]}u]"
 
+    def _glam_array_vector(self, shape, node):
+        """The vector whose elements the array ``node`` of the shape ``shape`` lists, or ``None``.
+
+        That is ``v`` for ``v.to_array()``, and the column for an element of ``m.to_cols_array_2d()``.
+        """
+        scalar, count, nested = shape
+        if nested or self.infer_value_type(node) != f"[{scalar}; {count}]":
+            return None
+        if isinstance(node, ArrayAccessNode):
+            return self.format_glam_array_element(node)
+        if (
+            isinstance(node, FunctionCallNode)
+            and isinstance(node.name, MemberAccessNode)
+            and node.name.member == "to_array"
+            and self.glam_library_type(self.infer_value_type(node.name.object))
+        ):
+            return self.generate_expression(node.name.object)
+        return None
+
     def _format_glam_from_array(self, type_name, name, node):
-        shape = self._glam_array_shape(name, type_name)
+        shape = self._glam_array_shape(
+            "from_array" if name == "from" else name, type_name
+        )
         if shape is None:
             return None
+        node = _referenced(node)
+        vector = self._glam_array_vector(shape, node)
+        if vector is not None:
+            return f"{_crossgl_type(type_name)}({vector})"
         _, count, nested = shape
         if nested:
             columns = self._glam_array_elements(node, count, texts=False)
@@ -536,8 +553,7 @@ class RustGlamLibraryMixin:
 
     def _glam_array_elements(self, node, count, texts=True):
         """The first ``count`` elements of an array or slice as CrossGL texts, or as nodes, or ``None``."""
-        while isinstance(node, (ReferenceNode, DereferenceNode)):
-            node = node.expression
+        node = _referenced(node)
         if isinstance(node, ArrayNode):
             if node.size is not None or len(node.elements) != count:
                 return None
