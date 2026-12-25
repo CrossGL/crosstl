@@ -30373,13 +30373,12 @@ def _translate_project_impl(
                             crossgl_ast
                         )
                     else:
-                        with (
-                            deferring_undeclared_identifier_refusals() as deferred,
-                            recording_helper_specializations() as helper_specializations,
-                        ):
-                            generated_source = translate(
-                                str(translation_input_path), **translate_kwargs
-                            )
+                        with recording_helper_specializations() as copies:
+                            with deferring_undeclared_identifier_refusals() as deferred:
+                                generated_source = translate(
+                                    str(translation_input_path), **translate_kwargs
+                                )
+                        helper_specializations = copies
                         undeclared_identifier_refusal = next(iter(deferred), None)
                     if not generated_records_finalized:
                         artifact_records, generated_diagnostics = (
