@@ -49,6 +49,10 @@ from .spirv_entry_locations import (
     restore_interface_location_state,
 )
 from .spirv_entry_point_parameters import SpirvEntryPointParameterMixin
+from .spirv_entry_resources import (
+    release_bindings_of_other_entries,
+    scoped_block_members,
+)
 from .spirv_entry_selection import SpirvEntrySelectionMixin
 from .spirv_enums_and_structs import SpirvEnumStructMixin
 from .spirv_exact_lookups import spirv_builtin_call_key
@@ -543,6 +547,7 @@ class VulkanSPIRVCodeGen(
             self.restore_resource_binding_state(
                 self.entry_point_resource_binding_baseline
             )
+            release_bindings_of_other_entries(self, function_node.name)
         entry_interface_locations = (
             interface_location_state(self) if is_entry_point else None
         )
@@ -550,10 +555,8 @@ class VulkanSPIRVCodeGen(
             shadowed_global_state(self, function_node) if is_entry_point else None
         )
         program_cbuffer_members = self.cbuffer_members
-        entry_cbuffer_members = (
-            self.entry_cbuffer_members.get(function_node.name, {})
-            if is_entry_point
-            else {}
+        entry_cbuffer_members = scoped_block_members(
+            self, function_node, is_entry_point
         )
         if entry_cbuffer_members:
             # The members of this kernel's own constant blocks (spirv_entry_resources).
