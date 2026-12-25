@@ -41,7 +41,7 @@ from .storage_blocks import (
 
 __all__ = ["TARGETS", "declare_array_blocks", "declare_blocks_as_buffers"]
 
-TARGETS = frozenset({"mojo", "opencl", "rust"})
+TARGETS = frozenset({"mojo", "opencl", "rust", "webgl"})
 _FLOAT_ATOMIC_TARGETS = frozenset({"opengl", "glsl", "directx", "hlsl"})
 _GLSL = frozenset({"opengl", "glsl"})
 _ATOMICS = frozenset(

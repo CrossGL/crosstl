@@ -49,6 +49,7 @@ from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
 from ..weak_compare_exchange import lower_weak_compare_exchange
+from ..zero_structures import shorten_zero_structures
 
 __all__ = ["run"]
 
@@ -57,6 +58,7 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_numeric_traits(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
+    shorten_zero_structures(program, report.target)
     lower_match_statements(program, report.target)
     drop_unused_templates(program, report.target)
     write_generic_arguments(program, report.target)
