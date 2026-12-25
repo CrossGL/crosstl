@@ -401,3 +401,49 @@ def test_a_call_with_a_member_of_the_template_argument_type_is_no_recursion(tmp_
           compute { layout(local_size_x = 1) in; void main() { int x = pass_on(1, 2u); } }
         }""")
     assert "pass_on(1, 2u)" in crosstl.translate(str(shader), "metal")
+
+
+def test_overloads_with_written_arguments_are_told_apart_by_their_argument_count(
+    tmp_path,
+):
+    """`inputs` is an array of pointers, and both overloads of `row` get the same template arguments."""
+    code = translate(
+        tmp_path,
+        """
+        template <typename U> struct Sum { static constexpr constant U init = U(0); U operator()(U a, U b) { return a + b; } };
+        template <typename T, typename U, typename Op, int R = 4, int W = 4>
+        void row(thread U totals[W], const device T* inputs[W], int blocks) {
+          Op op;
+          for (int i = 0; i < W; i++) totals[i] = Op::init;
+          for (int j = 0; j < W; j++) for (int i = 0; i < R; i++) totals[j] = op(U(inputs[j][i]), totals[j]);
+        }
+        template <typename T, typename U, typename Op, int R = 4, int W = 4>
+        void row(thread U totals[W], const device T* in, const constant size_t& size, int blocks) {
+          const device T* inputs[W];
+          inputs[0] = in;
+          for (int i = 1; i < W; i++) inputs[i] = inputs[i - 1] + size;
+          row<T, U, Op, R, W>(totals, inputs, blocks);
+        }
+        template <typename T, typename U, typename Op>
+        [[kernel]] void looped(const device T* in [[buffer(0)]], device U* out [[buffer(1)]], constant size_t& size [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+          Op op;
+          U total = Op::init;
+          for (int r = 0; r < 3; r++) {
+            U row_total;
+            const device T* row_in = in + r * size;
+            row<T, U, Op, 4, 1>(&row_total, &row_in, 2);
+            total = op(total, row_total);
+          }
+          U totals[4];
+          row<T, U, Op>(totals, in, size, 2);
+          out[i] = total + totals[1];
+        }
+        template [[host_name("a")]] [[kernel]] decltype(looped<float, float, Sum<float>>) looped<float, float, Sum<float>>;
+        """,
+    )
+    assert "row_float_float_Sum_float_4_1(&row_total, &row_in, 2);" in code
+    assert "row_float_float_Sum_float_4_4_1(totals, inputs, blocks);" in code
+    assert (
+        "totals[j] = Sum_float__operator_call(op, float(inputs[j][i]), totals[j]);"
+        in code
+    )

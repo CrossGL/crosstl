@@ -205,7 +205,10 @@ def pending_receiver_struct_names(
                 masked, template.body_start, template.span[1]
             )
         } & functor_names
-        if _makes_receiver_call(masked, template.body_start, template.span[1]):
+        calls_receiver = _makes_receiver_call(
+            masked, template.body_start, template.span[1]
+        )
+        if calls_receiver:
             named.update(primaries.get(template.name, ()))
             named.update(
                 match.group(1)
@@ -213,7 +216,8 @@ def pending_receiver_struct_names(
                     masked, template.span[0], template.span[1]
                 )
             )
-        if named or _calls_member_of_parameter(masked, template):
+        # `Op op; op(a, b)` of a type parameter names no structure here, but the arguments of a call do.
+        if named or calls_receiver or _calls_member_of_parameter(masked, template):
             uses.setdefault(template.name, set()).update(named)
     if not uses:
         return set()

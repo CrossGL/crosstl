@@ -1090,7 +1090,12 @@ class MetalPreprocessor(
                 method = self._template_function_method_signature(template, parameters)
                 bindings = self._bind_template_method_parameters(
                     method,
-                    list(argument_types),
+                    # The type of an argument that deduces nothing rules out no template: `const T* rows[2]` is a
+                    # pointer to pointers, which the inferred type of `rows` does not say.
+                    [
+                        None if position in undeduced_positions else argument_type
+                        for position, argument_type in enumerate(argument_types)
+                    ],
                     explicit_template_arguments=explicit_template_arguments,
                     structs_by_name=context.structs_by_name,
                     argument_type_aliases=context.source_type_aliases,
@@ -3847,7 +3852,10 @@ class MetalPreprocessor(
         known_names = set(by_name)
         known_owners = set(by_owner)
         # A structure whose member functions are not lowered yet calls functions from its own body.
-        member_bodies = structures_that_call(self, code, known_names)
+        # A structure names its own members when it declares them, which is no call.
+        member_bodies = structures_that_call(
+            self, code, known_names - {member.name for member in qualified_functions}
+        )
         visited_structs: Set[str] = set()
         member_type_context: Optional[_MetalReachabilityTypeContext] = None
         reachable: Set[Tuple[int, int]] = set()

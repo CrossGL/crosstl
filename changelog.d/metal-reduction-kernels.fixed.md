@@ -5,3 +5,4 @@
 - A generic structure that holds an instance of itself, which has no finite size, is refused where a program uses it and left out where nothing does. Such a program made a translation run forever.
 - Functions that only a member function of a structure calls can build and call functors, also after an earlier step has moved that member function out. The calls stayed as `next(i)` and were refused.
 - A generic function that passes a member of type `T` on to an overload of its own name is no longer refused as recursive, and an unused function template no longer counts as used because a local variable has its name.
+- A Metal function template called with all its template arguments written is chosen by the number of arguments among overloads, also when the type of an argument is not known.

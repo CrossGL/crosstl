@@ -40,15 +40,18 @@ _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 def dependent_member_call_qualifier(converter: Any, name: Any) -> str | None:
     """The qualifier of the call ``name`` when it names a template parameter of the current generic function.
 
-    For a call of a local object, as in ``Indexer<T> next; ... next(i)``, it is the type of the object.
+    For a call of a local object, as in ``Indexer<T> next; ... next(i)``, it is the type of the object. A library, which
+    has no entry point, carries that call for its includers.
     """
+    function = getattr(converter, "current_function", None)
     qualifier, separator, member = str(name or "").lstrip(":").rpartition("::")
-    if not separator and "<" not in member:
+    if not separator and getattr(converter, "metal_program_has_entry_point", False):
         declared = getattr(converter, "current_variable_types", None) or {}
-        qualifier = str(declared.get(member) or "")
+        parameters = getattr(function, "params", None) or ()
+        if member not in {getattr(item, "name", None) for item in parameters}:
+            qualifier = str(declared.get(member) or "")
     if not qualifier:
         return None
-    function = getattr(converter, "current_function", None)
     parameters = {
         entry[1]
         for entry in getattr(function, "template_parameters", None) or ()
