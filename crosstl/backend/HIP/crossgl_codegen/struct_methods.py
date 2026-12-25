@@ -177,7 +177,12 @@ def lower_hip_struct_methods(program, refuse, builtin=()):
         )
         for statement in statements
     ) or any(
-        _constructors(statement) or _sets_members(statement)
+        _constructors(statement)
+        or _sets_members(statement)
+        or any(
+            getattr(member, "is_conversion_operator", False)
+            for member in getattr(statement, "members", None) or []
+        )
         for statement in statements
         if isinstance(statement, StructNode)
     )
@@ -201,6 +206,13 @@ def lower_hip_struct_methods(program, refuse, builtin=()):
                 and _is_lowerable_member_function(member)
             ]
             statement.constructors = _constructors(statement)
+            statement.conversions = [
+                member
+                for member in statement.members or []
+                if getattr(member, "is_conversion_operator", False)
+                and member.body is not None
+                and _lowers_member_functions(statement)
+            ]
             statement.constructors_kept = _lowers_member_functions(statement)
             statement.function_index = function_count
             records.append(statement)
@@ -217,7 +229,7 @@ def lower_hip_struct_methods(program, refuse, builtin=()):
                     member for member in record.members or [] if id(member) not in made
                 ]
             del record.methods, record.function_index
-            del record.constructors, record.constructors_kept
+            del record.constructors, record.constructors_kept, record.conversions
     if not inserted:
         return
     lowered = []

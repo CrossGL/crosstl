@@ -26,6 +26,7 @@ class _StructMethodSink:
         self.keep = keep
         self.methods = []
         self.constructors = []
+        self.conversions = []
         self.friends = []
 
 
@@ -65,6 +66,7 @@ class CudaStructMethodMixin:
         node.methods = list(sink.methods)
         node.constructors = list(sink.constructors)
         node.constructors_kept = sink.keep
+        node.conversions = list(sink.conversions)
         node.friends = list(sink.friends)
         return node
 
@@ -134,6 +136,43 @@ class CudaStructMethodMixin:
         sink.constructors.append(function)
         return True
 
+    def parse_conversion_function(self, sink):
+        """Keep the conversion function at the current token, ``operator float() const``; return whether there is one."""
+        start = self.current_index
+        qualifiers = []
+        while (
+            self.current_token[0] in self.FUNCTION_SPECIFIER_TOKENS
+            or self.is_function_identifier_specifier()
+            or self.current_token[1] == "explicit"
+        ):
+            if self.current_token[0] in self.FUNCTION_ATTRIBUTE_TOKENS:
+                self.parse_function_attribute()
+            else:
+                qualifiers.append(self.current_token[1])
+                self.eat(self.current_token[0])
+        if self.current_token[1] == "operator" and (
+            self.operator_function_name_end_index_at(self.current_index) is None
+        ):
+            try:
+                self.eat(self.current_token[0])
+                target = self.parse_type()
+                self.eat("LPAREN")
+                self.eat("RPAREN")
+                is_const = self.current_token[0] == "CONST"
+                self.skip_post_function_qualifiers()
+                body = self.parse_block()
+            except CudaSyntaxError:
+                self.move_to_token(start)
+                return False
+            name = f"operator {target}"
+            function = FunctionNode(target, name, [], body, qualifiers, [])
+            function.struct_method_owner = str(sink.owner)
+            function.struct_method_is_const = is_const
+            sink.conversions.append(function)
+            return True
+        self.move_to_token(start)
+        return False
+
     def parse_member_initializers(self):
         """``: a(x), b{y}`` as ``[("a", [x]), ("b", [y])]``."""
         initializers = []
@@ -160,7 +199,9 @@ class CudaStructMethodMixin:
         """Keep the member function at the current token when it can be lowered; otherwise skip it."""
         sink = self.struct_method_sinks[-1] if self.struct_method_sinks else None
         owner = sink.owner if sink is not None else None
-        if sink is not None and self.parse_struct_constructor(sink):
+        if sink is not None and (
+            self.parse_struct_constructor(sink) or self.parse_conversion_function(sink)
+        ):
             return
         name, plain, is_const = self.struct_method_signature_at(
             self.current_index, owner

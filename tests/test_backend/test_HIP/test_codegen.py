@@ -18612,15 +18612,6 @@ class TestHipCodeGen:
                 "record method call",
             ),
             (
-                "custom-conversion-operator",
-                "class State { public: int value; explicit operator int() const "
-                "{ return value+3; } };",
-                "",
-                "State state; state.value=input[0]; "
-                "output[0]=static_cast<int>(state);",
-                "conversion operator",
-            ),
-            (
                 "base-slicing-parameter",
                 "class Base { public: int value; }; "
                 "class Derived : public Base { public: int extra; };",
@@ -18726,7 +18717,7 @@ class TestHipCodeGen:
                     "Flag flag; flag.value=input[0]; if (flag) { output[0]=1; } "
                     "else { output[0]=0; }",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "contextual-bool-while",
@@ -18737,7 +18728,7 @@ class TestHipCodeGen:
                     "Flag flag; flag.value=input[0]; while (flag) { output[0]=1; "
                     "break; }",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "contextual-bool-for",
@@ -18748,7 +18739,7 @@ class TestHipCodeGen:
                     "Flag flag; flag.value=input[0]; for (; flag; ) { output[0]=1; "
                     "break; }",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "contextual-bool-do-while",
@@ -18759,7 +18750,7 @@ class TestHipCodeGen:
                     "Flag flag; flag.value=input[0]; do { output[0]=flag.value; "
                     "flag.value=0; } while (flag);",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "contextual-bool-ternary",
@@ -18770,7 +18761,7 @@ class TestHipCodeGen:
                     "Flag flag; flag.value=input[0]; "
                     "output[0]=flag ? input[1] : input[2];",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "integral-switch",
@@ -18781,7 +18772,7 @@ class TestHipCodeGen:
                     "Index index; index.value=input[0]; switch (index) { case 1: "
                     "output[0]=7; break; default: output[0]=9; }",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "integral-array-index",
@@ -18792,7 +18783,7 @@ class TestHipCodeGen:
                     "int values[2]={input[0],input[1]}; Index index; "
                     "index.value=input[2]; output[0]=values[index];",
                 ),
-                "conversion operator",
+                None,
             ),
             (
                 "free-plus",
@@ -19084,6 +19075,45 @@ class TestHipCodeGen:
                 ),
                 None,
             ),
+            (
+                "custom-conversion-operator",
+                hip_record_probe_source(
+                    "class State { public: int value; explicit operator int() const "
+                    "{ return value+3; } };",
+                    "",
+                    "State state; state.value=input[0]; "
+                    "output[0]=static_cast<int>(state);",
+                ),
+                None,
+            ),
+            (
+                "implicit-conversion-variable",
+                (
+                    "class State { public: int value; operator int() const "
+                    "{ return value+1; } }; __global__ void probe(int* output) "
+                    "{ State state; state.value=1; int value=state; output[0]=value; }"
+                ),
+                None,
+            ),
+            (
+                "implicit-conversion-binary",
+                (
+                    "class State { public: int value; operator int() const "
+                    "{ return value+1; } }; __global__ void probe(int* output) "
+                    "{ State state; state.value=1; output[0]=state+1; }"
+                ),
+                None,
+            ),
+            (
+                "implicit-conversion-return",
+                (
+                    "class State { public: int value; operator int() const "
+                    "{ return value+1; } }; int consume(State state) { return state; } "
+                    "__global__ void probe(int* output) { State state; state.value=1; "
+                    "output[0]=consume(state); }"
+                ),
+                None,
+            ),
         ],
     )
     def test_native_valid_record_operator_and_layout_semantics(
@@ -19197,28 +19227,6 @@ class TestHipCodeGen:
                 "__global__ void probe(int* output) { State state; "
                 "state.value=1; output[0]=state.value; }",
                 "destructor",
-            ),
-            (
-                "implicit-conversion-variable",
-                "class State { public: int value; operator int() const "
-                "{ return value+1; } }; __global__ void probe(int* output) "
-                "{ State state; state.value=1; int value=state; output[0]=value; }",
-                "conversion operator",
-            ),
-            (
-                "implicit-conversion-binary",
-                "class State { public: int value; operator int() const "
-                "{ return value+1; } }; __global__ void probe(int* output) "
-                "{ State state; state.value=1; output[0]=state+1; }",
-                "conversion operator",
-            ),
-            (
-                "implicit-conversion-return",
-                "class State { public: int value; operator int() const "
-                "{ return value+1; } }; int consume(State state) { return state; } "
-                "__global__ void probe(int* output) { State state; state.value=1; "
-                "output[0]=consume(state); }",
-                "conversion operator",
             ),
             (
                 "derived-return",

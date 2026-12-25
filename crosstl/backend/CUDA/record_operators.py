@@ -43,6 +43,7 @@ from ..common_ast import (
     InitializerListNode,
     MemberAccessNode,
     ReturnNode,
+    SwitchNode,
     TernaryOpNode,
     UnaryOpNode,
     VariableNode,
@@ -112,6 +113,23 @@ _STATEMENTS = frozenset(
         "update",
     }
 )
+_SCALARS = frozenset(
+    {
+        *(
+            "bool",
+            "char",
+            "short",
+            "int",
+            "long",
+            "float",
+            "double",
+            "half",
+            "unsigned",
+        ),
+        *("int8_t", "int16_t", "int32_t", "int64_t", "size_t"),
+        *("uint8_t", "uint16_t", "uint32_t", "uint64_t"),
+    }
+)
 _MAX_ARRAY = 64
 _DEPTH = 16
 
@@ -144,7 +162,9 @@ def lower_record_operators(
     named = (
         named
         or any(
-            getattr(struct, "constructors", None) or getattr(struct, "methods", None)
+            getattr(struct, "constructors", None)
+            or getattr(struct, "methods", None)
+            or getattr(struct, "conversions", None)
             for struct in structs
         )
         or any(
@@ -225,8 +245,10 @@ class _Operators:
                 function.name = name
             else:
                 function.struct_method_free_name = name
-                if getattr(function, "struct_constructor", False):
-                    # ``V(...)`` stays the name of the aggregate initialization.
+                if getattr(function, "struct_constructor", False) or any(
+                    item is function for item in self.conversions(owner)
+                ):
+                    # Neither is a method that the program names. ``V(...)`` stays an aggregate initialization.
                     function.name = name
                     self.types.records[owner].methods = [
                         *(getattr(self.types.records[owner], "methods", None) or []),
@@ -295,6 +317,9 @@ class _Operators:
         return self.statement(body)
 
     def statement(self, node):
+        if isinstance(node, tuple) and len(node) == 2:
+            # The condition and the body of an ``else if``.
+            return self.condition(node[0]), self.statement_list(node[1])
         if isinstance(node, (list, tuple)):
             return type(node)(self.statement(item) for item in node)
         if not hasattr(node, "__dict__"):
@@ -312,9 +337,16 @@ class _Operators:
         for field, value in list(vars(node).items()):
             if field in _STATEMENTS:
                 setattr(node, field, self.statement_list(value))
+            elif field == "condition":
+                node.condition = self.condition(value)
             elif isinstance(value, (list, tuple)) or hasattr(value, "__dict__"):
                 setattr(node, field, self.expression(value))
+            if isinstance(node, SwitchNode) and field == "expression":
+                node.expression = self.as_value(node.expression, "int")
         return node
+
+    def condition(self, value):
+        return self.as_value(self.expression(value), "bool")
 
     def declaration(self, node):
         value = getattr(node, "value", None)
@@ -324,6 +356,8 @@ class _Operators:
             if reference and "const" not in str(node.vtype).split():
                 self.check_written(value)
         self.check_base(str(node.vtype), value)
+        if not reference:
+            value = self.as_value(value, str(node.vtype))
         if not reference and "extern" not in (getattr(node, "qualifiers", None) or []):
             value = self.initial_value(str(node.vtype), value)
         node.value = value
@@ -334,7 +368,52 @@ class _Operators:
         reference = _returns_reference(self.caller)
         value = self.expression(value, written=reference)
         self.check_base(str(self.caller.return_type), value)
-        return value if reference else self.converted(self.caller.return_type, value)
+        if reference:
+            return value
+        return self.converted(
+            self.caller.return_type, self.as_value(value, self.caller.return_type)
+        )
+
+    # Conversion functions --------------------------------------------------------------------------------------------
+    def conversions(self, record):
+        """The conversion functions of the structure ``record``, ``operator float()``."""
+        struct = self.types.records.get(record or "")
+        return getattr(struct, "conversions", None) or []
+
+    def as_value(self, value, wanted=None):
+        """``value``, an object, as the ``wanted`` type through one of its conversion functions; other values as is."""
+        if value is None or isinstance(value, InitializerListNode):
+            return value
+        record = self.types.record_of(self.types.type_of(value, self.scope))
+        functions = self.conversions(record)
+        if not functions:
+            return value
+        target = None if wanted is None else self.types.resolved(type_words(wanted))
+        if self.types.record_of(target) == record:
+            return value
+        if target is not None and self.types.record_of(target) is not None:
+            functions = [
+                item
+                for item in functions
+                if self.types.resolved(type_words(item.return_type)) == target
+            ]
+            if not functions:
+                return value
+        exact = [
+            item
+            for item in functions
+            if self.types.resolved(type_words(item.return_type)) == target
+        ]
+        chosen = exact or functions
+        if len(chosen) != 1:
+            self.refuse(
+                f"converts a '{record}' to a value, for which several conversion functions fit"
+            )
+            return value
+        name = re.sub(r"\W+", "_", type_words(chosen[0].return_type)).strip("_")
+        return self.called_with(
+            _Candidate(chosen[0], record), f"as_{name}", [value], False
+        )
 
     # Constructors ----------------------------------------------------------------------------------------------------
     def initial_value(self, vtype, value):
@@ -639,13 +718,18 @@ class _Operators:
             return node
         for field, value in list(vars(node).items()):
             if not (isinstance(value, (list, tuple)) or hasattr(value, "__dict__")):
+                if field == "condition":
+                    node.condition = self.as_value(value, "bool")
                 continue
             if isinstance(node, FunctionCallNode) and field == "name":
                 if isinstance(value, MemberAccessNode):
                     value.object = self.expression(value.object, written)
                     continue
             place = field in ("array", "object", "operand") and (written or steps)
-            setattr(node, field, self.expression(value, written=place))
+            value = self.expression(value, written=place)
+            if field == "condition":
+                value = self.as_value(value, "bool")
+            setattr(node, field, value)
         if isinstance(node, BinaryOpNode):
             return self.operator(
                 node, node.op, _BINARY, [node.left, node.right], unread
@@ -660,11 +744,13 @@ class _Operators:
             return result
         if isinstance(node, ArrayAccessNode):
             if self.types.record_of(self.types.type_of(node.array, self.scope)) is None:
+                node.index = self.as_value(node.index, "int")
                 return node
             return self.operator(
                 node, "[]", {"[]": "element"}, [node.array, node.index], unread
             )
         if isinstance(node, CastNode):
+            node.expression = self.as_value(node.expression, node.target_type)
             return (
                 self.converted(node.target_type, node.expression)
                 if (self.constructors(node.target_type) is not None)
@@ -682,6 +768,7 @@ class _Operators:
         if operator == "=":
             if self.types.record_of(left) is None:
                 self.check_written(node.left)
+                node.right = self.as_value(node.right, left)
                 return node
             chosen = self.candidate("operator=", [node.left, node.right])
             if chosen is None:
@@ -710,6 +797,8 @@ class _Operators:
             return node
         source = f"operator{operator.replace('post', '')}"
         chosen = self.candidate(source, operands)
+        if chosen is None and self.convert_operands(node, records):
+            return node
         if chosen is None:
             if any(records) and None not in given:
                 record = next(item for item in records if item)
@@ -721,6 +810,17 @@ class _Operators:
         if not any(records) and _is_componentwise(chosen.function, operator):
             return node
         return self.called_with(chosen, names[operator], operands, unread)
+
+    def convert_operands(self, node, records):
+        """Make values of the operands of ``node`` that are objects; return whether each has a conversion function."""
+        if not any(records) or not all(
+            self.conversions(record) for record in records if record
+        ):
+            return False
+        for field in ("left", "right", "operand"):
+            if hasattr(node, field):
+                setattr(node, field, self.as_value(getattr(node, field)))
+        return isinstance(node, (BinaryOpNode, UnaryOpNode, AssignmentNode))
 
     def candidate(self, name, operands):
         """The function ``name`` that takes ``operands``, a member function of the first one or a free function."""
@@ -754,7 +854,10 @@ class _Operators:
         function, owner = chosen.function, chosen.owner
         first = [operands[0]] if owner is not None else []
         operands = first + [
-            self.converted(parameter_type(parameter), operand)
+            self.converted(
+                parameter_type(parameter),
+                self.as_value(operand, parameter_type(parameter)),
+            )
             for parameter, operand in zip(function.params or [], operands[len(first) :])
         ]
         if _returns_reference(function):
@@ -824,8 +927,17 @@ class _Operators:
                 if not unread:
                     self.read.add(id(functions[0]))
             if len(functions) == 1:
-                for parameter, argument in zip(functions[0].params or [], arguments):
-                    self.check_base(parameter_type(parameter), argument)
+                for index, parameter in enumerate(functions[0].params or []):
+                    self.check_base(parameter_type(parameter), arguments[index])
+                    if "*" not in parameter_type(parameter):
+                        node.args[index] = self.as_value(
+                            arguments[index], parameter_type(parameter)
+                        )
+            elif callee not in self.free and self.types.record_of(callee) is None:
+                # A cast such as ``float(x)``, or a function of the CUDA library.
+                node.args = [
+                    self.as_value(item, self.cast_type(callee)) for item in arguments
+                ]
             return node
         if not isinstance(callee, MemberAccessNode):
             return node
@@ -848,6 +960,10 @@ class _Operators:
                 self.enqueue_methods(owner, member)
             return node
         return self.method_call(node, record, member, receiver, arguments, unread)
+
+    def cast_type(self, name):
+        """The type that the call ``name(x)`` converts to, or ``None`` for a function."""
+        return name if name in _SCALARS else None
 
     def enqueue_methods(self, owner, name):
         for method in self.types.methods.get(owner, []):

@@ -532,7 +532,19 @@ class HipRecordMixin:
         )
         marker.is_conversion_operator = True
         marker.conversion_target_type = target_type
-        self.skip_unsupported_struct_member()
+        start = self.pos
+        try:
+            self.consume("LPAREN")
+            self.consume("RPAREN")
+            self.skip_newlines()
+            self.skip_post_function_qualifiers()
+            marker.struct_method_is_const = self.post_function_const
+            marker.body = self.parse_block()
+        except HipSyntaxError:
+            marker.body = None
+            self.pos = start
+            self.current_token = self.tokens[self.pos]
+            self.skip_unsupported_struct_member()
         return marker
 
     def parse_struct_member(self):

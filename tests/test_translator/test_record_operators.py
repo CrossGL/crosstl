@@ -272,3 +272,56 @@ def test_a_program_without_structures_is_left_alone():
 
     assert lower_record_operators(Program(), pytest.fail) is False
     assert best_overload(RecordTypes(Program()), [], []) is None
+
+
+CONVERSIONS = """
+struct Q { short raw; __device__ Q(float f) : raw((short)(f * 16)) {} __device__ operator float() const { return raw / 16.0f; } };
+struct Flag { int v; __device__ explicit operator bool() const { return v > 2; } };
+struct Ix { int v; __device__ operator int() const { return v & 1; } };
+__device__ float half_of(float x) { return x * 0.5f; }
+__device__ float back(Q q) { return q; }
+__global__ void k(const int* input, int* output) {
+  Q q(2.5f); Flag f{input[0]}; Ix ix{input[1]}; float z = q; int a = 0;
+  if (f) a += 1; for (int j = 0; j < 3 && f; ++j) a += 10; a += f ? 100 : 0; if (!f) a = -1; else if (ix) a += 1000;
+  switch (ix) { case 1: a += 10000; break; default: a = 0; }
+  output[0] = a; int t[2] = {4, 6}; z += q; z = z + q * 2.0f; z = fmaxf(q, z) + half_of(q) + back(q) + (float)q + float(q); z *= q;
+  output[1] = (int)(z * 4) + t[ix];
+}
+"""
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan", "wgsl", "rust"])
+def test_objects_convert_where_a_value_is_needed(tmp_path, target, suffix):
+    """The values are those of g++ for the same functions."""
+    for given, expected in (
+        ([3, 5], [11131, 193]),
+        ([1, 3], [9999, 193]),
+        ([2, 4], [0, 191]),
+    ):
+        buffers = [("i", given), ("i", [0, 0])]
+        written = kernel_values(
+            tmp_path, CONVERSIONS, target, buffers, 1, suffix=f".{suffix}"
+        )
+        assert written[1] == expected
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip", "opencl", "mojo", "slang", "metal"])
+def test_conversion_functions_compile(tmp_path, target):
+    code = translate(tmp_path, CONVERSIONS, target)
+    if validators.available(target):
+        verdict = validators.validate(target, code, "compute")
+        assert verdict.accepted, verdict.log
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+def test_an_ambiguous_conversion_is_refused(tmp_path, suffix):
+    records = (
+        "struct V { int x; operator int() const { return x; } "
+        "operator float() const { return x; } };"
+    )
+    source = SOURCE.format(
+        records=records, function="", body="V v{1}; output[0] = v * 2.0;"
+    )
+    with pytest.raises(ValueError, match="several conversion functions|conversion"):
+        translate(tmp_path, source, "cgl", suffix)
