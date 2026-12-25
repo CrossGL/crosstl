@@ -1,0 +1,348 @@
+"""Invocations that return before a workgroup barrier reach it in every target that needs them to."""
+
+import re
+import shutil
+import struct
+import subprocess
+
+import pytest
+
+import crosstl
+from tests.conformance.runtimes import provision
+from tools.coverage import execution, lowering, tint
+
+TARGETS = ("directx", "opengl", "vulkan", "wgsl", "slang", "rust", "opencl")
+FLAG = "still_running"
+
+KERNEL = """
+shader Exits {
+    struct Params { uint count; uint rounds; uint mode; uint pad; };
+    @binding(0) StructuredBuffer<float> values;
+    @binding(1) ConstantBuffer<Params> params;
+    @binding(2) RWStructuredBuffer<float> results;
+    shared float lanes[8];
+    %(functions)s
+    compute {
+        layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
+        void main() {
+            uint id = gl_GlobalInvocationID.x;
+            uint lane = gl_LocalInvocationID.x;
+            %(body)s
+        }
+    }
+}
+"""
+
+
+def _translate(tmp_path, body, target, functions=""):
+    path = tmp_path / "exits.cgl"
+    path.write_text(KERNEL % {"body": body, "functions": functions})
+    return crosstl.translate(str(path), backend=target, format_output=False)
+
+
+def _lines(code):
+    return [" ".join(line.split()) for line in code.splitlines()]
+
+
+def _between(code, first, last):
+    lines = _lines(code)
+    start = lines.index(first)
+    return lines[start : lines.index(last, start) + 1]
+
+
+SMOOTH = """
+lanes[lane] = 0.0;
+if (id >= params.count) {
+    return;
+}
+float value = values[id];
+lanes[lane] = value;
+barrier();
+uint steps = params.rounds * 2u;
+for (uint step = 0u; step < steps; ++step) {
+    if (step == 5u) {
+        break;
+    }
+    float next = lanes[(lane + 1u) % 8u];
+    if (next > 40.0) {
+        results[id] = 0.0 - next;
+        return;
+    }
+    barrier();
+    value += next;
+    lanes[lane] = value;
+    barrier();
+}
+if (lane == 0u) {
+    value += 0.5;
+}
+results[id] = value;
+"""
+
+
+def test_an_early_return_clears_a_flag_and_the_barriers_stay_outside(tmp_path):
+    code = _translate(tmp_path, SMOOTH, "directx")
+    assert _between(code, "bool still_running = !(id >= params.count);", "}") == [
+        "bool still_running = !(id >= params.count);",
+        "float value = 0.0;",
+        "if (still_running) {",
+        "value = values[id];",
+        "lanes[lane] = value;",
+        "}",
+    ]
+    loop = _between(
+        code, "for (uint step = 0u; (step < steps); ++step) {", "value += next;"
+    )
+    assert loop == [
+        "for (uint step = 0u; (step < steps); ++step) {",
+        "if (step == 5u) {",
+        "break;",
+        "}",
+        "float next = 0.0;",
+        "if (still_running) {",
+        "next = lanes[((lane + 1u) % 8u)];",
+        "if (next > 40.0) {",
+        "results[id] = (0.0 - next);",
+        "still_running = false;",
+        "}",
+        "}",
+        "GroupMemoryBarrierWithGroupSync();",
+        "if (still_running) {",
+        "value += next;",
+    ]
+    # After the last barrier the invocations that left leave for good, and the source goes on as it was.
+    tail = _lines(code)[_lines(code).index("if (!still_running) {") :]
+    assert tail[:6] == [
+        "if (!still_running) {",
+        "return;",
+        "}",
+        "if (lane == 0u) {",
+        "value += 0.5;",
+        "}",
+    ]
+
+
+METAL = """#include <metal_stdlib>
+using namespace metal;
+kernel void halve(device float* values [[buffer(0)]], constant uint& count [[buffer(1)]],
+                  uint id [[thread_position_in_grid]]) {
+    if (id >= count) return;
+    values[id] *= 0.5f;
+    threadgroup_barrier(mem_flags::mem_device);
+    values[id] += values[0];
+}
+"""
+OPENCL = """
+__kernel void halve(__global float* values, __constant uint* count) {
+    size_t id = get_global_id(0);
+    if (id >= count[0]) return;
+    values[id] *= 0.5f;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    values[id] += values[0];
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "target, guarded",
+    [
+        *((target, True) for target in TARGETS),
+        # Their barrier waits for the threads that have not returned.
+        *((target, False) for target in ("metal", "cuda", "hip")),
+    ],
+)
+def test_the_targets_whose_barrier_needs_every_invocation(tmp_path, target, guarded):
+    # OpenCL C output takes no kernel parameters yet, which its own reader turns into resources.
+    name, source = (
+        ("halve.cl", OPENCL) if target == "opencl" else ("halve.metal", METAL)
+    )
+    path = tmp_path / name
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert (FLAG in code) == guarded, code
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Every invocation of the workgroup leaves, or none does.
+        "if (params.count == 0u) { return; } barrier(); results[id] = lanes[0];",
+        "uint group = gl_WorkGroupID.x; if (group > params.count) { return; } barrier(); results[id] = 1.0;",
+        # No barrier follows the return.
+        "lanes[lane] = 1.0; barrier(); if (id >= params.count) { return; } results[id] = lanes[0];",
+        # The barrier's own condition or loop differs between the invocations: nothing can be shown.
+        "if (lane == 1u) { return; } if (values[id] > 1.0) { barrier(); } results[id] = 1.0;",
+        "if (lane == 1u) { return; } for (uint i = 0u; i < lane; ++i) { barrier(); } results[id] = 1.0;",
+        # A workgroup that left as a whole would never leave this loop when `rounds` is 0.
+        "if (lane >= params.rounds) { return; } for (uint i = 0u; i < 9u; i += params.rounds) { barrier(); }",
+        # Software subgroups converge such exits themselves.
+        "if (lane == 1u) { return; } barrier(); results[id] = WaveActiveSum(values[id]);",
+    ],
+    ids=(
+        "uniform-parameter uniform-group after-the-barrier varying-branch varying-loop endless-loop subgroup"
+    ).split(),
+)
+def test_other_returns_stay(tmp_path, body):
+    assert FLAG not in _translate(tmp_path, body, "wgsl")
+
+
+def test_values_that_later_statements_read_are_declared_before_the_guard(tmp_path):
+    body = """
+    if (lane > 4u) { lanes[lane] = -1.0; return; }
+    const float scale = values[id] * 2.0;
+    vec3 point = vec3(scale, 1.0, 2.0);
+    float pair[2] = {scale, 3.0};
+    float unused = scale + 1.0;
+    lanes[lane] = unused;
+    barrier();
+    results[id] = point.x + pair[lane & 1u] + scale;
+    """
+    code = _translate(tmp_path, body, "opengl")
+    assert _between(code, "float scale = 0.0;", "barrier();") == [
+        "float scale = 0.0;",
+        "vec3 point = vec3(0.0);",
+        "float pair[2];",
+        "if (still_running) {",
+        "scale = (values[id] * 2.0);",
+        "point = vec3(scale, 1.0, 2.0);",
+        "pair[0] = scale;",
+        "pair[1] = 3.0;",
+        "float unused = (scale + 1.0);",
+        "lanes[lane] = unused;",
+        "}",
+        "barrier();",
+    ]
+
+
+PASSES = """
+void pass_once(uint lane, float value) {
+    lanes[lane] = value;
+    barrier();
+}
+void pass_all(uint lane, inout float value, uint rounds) {
+    for (uint i = 0u; i < rounds; ++i) {
+        pass_once(lane, value);
+        value += lanes[(lane + 1u) % 8u];
+        barrier();
+    }
+}
+"""
+CALLS = """
+if (lane == 2u) { return; }
+float value = values[id];
+pass_all(lane, value, params.rounds);
+results[id] = value;
+"""
+
+
+def test_functions_with_barriers_are_told_which_invocations_still_run(tmp_path):
+    code = _translate(tmp_path, CALLS, "wgsl", PASSES)
+    lines = _lines(code)
+    assert "fn pass_once_in_step(lane: u32, value: f32, still_running: bool) {" in lines
+    assert "pass_once_in_step(lane, (*value), still_running);" in lines
+    call = "pass_all_in_step(lane, &value, _params_block.params.rounds, still_running);"
+    assert call in lines
+    # The functions they copy have no calls left.
+    assert "fn pass_all(" not in code and "fn pass_once(" not in code
+
+
+@pytest.mark.parametrize(
+    "body, functions", [(SMOOTH, ""), (CALLS, PASSES)], ids=["exits", "calls"]
+)
+def test_tint_accepts_the_barriers(tmp_path, body, functions):
+    """Tint refuses a module whose barrier not every invocation can be shown to reach (WGSL section 15.2)."""
+    command = tint.command()
+    if not command:
+        pytest.skip("Node.js or the webgpu package is not installed")
+    module = tmp_path / "exits.wgsl"
+    module.write_text(_translate(tmp_path, body, "wgsl", functions))
+    ran = subprocess.run([*command, str(module)], capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
+@pytest.mark.parametrize("target", ("vulkan", "wgsl"))
+def test_a_function_nothing_calls_may_hold_a_barrier(tmp_path, target):
+    code = _translate(tmp_path, "results[id] = 1.0;", target, PASSES)
+    assert "Barrier" in code
+
+
+def _expected(values, count, rounds, groups):
+    """What ``SMOOTH`` computes when a barrier waits for the invocations that still run."""
+    results = [-7.0] * len(values)
+    for group in range(groups):
+        ids = [group * 8 + lane for lane in range(8)]
+        running = [index < count for index in ids]
+        value = [values[index] if on else 0.0 for index, on in zip(ids, running)]
+        lanes = list(value)
+        for _ in range(min(rounds * 2, 5)):
+            following = [lanes[(lane + 1) % 8] for lane in range(8)]
+            for lane in range(8):
+                if running[lane] and following[lane] > 40.0:
+                    results[ids[lane]] = -following[lane]
+                    running[lane] = False
+            for lane in range(8):
+                if running[lane]:
+                    value[lane] += following[lane]
+                    lanes[lane] = value[lane]
+        for lane in range(8):
+            if running[lane]:
+                results[ids[lane]] = value[lane] + (0.5 if lane == 0 else 0.0)
+    return results
+
+
+def _vulkan_runtime():
+    for runtime in ("vulkan-lavapipe", "vulkan-moltenvk"):
+        provisioned = provision(runtime)
+        if provisioned.available and provisioned.mode == "host":
+            env = dict(provisioned.env)
+            if env.get("CROSSTL_CONFORMANCE_VKRUN"):
+                return env
+    return None
+
+
+LANGUAGES = {"directx": "hlsl", "opengl": "glsl", "wgsl": "wgsl", "vulkan": None}
+
+
+@pytest.mark.parametrize("target", LANGUAGES)
+def test_the_invocations_that_stay_compute_what_they_did(tmp_path, target):
+    language = LANGUAGES[target]
+    if not shutil.which("spirv-as") or language and not lowering.can_lower(language):
+        pytest.skip(f"the {target} compiler or spirv-as is not installed")
+    env = _vulkan_runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    assembly = _translate(tmp_path, SMOOTH, target)
+    if language:
+        assembly = execution.as_spirv(language, assembly)
+    source, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
+    source.write_text(assembly)
+    # An assembled module takes the version it was disassembled from: 1.6 has rules that 1.3 does not.
+    version = re.search(r"; Version: 1\.(\d)", assembly)
+    recent = version is not None and int(version[1]) > 3
+    environment = "vulkan1.3" if recent else "vulkan1.1"
+    subprocess.run(
+        ["spirv-as", "--target-env", environment, str(source), "-o", str(binary)],
+        check=True,
+    )
+    entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly).group(1)
+    values = [float((index * 7) % 5) for index in range(24)]
+    files = [tmp_path / f"buffer{index}.bin" for index in range(3)]
+    for count, rounds in ((24, 2), (13, 2), (21, 4), (3, 1), (0, 3)):
+        files[0].write_bytes(struct.pack("<24f", *values))
+        files[1].write_bytes(struct.pack("<4I", count, rounds, 0, 0))
+        files[2].write_bytes(struct.pack("<24f", *[-7.0] * 24))
+        kinds = ("in", "uniform", "inout")
+        ran = subprocess.run(
+            [
+                env["CROSSTL_CONFORMANCE_VKRUN"],
+                *(str(binary), entry, "3", "1", "1"),
+                *(f"{i}:{kind}:{files[i]}" for i, kind in enumerate(kinds)),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+        )
+        assert ran.stdout.startswith("ok"), ran.stdout + ran.stderr
+        results = list(struct.unpack("<24f", files[2].read_bytes()))
+        assert results == _expected(values, count, rounds, 3), (count, rounds)
