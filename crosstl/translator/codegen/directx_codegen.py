@@ -43,6 +43,7 @@ from ..cooperative_matrix import get_cooperative_matrix_fragment_mapping
 from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.constant_buffers import constant_buffer_element
+from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
 from ..semantics.hub_types import iter_functions
 from ..semantics.rewrite import pure_user_function_names
@@ -5726,6 +5727,9 @@ class HLSLCodeGen(
     def expression_result_type(self, expr):
         if expr is None:
             return None
+        transform_type = hit_object_transform_type(expr)
+        if transform_type is not None:
+            return transform_type
         if is_comma_expression(expr):
             return self.expression_result_type(comma_result_operand(expr))
         if isinstance(expr, PointerReinterpretNode):

@@ -130,7 +130,7 @@ from .wgsl_integer_operands import (
 from .wgsl_integer_textures import FILTERED_TEXTURE_LOOKUPS
 from .wgsl_ldexp import is_ldexp_call, wgsl_ldexp_call
 from .wgsl_loop_continuing import WGSLLoopContinuingMixin
-from .wgsl_math_calls import WGSLMathCallMixin
+from .wgsl_math_calls import WGSLMathCallMixin, blends_numbers
 from .wgsl_matrix_inverse import (
     is_matrix_inverse_call,
     wgsl_matrix_inverse_call,
@@ -1744,6 +1744,8 @@ class WGSLCodeGen(
                 args,
                 self.float_call_component(normalized_name, node.arguments),
             )
+            if blends_numbers(node.arguments):
+                args[0] = f"f32({args[0]})"
             return f"{normalized_name}({', '.join(args)})"
         if normalized_name == "clamp":
             return self.generate_clamp_call(node)
@@ -1772,6 +1774,9 @@ class WGSLCodeGen(
             boolean_mix = self.generate_boolean_mix_call(node)
             if boolean_mix is not None:
                 return boolean_mix
+            if blends_numbers(node.arguments):
+                first, *others = map(self.generate_expression, node.arguments)
+                return f"mix(f32({first}), {', '.join(others)})"
         bit_cast = self.BIT_CAST_FUNCTIONS.get(function_name)
         if bit_cast is not None and not self.is_user_function_name(function_name):
             return self.generate_bit_cast_call(node, function_name, bit_cast)

@@ -1,0 +1,1 @@
+- A Metal barrier in a branch that only some threads take, as in MLX's and candle's matrix-vector kernels, is reached by the whole workgroup in every other target. WGSL compilers refused it, and the other languages leave it undefined.
