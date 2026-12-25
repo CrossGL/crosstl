@@ -18,6 +18,7 @@ from ..storage_image_texels import (
 from .float_literals import check_float_literal_range
 from .slang_bit_field_initializers import refuse_bit_field_initializer_lists
 from .slang_buffer_layout_import import (
+    block_layout,
     has_scalar_elements,
     import_structured_buffer_layouts,
 )
@@ -2553,6 +2554,8 @@ class SlangToCrossGLConverter(
             # HLSL's rasterizer-ordered view, as the HLSL importer writes it.
             append_metadata("rasterizer_ordered", "@rasterizer_ordered")
 
+        if block_layout(node):
+            append_metadata("buffer_layout", f"@buffer_layout({block_layout(node)})")
         if has_scalar_elements(node):
             append_metadata("buffer_layout", "@buffer_layout(hlsl_structured)")
 

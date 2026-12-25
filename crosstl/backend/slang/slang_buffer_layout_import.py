@@ -1,9 +1,12 @@
-"""CrossGL import of the layout argument of Slang's structured buffers.
+"""CrossGL import of the layout argument of Slang's structured and constant buffers.
 
 ``RWStructuredBuffer<T, L>`` names the rules its elements are laid out by (slangc 2026.20). ``ScalarDataLayout``
 aligns every vector to its scalar, as an HLSL structured buffer does, so the buffer is marked
 ``@buffer_layout(hlsl_structured)`` as the HLSL importer marks it. ``DefaultDataLayout`` and ``Std430DataLayout``
 give the std430 layout of an unmarked CrossGL buffer. CrossGL has no storage buffer with another layout.
+
+``ConstantBuffer<T, L>`` has std140's layout by default. ``Std430DataLayout`` and ``ScalarDataLayout`` become
+``@buffer_layout(std430)`` and ``@buffer_layout(scalar)``.
 
 :func:`import_structured_buffer_layouts` removes the argument from each declaration before the importer reads any
 type; without that, the layout was read as a second element type that no target declares.
@@ -15,13 +18,21 @@ import re
 
 from ..common_ast import AssignmentNode, VariableNode
 
-__all__ = ["has_scalar_elements", "import_structured_buffer_layouts"]
+__all__ = ["block_layout", "has_scalar_elements", "import_structured_buffer_layouts"]
 
 _LAYOUT_ARGUMENT = re.compile(
-    r"^(?P<buffer>\s*\w*StructuredBuffer\s*<.*\S)\s*,\s*(?P<layout>\w+DataLayout)\s*>(?P<arrays>[^<>]*)$"
+    r"^(?P<buffer>\s*(?P<kind>\w*StructuredBuffer|ConstantBuffer)\s*<.*\S)\s*,\s*(?P<layout>\w+DataLayout)\s*>(?P<arrays>[^<>]*)$"
 )
 _STD430_LAYOUTS = frozenset({"DefaultDataLayout", "Std430DataLayout"})
+# A ``ConstantBuffer`` has std140 unless the declaration names another layout.
+_BLOCK_LAYOUTS = {
+    "DefaultDataLayout": None,
+    "Std140DataLayout": None,
+    "Std430DataLayout": "std430",
+    "ScalarDataLayout": "scalar",
+}
 _MARK = "slang_scalar_buffer_elements"
+_BLOCK_MARK = "slang_block_layout"
 
 
 def _import_declaration(declaration, problems):
@@ -31,7 +42,9 @@ def _import_declaration(declaration, problems):
     if match is None:
         return
     layout = match.group("layout")
-    if layout == "ScalarDataLayout":
+    if match.group("kind") == "ConstantBuffer" and layout in _BLOCK_LAYOUTS:
+        setattr(declaration, _BLOCK_MARK, _BLOCK_LAYOUTS[layout])
+    elif layout == "ScalarDataLayout":
         setattr(declaration, _MARK, True)
     elif layout not in _STD430_LAYOUTS:
         problems.append(
@@ -64,3 +77,8 @@ def import_structured_buffer_layouts(ast, functions=()):
 def has_scalar_elements(node) -> bool:
     """Whether ``node`` was declared as a structured buffer with ``ScalarDataLayout``."""
     return bool(getattr(node, _MARK, False))
+
+
+def block_layout(node):
+    """The layout a constant buffer's declaration names, ``None`` for std140."""
+    return getattr(node, _BLOCK_MARK, None)
