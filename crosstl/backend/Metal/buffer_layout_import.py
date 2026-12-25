@@ -368,13 +368,16 @@ class MetalBufferLayoutImport:
         return self.resolve_type_alias(element) if element else None
 
     def metal_pointer_member_layout(self, member):
-        """The ``@buffer_layout`` of the buffer that a ``device`` or ``constant`` pointer member points into.
+        """The ``@buffer_layout`` of the buffer that a ``device`` or ``constant`` pointer or reference member names.
 
         Such a member makes its struct an argument buffer. Targets that hold no pointer in a buffer bind what it
         points to as a buffer of its own, whose elements are where the Metal host wrote them. An element that no
-        layout describes has no mark, since Metal output needs none.
+        layout describes has no mark, since Metal output needs none. A reference names the first element, so only
+        a structure or an array needs the mark.
         """
         text = str(self.resolve_type_alias(getattr(member, "vtype", None)) or "")
+        if text.count("&") == 1 and "*" not in text:
+            return self.metal_reference_member_layout(member, text)
         if "*" not in text:
             return None
         array = _ARRAY.match(text.strip())
@@ -391,6 +394,21 @@ class MetalBufferLayoutImport:
             self.resolve_type_alias(element),
             f"pointer member {member.name}",
             refuse=lambda reason: None,
+        )
+
+    def metal_reference_member_layout(self, member, text):
+        qualifiers = {*self.effective_declaration_qualifiers(member), *text.split()}
+        element = _POINTEE_QUALIFIER.sub("", text.replace("&", "")).strip()
+        element = str(self.resolve_type_alias(element) or "")
+        if not element or not qualifiers & {"device", "constant"}:
+            return None
+        try:
+            if self.metal_layout_type(element, ()).form in ("scalar", "vector"):
+                return None
+        except (_Unknown, _UnfoldedAlignment):
+            return None
+        return self.metal_buffer_element_layout(
+            element, f"reference member {member.name}", refuse=lambda reason: None
         )
 
     def metal_layout_type(self, type_text, resolving):
