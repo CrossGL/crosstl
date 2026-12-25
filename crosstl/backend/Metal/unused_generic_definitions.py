@@ -17,7 +17,12 @@ member of a class template instance, for example) was refused for a definition n
 The same holds for ``if constexpr (bits == 4)`` in a body whose template parameter ``bits`` has no value: only an
 instantiation can select the branch (:class:`.crossgl_codegen.support.MetalConstexprBranchLoweringError`). It holds
 too for ``Tile<T>::frag_type::add(a, b)``, whose owner only an instantiation names
-(:class:`.static_member_calls.MetalDependentMemberCallRefusal`).
+(:class:`.static_member_calls.MetalDependentMemberCallRefusal`), and for ``typename Trait<T>::type`` of a trait with
+specializations (:class:`.crossgl_codegen.support.MetalStructAliasResolutionError`).
+
+``precise::sqrt(x)`` of a value whose type is a parameter is refused as well, because whether ``T`` is a floating-point
+type is not known. So is any other construct whose translation depends on the arguments, which is why every typed
+refusal in the generic definition of a function template is treated alike.
 
 The refusal is deferred instead. If the rendered program names the generic definition anywhere, the deferred error is
 raised, so a generic call never loses its callee; the definition of another overload is no use. Only a definition no emitted code names is left out; an unused
@@ -32,19 +37,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from .crossgl_codegen.support import (
-    MetalConstexprBranchLoweringError,
-    MetalFunctionLocalTypeResolutionError,
-)
 from .generic_local_aliases import MetalLocalTypeAliasResolutionError
-from .static_member_calls import MetalDependentMemberCallRefusal
-
-#: Refusals that end once the template is instantiated, whichever kind of parameter they depend on.
-_INSTANTIATION_DECIDES = (
-    MetalConstexprBranchLoweringError,
-    MetalDependentMemberCallRefusal,
-    MetalFunctionLocalTypeResolutionError,
-)
 
 __all__ = [
     "STAGE_QUALIFIERS",
@@ -79,7 +72,7 @@ def _deferrable_name(converter: Any, function: Any, error: Exception) -> str | N
         return None
     if getattr(function, "qualifier", None) in STAGE_QUALIFIERS:
         return None
-    if isinstance(error, _INSTANTIATION_DECIDES):
+    if not isinstance(error, MetalLocalTypeAliasResolutionError):
         if not converter.unbound_template_parameter_names(function):
             return None
     elif not _type_parameter_names(converter, function):
@@ -101,10 +94,10 @@ def render_generic_definition(
 
     try:
         return render()
-    except (
-        MetalLocalTypeAliasResolutionError,
-        *_INSTANTIATION_DECIDES,
-    ) as error:
+    except ValueError as error:
+        # Only a typed refusal says that a construct cannot be carried; any other error is a fault.
+        if getattr(error, "project_diagnostic_code", None) is None:
+            raise
         name = _deferrable_name(converter, function, error)
         if name is None:
             raise
@@ -145,6 +138,6 @@ def raise_referenced_deferred_definitions(
     """
 
     for name, error in getattr(converter, "deferred_generic_definition_errors", ()):
-        undecided = isinstance(error, _INSTANTIATION_DECIDES)
+        undecided = not isinstance(error, MetalLocalTypeAliasResolutionError)
         if (undecided and not has_entry_point) or _uses(name, code):
             raise error

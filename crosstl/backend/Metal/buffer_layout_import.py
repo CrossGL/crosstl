@@ -63,7 +63,9 @@ _GENERIC_VECTOR = re.compile(
     r"^(?:metal::)?vec\s*<\s*([A-Za-z_:][A-Za-z0-9_:]*)\s*,\s*([234])\s*>$"
 )
 _POINTEE_QUALIFIER = re.compile(r"\b(?:device|constant|const|volatile)\b\s*")
-_ARRAY = re.compile(r"^(?:metal::)?array\s*<\s*(.+)\s*,\s*([^,<>]+?)\s*>$")
+_ARRAY = re.compile(
+    r"^(?:(?:::\s*)?metal\s*::\s*)?array\s*<\s*(.+)\s*,\s*([^,<>]+?)\s*>$"
+)
 
 
 class _Unknown(Exception):
