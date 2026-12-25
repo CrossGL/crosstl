@@ -33,6 +33,7 @@ __all__ = [
     "RECURSION_FREE_TARGETS",
     "CallGraph",
     "RecursionUnsupportedError",
+    "end_guarded_recursion",
     "validate_recursion_free",
 ]
 
@@ -137,6 +138,12 @@ def _declared_key(node):
     return None
 
 
+def _generic_arguments(node):
+    if isinstance(node, A.ReferenceType):
+        node = node.referenced_type
+    return list(getattr(node, "generic_args", None) or [])
+
+
 def _arity(function):
     parameters = list(getattr(function, "parameters", None) or [])
     required = sum(
@@ -225,7 +232,11 @@ class CallGraph:
         if isinstance(node, A.VariableNode):
             self.scope.declare(node.name, node.var_type)
         elif isinstance(node, A.FunctionCallNode):
-            callees = self._callees(node)
+            callees = [
+                callee
+                for callee in self._callees(node)
+                if not self._unwraps(self.functions[caller], callee, node)
+            ]
             self.resolutions[id(node)] = tuple(callees)
             for callee in callees:
                 self.edges[caller].setdefault(callee, node)
@@ -250,7 +261,7 @@ class CallGraph:
         if len(candidates) < 2:
             return candidates
         argument_types = [self.scope.infer(argument) for argument in arguments]
-        argument_nodes = [self.scope.node_type(argument) for argument in arguments]
+        argument_nodes = [self._argument_node(argument) for argument in arguments]
         for exact in (True, False):
             matching = [
                 index
@@ -267,6 +278,57 @@ class CallGraph:
                 ]
                 return declared or matching
         return candidates
+
+    def _unwraps(self, caller, callee, call):
+        """Whether ``call`` passes a ``T`` out of the caller's ``Pair<T>`` for a parameter that is a ``Pair<T>`` too.
+
+        ``shuffle(Pair<T> p)`` that calls ``shuffle(p.value)`` reaches another instantiation, or overload, with every
+        call: the type gets smaller each time, so this is no recursion.
+        """
+        names = {
+            str(getattr(parameter, "name", parameter))
+            for parameter in getattr(caller, "generic_params", None) or []
+        }
+        if not names:
+            return False
+        wrapped = set()
+        for parameter in caller.parameters or []:
+            for argument in _generic_arguments(_parameter_type(parameter)):
+                if getattr(argument, "name", None) in names:
+                    wrapped.add(argument.name)
+        if not wrapped:
+            return False
+        for parameter, argument in zip(
+            self.functions[callee].parameters or [], call.arguments or []
+        ):
+            if not _generic_arguments(_parameter_type(parameter)):
+                continue
+            passed = self._argument_node(argument) or self._generic_member(argument)
+            if type_from_node(passed) is not None or (
+                getattr(passed, "name", None) in wrapped
+                and not _generic_arguments(passed)
+            ):
+                return True
+        return False
+
+    def _generic_member(self, expression):
+        """The type that a structure template declares for the member ``expression`` reads, or ``None``."""
+        if not isinstance(expression, A.MemberAccessNode):
+            return None
+        owner = self.scope.node_type(expression.object_expr)
+        if not _generic_arguments(owner):
+            return None
+        members = self.scope.structs.get(getattr(owner, "name", None)) or {}
+        return members.get(expression.member)
+
+    def _argument_node(self, argument):
+        """The declared type of an argument; ``Pair(x, y)`` constructs a ``Pair``."""
+        declared = self.scope.node_type(argument)
+        if declared is None and isinstance(argument, A.FunctionCallNode):
+            name = call_name(argument)
+            if name in self.scope.structs and name not in self.by_name:
+                return A.NamedType(name)
+        return declared
 
     @staticmethod
     def _declared_accepts(function, argument_types, argument_nodes):
@@ -365,6 +427,23 @@ class CallGraph:
         return None
 
 
+def _end_guarded_cycles(program, graph, found):
+    for _ in range(_MAX_GUARDED_ROUNDS):
+        if found is None or not unroll_guarded_calls(graph, found[0]):
+            break
+        graph = CallGraph(program)
+        found = graph.find_cycle()
+    return graph, found
+
+
+def end_guarded_recursion(program):
+    """Unroll the call cycles of ``program`` that the guards of their calls end (:mod:`.guarded_recursion`), for a
+    target that refuses the others itself."""
+    if isinstance(program, A.ShaderNode):
+        graph = CallGraph(program)
+        _end_guarded_cycles(program, graph, graph.find_cycle())
+
+
 def validate_recursion_free(program, target):
     """Make ``program`` recursion-free for ``target``, or raise :class:`RecursionUnsupportedError`.
 
@@ -377,11 +456,7 @@ def validate_recursion_free(program, target):
     if found is not None and lower_self_tail_calls(graph):
         graph = CallGraph(program)
         found = graph.find_cycle()
-    for _ in range(_MAX_GUARDED_ROUNDS):
-        if found is None or not unroll_guarded_calls(graph, found[0]):
-            break
-        graph = CallGraph(program)
-        found = graph.find_cycle()
+    graph, found = _end_guarded_cycles(program, graph, found)
     if found is None:
         return
     indices, call = found

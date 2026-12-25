@@ -13,8 +13,9 @@ What a guard proves is a closed interval for a name, read from comparisons with 
 call stands. A comparison that is true also proves that the value is not a NaN; one that is false does not, so an
 ``else`` branch proves nothing here. Only names that are never written count: parameters and initialized locals that
 no assignment, increment, address-of or by-reference argument touches, and that one declaration declares. An interval
-is followed through copies, ``abs`` and conversions between floating-point types. A conversion rounds monotonically,
-so bounds that ``half`` represents exactly hold after it.
+is followed through copies, ``abs``, the negation of a value that is not positive, as in ``if (x < 0) { return -f(-x); }``,
+and conversions between floating-point types. A conversion rounds monotonically,
+so bounds that ``half`` and ``bfloat`` represent exactly hold after it.
 
 The copy differs from the callee only in branches that cannot be taken, so its result is the callee's. Functions
 whose guards decide nothing keep their cycle and are refused as before.
@@ -32,7 +33,9 @@ from ..semantics.rewrite import child_slots, get_child
 
 __all__ = ["unroll_guarded_calls"]
 
-_FLOATS = frozenset({"half", "float", "double", "f16", "f32", "f64", "float16"})
+_FLOATS = frozenset(
+    {"half", "float", "double", "f16", "f32", "f64", "float16", "bfloat", "bfloat16"}
+)
 _MIRRORED = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "=="}
 _VALUE_QUALIFIERS = frozenset({"in", "const"})
 
@@ -182,11 +185,15 @@ def _number(node):
 
 
 def _exact(value):
-    """Whether ``half``, and so every floating-point type, represents ``value``."""
+    """Whether ``half`` and ``bfloat``, and so every floating-point type, represent ``value``."""
     if math.isinf(value):
         return True
     try:
-        return struct.unpack("<e", struct.pack("<e", value))[0] == value
+        # `bfloat` keeps 8 bits of a significand.
+        return (
+            struct.unpack("<e", struct.pack("<e", value))[0] == value
+            and (math.frexp(value)[0] * 256).is_integer()
+        )
     except (OverflowError, struct.error):
         return False
 
@@ -197,6 +204,10 @@ def _interval(graph, node, facts):
         return value, value
     if isinstance(node, A.IdentifierNode):
         return facts.get(node.name)
+    if isinstance(node, A.UnaryOpNode) and node.operator == "-":
+        # An unsigned integer wraps around instead of turning negative. The only one that is not positive is zero.
+        inner = _interval(graph, node.operand, facts)
+        return (-inner[1], -inner[0]) if inner and inner[1] <= 0 else None
     if (
         isinstance(node, A.FunctionCallNode)
         and len(node.arguments or []) == 1
@@ -261,7 +272,8 @@ def _assume(graph, condition, facts, constants):
         return facts
     if not isinstance(name, A.IdentifierNode):
         operator, name, bound = _MIRRORED[operator], bound, name
-    value = _number(bound)
+    interval = _interval(graph, bound, {})
+    value = interval[0] if interval and interval[0] == interval[1] else None
     if (
         value is None
         or not isinstance(name, A.IdentifierNode)
@@ -338,12 +350,11 @@ def _specialize(graph, function, call, facts):
             known[parameter.name] = interval
     if not known:
         return None
-    declared = [node.name for node in _walk(function.body) if _declares(node)]
-    if len(set(declared)) != len(declared):
-        # Statements of a branch move into the block around it, where their names must not collide.
-        return None
     specialized = copy.deepcopy(function)
-    if not _fold_block(graph, specialized.body, known, constants):
+    declared = [node.name for node in _walk(function.body) if _declares(node)]
+    if not _fold_block(
+        graph, specialized.body, known, constants, len(set(declared)) == len(declared)
+    ):
         return None
     name = f"{function.name}_guarded"
     while name in graph.by_name:
@@ -356,7 +367,8 @@ def _declares(node):
     return isinstance(node, A.VariableNode)
 
 
-def _fold_block(graph, body, facts, constants):
+def _fold_block(graph, body, facts, constants, unique_names):
+    """Replace the decided ``if`` statements of ``body`` by the branch they take; ``True`` if any was."""
     statements = _statements(body)
     if statements is None:
         return False
@@ -368,8 +380,13 @@ def _fold_block(graph, body, facts, constants):
             _record_local(graph, statement, facts)
         elif isinstance(statement, A.IfNode) and not statement.else_if_conditions:
             value = _decide(graph, statement.condition, facts)
-            if value is not None:
-                taken = statement.then_branch if value else statement.else_branch
+            taken = statement.then_branch if value else statement.else_branch
+            if value is not None and (
+                unique_names
+                or taken is None
+                # Statements of a branch move into the block around it, where their names must not collide.
+                or not any(_declares(node) for node in _walk(taken))
+            ):
                 replacement = [] if taken is None else _statements(taken)
                 statements[position : position + 1] = (
                     [taken] if replacement is None else replacement
@@ -377,8 +394,12 @@ def _fold_block(graph, body, facts, constants):
                 changed = True
                 continue
             for branch in (statement.then_branch, statement.else_branch):
-                changed |= _fold_block(graph, branch, dict(facts), constants)
+                changed |= _fold_block(
+                    graph, branch, dict(facts), constants, unique_names
+                )
         elif isinstance(statement, A.BlockNode):
-            changed |= _fold_block(graph, statement, dict(facts), constants)
+            changed |= _fold_block(
+                graph, statement, dict(facts), constants, unique_names
+            )
         position += 1
     return changed
