@@ -12,6 +12,7 @@ from ..atomic_counter_buffers import lower_atomic_counters
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
 from ..block_parameters import specialize_block_parameters
+from ..cooperative_vectors import lower_cooperative_vectors
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
@@ -19,6 +20,7 @@ from ..descriptor_heaps import lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
+from ..function_shadows import rename_function_shadows
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
 from ..inferred_locals import type_inferred_locals
@@ -27,6 +29,7 @@ from ..lane_matrices import lower_lane_matrices
 from ..launch_sized_memory import pass_launch_sized_memory
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
+from ..matrix_array_lists import assign_matrix_lists
 from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
@@ -36,6 +39,7 @@ from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
+from ..sized_type_names import respell_sized_types
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
 from ..struct_declarations import refuse_conflicting_structs
@@ -49,6 +53,7 @@ from ..unread_pointer_members import keep_places_of_unread_pointers
 from ..unsized_parameters import resolve_unsized_parameters
 from ..untyped_declarations import type_untyped_declarations
 from ..void_casts import lower_void_casts
+from ..void_returns import split_void_returns
 from ..void_values import refuse_void_values
 from ..warp import WARP_INTRINSICS, refuse_returning_cuda_warp_helpers
 from ..work_graph_nodes import (
@@ -81,6 +86,7 @@ def _refuse_kernel_libraries(program, report, entry_point) -> None:
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_host_functions(program, report.target)
+    respell_sized_types(program, report.target)
     if report.may_use(WARP_INTRINSICS):
         refuse_returning_cuda_warp_helpers(program, report.target, entry_point)
     lower_metal_half_unpacks(program, report.target)
@@ -94,6 +100,7 @@ def run(program, report, entry_point=None) -> None:
         lower_workgroup_collectives(program, report.target)
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
+    lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
     pass_launch_sized_memory(program, report.target)
@@ -101,6 +108,7 @@ def run(program, report, entry_point=None) -> None:
     point_into_arrays(program)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
+    assign_matrix_lists(program)
     lower_lane_matrices(program, report.target)
     if report.may_use(SUBGROUP_MATRIX_NODES):
         lower_subgroup_matrices(program, report.target)
@@ -110,6 +118,8 @@ def run(program, report, entry_point=None) -> None:
     lower_rectangle_textures(program, report.target)
     widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)
+    rename_function_shadows(program, report.target)
+    split_void_returns(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
     distribute_block_matrix_orders(program, report.target)
     if report.may_use(STATIC_ASSERTIONS):

@@ -3,7 +3,8 @@
 SPIR-V names a ray payload or callable data variable directly in ``OpTraceRayKHR`` and ``OpExecuteCallableKHR``;
 CrossGL, like GL_EXT_ray_tracing, names it by its ``location``. glslang does not decorate these variables with a
 ``Location``, so :func:`ray_variable_locations` gives each undecorated one the lowest location its family leaves
-free, in module order: outgoing and incoming payloads share one family, callable data the other.
+free, in module order: outgoing and incoming payloads share one family, callable data and the attributes of hit objects
+have their own.
 
 Every result-less instruction the importer does not translate must stop the import:
 :class:`SpirvInstructionUnsupportedError` replaces the old behaviour of dropping it, which silently removed effects
@@ -27,6 +28,14 @@ CALLABLE_STORAGE_CLASSES = frozenset(
         "IncomingCallableDataNV",
     }
 )
+HIT_OBJECT_ATTRIBUTE_CLASSES = frozenset(
+    {"HitObjectAttributeEXT", "HitObjectAttributeNV"}
+)
+_LOCATION_FAMILIES = {
+    **dict.fromkeys(PAYLOAD_STORAGE_CLASSES, "payload"),
+    **dict.fromkeys(CALLABLE_STORAGE_CLASSES, "callable"),
+    **dict.fromkeys(HIT_OBJECT_ATTRIBUTE_CLASSES, "attributes"),
+}
 # SPIR-V ``BuiltIn`` decorations of ray tracing, mesh shading and subgroup variables, and the GLSL built-in each is
 # in GL_EXT_ray_tracing, GL_EXT_mesh_shader and GL_KHR_shader_subgroup: the names the GLSL importer gives CrossGL,
 # so both importers reach the emitters' built-in mappings. ``RayTmaxKHR`` is also what glslang emits for
@@ -125,14 +134,10 @@ def _decorated_location(decorations, variable_id):
 def ray_variable_locations(variables, decorations):
     """``{variable id: location}`` for every ray payload and callable data variable, decorated or assigned."""
     locations, undecorated = {}, []
-    used = {"payload": set(), "callable": set()}
+    used = {family: set() for family in _LOCATION_FAMILIES.values()}
     for variable in variables:
         storage_class = variable.get("storage_class")
-        family = (
-            "payload"
-            if storage_class in PAYLOAD_STORAGE_CLASSES
-            else "callable" if storage_class in CALLABLE_STORAGE_CLASSES else None
-        )
+        family = _LOCATION_FAMILIES.get(storage_class)
         if family is None:
             continue
         location = _decorated_location(decorations, variable["id"])
@@ -148,6 +153,27 @@ def ray_variable_locations(variables, decorations):
         used[family].add(location)
         locations[variable_id] = location
     return locations
+
+
+def separate_ray_variable_names(variables, names):
+    """Give every ray variable of the module a name of its own in ``names``.
+
+    slangc makes a payload variable for each place that traces, all named after the source's one payload. CrossGL
+    declares them at module scope, where a second one of that name would be the first.
+    """
+    used = set(names.values())
+    seen = set()
+    for variable in variables:
+        name = names.get(variable["id"])
+        if name is None or variable.get("storage_class") not in _LOCATION_FAMILIES:
+            continue
+        if name in seen:
+            suffix = 1
+            while f"{name}_{suffix}" in used:
+                suffix += 1
+            name = names[variable["id"]] = f"{name}_{suffix}"
+            used.add(name)
+        seen.add(name)
 
 
 def ray_statement(opcode, operands, operand_expression, locations):

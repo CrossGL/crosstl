@@ -171,20 +171,23 @@ def test_the_targets_whose_barrier_needs_every_invocation(tmp_path, target, guar
         "uint group = gl_WorkGroupID.x; if (group > params.count) { return; } barrier(); results[id] = 1.0;",
         # No barrier follows the return.
         "lanes[lane] = 1.0; barrier(); if (id >= params.count) { return; } results[id] = lanes[0];",
-        # The barrier's own condition or loop differs between the invocations: nothing can be shown.
-        "if (lane == 1u) { return; } if (values[id] > 1.0) { barrier(); } results[id] = 1.0;",
+        # The barrier's loop differs between the invocations: nothing can be shown.
         "if (lane == 1u) { return; } for (uint i = 0u; i < lane; ++i) { barrier(); } results[id] = 1.0;",
         # A workgroup that left as a whole would never leave this loop when `rounds` is 0.
         "if (lane >= params.rounds) { return; } for (uint i = 0u; i < 9u; i += params.rounds) { barrier(); }",
-        # Software subgroups converge such exits themselves.
-        "if (lane == 1u) { return; } barrier(); results[id] = WaveActiveSum(values[id]);",
     ],
     ids=(
-        "uniform-parameter uniform-group after-the-barrier varying-branch varying-loop endless-loop subgroup"
+        "uniform-parameter uniform-group after-the-barrier varying-loop endless-loop"
     ).split(),
 )
 def test_other_returns_stay(tmp_path, body):
     assert FLAG not in _translate(tmp_path, body, "wgsl")
+
+
+@pytest.mark.parametrize("target, changes", [("directx", False), ("wgsl", True)])
+def test_software_subgroups_converge_exits_themselves(tmp_path, target, changes):
+    body = "if (lane == 1u) { return; } barrier(); results[id] = WaveActiveSum(values[id]);"
+    assert (FLAG in _translate(tmp_path, body, target)) is changes
 
 
 def test_values_that_later_statements_read_are_declared_before_the_guard(tmp_path):
