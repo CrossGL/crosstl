@@ -6,6 +6,7 @@ from ..ast import (
     ArrayAccessNode,
     ArrayType,
     BinaryOpNode,
+    FunctionCallNode,
     IdentifierNode,
     LiteralNode,
     MemberAccessNode,
@@ -910,6 +911,11 @@ class MetalParameterAddressSpaceMixin:
             # A nested view names its address space; lowering that view proves
             # it against the view's own source before this result is used.
             return getattr(getattr(arg, "target_type", None), "address_space", None)
+        if isinstance(arg, FunctionCallNode):
+            # A function that returns a pointer names the address space it points into.
+            returned = self.expression_result_type(arg)
+            if isinstance(returned, PointerType) and returned.address_space:
+                return self.normalized_address_space(returned.address_space)
         if isinstance(arg, TernaryOpNode):
             if self.argument_address_space_conflict(arg) is not None:
                 return None

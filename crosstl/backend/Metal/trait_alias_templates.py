@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from .alias_template_types import before_replaced_type
 from .name_patterns import any_name
 
 _ALIAS_HEAD_RE = re.compile(r"\s*using\s+(?P<name>[A-Za-z_]\w*)\s*=")
@@ -154,7 +155,7 @@ def _expand_once(
         bindings = dict(zip(alias.parameters, arguments))
         target = preprocessor._replace_identifiers(alias.target, bindings)
         target = re.sub(r"^\s*typename\s+", "", target)
-        pieces.append(text[position : match.start()])
+        pieces.append(before_replaced_type(text[position : match.start()], target))
         pieces.append(target)
         position = angle_end + 1
     pieces.append(text[position:])
