@@ -328,6 +328,8 @@ class MetalPreprocessor(
         self._sole_specialized_primaries: Set[Tuple[str, str]] = set()
         self._call_result_scope = CallResultScope()
         self._constraint_variables = None
+        # The conversion operators written out of a template, each as (structure, method name).
+        self.deduced_conversions: Set[Tuple[str, str]] = set()
         # (source, rewrite) for each active call-site scan, innermost last;
         # rewrite(start, end) returns source[start:end] with its member calls
         # rewritten in place.
@@ -434,6 +436,7 @@ class MetalPreprocessor(
         self._explicit_template_function_names.clear()
         self._active_static_constexpr_functions.clear()
         self._source_type_alias_bindings.clear()
+        self.deduced_conversions.clear()
         self._active_sizeof_source = ""
         self._sizeof_context_cache = {}
         self._integral_constant_binary_operators.clear()

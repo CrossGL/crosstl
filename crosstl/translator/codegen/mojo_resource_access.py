@@ -13,6 +13,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MojoRefusal
+from ..semantics.block_tails import block_of_tail
 from .enum_utils import generic_enum_specialized_fields
 from .mojo_tables import (
     MOJO_BYTE_ADDRESS_BUFFER_TYPES,
@@ -22,6 +23,12 @@ from .mojo_tables import (
 
 class MojoResourceAccessMixin:
     """Resource-access members of ``MojoCodeGen``."""
+
+    def mojo_binding_of_block(self, node, namespace, set_index):
+        """The binding of the storage block whose runtime array ``node`` holds, or ``None`` for another resource."""
+        block = block_of_tail(node)
+        used = self.mojo_used_resource_bindings.get((namespace, set_index), [])
+        return next((start for start, _end, name in used if name == block), None)
 
     def generate_resource_metadata_comment(self, node, type_name, kind=None):
         name = getattr(node, "name", None)
@@ -35,7 +42,12 @@ class MojoResourceAccessMixin:
         set_index = self.explicit_resource_set_index(node)
         binding = self.explicit_resource_binding_index(node)
         source_binding = None
-        if binding is None:
+        shared = self.mojo_binding_of_block(node, namespace, set_index)
+        if shared is not None:
+            # The runtime array of a storage block is an argument of its own, at the binding of its block.
+            binding = shared
+            binding_source = "explicit"
+        elif binding is None:
             binding = self.next_available_resource_binding(namespace, set_index, count)
             binding_source = "automatic"
             self.reserve_resource_binding(namespace, set_index, binding, count, name)
