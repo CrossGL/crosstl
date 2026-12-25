@@ -63,6 +63,19 @@ from .pointer_kernels import (
 
 # ``Scalar[D]`` is ``SIMD[D, 1]`` (Mojo's builtin/simd.mojo).
 _SCALAR = re.compile(r"^(?:Scalar|SIMD)\[\s*(DType\.\w+)\s*(?:,\s*1\s*)?\]$")
+# The methods of ``DeviceContext`` that take a kernel as their first parameter.
+_KERNEL_LAUNCHES = frozenset(
+    {
+        "enqueue_function",
+        "enqueue_function_checked",
+        "enqueue_function_unchecked",
+        "enqueue_function_experimental",
+        "compile_function",
+        "compile_function_checked",
+        "compile_function_unchecked",
+        "compile_function_experimental",
+    }
+)
 
 
 class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixin):
@@ -698,13 +711,14 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         callee_array = node.callee.array
         if not (
             isinstance(callee_array, MemberAccessNode)
-            and callee_array.member == "enqueue_function"
+            and callee_array.member in _KERNEL_LAUNCHES
         ):
             return None
         index = node.callee.index
         if isinstance(index, VariableNode):
             return index.name
-        if isinstance(index, TupleNode) and len(index.elements) == 1:
+        if isinstance(index, TupleNode) and index.elements:
+            # ``enqueue_function[kernel, kernel]`` names the function again for the check of its arguments.
             element = index.elements[0]
             if isinstance(element, VariableNode):
                 return element.name

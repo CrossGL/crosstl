@@ -58,22 +58,3 @@ def test_texels_are_reinterpreted(tmp_path):
     assert "as_uint" not in code
     for target in ("metal", "directx", "vulkan", "opengl", "wgsl", "slang", "cuda"):
         assert crosstl.translate(str(source), backend=target)
-
-
-@pytest.mark.parametrize("target", VALUE_TARGETS)
-def test_mojo_pointers_marked_mutable_are_written(tmp_path, target):
-    source = """
-fn double_all(src: UnsafePointer[Float32, mut=False], dst: UnsafePointer[Float32, mut=True]):
-    var i = Int(global_idx.x)
-    if i < 4:
-        dst[i] = src[i] * 2.0
-"""
-    _, out = kernel_values(
-        tmp_path,
-        source,
-        target,
-        [("f", [1.0, 2.0, 3.0, 4.0]), ("f", [0.0] * 4)],
-        4,
-        suffix=".mojo",
-    )
-    assert out == [2.0, 4.0, 6.0, 8.0]

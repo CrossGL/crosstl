@@ -1810,17 +1810,11 @@ def test_gpu_fundamentals_launch_keyword_tuple_args_codegen():
     ast = parse_code(tokenize_code(code))
     generated_code = generate_code(ast)
 
-    assert (
-        "// from std.gpu import block_dim, block_idx, global_idx, thread_idx"
-        in generated_code
-    )
+    # The program is the kernel that ``main`` launches, not the host code around it.
+    assert "compute {" in generated_code
+    assert "print(gl_WorkGroupID.x, gl_WorkGroupID.y" in generated_code
     assert 'sep = "\\t"' in generated_code
-    assert "if ((!has_accelerator()))" in generated_code
-    assert (
-        "ctx.enqueue_function[print_threads, print_threads]"
-        "(grid_dim = (2, 2, 1,), block_dim = (4, 4, 2,));"
-    ) in generated_code
-    assert "ctx.synchronize();" in generated_code
+    assert "enqueue_function" not in generated_code
     assert "comptime" not in generated_code
 
 
