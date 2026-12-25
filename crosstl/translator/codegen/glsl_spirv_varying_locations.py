@@ -41,9 +41,11 @@ from .glsl_vertex_inputs import (
     location_span,
 )
 from .stage_distance_layout import distance_semantic
+from .stage_io_semantic_locations import LINKED_LOCATION
 
 __all__ = [
     "SPIRV_LOCATION_MACRO",
+    "linked_location",
     "spirv_entry_input_locations",
     "spirv_entry_output_locations",
     "spirv_location_macro_definition",
@@ -150,6 +152,14 @@ def spirv_loose_varying_locations(
         )
         if location is not None
     }
+
+
+def linked_location(node):
+    """The location of a stage variable that a lowering declared to link by name, or ``None`` for any other."""
+    for attribute in getattr(node, "attributes", None) or []:
+        if attribute.name == LINKED_LOCATION:
+            return attribute.arguments[0].value
+    return None
 
 
 def spirv_location_prefixed(codegen, declaration: str, location) -> str:

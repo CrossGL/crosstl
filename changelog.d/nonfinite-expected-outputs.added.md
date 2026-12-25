@@ -1,0 +1,1 @@
+- Native runtime parity requests accept canonical JSON-safe `nan`, `+infinity`, and `-infinity` tokens for `float32` expected outputs. Output comparison matches infinities by sign and NaNs by classification without applying finite tolerances, and serializes non-finite mismatch values as those tokens in JSON reports (#1979).

@@ -616,6 +616,9 @@ class MetalParser(
             template_args = self.parse_template_argument_suffix()
             name += f"<{self.format_generic_type_tokens(template_args)}>"
 
+        # ``kernel void f [[max_total_threads_per_threadgroup(64)]] (...)``: attributes of the declared name.
+        attributes.extend(self.parse_attributes())
+
         self.push_declaration_context(f"function {name}")
         self.eat("LPAREN")
         params = self.parse_parameters()

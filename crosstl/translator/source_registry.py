@@ -576,6 +576,8 @@ def _reverse_metal(
     floating_contraction_profile=None,
     binary32_trigonometric_accuracy_profile=None,
     threadgroup_size=None,
+    domain_partitioning=None,
+    domain_output_topology=None,
 ):
     from crosstl.backend.Metal.MetalCrossGLCodeGen import MetalToCrossGLConverter
 
@@ -607,6 +609,8 @@ def _reverse_metal(
         floating_contraction_profile=floating_contraction_profile,
         binary32_trigonometric_accuracy_profile=binary32_trigonometric_accuracy_profile,
         threadgroup_size=threadgroup_size,
+        domain_partitioning=domain_partitioning,
+        domain_output_topology=domain_output_topology,
     )
 
 

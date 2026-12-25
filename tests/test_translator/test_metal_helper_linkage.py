@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -296,7 +297,7 @@ def test_unused_member_overload_keeps_implicit_inline(tmp_path):
     generated = _translate(tmp_path, source)
     assert "static inline uint Sign__operator_call(" in generated
     assert "static inline float Sign__operator_call(" in generated
-    if sys.platform == "darwin":
+    if shutil.which("xcrun"):
         path = tmp_path / "unused-overload.metal"
         path.write_text(generated, encoding="utf-8")
         _run(
