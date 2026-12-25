@@ -1,0 +1,1 @@
+- WGSL output takes arrays of textures, storage images, samplers, storage buffers and constant buffers that are indexed at run time, also as arguments of a Metal entry point. Each element is a variable with a binding of its own.

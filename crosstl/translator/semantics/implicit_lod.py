@@ -110,6 +110,7 @@ _IMPLICIT_FORMS = {
         ),
     )
 }
+IMPLICIT_FORM_NAMES = frozenset(_IMPLICIT_FORMS)
 _IMPLICIT_CLAMP_FORMS = frozenset(
     name for name, form in TEXTURE_LOD_CLAMP_FORMS.items() if not form.gradient
 )

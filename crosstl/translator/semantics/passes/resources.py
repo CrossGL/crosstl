@@ -32,6 +32,7 @@ from ..texture_operands import check_texture_operands
 from ..texture_residency import declare_hlsl_residency_status, refuse_texture_residency
 from ..webgl_gathers import lower_webgl_gathers
 from ..webgl_sampler_arrays import select_sampler_array_elements
+from ..wgsl_resource_arrays import lower_resource_arrays
 
 __all__ = ["run"]
 
@@ -70,3 +71,4 @@ def run(program, report, entry_point=None) -> None:
     lower_webgl_gathers(program, report.target)
     select_sampler_array_elements(program, report.target)
     select_block_array_elements(program, report.target)
+    lower_resource_arrays(program, report.target)
