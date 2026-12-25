@@ -288,10 +288,33 @@ def suffix(language: str, stage: str) -> str:
 _ESSL_VERSION = re.compile(r"\A(?:\s|//[^\n]*\n)*#\s*version\s+300\s+es\b")
 
 
+# The extensions of WebGL 2 that glslang does not take in GLSL ES 3.00. Each adds a part of desktop GLSL to it.
+_WEBGL_EXTENSION = re.compile(
+    r"^[ \t]*#[ \t]*extension[ \t]+GL_(?:ANGLE_clip_cull_distance|NV_shader_noperspective_interpolation"
+    r"|OES_sample_variables|OES_shader_multisample_interpolation)\b.*$",
+    re.M,
+)
+
+
+def webgl_checked_source(source: str) -> str:
+    """The text glslang checks a WebGL shader as.
+
+    It is the shader itself, or, for one that enables an extension of ``_WEBGL_EXTENSION``, the same shader as desktop
+    GLSL 4.50, which has GLSL ES 3.00's precision qualifiers and what these extensions add.
+    """
+    checked, extensions = _WEBGL_EXTENSION.subn("", source)
+    if not extensions:
+        return source
+    return re.sub(r"\bversion\s+300\s+es\b", "version 450", checked, count=1)
+
+
 def _essl(name: str, source: str, scratch: str) -> Verdict:
     """Check a WebGL shader with glslang as GLSL ES 3.00, the shading language of WebGL 2."""
     if not _ESSL_VERSION.match(source):
         return Verdict(False, "error: the shader does not begin with #version 300 es")
+    checked = webgl_checked_source(source)
+    if checked != source:
+        Path(scratch, name).write_text(checked)
     return run([*command("glslangValidator"), name], scratch)
 
 

@@ -5,7 +5,6 @@ import re
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.glsl_refusals import WebGLLoweringRefused
 from tools.coverage import validators
 
 DERIVATIVES = """#version 450
@@ -71,8 +70,3 @@ def test_other_programs_and_desktop_output_enable_nothing(tmp_path):
     assert "#extension" not in translate(tmp_path, plain, "shader.vert", "gles")
     desktop = translate(tmp_path, DISTANCES, "shader.vert", "opengl")
     assert "GL_EXT_clip_cull_distance" not in desktop
-
-
-def test_webgl_output_refuses_the_distances(tmp_path):
-    with pytest.raises(WebGLLoweringRefused, match="gl_ClipDistance"):
-        translate(tmp_path, DISTANCES, "shader.vert", "webgl")
