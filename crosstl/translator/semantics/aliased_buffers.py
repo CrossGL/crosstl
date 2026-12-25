@@ -63,6 +63,8 @@ ALIASED = "aliased"
 _NATIVE = frozenset({"opengl", "glsl", "vulkan", "spirv"})
 _BLOCK = "glsl_buffer_block"
 _STRUCTURED = {"StructuredBuffer", "RWStructuredBuffer"}
+# A program written in CrossGL for Direct3D may give ``t0`` and ``u0`` the same number: they are two bindings.
+_REGISTER_SOURCES = frozenset({"", "cgl", "crossgl"})
 # These languages have atomics on a pointer to another integer type than the buffer's.
 _POINTER_ATOMICS = frozenset({"cuda", "hip", "metal"})
 _LENGTHS = {"buffer_dimensions"}
@@ -85,11 +87,12 @@ def share_aliased_buffers(program, target, source=None) -> int:
     """Make the storage buffers of ``program`` at one binding one memory for ``target``; returns how many changed."""
     if not isinstance(program, A.ShaderNode):
         return 0
-    if not _groups(program):
+    by_register = target == "directx" and source in _REGISTER_SOURCES
+    if not _groups(program, by_register):
         return 0
     normalize_spirv_storage_blocks(program, source, target)
-    changed = _drop_unused(program, _groups(program).values())
-    for slot, group in _groups(program).items():
+    changed = _drop_unused(program, _groups(program, by_register).values())
+    for (*slot, _), group in _groups(program, by_register).items():
         together = _used_together(program, group)
         if len(together) < 2:
             continue
@@ -156,15 +159,19 @@ def _is_storage_buffer(variable):
     return any(a.name == _BLOCK for a in getattr(variable, "attributes", None) or [])
 
 
-def _groups(program):
-    """The storage buffers that the source binds at one descriptor set and binding, by that slot."""
+def _groups(program, by_register):
+    """The storage buffers that the source binds at one descriptor set and binding, by that slot.
+
+    ``by_register`` tells the read-only buffers, in ``t`` registers, from the written ones, in ``u`` registers.
+    """
     slots = {}
     for variable in getattr(program, "global_variables", None) or []:
         if not isinstance(variable, A.VariableNode) or not _is_storage_buffer(variable):
             continue
         slot = _slot(variable)
         if slot is not None:
-            slots.setdefault(slot, []).append(variable)
+            read_only = by_register and variable.var_type.name == "StructuredBuffer"
+            slots.setdefault((*slot, read_only), []).append(variable)
     return {slot: group for slot, group in slots.items() if len(group) > 1}
 
 

@@ -4558,7 +4558,7 @@ class TestHipParser:
         assert body[4].value == "'\\x7f'"
         assert body[5].value == "'\\377'"
         assert body[6].value == "nullptr"
-        assert body[7].value == "NULL"
+        assert body[7].value == "nullptr"
         assert body[8].value.op == "&&"
 
     def test_control_flow_and_cast_expression_parsing(self):
