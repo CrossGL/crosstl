@@ -52,6 +52,7 @@ __all__ = [
     "TextureOperandUnsupportedError",
     "check_texture_operands",
     "register_texture_operand_target",
+    "split_compare_bias",
     "texture_operand_targets",
 ]
 
@@ -108,6 +109,14 @@ def register_texture_operand_target(feature: str, *targets: str) -> None:
             f"unknown texture operand feature {feature!r}; expected one of {', '.join(TEXTURE_OPERAND_FEATURES)}"
         )
     _TARGETS[feature].update(str(target).lower() for target in targets)
+
+
+def split_compare_bias(operation, extra_args):
+    """``(operands, bias)`` for a compare form's operands after its coordinate; ``bias`` is ``None`` without one."""
+    count = COMPARE_BIAS_FORMS.get(operation)
+    if count is None or len(extra_args) != count + 1:
+        return list(extra_args), None
+    return list(extra_args[:-1]), extra_args[-1]
 
 
 def texture_operand_targets(feature: str) -> frozenset[str]:

@@ -27,6 +27,7 @@ from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
+from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
@@ -49,6 +50,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_metal_half_unpacks(program, report.target)
+    lower_render_target_samples(program, report.target)
     hoist_local_structs(program, report.target)
     declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
