@@ -1237,7 +1237,6 @@ def test_external_rocm_occupancy_unsigned_long_suffix_literals_crossgl_reparse()
     _, crossgl = assert_crossgl_reparses(source)
 
     assert "const u64 fully_allocate_lds = ((64ul * 1024ul) / 8);" in crossgl
-    assert "1024ul" not in crossgl
 
 
 def test_external_rocm_vulkan_interop_numeric_limits_max_codegen_reparse():
