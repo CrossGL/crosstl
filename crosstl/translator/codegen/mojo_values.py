@@ -320,7 +320,9 @@ class MojoValueMixin:
             elif isinstance(node, BinaryOpNode) and node.operator == "%":
                 called.add("fmod")
         called = {name for name in called - declared if isinstance(name, str)}
-        named = {self.function_map.get(name, name) for name in called}
+        named = called | {
+            self.function_map[name] for name in called if name in self.function_map
+        }
         if "mod" in called:
             named.add("fmod")
         # A program function named like a helper is another overload of it.
