@@ -10,7 +10,12 @@ decoration let every generator store the member column by column, so each read t
 
 from __future__ import annotations
 
-__all__ = ["ROW_MAJOR_ATTRIBUTE", "member_is_row_major", "row_major_field_suffix"]
+__all__ = [
+    "ROW_MAJOR_ATTRIBUTE",
+    "member_is_row_major",
+    "row_major_field_suffix",
+    "stored_rows",
+]
 
 ROW_MAJOR_ATTRIBUTE = "row_major"
 
@@ -21,6 +26,19 @@ def member_is_row_major(member_decorations, struct_type_id, member_key) -> bool:
         member == str(member_key) and decoration == "RowMajor"
         for member, decoration, _operands in member_decorations.get(struct_type_id, [])
     )
+
+
+def stored_rows(member_decorations, struct_type_id):
+    """The members of a struct stored by rows, or ``None`` when the struct has no layout in memory."""
+    entries = member_decorations.get(struct_type_id, [])
+    layout = {"Offset", "RowMajor", "ColMajor"}
+    if not any(decoration in layout for _member, decoration, _operands in entries):
+        return None
+    return {
+        int(member)
+        for member, decoration, _operands in entries
+        if decoration == "RowMajor"
+    }
 
 
 def row_major_field_suffix(layout_node, field_index) -> str:

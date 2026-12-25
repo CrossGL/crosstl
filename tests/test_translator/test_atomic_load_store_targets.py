@@ -155,9 +155,9 @@ def test_spirv_atomic_load_from_a_helper_reaches_workgroup_memory(tmp_path):
             "atomicLoad requires an addressable target",
         ),
         (
-            "atomicStore(gf, 1.0);",
-            "",
-            "atomicStore currently supports only int or uint",
+            "atomicStore(gb, true);",
+            "shared bool gb;",
+            "atomicStore currently supports only int, uint or float",
         ),
         (
             "atomicStore(r.ro, 1u);",

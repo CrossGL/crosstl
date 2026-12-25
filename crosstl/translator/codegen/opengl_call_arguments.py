@@ -43,6 +43,7 @@ from .for_in_utils import validate_range_reference_argument
 from .generic_function_utils import generic_function_call_name
 from .glsl_buffer_array_elements import refuse_dynamic_buffer_array_argument
 from .glsl_buffer_layout import glsl_buffer_block_node_type
+from .glsl_buffer_references import behind_buffer_reference
 from .glsl_expression_type_cache import cached_glsl_source_expression_type
 from .glsl_shared_array_values import (
     allow_shared_array_value,
@@ -1003,7 +1004,7 @@ class OpenGLCallArgumentMixin:
         if not self.is_glsl_buffer_block_member_expression(expr):
             return None
         base_name = self.glsl_buffer_block_member_base_name(expr)
-        if not base_name:
+        if not base_name or behind_buffer_reference(self, expr):
             return None
         return self.glsl_buffer_block_variable_accesses.get(base_name)
 

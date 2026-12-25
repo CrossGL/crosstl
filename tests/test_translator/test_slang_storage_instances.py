@@ -9,6 +9,7 @@ refused as an atomic on the element structure.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -16,7 +17,6 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.slang_codegen import SlangCodeGen
-from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from crosstl.translator.codegen.slang_storage_instances import (
     lower_slang_storage_instances,
 )
@@ -188,13 +188,14 @@ def test_member_atomics_of_structured_buffer_elements(tmp_path):
     assert "InterlockedOr(bins[before].mask,4u," in compact
 
 
-def test_a_float_member_atomic_is_still_refused(tmp_path):
+def test_a_float_member_atomic_calls_interlocked_add(tmp_path):
     source = MEMBER_ATOMICS.replace(
         "atomicOr(bins[before].mask, 4u);", "atomicAdd(bins[before].weight, 1.0);"
     )
 
-    with pytest.raises(SlangLoweringRefused, match="int or uint"):
-        _translate(tmp_path, "float_atomic", source)
+    code = _translate(tmp_path, "float_atomic", source)
+    assert re.search(r"InterlockedAdd\(bins\[before\]\.weight, 1\.0", code), code
+    _slangc(tmp_path, "float_atomic", code)
 
 
 @pytest.mark.parametrize(
