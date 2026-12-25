@@ -129,6 +129,11 @@ class _AggregateEquality(ScopedWalker):
         if not isinstance(expr, A.IdentifierNode):
             return False
         declared = self.scope.node_type(expr)
+        name = getattr(declared, "name", None)
+        if isinstance(declared, A.PointerType) or name == "ptr":
+            return (
+                True  # The array beside it stands for the address of its first element.
+            )
         return any(declared is pointer for pointer in self.pointer_parameter_types)
 
     # Detection ------------------------------------------------------------------------------------------------
