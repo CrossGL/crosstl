@@ -1,4 +1,4 @@
-"""Dependent ``static_assert`` declarations of generic structures: checked in specializations, never in the template.
+"""Dependent ``static_assert`` declarations of generics: checked in specializations, never in the template.
 
 A static assertion declared in a generic structure whose condition names one of the structure's parameters, directly
 or through the initializers of the structure's own static members, is a dependent assertion. C++ checks it when the template is instantiated, once for each specialization; a template that is
@@ -13,6 +13,10 @@ the same templates :mod:`.declared_types` leaves unread: none of them is ever in
 template that live code still names would have to be checked once per instantiation, which the translator does not
 do, so it raises :class:`~.static_assertions.StaticAssertionUnresolvedError`. A structure-scope assertion that names
 none of its template's parameters stays, and :mod:`.static_assertions` checks it like any other.
+
+The dependent assertions in the body of a generic function that no entry point reaches go the same way: an importer
+that wrote its instantiations as functions of their own keeps the template too. Those of a function that is reached
+stay, for :mod:`.static_assertions` to refuse.
 """
 
 from __future__ import annotations
@@ -94,23 +98,58 @@ def _instantiated_template_names(program, skip):
     }
 
 
+def _drop_unreached_function_assertions(program):
+    """Remove the dependent assertions in the bodies of generic functions no entry reaches; returns how many."""
+    generic = [
+        node
+        for node in _nodes(program)
+        if isinstance(node, A.FunctionNode) and node.generic_params
+    ]
+    bodies = []
+    for function in generic:
+        parameters = {parameter.name for parameter in function.generic_params}
+        for node in _nodes(function):
+            for value in vars(node).values():
+                if isinstance(value, list) and any(
+                    isinstance(item, A.StaticAssertNode) for item in value
+                ):
+                    bodies.append((function, parameters, value))
+    if not bodies:
+        return 0
+    dead = _dead_functions(program)
+    removed = 0
+    for function, parameters, statements in bodies:
+        if id(function) not in dead:
+            continue
+        kept = [
+            item
+            for item in statements
+            if not isinstance(item, A.StaticAssertNode)
+            or not _condition_names(item.condition) & parameters
+        ]
+        removed += len(statements) - len(kept)
+        statements[:] = kept
+    return removed
+
+
 def resolve_template_assertions(program, target) -> int:
-    """Remove the dependent assertions of generic structures no live code names; returns how many.
+    """Remove the dependent assertions of generics no live code names; returns how many.
 
     Raises :class:`~.static_assertions.StaticAssertionUnresolvedError` for the first dependent assertion of a generic
     structure that live code still names.
     """
     if not isinstance(program, A.ShaderNode):
         return 0
+    in_functions = _drop_unreached_function_assertions(program)
     declared = list(getattr(program, "static_assertions", None) or [])
     if not any(getattr(assertion, "template", None) for assertion in declared):
-        return 0
+        return in_functions
     constants = _member_constant_names(program)
     dependent = [
         assertion for assertion in declared if _is_dependent(assertion, constants)
     ]
     if not dependent:
-        return 0
+        return in_functions
     # The dependent assertions are not code that instantiates anything: a template named only by them is unused.
     skip = _dead_functions(program) | {id(assertion) for assertion in dependent}
     instantiated = _instantiated_template_names(program, skip)
@@ -128,4 +167,4 @@ def resolve_template_assertions(program, target) -> int:
     program.static_assertions = [
         assertion for assertion in declared if id(assertion) not in removed
     ]
-    return len(removed)
+    return in_functions + len(removed)
