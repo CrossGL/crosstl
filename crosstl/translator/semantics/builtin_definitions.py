@@ -71,7 +71,7 @@ _METAL = f"distance_squared length_squared signbit {' '.join(METAL_PACKS)}"
 _THREE = "min3 max3 median3 fmin3 fmax3 fmedian3 divide"
 _SPECIAL = "cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder"
 _ARC = "asinpi acospi atanpi atan2pi"
-_CUDA = f"{_THREE} degrees radians rcp smoothstep.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
+_CUDA = f"{_THREE} degrees radians rcp smoothstep.v isfinite.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
 
 
 def _names(text):
