@@ -1,5 +1,6 @@
 """Lambda expressions in the HIP parser."""
 
+from ...CUDA.function_templates import parse_template_parameters
 from ..HipAst import (
     FunctionCallNode,
     VariableNode,
@@ -85,7 +86,7 @@ class HipLambdaMixin:
         captures = self.parse_lambda_captures()
         self.skip_newlines()
         self.skip_lambda_specifiers()
-        self.skip_lambda_template_parameters()
+        template = self.skip_lambda_template_parameters()
         self.skip_lambda_specifiers()
 
         args = []
@@ -118,6 +119,7 @@ class HipLambdaMixin:
         # What ``lambda_functions`` writes as a function of the program.
         node.captures, node.return_type = captures, return_type
         node.statements = statements
+        node.template_parameters = template and parse_template_parameters(template)
         return node
 
     def return_to(self, position):
@@ -194,8 +196,10 @@ class HipLambdaMixin:
 
     def skip_lambda_template_parameters(self):
         if self.match("LT"):
-            self.parse_template_suffix()
+            text = self.parse_template_suffix()
             self.skip_newlines()
+            return text
+        return None
 
     def skip_lambda_trailing_return_type(self):
         self.consume("ARROW")

@@ -6,6 +6,7 @@ from ..CudaAst import (
     FunctionCallNode,
     VariableNode,
 )
+from ..function_templates import parse_template_parameters
 
 
 class CudaLambdaMixin:
@@ -85,7 +86,7 @@ class CudaLambdaMixin:
     def parse_lambda_expression(self):
         captures = self.parse_lambda_captures()
         self.skip_lambda_specifiers()
-        self.skip_lambda_template_parameters()
+        template = self.skip_lambda_template_parameters()
         self.skip_lambda_specifiers()
 
         args = []
@@ -113,6 +114,7 @@ class CudaLambdaMixin:
         # What ``lambda_functions`` writes as a function of the program.
         node.captures, node.return_type = captures, return_type
         node.statements = statements
+        node.template_parameters = template and parse_template_parameters(template)
         return node
 
     def parse_lambda_captures(self):
@@ -184,7 +186,8 @@ class CudaLambdaMixin:
 
     def skip_lambda_template_parameters(self):
         if self.current_token[0] == "LESS_THAN":
-            self.parse_template_suffix()
+            return self.parse_template_suffix()
+        return None
 
     def skip_lambda_trailing_return_type(self):
         self.eat("ARROW")

@@ -3,8 +3,8 @@
 ``struct V { friend __device__ V operator-(const V& a) { ... } };`` defines a function outside the structure
 ([class.friend]p6). :func:`place_friend_functions` runs before parsing and writes each such definition behind its
 structure, where the names of the structure's own types and constants are replaced by what they stand for. A friend of a
-class template becomes a template with the same parameters. A friend that only the host can call, such as an output
-operator, is left out as host-only member functions are.
+class template becomes a template with the same parameters. A friend for the host that takes an object of the standard
+library, such as an output operator, is left out: no device code can call it.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ __all__ = ["place_friend_functions"]
 
 
 def _friends(source, record):
-    """``(start, end, for_device)`` of each definition of a friend function in the body of ``record``."""
+    """``(start, end, kept)`` of each definition of a friend function in the body of ``record``."""
     text, index = source.text, record.opened + 1
     start = index
     while index < record.closed:
@@ -26,7 +26,7 @@ def _friends(source, record):
             end = source.closing(index) or record.closed
             words = text[start:index]
             if "friend" in words and "(" in words:
-                yield start, end, is_for_device(words)
+                yield start, end, is_for_device(words) or "std" not in words
             index = start = end
         elif item in ("(", "["):
             index = source.closing(index) or record.closed
@@ -53,12 +53,12 @@ def place_friend_functions(
         parameters, header_end = source.template_header(first)
         scoped = names_of(source, record)
         moved = []
-        for start, end, for_device in _friends(source, record):
+        for start, end, kept in _friends(source, record):
             if parameters and text[start] == "template":
                 continue
             following = at[end] if end < len(at) else len(tokens)
             removed.update(range(at[start], following))
-            if not for_device:
+            if not kept:
                 continue
             if parameters:
                 moved += tokens[at[first] : at[header_end]]

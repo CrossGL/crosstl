@@ -1201,11 +1201,13 @@ class TestHipCodeGen:
         assert "struct Top {\n    i32 value;\n};" in result
         assert "var first: Top;" in result
         assert "var items: array<Top, 2>;" in result
-        assert "struct Inner {\n    i32 value;\n};" in result
-        assert "struct Middle {\n    Inner item;\n};" in result
-        assert "struct Outer {\n    Middle middle;\n};" in result
-        assert result.index("struct Inner {") < result.index("struct Middle {")
-        assert result.index("struct Middle {") < result.index("struct Outer {")
+        assert "struct Outer_Middle_Inner {\n    i32 value;\n};" in result
+        assert "struct Outer_Middle {\n    Outer_Middle_Inner item;\n};" in result
+        assert "struct Outer {\n    Outer_Middle middle;\n};" in result
+        assert result.index("struct Outer_Middle_Inner {") < result.index(
+            "struct Outer_Middle {"
+        )
+        assert result.index("struct Outer_Middle {") < result.index("struct Outer {")
         assert "class Inner" not in result
         assert "class Middle" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
@@ -1231,9 +1233,10 @@ class TestHipCodeGen:
 
         result = HipToCrossGLConverter().generate(ast)
 
-        assert "struct Inner {\n    i32 ignored;\n    i32 value;\n};" in result
+        assert "struct Outer_Inner {\n    i32 ignored;\n    i32 value;\n};" in result
         assert (
-            "struct Outer {\n    array<i32, 2> values;\n    Inner item;\n};" in result
+            "struct Outer {\n    array<i32, 2> values;\n    Outer_Inner item;\n};"
+            in result
         )
         assert "Scalar values" not in result
         assert "Value values" not in result
@@ -18424,8 +18427,8 @@ class TestHipCodeGen:
             "struct Derived {\n    i32 kind;\n    i32 base;\n    i32 right;\n    i32 own;\n};"
             in result
         )
-        assert "Inner pass(Inner value)" in result
-        assert "typedef Inner Qualified" not in result
+        assert "Outer_Inner pass(Outer_Inner value)" in result
+        assert "typedef Outer_Inner Qualified" not in result
         assert "state.kind = 4;" in result
         assert "Derived::Two" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
@@ -18550,7 +18553,7 @@ class TestHipCodeGen:
 
         result = HipToCrossGLConverter().generate(ast)
 
-        assert "Item pass(Item value)" in result
+        assert "Base_Item pass(Base_Item value)" in result
         assert "Derived::Item" not in result
         assert "Derived::Value" not in result
         assert "return (state.item.value + 3);" in result
@@ -18594,17 +18597,18 @@ class TestHipCodeGen:
         with pytest.raises(ValueError, match=message):
             HipToCrossGLConverter().generate(ast)
 
-    def test_sibling_nested_record_name_collision_fails_on_crossgl_reparse(self):
+    def test_sibling_nested_records_of_one_name_stay_apart(self):
         code = """
         class Left { public: class Inner { public: int left; } item; };
         class Right { public: class Inner { public: int right; } item; };
         """
         ast = HipParser(HipLexer(code).tokenize()).parse()
 
-        with pytest.raises(
-            ValueError, match="Conflicting HIP nested record output name"
-        ):
-            HipToCrossGLConverter().generate(ast)
+        result = HipToCrossGLConverter().generate(ast)
+
+        assert "struct Left_Inner {\n    i32 left;\n};" in result
+        assert "struct Right_Inner {\n    i32 right;\n};" in result
+        CrossGLParser(CrossGLLexer(result).tokens).parse()
 
     @pytest.mark.parametrize(
         ("name", "records", "helpers", "body", "feature"),

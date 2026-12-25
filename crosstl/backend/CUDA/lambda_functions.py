@@ -292,7 +292,8 @@ class _Lambdas:
                 vtype = plain
             captured.append((given, vtype))
             parameters.append((item, vtype))
-        arguments, templates = [], []
+        arguments = []
+        templates = list(getattr(node, "template_parameters", None) or [])
         for item in node.args[:-1]:
             vtype = str(item.vtype)
             if not vtype:

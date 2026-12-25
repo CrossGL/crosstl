@@ -38,6 +38,7 @@ def returns_pointer(function):
         str(function.return_type or "").rstrip().endswith("*")
         and len(body) == 1
         and isinstance(body[0], ReturnNode)
+        and body[0].value != "this"
     )
 
 

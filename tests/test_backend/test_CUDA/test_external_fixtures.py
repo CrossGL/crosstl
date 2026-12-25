@@ -2211,8 +2211,10 @@ def test_cccl_libcudacxx_templated_lambda_codegen_reparse():
         ("const _Type &", "__v"),
         ("const _Type &", "__w"),
     ]
-    assert "lambda(_Type __v, _Type __w, (__v < __w))" in crossgl
-    assert "out[gl_LocalInvocationID.x] = __three_way(1, 2);" in crossgl
+    assert "generic<_Type> i32 compare_kernel___three_way(_Type __v, _Type __w)" in (
+        crossgl
+    )
+    assert "out[gl_LocalInvocationID.x] = compare_kernel___three_way(1, 2);" in crossgl
     assert_crossgl_reparse(crossgl)
 
 
