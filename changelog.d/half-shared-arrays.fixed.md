@@ -1,0 +1,1 @@
+- Kernels that point into shared arrays of `half` numbers, such as MLX's quantized matrix products of float16, are translated to HLSL and GLSL again when the program names the type through an alias.

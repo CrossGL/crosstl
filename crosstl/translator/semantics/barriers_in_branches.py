@@ -20,7 +20,9 @@ in WGSL it is an error (WGSL section 15.2, "Uniformity"). CUDA's ``__syncthreads
 
 A loop around a barrier runs as often for every invocation, so its header must have one value in the workgroup and must
 not depend on what the branch computes. The invocations outside the branch only wait. A branch stays as it is if its
-condition has one value in the workgroup, if a function it calls holds the barrier, or if a statement leaves it.
+condition has one value in the workgroup, if a function it calls holds the barrier, or if a statement leaves it. So do
+the branches of a function that returns early and has subgroup operations in HLSL and GLSL output: the software
+subgroups converge its exits together with the barriers in the branches behind them.
 
 WGSL has no barriers of a subgroup, so there the whole workgroup waits in their place. One that orders no memory, as
 ``simdgroup_barrier(mem_flags::mem_none)``, has no effect that a program could see, and WGSL output leaves it out.
@@ -30,6 +32,9 @@ from __future__ import annotations
 
 from .. import ast as A
 from .builtin_input_reads import stage_entries
+from .exits_before_barriers import (
+    SOFTWARE_SUBGROUPS,
+)
 from .exits_before_barriers import TARGETS as _WITHOUT_EXITS
 from .exits_before_barriers import (
     _branches,
@@ -42,6 +47,7 @@ from .exits_before_barriers import (
     _root,
     _statements,
     _Uniformity,
+    _uses_subgroups,
     _written,
     workgroup_parameters,
 )
@@ -72,6 +78,11 @@ def share_barriers_in_branches(program, target) -> int:
             isinstance(function, A.FunctionNode)
             and isinstance(function.body, A.BlockNode)
             and facts.synchronizes(function.body)
+            and not (
+                target in SOFTWARE_SUBGROUPS
+                and _returns(function.body)
+                and _uses_subgroups(facts, function)
+            )
         ):
             changed += _Branches(facts, function, uniform).block(function.body)
     return changed
