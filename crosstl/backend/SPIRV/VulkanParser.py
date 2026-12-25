@@ -53,6 +53,7 @@ from .ray_tracing_import import (
     ray_variable_locations,
     refuse_untranslated_statement,
 )
+from .replicated_composites import expand_replicated_composites
 from .sampled_images import sampled_image_arguments  # noqa: F401
 from .struct_result_import import (
     constructed_element,
@@ -1013,7 +1014,11 @@ class VulkanParser(
 
     def parse_spirv_assembly_module(self, code):
         instructions = join_block_element_chains(
-            import_per_vertex_arrays(self.parse_spirv_assembly_instructions(code))
+            import_per_vertex_arrays(
+                expand_replicated_composites(
+                    self.parse_spirv_assembly_instructions(code)
+                )
+            )
         )
         instructions, self.spirv_device_alignments = import_device_pointers(
             instructions
