@@ -27,6 +27,8 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .bfloat16_values import BFLOAT16_WORD_TARGETS, mentions_bfloat16
+from .declared_types import _nodes
 from .hub_types import (
     HubType,
     TypeScope,
@@ -54,6 +56,10 @@ GENERIC_TARGETS = frozenset({"wgsl"})
 CONCRETE_TARGETS = frozenset({"opencl"})
 # The targets whose generator does not find every structure that a generic function or a buffer names.
 CONCRETE_STRUCTURE_TARGETS = frozenset({"cuda", "hip", "rust"})
+# The targets that take no array size computed from the value parameters of a generic function.
+NUMBER_EXTENT_TARGETS = (
+    CONCRETE_TARGETS | CONCRETE_STRUCTURE_TARGETS | {"vulkan", "spirv"}
+)
 _OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
@@ -122,6 +128,9 @@ def bind_type(parameter, argument, names, found):
             arguments, getattr(argument, "generic_args", None) or []
         ):
             bind_type(inner, given, names, found)
+    elif isinstance(argument, A.ArrayType) and (name == "ptr" and len(arguments) == 1):
+        # An array or a buffer passed to a pointer parameter decays to a pointer to its first element.
+        bind_type(arguments[0], argument.element_type, names, found)
     elif type(parameter) is type(argument):
         for field in ("element_type", "pointee_type"):
             bind_type(
@@ -133,7 +142,9 @@ def bind_type(parameter, argument, names, found):
 
 
 def spelling(node):
-    """The CrossGL spelling of the type ``node``."""
+    """The CrossGL spelling of the type ``node``, or of a number in place of one."""
+    if isinstance(node, A.LiteralNode):
+        return str(node.value).lower()
     if isinstance(node, A.VectorType):
         return f"vec{node.size}<{spelling(node.element_type)}>"
     if isinstance(node, A.ArrayType):
@@ -1011,8 +1022,18 @@ def lower_match_statements(program, target) -> None:
                 structs[index] = enum.structure(node)
             elif isinstance(node, A.EnumNode):
                 plain[node.name] = {variant.name for variant in node.variants or []}
+    # Words of bfloat16 values take no type argument: ``x * y`` of a ``T`` would multiply integers.
+    words = (
+        target in BFLOAT16_WORD_TARGETS
+        and any(
+            getattr(item, "generic_params", None) for item in iter_functions(program)
+        )
+        and mentions_bfloat16(program)
+    )
     generic = (
-        target in CONCRETE_STRUCTURE_TARGETS
+        words
+        or (target in NUMBER_EXTENT_TARGETS and _sizes_generic_arrays(program, target))
+        or target in CONCRETE_STRUCTURE_TARGETS
         and any(
             getattr(node, "generic_params", None)
             for structs in declared
@@ -1036,13 +1057,34 @@ def lower_match_statements(program, target) -> None:
     ):
         return
     lowering = Lowering
-    if target not in GENERIC_TARGETS:
+    if words or target not in GENERIC_TARGETS:
         from .concrete_generics import ConcreteLowering as lowering
     lowering(program, target, declared, enums, plain).run_program()
     program.constants = [
         *(constant for enum in enums.values() for constant in enum.constants()),
         *(program.constants or []),
     ]
+
+
+def _sizes_generic_arrays(program, target):
+    """Whether a generic function sizes an array by its parameters in a form ``target`` does not take.
+
+    Each target in :data:`NUMBER_EXTENT_TARGETS` refuses ``float s[n + 1]``, and Rust ``float s[n]`` too.
+    """
+    for function in iter_functions(program):
+        names = {item.name for item in getattr(function, "generic_params", None) or []}
+        if names and any(
+            isinstance(node, A.ArrayType)
+            and isinstance(node.size, A.ExpressionNode)
+            and (target == "rust" or not isinstance(node.size, A.IdentifierNode))
+            and any(
+                isinstance(item, A.IdentifierNode) and item.name in names
+                for item in _nodes(node.size)
+            )
+            for node in _nodes(function)
+        ):
+            return True
+    return False
 
 
 def _declare_builtin_option(program, target):

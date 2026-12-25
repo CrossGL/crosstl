@@ -554,6 +554,11 @@ class MetalExpressionMixin:
                 else "textureSamples"
             )
             return f"{samples_function}({obj})"
+        level_query = self.texture_level_query_call(
+            obj, expr.object, method, expr.args, is_main
+        )
+        if level_query is not None:
+            return level_query
         descriptor = self.resource_method_descriptor(method)
         if descriptor and descriptor["sampled_texture"]:
             diagnostic = self.unsupported_storage_texture_sampled_method(

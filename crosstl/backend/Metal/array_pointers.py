@@ -213,10 +213,11 @@ def _pointed_extents(node, *, parameter=False):
 class _FunctionRows:
     """Rewrites the array pointers of one function."""
 
-    def __init__(self, function, signatures, global_arrays):
+    def __init__(self, function, signatures, global_arrays, member_arrays):
         self.function = function
         self.signatures = signatures
         self.global_arrays = global_arrays
+        self.member_arrays = member_arrays
         self.rows = {}
         self.arrays = {}
         self.done = {}
@@ -534,19 +535,7 @@ class _FunctionRows:
 
     def rows_value(self, node, extents):
         """The element pointer for ``node``, which must point to arrays of ``extents``."""
-        name = getattr(node, "name", None)
-        address = isinstance(node, UnaryOpNode) and node.op == "&"
-        if address:
-            name = getattr(node.operand, "name", None)
-        if name in self.arrays and name not in self.rows:
-            sizes = self.arrays[name]
-            pointed = sizes if address else sizes[1:]
-            if _key(pointed) == _key(extents):
-                first = VariableNode("", name)
-                for _size in sizes:
-                    first = ArrayAccessNode(first, "0")
-                return UnaryOpNode("&", first)
-        value = self.visit(node)
+        value = self.declared_rows(node) or self.visit(node)
         if isinstance(value, _Rows):
             pointed = value.extents[1:] if value.is_array else value.extents
             if _key(pointed) == _key(extents):
@@ -554,6 +543,42 @@ class _FunctionRows:
         elif str(getattr(value, "name", value)) == "nullptr":
             return value
         raise self.refuse("its value is not known to point to arrays of that size")
+
+    def declared_rows(self, node):
+        """The rows that ``node`` names or points to in an array the source declares, or ``None``.
+
+        CrossGL has that array too, so only a pointer to its rows is written with its first element.
+        """
+        if isinstance(node, (VariableNode, MemberAccessNode)):
+            if isinstance(node, MemberAccessNode):
+                sizes = self.member_arrays.get(node.member)
+                first = self.value(node) if sizes else node
+            else:
+                sizes = None if node.name in self.rows else self.arrays.get(node.name)
+                first = VariableNode("", node.name)
+            if not sizes:
+                return None
+            for _size in sizes:
+                first = ArrayAccessNode(first, "0")
+            return _Rows(UnaryOpNode("&", first), (), sizes, is_array=True)
+        if isinstance(node, UnaryOpNode) and node.op == "&":
+            rows = self.declared_rows(node.operand)
+            return rows.moved(None) if rows and rows.is_array else None
+        if isinstance(node, ArrayAccessNode):
+            rows, index = self.declared_rows(node.array), node.index
+        elif isinstance(node, BinaryOpNode) and node.op in ("+", "-"):
+            rows, index = self.declared_rows(node.left), node.right
+        else:
+            return None
+        if rows is None:
+            return None
+        extents = rows.extents[1:] if rows.is_array else rows.extents
+        if not extents:
+            return None
+        offset = _scaled(self.value(index), extents)
+        if offset is not None and getattr(node, "op", "+") == "-":
+            offset = UnaryOpNode("-", offset)
+        return rows.moved(offset, extents, is_array=isinstance(node, ArrayAccessNode))
 
     def vector_pointer(self, node, vector):
         """The scalar pointer for ``node``, a pointer to the vectors of ``vector``."""
@@ -792,12 +817,15 @@ def _uses_array_pointers(function, signatures):
 
 def lower_array_pointers(ast):
     """Write the pointers to arrays of every function in ``ast`` as pointers to elements."""
+    member_sizes = {}
     for struct in getattr(ast, "structs", None) or []:
         for member in getattr(struct, "members", None) or []:
             if _grouped(member, "*"):
                 raise MetalArrayPointerError(
                     struct.name, f"it is the type of the member '{member.name}'"
                 )
+            sizes = tuple(getattr(member, "array_sizes", None) or ())
+            member_sizes.setdefault(getattr(member, "name", None), set()).add(sizes)
     functions = [node for node in _nodes(ast) if isinstance(node, FunctionNode)]
     signatures = _signatures(functions)
     selected = [
@@ -810,5 +838,11 @@ def lower_array_pointers(ast):
             variable, VariableNode
         ):
             global_arrays[variable.name] = tuple(variable.array_sizes)
+    # A use names the member alone, so all structures that have one of that name have to agree.
+    member_arrays = {
+        name: next(iter(sizes))
+        for name, sizes in member_sizes.items()
+        if len(sizes) == 1 and len(next(iter(sizes))) > 1
+    }
     for function in selected:
-        _FunctionRows(function, signatures, global_arrays).run()
+        _FunctionRows(function, signatures, global_arrays, member_arrays).run()

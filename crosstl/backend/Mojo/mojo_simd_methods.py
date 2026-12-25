@@ -8,9 +8,8 @@ scalar comparison as an operator and a vector one as GLSL's componentwise functi
 - ``reduce_and()`` and ``reduce_or()`` of ``Bool`` lanes are ``all`` and ``any``; ``reduce_add``, ``reduce_mul``,
   ``reduce_min``, ``reduce_max`` and the bitwise forms combine the lanes from the first to the last;
 - ``mask.select(a, b)`` takes each lane of ``a`` or ``b``;
-- ``a.fma(b, c)`` is ``fma(a, b, c)``, and ``v.clamp(lo, hi)`` is ``clamp(v, lo, hi)``;
-- ``v.shuffle[3, 2, 1, 0]()`` takes the lanes its constant indices name, as the swizzle ``v.wzyx`` does, and
-  ``v.slice[2, offset=1]()`` takes consecutive lanes from ``offset`` (0 by default), as ``v.yz`` does.
+- ``a.join(b)`` holds the lanes of ``a`` and then those of ``b``, and ``v.slice[2, offset=1]()`` two lanes of ``v``;
+- ``a.fma(b, c)`` is ``fma(a, b, c)``, and ``v.clamp(lo, hi)`` is ``clamp(v, lo, hi)``.
 
 A method of a structure of the program, or of a value whose type is not known, is not one of these.
 """
@@ -160,56 +159,33 @@ def _clamp(converter, call):
     return f"clamp({', '.join([text, *operands])})", vector_type(scalar, width)
 
 
-_LANES = "xyzw"
-
-
-def _swizzle(converter, call, value, lanes):
-    """The swizzle of ``value``'s ``lanes``, or a refusal when CrossGL has no such swizzle."""
-    text, scalar, width = value
-    if width < 2:
-        return converter.refuse_library_call(call, "its value is a scalar")
-    if any(lane is None for lane in lanes):
-        return converter.refuse_library_call(call, "its lanes are not constants")
-    if not 1 <= len(lanes) <= 4:
-        return converter.refuse_library_call(
-            call, f"CrossGL has no vector of {len(lanes)} lanes"
-        )
-    if any(not 0 <= lane < width for lane in lanes):
-        return converter.refuse_library_call(
-            call, f"a lane is out of range for a vector of {width} lanes"
-        )
-    return (
-        f"{text}.{''.join(_LANES[lane] for lane in lanes)}",
-        vector_type(scalar, len(lanes)),
-    )
-
-
-def _shuffle(converter, call):
+def _join(converter, call):
     value = _receiver(converter, call)
-    if value is None:
+    if value is None or len(call.arguments) != 1:
         return None
-    if call.arguments or call.named_arguments:
+    text, scalar, width = value
+    other = scalar_and_width(converter.expression_type(call.arguments[0]))
+    kind = vector_type(scalar, width + other[1]) if other else None
+    if kind is None or other[0] != scalar:
         return converter.refuse_library_call(
-            call, "it shuffles the lanes of two vectors"
+            call, "CrossGL has no vector that holds the lanes of both"
         )
-    if call.named_parameters:
-        return converter.refuse_library_call(call, "its lanes are not constants")
-    lanes = [converter.compile_time_integer(node) for node in call.parameters]
-    return _swizzle(converter, call, value, lanes)
+    return f"{kind}({text}, {converter.generate_expression(call.arguments[0])})", kind
 
 
 def _slice(converter, call):
     value = _receiver(converter, call)
-    if value is None:
+    if value is None or call.arguments:
         return None
-    if call.arguments or call.named_arguments or len(call.parameters) != 1:
-        return None
-    count = converter.compile_time_integer(call.parameters[0])
+    text, scalar, width = value
+    count = converter.compile_time_integer(call.parameter(0, "output_width"))
     offset = call.named_parameters.get("offset")
-    start = 0 if offset is None else converter.compile_time_integer(offset)
-    if count is None or start is None or set(call.named_parameters) - {"offset"}:
-        return converter.refuse_library_call(call, "its lanes are not constants")
-    return _swizzle(converter, call, value, list(range(start, start + count)))
+    first = 0 if offset is None else converter.compile_time_integer(offset)
+    if count is None or first is None or not 0 < count <= count + first <= width:
+        return converter.refuse_library_call(
+            call, "it does not name lanes of the vector by literal numbers"
+        )
+    return f"{text}.{'xyzw'[first : first + count]}", vector_type(scalar, count)
 
 
 def bool_vector_not(converter, node):
@@ -244,8 +220,8 @@ SIMD_RULES = {
     ".cast": _cast,
     ".clamp": _clamp,
     ".fma": _fused,
+    ".join": _join,
     ".select": _select,
-    ".shuffle": _shuffle,
     ".slice": _slice,
     **{f".{name}": _compare(name) for name in _COMPARISONS},
     **{f".{name}": _reduce(name) for name in _REDUCTIONS},
