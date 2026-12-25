@@ -904,7 +904,7 @@ class MetalPreprocessor(
         # Bodies are only ever appended, and every context view is resolved at a
         # call position. A context of a shorter prefix therefore answers queries
         # before its end; it is rebuilt only when a call in a newer body needs it.
-        context_end = len(code)
+        context_code = code
         namespace_visibility = with_lowered_member_namespaces(
             self, self._metal_namespace_visibility(code), functions
         )
@@ -1011,13 +1011,13 @@ class MetalPreprocessor(
             ):
                 continue
 
-            if call.argument_open >= context_end:
+            if call.argument_open >= len(context_code):
                 context = self._reachability_type_context(
                     code, template_spans, structs, template_structs
                 )
-                context_end = len(code)
+                context_code = code
             buffer_view, local_view = self._lazy_variable_type_views_at(
-                code,
+                context_code,
                 context.buffer_element_types,
                 context.local_variable_types,
                 call.argument_open,
@@ -1124,7 +1124,7 @@ class MetalPreprocessor(
                     argument, context.source_type_aliases, call.argument_open
                 )
                 for argument in without_local_constants(
-                    self, code, call.span[0], call.template_arguments or []
+                    self, context_code, call.span[0], call.template_arguments or []
                 )
             ]
             enabled: List[Tuple[_MetalTemplateFunction, Dict[str, str]]] = []
