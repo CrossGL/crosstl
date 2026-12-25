@@ -20,6 +20,7 @@ import crosstl
 from crosstl.translator.semantics.structured_layouts import (
     StructuredLayoutUnsupportedError,
 )
+from tests.kernel_value_helpers import kernel_values
 from tests.spirv_friendly_names import friendly_spirv
 
 PRELUDE = "#include <metal_stdlib>\nusing namespace metal;\n"
@@ -161,18 +162,25 @@ def test_spirv_lays_out_matrix_buffers_and_lowers_the_others(tmp_path):
     (
         # Three 8-byte columns of 16-bit values, against HLSL's 18 bytes: a matrix with gaps between its columns.
         (_kernel("half3x3"), "holds a half or double matrix"),
-        # The buffer escapes into a local pointer, which the rewrite cannot follow.
-        (
-            PRELUDE
-            + "kernel void k(device const float3* v [[buffer(0)]], device float* o [[buffer(1)]], "
-            + "uint i [[thread_position_in_grid]]) { device const float3* w = v + 1u; o[i] = w[i].y; }\n",
-            "used other than through an element",
-        ),
     ),
 )
 def test_hlsl_refuses_natural_layouts_it_cannot_reproduce(tmp_path, source, reason):
     with pytest.raises(StructuredLayoutUnsupportedError, match=re.escape(reason)):
         _translate(tmp_path, "directx", source)
+
+
+@pytest.mark.parametrize("target", ("vulkan", "directx", "opengl", "wgsl", "rust"))
+def test_a_local_pointer_reads_padded_elements(tmp_path, target):
+    source = (
+        PRELUDE
+        + "kernel void k(device const float3* v [[buffer(0)]], device float* o [[buffer(1)]], "
+        + "uint i [[thread_position_in_grid]]) { device const float3* w = v + 1u; o[i] = w[i].y; }\n"
+    )
+    values = [float(value) for value in range(12)]
+    _, written = kernel_values(
+        tmp_path, source, target, [("f", values), ("f", [0.0] * 2)], 2
+    )
+    assert list(written) == [5.0, 9.0]
 
 
 GLOBAL = """

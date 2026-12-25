@@ -945,6 +945,7 @@ class CudaToCrossGLConverter(
         )
 
         params = []
+        value_params = []  # (type, index) of the values the host passes by value
         buffer_params = (
             {}
         )  # index in params -> (context, element type) of a buffer parameter
@@ -980,11 +981,17 @@ class CudaToCrossGLConverter(
                     param_type = self.surface_declaration_type(
                         self.format_crossgl_type_syntax(param_type), param.name
                     )
+                    value_params.append((param_type, len(params)))
                     params.append(f"{param_type} {param_name}")
 
             self.emit(f"fn {kernel.name}(")
             self.indent_level += 1
             layouts = getattr(self, "emitted_buffer_layouts", None)
+            if layouts is not None:
+                layouts.kernel_arguments(
+                    f"CUDA kernel {kernel.name}'s arguments",
+                    [(kind, len(self.output) + index) for kind, index in value_params],
+                )
             for i, param in enumerate(params):
                 if layouts is not None and i in buffer_params:
                     layouts.buffer(*buffer_params[i], len(self.output))

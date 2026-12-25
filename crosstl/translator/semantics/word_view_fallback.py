@@ -76,7 +76,7 @@ _PROGRAM_FAULT = re.compile(
 _SPIRV_POINTER_FEATURES = frozenset({"pointer dereference", "variable-pointer-ternary"})
 _SPIRV_POINTER_REFUSAL = re.compile(
     r"requires a storage buffer argument for parameter|^Unknown variable nullptr$"
-    r"|^Unknown type [^,]*\*, using"
+    r"|^Unknown type [^,]*\*, using|^Unsupported LHS type in assignment: PointerAccessNode"
 )
 
 

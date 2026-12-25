@@ -110,6 +110,10 @@ def _template_base(text):
     return text.partition("<")[0].strip()
 
 
+# How many deduced locals may depend on each other in turn.
+_DEDUCTION_DEPTH = 8
+
+
 class RecordTypes:
     """The declared types of a program's structures, functions and globals."""
 
@@ -174,7 +178,7 @@ class RecordTypes:
             scope["this"] = f"{owner} *"
         for parameter in getattr(function, "params", None) or []:
             scope[parameter_name(parameter)] = parameter_type(parameter)
-        declared = {}
+        declared, deduced = {}, []
         for node in walk(getattr(function, "body", None)):
             if not hasattr(node, "vtype") or not isinstance(
                 getattr(node, "name", None), str
@@ -182,16 +186,31 @@ class RecordTypes:
                 continue
             vtype = str(node.vtype)
             if "auto" in type_words(vtype).split() or "decltype" in vtype:
-                if isinstance(node, RangeForNode):
-                    vtype = self.element(self.type_of(node.iterable, scope))
-                else:
-                    vtype = self.type_of(getattr(node, "value", None), scope)
-                scope.setdefault(node.name, vtype)
-            declared.setdefault(node.name, set()).add(
-                None if vtype is None else self.resolved(vtype)
-            )
+                deduced.append(node)
+            else:
+                declared.setdefault(node.name, set()).add(self.resolved(vtype))
         for name, types in declared.items():
             scope[name] = next(iter(types)) if len(types) == 1 else None
+        # An initializer may use a deduced name of its own, which the walk need not reach first.
+        found = {node.name for node in deduced}
+        for name in found:
+            scope[name] = None
+        for _ in range(min(len(deduced), _DEDUCTION_DEPTH)):
+            types = {name: set(declared.get(name, ())) for name in found}
+            for node in deduced:
+                vtype = (
+                    self.element(self.type_of(node.iterable, scope))
+                    if isinstance(node, RangeForNode)
+                    else self.type_of(getattr(node, "value", None), scope)
+                )
+                types[node.name].add(None if vtype is None else self.resolved(vtype))
+            known = {
+                name: next(iter(kinds)) if len(kinds) == 1 else None
+                for name, kinds in types.items()
+            }
+            if all(scope[name] == vtype for name, vtype in known.items()):
+                break
+            scope.update(known)
         return scope
 
     @staticmethod

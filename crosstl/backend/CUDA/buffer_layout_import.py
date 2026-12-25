@@ -31,6 +31,9 @@ OpenCL C aligns every vector to its size, and a three-component vector takes the
 6.3.5 and 6.11.1), which is MSL's natural layout. Its importer plans with ``rules="opencl"``, where an element that std430
 lays out alike keeps CrossGL's default, as an unmarked buffer has std430's offsets.
 
+The plain values of a CUDA or HIP kernel are passed as one structure of the kernel's own (``argument_blocks``). std140 is
+the default of that block, and ``metal``, with ``@packed`` three-component vectors, is what it is marked with otherwise.
+
 A record's ``packed``, ``aligned`` and ``#pragma pack`` attributes (:class:`RecordAttributes`) move its members and its end
 the way GCC and Clang document them; an attribute that is not understood is refused rather than dropped.
 """
@@ -359,6 +362,8 @@ class KernelBufferLayouts:
     )
     packed_structs: set = field(default_factory=set)
     layouts: dict = field(default_factory=dict)
+    # The structures, among ``structs``, that stand for the plain values of a kernel.
+    argument_blocks: frozenset = frozenset()
 
     def __post_init__(self):
         self.structs = {
@@ -446,6 +451,14 @@ class KernelBufferLayouts:
             return _packable(self._type(self._key(member_text), ()))
         except _Unknown:
             return False
+
+    def models(self, text):
+        """Whether the parts of the CrossGL type ``text`` all have a layout this module knows."""
+        try:
+            self._type(self._key(text), ())
+        except _Unknown:
+            return False
+        return True
 
     @staticmethod
     def _key(text):
@@ -566,6 +579,8 @@ class KernelBufferLayouts:
 
     def _decide(self, context, node):
         source = self._check_modelled(context, node)
+        if node.name in self.argument_blocks:
+            return self._decide_arguments(context, node, source)
         if node.form in ("scalar", "vector") and node.boolean:
             return None
         hlsl, std430 = _layout(node, "hlsl"), _layout(node, "std430")
@@ -590,6 +605,20 @@ class KernelBufferLayouts:
             reason += ", which does not keep the packing of its structs"
         self._refuse(context, reason)
 
+    def _decide_arguments(self, context, node, source):
+        """The layout of a kernel's plain values: std140's, the default of a constant block, or MSL's."""
+        natural = _layout(node, "metal", self.packed_structs)
+        if source[1] == _layout(node, "std140")[1] == natural[1]:
+            return None
+        packed = self.packed_structs | set(_struct_names(node))
+        if source[1] != _layout(node, "metal", packed)[1]:
+            self._refuse(
+                context,
+                f"no CrossGL constant block places them at the offsets that {self.label} gives them",
+            )
+        self.packed_structs.update(packed)
+        return METAL
+
     def _confirm(self, context, node, layout):
         """``layout`` once every struct whose members are packed is known; refuses an element it no longer fits."""
         if layout == HLSL_STRUCTURED:
@@ -597,6 +626,8 @@ class KernelBufferLayouts:
         if not any(name in self.packed_structs for name in _struct_names(node)):
             return layout
         source = _layout(node, self.rules)
+        if node.name in self.argument_blocks:
+            return self._decide_arguments(context, node, source)
         if source == _layout(node, "metal", self.packed_structs):
             return METAL
         if source == _layout(node, "hlsl"):
@@ -622,6 +653,9 @@ class EmittedBufferLayouts:
         self.structs = {}
         self.members = []  # (struct name, member type text, output index)
         self.buffers = []  # (context, element type text, output index)
+        self.arguments = (
+            []
+        )  # (context, [(type text, output index), ...]) of each kernel
         self.aliases = {}
 
     def struct(self, name, attributes, union=False):
@@ -641,10 +675,15 @@ class EmittedBufferLayouts:
     def buffer(self, context, element_type, index):
         self.buffers.append((context, element_type, index))
 
+    def kernel_arguments(self, context, arguments):
+        """Report the ``(type text, output index)`` of each plain value that a kernel takes."""
+        if arguments:
+            self.arguments.append((context, arguments))
+
     def apply(self, output):
         """Mark the emitted lines of ``output`` in place; raises :class:`KernelBufferLayoutError` for a buffer
         whose element layout no CrossGL buffer layout reproduces."""
-        if not self.buffers:
+        if not self.buffers and not self.arguments:
             return
         planner = KernelBufferLayouts(
             {
@@ -655,7 +694,20 @@ class EmittedBufferLayouts:
             self.label,
             self.rules,
         )
-        planner.plan((context, element) for context, element, _index in self.buffers)
+        blocks = self._argument_blocks(planner)
+        planner.plan(
+            [(context, element) for context, element, _index in self.buffers]
+            + [(context, name) for name, (context, _arguments) in blocks.items()]
+        )
+        for name, (_context, arguments) in blocks.items():
+            if planner.layout(name) is None:
+                continue
+            for value_type, index in arguments:
+                packed = "@packed " if planner.packed_member(name, value_type) else ""
+                line = output[index]
+                body = line.lstrip()
+                indent = line[: len(line) - len(body)]
+                output[index] = f"{indent}@buffer_layout({METAL}) {packed}{body}"
         for _context, element, index in self.buffers:
             layout = planner.layout(element)
             if layout:
@@ -667,3 +719,24 @@ class EmittedBufferLayouts:
                 line = output[index]
                 body = line.lstrip()
                 output[index] = f"{line[: len(line) - len(body)]}@packed {body}"
+
+    def _argument_blocks(self, planner):
+        """``{name: (context, arguments)}`` of the structures that stand for the plain values of each kernel."""
+        blocks = {}
+        for number, (context, arguments) in enumerate(self.arguments):
+            arguments = [
+                (value_type, index)
+                for value_type, index in arguments
+                if planner.models(value_type)
+            ]
+            if not arguments:
+                continue
+            name = (
+                f"{number}_arguments"  # No structure of a program has a name like this.
+            )
+            planner.structs[name] = _Struct(
+                tuple((value_type, "") for value_type, _index in arguments)
+            )
+            blocks[name] = (context, arguments)
+        planner.argument_blocks = frozenset(blocks)
+        return blocks

@@ -7818,8 +7818,8 @@ class TestCudaCodeGen:
 
         assert "var h: std::vector<float> = std::vector<float>(n);" in result
         assert (
-            "// CUDA memory copy: (&h[0]) -> d, bytes: "
-            "(4u * sizeof(float)), kind: cudaMemcpyHostToDevice"
+            "// CUDA memory copy: h.data() -> d, bytes: "
+            "(h.size() * sizeof(float)), kind: cudaMemcpyHostToDevice"
         ) in result
         assert "var ordered: bool = (h.size() < n);" in result
         assert "std::chrono::high_resolution_clock::now();" in result

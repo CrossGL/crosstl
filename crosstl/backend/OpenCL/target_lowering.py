@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Tuple
 
+from crosstl.translator.argument_block_layouts import take_argument_marks
 from crosstl.translator.ast import (
     ArrayAccessNode,
     ArrayType,
@@ -534,8 +535,11 @@ def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
         )
         for parameter in scalar_parameters
     ]
-    attributes = [_binding_attribute(binding)]
-    if not all(_placed_as_in_std140(member.member_type) for member in members):
+    marked = take_argument_marks(scalar_parameters, members)
+    attributes = [_binding_attribute(binding), *marked]
+    if not marked and not all(
+        _placed_as_in_std140(member.member_type) for member in members
+    ):
         # Metal's rules place the members of a structure as OpenCL C does.
         attributes.append(AttributeNode("buffer_layout", [IdentifierNode("metal")]))
     cbuffer = StructNode(f"{function_name}_Args", members, attributes=attributes)

@@ -53360,11 +53360,14 @@ def test_translate_project_rejects_pointer_reinterpretation_without_target_lower
     )
     assert diagnostic["target"] == target
     assert diagnostic["missingCapabilities"] == ["pointer.reinterpretation"]
-    assert diagnostic["details"]["pointerReinterpretation"] == {
+    details = {
         "reason": "target-lowering-unavailable",
         "targetBackend": target,
         "targetType": "uint8",
     }
+    if target == "mojo":  # Its generator knows the type of the cast's operand.
+        details["sourceType"] = "uint16[4]"
+    assert diagnostic["details"]["pointerReinterpretation"] == details
 
 
 def test_translate_project_metal_reduction_source_instantiation_records_nontype_sources(

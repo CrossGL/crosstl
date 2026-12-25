@@ -1517,6 +1517,7 @@ class HipToCrossGLConverter(
         )
 
         params = []
+        value_params = []  # (type, index) of the values the host passes by value
         buffer_params = (
             {}
         )  # index in params -> (context, element type) of a buffer parameter
@@ -1588,12 +1589,18 @@ class HipToCrossGLConverter(
                                 f"var<uniform> {output_name}: {param_type}"
                             )
                         else:
+                            value_params.append((param_type, len(params)))
                             params.append(f"{param_type} {output_name}")
 
             kernel_name = self.format_function_declaration_name(kernel.name)
             self.emit(f"fn {kernel_name}(")
             self.indent_level += 1
             layouts = getattr(self, "emitted_buffer_layouts", None)
+            if layouts is not None:
+                layouts.kernel_arguments(
+                    f"HIP kernel {kernel.name}'s arguments",
+                    [(kind, len(self.output) + index) for kind, index in value_params],
+                )
             for i, param in enumerate(params):
                 if layouts is not None and i in buffer_params:
                     layouts.buffer(*buffer_params[i], len(self.output))

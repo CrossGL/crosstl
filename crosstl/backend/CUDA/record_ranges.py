@@ -123,9 +123,12 @@ def _lowered(node, types, scope, used):
     record = types.record_of(given)
     if record is None:
         extent = _EXTENT.search(extents_spelling(given))
-        if extent is None or not _is_written_through(node):
+        element = types.element(given)
+        if extent is None or not (
+            "&" in str(node.vtype) or _is_converted(node, element)
+        ):
             return node
-        return _indexed(node, node.iterable, types.element(given), extent[1], used)
+        return _indexed(node, node.iterable, element, extent[1], used)
     fields = types.fields.get(record, {})
     first, start = _start_and_count(_returned(types, record, "begin"))
     last, count = _start_and_count(_returned(types, record, "end"))
@@ -144,6 +147,12 @@ def _lowered(node, types, scope, used):
     return _indexed(node, items, types.element(fields[member]), count, used)
 
 
+def _is_converted(node, element):
+    """Whether the variable of the loop ``node`` has another type than ``element``, that of what it goes over."""
+    declared = set(re.sub(r"[&*]", " ", str(node.vtype)).split()) - {"const"}
+    return "auto" not in declared and declared != set(str(element).split()) - {"const"}
+
+
 def _is_written_through(node):
     """Whether the variable of the loop ``node`` is a reference that can write, for which no copy can stand."""
     return "&" in str(node.vtype) and "const" not in str(node.vtype).split()
@@ -158,6 +167,9 @@ def _indexed(node, items, vtype, count, used):
     declared = str(node.vtype)
     if "auto" in declared.split() or declared.startswith("auto"):
         declared = declared.replace("auto", str(vtype))
+    elif not _is_written_through(node) and _is_converted(node, vtype):
+        # A constant reference to a value of another type names a converted copy.
+        declared = declared.replace("&", "").strip()
     body = node.body if isinstance(node.body, list) else [node.body]
     element = VariableNode(declared, node.name, ArrayAccessNode(items, index))
     loop = ForNode(

@@ -173,6 +173,35 @@ class OpenCLLayoutMixin:
             for source, cl, t in self.struct_fields[name]
         ]
 
+    def note_byte_flags(self, t):
+        """Store the ``bool`` values of the structure ``t`` in one byte each, as C and C++ do."""
+        if t.kind == "array":
+            self.note_byte_flags(t.element)
+        if t.kind != "struct":
+            return
+        fields = []
+        for source, cl, member in self.struct_fields[t.name]:
+            self.note_byte_flags(member)
+            if member.is_value and member.is_bool:
+                member = replace(member, stored=value("u", 8, member.lanes))
+            elif member.kind == "array" and member.element.is_value:
+                element = member.element
+                if element.is_bool:
+                    element = replace(element, stored=value("u", 8, element.lanes))
+                    member = replace(member, element=element)
+            fields.append((source, cl, member))
+        self.struct_fields[t.name] = fields
+
+    def holds_flags(self, t):
+        """Whether the structure ``t`` has a ``bool`` that no type of a fixed size stores."""
+        while t.kind == "array":
+            t = t.element
+        if t.kind == "struct":
+            return any(
+                self.holds_flags(member) for _, _, member in self.struct_fields[t.name]
+            )
+        return t.is_value and t.is_bool and t.stored is None
+
     def shape(self, t):
         """The :class:`_Shape` of a value of type ``t``."""
         if t.stored is not None:

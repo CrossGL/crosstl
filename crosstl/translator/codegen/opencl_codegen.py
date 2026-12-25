@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from .. import ast as A
+from ..argument_block_layouts import has_argument_marks
 from ..semantics.builtin_values import glsl_builtin_name
 from ..semantics.double_literals import type_double_literals
 from ..semantics.helpers import helper_resource_names, is_helper
@@ -767,7 +768,7 @@ class OpenCLCodeGen(
                 self.note_packed_members(t.name)
             for _source, _, member_type in self.struct_fields[t.name]:
                 self._check_buffer_layout(member_type, name)
-        elif t.kind == "value" and t.is_bool:
+        elif t.kind == "value" and t.is_bool and t.stored is None:
             refuse(
                 f"resource: '{name}' holds bool values, whose size OpenCL C leaves to the implementation"
             )
@@ -1194,6 +1195,14 @@ class OpenCLCodeGen(
                     qualifiers=sorted(qualifiers),
                 )
                 self._resource(node, next(iter(kinds)), qualifiers)
+            elif not kinds and has_argument_marks(parameter):
+                # The host passes the structure as C lays it out: a three-component vector is packed, a bool a byte.
+                t = convert_type(
+                    parameter.param_type, self.structs, self.constant_values
+                )
+                if t.kind == "struct":
+                    self.note_byte_flags(t)
+                    self._check_buffer_layout(t, parameter.name)
 
     def _entry_parameter(self, entry, parameter):
         """The kernel argument and prelude line of one parameter of a function-form compute entry."""
@@ -1267,7 +1276,7 @@ class OpenCLCodeGen(
                 f"stage: the parameter '{parameter.name}' of '{entry.name}' has a type an OpenCL C kernel "
                 "argument may not have (section 6.11)"
             )
-        if t.kind == "struct":
+        if t.kind == "struct" and self.holds_flags(t):
             self._check_buffer_layout(t, parameter.name)
         if t.is_value and t.is_bool:
             t = replace(t, stored=value("u", 32, t.lanes))
