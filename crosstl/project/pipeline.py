@@ -74,6 +74,7 @@ from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
 from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
+from crosstl.backend.Metal.matrix_template_types import spell_matrix_templates
 from crosstl.backend.Metal.member_lowering_layers import (
     lower_members_with_late_specializations,
 )
@@ -23658,6 +23659,7 @@ def _project_template_materialization_for_artifact(
     materialized = fold_expression_decltypes(
         preprocessor, fold_concrete_enablers(preprocessor, materialized)
     )
+    materialized = spell_matrix_templates(preprocessor, materialized)
     materialized = prune_orphaned_explicit_specializations(preprocessor, materialized)
 
     if unsupported:
