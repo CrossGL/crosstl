@@ -27,6 +27,24 @@ from .support import (
 class MetalInternalTemplateCallMixin:
     """Members of ``MetalPreprocessor``: lowering of internal and runtime-value template member calls."""
 
+    def _add_member_type_aliases(self, struct, aliases, struct_names, end):
+        """Make the ``using`` names of ``struct`` visible in all of a method body of ``end`` characters."""
+        for alias, target in struct.type_aliases.items():
+            resolved_target = self._resolve_struct_type_alias_at(aliases, target, 0)
+            if resolved_target is None and target in struct_names:
+                resolved_target = target
+            if resolved_target is None:
+                continue
+            aliases.setdefault(alias, []).insert(
+                0,
+                _MetalTypeAliasBinding(
+                    declaration_position=-1,
+                    scope_start=0,
+                    scope_end=end,
+                    target=resolved_target,
+                ),
+            )
+
     def _lower_internal_template_member_calls(
         self,
         struct: _MetalStructDefinition,
@@ -76,23 +94,9 @@ class MetalInternalTemplateCallMixin:
             [],
             rewrite_structs_by_name,
         )
-        for alias, target in struct.type_aliases.items():
-            resolved_target = self._resolve_struct_type_alias_at(
-                struct_type_aliases, target, 0
-            )
-            if resolved_target is None and target in rewrite_struct_names:
-                resolved_target = target
-            if resolved_target is None:
-                continue
-            struct_type_aliases.setdefault(alias, []).insert(
-                0,
-                _MetalTypeAliasBinding(
-                    declaration_position=-1,
-                    scope_start=0,
-                    scope_end=len(instantiated_body),
-                    target=resolved_target,
-                ),
-            )
+        self._add_member_type_aliases(
+            struct, struct_type_aliases, rewrite_struct_names, len(instantiated_body)
+        )
         qualified_identifiers = set(
             re.findall(r"\b([A-Za-z_]\w*)\s*::", instantiated_body)
         )

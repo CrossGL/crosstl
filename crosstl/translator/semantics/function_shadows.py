@@ -25,7 +25,13 @@ _MODULE_ARGUMENTS = frozenset({"opengl", "slang", "webgl", "wgsl"})
 # Targets in which a variable is not visible in its own initializer.
 _LATE_NAMES = frozenset({"opengl", "webgl", "wgsl"})
 # Functions that a generator may write under another name.
-_SPELLED = {"fmax": "max", "fmin": "min", "fabs": "abs", "lerp": "mix", "mix": "lerp"}
+_SPELLED = {
+    "fmax": ("max",),
+    "fmin": ("min",),
+    "fabs": ("abs",),
+    "lerp": ("mix",),
+    "mix": ("lerp",),
+}
 
 
 class _VariableRenamer(ScopedRenamer):
@@ -47,7 +53,7 @@ def _called(function, target):
             declared = node.name
         if isinstance(node, A.FunctionCallNode):
             name = call_name(node)
-            names |= {name, _SPELLED.get(name, name)} - {declared}
+            names.update({name, *_SPELLED.get(name, ())} - {declared})
         pending += [
             (get_child(node, field, key), declared)
             for field, key in child_slot_list(node)
