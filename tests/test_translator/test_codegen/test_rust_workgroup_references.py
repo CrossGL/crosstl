@@ -167,4 +167,7 @@ def test_workgroup_memory_that_functions_declare_is_shared(tmp_path, name, sourc
     assert re.search(r"#\[spirv\(workgroup\)\] \w+: &mut \[S; 2\]", entry)
     assert re.search(r"#\[spirv\(workgroup\)\] \w+: &mut \[f32; 2\]", entry)
     assert not re.search(r"let mut \w+: \[(f32|S); 2\]", code)
+    # The host chooses the workgroup size of a CUDA or OpenCL C kernel.
+    size = "macro_rules! crossgl_workgroup_size { ($entry:ident) => { $entry!(2, 1, 1); }; }"
+    code = code.replace("#![no_std]", f"#![no_std]\n{size}", 1)
     assert_generated_rust_smoke_compiles(code, tmp_path)

@@ -237,6 +237,7 @@ class RustTupleMixin:
     def expect_type(self, value, type_name):
         """Give the tuples and literals that ``value`` consists of the types of ``type_name``, its context's type."""
         self.note_expected_type(value, type_name)
+        self.note_byte_load_type(value, type_name)
         if not isinstance(type_name, str) or self.expect_variant_type(value, type_name):
             return
         if isinstance(value, TupleNode):
