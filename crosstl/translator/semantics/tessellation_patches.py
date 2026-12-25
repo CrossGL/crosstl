@@ -41,7 +41,7 @@ invocation's element of per-vertex output arrays and ``gl_out[]``, and writes ``
   of the patch reads a local array copy of it, and helpers that take a patch take that array.
 
 Locations: the hull's inputs take the locations the vertex stage gives the same members
-(:func:`.stage_varyings.neighbour_location`) and the domain's outputs the ones the next stage expects. Between hull
+(:func:`.stage_varyings.neighbour_varying`) and the domain's outputs the ones the next stage expects. Between hull
 and domain, control-point members take their running location in the control-point structure from 0 and
 patch-constant members continue after them, in declaration order. When the program holds both stages the domain
 stage links each member by semantic, as HLSL does, to the hull's location for it; translated separately, both
@@ -57,6 +57,7 @@ import copy
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name
+from .linked_varyings import release_linked_names
 from .stage_varyings import (
     GLSL_TARGETS,
     INTERPOLATION,
@@ -73,7 +74,7 @@ from .stage_varyings import (
     literal_int,
     location_span,
     member_type,
-    neighbour_location,
+    neighbour_varying,
     per_vertex_builtin,
     rewrite_array_reads,
     semantic,
@@ -290,6 +291,15 @@ class _TessellationLowering:
         for name in (entry.name, patch_function.name):
             self.refuse_calls(name)
 
+        if self.target in GLSL_TARGETS:
+            received = [
+                self.patch_shape(parameter, structs)[0]
+                for function in (entry, patch_function)
+                for parameter in function.parameters or []
+                if type_name(parameter.param_type) == "InputPatch"
+            ]
+            release_linked_names(self.program, stage, received)
+
         declarations = []
         interface = self.hull_interface(point_struct, patch_struct)
         input_reads = {}
@@ -503,18 +513,13 @@ class _TessellationLowering:
                     sources[member.name] = per_vertex_builtin("gl_in", name)
                 else:
                     self.refuse_value_member(element, member)
-                    location = neighbour_location(
-                        self.target,
+                    variable = neighbour_varying(
+                        self,
                         element.name,
                         member,
-                        allocated[member.name],
-                        self.refuse,
-                    )
-                    variable = varying_declaration(
-                        self.fresh(f"tc_in_{member.name}"),
-                        member,
+                        allocated,
+                        "tc_in",
                         A.ArrayType(copy.deepcopy(member_type(member)), None),
-                        location,
                         ["in"],
                     )
                     declarations.append(variable)
@@ -762,18 +767,13 @@ class _TessellationLowering:
                 writes.append(_member_copy(name, None if whole else member.name))
             else:
                 self.refuse_value_member(struct, member)
-                location = neighbour_location(
-                    self.target,
+                variable = neighbour_varying(
+                    self,
                     struct.name,
                     member,
-                    allocated[member.name],
-                    self.refuse,
-                )
-                variable = varying_declaration(
-                    self.fresh(f"te_out_{member.name}"),
-                    member,
+                    allocated,
+                    "te_out",
                     copy.deepcopy(member_type(member)),
-                    location,
                     ["out"],
                 )
                 declarations.append(variable)

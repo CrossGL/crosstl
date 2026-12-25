@@ -88,6 +88,7 @@ from crosstl.backend.Metal.text_scanners import (
     brace_block_spans,
     mask_comments_and_literals,
 )
+from crosstl.backend.Metal.texture_type_defaults import without_default_texture_access
 from crosstl.backend.Metal.unused_specialization_members import (
     prune_unreferenced_specialization_members,
 )
@@ -16182,6 +16183,8 @@ def _collect_metal_template_type_bindings(
     if expected in template_parameters:
         return _metal_merge_template_binding(bindings, expected, actual_binding)
 
+    expected = without_default_texture_access(expected)
+    actual = without_default_texture_access(actual)
     expected_pointee = _metal_pointer_pointee_type(expected)
     actual_pointee = _metal_pointer_pointee_type(actual)
     if (
@@ -18087,6 +18090,7 @@ def _infer_plain_template_helper_arguments(
     template_structs_by_name: Mapping[str, Any] | None = None,
     static_values: Mapping[str, str] | None = None,
     decay_local_array_arguments: bool = True,
+    resolve_type: Callable[[str], str] = str,
 ) -> list[str] | None:
     header = _metal_template_header(template)
     parameter_declarations = _metal_function_parameter_declarations(
@@ -18294,13 +18298,18 @@ def _infer_plain_template_helper_arguments(
             ):
                 return None
             continue
-        if not _collect_metal_template_type_bindings(
-            preprocessor,
-            expected_type=expected_type,
-            actual_type=actual_type,
-            bindings=bindings,
-            template_parameters=template_parameters,
-            template_structs_by_name=template_structs_by_name,
+        # Type aliases are resolved only for a pair that does not match as written, so a deduced argument keeps the
+        # name the source gave it.
+        if not any(
+            _collect_metal_template_type_bindings(
+                preprocessor,
+                expected_type=resolved(expected_type),
+                actual_type=resolved(actual_type),
+                bindings=bindings,
+                template_parameters=template_parameters,
+                template_structs_by_name=template_structs_by_name,
+            )
+            for resolved in (str, resolve_type)
         ):
             return None
 
@@ -18458,6 +18467,16 @@ def _infer_plain_template_helper_matches(
             else canonical_explicit_arguments
         )
 
+        def resolve_type(type_text: str) -> str:
+            for aliases, position, _source in template_argument_alias_contexts:
+                type_text = (
+                    preprocessor._canonicalize_type_aliases_at(
+                        type_text, aliases, position
+                    )
+                    or type_text
+                )
+            return type_text
+
         def infer(arguments_to_use: Sequence[str]) -> list[str] | None:
             return _infer_plain_template_helper_arguments(
                 preprocessor,
@@ -18469,6 +18488,7 @@ def _infer_plain_template_helper_matches(
                 template_structs_by_name,
                 static_values,
                 decay_local_array_arguments=decay_local_array_arguments,
+                resolve_type=resolve_type,
             )
 
         arguments = infer(preferred_explicit_arguments)
@@ -22317,6 +22337,7 @@ def _project_template_materialization_for_artifact(
         "template" not in source
         and "static_assert" not in source
         and "#include" not in source
+        and "#import" not in source
     ):
         return None
 

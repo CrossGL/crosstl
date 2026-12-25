@@ -16,6 +16,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import WGSLRefusal
+from ..semantics.fixed_sampler_reads import READ_HELPER_PREFIX
 from ..semantics.rewrite import is_pure
 from .wgsl_integer_operands import (
     is_abstract_integer_literal,
@@ -295,10 +296,12 @@ class WGSLMathCallMixin:
             function_name = self.expression_name(expr.function)
             if not isinstance(expr.function, IdentifierNode) or (
                 self.is_user_function_name(function_name)
+                and not function_name.startswith(READ_HELPER_PREFIX)
             ):
                 return False
             if not (
                 self.is_type_constructor_name(function_name)
+                or function_name.startswith((READ_HELPER_PREFIX, "textureSize"))
                 or function_name in self.COLUMNWISE_MATRIX_BUILTINS
                 or function_name in {"transpose", "inverse"}
                 or is_pure(expr)
