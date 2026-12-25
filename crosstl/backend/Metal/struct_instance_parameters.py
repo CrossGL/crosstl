@@ -31,10 +31,11 @@ from typing import Any, Sequence
 
 from .dependent_static_members import has_dependent_qualified_call
 
-__all__ = ["struct_instance_parameter_template_names"]
+__all__ = ["struct_instance_parameter_template_names", "template_parameter_list"]
 
 
-def _parameter_list(preprocessor: Any, header: str, name: str) -> str | None:
+def template_parameter_list(preprocessor: Any, header: str, name: str) -> str | None:
+    """The text between the parentheses of the function ``name`` that ``header`` declares."""
     match = re.search(rf"(?<![\w.]){re.escape(name)}\s*(?:<[^(){{}};]*>)?\s*\(", header)
     if match is None:
         return None
@@ -76,7 +77,7 @@ def struct_instance_parameter_template_names(
         )
         declaration_start = template.span[1] - len(template.source)
         header = masked[declaration_start : template.body_start]
-        parameter_list = _parameter_list(preprocessor, header, template.name)
+        parameter_list = template_parameter_list(preprocessor, header, template.name)
         if not parameter_list:
             continue
         for use in use_re.finditer(parameter_list):

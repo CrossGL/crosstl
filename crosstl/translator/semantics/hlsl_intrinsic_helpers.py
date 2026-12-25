@@ -199,9 +199,11 @@ _SOURCES = {
         + @signed_byte(a >> 24u) * @signed_byte(b >> 24u);
 }""",
     ),
+    # Mesa's shader compiler removes a binary16 round trip it recognizes, and the rounding with it. The set bit is in
+    # the half that is not read and keeps the two conversions apart.
     "f16tof32": (
         (),
-        "float @f16tof32(uint h) { return unpackHalf2x16(h).x; }",
+        "float @f16tof32(uint h) { return unpackHalf2x16(h | 0x10000u).x; }",
     ),
     "f32tof16": (
         (),

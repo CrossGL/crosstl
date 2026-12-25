@@ -294,5 +294,49 @@ def without_unused_counters(assembly: str) -> str:
     return "".join(kept)
 
 
+# How far :func:`with_image_bindings` moves an image, past the bindings of the samplers :data:`SAMPLER_SHIFT` moves.
+IMAGE_SHIFT = 2000
+_IMAGE_TYPES = frozenset({"OpTypeImage", "OpTypeSampledImage"})
+
+
+def with_image_bindings(assembly: str) -> str:
+    """``assembly``, which DXC wrote, with bindings of their own for its textures and typed buffers.
+
+    A Direct3D program may bind a texture to t0 and a writable buffer to u0, and DXC gives both binding 0, as it does a
+    sampler at s0 (:data:`SAMPLER_SHIFT`). Its flags move a whole register class, and a structured buffer in the same
+    class as the texture must keep the binding the host gives it, so the images move here.
+    """
+    defined = {
+        found[1]: (found[2], found[3].split())
+        for found in map(DEFINITION.match, assembly.splitlines())
+        if found
+    }
+
+    def image(name: str) -> bool:
+        opcode, operands = defined.get(name, ("", []))
+        if opcode in ("OpTypeArray", "OpTypeRuntimeArray"):
+            return image(operands[0])
+        return opcode in _IMAGE_TYPES
+
+    images = {
+        name
+        for name, (opcode, operands) in defined.items()
+        if opcode == "OpVariable"
+        and operands[1] == "UniformConstant"
+        and image(defined[operands[0]][1][1])
+    }
+    return _BINDING.sub(
+        lambda found: (
+            f"{found[1]}{int(found[3]) + IMAGE_SHIFT}"
+            if found[2] in images
+            else found[0]
+        ),
+        assembly,
+    )
+
+
+_BINDING = re.compile(r"^(\s*OpDecorate (%\S+) Binding )(\d+)", re.M)
+
+
 def _annotates(words: list[str]) -> bool:
     return bool(words) and words[0] in _ANNOTATIONS

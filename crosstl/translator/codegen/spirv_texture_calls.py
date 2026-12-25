@@ -380,8 +380,9 @@ class SpirvTextureCallMixin:
         component_type = self.register_primitive_type(
             metadata.get("component_type", "float")
         )
+        # Component i is texel i0 j0 of the footprint at offset i, as with ConstOffsets; a gather returns it last.
         gathered_components = []
-        for index, offset_id in enumerate(offsets):
+        for offset_id in offsets:
             gathered = self.emit_image_gather(
                 sampled_image_id,
                 coord_id,
@@ -390,7 +391,7 @@ class SpirvTextureCallMixin:
                 offset_id,
             )
             gathered_components.append(
-                self.composite_extract(gathered, component_type, index)
+                self.composite_extract(gathered, component_type, 3)
             )
 
         id_value = self.get_id()

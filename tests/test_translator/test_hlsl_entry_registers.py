@@ -32,6 +32,17 @@ kernel void first(constant A& a [[buffer(0)]], device float* o [[buffer(1)]],
 kernel void second(constant B& b [[buffer(0)]], device float* o [[buffer(1)]],
                    uint i [[thread_position_in_grid]]) { o[i] = b.w[i] + float(b.n); }
 """
+LOCAL_OF_A_RESOURCES_NAME = """#include <metal_stdlib>
+using namespace metal;
+kernel void copy(device const float* x [[buffer(1)]], device char* out [[buffer(2)]],
+                 uint i [[thread_position_in_grid]]) { ((device uint*)out)[i] = uint(x[i]); }
+kernel void sum(device const float* weights [[buffer(1)]], device char* out [[buffer(2)]],
+                uint i [[thread_position_in_grid]]) {
+    float total = 0.0f;
+    for (uint k = 0; k < 4; ++k) { const float x = weights[i + k]; total += x * x; }
+    ((device float*)out)[i] = total;
+}
+"""
 STAGES = """shader P {
   cbuffer Camera @binding(0) { mat4 view; }
   cbuffer Material @binding(0) { vec4 color; }
@@ -89,6 +100,13 @@ def test_metal_kernels_reuse_their_buffer_indices(tmp_path):
     assert len(re.findall(r"cbuffer \w+ : register\(b0\)", code)) == 2, code
     assert body(code, "CSMain").count("__crossgl_load_") == 1
     assert body(code, "CSMain_2").count("__crossgl_load_") == 1
+    assert_compiles(tmp_path, code, CSMain="cs_6_0", CSMain_2="cs_6_0")
+
+
+def test_a_local_of_a_resources_name_uses_no_register(tmp_path):
+    """llama.cpp's convolutions bind ``x`` in one kernel and declare a local ``x`` in the loop of another."""
+    code = translate(tmp_path, LOCAL_OF_A_RESOURCES_NAME, "metal")
+    assert re.findall(r"(\w+) : register\(t1\)", code) == ["x", "weights"], code
     assert_compiles(tmp_path, code, CSMain="cs_6_0", CSMain_2="cs_6_0")
 
 

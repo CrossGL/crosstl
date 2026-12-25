@@ -568,7 +568,7 @@ class DirectXIntegerArithmeticMixin:
                 ),
             )
         if self.hlsl_expression_has_observable_side_effects(
-            value
+            value, allow_numeric_constructors=True, allow_buffer_loads=True
         ) and not self.hlsl_minimum_precision_compound_target_is_stable(target):
             self.hlsl_native_16_bit_arithmetic_error(
                 node,

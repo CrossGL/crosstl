@@ -1234,11 +1234,9 @@ def test_webgl_codegen_rejects_storage_image_resources():
 @pytest.mark.parametrize(
     "resource_type,diagnostic_type",
     (
-        ("sampler1D", "sampler1D"),
         ("samplerBuffer", "samplerBuffer"),
         ("sampler2DMS", "sampler2DMS"),
         ("samplerCubeArray", "samplerCubeArray"),
-        ("Texture1D", "sampler1D"),
         ("Texture2DMS", "sampler2DMS"),
         ("TextureCubeArray", "samplerCubeArray"),
     ),
@@ -1267,6 +1265,25 @@ def test_webgl_codegen_rejects_sampled_resource_types_outside_glsl_es300(
         ),
     ):
         WebGLCodeGen().generate(parse_shader(shader))
+
+
+@pytest.mark.parametrize("resource_type", ["sampler1D", "Texture1D"])
+def test_webgl_codegen_declares_1d_textures_with_two_dimensions(resource_type):
+    shader = f"""
+    shader WebGLOneDimension {{
+        {resource_type} colorTex;
+
+        fragment {{
+            vec4 main() @ gl_FragColor {{
+                return vec4(float(textureSize(colorTex, 0).x));
+            }}
+        }}
+    }}
+    """
+
+    code = WebGLCodeGen().generate(parse_shader(shader))
+    assert "uniform sampler2D colorTex;" in code
+    assert "vec4(float(textureSize(colorTex, 0).x))" in code
 
 
 @pytest.mark.parametrize(

@@ -14,7 +14,8 @@ already determines them:
 
 - a local integer scalar or vector declared with a constant-expression initializer and never written afterwards
   (assigned, incremented, passed to a callee that may write it, or its address taken), or declared ``const``, holds
-  that constant: its reads in a texel lookup's offset are replaced by the constant;
+  that constant: its reads in a texel lookup's offset are replaced by the constant. So does an element at a constant
+  index of a local array declared and used that way;
 - a ``for`` loop whose induction variable reaches a non-constant offset of a lookup other than a gather is unrolled
   when the loop runs a constant number of times, at most :data:`MAX_TRIP_COUNT`: an integer induction variable with
   a constant start, compared with a constant bound (``<``, ``<=``, ``>``, ``>=``, ``!=``), stepped by ``++``, ``--``,
@@ -203,13 +204,14 @@ def _writing_parameters(program):
 
 
 class _Local:
-    """A local declaration in scope; ``value`` is the constant it holds, or ``None``."""
+    """A local declaration in scope; ``value`` is the constant it holds, or ``None``, and ``elements`` those of an array."""
 
-    __slots__ = ("declaration", "value")
+    __slots__ = ("declaration", "value", "elements")
 
-    def __init__(self, declaration, value):
+    def __init__(self, declaration, value, elements=()):
         self.declaration = declaration
         self.value = value
+        self.elements = elements
 
 
 class _Loop:
@@ -412,14 +414,30 @@ class _OffsetWalker(ScopedWalker):
             resolved, _ = self._resolve(node.initial_value)
             if _constant(resolved, self._is_module_constant):
                 value = resolved
-        self._bind(node.name, _Local(node, value))
+        self._bind(node.name, _Local(node, value, self._constant_elements(node)))
 
-    def _holds_constant(self, node):
+    def _constant_elements(self, node):
+        """The elements of a local array of constants, or an empty list."""
+        array = node.var_type
+        if not isinstance(array, A.ArrayType) or not self._holds_constant(
+            node, array.element_type
+        ):
+            return []
+        elements = []
+        for element in _array_elements(node.initial_value):
+            resolved, _ = self._resolve(element)
+            if not _constant(resolved, self._is_module_constant):
+                return []
+            elements.append(resolved)
+        return elements
+
+    def _holds_constant(self, node, declared=None):
+        declared = node.var_type if declared is None else declared
         if node.initial_value is None or isinstance(
-            node.var_type, (A.ArrayType, A.PointerType, A.ReferenceType)
+            declared, (A.ArrayType, A.PointerType, A.ReferenceType)
         ):
             return False
-        value_type = type_from_node(node.var_type)
+        value_type = type_from_node(declared)
         if value_type is None or value_type.kind not in ("i", "u"):
             return False
         qualifiers = {str(q).lower() for q in getattr(node, "qualifiers", None) or []}
@@ -487,6 +505,9 @@ class _OffsetWalker(ScopedWalker):
             return clone(expr), False
         if not isinstance(expr, A.ASTNode):
             return expr, False
+        element = self._element(expr)
+        if element is not None:
+            return clone(element), True
         duplicate = clone(expr)
         return duplicate, self._substitute(duplicate)
 
@@ -502,8 +523,27 @@ class _OffsetWalker(ScopedWalker):
                     set_child(node, field, key, clone(local.value))
                     changed = True
             elif isinstance(child, A.ASTNode):
-                changed = self._substitute(child) or changed
+                element = self._element(child)
+                if element is not None:
+                    set_child(node, field, key, clone(element))
+                    changed = True
+                else:
+                    changed = self._substitute(child) or changed
         return changed
+
+    def _element(self, expr):
+        """The constant that ``expr`` reads from a local array of constants, or ``None``."""
+        if not isinstance(expr, A.ArrayAccessNode) or not isinstance(
+            expr.array_expr, A.IdentifierNode
+        ):
+            return None
+        local = self._local(expr.array_expr.name)
+        if local is None or not local.elements:
+            return None
+        index = self._int_value(expr.index_expr)
+        if index is None or not 0 <= index < len(local.elements):
+            return None
+        return local.elements[index]
 
     def _fold(self, expr, value_type):
         """``expr`` as one ``ivecN``/``uvecN`` constructor of literals (or a literal), or ``None``.
@@ -593,6 +633,15 @@ class _OffsetWalker(ScopedWalker):
         ):
             return None
         return operator, bound
+
+
+def _array_elements(value):
+    """The elements an array initializer lists: ``{a, b}`` or ``ivec2[2](a, b)``."""
+    if isinstance(value, A.ArrayLiteralNode):
+        return value.elements
+    if isinstance(value, A.FunctionCallNode) and str(call_name(value)).endswith("]"):
+        return value.arguments or []
+    return []
 
 
 def _default_cases(node):

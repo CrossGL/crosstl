@@ -19,7 +19,8 @@ body needs a choice that only the constraint decides, such as the partial specia
 
 * The *live* names are the function names that code outside function templates and their explicit
   specializations spells, and, transitively, the names that templates and specializations of a live name spell.
-  A name is matched textually, so any mention, a call, prototype, address or same-named member, keeps it live.
+  A name is matched textually, so any mention, a call, prototype, address or same-named member, keeps it live. Only
+  ``::metal::sqrt`` and ``metal::precise::sqrt``, which name the Metal library, do not name ``c10::metal::sqrt``.
 * Of the names that are not live, it removes those with a constrained template, and the names whose templates or
   specializations spell a removed name, since their generic bodies would call an overload whose contract the
   importer cannot express. Explicit specializations of a removed name go with it ([temp.expl.spec]/1).
@@ -30,8 +31,11 @@ the template is instantiated ([temp.dep.type]), a CrossGL generic function has n
 it (``static_member_calls.MetalDependentMemberCallRefusal``), which it need not do for a template the program never
 instantiates.
 
+A struct template that nothing live names is not instantiated either ([temp.inst]/2), so the names its member functions
+spell are not live. It is removed only with a function template that its members would call.
+
 Other unconstrained templates that nothing names stay, as before, because CrossGL can express them as generics. Member
-templates of aggregates are not considered; their bodies count as code outside function templates.
+templates of concrete aggregates are not considered; their bodies count as code outside function templates.
 """
 
 from __future__ import annotations
@@ -59,13 +63,26 @@ def _free_templates(preprocessor: Any, code: str) -> list[Any]:
     ]
 
 
+# The qualifier of a name that lookup finds in the Metal library only. ``metal::sqrt`` in a namespace of the source that
+# has its own ``metal`` can name that one.
+_LIBRARY_QUALIFIER = re.compile(
+    r"(?:(?<![\w>])::\s*metal\s*::\s*(?:(?:precise|fast)\s*::\s*)?"
+    r"|(?<![\w:])(?:metal\s*::\s*)?(?:precise|fast)\s*::\s*)\Z"
+)
+
+
+def _names_library(masked: str, position: int) -> bool:
+    start = max(0, position - 64)
+    return _LIBRARY_QUALIFIER.search(masked, start, position) is not None
+
+
 def _referenced_names(
     masked: str, spans: Iterable[Span], pattern: re.Pattern, names: set[str]
 ) -> set[str]:
     found: set[str] = set()
     for start, end in spans:
         for match in pattern.finditer(masked, start, end):
-            if match.group(0) in names:
+            if match.group(0) in names and not _names_library(masked, match.start()):
                 found.add(match.group(0))
     return found
 
@@ -105,6 +122,12 @@ def prune_unreferenced_constrained_templates(preprocessor: Any, code: str) -> st
     qualifier, that only unused code names."""
 
     templates = _free_templates(preprocessor, code)
+    if any(
+        str(template.namespace or "").split("::")[0] == "metal"
+        for template in templates
+    ):
+        # The source adds to the library's own namespace, so a library qualifier can name one of its templates.
+        return code
     constrained_names = {
         template.name for template in templates if template.template_constraints
     }
@@ -127,6 +150,8 @@ def prune_unreferenced_constrained_templates(preprocessor: Any, code: str) -> st
         spans_by_name.setdefault(str(specialization["name"]), []).append(
             tuple(specialization["span"])
         )
+    for struct in preprocessor._find_template_structs(code):
+        spans_by_name.setdefault(struct.name, []).append(tuple(struct.span))
     names = set(spans_by_name)
     all_spans = sorted({span for spans in spans_by_name.values() for span in spans})
     pattern = re.compile(r"(?<![\w$])[A-Za-z_]\w*")

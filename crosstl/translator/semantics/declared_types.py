@@ -139,11 +139,13 @@ def _children(node):
     return iter(_child_list(node))
 
 
-def _nodes(program, skip=frozenset()):
+def _nodes(program, skip=frozenset(), children_of=None):
     """Every node reachable from ``program``, type nodes included, each once, in a stable order.
 
-    The nodes whose ids are in ``skip`` are left out with everything below them.
+    The nodes whose ids are in ``skip`` are left out with everything below them. ``children_of`` keeps the children of
+    each visited node by its id, so that a second walk of the unchanged program does not collect them again.
     """
+    children_of = {} if children_of is None else children_of
     seen = set(skip)
     stack = [program]
     pop = stack.pop
@@ -154,8 +156,11 @@ def _nodes(program, skip=frozenset()):
             continue
         seen.add(node_id)
         yield node
-        children = _child_list(node)
-        children.reverse()
+        children = children_of.get(node_id)
+        if children is None:
+            children = _child_list(node)
+            children.reverse()
+            children_of[node_id] = children
         stack.extend(children)
 
 
@@ -455,7 +460,7 @@ def _declared_value_names(program):
     return frozenset(node.name for node in _nodes(program) if _is_declared_value(node))
 
 
-def _type_use_context(program):
+def _type_use_context(program, children_of=None):
     """What :func:`undeclared_type_uses` reads from the whole program, gathered in one walk.
 
     It is the declared type names (:func:`declared_type_names`); the ids of trait bounds (``generic<T: Numeric +
@@ -464,7 +469,7 @@ def _type_use_context(program):
     and a feedback texture's sampler feedback kind; and the declared value names (:func:`_declared_value_names`).
     """
     names, bounds, values, value_names = set(), set(), set(), set()
-    for node in _nodes(program):
+    for node in _nodes(program, children_of=children_of):
         _add_declared_type_name(node, names)
         if isinstance(node, A.GenericParameterNode):
             bounds.update(id(bound) for bound in node.constraints)
@@ -563,7 +568,8 @@ def _refused_type_uses(program, target, entry_point):
     because those generators never emit them. A translation that selects ``entry_point`` skips the functions no
     stage entry reaches (:func:`entry_dropped_function_ids`).
     """
-    declared, bounds, values, declared_values = _type_use_context(program)
+    children_of = {}
+    declared, bounds, values, declared_values = _type_use_context(program, children_of)
     uses = []
     elements = []
     skip = bounds | values | entry_dropped_function_ids(program, entry_point)
@@ -571,7 +577,7 @@ def _refused_type_uses(program, target, entry_point):
         skip |= _uninstantiated_templates(program, skip)
     generic_functions = _generic_function_names(program)
     value_names = declared_values if generic_functions else frozenset()
-    for node in _nodes(program, skip):
+    for node in _nodes(program, skip, children_of):
         element = _vector_element_name(node)
         if element is not None:
             if element not in declared and element not in BUILTIN_TYPE_NAMES:

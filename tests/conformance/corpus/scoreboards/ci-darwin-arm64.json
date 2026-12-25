@@ -46,7 +46,7 @@
   "U": "usable",
   "V": "validator-timeout"
  },
- "manifestSHA256": "73cc94fa2b68cc0c74f61258a9cfea0f499d995a1c421b070461e4dc3b893db8",
+ "manifestSHA256": "906a7a07db04438b26d99e5f0e51dddd917c4421ab4f8a1803942526bdcea97d",
  "pairs": {
   "cuda->metal": {
    "feasible": 27,

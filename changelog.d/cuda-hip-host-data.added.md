@@ -1,0 +1,1 @@
+HLSL `ConstantBuffer<T>` objects and push constants translate to CUDA, HIP, Mojo, Rust and OpenCL C. The length of a GLSL runtime-sized array is a member of the CUDA and HIP block that the host fills in.

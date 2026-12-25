@@ -32,6 +32,7 @@ import re
 from .. import ast as A
 from ..codegen.buffer_member_layout import member_is_row_major
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .constant_buffers import constant_buffer_element
 from .hub_types import call_name, element_type_node, iter_functions
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker, program_stages
@@ -197,6 +198,8 @@ def _collect_members(program, only=None):
 def _type_name(node):
     if isinstance(node, A.ReferenceType):
         return _type_name(node.referenced_type)
+    # The members of a ``ConstantBuffer<T>``, such as an element of an array of uniform blocks, are those of ``T``.
+    node = constant_buffer_element(node) or node
     if isinstance(node, (A.NamedType, A.PrimitiveType)):
         return node.name
     return None

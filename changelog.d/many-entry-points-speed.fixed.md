@@ -1,0 +1,1 @@
+Programs with many compute kernels translate in time proportional to their size again. The pass that flattens nested stage structures read every function once per entry point, which doubled the time of MLX's `binary.metal`.

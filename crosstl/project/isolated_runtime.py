@@ -320,6 +320,7 @@ def isolated_default_runtime(
     target: str, timeout_seconds: float | None = None
 ) -> IsolatedComputeRuntime:
     """The runtime that runs artifacts of ``target`` when the caller names none."""
+    from .cuda_hip_runtime import CudaComputeRuntime, HipComputeRuntime
     from .native_runtime_drivers import (
         DirectXComputeRuntime,
         OpenGLComputeRuntime,
@@ -337,6 +338,8 @@ def isolated_default_runtime(
         "opengl": OpenGLComputeRuntime,
         "vulkan": VulkanComputeRuntime,
         "wgsl": WebGPUComputeRuntime,
+        "cuda": CudaComputeRuntime,
+        "hip": HipComputeRuntime,
     }
     return IsolatedComputeRuntime(runtimes[target](), timeout_seconds=timeout)
 

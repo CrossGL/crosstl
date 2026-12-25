@@ -434,6 +434,8 @@ class WGSLValueTypeMixin:
         if access_path is None:
             return
         root_name, _path = access_path
+        if self.hides_module_resource(root_name):
+            return
         if self.storage_access_mode(root_name) == "read":
             raise WGSLRefusal(
                 "WGSL target cannot write read-only GLSL buffer block resource "

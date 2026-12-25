@@ -1,1 +1,0 @@
-GLSL, SPIR-V, WGSL and Slang output translates local arrays of pointers into one buffer, such as `device const float* rows[8]`, when the pointers have another element type than the buffer. The array holds the offsets of the pointers.

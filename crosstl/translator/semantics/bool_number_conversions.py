@@ -14,10 +14,11 @@ an expression that does not compile. :func:`write_bool_number_conversions` inser
   whose other operand is a number becomes a value of the other operand's type, or an ``int`` where C++ promotes it;
   ``&``, ``|``, ``^``, ``==`` and ``!=`` of two ``bool`` operands stay, since every target has them;
 - so do a ``bool`` array index, ``switch`` selector and argument of a numeric built-in function;
+- a number used as the condition of ``select`` becomes ``bool(x)``;
 - a value stored in, or returned as, the other kind of type is converted to that type.
 
-HLSL, Slang and GLSL output get only the conversions of a ``bool`` index, selector or built-in argument and of
-arithmetic on two ``bool`` operands. slangc writes a ``bool`` index or ``min`` operand into SPIR-V, which takes only
+HLSL, Slang and GLSL output get only the conversions of a ``bool`` index, selector or built-in argument, of a
+``select`` condition and of arithmetic on two ``bool`` operands. slangc writes a ``bool`` index or ``min`` operand into SPIR-V, which takes only
 integers there; GLSL refuses a ``bool`` index (4.60 section 5.7); and the HLSL generator gives arithmetic on two
 ``bool`` operands a ``bool`` result. Their other conversions are implicit, or written by the GLSL generator. The HLSL
 and GLSL generators write ``min`` and ``max`` of ``bool`` operands as ``&`` and ``|``, so those calls stay for them. An
@@ -112,9 +113,17 @@ class _OperandConversions(ScopedWalker):
 
     def _builtin_arguments(self, node):
         name = call_name(node)
-        if name not in _NUMERIC_BUILTINS or name in self.scope.functions:
+        if name in self.scope.functions:
             return
         arguments = node.arguments or []
+        if name == "select" and len(arguments) == 3:
+            value = self.scope.infer(arguments[2])
+            if _is_number(value):
+                condition = BOOL.with_lanes(value.lanes)
+                arguments[2] = self._convert(arguments[2], condition)
+            return
+        if name not in _NUMERIC_BUILTINS:
+            return
         types = [self.scope.infer(argument) for argument in arguments]
         if not any(map(_is_bool, types)) or None in types:
             return

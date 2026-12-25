@@ -38,7 +38,6 @@ from .relative_vertex_ids import (
     _fresh,
     _Lowering,
     _names,
-    _rebased,
     _respell,
     _respell_reads,
     _stages,
@@ -111,7 +110,7 @@ class _InstanceLowering(_Lowering):
                     continue
                 _respell_reads(
                     function,
-                    lambda: _rebased(
+                    lambda: self.rebased(
                         copy.deepcopy(value_type), A.IdentifierNode(index), base
                     ),
                     name,

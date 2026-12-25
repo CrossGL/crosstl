@@ -39,7 +39,17 @@ _COMPONENTS = {
     **{name: index for index, name in enumerate("stpq")},
 }
 _WORD_TYPES = frozenset(
-    {"float", "int", "uint", "float16_t", "int16_t", "uint16_t", "int64_t", "uint64_t"}
+    {
+        "float",
+        "int",
+        "uint",
+        "float16_t",
+        "int16_t",
+        "uint16_t",
+        "int64_t",
+        "uint64_t",
+        "double",
+    }
 )
 
 

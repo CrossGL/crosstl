@@ -15,6 +15,7 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
     PointerAccessNode,
+    PointerReinterpretNode,
     RayQueryOpNode,
     RayTracingOpNode,
     ShaderNode,
@@ -38,11 +39,12 @@ from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .cuda_componentwise_math import componentwise_math_result_type
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
+from .cuda_hip_array_returns import array_call_declaration, returned_array_type
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
 from .cuda_matrix_types import matrix_expression_type
 from .cuda_reserved_names import rename_reserved_program_names
-from .cuda_subscripts import matrix_column_type
+from .cuda_subscripts import matrix_column_type, matrix_product_assignment
 from .cuda_surface_texels import CudaSurfaceTexelMixin
 from .cuda_texel_buffers import (
     TEXEL_BUFFER_QUERY_SPEC,
@@ -479,7 +481,9 @@ class HipCodeGen(
 
         if hasattr(node, "return_type"):
             self.current_function_return_type = node.return_type
-            return_type = self.map_type(node.return_type)
+            return_type = returned_array_type(self, node.return_type) or self.map_type(
+                node.return_type
+            )
         else:
             self.current_function_return_type = "void"
             return_type = "void"
@@ -611,6 +615,11 @@ class HipCodeGen(
             declaration = f"{' '.join(qualifiers)} {declaration}"
 
         if initial_value is not None:
+            array_call = array_call_declaration(
+                self, node.name, declaration, initial_value
+            )
+            if array_call is not None:
+                return array_call
             array_initializer = generate_cpp_array_initializer(
                 self, initial_value, var_type
             )
@@ -640,6 +649,9 @@ class HipCodeGen(
             )
         if diagnostic is not None:
             return diagnostic
+        product = matrix_product_assignment(self, node.left, node.right, operator)
+        if product is not None:
+            return self.format_assignment_expression(product)
         # C++ has no floating %=; x = x % y lowers the remainder through fmodf.
         remainder = float_remainder_assignment(
             node.left,
@@ -722,19 +734,7 @@ class HipCodeGen(
                 return "half{}"
             return f"__float2half({args[0]})"
 
-        if constructor_type not in {"vec2<f16>", "half2", "f16vec2"}:
-            return None
-
-        if not args:
-            return "__float2half2_rn(0.0f)"
-
-        if len(args) == 1:
-            arg_type = self.type_name_string(self.expression_result_type(raw_args[0]))
-            if arg_type in {"vec2<f16>", "half2", "f16vec2"}:
-                return args[0]
-            return f"__float2half2_rn({args[0]})"
-
-        return f"__floats2half2_rn({args[0]}, {args[1]})"
+        return None
 
     @property
     def local_variable_types(self):
@@ -764,8 +764,7 @@ class HipCodeGen(
         return super().vector_type_info(type_name)
 
     def vector_type_for_components(self, component_type, component_count):
-        # half has no vecN spelling: f16vec3 and f16vec4 lower to the
-        # cgl_half helpers and f16vec2 to the native half2
+        # half has no vecN spelling: f16vecN lowers to the cgl_half helpers
         if component_type == "half" and 2 <= component_count <= 4:
             return f"f16vec{component_count}"
         return super().vector_type_for_components(component_type, component_count)
@@ -1013,6 +1012,8 @@ class HipCodeGen(
             member_type = self.member_access_member_type(node)
             if member_type is not None:
                 return member_type
+        if isinstance(node, PointerReinterpretNode):
+            return f"ptr<{self.type_name_string(node.target_type.pointee_type)}>"
         if isinstance(node, PointerAccessNode):
             member_type = self.pointer_access_member_type(node)
             if member_type is not None:

@@ -1,0 +1,1 @@
+Rust geometry and tessellation entry points are read with their primitives, vertex counts, spacing and winding, and their inputs and outputs, so they translate to OpenGL, HLSL, Slang and SPIR-V. Rust output writes `gl_in[i].gl_Position` and `gl_out[i].gl_Position` as rust-gpu's per-vertex arrays.

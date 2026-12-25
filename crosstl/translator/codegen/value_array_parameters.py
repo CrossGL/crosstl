@@ -1,15 +1,14 @@
-"""Copy written ``in`` array parameters into locals for CUDA and HIP.
+"""Copy written by-value array parameters into locals for CUDA and HIP.
 
-HLSL passes an array parameter without ``out`` or ``inout`` by value, and the
-HLSL importer records it with the explicit ``in`` qualifier. A C++ array
+An array parameter of CrossGL is a value unless it is ``out`` or ``inout``, as in GLSL, HLSL and WGSL. A C++ array
 parameter decays to a pointer, so a write in the callee would reach the
-caller's array. A written ``in`` array with fixed dimensions is therefore
+caller's array. A written array parameter with fixed dimensions is therefore
 received under another name and copied element by element into a local array
 that keeps the source name, as Metal output does.
 
-Unwritten ``in`` arrays keep pointer passing, ``out`` and ``inout`` arrays keep
-reference semantics, and arrays without a qualifier keep their declaration,
-because sources such as CUDA treat them as pointers. Arrays of pointers,
+Unwritten arrays keep pointer passing, and ``out`` and ``inout`` arrays and those in shared or buffer memory keep
+reference semantics. The CUDA, HIP and OpenCL C importers write the C array parameters that a function writes as
+``inout``. Arrays of pointers,
 references or resources such as structured buffers and textures are not
 copied either, as in Metal output: their elements are handles, so a copy would
 not change what a write reaches. A struct the program declares is never taken
@@ -48,10 +47,14 @@ _WRITING_BUILTIN_ARGUMENTS = {"frexp": (1,), "modf": (1,), "sincos": (1, 2)}
 # Unary operators whose operand may be written: increments, and taking the
 # address, which lets a pointer write the element.
 _WRITING_UNARY_OPERATORS = frozenset({"++", "--", "&"})
-# Qualifiers under which a pointer parameter cannot be written through. An
-# ``in`` array is also not written through, because the callee copies it.
+# Qualifiers under which a pointer parameter cannot be written through.
 _READ_ONLY_POINTER_QUALIFIERS = frozenset({"const", "constant", "readonly"})
-_READ_ONLY_ARRAY_QUALIFIERS = _READ_ONLY_POINTER_QUALIFIERS | {"in"}
+# Qualifiers under which an array parameter is the caller's array. Any other is a copy, as in GLSL, HLSL and WGSL.
+_SHARED_ARRAY_QUALIFIERS = frozenset(
+    {"out", "inout", "threadgroup", "workgroup", "groupshared", "shared", "device"}
+    | {"buffer", "constant", "const", "readonly", "ref"}
+)
+_SHARED_WRITABLE_QUALIFIERS = _SHARED_ARRAY_QUALIFIERS - _READ_ONLY_POINTER_QUALIFIERS
 _RESOURCE_ELEMENT_TYPE_NAMES = (
     RESOURCE_BUFFER_TYPE_NAMES | SAMPLER_STATE_TYPE_NAMES | STORAGE_IMAGE_TYPE_NAMES
 )
@@ -221,11 +224,10 @@ def _call_writes_argument(call, index, parameters_by_name):
         qualifiers, kind = parameters[index]
         if qualifiers & {"out", "inout"}:
             return True
-        # A non-const pointer or reference, or an array parameter without a
-        # qualifier, lets the callee write the caller's elements.
+        # A non-const pointer or reference lets the callee write the caller's elements.
         if kind == "pointer" and not qualifiers & _READ_ONLY_POINTER_QUALIFIERS:
             return True
-        if kind == "array" and not qualifiers & _READ_ONLY_ARRAY_QUALIFIERS:
+        if kind == "array" and qualifiers & _SHARED_WRITABLE_QUALIFIERS:
             return True
     return False
 
@@ -251,14 +253,14 @@ def written_parameter_names(body, parameters_by_name):
 def plan_value_array_copies(
     function, parameters, type_name_string, parameters_by_name, struct_names=frozenset()
 ):
-    """Map each written ``in`` array parameter to the name it is received under.
+    """Map each written by-value array parameter to the name it is received under.
 
     ``struct_names`` holds the structs the program declares
     (``collect_struct_names``), which are never taken for resources.
     """
     candidates = []
     for parameter in parameters:
-        if "in" not in parameter_qualifier_names(parameter):
+        if parameter_qualifier_names(parameter) & _SHARED_ARRAY_QUALIFIERS:
             continue
         type_node = getattr(parameter, "param_type", "")
         type_name = type_name_string(type_node)

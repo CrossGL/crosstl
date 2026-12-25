@@ -1599,7 +1599,7 @@
       "opengl": {
         "unfold": [
           {
-            "expression": "uint64(gid.z) * filter_size + uint64(gid.y) * *params.C",
+            "expression": "uint64(gid.z) * filter_size + uint64(gid.y) * params[0].C",
             "minimum": 0,
             "maximum": 2147483647
           },
@@ -1621,7 +1621,7 @@
         ],
         "unfold_transpose": [
           {
-            "expression": "uint64(gid.z) * filter_size + uint64(gid.x) * filter_size / *params.C",
+            "expression": "uint64(gid.z) * filter_size + uint64(gid.x) * filter_size / params[0].C",
             "minimum": 0,
             "maximum": 2147483647
           },

@@ -468,7 +468,8 @@ def test_glsl_discarded_comma_operands_drop_the_old_value(tmp_path):
         ),
         (
             ".rs",
-            "fn pair(a: i32, b: i32) -> i32 {\n    let t = (a, b);\n    t.1\n}\n",
+            # Elements whose types are known make the tuple a structure (test_backend/test_rust/test_tuples.py).
+            "fn pair(a: Texture, b: Texture) {\n    let t = (a, b);\n    bind(t);\n}\n",
             "(a, b,)",
         ),
     ],

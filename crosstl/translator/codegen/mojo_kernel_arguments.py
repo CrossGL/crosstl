@@ -412,8 +412,8 @@ class MojoKernelArgumentMixin:
     def mojo_gpu_index_local(self, name, type_name, source):
         """A local holding a GPU index read from one of Mojo's index values, in the CrossGL type."""
         local_name = self.mojo_identifier(name)
-        if source == "local_invocation_index":
-            value = MOJO_COMPUTED_BUILTIN_PLACEHOLDERS["local_invocation_index"]
+        value = MOJO_COMPUTED_BUILTIN_PLACEHOLDERS.get(source)
+        if value is not None:
             scalar = self.map_type(type_name)
             return f"var {local_name}: {scalar} = {scalar}({value})"
         vector_info = self.vector_type_info(type_name)
@@ -439,6 +439,13 @@ class MojoKernelArgumentMixin:
         if not semantic:
             return None
         source = MOJO_ENTRY_SEMANTIC_SOURCES.get(self.normalized_semantic_key(semantic))
+        if source is None and semantic in MOJO_GPU_BUILTIN_ALIASES:
+            source = MOJO_GPU_INDEX_SOURCES.get(MOJO_GPU_BUILTIN_ALIASES[semantic][0])
+        if source is None and semantic in MOJO_BUILTIN_PLACEHOLDERS:
+            computed = MOJO_BUILTIN_PLACEHOLDERS[semantic][0]
+            source = (
+                computed if computed in MOJO_COMPUTED_BUILTIN_PLACEHOLDERS else None
+            )
         if source is None:
             raise MojoRefusal(
                 f"Mojo compute entry parameter {name} has no GPU index source for semantic {semantic}; a Mojo "

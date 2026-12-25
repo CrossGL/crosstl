@@ -15437,11 +15437,11 @@ def test_texture_gather_builtins_emit_slang_gather_methods():
     assert "float4 blueExplicitGather = tex.GatherBlue(uv);" in generated_code
     assert "float4 offsetGather = tex.Gather(uv, offset);" in generated_code
     assert "float4 alphaOffsetGather = tex.GatherAlpha(uv, offset);" in generated_code
-    assert (
-        "float4 offsetsGather = layers.Gather("
-        "sampleState, uvLayer, offsets[0], offsets[1], offsets[2], offsets[3]);"
-        in generated_code
+    offsets = [f"offsets[{index}]" for index in range(4)]
+    texels = ", ".join(
+        f"layers.Gather(sampleState, uvLayer, {offset}).w" for offset in offsets
     )
+    assert f"float4 offsetsGather = float4({texels});" in generated_code
     assert (
         "float4 dynamicGather = (component == 0 ? tex.GatherRed(uv) : "
         "component == 1 ? tex.GatherGreen(uv) : "
@@ -15454,29 +15454,20 @@ def test_texture_gather_builtins_emit_slang_gather_methods():
         "component == 2 ? tex.GatherBlue(uv, offset) : "
         "tex.GatherAlpha(uv, offset));" in generated_code
     )
-    assert (
-        "float4 dynamicOffsetsGather = ("
-        "component == 0 ? layers.GatherRed("
-        "sampleState, uvLayer, offsets[0], offsets[1], offsets[2], offsets[3]) : "
-        "component == 1 ? layers.GatherGreen("
-        "sampleState, uvLayer, offsets[0], offsets[1], offsets[2], offsets[3]) : "
-        "component == 2 ? layers.GatherBlue("
-        "sampleState, uvLayer, offsets[0], offsets[1], offsets[2], offsets[3]) : "
-        "layers.GatherAlpha("
-        "sampleState, uvLayer, offsets[0], offsets[1], offsets[2], offsets[3]));"
-        in generated_code
+    texels = ", ".join(
+        f"(component == 0 ? layers.GatherRed(sampleState, uvLayer, {offset}) : "
+        f"component == 1 ? layers.GatherGreen(sampleState, uvLayer, {offset}) : "
+        f"component == 2 ? layers.GatherBlue(sampleState, uvLayer, {offset}) : "
+        f"layers.GatherAlpha(sampleState, uvLayer, {offset})).w"
+        for offset in offsets
     )
-    assert (
-        "float4 nestedOffsetsGather = tex.Gather("
-        "uv, offsetSets[0][0], offsetSets[0][1], "
-        "offsetSets[0][2], offsetSets[0][3]);" in generated_code
-    )
-    assert (
-        "float4 dynamicNestedOffsetsGather = tex.Gather("
-        "uv, offsetSets[offsetSetIndex][0], offsetSets[offsetSetIndex][1], "
-        "offsetSets[offsetSetIndex][2], offsetSets[offsetSetIndex][3]);"
-        in generated_code
-    )
+    assert f"float4 dynamicOffsetsGather = float4({texels});" in generated_code
+    for name, row in (
+        ("nestedOffsetsGather", "offsetSets[0]"),
+        ("dynamicNestedOffsetsGather", "offsetSets[offsetSetIndex]"),
+    ):
+        texels = ", ".join(f"tex.Gather(uv, {row}[{index}]).w" for index in range(4))
+        assert f"float4 {name} = float4({texels});" in generated_code
     assert "textureGather" not in generated_code
 
 

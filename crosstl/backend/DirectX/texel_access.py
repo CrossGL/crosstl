@@ -198,6 +198,9 @@ class HLSLTexelAccessMixin:
         """Render an indexed texture read, or ``None`` for other accesses."""
         if not isinstance(expr, ArrayAccessNode):
             return None
+        selected_fetch = self.generate_selected_texel_fetch(expr, is_main, narrow)
+        if selected_fetch is not None:
+            return selected_fetch
         multisample_fetch = self.generate_multisample_texture_operator_fetch(
             expr, is_main, narrow
         )
@@ -244,13 +247,8 @@ class HLSLTexelAccessMixin:
             )
         if not isinstance(texel_expr, ArrayAccessNode):
             return False
-        resource = texel_expr.array
-        if (
-            isinstance(resource, ArrayAccessNode)
-            and isinstance(resource.array, MemberAccessNode)
-            and str(resource.array.member).lower() == "sample"
-        ):
-            resource = resource.array.object
+        selected = self.texel_selector_access(texel_expr)
+        resource = selected[0] if selected is not None else texel_expr.array
         return self.texel_swizzle_selects_components(
             self.texel_component_count(self.expression_raw_type(resource)), member
         )

@@ -1,6 +1,12 @@
 """DirectX writes and atomics through same-width 32-bit storage word views."""
 
-from ..ast import ArrayAccessNode, UnaryOpNode
+from ..ast import (
+    ArrayAccessNode,
+    BinaryOpNode,
+    MemberAccessNode,
+    PointerReinterpretNode,
+    UnaryOpNode,
+)
 from .pointer_reinterpret import PointerReinterpretationError
 from .storage_word_views import (
     hlsl_word_bit_cast,
@@ -52,6 +58,15 @@ def _atomic_signedness_error(element, logical_kind, physical_kind):
     )
 
 
+def _is_view_pointer(generator, pointer):
+    """Whether ``pointer`` is a cast to another element type, a sum of one, or a pointer variable that holds one."""
+    while isinstance(pointer, BinaryOpNode) and pointer.op in {"+", "-"}:
+        pointer = pointer.left
+    return isinstance(
+        pointer, PointerReinterpretNode
+    ) or generator.hlsl_resource_pointer_alias_expression(pointer)
+
+
 def hlsl_word_view_atomic_lvalue(generator, target):
     """Return the backing word lvalue of an integer atomic target, or ``None``.
 
@@ -67,7 +82,7 @@ def hlsl_word_view_atomic_lvalue(generator, target):
         pointer, index = target.array, target.index
     else:
         return None
-    if not generator.hlsl_resource_pointer_alias_expression(pointer):
+    if not _is_view_pointer(generator, pointer):
         return None
     binding = generator.hlsl_resource_pointer_binding(pointer)
     reinterpretation = (binding or {}).get("pointer_reinterpretation")
@@ -116,42 +131,6 @@ def hlsl_word_view_atomic_storage(generator, binding, index, resource_type):
         "suffix": "[index0]" + element["suffix"],
         "physical_kind": physical_kind,
     }
-
-
-def hlsl_word_float_atomic_body(operation, target, names, physical_kind):
-    """Return a float atomic helper body over an integer backing word."""
-
-    zero = "0u" if physical_kind == "uint" else "0"
-    to_bits = "asuint" if physical_kind == "uint" else "asint"
-    bits, expected, desired = names["observed"], names["expected"], names["desired"]
-    value, original = names["value"], names["original"]
-    if operation == "atomicLoad":
-        return (
-            f"    {physical_kind} {bits};\n"
-            f"    InterlockedOr({target}, {zero}, {bits});\n"
-            f"    {original} = asfloat({bits});\n"
-        )
-    if operation in {"atomicExchange", "atomicStore"}:
-        return (
-            f"    {physical_kind} {bits};\n"
-            f"    InterlockedExchange({target}, {to_bits}({value}), {bits});\n"
-            f"    {original} = asfloat({bits});\n"
-        )
-    return (
-        f"    {physical_kind} {bits};\n"
-        f"    InterlockedOr({target}, {zero}, {bits});\n"
-        "    [allow_uav_condition]\n"
-        "    while (true) {\n"
-        f"        {physical_kind} {expected} = {bits};\n"
-        f"        precise float {desired} = asfloat({expected}) + {value};\n"
-        f"        InterlockedCompareExchange({target}, {expected}, "
-        f"{to_bits}({desired}), {bits});\n"
-        f"        if ({bits} == {expected}) {{\n"
-        f"            {original} = asfloat({expected});\n"
-        "            return;\n"
-        "        }\n"
-        "    }\n"
-    )
 
 
 def generate_hlsl_word_view_assignment(generator, node, target, value, op):
@@ -210,3 +189,41 @@ def generate_hlsl_word_view_assignment(generator, node, target, value, op):
     return f"{element['lvalue']} = " + hlsl_word_bit_cast(
         stored, target_layout, source_layout
     )
+
+
+def refuse_hlsl_view_write(generator, target):
+    """Refuse a write to ``target`` where it is an element of a reinterpreted pointer or a part of one.
+
+    HLSL output reads such an element with an expression, which is no lvalue.
+    """
+    while target is not None:
+        if isinstance(target, MemberAccessNode):
+            target = target.object
+            continue
+        if isinstance(target, UnaryOpNode) and target.op == "*":
+            pointer = target.operand
+        elif isinstance(target, ArrayAccessNode):
+            pointer = target.array
+        else:
+            return
+        if _is_view_pointer(generator, pointer):
+            binding = generator.hlsl_resource_pointer_binding(pointer) or {}
+            reinterpretation = binding.get("pointer_reinterpretation")
+            if reinterpretation is None:
+                return
+            error = PointerReinterpretationError(
+                "DirectX output cannot write through this pointer to another element type: it reads the element "
+                "with an expression, which cannot be assigned",
+                source_type=reinterpretation["source_layout"].name,
+                target_type=reinterpretation["target_layout"].name,
+                address_space="storage",
+                alignment=reinterpretation["target_layout"].byte_width,
+                access="write",
+                target_backend="directx",
+                reason="write-requires-byte-address-storage",
+                source_location=getattr(target, "source_location", None),
+            )
+            # The parameter's callers may pass elements that the write can assign.
+            error.hlsl_narrow_storage_origin = binding.get("narrow_storage_origin")
+            raise error
+        target = pointer

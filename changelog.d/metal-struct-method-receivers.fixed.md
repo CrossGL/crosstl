@@ -1,1 +1,0 @@
-Metal input lowers struct method and functor calls on buffer elements, pointer elements, call results and functor members, which were left as method calls in the output, and reads a member that a method also assigns on another object.

@@ -1637,10 +1637,13 @@ class VulkanToCrossGLConverter:
                 else:
                     code += "return;\n"
             elif isinstance(stmt, ForNode):
+                code += stmt.loop_attribute
                 code += self.generate_for_loop(stmt, indent)
             elif isinstance(stmt, WhileNode):
+                code += stmt.loop_attribute
                 code += self.generate_while_loop(stmt, indent)
             elif isinstance(stmt, DoWhileNode):
+                code += stmt.loop_attribute
                 code += self.generate_do_while_loop(stmt, indent)
             elif isinstance(stmt, IfNode):
                 code += self.generate_if_statement(stmt, indent)

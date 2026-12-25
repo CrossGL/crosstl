@@ -764,7 +764,12 @@ class DirectXResourceGlobalMixin:
                     ),
                 )
                 cbuffer.is_cbuffer = True
-                if self.hlsl_half_storage.shape(member_type):
+                if self.hlsl_half_storage.lowered(
+                    member_type
+                ) and self.hlsl_type_contains_bfloat16(member_type):
+                    cbuffer.members[0].add_annotation("directx.half_storage", True)
+                    self.hlsl_half_storage.constant_types[member_name] = member_type
+                elif self.hlsl_half_storage.shape(member_type):
                     cbuffer.members[0].add_annotation("directx.half_storage", True)
                     self.hlsl_half_storage.constant_types[member_name] = member_type
                     self.hlsl_half_storage.resources[buffer_name] = {
@@ -796,6 +801,8 @@ class DirectXResourceGlobalMixin:
             return None
         if self.is_hlsl_bfloat16_type(element_type):
             return self.hlsl_bfloat16_scalar_type_name(element_type)
+        if self.hlsl_bfloat16_vector_lanes(element_type) is not None:
+            return element_type
 
         mapped_type = self.map_type(element_type)
         if self.is_scalar_value_type(element_type) or self.is_vector_value_type(

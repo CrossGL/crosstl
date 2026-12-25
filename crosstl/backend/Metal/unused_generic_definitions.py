@@ -20,7 +20,7 @@ too for ``Tile<T>::frag_type::add(a, b)``, whose owner only an instantiation nam
 (:class:`.static_member_calls.MetalDependentMemberCallRefusal`).
 
 The refusal is deferred instead. If the rendered program names the generic definition anywhere, the deferred error is
-raised, so a generic call never loses its callee. Only a definition no emitted code names is left out; an unused
+raised, so a generic call never loses its callee; the definition of another overload is no use. Only a definition no emitted code names is left out; an unused
 definition has no effect on the program ([basic.def.odr]: a function that is not odr-used needs no definition).
 
 Only free functions with an ordinary identifier as their name are deferred. An operator or a member function can be
@@ -32,7 +32,10 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from .crossgl_codegen.support import MetalConstexprBranchLoweringError
+from .crossgl_codegen.support import (
+    MetalConstexprBranchLoweringError,
+    MetalFunctionLocalTypeResolutionError,
+)
 from .generic_local_aliases import MetalLocalTypeAliasResolutionError
 from .static_member_calls import MetalDependentMemberCallRefusal
 
@@ -40,6 +43,7 @@ from .static_member_calls import MetalDependentMemberCallRefusal
 _INSTANTIATION_DECIDES = (
     MetalConstexprBranchLoweringError,
     MetalDependentMemberCallRefusal,
+    MetalFunctionLocalTypeResolutionError,
 )
 
 __all__ = [
@@ -49,6 +53,8 @@ __all__ = [
 ]
 
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_OPENING_RE = re.compile(r"\s*\(")
+_BODY_RE = re.compile(r"\s*(?:@\w+(?:\([^()]*\))?\s*)*\{")
 STAGE_QUALIFIERS = frozenset(
     {"vertex", "fragment", "kernel", "mesh", "object", "visible", "intersection"}
 )
@@ -109,6 +115,26 @@ def render_generic_definition(
         return ""
 
 
+def _uses(name: str, code: str) -> bool:
+    """Whether ``code`` names ``name`` other than to define an overload of it."""
+
+    for match in re.finditer(
+        rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", code
+    ):
+        opening = _OPENING_RE.match(code, match.end())
+        if opening is None:
+            return True
+        depth = 0
+        for parenthesis in re.finditer(r"[()]", code[opening.end() - 1 :]):
+            depth += 1 if parenthesis.group(0) == "(" else -1
+            if depth == 0:
+                break
+        closing = opening.end() + parenthesis.start()
+        if depth or _BODY_RE.match(code, closing) is None:
+            return True
+    return False
+
+
 def raise_referenced_deferred_definitions(
     converter: Any, code: str, has_entry_point: bool
 ) -> None:
@@ -120,7 +146,5 @@ def raise_referenced_deferred_definitions(
 
     for name, error in getattr(converter, "deferred_generic_definition_errors", ()):
         undecided = isinstance(error, _INSTANTIATION_DECIDES)
-        if (undecided and not has_entry_point) or re.search(
-            rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", code
-        ):
+        if (undecided and not has_entry_point) or _uses(name, code):
             raise error

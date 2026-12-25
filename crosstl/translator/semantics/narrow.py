@@ -6,9 +6,9 @@ The SPIR-V emitter has no 8- or 16-bit integer types and WGSL has none at all (W
 every narrow register a 32-bit ``int`` and keeps the invariant that it holds a value of its declared type:
 
 - a value written to a narrow register (initializer, assignment, compound assignment, increment, argument of a
-  narrow parameter, return from a narrow function) and every conversion to a narrow type is normalized: unsigned
-  ``int(e) & mask``, signed ``((int(e) & mask) ^ sign) - sign``, which is the value modulo 2^N (C++ [conv.integral]
-  and the explicit arithmetic types of GLSL, HLSL and SPIR-V). A floating ``e`` is converted with
+  narrow parameter, return from a narrow function) or to narrow memory, and every conversion to a narrow type, is
+  normalized: unsigned ``int(e) & mask``, signed ``((int(e) & mask) ^ sign) - sign``, which is the value modulo 2^N
+  (C++ [conv.integral] and the explicit arithmetic types of GLSL, HLSL and SPIR-V). A floating ``e`` is converted with
   ``clamp(int(e), min, max)`` instead: every source leaves a truncation outside the narrow range undefined, and
   saturation is the result Metal, Direct3D and Apple GPUs give (see :mod:`.nan_conversions`);
 - reads need nothing: ``int`` represents every 8- and 16-bit value, so C, C++, MSL, OpenCL C and CUDA integer
@@ -22,10 +22,8 @@ unqualified memory are left to the emitters, which lay that storage out one 32-b
 every target (a layout change for the host that the reflection metadata does not report yet). Members of a
 ``@union_layout`` struct keep their narrow types too: they overlap the other members' bytes, so a 32-bit element
 would change the union's size and member offsets, and the emitters' union-storage lowering reads or refuses each
-byte view. A narrow increment
-used as a value and a compound assignment to an lvalue with side effects are refused with
-:class:`NarrowIntegerUnsupportedError`. ``min16int`` and ``min16uint`` are
-minimum-precision types that may compute in 32 bits, and are not narrow here.
+byte view. An update of an lvalue with side effects is refused with :class:`NarrowIntegerUnsupportedError`.
+``min16int`` and ``min16uint`` are minimum-precision types that may compute in 32 bits, and are not narrow here.
 """
 
 from __future__ import annotations
@@ -35,7 +33,13 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .hub_types import HubType, TypeScope, call_name, iter_structs
+from .hub_types import (
+    HubType,
+    TypeScope,
+    call_name,
+    element_type_node,
+    iter_structs,
+)
 from .narrow_generic_calls import NarrowGenericCalls, call_names_narrow_type_arguments
 from .rewrite import (
     call,
@@ -92,6 +96,7 @@ _SCALARS = {
     "unsignedshort": HubType("u", 16),
 }
 _GLSL_VECTOR = re.compile(r"(i8|u8|i16|u16)vec([234])")
+_COMPONENTS = re.compile(r"[xyzw]{1,4}|[rgba]{1,4}")
 _GENERIC_VECTOR = re.compile(r"vec([234])<(\w+)>")
 _C_VECTOR = re.compile(r"([a-z0-9_]+?)([234])")
 _REGISTER_QUALIFIERS = frozenset(
@@ -153,7 +158,7 @@ class NarrowIntegerUnsupportedError(TranslationDiagnostic):
         self.source_location = source_location
         self.missing_capabilities = (f"{target}.narrow-integer-{reason_code}",)
         super().__init__(
-            f"{what}: {NARROW_TARGETS[target]}",
+            f"{what}: {NARROW_TARGETS.get(target, 'HLSL has no 8-bit integer types')}",
             target=target,
             code=f"{CODE_PREFIX}{target}-narrow-integer-unsupported",
         )
@@ -256,6 +261,16 @@ def widened(node):
         narrow = narrow_of(node)
         return _int_type(narrow.lanes) if narrow is not None else None
     return None
+
+
+def _widen_uniform(node):
+    """Give a reference to a narrow value in constant memory, a uniform of its own in WGSL, the ``int`` of a member."""
+    if (
+        isinstance(node, A.ReferenceType)
+        and str(node.address_space or "").lower() == "constant"
+        and widened(node.referenced_type) is not None
+    ):
+        node.referenced_type = widened(node.referenced_type)
 
 
 def _parameter_type(parameter):
@@ -425,7 +440,11 @@ class NarrowLegalizer:
                 "member_type",
                 "const_type",
             ):
-                if widened(getattr(node, field, None)) is not None:
+                declared = getattr(node, field, None)
+                if (
+                    widened(declared) is not None
+                    or narrow_of(element_type_node(declared)) is not None
+                ):
                     return True
             if isinstance(node, A.FunctionCallNode) and (
                 narrow_from_name(call_name(node))
@@ -533,7 +552,9 @@ class NarrowLegalizer:
                     A.LiteralNode(1, A.PrimitiveType("int")),
                 )
                 self._require_pure(inner.operand, inner)
-                assignment = A.AssignmentNode(inner.operand, normalized(step, narrow))
+                assignment = A.AssignmentNode(
+                    inner.operand, self.converted(step, narrow)
+                )
                 if isinstance(node, A.ExpressionStatementNode):
                     set_child(node, "expression", None, assignment)
                     return node
@@ -546,11 +567,7 @@ class NarrowLegalizer:
             return self.rewrite_assignment(node)
         if isinstance(node, A.UnaryOpNode) and node.op in _STEPS:
             if self.narrow_lvalue(node.operand) is not None:
-                self.refuse(
-                    "a narrow-integer increment or decrement used as a value",
-                    "step-value",
-                    node,
-                )
+                return self.step_value(node)
             return node
         if isinstance(node, A.FunctionCallNode):
             return self.rewrite_call(node)
@@ -575,6 +592,18 @@ class NarrowLegalizer:
             # An in-range result keeps its narrow type for the enclosing operation.
             node.annotations["cgl_narrow"] = narrow
         return node
+
+    def step_value(self, node):
+        """``++p[i]`` as ``p[i] = T(p[i] + 1)``, and ``p[i]++`` as ``T`` of that value less one."""
+        narrow = self.narrow_lvalue(node.operand)
+        self._require_pure(node.operand, node)
+        one = A.LiteralNode(1, A.PrimitiveType("int"))
+        step = A.BinaryOpNode(clone(node.operand), _STEPS[node.op], one)
+        updated = A.AssignmentNode(node.operand, self.converted(step, narrow))
+        if not node.is_postfix:
+            return updated
+        previous = {"+": "-", "-": "+"}[_STEPS[node.op]]
+        return self.converted(A.BinaryOpNode(updated, previous, clone(one)), narrow)
 
     def rewrite_assignment(self, node):
         narrow = self.narrow_lvalue(node.target)
@@ -605,6 +634,13 @@ class NarrowLegalizer:
                 return self.converted(arguments[0], narrow)
             vector = call(f"ivec{narrow.lanes}", arguments)
             return normalized(vector, narrow)
+        if name == "buffer_store" and len(arguments) == 3:
+            stored = narrow_of(element_type_node(self.scope.node_type(arguments[0])))
+            if stored is not None and name not in self.functions:
+                arguments[2] = self.coerce(arguments[2], stored)
+                node.arguments[2] = arguments[2]
+                node.args = node.arguments
+            return node
         if self.generic_calls is not None:
             name = self.generic_calls.resolve(node) or name
         callee = self._callee(name, len(arguments), node)
@@ -687,11 +723,27 @@ class NarrowLegalizer:
                 return None
             return base.with_lanes(len(str(expr.components)))
         if isinstance(expr, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)):
-            return narrow_of(self.scope.node_type(expr))
+            declared = self.scope.node_type(expr)
+            return self._component(expr) if declared is None else narrow_of(declared)
         if isinstance(expr, A.UnaryOpNode) and expr.op == "*":
             pointer = self.scope.node_type(expr.operand)
             return narrow_of(getattr(pointer, "pointee_type", None))
         return None
+
+    def _component(self, expr):
+        """The narrow type of ``v[i]``, ``v.x`` or ``v.xy`` of a narrow vector ``v``."""
+        if isinstance(expr, A.ArrayAccessNode):
+            vector, lanes = expr.array_expr, 1
+        elif isinstance(expr, A.MemberAccessNode):
+            if not _COMPONENTS.fullmatch(str(expr.member)):
+                return None
+            vector, lanes = expr.object_expr, len(expr.member)
+        else:
+            return None
+        narrow = self.narrow_lvalue(vector)
+        if narrow is None or narrow.lanes == 1:
+            return None
+        return narrow.with_lanes(lanes)
 
     def narrow_value(self, expr):
         """The narrow type of a source-level value, or ``None`` when it is promoted or not narrow."""
@@ -819,4 +871,7 @@ def legalize_narrow_integers(program, source, target) -> bool:
     if target not in NARROW_TARGETS or not isinstance(program, A.ShaderNode):
         return False
     NarrowLegalizer(program, str(source or ""), target).run()
+    if target == "wgsl":
+        for node in program.walk():
+            _widen_uniform(getattr(node, "param_type", None))
     return True

@@ -130,6 +130,7 @@ class SlangFunctionPartsMixin:
         params = []
         local_alias_declarations = []
         emitted_param_names = set()
+        self.slang_constant_references = {}
         if effective_param_list:
             if effective_param_list and hasattr(effective_param_list[0], "name"):
                 for param in effective_param_list:

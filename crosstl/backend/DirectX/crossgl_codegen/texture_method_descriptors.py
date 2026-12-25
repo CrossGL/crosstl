@@ -217,9 +217,21 @@ class TextureMethodDescriptorMixin:
                 if arg_count == 4:
                     dropped_parameters.append("status output")
             elif arg_count in {6, 7}:
-                texture_function = "textureGatherOffsets"
-                if arg_count == 7:
-                    dropped_parameters.append("status output")
+                # texture_gather_offsets_expression writes this overload on 2D textures, the only ones that have it.
+                return {
+                    "member": member,
+                    "function": "textureGather",
+                    "texture_function": "textureGather",
+                    "buffer_function": None,
+                    "component": self.texture_gather_component_map[member],
+                    "usage": "regular",
+                    "buffer_when_max_args": None,
+                    "diagnostic_label": "texture gather",
+                    "diagnostic_reason": (
+                        f"{member} takes four offsets on 2D textures only"
+                    ),
+                    "fallback_expression": "vec4(0.0)",
+                }
             else:
                 texture_function = "textureGather"
             return with_dropped_parameters(
@@ -252,7 +264,7 @@ class TextureMethodDescriptorMixin:
                 descriptor["resource_type"] = resource_type
             if arg_count in {7, 8}:
                 descriptor["diagnostic_reason"] = (
-                    f"{member} four-offset overload has no CrossGL helper yet"
+                    f"{member} takes four offsets on 2D textures only"
                 )
                 descriptor["fallback_expression"] = "vec4(0.0)"
                 return descriptor

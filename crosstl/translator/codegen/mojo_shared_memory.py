@@ -4,8 +4,8 @@ A CrossGL ``shared`` (or ``groupshared``, ``threadgroup``, ``workgroup``) array 
 Mojo it is ``stack_allocation[N, T, address_space=AddressSpace.SHARED]()``, called in the kernel, which returns a
 pointer to the block's array; ``tile[i]`` reads and writes it as before. A two-dimensional ``T tile[A][B]`` is a
 shared array of ``A`` rows of ``StaticTuple[T, B]``, so ``tile[i][j]`` still names one element. A helper function
-that reads the array takes that pointer as an extra argument, as it takes a buffer. A shared scalar would need every
-read rewritten to ``tile[0]`` and is refused.
+that reads the array takes that pointer as an extra argument, as it takes a buffer. ``semantics/threadgroup_memory.py``
+writes a shared scalar, vector or structure as an array of one element.
 """
 
 from ..ast import ArrayNode
@@ -100,4 +100,12 @@ class MojoSharedMemoryMixin:
         for node in getattr(stage, "local_variables", []) or []:
             if self.is_mojo_shared_variable(node):
                 arguments[node.name] = self.mojo_shared_pointer_type_name(node)[0]
+        return arguments
+
+    def mojo_program_shared_arguments(self, program):
+        """The shared arrays of every stage; a function outside the stages takes the ones it reads as arguments."""
+        arguments = {}
+        for stage in (getattr(program, "stages", None) or {}).values():
+            for name, pointer_type in self.mojo_stage_shared_arguments(stage).items():
+                arguments.setdefault(name, pointer_type)
         return arguments

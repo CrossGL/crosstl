@@ -74,7 +74,7 @@ CASES = {
     "nested array": (
         "",
         "half a[2][2] = {{x, 0.1}, {1.0, x}}; values[i] = float(a[0][0]);",
-        f"(array({X}, {TENTH}), array(1.0, {X}))",
+        f"(array<f32, 2>({X}, {TENTH}), array<f32, 2>(1.0, {X}))",
         2,
     ),
     "assigned array": (
@@ -140,10 +140,13 @@ def test_returned_and_passed_lists(tmp_path):
         "S make(float x) { return {{x, 1.0}, x, x}; } float take(S s) { return s.f; }"
     )
     body = "S s = make(x); values[i] = take({{x, 1.0}, x, x}) + s.f;"
-    assert translate(tmp_path, "wgsl", functions, body).count(S_VALUE) == 2
-    # The four rounded values, make and take.
+    output = translate(tmp_path, "wgsl", functions, body)
+    assert f"return {S_VALUE};" in output
+    # An argument is a constructor before the halves are rounded, so its vector is rounded as a whole.
+    assert f"take(S(cgl_half_round2(vec2<f32>(x, 1.0)), {X}, x))" in output
+    # Two values rounded in make, two in the argument, two inside cgl_half_round2, and the calls of make and take.
     output = translate(tmp_path, "vulkan", functions, body)
-    assert output.count("OpFunctionCall") == 6
+    assert output.count("OpFunctionCall") == 8
 
 
 def test_values_that_are_half_already_are_unchanged(tmp_path):

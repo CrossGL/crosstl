@@ -36,7 +36,10 @@ from ..common_ast import (
     VariableNode,
     VectorConstructorNode,
 )
-from ..DirectX.hlsl_matrix_import import crossgl_matrix_type_name
+from ..DirectX.hlsl_matrix_import import (
+    RAYTRACING_MATRIX_INTRINSICS,
+    crossgl_matrix_type_name,
+)
 from ..import_refusals import SlangImportRefused
 from ..matrix_component_writes import identifier_names, matrix_component_write
 
@@ -50,6 +53,11 @@ _ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/", "%"})
 _COMPARISON_OPERATORS = frozenset({"==", "!=", "<", "<=", ">", ">="})
 _LOGICAL_OPERATORS = frozenset({"&&", "||"})
 _BUFFER_ELEMENT_RESOURCES = frozenset({"StructuredBuffer", "RWStructuredBuffer"})
+# The matrices a hit shader reads: HLSL's, and the two end points (rows) of a linear swept sphere with their radii.
+_HIT_MATRIX_FUNCTIONS = {
+    **RAYTRACING_MATRIX_INTRINSICS,
+    "GetLssPositionsAndRadii": "float2x4",
+}
 # Componentwise intrinsics: the result has the shape of their matrix (or widest) argument.
 _ELEMENTWISE_INTRINSICS = frozenset(
     {
@@ -346,6 +354,8 @@ class SlangMatrixImportMixin:
         if name in self.struct_member_types:
             return name, 0
         args = list(expr.args or [])
+        if not args and name in _HIT_MATRIX_FUNCTIONS:
+            return _HIT_MATRIX_FUNCTIONS[name], 0
         if name == "mul" and len(args) == 2:
             left = self.matrix_shape(args[0])
             right = self.matrix_shape(args[1])

@@ -1,10 +1,7 @@
 """Program options of the GLSL generator: software subgroup widths, entry reachability, built-in options, version and ES requirements, and software subgroup reachable nodes."""
 
 import re
-from copy import (
-    copy,
-    deepcopy,
-)
+from copy import copy, deepcopy
 
 from ..ast import (
     AssignmentNode,
@@ -28,14 +25,10 @@ from ..ast import (
     VariableNode,
     WaveOpNode,
 )
-from ..explicit_specializations import functions_by_called_name
-from ..refusals import (
-    OpenGLRefusal,
-    TranslatorArgumentError,
-)
+from ..refusals import OpenGLRefusal, TranslatorArgumentError
 from .apple_sdk_includes import is_apple_sdk_include
 from .array_utils import evaluate_literal_int_expression
-from .entry_selection import entry_type_references
+from .entry_selection import entry_function_names, entry_type_references
 from .glsl_compute_derivative_groups import compute_derivative_group_extension_lines
 from .glsl_fragment_interlock import fragment_interlock_extension_lines
 from .glsl_invocation_reorder import invocation_reorder_extension_lines
@@ -355,36 +348,12 @@ class OpenGLProgramOptionMixin:
         return self.reachable_function_names(ast, [entry_function])
 
     def reachable_function_names(self, ast, entry_functions):
-        functions = list(getattr(ast, "functions", []) or [])
-        for _stage_type, stage in getattr(ast, "stages", {}).items():
-            functions.extend(getattr(stage, "local_functions", []) or [])
-        functions_by_name = functions_by_called_name(functions)
+        return entry_function_names(
+            ast, entry_functions, self.function_call_name, self.entry_code_nodes
+        )
 
-        reachable_names = set()
-        pending = list(entry_functions)
-        visited = set()
-        while pending:
-            function = pending.pop()
-            if id(function) in visited:
-                continue
-            visited.add(id(function))
-            for node in self.walk_ast(getattr(function, "body", [])):
-                name = None
-                if isinstance(node, FunctionCallNode):
-                    name = self.function_call_name(node)
-                elif isinstance(node, IdentifierNode):
-                    name = getattr(node, "name", None)
-                if not name or name in reachable_names:
-                    continue
-                candidates = functions_by_name.get(name, ())
-                if not candidates:
-                    continue
-                reachable_names.add(name)
-                reachable_names.update(
-                    candidate.name for candidate in candidates if candidate.name
-                )
-                pending.extend(candidates)
-        return reachable_names
+    def entry_code_nodes(self, root):
+        return self.walk_ast(getattr(root, "body", root))
 
     def stage_reachable_function_names(self, ast, target_stage=None):
         entries = collect_stage_entry_records(

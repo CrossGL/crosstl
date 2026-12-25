@@ -11,11 +11,42 @@ C-family scoping lets a local hide a function of the same name for the rest of i
 reject ``float twice; ... twice(x)``. glslang names a local after its source variable, which may share a name with a
 function of the module, so a parameter or local named like one of the module's functions (``reserved``) also takes the
 first free ``name_N``.
+
+SPIR-V reads a member of a uniform block through the block's variable, and CrossGL by the member's name alone, as GLSL
+does for a block without an instance name. ``float metallic; metallic = material.metallic;`` therefore became
+``metallic = metallic``, a read of the uninitialized local in every target. :func:`module_scope_names` gives the names
+of the module's variables and of the members of its blocks, which a local may not take either.
 """
 
 from __future__ import annotations
 
-__all__ = ["function_local_names"]
+__all__ = ["function_local_names", "module_scope_names"]
+
+_BLOCK_STORAGE = frozenset({"PushConstant", "StorageBuffer", "Uniform"})
+# The operand that names the type a pointer or array type is made of.
+_ELEMENT_OPERAND = {
+    "OpTypePointer": 1,
+    "OpTypeArray": 0,
+    "OpTypeRuntimeArray": 0,
+}
+
+
+def module_scope_names(instructions, names, member_names):
+    """The names that the module's variables, and the members of its blocks, have outside its functions."""
+    elements, found = {}, set()
+    for result_id, opcode, operands, _line in instructions:
+        if opcode == "OpFunction":
+            break
+        if opcode in _ELEMENT_OPERAND and len(operands) > _ELEMENT_OPERAND[opcode]:
+            elements[result_id] = operands[_ELEMENT_OPERAND[opcode]]
+        elif opcode == "OpVariable" and len(operands) >= 2:
+            found.add(names.get(result_id))
+            if operands[1] in _BLOCK_STORAGE:
+                type_id = operands[0]
+                while type_id in elements:
+                    type_id = elements[type_id]
+                found.update(member_names.get(type_id, {}).values())
+    return frozenset(name for name in found if name)
 
 
 def _local_ids(raw_instructions):
@@ -33,7 +64,7 @@ def _local_ids(raw_instructions):
 def function_local_names(raw_instructions, names, reserved=frozenset()):
     """``names``, or a copy of it in which the function's locals and parameters have distinct names.
 
-    A local or parameter is also renamed when its name is in ``reserved``, the names of the module's functions.
+    A local or parameter is also renamed when its name is in ``reserved``, the names that the module declares.
     """
     local_ids = list(dict.fromkeys(_local_ids(raw_instructions)))
     seen = {}

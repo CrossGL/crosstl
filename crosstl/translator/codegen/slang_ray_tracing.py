@@ -750,6 +750,7 @@ class SlangRayTracingMixin:
             "WorldToObject": "float3x4",
             "WorldToObject3x4": "float3x4",
             "WorldToObject4x3": "float4x3",
+            "GetLssPositionsAndRadii": "float2x4",
         }.get(func_name)
 
     def slang_ray_tracing_expected_target_type(self):

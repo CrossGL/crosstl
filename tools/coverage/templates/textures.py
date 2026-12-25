@@ -86,12 +86,12 @@ HLSL = {
     **{
         name: Template(
             f"outp[i] = tex.SampleLevel(smp, {coordinate}, 0.0).x;",
-            f"{texture}<float4> tex : register(t1);\nSamplerState smp : register(s0);",
+            f"{texture}<float4> tex : register(t4);\nSamplerState smp : register(s0);",
         )
         for name, (texture, coordinate) in _HLSL_SHAPES.items()
     },
     "texel-buffer": Template(
-        "outp[i] = tex.Load(int(fin[i]) & 7).x;", "Buffer<float4> tex : register(t1);"
+        "outp[i] = tex.Load(int(fin[i]) & 7).x;", "Buffer<float4> tex : register(t4);"
     ),
 }
 

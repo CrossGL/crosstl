@@ -4,7 +4,8 @@
 it concrete on the way: a call of ``wrap<T>`` with a ``float`` calls a copy of the function in which ``T`` is
 ``float``, which is lowered in its turn, and ``Result<float, int>`` becomes the structure ``Result_float_int``. The
 SPIR-V and Slang generators specialize generic functions and structures themselves, but not from the types this pass
-finds: that of ``Result::Ok(x)`` in a function that returns ``Result<T, int>``.
+finds: that of ``Result::Ok(x)`` in a function that returns ``Result<T, int>``. OpenCL C output has neither generics
+nor a specializer, so there every generic program is lowered this way.
 """
 
 from __future__ import annotations

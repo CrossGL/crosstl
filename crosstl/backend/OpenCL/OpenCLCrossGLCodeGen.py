@@ -1429,10 +1429,12 @@ class OpenCLToCrossGLConverter(
 
     # A read_only image (the OpenCL default access) is read through a sampler
     # or a texel fetch, so it is a sampled texture rather than a storage image.
-    # Depth and buffer images keep their image type; reading them is refused.
+    # A buffer image is a texel buffer. Depth images keep their image type; reading
+    # them is refused.
     OPENCL_SAMPLED_IMAGE_TYPES = {
         "image1d_t": "texture1D",
         "image1d_array_t": "texture1DArray",
+        "image1d_buffer_t": "samplerBuffer",
         "image2d_t": "texture2D",
         "image2d_array_t": "texture2DArray",
         "image3d_t": "texture3D",
@@ -1524,7 +1526,7 @@ class OpenCLToCrossGLConverter(
         image_name = image if isinstance(image, str) else getattr(image, "name", None)
         image_type, access = self.opencl_image_access.get(image_name, ("", None))
         crossgl_type = str(self.lookup_variable_type(image_name) or "")
-        sampled = crossgl_type.startswith("texture")
+        sampled = crossgl_type.startswith(("texture", "samplerBuffer"))
         shape = re.sub(r"^(?:texture|[iu]?image)", "", crossgl_type)
 
         def refuse(reason):
@@ -1537,10 +1539,10 @@ class OpenCLToCrossGLConverter(
                 f"the {len(args)}-argument form has no CrossGL lowering, only "
                 "read_imagef(image, coord) and read_imagef(image, sampler, coord)"
             )
-        if "depth" in image_type or "buffer" in image_type:
+        if "depth" in image_type:
             raise refuse(
                 f"{image_type} has no CrossGL read (a depth image read returns "
-                "one float, and a buffer image is not a texture)"
+                "one float)"
             )
         if crossgl_type.startswith(("iimage", "uimage")):
             raise refuse(
@@ -1562,11 +1564,15 @@ class OpenCLToCrossGLConverter(
         if len(args) == 2:
             if kind == "float":
                 raise refuse("a read without a sampler takes integer coordinates")
+            if crossgl_type == "samplerBuffer":
+                return f"texelFetch({rendered_image}, {coord})"
             if sampled:
                 return f"texelFetch({rendered_image}, {coord}, 0)"
             return f"imageLoad({rendered_image}, {coord})"
         if not sampled:
             raise refuse("a read_write image is read without a sampler")
+        if crossgl_type == "samplerBuffer":
+            raise refuse("a buffer image is read without a sampler")
         sampler = args[1]
         if isinstance(sampler, str) and self.lookup_variable_type(sampler) == "sampler":
             state = self.opencl_sampler_states.get(sampler, "")

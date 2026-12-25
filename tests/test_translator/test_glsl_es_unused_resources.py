@@ -58,8 +58,8 @@ def test_used_resources_are_refused(tmp_path, value, message):
 
 
 GLES_SOURCE = """
-Texture1D<float4> ramp : register(t0); Texture2D<float4> colour : register(t1);
-RWTexture1D<float4> line_image : register(u2); RWTexture2D<unorm float4> packed_image : register(u3);
+Texture2D<float4> colour : register(t1);
+RWTexture2D<unorm float4> packed_image : register(u3);
 SamplerState state : register(s0);
 float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {{ return {value}; }}
 """
@@ -68,10 +68,9 @@ float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {{ return
 def test_gles_leaves_out_unused_resources(tmp_path):
     code = translate(tmp_path, "colour.Sample(state, uv)", GLES_SOURCE, "gles")
     assert "layout(binding = 1) uniform sampler2D colour;" in code
-    for name in ("ramp", "line_image", "packed_image"):
-        assert name not in code
+    assert "packed_image" not in code
 
 
-def test_gles_refuses_used_1d_textures(tmp_path):
-    with pytest.raises(OpenGLLoweringRefused, match="sampler1D"):
-        translate(tmp_path, "ramp.Sample(state, uv.x)", GLES_SOURCE, "gles")
+def test_gles_refuses_used_images_without_a_format(tmp_path):
+    with pytest.raises(OpenGLLoweringRefused, match="packed_image"):
+        translate(tmp_path, "packed_image[uint2(p.xy)]", GLES_SOURCE, "gles")

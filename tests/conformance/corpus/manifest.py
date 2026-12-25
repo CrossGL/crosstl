@@ -1,8 +1,8 @@
 """Rebuild the third-party corpus at the commits pinned in ``manifest.json`` and verify every file.
 
 The manifest lists, per project, the repository, the pinned commit and the licence; per slice, the source
-language and every translation unit with its SHA-256, stages, entry point, include directories and defines, plus
-the support files its include closure reaches. Units are kept only when the project's own toolchain accepts them
+language and every translation unit with its SHA-256, stages, entry point, include directories, defines and
+source options, plus the support files its include closure reaches. Units are kept only when the project's own toolchain accepts them
 in this layout (for CUDA, nvcc compiling the unit for the device). A project is fetched as a shallow, blob-filtered,
 sparse checkout of exactly the listed files, so the include closure is the recorded one and nothing else. The SPIR-V
 slice is derived from the GLSL slice with glslang and spirv-dis and checked against its recorded hashes as well.
@@ -74,6 +74,7 @@ class Unit:
     entry: str | None = None
     include_dirs: tuple = ()
     defines: dict = field(default_factory=dict, hash=False, compare=False)
+    source_options: dict = field(default_factory=dict, hash=False, compare=False)
 
     @property
     def id(self):
@@ -94,6 +95,14 @@ def load(path=MANIFEST):
             if not unit["stages"] or unknown:
                 raise ValueError(
                     f"{name}:{unit['path']} has invalid stages {unit['stages']}"
+                )
+            options = unit.get("sourceOptions", {})
+            if not isinstance(options, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in options.items()
+            ):
+                raise ValueError(
+                    f"{name}:{unit['path']} has invalid sourceOptions {options!r}"
                 )
     return manifest
 
@@ -226,6 +235,7 @@ def _unit(name, entry, row, root):
         entry=row.get("entry"),
         include_dirs=tuple(str(root / d) for d in row.get("includeDirs", ())),
         defines=dict(row.get("defines", {})),
+        source_options=dict(row.get("sourceOptions", {})),
     )
 
 

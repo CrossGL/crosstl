@@ -54,7 +54,12 @@ HLSL_SCALAR_TYPES = {
     "double": "double",
     "long": "int64_t",
     "ulong": "uint64_t",
+    "int16": "int16_t",
+    "uint16": "uint16_t",
+    "float16": "float16_t",
 }
+# Reinterpretations of the 16 bits of a ``uint16_t``.
+_FROM_HALF_WORD = {"int16": "asint16", "uint16": "", "float16": "asfloat16"}
 _PACKOFFSET = re.compile(r"\s*:\s*packoffset\s*\([^)]*\)\s*$")
 _ORIENTATION = re.compile(r"^(?:row_major|column_major)\s+")
 
@@ -239,6 +244,16 @@ def hlsl_value_from_word_pair(scalar, low, high):
     if scalar == "long":
         return f"int64_t({bits})"
     raise DirectXRefusal(f"no 64-bit HLSL reinterpretation for '{scalar}'")
+
+
+def hlsl_value_from_half_word(scalar, word, byte):
+    """A 16-bit scalar at ``byte`` of the ``uint`` expression ``word``."""
+    if scalar not in _FROM_HALF_WORD:
+        raise DirectXRefusal(f"no 16-bit HLSL reinterpretation for '{scalar}'")
+    shifted = f"{word} >> {8 * byte}" if byte else word
+    bits = f"uint16_t({shifted})"
+    convert = _FROM_HALF_WORD[scalar]
+    return f"{convert}({bits})" if convert else bits
 
 
 class HlslGlslBlockRegisters:
@@ -463,6 +478,19 @@ class HlslGlslBlockRegisters:
             if width == 1:
                 return f"({parts[0]} != 0u)"
             return f"(uint{width}({', '.join(parts)}) != 0u)"
+        if layout_type.scalar_size == 2:
+            offsets = [location.shifted(2 * index) for index in range(width)]
+            parts = [
+                hlsl_value_from_half_word(
+                    scalar,
+                    self.hlsl_glsl_block_word(loader, offset),
+                    offset.byte % WORD_SIZE,
+                )
+                for offset in offsets
+            ]
+            if width == 1:
+                return parts[0]
+            return f"{hlsl_vector_type_name(scalar, width)}({', '.join(parts)})"
         if layout_type.scalar_size == 8:
             parts = [
                 hlsl_value_from_word_pair(

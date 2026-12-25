@@ -290,7 +290,6 @@ ARRAY_NESTED = f"{INNER}\n struct T {{ float a; Inner n; }};\n ConstantBuffer<T>
     [
         # HLSL packing puts v at byte 16 and std140 at byte 16 too, but the placement asks for byte 32.
         (ARRAY_PLACED, "directx"),
-        (ARRAY_PLACED, "opengl"),
         # std140 puts the vec3 at byte 16, HLSL packing at byte 4.
         (ARRAY_STD140, "directx"),
         # HLSL packing puts the vec2 at byte 4, std140 at byte 8.
@@ -313,7 +312,12 @@ def test_hlsl_and_glsl_refuse_an_array_of_constant_buffers_they_would_lay_out_el
 
 @pytest.mark.parametrize(
     "declarations, backend",
-    [(ARRAY_STD140, "opengl"), (ARRAY_HLSL, "directx")],
+    [
+        (ARRAY_STD140, "opengl"),
+        # GLSL states the offsets of a block's own members.
+        (ARRAY_PLACED, "opengl"),
+        (ARRAY_HLSL, "directx"),
+    ],
 )
 def test_an_array_of_constant_buffers_in_the_targets_own_layout_is_accepted(
     tmp_path, declarations, backend

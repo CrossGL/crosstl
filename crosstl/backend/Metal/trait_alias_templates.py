@@ -102,7 +102,10 @@ def _reference_pattern(names: Sequence[str]) -> re.Pattern[str]:
     pattern = _REFERENCE_RE_CACHE.get(key)
     if pattern is None:
         pattern = re.compile(
-            r"(?<![\w.])(?P<qualifier>(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*)"
+            r"(?<![\w.])"
+            # `constant ::lib::array<T>` qualifies the name globally: a keyword is no scope.
+            r"(?!(?:constant|const|device|thread|threadgroup|typename|volatile|return)\b)"
+            r"(?P<qualifier>(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*)"
             rf"(?P<name>{'|'.join(re.escape(name) for name in names)})\s*<"
         )
         _REFERENCE_RE_CACHE[key] = pattern

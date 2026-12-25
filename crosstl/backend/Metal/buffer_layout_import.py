@@ -32,6 +32,9 @@ packing than under MSL is marked ``metal`` by :meth:`MetalBufferLayoutImport.met
 other targets bind it as a constant buffer in MSL's layout. A ``float`` after a ``float3`` is at byte 16 in MSL and at
 12 in both of them, and neither has a packed vector. Other constant references are laid out alike everywhere. A
 project translation marks only the packed ones, since its reflection reports the target's own layout to the host.
+Where only a structure of CUDA or HIP places a member elsewhere, such as a ``float3`` after a ``float2`` or a
+``float3x3``, the parameter is marked ``@host_layout(metal)`` instead, which the other targets drop
+(:mod:`crosstl.translator.semantics.constant_reference_buffers`).
 
 A struct member stored as a packed vector keeps that storage: :meth:`MetalBufferLayoutImport.metal_packed_member`
 finds the members CrossGL spells ``@ packed vec3`` (see :mod:`crosstl.translator.codegen.buffer_member_layout`), so
@@ -95,7 +98,9 @@ def _vector(size, lanes, packed, rules):
     offsets = tuple(size * lane for lane in range(lanes))
     if rules in ("hlsl", "cbuffer") or lanes == 1 or packed and rules == "metal":
         return size * lanes, size, offsets
-    if rules == "metal":
+    if rules == "cuda" and lanes == 3:
+        return size * lanes, size, offsets
+    if rules in ("metal", "cuda"):
         extent = size * (4 if lanes == 3 else lanes)
         return extent, extent, offsets
     return size * lanes, size * (2 if lanes == 2 else 4), offsets
@@ -285,6 +290,28 @@ class MetalBufferLayoutImport:
         )
         return None
 
+    def metal_reference_moves_in_cuda(self, parameter):
+        """Whether CUDA places a member of the ``T`` of a ``constant T&`` stage-entry parameter elsewhere than MSL.
+
+        Three-component vectors and the columns of such matrices are aligned to their component there. A project
+        reports that layout to the host.
+        """
+        qualifiers = set(self.effective_declaration_qualifiers(parameter))
+        if "constant" not in qualifiers or self.keep_target_constant_layouts:
+            return False
+        raw = str(self.resolve_type_alias(getattr(parameter, "vtype", None)) or "")
+        raw = raw.strip()
+        if raw.count("&") != 1 or not raw.endswith("&") or "*" in raw:
+            return False
+        try:
+            node = self.metal_layout_type(raw[:-1].strip(), ())
+        except _Unknown:
+            return False
+        return (
+            node.form == "struct"
+            and _layout(node, "metal")[1] != _layout(node, "cuda")[1]
+        )
+
     def metal_device_reference_layout(self, parameter, context):
         """The layout of a ``device T&`` stage-entry parameter, the one ``T`` of a buffer, or ``None``.
 
@@ -341,13 +368,16 @@ class MetalBufferLayoutImport:
         return self.resolve_type_alias(element) if element else None
 
     def metal_pointer_member_layout(self, member):
-        """The ``@buffer_layout`` of the buffer that a ``device`` or ``constant`` pointer member points into.
+        """The ``@buffer_layout`` of the buffer that a ``device`` or ``constant`` pointer or reference member names.
 
         Such a member makes its struct an argument buffer. Targets that hold no pointer in a buffer bind what it
         points to as a buffer of its own, whose elements are where the Metal host wrote them. An element that no
-        layout describes has no mark, since Metal output needs none.
+        layout describes has no mark, since Metal output needs none. A reference names the first element, so only
+        a structure or an array needs the mark.
         """
         text = str(self.resolve_type_alias(getattr(member, "vtype", None)) or "")
+        if text.count("&") == 1 and "*" not in text:
+            return self.metal_reference_member_layout(member, text)
         if "*" not in text:
             return None
         array = _ARRAY.match(text.strip())
@@ -364,6 +394,21 @@ class MetalBufferLayoutImport:
             self.resolve_type_alias(element),
             f"pointer member {member.name}",
             refuse=lambda reason: None,
+        )
+
+    def metal_reference_member_layout(self, member, text):
+        qualifiers = {*self.effective_declaration_qualifiers(member), *text.split()}
+        element = _POINTEE_QUALIFIER.sub("", text.replace("&", "")).strip()
+        element = str(self.resolve_type_alias(element) or "")
+        if not element or not qualifiers & {"device", "constant"}:
+            return None
+        try:
+            if self.metal_layout_type(element, ()).form in ("scalar", "vector"):
+                return None
+        except (_Unknown, _UnfoldedAlignment):
+            return None
+        return self.metal_buffer_element_layout(
+            element, f"reference member {member.name}", refuse=lambda reason: None
         )
 
     def metal_layout_type(self, type_text, resolving):

@@ -129,8 +129,8 @@ def test_narrow_builtin_arguments_take_their_register_type(tmp_path):
 
 def test_vector_dot_reaches_the_library_beside_a_scalar_overload(tmp_path):
     code = flat(translate(tmp_path, SCALAR_DOT_OVERLOAD))
-    assert "float dot_fn(float x, float y)" in code
-    assert "o[id] = dot(a[id], a[id]) + dot_fn(b[id], b[id]);" in code
+    assert "float dot__metal_overload_1(float x, float y)" in code
+    assert "o[id] = dot(a[id], a[id]) + dot__metal_overload_1(b[id], b[id]);" in code
 
 
 def test_metal_vector_scalar_operands_take_the_component_type(tmp_path):

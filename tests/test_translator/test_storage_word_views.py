@@ -22,6 +22,7 @@ from crosstl.translator.codegen.scalar_wrapper_views import (
 )
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
+from tests.test_translator.test_memory_views import _results
 from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_software_subgroup_product import _package
 
@@ -241,7 +242,9 @@ _RECORD_VIEWS = {
 
 @pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize("case", sorted(_RECORD_VIEWS))
-def test_record_views_are_native_metal_and_refused_elsewhere(tmp_path, target, case):
+def test_record_views_are_native_metal_and_word_exchanges_elsewhere(
+    tmp_path, target, case
+):
     declaration, body = _RECORD_VIEWS[case]
     source = f"""#include <metal_stdlib>
 using namespace metal;
@@ -259,15 +262,18 @@ kernel void views(device uint* out [[buffer(0)]],
         if shutil.which(TOOLS[target]):
             _compile(generated, target, tmp_path)
         return
-    if target == "opengl" and case == "narrow_member":
-        generated = _translate(tmp_path, source, target)
-        assert "atomicOr(out_[(at >> 2u)]" in generated
-        if shutil.which(TOOLS[target]):
-            _compile(generated, target, tmp_path)
+    if case == "two_members":
+        with pytest.raises(PointerReinterpretationError) as error:
+            _translate(tmp_path, source, target)
+        assert error.value.reason == "unsupported-scalar-layout"
         return
-    with pytest.raises(PointerReinterpretationError) as error:
-        _translate(tmp_path, source, target)
-    assert error.value.reason == "unsupported-scalar-layout"
+    words = [0x3F800000, 0x40000000, 0x40400000]
+    (after,) = _results(tmp_path, target, source, ".metal", [words])
+    expected = {
+        "narrow_member": [0x3F803C00, 0x40000000, 0x40400000],
+        "whole_record": [0x3F800000, 0x3F800000, 0x40400000],
+    }
+    assert after == expected[case]
 
 
 def test_wrapper_view_used_as_whole_record_is_not_rewritten():

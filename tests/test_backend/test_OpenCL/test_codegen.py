@@ -864,6 +864,56 @@ def test_opencl_kernel_scope_constant_array_is_a_local():
     assert crossgl.count("@group(0) @binding(") == 3
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "float __constant table[4]",
+        "const float __constant table[4]",
+        "float const __constant table[4]",
+        "float __constant const table[4]",
+        "static float __constant table[4]",
+        "float constant table[4]",
+        "float\n__constant table[4]",
+    ],
+)
+def test_opencl_postfix_constant_imports_as_uniform_binding(declaration):
+    crossgl = generate_crossgl(f"""
+        {declaration} = {{1.0f, 2.0f, 3.0f, 4.0f}};
+
+        __kernel void first(__global float* out) {{
+            size_t i = get_global_id(0);
+            out[i] = table[i % 4];
+        }}
+        """)
+
+    assert (
+        "@group(0) @binding(0) var<uniform> table: array<f32, 4> = {1.0f, 2.0f, 3.0f, 4.0f};"
+        in crossgl
+    )
+    assert "@group(0) @binding(1) var<storage, read_write> out: array<f32>" in crossgl
+
+
+def test_opencl_postfix_constant_in_kernel_body_stays_local_and_after_star_stays_pointer_space():
+    crossgl = generate_crossgl("""
+        __kernel void k(__global float* out) {
+            float __constant local_table[2] = {5.0f, 6.0f};
+            __local float tile[64];
+            float __local * __local p;
+            size_t l = get_local_id(0);
+            tile[l] = local_table[l % 2];
+            if (l == 0) {
+                p = tile;
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
+            out[get_global_id(0)] = p[63 - l];
+        }
+        """)
+
+    assert "var local_table: array<f32, 2> = {5.0f, 6.0f};" in crossgl
+    assert "var<uniform> local_table:" not in crossgl
+    assert "var<workgroup> p: ptr<f32>;" in crossgl
+
+
 def test_opencl_program_sampler_constant_takes_no_binding():
     crossgl = generate_crossgl("""
         __constant sampler_t smp = CLK_NORMALIZED_COORDS_TRUE |
@@ -1253,7 +1303,8 @@ def test_opencl_unnormalized_sampler_is_refused_where_targets_cannot_fix_it(
         ("read_imagef(rw, pix, (int2)(0))", "read_write image is read without"),
         ("read_imagef(tex, pix, (float2)(0.5f), 1.0f)", "4-argument form"),
         ("read_imagef(dep, pix, (float2)(0.5f))", "image2d_depth_t has no"),
-        ("read_imagef(buf, 0)", "image1d_buffer_t has no"),
+        ("read_imagef(buf, pix, 0)", "buffer image is read without a sampler"),
+        ("read_imagef(buf, 0.5f)", "without a sampler takes integer"),
         ("read_imagef(vol, pix, (float4)(0.5f))", "pixel coordinates on a 3D"),
         ("read_imagef(arr, smp, (int4)(0))", "pixel coordinates on a 2DArray"),
         ("read_imagef(tex, pix, floor((float2)(0.5f)))", "element type of"),
@@ -1293,6 +1344,29 @@ def test_opencl_read_imagef_refuses_reads_crossgl_cannot_carry(read, reason):
         raised.value.project_diagnostic_code
         == "project.translate.opencl-image-read-unsupported"
     )
+
+
+@pytest.mark.parametrize(
+    "backend, read",
+    [
+        ("slang", "tex.Load(i + 1).x"),
+        ("directx", "tex.Load((i + 1)).x"),
+        ("metal", "tex.read(uint(i + 1)).x"),
+        ("opengl", "texelFetch(tex, (i + 1)).x"),
+        ("cuda", "tex1Dfetch<float4>(tex, (i + 1)).x"),
+        ("vulkan", "OpImageFetch"),
+    ],
+)
+def test_opencl_buffer_image_is_a_texel_buffer(tmp_path, backend, read):
+    path = tmp_path / "buffer.cl"
+    path.write_text("""
+        __kernel void k(__global float *outp, __read_only image1d_buffer_t tex) {
+            int i = get_global_id(0);
+            outp[i] = read_imagef(tex, i + 1).x;
+        }
+        """)
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert read in code
 
 
 def test_opencl_sampled_read_imagef_translates_to_hlsl_sample_level(tmp_path):

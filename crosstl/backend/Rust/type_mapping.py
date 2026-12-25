@@ -41,6 +41,10 @@ class RustTypeMappingMixin:
         if tuple_type is not None:
             return tuple_type
 
+        variant_type = self.variant_type(rust_type)
+        if variant_type is not None:
+            return variant_type.name
+
         trait_object_type = self.strip_trait_object_type(rust_type)
         if trait_object_type != rust_type:
             return self.map_type(trait_object_type)
@@ -123,6 +127,9 @@ class RustTypeMappingMixin:
             return None
         if not tuple_elements:
             return "void"
+        struct = self.tuple_struct(rust_type)
+        if struct is not None:
+            return struct
         mapped_elements = [self.map_type(element) for element in tuple_elements]
         return f"Tuple<{', '.join(mapped_elements)}>"
 
@@ -1006,7 +1013,8 @@ class RustTypeMappingMixin:
         return result
 
     def generic_parameter_name(self, generic):
-        return generic.split(":", 1)[0].strip()
+        name = generic.split(":", 1)[0].strip()
+        return name[len("const ") :].strip() if name.startswith("const ") else name
 
     def replace_type_identifier(self, text, name, replacement):
         result = []

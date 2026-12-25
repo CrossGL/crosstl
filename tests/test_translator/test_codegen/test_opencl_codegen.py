@@ -272,12 +272,6 @@ def test_names_in_built_in_families_take_a_prefix(name, renamed):
         ),
         ("", "            flags[0].x = true;", "        buffer bvec2* flags;", "bool"),
         (
-            "    float f(float x) { return x; }\n    float f(int x) { return 1.0; }",
-            "            outp[0] = f(1.0);",
-            "        buffer float* outp;",
-            "overloaded",
-        ),
-        (
             "    float f(float x) { return f(x); }",
             "            outp[0] = f(1.0);",
             "        buffer float* outp;",

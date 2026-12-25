@@ -44,6 +44,7 @@ from ..ast import (
     WaveOpNode,
     WhileNode,
 )
+from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
 from ..resource_identity import resource_identity_marker
@@ -2862,6 +2863,7 @@ class MetalCodeGen(
             )
         return assignment
 
+    @writes_loop_control("metal")
     def generate_for_in(self, node, indent):
         indent_str = "    " * indent
         pattern = getattr(node, "pattern", "item")
@@ -3260,7 +3262,7 @@ class MetalCodeGen(
                 self.local_variable_types.get(root_name)
             )
             == "StructuredBuffer"
-        )
+        ) and not self.stores_through_member_pointer(target)
         if readonly and operation != "load":
             return self.unsupported_metal_buffer_resource_atomic_call(
                 func_name, target, "requires writable storage"

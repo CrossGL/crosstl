@@ -13,7 +13,8 @@ depth texture without a reference takes the plain sampler the call names, and no
 a combined shadow sampler, a ``sampler_comparison``, it is refused.
 
 WGSL takes a gather offset only for 2D and 2D array textures, as GLSL does, so an offset gather on a cube texture is
-refused. ``textureGatherOffsets`` has no WGSL counterpart and stays refused by the texture call dispatcher.
+refused. ``textureGatherOffsets`` has no WGSL counterpart: :mod:`..semantics.offset_gathers` writes it as one gather
+per offset.
 
 ``textureQueryLevels`` (GLSL 4.60 section 8.9.1) is ``textureNumLevels`` and ``textureSamples`` is
 ``textureNumSamples`` (WGSL section 17.7.11 and 17.7.12). Both return ``u32`` in WGSL and ``int`` in CrossGL, so the

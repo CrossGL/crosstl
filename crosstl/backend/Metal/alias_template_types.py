@@ -29,6 +29,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
+from .struct_member_types import StructMemberTypes
+
 __all__ = [
     "AliasTemplate",
     "expand_alias_template_types",
@@ -45,6 +47,9 @@ _NUMERIC_LITERAL_RE = re.compile(
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 _ALLOWED_WORDS = frozenset({"static_cast", "true", "false"})
 _ALIAS_HEAD_RE = re.compile(r"\s*using\s+(?P<name>[A-Za-z_]\w*)\s*=")
+_USING_DIRECTIVE_RE = re.compile(
+    r"\busing\s+namespace\s+((?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)\s*;"
+)
 
 
 @dataclass(frozen=True)
@@ -202,6 +207,7 @@ def _alias_reference_type(
     qualifier: str,
     candidates: Sequence[AliasTemplate],
     arguments: Sequence[str],
+    member_types: StructMemberTypes | None,
 ) -> str | None:
     matching = [
         alias
@@ -219,7 +225,12 @@ def _alias_reference_type(
         bindings[parameter] = concrete
     target = preprocessor._replace_identifiers(matching[0].target, bindings)
     target = re.sub(r"^\s*typename\s+", "", target)
-    return _concrete_type(preprocessor, fold_expression_decltypes(preprocessor, target))
+    concrete = _concrete_type(
+        preprocessor, fold_expression_decltypes(preprocessor, target)
+    )
+    if concrete is None and member_types is not None:
+        return member_types.resolve(target)
+    return concrete
 
 
 def expand_alias_template_types(
@@ -227,18 +238,25 @@ def expand_alias_template_types(
     text: str,
     aliases: Mapping[str, Sequence[AliasTemplate]],
     namespace_at: Callable[[int], str] | None = None,
+    directives: Sequence[str] = (),
+    member_types: StructMemberTypes | None = None,
 ) -> str:
     """Replace references to ``aliases`` that name one built-in scalar or vector type.
 
     With ``namespace_at``, the namespace that encloses a position of ``text``, an unqualified reference considers only
-    the alias templates its enclosing namespaces declare ([basic.lookup.unqual]/4).
+    the alias templates its enclosing namespaces, or the namespaces ``directives`` names, declare
+    ([basic.lookup.unqual]/4, [namespace.udir]/2). With ``member_types``, an alias of ``Owner<T>::member`` is
+    expanded too (struct_member_types.py).
     """
 
     names = [name for name in sorted(aliases) if name in text]
     if not names:
         return text
     pattern = re.compile(
-        r"(?<![\w.])(?P<qualifier>(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*)"
+        r"(?<![\w.])"
+        # `constant ::lib::array<T>` qualifies the name globally: a keyword is no scope.
+        r"(?!(?:constant|const|device|thread|threadgroup|typename|volatile|return)\b)"
+        r"(?P<qualifier>(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*)"
         rf"(?P<name>{'|'.join(re.escape(name) for name in names)})\s*<"
     )
     pieces: list[str] = []
@@ -258,13 +276,17 @@ def expand_alias_template_types(
         if namespace_at is not None and not match.group("qualifier").strip():
             enclosing = namespace_at(match.start("name"))
             candidates = [
-                alias for alias in candidates if _encloses(alias.namespace, enclosing)
+                alias
+                for alias in candidates
+                if _encloses(alias.namespace, enclosing)
+                or any(_qualifier_matches(name, alias.namespace) for name in directives)
             ]
         replacement = _alias_reference_type(
             preprocessor,
             match.group("qualifier"),
             candidates,
             [argument.strip() for argument in arguments],
+            member_types,
         )
         if replacement is None:
             pieces.append(text[position : angle_start + 1])
@@ -329,4 +351,6 @@ def expand_concrete_alias_template_references(preprocessor: Any, code: str) -> s
         code,
         aliases,
         lambda position: preprocessor._namespace_at(namespace_spans, position),
+        _USING_DIRECTIVE_RE.findall(preprocessor._mask_comments_and_literals(code)),
+        StructMemberTypes(preprocessor, code),
     )

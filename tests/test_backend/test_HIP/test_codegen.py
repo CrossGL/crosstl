@@ -650,7 +650,7 @@ class TestHipCodeGen:
         result = codegen.generate(ast)
 
         assert (
-            "verificationPathMatrix = " "ptr<u32>(malloc(((numNodes * numNodes) * 4)));"
+            "verificationPathMatrix = " "((u32*)(malloc(((numNodes * numNodes) * 4))));"
         ) in result
 
     def test_public_rocm_bandwidth_enum_class_conversion(self):
@@ -17299,7 +17299,7 @@ class TestHipCodeGen:
         result = codegen.generate(ast)
 
         assert "var x: f32 = f32(i);" in result
-        assert "var p: ptr<f32> = ptr<f32>(input);" in result
+        assert "var p: ptr<f32> = ((f32*)input);" in result
         assert "// HIP memory allocate: data, bytes: (n * 4)" in result
         assert "static_cast" not in result
         assert "const_cast" not in result

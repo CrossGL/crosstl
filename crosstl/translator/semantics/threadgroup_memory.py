@@ -15,7 +15,8 @@ A threadgroup variable declared in the kernel's body is workgroup memory too, an
 - rust-gpu has workgroup memory only as an entry-point argument, which the Rust generator writes for a stage's
   ``shared`` variables, so the variable moves to the stage. It was a local of each invocation;
 - WGSL declares workgroup memory at module scope, where the variable needs a name of its own;
-- Mojo has shared arrays only, so a single value becomes an array of one element.
+- Mojo declares workgroup memory in the kernel, and only arrays of it, so a module's variables move to the compute
+  stages and a single value becomes an array of one element.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from collections import Counter
 
 from .. import ast as A
 from .declaration_scopes import ScopedRenamer
-from .rewrite import child_slots, get_child, set_child
+from .rewrite import child_slots, clone, get_child, set_child
+from .scoped_walk import program_stages
 from .storage_blocks import _walk
 
 __all__ = ["place_threadgroup_memory"]
@@ -139,40 +141,71 @@ def _move_to_stage(program, stage, entry, counts):
     return len(variables)
 
 
-def _index_uses(node, names):
-    """Write each use of a variable of ``names`` under ``node`` as its element 0."""
+def _index_uses(node, names, hidden=frozenset()):
+    """Write each use of a variable of ``names`` under ``node`` that no other declaration hides as its element 0."""
+    if isinstance(node, (A.BlockNode, A.ForNode)):
+        hidden = set(hidden)
     for field, key in list(child_slots(node)):
         child = get_child(node, field, key)
-        if isinstance(child, A.IdentifierNode) and child.name in names:
+        if isinstance(child, A.IdentifierNode):
+            if child.name not in names or child.name in hidden:
+                continue
             if isinstance(node, A.FunctionCallNode) and field == "function":
                 continue
             element = A.ArrayAccessNode(child, A.LiteralNode(0, A.PrimitiveType("int")))
             element.source_location = child.source_location
             set_child(node, field, key, element)
         elif isinstance(child, A.ASTNode):
-            _index_uses(child, names)
+            _index_uses(child, names, hidden)
+            if (
+                isinstance(child, A.VariableNode)
+                and isinstance(hidden, set)
+                and not _is_workgroup_variable(child)
+            ):
+                hidden.add(child.name)
 
 
 def _values_to_arrays(program, stage, entry, counts):
     """Declare the single workgroup values of ``stage`` as arrays of one element."""
     _name_apart(program, entry, counts)
-    counts = _declaration_counts(program)
     names = set()
-    declared = [*(stage.local_variables or []), *_walk(entry.body)]
-    for node in declared:
-        # A stage variable whose name another declaration has stays, and the Mojo generator refuses it.
-        if (
-            _is_workgroup_variable(node)
-            and not isinstance(node.var_type, A.ArrayType)
-            and counts[node.name] == 1
-        ):
+    for node in [*(stage.local_variables or []), *_walk(entry.body)]:
+        if _is_workgroup_variable(node) and not isinstance(node.var_type, A.ArrayType):
             size = A.LiteralNode(1, A.PrimitiveType("int"))
             node.var_type = node.vtype = A.ArrayType(node.var_type, size)
             names.add(node.name)
-    if names:
-        for function in [entry, *(getattr(stage, "local_functions", None) or [])]:
-            _index_uses(function.body, names)
-    return len(names)
+    return names
+
+
+def _index_program(program, names):
+    """Index the uses of the workgroup values ``names`` in every function of ``program``."""
+    functions = list(program.functions or [])
+    for stage in program_stages(program):
+        functions += [*(stage.local_functions or []), stage.entry_point]
+    for function in functions:
+        if isinstance(function, A.FunctionNode) and function.body is not None:
+            parameters = {parameter.name for parameter in function.parameters or []}
+            _index_uses(function.body, names, parameters)
+
+
+def _declare_in_stages(program):
+    """Move the workgroup variables of the module to the compute stages, whose kernels declare them for Mojo."""
+    variables = [v for v in program.global_variables or [] if _is_workgroup_variable(v)]
+    stages = [
+        stage
+        for stage in program_stages(program)
+        if getattr(stage.stage, "value", stage.stage) == "compute"
+    ]
+    if not variables or not stages:
+        return
+    program.global_variables = [
+        v for v in program.global_variables if not _is_workgroup_variable(v)
+    ]
+    for stage in stages:
+        stage.local_variables = [
+            *(clone(variable) for variable in variables),
+            *(stage.local_variables or []),
+        ]
 
 
 def place_threadgroup_memory(program, target) -> int:
@@ -183,6 +216,9 @@ def place_threadgroup_memory(program, target) -> int:
     stages = getattr(program, "stages", None) or {}
     counts = _declaration_counts(program)
     count = 0
+    values = set()
+    if target == "mojo":
+        _declare_in_stages(program)
     for stage in stages.values() if hasattr(stages, "values") else stages:
         entry = getattr(stage, "entry_point", None)
         if not isinstance(entry, A.FunctionNode) or not isinstance(
@@ -197,5 +233,7 @@ def place_threadgroup_memory(program, target) -> int:
         elif target == "wgsl":
             _name_apart(program, entry, counts)
         elif target == "mojo":
-            count += _values_to_arrays(program, stage, entry, counts)
-    return count
+            values |= _values_to_arrays(program, stage, entry, counts)
+    if values:
+        _index_program(program, values)
+    return count + len(values)

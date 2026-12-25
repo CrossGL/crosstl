@@ -337,6 +337,30 @@ def _registers(name, layout_type, offset, layout):
     )
 
 
+def _check_uniform(placement, layout, name):
+    """Refuse an array or structure that Vulkan puts in no uniform block.
+
+    Without the ``uniformBufferStandardLayout`` feature their alignment and an array's stride are multiples of 16
+    bytes there (Vulkan specification, Offset and Stride Assignment). MSL and std430 pack them closer.
+    """
+    layout_type, offset = placement.layout_type, placement.offset
+    if layout_type.kind not in ("array", "struct"):
+        return
+    stride = (
+        layout_array_stride(layout_type, layout) if layout_type.kind == "array" else 0
+    )
+    if offset % _REGISTER or stride % _REGISTER:
+        what = f"has the array stride {stride}" if stride % _REGISTER else "starts there"  # fmt: skip
+        raise _Unplaced(
+            f"'{name}' is at {layout} offset {offset} and {what}, and a Vulkan uniform block holds arrays and "
+            "structures at multiples of 16 bytes"
+        )
+    element = layout_type.element if layout_type.kind == "array" else layout_type
+    if element.kind == "struct":
+        for member in layout_struct_placements(element, layout)[0]:
+            _check_uniform(member, layout, f"{name}.{member.name}")
+
+
 class _Planner:
     """Plans the members of the structs that hold the constant blocks of one program."""
 
@@ -375,6 +399,9 @@ class _Planner:
                 placements, _size = block_struct_placements(
                     layout_type, layout, root=True
                 )
+            if not is_push_constant(cbuffer):
+                for placement in placements:
+                    _check_uniform(placement, layout, placement.name)
             return self.members(placements, members, layout)
         except HlslLayoutError as error:
             raise _Unplaced(str(error)) from None

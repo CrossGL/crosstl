@@ -4,6 +4,7 @@ import re
 
 from ..ast import (
     ArrayAccessNode,
+    ArrayType,
     BinaryOpNode,
     IdentifierNode,
     MemberAccessNode,
@@ -1263,9 +1264,50 @@ class MetalParameterAddressSpaceMixin:
             "(void)0",
         )
 
+    def stores_through_member_pointer(self, target):
+        """Whether ``target`` lies behind a pointer a structure holds.
+
+        ``args.positions[i]`` writes the storage ``positions`` points at. The
+        structure, an argument buffer in ``constant`` memory for one, is read.
+        """
+        steps = 0
+        while target is not None:
+            if isinstance(target, (MemberAccessNode, PointerAccessNode)):
+                container = getattr(
+                    target,
+                    "pointer_expr",
+                    getattr(target, "object", getattr(target, "object_expr", None)),
+                )
+                member = self.struct_member_named_node(container, target.member)
+                held = getattr(
+                    member,
+                    "member_type",
+                    getattr(member, "vtype", getattr(member, "element_type", None)),
+                )
+                while steps and isinstance(held, ArrayType):
+                    held = held.element_type
+                    steps -= 1
+                if isinstance(held, ReferenceType) or (
+                    steps and isinstance(held, PointerType)
+                ):
+                    return self.is_mutable_metal_parameter(held, member)
+                steps = int(isinstance(target, PointerAccessNode))
+                target = container
+            elif isinstance(target, ArrayAccessNode):
+                steps += 1
+                target = getattr(target, "array", getattr(target, "array_expr", None))
+            elif isinstance(target, UnaryOpNode) and target.operator in {"&", "*"}:
+                steps += 1 if target.operator == "*" else -1
+                target = target.operand
+            else:
+                return False
+        return False
+
     def readonly_raw_buffer_assignment_diagnostic(self, target):
         root_name = self.assignment_target_root_name(target)
         if root_name not in self.current_readonly_raw_buffer_parameters:
+            return None
+        if self.stores_through_member_pointer(target):
             return None
         if self.current_address_space_variables.get(
             root_name
@@ -1299,6 +1341,8 @@ class MetalParameterAddressSpaceMixin:
     def readonly_metal_parameter_assignment_diagnostic(self, target):
         root_name = self.assignment_target_root_name(target)
         if root_name not in self.current_readonly_metal_parameters:
+            return None
+        if self.stores_through_member_pointer(target):
             return None
         reason = self.current_readonly_metal_parameter_reasons.get(
             root_name, "readonly"

@@ -22,23 +22,36 @@ A structure member is split only when its fields are 8-, 16- or 32-bit scalars, 
 of such scalars, and their layout in the union's source language has the size and alignment
 ``@union_member_layout`` records; any other member keeps its type and the generator's refusal. A member type may be
 named through a program-scope type alias (``typedef half ggml_half;``), which the HLSL and GLSL outputs keep. An
-access the rewrite cannot express exactly (a pointer to the member, an increment, a whole write inside an
-expression, or a member whose union cannot be determined) raises :class:`UnionWordViewError`.
+access the rewrite cannot express exactly (an increment, a whole write inside an expression, or a member whose union
+cannot be determined) raises :class:`UnionWordViewError`.
+
+Word storage has no address for a member, so a program with a pointer to one (``&block->d``) is left to
+:mod:`.memory_pointers`, which writes its pointers as offsets into the buffers' words, and is split afterwards
+(:func:`split_unions_after_pointers`).
 """
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass, field
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import _struct_name, element_type_node, type_from_name
+from .memory_pointers import WORD_VIEWS
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker
 from .type_aliases import resolve_program_alias_types
 
-__all__ = ["UnionWordViewError", "split_union_word_views"]
+__all__ = [
+    "UnionWordViewError",
+    "split_union_word_views",
+    "split_unions_after_pointers",
+]
+
+# Marks a program whose unions are split after its pointers are written.
+_AFTER_POINTERS = "unions_after_pointers"
 
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # The generators that carry a union as canonical 32-bit words.
@@ -778,7 +791,31 @@ class _Rewriter(ScopedWalker):
             self.scope.pop()
 
 
-def split_union_word_views(program, target) -> int:
+def _points_at_a_member(program, target):
+    """Whether ``program`` takes the address of a member and the rewrite refuses it."""
+    if not any(
+        isinstance(node, A.UnaryOpNode)
+        and node.op == "&"
+        and isinstance(node.operand, (A.MemberAccessNode, A.ArrayAccessNode))
+        for node in program.walk()
+    ):
+        return False
+    tried = copy.deepcopy(program)
+    unions = _Unions(tried)
+    try:
+        _Rewriter(tried, unions, target).run_program()
+    except UnionWordViewError:
+        return True
+    return False
+
+
+def split_unions_after_pointers(program, target) -> None:
+    """:func:`split_union_word_views` for a program it left to :mod:`.memory_pointers` first."""
+    if program.annotations.pop(_AFTER_POINTERS, False):
+        split_union_word_views(program, target, pointers_written=True)
+
+
+def split_union_word_views(program, target, pointers_written=False) -> int:
     """Split the union members word storage cannot carry into lane views for ``target``; returns the rewrites."""
     if str(target or "").lower() not in _TARGETS or not isinstance(
         program, A.ShaderNode
@@ -788,6 +825,9 @@ def split_union_word_views(program, target) -> int:
         _attribute(node, "union_layout") is not None
         for node in getattr(program, "structs", None) or []
     ):
+        return 0
+    if not pointers_written and _points_at_a_member(program, str(target)):
+        program.annotations[WORD_VIEWS] = program.annotations[_AFTER_POINTERS] = True
         return 0
     unions = _Unions(program)
     if not unions.plans:

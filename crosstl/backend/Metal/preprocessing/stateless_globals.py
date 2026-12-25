@@ -450,8 +450,15 @@ class MetalStatelessGlobalMixin:
                             length=max(first_span[1] - first_span[0], 0),
                             context=context,
                         )
+                # `Params<>`, or a list that repeats every default, has no argument to be named after; the bare name is
+                # the primary template's.
                 specialized_name = self._unique_struct_specialization_identifier(
-                    struct_name, key
+                    struct_name,
+                    key,
+                    template_arguments
+                    or self._template_arguments_with_resolved_defaults(
+                        primary_template, []
+                    ),
                 )
                 if partial_selection is None:
                     materialized = self._materialize_template_struct_with_name(

@@ -1,1 +1,0 @@
-Metal's and OpenCL C's fixed-width integer functions translate to every target: `addsat`, `subsat`, `madsat`, `mulhi`, `madhi`, `absdiff`, `hadd`, `rhadd`, `rotate`, `mul24` and `mad24` of 8- to 64-bit scalars and vectors, and OpenCL C's `add_sat`, `sub_sat`, `mad_sat`, `mul_hi`, `mad_hi` and `abs_diff`. Only Metal output had them.

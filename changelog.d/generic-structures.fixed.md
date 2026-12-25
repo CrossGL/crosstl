@@ -1,0 +1,1 @@
+CUDA, HIP, OpenCL C and Rust output declare every structure that a generic function, a buffer or another generic structure makes from a generic one, such as `Box<float>`. CUDA and HIP output used the structure without declaring it, and OpenCL C and Rust output refused it.

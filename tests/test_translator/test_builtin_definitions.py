@@ -140,3 +140,47 @@ def test_helpers_that_write_a_parameter_are_not_pure():
             ),
         )
         assert is_pure_callee(helper) == ("out " not in parameters), name
+
+
+SPECIAL = """
+f[2] = cbrt(a) + expm1(b) + log1p(a) + erf(a) + erfc(b) + lgamma(a) + tgamma(b) + hypot(a, b) + remainder(a, b);
+f[3] = tanpi(a) + sinpi(b) + cospi(a) + vec4(hypot(a.x, 2)) + asinpi(a) + acospi(b) + atanpi(a) + atan2pi(a, b);
+"""
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["directx", "metal", "opengl", "rust", "slang", "vulkan", "wgsl"],
+)
+def test_special_functions_are_defined(tmp_path, target):
+    generated = translate(tmp_path, program(SPECIAL), target)
+    if target != "vulkan":
+        for name in ("cbrt", "expm1", "log1p", "erf", "erfc", "tgamma", "remainder"):
+            assert re.search(rf"{PREFIX}{name}_f32\w*\(", generated), name
+            assert not re.search(rf"(?<!\w){name}\s*\(", generated), name
+    if target in ("directx", "opengl", "slang"):
+        # The error bounds rest on the order of the operations.
+        assert "precise float" in generated
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip", "mojo", "opencl"])
+def test_special_functions_of_a_target_are_kept(tmp_path, target):
+    generated = translate(tmp_path, program(SPECIAL), target)
+    for name in ("cbrt", "expm1", "log1p", "erf", "erfc", "lgamma", "hypot"):
+        assert f"{PREFIX}{name}" not in generated
+    assert (f"{PREFIX}tanpi_f32" in generated) == (target != "opencl")
+
+
+def test_a_shared_helper_precedes_the_functions_that_call_it(tmp_path):
+    generated = translate(tmp_path, program("f[2] = erfc(a);"), "metal")
+    order = [
+        generated.index(f"{PREFIX}{name}(")
+        for name in ("exponential", "erfc_tail", "erfc_f32", "erfc_f32_v4")
+    ]
+    assert order == sorted(order)
+
+
+def test_a_binary64_operand_has_no_definition(tmp_path):
+    source = program("double d = double(a.x); f[2].x = float(erfc(d));")
+    with pytest.raises(ValueError):
+        translate(tmp_path, source, "opengl")

@@ -233,6 +233,18 @@ def clone(node):
     return duplicate
 
 
+def replace_identifier(node, name, value) -> None:
+    """Put a copy of ``value`` in the place of each read of ``name`` under ``node``, whatever a scope declares."""
+    for field, key in child_slot_list(node):
+        child = get_child(node, field, key)
+        if isinstance(child, A.IdentifierNode):
+            callee = isinstance(node, A.FunctionCallNode) and field == "function"
+            if child.name == name and not callee:
+                set_child(node, field, key, clone(value))
+        else:
+            replace_identifier(child, name, value)
+
+
 def call(name, arguments):
     node = A.FunctionCallNode(A.IdentifierNode(name), list(arguments))
     return node

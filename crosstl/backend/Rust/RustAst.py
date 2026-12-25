@@ -522,6 +522,16 @@ class ContinueNode(ASTNode):
         return f"ContinueNode(label={self.label})"
 
 
+class CopiedBinding(str):
+    """The name of a ``mut t`` pattern, a copy of the value it matches where ``t`` may be a reference to it."""
+
+
+class NonePath(str):
+    """The path ``None``. It keeps the type its context names in ``value_type``."""
+
+    value_type = None
+
+
 class MatchNode(ASTNode):
     """Node representing a match expression"""
 

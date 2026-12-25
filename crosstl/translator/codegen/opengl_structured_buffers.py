@@ -8,6 +8,7 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics.member_placements import block_array_member_offsets
 from ..semantics.shader_records import (
     is_shader_record_buffer,
     shader_record_memory_layout,
@@ -18,6 +19,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .ast_walk import walk_ast_values
+from .glsl_block_layout import STD140_LAYOUT, declared_buffer_layout
 from .glsl_block_opaque_members import opaque_block_member_reason
 from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .glsl_zero_values import zero_array_value
@@ -831,10 +833,23 @@ class OpenGLStructuredBufferMixin:
         pads = glsl_push_constant_struct_pads(
             self, node, struct, var_name, array_suffix
         )
-        for member in getattr(struct, "members", []) or []:
+        offsets = None
+        if array_suffix and node is not None and not is_push_constant(node):
+            offsets = block_array_member_offsets(
+                self.structs_by_name.values(),
+                struct,
+                declared_buffer_layout(node.attributes) or STD140_LAYOUT,
+                STD140_LAYOUT,
+            )
+        for index, member in enumerate(getattr(struct, "members", []) or []):
             code += pads.get(getattr(member, "name", None), "")
+            # A member of structure type keeps its row_major, as in a buffer block.
+            orientation = self.glsl_uniform_member_orientation(member)
+            if offsets:
+                orientation += f"layout(offset = {offsets[index]}) "
             code += self.generate_struct_member_declaration(
                 member,
+                indent=f"    {orientation}",
                 struct_name=struct_name,
                 preserve_unsized_arrays=True,
             )

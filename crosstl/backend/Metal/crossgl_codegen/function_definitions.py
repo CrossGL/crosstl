@@ -179,6 +179,10 @@ class MetalFunctionDefinitionMixin:
                 parameter_declarations[index] = (
                     f"@buffer_layout({layout}) " + parameter_declarations[index]
                 )
+            elif stage_entry and self.metal_reference_moves_in_cuda(parameter):
+                parameter_declarations[index] = (
+                    "@host_layout(metal) " + parameter_declarations[index]
+                )
         if stage_entry and self.preserve_resource_origins:
             for index, parameter in enumerate(func.params):
                 if self.is_stage_entry_buffer_resource_parameter(parameter):

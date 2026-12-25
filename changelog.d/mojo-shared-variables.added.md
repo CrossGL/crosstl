@@ -1,0 +1,1 @@
+Mojo output declares the workgroup-shared variables of a GLSL or HLSL module in the kernel, scalars, vectors and structures included, and passes them to the functions that use them. Entry point parameters may be any built-in that Mojo can compute, such as the local index, the subgroup size or the workgroup size.

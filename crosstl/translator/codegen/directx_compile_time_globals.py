@@ -68,7 +68,9 @@ from .glsl_block_layout import (
     hlsl_packoffsets_for_block,
     member_explicit_alignment,
 )
+from .glsl_hlsl_cbuffer import WORD_SIZE
 from .hlsl_buffer_layout import (
+    HLSL_CBUFFER_LAYOUT,
     HlslLayoutError,
     cbuffer_placement,
     with_byte_booleans,
@@ -1036,6 +1038,9 @@ class DirectXCompileTimeGlobalMixin:
             return HlslRegisterBlockPlan(layout, layout_type)
         if offsets is None:
             return {}
+        if any(offset % WORD_SIZE for offset in offsets):
+            # packoffset names words, and a 16-bit member may start inside one.
+            return HlslRegisterBlockPlan(layout, layout_type)
         return {
             name: packoffset_text(offset)
             for (name, _member_type), offset in zip(layout_type.members, offsets)
@@ -1122,6 +1127,8 @@ class DirectXCompileTimeGlobalMixin:
                 cursor = start + size
             if offsets == natural:
                 return {}
+            if any(offset % WORD_SIZE for offset in offsets):
+                return HlslRegisterBlockPlan(HLSL_CBUFFER_LAYOUT, layout_type)
             return {
                 name: packoffset_text(offset)
                 for (name, _member_type), offset in zip(layout_type.members, offsets)
@@ -1167,13 +1174,14 @@ class DirectXCompileTimeGlobalMixin:
                 source_member_type = member.member_type
             else:
                 source_member_type = getattr(member, "vtype", "float")
-            member_type = self.hlsl_bfloat16_storage_type(
-                source_member_type,
-                operation=f"cbuffer member '{member.name}'",
-                source_location=getattr(member, "source_location", None),
-            )
             if (getattr(member, "annotations", {}) or {}).get("directx.half_storage"):
                 member_type = self.hlsl_half_storage.physical_type(source_member_type)
+            else:
+                member_type = self.hlsl_bfloat16_storage_type(
+                    source_member_type,
+                    operation=f"cbuffer member '{member.name}'",
+                    source_location=getattr(member, "source_location", None),
+                )
             declaration = format_c_style_array_declaration(member_type, member.name)
 
         layout_qualifier = self.hlsl_cbuffer_member_layout_qualifier(member)

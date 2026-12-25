@@ -90,7 +90,7 @@ _ELEMENTWISE_INTRINSICS = frozenset(
 _SCALAR_RESULT_INTRINSICS = frozenset({"determinant", "distance", "dot", "length"})
 # Vector or matrix results whatever the operands; these are never splatted.
 _AGGREGATE_RESULT_INTRINSICS = frozenset({"transpose"})
-_RAYTRACING_MATRIX_INTRINSICS = {
+RAYTRACING_MATRIX_INTRINSICS = {
     "ObjectToWorld": "float3x4",
     "ObjectToWorld3x4": "float3x4",
     "ObjectToWorld4x3": "float4x3",
@@ -382,7 +382,7 @@ class HLSLMatrixImportMixin:
             name = self.normalize_hlsl_intrinsic_name(expr.name)
             if name in self.source_function_names:
                 return None
-            return _RAYTRACING_MATRIX_INTRINSICS.get(name)
+            return RAYTRACING_MATRIX_INTRINSICS.get(name)
         if isinstance(expr.name, MemberAccessNode):
             member = expr.name.member
             if not isinstance(member, str):
