@@ -133,9 +133,9 @@ class SamplerStateArgumentError(TranslationDiagnostic):
 class FixedSamplerStateUnsupportedError(TranslationDiagnostic):
     """Fixed sampler state the target cannot declare in shader source."""
 
-    def __init__(self, target, name):
+    def __init__(self, target, name, reason=None):
         self.missing_capabilities = (f"{target}.fixed-sampler-state",)
-        reason = _TARGET_REASONS.get(
+        reason = reason or _TARGET_REASONS.get(
             target, f"{target} has no shader-declared sampler state"
         )
         super().__init__(
