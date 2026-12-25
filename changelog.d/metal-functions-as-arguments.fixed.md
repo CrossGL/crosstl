@@ -1,0 +1,1 @@
+- Metal functions passed as template arguments, as in PyTorch's `index_reduce` kernels, no longer leave the program when only their name is used, a function pointer parameter may be called `Op`, and HLSL output accepts kernels whose buffers share a name but not a type.

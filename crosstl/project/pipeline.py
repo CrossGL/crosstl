@@ -21518,6 +21518,8 @@ def _unresolved_metal_template_placeholders_in_type(
     normalized = _strip_metal_type_qualifiers(type_text)
     if "." in normalized or "->" in normalized:
         return []
+    # ``Op`` is the parameter's own name in ``float (*Op)(float, float)``.
+    normalized = re.sub(r"\(\s*([*&])\s*[A-Za-z_]\w*\s*\)", r"(\1)", normalized)
 
     concrete_names = concrete_type_names or set()
     # A declared struct or template name is a type, whatever its spelling

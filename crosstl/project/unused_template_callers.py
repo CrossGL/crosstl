@@ -29,13 +29,13 @@ def remove_unused_callers_of_dropped_templates(
         template.name for template in preprocessor._find_template_functions(source)
     }
     kept = set(reachable)
-    unused = [
-        function
-        for function in preprocessor._find_non_template_function_definitions(
-            source, template_spans
-        )
-        if function.span not in kept
-    ]
+    functions = preprocessor._find_non_template_function_definitions(
+        source, template_spans
+    )
+    unused = [function for function in functions if function.span not in kept]
+    unused = _never_named(
+        source, unused, [function for function in functions if function.span in kept]
+    )
     gone = set(template_names) - remaining
     removed: list[tuple[int, int, str]] = []
     while unused and gone:
@@ -51,3 +51,18 @@ def remove_unused_callers_of_dropped_templates(
     if not removed:
         return source
     return preprocessor._apply_text_replacements(source, removed)
+
+
+def _never_named(source: str, unused: list[Any], used: list[Any]) -> list[Any]:
+    """The functions of ``unused`` that no function in use names: ``reduce(data, amin_float)`` calls ``amin_float`` too."""
+    while used:
+        named = {
+            name
+            for function in used
+            for name in re.findall(
+                r"[A-Za-z_]\w*", source[function.body_span[0] : function.body_span[1]]
+            )
+        }
+        used = [function for function in unused if function.name in named]
+        unused = [function for function in unused if function.name not in named]
+    return unused
