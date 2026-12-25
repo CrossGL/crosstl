@@ -1,12 +1,12 @@
 """Mojo output: ``out`` and ``inout`` arguments, shared arrays as values, and overloads for other precisions."""
 
 import re
-import shutil
 import subprocess
 
 import pytest
 
 import crosstl
+from tests.test_translator.test_codegen.test_mojo_codegen import find_mojo_compiler
 from tools.coverage import validators
 
 HEADER = """#version 450
@@ -101,7 +101,8 @@ def test_copied_arguments_have_their_glsl_values(tmp_path):
     code = _translate(tmp_path, ARGUMENTS)
     # Separate variables, members and elements are passed by reference, without a function of their own.
     assert "two_copied(q, q)" in code
-    if shutil.which("mojo") is None:
+    mojo = find_mojo_compiler()
+    if mojo is None:
         pytest.skip("mojo is not installed")
     kernel = re.search(
         r"def (\w+)\(\w+: UnsafePointer\[Float32, MutAnyOrigin\]\)", code
@@ -116,7 +117,7 @@ def test_copied_arguments_have_their_glsl_values(tmp_path):
         encoding="utf-8",
     )
     ran = subprocess.run(
-        ["mojo", "run", str(program)], capture_output=True, text=True, check=False
+        [mojo, "run", str(program)], capture_output=True, text=True, check=False
     )
     assert ran.returncode == 0, ran.stderr
     assert [float(line) for line in ran.stdout.split()] == EXPECTED
