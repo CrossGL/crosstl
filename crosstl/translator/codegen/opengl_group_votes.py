@@ -14,6 +14,7 @@ from ..ast import (
     WaveOpNode,
 )
 from .glsl_builtin_extensions import BUILTIN_EXTENSIONS
+from .glsl_version_choices import compared_version
 from .glsl_version_floor import glsl_version_reaches
 
 __all__ = ["OpenGLGroupVoteMixin"]
@@ -37,7 +38,7 @@ class OpenGLGroupVoteMixin:
         show is a bool (#3009).
         """
         version_line = getattr(self, "current_glsl_version_line", None)
-        version_number = self.glsl_version_number(version_line)
+        version_number = compared_version(self, self.glsl_version_number(version_line))
         if (
             version_number is None
             or self.software_subgroup_width is not None
