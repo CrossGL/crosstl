@@ -32,7 +32,7 @@ from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = ["DescriptorArrayUnsupportedError", "flatten_descriptor_arrays"]
 
-TARGETS = frozenset({"vulkan", "spirv"})
+TARGETS = frozenset({"vulkan", "spirv", "wgsl"})
 _NON_UNIFORM = frozenset({"NonUniformResourceIndex", "nonuniformEXT"})
 
 

@@ -309,17 +309,27 @@ class CudaFunctionMixin:
         self.eat("DOT")
 
     def is_function_pointer_parameter_declarator(self):
-        return (
-            self.current_index + 2 < len(self.tokens)
-            and self.current_token[0] == "LPAREN"
-            and self.tokens[self.current_index + 1][0]
-            in {"MULTIPLY", *self.TYPE_REFERENCE_TOKENS}
-            and self.tokens[self.current_index + 2][0] == "IDENTIFIER"
-        )
+        index = self.current_index + 2
+        if (
+            index >= len(self.tokens)
+            or self.current_token[0] != "LPAREN"
+            or self.tokens[index - 1][0]
+            not in {"MULTIPLY", *self.TYPE_REFERENCE_TOKENS}
+        ):
+            return False
+        # ``(*const name)`` is a pointer that keeps its value.
+        while index < len(self.tokens) and self.tokens[index][0] in {
+            "CONST",
+            "VOLATILE",
+        }:
+            index += 1
+        return index < len(self.tokens) and self.tokens[index][0] == "IDENTIFIER"
 
     def parse_function_pointer_parameter(self, return_type):
         self.eat("LPAREN")
         pointer_prefix = self.parse_declarator_prefix("")
+        while self.current_token[0] in {"CONST", "VOLATILE"}:
+            self.eat(self.current_token[0])
         name = self.eat("IDENTIFIER")[1]
         self.eat("RPAREN")
 
@@ -327,7 +337,7 @@ class CudaFunctionMixin:
             self.parse_parameters()
         array_suffix = self.parse_array_suffix()
 
-        if array_suffix and pointer_prefix.strip() == "*":
+        if array_suffix and pointer_prefix.split()[:1] == ["*"]:
             param_type = f"{return_type} (*){array_suffix}"
         elif array_suffix:
             param_type = f"{return_type} {pointer_prefix} {array_suffix}".strip()

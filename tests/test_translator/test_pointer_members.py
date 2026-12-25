@@ -182,18 +182,10 @@ def _translate(tmp_path, language, declarations, body, target):
     return crosstl.translate(str(path), backend=target, format_output=False)
 
 
-# Rust output cannot borrow a structure that another argument reads.
-_REFUSED_IN_RUST = {"nested structures"}
-
-
 @pytest.mark.parametrize("target", ["slang", "wgsl", "rust", "directx", "opengl"])
 @pytest.mark.parametrize("name", KERNELS)
 def test_a_structure_keeps_no_pointer(tmp_path, name, target):
     language, declarations, body, _expected = KERNELS[name]
-    if target == "rust" and name in _REFUSED_IN_RUST:
-        with pytest.raises(ValueError):
-            _translate(tmp_path, language, declarations, body, target)
-        return
     code = _translate(tmp_path, language, declarations, body, target)
     assert "ptr<f32>" not in code and "float*" not in code and "nullptr" not in code
 

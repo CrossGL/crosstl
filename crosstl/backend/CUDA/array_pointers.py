@@ -119,14 +119,19 @@ _OPERANDS = frozenset(
 )
 
 
-def index_array_pointers(program) -> None:
-    """Write each parameter of ``program`` that points to arrays as the array of them."""
+def index_array_pointers(program, keep_buffers=False) -> None:
+    """Write each parameter of ``program`` that points to arrays as the array of them.
+
+    With ``keep_buffers`` a kernel parameter keeps its type, from which the OpenCL C importer declares the buffer.
+    """
     for function in _program_parts(program)[0]:
         for parameter in _parameters(function):
             match = _POINTER_TO_ARRAY.fullmatch(_parameter_type(parameter).strip())
             if match is None:
                 continue
             text = f"{match['element']}[]{match['extents']}"
+            if type(function).__name__ == "KernelNode" and keep_buffers:
+                text = _parameter_type(parameter)
             if isinstance(parameter, dict):
                 parameter["type"] = text
             else:

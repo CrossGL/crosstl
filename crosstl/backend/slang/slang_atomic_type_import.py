@@ -28,6 +28,15 @@ ATOMIC_METHODS = {
     "increment": ("atomicAdd", 0),
     "decrement": ("atomicAdd", 0),
 }
+# Whether an operation of each memory order keeps the accesses before it, and those after it, on their side. CrossGL's
+# atomic operations are relaxed, so a memory barrier in front of or behind the statement does that.
+_FENCES = {
+    "Relaxed": (False, False),
+    "Acquire": (False, True),
+    "Release": (True, False),
+    "AcquireRelease": (True, True),
+    "SeqCst": (True, True),
+}
 _OPERATORS = {
     "+=": "add",
     "-=": "sub",
@@ -51,10 +60,14 @@ def atomic_call(method, target, arguments, element, importer):
         method = _OPERATORS[method]
     name, count = ATOMIC_METHODS[method]
     for order in arguments[count:]:
-        if not (isinstance(order, MemberAccessNode) and order.member == "Relaxed"):
+        fences = (
+            _FENCES.get(order.member) if isinstance(order, MemberAccessNode) else None
+        )
+        if fences is None:
             raise ObjectProblem(
-                f"a memory order other than MemoryOrder.Relaxed for 'Atomic<{element}>.{method}'"
+                f"a memory order of 'Atomic<{element}>.{method}' that is not a member of MemoryOrder"
             )
+        importer.fence(*fences)
     values = [importer.expression(item) for item in arguments[:count]]
     if len(values) < count:
         raise ObjectProblem(f"'Atomic<{element}>.{method}' with too few arguments")

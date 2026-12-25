@@ -21,6 +21,7 @@ from ..common_ast import (
 from ..import_refusals import DirectXImportRefused, ImportRefusalMixin
 from ..switch_scope_declarations import share_switch_declarations
 from .aggregate_casts import HLSLAggregateCastMixin
+from .buffer_pointers import pointer_read
 from .byte_address_structs import HLSLByteAddressStructMixin
 from .compute_quad_groups import compute_quad_group_layout
 from .converted_out_arguments import HLSLConvertedOutArgumentMixin
@@ -39,6 +40,7 @@ from .DirectxAst import *
 from .DirectxLexer import *
 from .DirectxParser import *
 from .domain_modes import check_domain_mode, state_domain_modes
+from .expression_types import raw_buffer_load_type
 from .function_templates import (
     add_default_argument_overloads,
     specialization_identifier_renames,
@@ -65,6 +67,7 @@ from .import_tables import (
     HLSL_TEXTURE_METHODS,
 )
 from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
+from .min_precision_storage import store_min_precision
 from .namespaces import resolve_namespaces
 from .overlapping_semantics import HLSLOverlappingSemanticMixin
 from .precise_arithmetic import HLSLPreciseArithmeticMixin
@@ -576,8 +579,14 @@ class HLSLToCrossGLConverter(
         return self.format_attributes(normalized_attributes, indent)
 
     def function_call_value_raw_type(self, expr):
+        read = pointer_read(expr)
+        if read is not None:
+            return read[0]
         if not isinstance(expr.name, MemberAccessNode):
             if isinstance(expr.name, str):
+                loaded = raw_buffer_load_type(expr.name)
+                if loaded is not None:
+                    return loaded
                 deduced = template_call_result_raw_type(self, expr)
                 if deduced is not None:
                     return deduced
@@ -718,6 +727,7 @@ class HLSLToCrossGLConverter(
         # Calls of namespaced functions name their function only now.
         lower_default_arguments(ast)
         instantiate_templates(ast, self.refuse_import)
+        store_min_precision(ast)
         self.stage_structure_program = ast
         self.program_has_doubles = getattr(ast, "names_doubles", False)
         self.overlapping_semantic_locations = None
@@ -849,6 +859,7 @@ class HLSLToCrossGLConverter(
             for struct in ast.structs
             if isinstance(struct, StructNode) and getattr(struct, "name", None)
         }
+        self.spread_struct_members(ast)
         self.global_variable_types = {}
         self.global_resource_array_dims = {}
         for cbuffer in getattr(ast, "cbuffers", []) or []:
@@ -925,10 +936,9 @@ class HLSLToCrossGLConverter(
                     if isinstance(member, EnumNode):
                         code += self.generate_enum(member, 2)
                         continue
-                    member_type = self.map_variable_type(member)
+                    member_type, suffix = self.struct_member_spelling(node, member)
                     for line in bit_fields.before(member, member_type):
                         code += f"        {line}\n"
-                    array_suffix = self.format_array_suffixes(member)
                     attributes = self.format_semantic_and_interpolation_attributes(
                         member, member.semantic
                     )
@@ -942,7 +952,7 @@ class HLSLToCrossGLConverter(
                     code += (
                         f"        {qualifier_prefix}{member_type} "
                         f"{self.render_identifier(member.name)}"
-                        f"{array_suffix}{bit_fields.width_suffix(member)}{attributes};\n"
+                        f"{suffix}{bit_fields.width_suffix(member)}{attributes};\n"
                     )
                 for line in bit_fields.unnamed(
                     getattr(node, "unnamed_bit_fields", None)
@@ -1084,8 +1094,14 @@ class HLSLToCrossGLConverter(
                             member.value, expected_type=member.vtype
                         )
                         initializer = f" = {initializer_value}"
+                    member_type = self.map_variable_type(member)
+                    spread = self.spread_constant_declaration(
+                        member, self.global_variable_types
+                    )
+                    if spread is not None:
+                        member_type, array_suffix = spread
                     code += (
-                        f"        {qualifier_prefix}{self.map_variable_type(member)} "
+                        f"        {qualifier_prefix}{member_type} "
                         f"{self.render_identifier(member.name)}{array_suffix}"
                         f"{initializer};\n"
                     )
@@ -1107,9 +1123,10 @@ class HLSLToCrossGLConverter(
             receiver_member = self.struct_method_context_identifier(expr)
             if receiver_member is not None:
                 return receiver_member
-            return self.render_identifier(expr)
+            return self.spread_constant_value(expr) or self.render_identifier(expr)
         elif isinstance(expr, VariableNode):
-            return self.render_identifier(expr.name)
+            spread = self.spread_constant_value(expr.name)
+            return spread or self.render_identifier(expr.name)
         elif isinstance(expr, BinaryOpNode):
             comma = crossgl_comma_expression(
                 expr, lambda operand: self.generate_expression(operand, is_main)

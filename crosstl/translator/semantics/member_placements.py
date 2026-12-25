@@ -135,6 +135,9 @@ class _Structs:
             if is_buffer_reference(struct):
                 self.references.add(name)
                 continue
+            if getattr(struct, "members", None) is None:
+                # An enumeration: its values are scalars.
+                continue
             if isinstance(name, str) and not getattr(struct, "is_cbuffer", False):
                 self.structs.setdefault(name, struct)
 

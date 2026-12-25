@@ -16,6 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 __all__ = (
+    "GLSL_HIT_METHODS",
+    "GLSL_QUERY_METHODS",
     "RAY_QUERY_CONSTANTS",
     "canonical_ray_query_type",
     "RayQueryConstant",
@@ -214,3 +216,74 @@ def canonical_ray_query_type(type_name) -> str | None:
     if not operands:
         return "RayQuery<RAY_FLAG_NONE>"
     return "RayQuery<" + " | ".join(operands) + ">"
+
+
+# GL_EXT_ray_query functions as methods of the query.
+GLSL_QUERY_METHODS = {
+    # TraceRayInline with the seven rayQueryInitializeEXT operands in place
+    # of DXR's RayDesc.
+    "rayQueryInitializeEXT": "TraceRayInline",
+    "rayQueryProceedEXT": "Proceed",
+    "rayQueryTerminateEXT": "Abort",
+    "rayQueryGenerateIntersectionEXT": "CommitProceduralPrimitiveHit",
+    "rayQueryConfirmIntersectionEXT": "CommitNonOpaqueTriangleHit",
+    "rayQueryGetRayTMinEXT": "RayTMin",
+    "rayQueryGetRayFlagsEXT": "RayFlags",
+    "rayQueryGetWorldRayOriginEXT": "WorldRayOrigin",
+    "rayQueryGetWorldRayDirectionEXT": "WorldRayDirection",
+}
+# Functions that read the candidate or the committed hit, by their second argument.
+GLSL_HIT_METHODS = {
+    "rayQueryGetIntersectionTypeEXT": ("CandidateType", "CommittedStatus"),
+    "rayQueryGetIntersectionPrimitiveIndexEXT": (
+        "CandidatePrimitiveIndex",
+        "CommittedPrimitiveIndex",
+    ),
+    # CrossGL follows HLSL: InstanceIndex is the instance's position in the
+    # top-level structure, InstanceID its application-defined custom index.
+    "rayQueryGetIntersectionInstanceIdEXT": (
+        "CandidateInstanceIndex",
+        "CommittedInstanceIndex",
+    ),
+    "rayQueryGetIntersectionGeometryIndexEXT": (
+        "CandidateGeometryIndex",
+        "CommittedGeometryIndex",
+    ),
+    "rayQueryGetIntersectionInstanceCustomIndexEXT": (
+        "CandidateInstanceID",
+        "CommittedInstanceID",
+    ),
+    "rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT": (
+        "CandidateInstanceContributionToHitGroupIndex",
+        "CommittedInstanceContributionToHitGroupIndex",
+    ),
+    "rayQueryGetIntersectionObjectRayOriginEXT": (
+        "CandidateObjectRayOrigin",
+        "CommittedObjectRayOrigin",
+    ),
+    "rayQueryGetIntersectionObjectRayDirectionEXT": (
+        "CandidateObjectRayDirection",
+        "CommittedObjectRayDirection",
+    ),
+    "rayQueryGetIntersectionTEXT": ("CandidateTriangleRayT", "CommittedRayT"),
+    "rayQueryGetIntersectionBarycentricsEXT": (
+        "CandidateTriangleBarycentrics",
+        "CommittedTriangleBarycentrics",
+    ),
+    "rayQueryGetIntersectionFrontFaceEXT": (
+        "CandidateTriangleFrontFace",
+        "CommittedTriangleFrontFace",
+    ),
+    "rayQueryGetIntersectionTriangleVertexPositionsEXT": (
+        "CandidateTriangleVertexPositions",
+        "CommittedTriangleVertexPositions",
+    ),
+    "rayQueryGetIntersectionObjectToWorldEXT": (
+        "CandidateObjectToWorld",
+        "CommittedObjectToWorld",
+    ),
+    "rayQueryGetIntersectionWorldToObjectEXT": (
+        "CandidateWorldToObject",
+        "CommittedWorldToObject",
+    ),
+}
