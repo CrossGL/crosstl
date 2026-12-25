@@ -772,7 +772,7 @@ class _Calls(ScopedWalker):
         if narrow is not None:
             wide = call(call_name(node), node.arguments)
             wide.annotations.update(node.annotations)
-            replacement = call(_spelling(narrow), [wide])
+            replacement = call(value_spelling(narrow), [wide])
             replacement.annotations["cgl_rule_type"] = narrow
             replace_call(node, replacement)
 

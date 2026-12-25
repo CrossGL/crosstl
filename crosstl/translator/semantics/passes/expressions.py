@@ -39,8 +39,8 @@ from ..threadgroup_memory import place_threadgroup_memory
 from ..union_word_views import split_union_word_views
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
-from ..weak_compare_exchange import lower_weak_compare_exchange
 from ..vector_value_conversions import write_vector_conversions
+from ..weak_compare_exchange import lower_weak_compare_exchange
 
 __all__ = ["run"]
 
@@ -54,6 +54,7 @@ def run(program, report, entry_point=None) -> None:
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
+    lower_composed_functions(program, report.target)
     # The helpers these calls become have declared result types, which the conversions read.
     lower_hlsl_intrinsics(program, report.target)
     write_vector_conversions(program, report.source, report.target)
@@ -61,7 +62,6 @@ def run(program, report, entry_point=None) -> None:
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
     lower_packed_functions(program, report.target)
-    lower_composed_functions(program, report.target)
     rewrite_hlsl_call_forms(program, report.target)
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)

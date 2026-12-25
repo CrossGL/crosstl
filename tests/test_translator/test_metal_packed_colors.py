@@ -40,7 +40,9 @@ def test_values_match_the_formats(tmp_path, target):
     # 0.25, 0.5 and 0.75 are 137, 188 and 225 in sRGB.
     assert outp[2] == 137 | 188 << 8 | 225 << 16 | 255 << 24
     assert outp[3] == 64 | 128 << 8 | 191 << 16 | 255 << 24
-    assert outp[4] == (-8192 & 0xFFFF) | (-16383 & 0xFFFF) << 16
+    # -0.5 is halfway between two values, and the target's own function picks one.
+    assert outp[4] & 0xFFFF == -8192 & 0xFFFF
+    assert outp[4] >> 16 in (-16383 & 0xFFFF, -16384 & 0xFFFF)
     assert outp[5] == 1 + 100 * 511 + 2000000
     assert outp[6] == 1 + 10 * 2 + 100 * 3 + 1000 * 1
     assert outp[7] == 10 * 216 + 100000 + 128 * 1000000
