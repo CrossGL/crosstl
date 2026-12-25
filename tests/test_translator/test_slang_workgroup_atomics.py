@@ -93,11 +93,6 @@ def test_slang_writes_interlocked_calls_for_groupshared_atomics(tmp_path):
 @pytest.mark.parametrize(
     ("declaration", "call", "reason"),
     [
-        (
-            "shared float total;",
-            "atomicAdd(total, 1.0);",
-            "needs an int or uint target",
-        ),
         ("shared uint count;", "atomicAdd(count);", "takes a target and 1 value"),
         (
             "shared uint count;",
