@@ -251,8 +251,8 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             "InterlockedCompareStoreFloatBitwise has no CrossGL image atomic",
         ),
         (
-            "float o; InterlockedCompareExchangeFloatBitwise(totals[0], 1.0, 2.0);",
-            "InterlockedCompareExchangeFloatBitwise takes 4 arguments, not 3",
+            "InterlockedCompareExchangeFloatBitwise(totals[0], 1.0);",
+            "InterlockedCompareExchangeFloatBitwise takes 4 arguments, not 2",
         ),
     ],
 )

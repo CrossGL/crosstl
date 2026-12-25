@@ -415,7 +415,11 @@ class _CallSites(ScopedWalker):
             return
         receiver = function.object_expr
         receiver_type = _receiver_type(self.scope, receiver)
-        owner = lowering.owners.get(_struct_name(receiver_type))
+        named = None
+        if receiver_type is None and isinstance(receiver, A.IdentifierNode):
+            # ``Limits.twice(4)``, Slang's spelling of a call of a static member function.
+            named = lowering.owners.get(receiver.name)
+        owner = named or lowering.owners.get(_struct_name(receiver_type))
         if owner is None:
             if receiver_type is not None:
                 return  # A method of a type without member functions, such as a texture's.
@@ -426,6 +430,11 @@ class _CallSites(ScopedWalker):
         overloads = owner.methods.get(function.member)
         if not overloads:
             return
+        if named is not None and not all(m.static for m in overloads):
+            raise StructMethodUnsupportedError(
+                f"member function '{owner.struct.name}::{function.member}' is called without an object",
+                target=lowering.target,
+            )
         arguments = list(node.arguments or [])
         if all(m.static for m in overloads):
             if not is_pure(receiver):

@@ -377,16 +377,24 @@ def test_crossgl_keeps_an_operation_it_cannot_spell(tmp_path):
     )
 
 
-@pytest.mark.parametrize("backend", ["directx", "opengl", "metal", "vulkan"])
-def test_sparse_residency_sample_is_refused(tmp_path, backend):
-    with pytest.raises(SpirvOperationUnsupportedError) as error:
-        _translate(tmp_path, SPARSE_SAMPLE, backend)
-    assert error.value.operation.startswith("spirvSparse")
-
-
-def test_crossgl_keeps_the_sparse_residency_sample(tmp_path):
-    code = _translate(tmp_path, SPARSE_SAMPLE, "cgl")
-    assert "spirvImageSparseSample(tex, uv)" in code
+@pytest.mark.parametrize(
+    ("backend", "read", "resident"),
+    [
+        ("directx", "tex.Sample(texSampler, input.uv, int2(0, 0), 0.0f, ", "Check"),
+        ("opengl", "sparseTextureARB(tex, uv, ", "sparseTexelsResidentARB(code)"),
+        ("metal", "tex.sparse_sample(", ".resident()"),
+        ("vulkan", "OpImageSparseSampleImplicitLod", "OpImageSparseTexelsResident"),
+        ("cgl", "textureResidency(texture(tex, uv), ", "textureResident(code)"),
+    ],
+)
+def test_sparse_residency_sample(tmp_path, backend, read, resident):
+    code = _translate(tmp_path, SPARSE_SAMPLE, backend)
+    assert read in code
+    assert resident in code
+    if backend == "opengl":
+        _compile(tmp_path, code, backend, "frag")
+    elif backend == "vulkan":
+        _compile(tmp_path, code, backend)
 
 
 def test_storage_images_import_with_crossgl_image_types(tmp_path):

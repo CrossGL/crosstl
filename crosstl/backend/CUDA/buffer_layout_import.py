@@ -38,7 +38,7 @@ the way GCC and Clang document them; an attribute that is not understood is refu
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
@@ -56,7 +56,7 @@ __all__ = [
 HLSL_STRUCTURED = "hlsl_structured"
 METAL = "metal"
 # The layouts of the source languages, which honour a struct's declared alignment.
-_SOURCE_RULES = frozenset({"cuda", "cuda32", "opencl"})
+_SOURCE_RULES = frozenset({"cuda", "cuda32", "opencl", "rust"})
 
 _SCALAR_BYTES = {
     "bool": 1,
@@ -74,6 +74,7 @@ _SCALAR_BYTES = {
 }
 _VECTOR = re.compile(r"^vec([234])<(\w+)>$")
 _ARRAY = re.compile(r"^array<(.+),(\d+)>$")
+_MATRIX = re.compile(r"^mat([234])x([234])<(\w+)>$")
 # The spellings of one layout attribute, without spaces.
 _ALIGNMENT = re.compile(r"^(?:__align__|alignas|aligned|__aligned__)\((\d+)\)$")
 _PACK = re.compile(r"^pragma_pack\((\d+)\)$")
@@ -92,10 +93,13 @@ class _Unknown(Exception):
 
 @dataclass(frozen=True)
 class _Type:
-    form: str  # scalar, vector, array or struct
+    form: str  # scalar, vector, matrix (an array of columns), array or struct
     size: int = 0  # bytes per scalar
     lanes: int = 1
     boolean: bool = False
+    floating: bool = False  # 32-bit floating point
+    # Whether the source aligns the vector to less than MSL does, as every C-like source does with three components.
+    packable: bool = False
     element: _Type | None = None
     count: int = 0
     name: str = ""
@@ -186,7 +190,7 @@ def _round(value, alignment):
     return -(-value // alignment) * alignment
 
 
-def _vector(size, lanes, rules, packed):
+def _vector(size, lanes, rules, packed, floating=False):
     """``(size, alignment)`` of a vector of ``lanes`` scalars of ``size`` bytes under ``rules``."""
     if lanes == 1 or rules == "hlsl":
         return size * lanes, size
@@ -195,6 +199,9 @@ def _vector(size, lanes, rules, packed):
             return size * 3, size
         extent = size * lanes
         return extent, min(extent, 32 if rules == "cuda32" else 16)
+    if rules == "rust":
+        # glam aligns ``Vec4`` to 16 bytes and every other vector to its component.
+        return size * lanes, 16 if lanes == 4 and floating else size
     if rules in ("metal", "opencl"):
         if packed:
             return size * lanes, size
@@ -204,27 +211,35 @@ def _vector(size, lanes, rules, packed):
 
 
 def _packable(node):
-    """Whether a struct member of type ``node`` has a packed MSL form CUDA's layout needs."""
-    if node.form == "array":
+    """Whether a struct member of type ``node`` has a packed MSL form the source's layout needs."""
+    while node.form == "array":
         node = node.element
-    return node.form == "vector" and node.lanes == 3
+    return node.form == "vector" and node.packable
 
 
 def _place(node, rules, packed_structs, packed=False):
     """``(size, alignment, leaves)`` of ``node`` under ``rules``; ``leaves`` are ``(offset, width)`` of its scalars."""
-    scalar = 4 if node.boolean and rules in ("hlsl", "std430") else node.size
+    scalar = 4 if node.boolean and rules in ("hlsl", "std430", "std140") else node.size
     if node.form == "scalar":
         return scalar, scalar, ((0, scalar),)
     if node.form == "vector":
-        size, alignment = _vector(scalar, node.lanes, rules, packed)
+        size, alignment = _vector(scalar, node.lanes, rules, packed, node.floating)
         return (
             size,
             alignment,
             tuple((scalar * lane, scalar) for lane in range(node.lanes)),
         )
-    if node.form == "array":
+    if node.form in ("array", "matrix"):
         size, alignment, leaves = _place(node.element, rules, packed_structs, packed)
-        stride = _round(size, alignment)
+        if rules == "std140":
+            alignment = max(alignment, 16)
+        elif rules == "rust" and node.form == "matrix" and node.count == 2:
+            alignment = 16  # glam's Mat2
+        stride = (
+            size
+            if node.form == "matrix" and rules == "rust"
+            else _round(size, alignment)
+        )
         return (
             stride * node.count,
             alignment,
@@ -257,6 +272,8 @@ def _place(node, rules, packed_structs, packed=False):
         alignment = max(alignment, member_alignment)
     if rules in _SOURCE_RULES:
         alignment = max(alignment, node.alignment)
+    elif rules == "std140":
+        alignment = max(alignment, 16)
     return _round(offset, alignment), alignment, tuple(leaves)
 
 
@@ -305,7 +322,9 @@ class KernelBufferLayouts:
     structs: dict
     aliases: dict = field(default_factory=dict)
     label: str = "CUDA"
-    rules: str = "cuda"  # the source's layout: "cuda", which HIP shares, or "opencl"
+    rules: str = (
+        "cuda"  # the source's layout: "cuda", which HIP shares, "opencl" or "rust"
+    )
     packed_structs: set = field(default_factory=set)
     layouts: dict = field(default_factory=dict)
 
@@ -411,7 +430,17 @@ class KernelBufferLayouts:
                 _SCALAR_BYTES[scalar],
                 int(match.group(1)),
                 boolean=scalar == "bool",
+                floating=scalar == "f32",
+                packable=match.group(1) == "3"
+                or (
+                    self.rules == "rust" and (match.group(1) == "2" or scalar != "f32")
+                ),
             )
+        match = _MATRIX.match(text)
+        if match is not None:
+            column = self._type(f"vec{match.group(2)}<{match.group(3)}>", ())
+            column = replace(column, packable=False)
+            return _Type("matrix", element=column, count=int(match.group(1)))
         match = _ARRAY.match(text)
         if match is not None:
             element = self._type(match.group(1), resolving)
@@ -490,7 +519,9 @@ class KernelBufferLayouts:
             return None
         hlsl, std430 = _layout(node, "hlsl"), _layout(node, "std430")
         metal = _layout(node, "metal", self.packed_structs)
-        if source == std430 and (self.rules == "opencl" or hlsl == std430 == metal):
+        if source == std430 and (
+            self.rules in ("opencl", "rust") or hlsl == std430 == metal
+        ):
             return None
         if source == hlsl:
             return HLSL_STRUCTURED

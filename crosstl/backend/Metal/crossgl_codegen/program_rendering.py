@@ -42,6 +42,7 @@ class MetalProgramRenderingMixin:
         self,
     ):
         """Clear the helper, alias-template and wide-vector state a previous program left behind."""
+        self.deduced_conversion_text = {}
         self.small_vector_index_types = {}
         self.small_vector_index_operations = set()
         self.metal_enum_arithmetic_types = {}
@@ -165,6 +166,11 @@ class MetalProgramRenderingMixin:
                 self.user_function_overloads_by_name.setdefault(
                     function.name, []
                 ).append(function)
+        # Whether a class may have a conversion operator to a scalar (..aggregate_scalar_conversions).
+        self.converts_classes = any(
+            "__operator_" in name and not name.endswith("__operator_call")
+            for name in self.user_function_overloads_by_name
+        )
         self.prepare_value_template_materializations(ast, effective_functions)
         self.prepare_alias_template_resolution(ast, typedefs)
         self.prepare_metal_source_overload_transport(ast)

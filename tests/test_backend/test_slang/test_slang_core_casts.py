@@ -132,9 +132,9 @@ void main(uint3 id : SV_DispatchThreadID) {{
 @pytest.mark.parametrize(
     "body, reason",
     [
-        # 64-bit operands have no CrossGL bit cast.
+        # One 64-bit value is cast to one of its size alone.
         ("uint2 bits = bit_cast<uint2>(outd[0]);", "the operand has 1 components"),
-        ("int64_t bits = bit_cast<int64_t>(outd[0]);", "not from double"),
+        ("float bits = bit_cast<float>(outd[0]);", "not from double"),
         ("int2 v = bit_cast<int2>(f);", "the operand has 4 components"),
         ("int v = floatCast<int>(f.x);", "floatCast converts between floating-point"),
         # The importer does not know an arithmetic operand's type, so it does not guess one.

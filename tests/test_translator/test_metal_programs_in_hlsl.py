@@ -165,8 +165,10 @@ def test_an_operand_with_a_side_effect_is_not_repeated(tmp_path):
         "out[id] = length_squared(v[id])",
         "float3 w = v[id]; out[id] = length_squared(next(w))",
     )
-    with pytest.raises(Exception, match="length_squared"):
-        translate(tmp_path, source, "directx")
+    hlsl = translate(tmp_path, source, "directx")
+
+    assert len(re.findall(r"\bnext\(w\)", hlsl)) == 1
+    assert "return dot(d, d);" in hlsl
 
 
 def test_a_sampler_takes_the_largest_float_by_name(tmp_path):

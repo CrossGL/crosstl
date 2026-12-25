@@ -234,6 +234,8 @@ _VECTOR_RELATIONS = frozenset(
     | {"equal", "notEqual", "not"}
 )
 _BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
+# Reads of a byte-address buffer; the plain ``buffer_load`` reads an element of whatever buffer it names.
+_WORD_LOADS = {"buffer_load2": 2, "buffer_load3": 3, "buffer_load4": 4}
 _PACKED_DOTS = {"dot4add_i8packed": INT32, "dot4add_u8packed": UINT32}
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
@@ -355,6 +357,12 @@ _TEXEL_RESOURCE = re.compile(
 _TEXEL_KINDS = {"": FLOAT32, "i": INT32, "u": UINT32}
 
 
+def _constant_block_value(declared):
+    """The type of the value a ``ConstantBuffer<T>`` holds; any other type as it is."""
+    held = constant_buffer_element(declared)
+    return declared if held is None else held
+
+
 class TypeScope:
     """Lexical scopes of declared names, plus the program's structures, constants and functions."""
 
@@ -423,10 +431,12 @@ class TypeScope:
     def node_type(self, expr):
         """The ``TypeNode`` of a named, indexed or member expression (aggregates included), or ``None``."""
         if isinstance(expr, A.IdentifierNode):
-            return self.lookup(expr.name)
+            return _constant_block_value(self.lookup(expr.name))
         if isinstance(expr, A.ArrayAccessNode):
             base = self.node_type(expr.array_expr)
-            return element_type_node(base) if base is not None else None
+            if base is None:
+                return None
+            return _constant_block_value(element_type_node(base))
         if isinstance(expr, (A.MemberAccessNode, A.PointerAccessNode)):
             members = self.structs.get(_struct_name(self._object_type(expr)))
             if members is not None:
@@ -462,6 +472,10 @@ class TypeScope:
         if isinstance(access, A.PointerAccessNode):
             return element_type_node(self.node_type(access.pointer_expr))
         declared = self.node_type(access.object_expr)
+        if declared is None and isinstance(access.object_expr, A.FunctionCallNode):
+            name = call_name(access.object_expr)
+            if name in self.structs and name not in self.functions:
+                return A.NamedType(name)  # a structure built in place
         if _is_pointer(declared):
             return element_type_node(declared)
         return constant_buffer_element(declared) or declared
@@ -471,7 +485,7 @@ class TypeScope:
         if isinstance(expr, A.LiteralNode):
             return _literal_type(expr)
         if isinstance(expr, A.IdentifierNode):
-            declared = self.lookup(expr.name)
+            declared = self.node_type(expr)
             if declared is not None:
                 return type_from_node(declared)
             if not self.is_declared(expr.name):
@@ -677,6 +691,8 @@ class TypeScope:
         if self._loads_an_element(expr):
             element = self.node_type(expr)
             return type_from_node(element) if element is not None else None
+        if name in _WORD_LOADS and name not in self.functions:
+            return UINT32.with_lanes(_WORD_LOADS[name])
         if name in self.functions:
             return type_from_node(self.functions[name])
         return builtin_result(name, self, arguments)

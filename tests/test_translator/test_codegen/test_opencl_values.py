@@ -174,9 +174,9 @@ def test_a_metal_compare_exchange_updates_the_expected_value(tmp_path):
         "probe.metal",
     )
     assert (
-        "bool exchanged = old == *expected; *expected = old; return exchanged;" in code
+        "bool stored = (old == (*expected)); (*expected) = old; return stored;" in code
     )
-    assert "&want, 20)" in code
+    assert "atomic_cmpxchg(&cell[0], want, 20), &want)" in code
 
 
 def test_workgroup_memory_the_host_sizes_is_a_kernel_argument(tmp_path):

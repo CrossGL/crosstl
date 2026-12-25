@@ -7,8 +7,9 @@
 
 A value of type ``Node`` is an address, and ``head.v`` reads the memory it points at. CrossGL marks the block's
 structure, ``@buffer_reference(8) @buffer_layout(std430) @readonly struct Node { ... }``. Vulkan GLSL output writes the
-block back. Any other output would hold the block's bytes where the host stores an address, so
-:func:`legalize_buffer_references` refuses it, and drops blocks that nothing uses.
+block back, and SPIR-V and Slang read device memory through the address (:mod:`.device_addresses`). Any other output
+would hold the block's bytes where the host stores an address, so :func:`legalize_buffer_references` refuses it, and
+drops blocks that nothing uses.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ __all__ = [
 ]
 
 _TARGETS = frozenset({"opengl", "glsl", "cgl", "crossgl"})
+_ADDRESS_TARGETS = frozenset({"vulkan", "spirv", "slang"})
 
 
 class BufferReferenceUnsupportedError(TranslationDiagnostic):
@@ -34,7 +36,7 @@ class BufferReferenceUnsupportedError(TranslationDiagnostic):
         self.missing_capabilities = (f"{target}.buffer-reference",)
         super().__init__(
             f"'{name}' is a buffer reference, the 64-bit address of a block in device memory "
-            f"(GL_EXT_buffer_reference), which {target} output cannot hold; only Vulkan GLSL output can",
+            f"(GL_EXT_buffer_reference), which {target} output cannot hold; only Vulkan GLSL, SPIR-V and Slang output can",
             target=target,
             code=f"{CODE_PREFIX}{target}-buffer-reference-unsupported",
         )
@@ -72,6 +74,11 @@ def legalize_buffer_references(program, target) -> None:
         else:
             continue
         if name in names:
+            if target in _ADDRESS_TARGETS:
+                from .device_addresses import lower_buffer_references
+
+                lower_buffer_references(program, target)
+                return
             raise BufferReferenceUnsupportedError(
                 name, target, source_location=getattr(node, "source_location", None)
             )

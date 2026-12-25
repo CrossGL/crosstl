@@ -6,6 +6,7 @@ from ....translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
     scalar_storage_layout,
 )
+from ..aggregate_scalar_conversions import render_condition, render_converted_operand
 from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -49,7 +50,18 @@ class MetalOperandMixin:
             return f"({text})"
         return text
 
+    def generate_index(self, index, is_main=False):
+        """Render a subscript; a class value converts to an integer through its conversion operator."""
+        converted = render_converted_operand(self, index, is_main)
+        return (
+            self.generate_expression(index, is_main) if converted is None else converted
+        )
+
     def generate_binary_operand(self, operand, parent_op, is_right, is_main=False):
+        if parent_op in {"&&", "||"}:
+            converted = render_condition(self, operand, is_main)
+            if converted is not None:
+                return converted
         parent_precedence = self.binary_precedence.get(parent_op, 0)
         parenthesize_equal = bool(
             is_right
