@@ -8,6 +8,7 @@ structures come last, when no pass adds another.
 from __future__ import annotations
 
 from ..annotate import Annotator
+from ..atomic_volatile_memory import drop_atomic_volatile
 from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
 from ..bool_storage import legalize_bool_storage
@@ -78,3 +79,5 @@ def run(program, report, entry_point=None) -> None:
     legalize_bool_storage(program, report.source, report.target)
     round_suffixed_double_literals(program, report.target)
     wrap_nested_arrays(program, report.target)
+    if report.may_use_part("volatile"):
+        drop_atomic_volatile(program, report.target)

@@ -293,16 +293,8 @@ class HipRecordMixin:
                 skip_member()
                 continue
 
-            saved_pos = self.pos
-            try:
-                declarations = self.parse_variable_declaration_list(
-                    consume_semicolon=True
-                )
-                members.extend(declarations)
-            except Exception:
-                self.pos = saved_pos
-                self.current_token = self.tokens[self.pos]
-                self.skip_unsupported_struct_member()
+            # A member that is not understood is an error: without it, the others would lie elsewhere.
+            members.extend(self.parse_variable_declaration_list(consume_semicolon=True))
 
         return members
 

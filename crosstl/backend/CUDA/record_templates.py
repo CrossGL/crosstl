@@ -96,6 +96,8 @@ def rewrite_text(node, change):
     def changed(value):
         if isinstance(value, str):
             return change(value)
+        if value is None:
+            return None
         if isinstance(value, list):
             value[:] = [changed(item) for item in value]
         elif isinstance(value, tuple):
@@ -129,14 +131,14 @@ def _replaced(text, own):
 
 
 def _words(node):
-    found = set()
+    texts = set()
 
     def collect(text):
-        found.update(re.findall(r"[A-Za-z_]\w*", text))
+        texts.add(text)
         return text
 
     rewrite_text(node, collect)
-    return found
+    return set(re.findall(r"[A-Za-z_]\w*", "\n".join(texts)))
 
 
 class RecordTemplates:

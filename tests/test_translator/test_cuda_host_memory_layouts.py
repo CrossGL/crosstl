@@ -5,6 +5,7 @@ import struct
 import pytest
 
 import crosstl
+from crosstl.translator.refusals import CudaSyntaxError, HipSyntaxError
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 KINDS = """
@@ -100,3 +101,51 @@ def test_single_precision_functions_stay_in_single_precision(tmp_path):
         assert "fmodf(o[2], n)" in output
     # No target has a binary64 error function.
     assert crosstl.translate(str(path), backend="metal")
+
+
+ROWS = """
+struct Table { const float (*rows)[4]; float* out; int first; };
+__global__ void pick(Table table) {
+  int i = threadIdx.x;
+  table.out[i] = table.rows[i + table.first][2];
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize("suffix", (".cu", ".hip"))
+def test_a_member_points_to_arrays(tmp_path, target, suffix):
+    buffers = [
+        ("I", [0, 0, 0, 0, 1, 0]),
+        ("f", [float(i) for i in range(8)]),
+        ("f", [0.0]),
+    ]
+    results = kernel_values(
+        tmp_path, ROWS, target, buffers, 1, suffix=suffix, dx_layout=True
+    )
+    assert results[2] == [6.0]
+
+
+@pytest.mark.parametrize("target", ("cuda", "hip", "mojo", "opencl"))
+def test_the_arrays_of_a_member_have_a_structure(tmp_path, target):
+    path = tmp_path / "pick.cu"
+    path.write_text(ROWS)
+    output = crosstl.translate(str(path), backend=target, format_output=False)
+    declared = [output.find(f"struct {name}") for name in ("cgl_elements", "Table")]
+    if target != "opencl":
+        assert 0 <= declared[0] < declared[1]
+        assert "].elements[2]" in output
+
+
+@pytest.mark.parametrize(
+    "suffix, error", ((".cu", CudaSyntaxError), (".hip", HipSyntaxError))
+)
+def test_a_member_of_an_unknown_form_is_an_error(tmp_path, suffix, error):
+    """Without the member, the host's values of the others would be read from other places."""
+    path = tmp_path / f"call{suffix}"
+    path.write_text(
+        "struct Calls { float (*f)(float); int n; };"
+        "__global__ void call(Calls calls, int* out) { out[0] = calls.n; }"
+    )
+    with pytest.raises(error):
+        crosstl.translate(str(path), backend="metal")

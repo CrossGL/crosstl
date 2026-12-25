@@ -10,7 +10,7 @@ from ..common_ast import CastNode, FunctionCallNode, FunctionNode
 from .arithmetic_types import literal_type
 from .record_types import walk
 
-__all__ = ["narrow_single_precision_arguments"]
+__all__ = ["SINGLE_PRECISION_NAMES", "narrow_single_precision_arguments"]
 
 # The names of the CUDA Math API with an ``f`` for single precision, without it.
 _FUNCTIONS = """
@@ -23,7 +23,7 @@ _INTRINSICS = """
 __cosf __exp10f __expf __fdividef __log10f __log2f __logf __powf __saturatef __sinf __sincosf __tanf __fadd_rn __fsub_rn
 __fmul_rn __fdiv_rn __fmaf_rn __frcp_rn __fsqrt_rn __frsqrt_rn
 """.split()
-_NAMES = frozenset({*(f"{name}f" for name in _FUNCTIONS), *_INTRINSICS})
+SINGLE_PRECISION_NAMES = frozenset({*(f"{name}f" for name in _FUNCTIONS), *_INTRINSICS})
 
 
 def narrow_single_precision_arguments(program, types):
@@ -42,7 +42,7 @@ def narrow_single_precision_arguments(program, types):
                 if (
                     not isinstance(node, FunctionCallNode)
                     or not isinstance(node.name, str)
-                    or node.name.removeprefix("::") not in _NAMES
+                    or node.name.removeprefix("::") not in SINGLE_PRECISION_NAMES
                     or node.name in types.functions
                 ):
                     continue

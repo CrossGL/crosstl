@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 
 from .. import ast as A
 from ..argument_block_layouts import has_argument_marks
+from ..semantics.atomic_volatile_memory import is_only_indexed
 from ..semantics.builtin_values import glsl_builtin_name
 from ..semantics.double_literals import type_double_literals
 from ..semantics.helpers import helper_resource_names, is_helper
@@ -1230,15 +1231,23 @@ class OpenCLCodeGen(
                     )
             elif attribute.name in _BUILTIN_VALUES:
                 builtin = attribute.name
-            elif attribute.name not in (
-                "group",
-                "binding",
-                "set",
-                "restrict",
-                "buffer_layout",
-                "threadgroup",
-            ) and not (
-                image_kind(parameter.param_type) and is_image_attribute(attribute.name)
+            elif (
+                attribute.name not in (
+                    "group",
+                    "binding",
+                    "set",
+                    "restrict",
+                    "buffer_layout",
+                    "threadgroup",
+                )
+                and not (
+                    attribute.name == "volatile"
+                    and is_only_indexed(entry.body, parameter.name)
+                )
+                and not (
+                    image_kind(parameter.param_type)
+                    and is_image_attribute(attribute.name)
+                )
             ):
                 refuse(
                     f"stage: the parameter '{parameter.name}' of '{entry.name}' has the attribute @{attribute.name}"
@@ -1275,7 +1284,8 @@ class OpenCLCodeGen(
             )
             resource = self._resource(node, kind, qualifiers)
             self.declare(parameter.name, resource.symbol())
-            return resource.parameter, None
+            is_volatile = any(a.name == "volatile" for a in parameter.attributes or [])
+            return f"{'volatile ' if is_volatile else ''}{resource.parameter}", None
         if t.kind in ("void", "pointer", "array"):
             refuse(
                 f"stage: the parameter '{parameter.name}' of '{entry.name}' has a type an OpenCL C kernel "

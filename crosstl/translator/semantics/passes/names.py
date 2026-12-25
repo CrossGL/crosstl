@@ -38,6 +38,7 @@ from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
+from ..shared_pointer_offsets import select_shared_elements
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
 from ..struct_declarations import refuse_conflicting_structs
@@ -102,6 +103,7 @@ def run(program, report, entry_point=None) -> None:
     bind_host_pointers(program, report.target)
     keep_places_of_unread_pointers(program, report.target)
     write_component_subscripts(program, report.target)
+    select_shared_elements(program, report.target)
     point_into_arrays(program)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)

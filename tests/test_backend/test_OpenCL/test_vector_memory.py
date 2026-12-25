@@ -147,12 +147,16 @@ def test_private_array_is_loaded_by_element():
     )
 
 
+def test_a_cast_pointer_is_loaded_by_element():
+    lines = kernel_lines("    float2 r = vload2(1, (__global float*)n);")
+    assert lines[-1] == "var r: vec2<f32> = vec2<f32>(((f32*)n)[2], ((f32*)n)[3]);"
+
+
 @pytest.mark.parametrize(
     "body, message",
     [
         ("float2 r = vload2(i++, a);", "side effects"),
         ("float x; float2 r = vload2(0, &x);", "address of one f32 variable"),
-        ("float2 r = vload2(0, (__global float*)n);", "pointer cast from"),
         ("float r = vload_half(0, a);", "takes a pointer to half"),
         (
             "for (; i < 4; vstore2((float2)(1.0f), i, a)) { ++i; }",
