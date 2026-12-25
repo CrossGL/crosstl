@@ -18,6 +18,7 @@ import re
 from ...translator.structure_conversions import (
     registered_structure_conversion_for_identity,
 )
+from .free_operator_names import operator_label
 from .MetalAst import BinaryOpNode, UnaryOpNode
 
 # Struct-member lowering marks the receiver of an operator that it wrote out of a conversion template, and of one that
@@ -216,7 +217,7 @@ def render_converted_aggregate_comparison(codegen, expression, is_main) -> str |
     With no source operator, the built-in comparison of the converted values is the only candidate
     ([over.match.oper]/3, [over.built]). ``None`` when the program declares the operator for any type.
     """
-    label = codegen.metal_free_operator_helper_labels.get(expression.op)
+    label = operator_label(expression.op, 2)
     if (
         expression.op not in {"==", "!=", "<", "<=", ">", ">="}
         or expression.op in codegen.unread_operators
@@ -266,6 +267,50 @@ def refuse_aggregate_builtin_operation(codegen, expression, source_location=None
         "operator matches them, so the selected operator is unknown",
         source_location,
     )
+
+
+def refuse_structure_operator(codegen, operator, operands, source_location=None):
+    """Raise when a built-in ``operator`` would be emitted for a structure of the program.
+
+    No built-in operator takes a class ([over.built]), so the source means an operator the structure or the program
+    defines and that import could not turn into a helper. Written as it stands, HLSL adds the members instead.
+    """
+    types = [_program_structure(codegen, operand) for operand in operands]
+    if not any(types):
+        return
+    from .MetalCrossGLCodeGen import MetalSourceOverloadResolutionError
+
+    raise MetalSourceOverloadResolutionError(
+        f"operator {operator}",
+        [
+            str(name or codegen.expression_metal_type(operand))
+            for name, operand in zip(types, operands)
+        ],
+        [],
+        "no operator of the program that takes these operands could be imported as a function, and a structure has "
+        "no built-in operators",
+        source_location,
+    )
+
+
+def _program_structure(codegen, operand) -> str | None:
+    try:
+        value_type = codegen.expression_metal_type(operand)
+    except ValueError:
+        return None
+    if (
+        value_type is None
+        or codegen.metal_pointer_pointee_type_once(value_type) is not None
+    ):
+        return None
+    if codegen.metal_lowered_readonly_scalar_conversions(value_type):
+        return None
+    name = codegen.normalized_metal_type(codegen.resolve_type_alias(value_type))
+    if name not in codegen.struct_member_types or _registered_structure_value(
+        codegen, value_type
+    ):
+        return None
+    return name
 
 
 def _registered_structure_value(codegen, value_type) -> bool:

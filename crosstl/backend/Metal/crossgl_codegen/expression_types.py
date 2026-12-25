@@ -39,6 +39,7 @@ from ..texture_method_results import (
     is_depth_texture_name,
     texture_method_result_shape,
 )
+from ..value_receiver_calls import subscript_operator_node
 from ..vote_masks import vote_mask_call_metal_type
 from .support import (
     MetalAddressProvenanceError,
@@ -954,6 +955,9 @@ class MetalExpressionTypeMixin:
                 or self.static_struct_member_type(name)
             )
         if isinstance(expr, ArrayAccessNode):
+            subscript = subscript_operator_node(self, expr)
+            if subscript is not None:
+                return self.expression_metal_type(subscript)
             matrix_element = self.metal_cooperative_matrix_element_access(expr)
             if matrix_element is not None:
                 matrix, _index = matrix_element
@@ -1059,6 +1063,9 @@ class MetalExpressionTypeMixin:
             imageblock_type = imageblock_call_metal_type(self, expr)
             if imageblock_type is not None:
                 return imageblock_type
+            call = self.value_receiver_method_call(expr)[0]
+            if call is not None:
+                return self.expression_metal_type(call)
             return self.metal_texture_method_result_type(expr.object, expr.method)
         if isinstance(expr, FunctionCallNode):
             if str(expr.name) == "sizeof" and len(expr.args) == 1:

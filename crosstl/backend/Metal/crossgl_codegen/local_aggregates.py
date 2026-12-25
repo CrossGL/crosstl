@@ -65,7 +65,10 @@ class MetalLocalAggregateMixin:
                 struct_node,
                 "aggregate attributes would be lost during hoisting",
             )
-        if self.metal_alignment_specifier_value(struct_node.alignas) is None:
+        if (
+            self.metal_alignment_specifier_value(getattr(struct_node, "alignas", None))
+            is None
+        ):
             raise self.local_aggregate_error(
                 struct_node,
                 "aggregate alignment does not fold to a power of two",
@@ -389,7 +392,9 @@ class MetalLocalAggregateMixin:
                 layout[1] for _member, _source_type, layout in member_layouts
             )
         # ``struct alignas(16) S`` keeps its alignment as ``@metal_alignas(16)``, as at program scope.
-        declared_alignment = self.metal_alignment_specifier_value(struct_node.alignas)
+        declared_alignment = self.metal_alignment_specifier_value(
+            getattr(struct_node, "alignas", None)
+        )
         if declared_alignment:
             native_storage_alignment = max(
                 native_storage_alignment or 0, declared_alignment

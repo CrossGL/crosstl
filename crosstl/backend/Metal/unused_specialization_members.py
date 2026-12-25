@@ -19,6 +19,8 @@ An instantiation of a function template that only such helpers call goes with th
 import re
 from typing import Any, Dict, List, Set, Tuple
 
+from .value_receiver_calls import functions_called_on_values
+
 _LOWERED_HEADER_RE = re.compile(
     r"(?m)^[ \t]*static[ \t]+inline\b[^;{}()]*?\b(?P<name>[A-Za-z_]\w*)\s*\("
 )
@@ -185,6 +187,14 @@ def prune_unreferenced_specialization_members(preprocessor: Any, code: str) -> s
     if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
         return code
     callees, external = _referencing_definitions(masked, definitions, spans)
+    # Code generation finds the member that ``(a + b).norm()`` names once it knows the type of the value.
+    outside, position = [], 0
+    for start, end, name in spans:
+        outside.append(masked[position:start])
+        position = end
+        callees[name].update(functions_called_on_values(masked[start:end], definitions))
+    outside.append(masked[position:])
+    external.update(functions_called_on_values("".join(outside), definitions))
     # A helper is live when code outside the helpers names it, or when a live helper does.
     live: Set[str] = set()
     pending = sorted(external)

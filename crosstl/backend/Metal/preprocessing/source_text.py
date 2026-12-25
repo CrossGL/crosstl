@@ -190,33 +190,37 @@ class MetalSourceTextMixin:
             + source[declaration_end:]
         )
 
-    def _rename_materialized_struct_constructors(
+    def _rename_injected_class_name(
         self, source: str, old_name: str, new_name: str
     ) -> str:
-        """Rename constructor declarators with a materialized template owner."""
+        """Spell the structure's own bare name in its body, and so its constructors, as ``new_name``.
 
-        definitions = self._find_concrete_struct_definitions(source)
-        owner = next(
-            (
-                item
-                for item in definitions
-                if item.name == old_name or item.name == new_name
-            ),
-            None,
-        )
-        if owner is None:
+        In ``template <typename T> struct Vec { Vec add(Vec other) const; }`` the name ``Vec`` without arguments
+        means the instance itself ([temp.local]).
+        """
+
+        masked = self._mask_comments_and_literals(source)
+        body = masked.find("{")
+        if body < 0:
             return source
+        return self._apply_text_replacements(
+            source,
+            self._injected_class_name_edits(
+                source, old_name, new_name, body, len(source)
+            ),
+        )
 
-        replacements: List[Tuple[int, int, str]] = []
-        pattern = re.compile(rf"\b{re.escape(old_name)}\s*(?=\()")
-        for constructor in owner.constructors:
-            if constructor.span is None:
-                continue
-            start, end = constructor.span
-            match = pattern.search(source, start, end)
-            if match is not None:
-                replacements.append((match.start(), match.end(), new_name))
-        return self._apply_text_replacements(source, replacements)
+    def _injected_class_name_edits(
+        self, code: str, old_name: str, new_name: str, start: int, end: int
+    ) -> List[Tuple[int, int, str]]:
+        """The replacements :meth:`_rename_injected_class_name` makes between ``start`` and ``end``."""
+        name = old_name.rsplit("::", 1)[-1]
+        masked = self._mask_comments_and_literals(code)
+        pattern = re.compile(rf"(?<![\w.])(?<!->)(?<!::){re.escape(name)}\b(?!\s*<)")
+        return [
+            (match.start(), match.end(), new_name)
+            for match in pattern.finditer(masked, start, end)
+        ]
 
     def _materialized_function_identifier(self, host_name: str, fallback: str) -> str:
         identifier = re.sub(r"\W", "_", host_name)

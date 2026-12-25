@@ -636,7 +636,7 @@ class MetalTemplateInstantiationMixin:
         if not substitutions:
             return ""
         materialized = self._replace_identifiers(template.source, substitutions)
-        materialized = self._rename_materialized_struct_constructors(
+        materialized = self._rename_injected_class_name(
             materialized,
             template.name,
             struct_identifier,
@@ -673,7 +673,7 @@ class MetalTemplateInstantiationMixin:
             template.name,
             strip_specialization_arguments=True,
         )
-        materialized = self._rename_materialized_struct_constructors(
+        materialized = self._rename_injected_class_name(
             materialized,
             template.name,
             struct_identifier,
