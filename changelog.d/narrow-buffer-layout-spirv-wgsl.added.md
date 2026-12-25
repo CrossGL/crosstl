@@ -1,0 +1,1 @@
+- `narrow_buffer_layout="source"` (`--narrow-buffer-layout source`) also works for SPIR-V and WGSL output: storage buffers with 8- and 16-bit values keep the bytes of the source program.

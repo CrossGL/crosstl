@@ -97,6 +97,22 @@ The initial WGSL target surface covers common portable shader output:
   for ``texelFetch`` and ``texelFetchOffset`` on cube and cube array textures,
   for which WGSL has no ``textureLoad``
 
+8- and 16-Bit Storage Buffers
+-----------------------------
+
+By default each ``uchar``, ``short`` and ``half`` of a storage buffer takes 32 bits in
+WGSL output, and a project's runtime manifest reports that layout to the host. With
+``narrow_buffer_layout="source"`` such a buffer becomes a buffer of ``uint`` words that
+is read and written at the source's byte offsets, so the host can bind the bytes it
+already has:
+
+.. code-block:: python
+
+    crosstl.translate("blend.metal", backend="wgsl", narrow_buffer_layout="source")
+
+A write to part of a word uses atomic operations, so invocations can write neighbouring
+bytes. The command line and project options are those of :doc:`glsl`.
+
 Implementation Notes
 --------------------
 
