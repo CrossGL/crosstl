@@ -18,7 +18,9 @@ _MOST_ELEMENTS = 4096
 
 
 def _length(type_info, constants):
-    length = constants.get(type_info.get("length_id"), type_info.get("length_id"))
+    length = type_info["length_id"]
+    if length in constants:
+        length = constants[length]
     try:
         return int(str(length).rstrip("uU"), 0)
     except ValueError:
