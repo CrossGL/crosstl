@@ -4009,9 +4009,10 @@ def test_rust_std_double_bit_methods_convert_to_crossgl_intrinsics():
     result = parse_and_generate(code)
 
     assert "encoded = uint64_t(doubleBitsToLong(value));" in result
-    assert "decoded = longBitsToDouble(raw_bits);" in result
+    assert "decoded = longBitsToDouble(int64_t(raw_bits));" in result
     assert (
-        "round_tripped = longBitsToDouble(uint64_t(doubleBitsToLong(value)));" in result
+        "round_tripped = longBitsToDouble(int64_t(uint64_t(doubleBitsToLong(value))));"
+        in result
     )
     assert "long_bits_to_double(encoded)" not in result
     assert ".to_bits(" not in result
@@ -10603,7 +10604,10 @@ def test_associated_type_projection_alias_codegen_reparse_from_rust_cuda_gpu_ran
     result = parse_and_generate(code)
 
     assert "<Xoroshiro128StarStar as SeedableRng>::Seed" not in result
-    assert "DefaultRand DefaultRand_from_seed(Self_Seed seed)" in result
+    assert (
+        "DefaultRand DefaultRand_from_seed(Xoroshiro128StarStar_as_SeedableRng__Seed_ seed)"
+        in result
+    )
     crosstl.translator.parse(result)
 
 
@@ -11834,7 +11838,7 @@ def test_match_subject_closure_struct_literal_codegen_reparse_from_naga_cli():
 
     result = parse_and_generate(code)
 
-    assert "lambda(subcommand, Self { subcommand: subcommand })" in result
+    assert "lambda(subcommand, Args { subcommand: subcommand })" in result
     crosstl.translator.parse(result)
 
 

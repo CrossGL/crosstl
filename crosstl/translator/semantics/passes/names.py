@@ -18,6 +18,8 @@ from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..inferred_locals import type_inferred_locals
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
+from ..metal_half_unpacks import lower_metal_half_unpacks
+from ..overloaded_functions import rename_overloaded_functions
 from ..rectangle_textures import lower_rectangle_textures
 from ..resource_shadows import rename_resource_shadows
 from ..stage_bound_functions import bind_stage_functions
@@ -39,6 +41,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    lower_metal_half_unpacks(program, report.target)
     hoist_local_structs(program, report.target)
     refuse_conflicting_structs(program, report.target)
     fill_generic_struct_defaults(program, report.target)
@@ -66,6 +69,7 @@ def run(program, report, entry_point=None) -> None:
         resolve_external_functions(program, report.target, entry_point)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
+    rename_overloaded_functions(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)

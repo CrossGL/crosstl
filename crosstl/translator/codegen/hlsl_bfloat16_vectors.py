@@ -65,6 +65,24 @@ HLSL_BFLOAT16_VECTOR_BUILTIN_CONTRACTS = {
 }
 
 
+# The product of two bfloat16 numbers is a binary32 number. Its sum with the third, rounded to odd, has the digits that
+# rounding to bfloat16 needs, so the whole operation rounds once.
+HLSL_BFLOAT16_FMA = """
+float __crossgl_bfloat16_fma(float a, float b, float c) {
+    precise float product = a * b;
+    precise float sum = product + c;
+    precise float added = sum - product;
+    precise float kept = sum - added;
+    precise float error = (product - kept) + (c - added);
+    uint bits = asuint(sum);
+    if (abs(error) > 0.0 && (bits & 1u) == 0u) {
+        return asfloat((error > 0.0) == (sum > 0.0) ? bits + 1u : bits - 1u);
+    }
+    return sum;
+}
+"""
+
+
 def hlsl_bfloat16_vector_helper_sources():
     """HLSL overloads that round each lane through the scalar helper.
 

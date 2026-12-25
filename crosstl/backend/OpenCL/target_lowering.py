@@ -550,6 +550,8 @@ _OPAQUE_RESOURCE_TYPE_PREFIXES = (
     "uimage",
     "sampler",
     "isampler",
+    "itexture",
+    "utexture",
     "usampler",
 )
 
@@ -1067,6 +1069,14 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
         local_variables = []
         scalar_parameters = []
         next_binding = 0
+        # The numbers that the kernel's buffers already have. An image written before a buffer must not take one.
+        taken = {
+            binding
+            for binding in map(
+                _parameter_binding, getattr(function, "parameters", []) or []
+            )
+            if binding is not None
+        }
 
         for parameter in getattr(function, "parameters", []) or []:
             qualifiers = _resource_qualifiers(parameter)
@@ -1102,6 +1112,8 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
                 binding = _parameter_binding(parameter)
                 if binding is None:
                     binding = next_binding
+                    while binding in taken:
+                        binding += 1
                 next_binding = max(next_binding, binding + 1)
                 global_variables.append(
                     _mark_directx_relocatable_binding(

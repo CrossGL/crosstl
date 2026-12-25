@@ -80,6 +80,7 @@ from .metal_array_arguments import MetalArrayArguments
 from .metal_array_copies import generate_metal_array_initializer
 from .metal_atomic_addresses import metal_vector_component_address
 from .metal_buffer_scalars import metal_buffer_scalar_type
+from .metal_buffer_sizes import with_metal_buffer_sizes
 from .metal_call_expressions import MetalCallExpressionMixin
 from .metal_call_lowering import MetalCallLoweringMixin
 from .metal_constant_initializers import (
@@ -674,6 +675,7 @@ class MetalCodeGen(
         self.metal_hlsl_cbuffer_plans = {}
         self.metal_hlsl_struct_plans = {}
         self.metal_hlsl_structured_buffers = {}
+        self.metal_packed_pointer_locals = {}
         self.metal_hlsl_cbuffer_array_members = {}
         self.metal_runtime_initialized_constants = set()
         self.metal_emulated_matrix_shapes = set()
@@ -1404,7 +1406,8 @@ class MetalCodeGen(
         with self.metal_render_walks.suspended():
             ast, target_stage = self.rewrite_rendered_program(ast, target_stage)
         with self.metal_render_walks.replaying():
-            return self.render_rewritten_program(ast, target_stage)
+            code = self.render_rewritten_program(ast, target_stage)
+        return with_metal_buffer_sizes(code, self, ast)
 
     def render_rewritten_program(self, ast, target_stage):
         """Render ``ast`` once its rewrites are done; generation only reads the AST from here on."""
@@ -3262,7 +3265,7 @@ class MetalCodeGen(
                 self.local_variable_types.get(root_name)
             )
             == "StructuredBuffer"
-        )
+        ) and not self.stores_through_member_pointer(target)
         if readonly and operation != "load":
             return self.unsupported_metal_buffer_resource_atomic_call(
                 func_name, target, "requires writable storage"

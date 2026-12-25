@@ -13,15 +13,22 @@ semantics inside the callee:
 
 An ``out`` parameter is copied in as well: GLSL leaves its initial value undefined, and the caller's value is one
 such value. At the call site the argument becomes ``&mut place``. Rust accepts that only for a place expression
-owned by the caller that no other argument of the call reads, so the emitter refuses, with a typed diagnostic,
-an argument that is not a local variable path (a swizzle of several components, a constructor, a global), and a
-call whose ``out``/``inout`` argument shares its root variable with another argument. Copy-in and copy-out would
-give such a call a defined meaning; a mutable borrow cannot express it.
+owned by the caller that no other argument of the call reads. Where another argument reads the variable, the
+arguments passed by value are evaluated into locals before the call; a swizzle of several components, a component
+with a run-time index, and a variable that two ``out``/``inout`` arguments name, are copied to a local before the call and copied back after it, in
+parameter order. An argument that is not a local variable path (a constructor, a global) is refused with a typed
+diagnostic.
 """
 
 from __future__ import annotations
 
-from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode, VariableNode
+from ..ast import (
+    ArrayAccessNode,
+    AssignmentNode,
+    IdentifierNode,
+    MemberAccessNode,
+    VariableNode,
+)
 from .c_reference_parameters import is_output_parameter
 
 __all__ = ["RustOutputParameterMixin"]
@@ -86,6 +93,9 @@ class RustOutputParameterMixin:
 
     #: ``(reference name, local name)`` of each ``out``/``inout`` parameter of the function being emitted.
     current_rust_output_parameters: tuple | list = ()
+
+    #: Statements before and after the call whose arguments were generated last.
+    pending_rust_output_copies: tuple = ((), ())
 
     # -- callee ---------------------------------------------------------------------------------------------
 
@@ -162,7 +172,7 @@ class RustOutputParameterMixin:
         return roots
 
     def rust_output_argument_refusal(self, func_name, args, index):
-        """Why argument ``index`` of a call to ``func_name`` cannot be borrowed ``&mut``, or ``None``."""
+        """Why argument ``index`` of a call to ``func_name`` names nothing the call can write, or ``None``."""
         argument = args[index]
         position = index + 1
         root = _storage_root(argument)
@@ -177,39 +187,117 @@ class RustOutputParameterMixin:
                 member = str(getattr(current, "member", ""))
                 components = self.member_swizzle_components(current)
                 if components is not None and len(components) > 1:
-                    return (
-                        f"argument {position} of {func_name} passes swizzle .{member} to an out/inout "
-                        "parameter; a Rust swizzle is a new vector, not a place to borrow"
-                    )
+                    if current is not argument or len(set(components)) != len(
+                        components
+                    ):
+                        return (
+                            f"argument {position} of {func_name} passes swizzle .{member} to an out/inout "
+                            "parameter; a Rust swizzle is a new vector, not a place to borrow"
+                        )
                 current = _member_base(current)
             else:
                 current = _array_base(current)
-        for other_index, other in enumerate(args):
-            if other_index == index:
-                continue
-            if root in _referenced_names(other):
-                return (
-                    f"call to {func_name} passes {root} to the out/inout parameter {position} and reads it "
-                    f"in argument {other_index + 1}; Rust cannot borrow it mutably while it is read"
-                )
         return None
 
+    def rust_output_argument_is_copied(self, args, index, output_indices):
+        """Whether Rust cannot borrow the place itself: a swizzle, a component with a run-time index, or one variable in two ``&mut`` arguments."""
+        components = (
+            self.member_swizzle_components(args[index])
+            if isinstance(args[index], MemberAccessNode)
+            else None
+        )
+        if components is not None and len(components) > 1:
+            return True
+        if self.dynamic_component_access(args[index]) is not None:
+            return True
+        root = _storage_root(args[index])
+        return any(
+            other != index
+            and other < len(args)
+            and root in _referenced_names(args[other])
+            for other in output_indices
+        )
+
     def apply_rust_output_arguments(self, func_name, args, generated_args):
-        """Replace the generated ``out``/``inout`` arguments of a call with ``&mut`` borrows of the caller's places."""
+        """Replace the generated ``out``/``inout`` arguments of a call with ``&mut`` borrows of the caller's places.
+
+        The statements a call needs around it (see :meth:`rust_output_call`) are left in
+        ``pending_rust_output_copies``.
+        """
         args = list(args or [])
-        for index in self.rust_function_output_indices(func_name):
-            if index >= len(args) or index >= len(generated_args):
-                continue
+        before, after = [], []
+        self.pending_rust_output_copies = (before, after)
+        indices = [
+            index
+            for index in self.rust_function_output_indices(func_name)
+            if index < len(args) and index < len(generated_args)
+        ]
+        roots = set()
+        copies = []
+        for index in indices:
             reason = self.rust_output_argument_refusal(func_name, args, index)
             if reason is not None:
                 generated_args[index] = self.refuse_lowering(
                     reason, "Default::default()"
                 )
                 continue
-            self.assignment_lhs_depth += 1
-            try:
-                place = self.generate_expression(args[index])
-            finally:
-                self.assignment_lhs_depth -= 1
+            roots.add(_storage_root(args[index]))
+            if self.rust_output_argument_is_copied(args, index, indices):
+                copies.append(index)
+                continue
+            place = self.generate_assignment_target_expression(args[index])
             generated_args[index] = f"&mut {place}"
+        values = [
+            index
+            for index in range(min(len(args), len(generated_args)))
+            if index not in indices
+        ]
+        if any(roots & _referenced_names(args[index]) for index in values):
+            for index in values:
+                if generated_args[index].startswith("&"):
+                    if roots & _referenced_names(args[index]):
+                        generated_args[index] = self.refuse_lowering(
+                            f"call to {func_name} writes a variable that argument {index + 1} borrows; Rust cannot "
+                            "borrow it mutably while it is read",
+                            "Default::default()",
+                        )
+                    continue
+                name = self.next_vector_arg_temp_name()
+                before.append(f"let {name} = {generated_args[index]};")
+                generated_args[index] = name
+        for index in copies:
+            name = self.next_vector_arg_temp_name()
+            before.append(f"let mut {name} = {self.generate_expression(args[index])};")
+            generated_args[index] = f"&mut {name}"
+            after.append(self.rust_output_copy_back(args[index], name))
         return generated_args
+
+    def rust_output_copy_back(self, argument, name):
+        """The statement that stores the copy ``name`` in the place ``argument``."""
+        self.variable_types[name] = self.expression_result_type(argument)
+        stored = self.generate_assignment(
+            AssignmentNode(argument, IdentifierNode(name))
+        )
+        del self.variable_types[name]
+        return f"{stored};"
+
+    def rust_user_function_call(self, callee, func_name, args):
+        """A call to user function ``func_name``, spelled ``callee`` in the source."""
+        arguments = self.generate_user_function_call_args(func_name, args)
+        return self.rust_output_call(
+            f"{self.rust_callable_name(callee)}({', '.join(arguments)})"
+        )
+
+    def rust_output_call(self, call):
+        """``call`` with the copies its arguments need, as a block whose value is the result of the call.
+
+        GLSL evaluates every argument, copies the ``inout`` ones in, and copies the results back in parameter order.
+        """
+        before, after = self.pending_rust_output_copies
+        self.pending_rust_output_copies = ([], [])
+        if not before and not after:
+            return call
+        if not after:
+            return f"{{ {' '.join(before)} {call} }}"
+        result = self.next_vector_arg_temp_name()
+        return f"{{ {' '.join(before)} let {result} = {call}; {' '.join(after)} {result} }}"

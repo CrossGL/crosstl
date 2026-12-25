@@ -17,6 +17,7 @@ from ..atomic_result_conversions import (
     convert_atomic_result,
     is_atomic_result_call,
 )
+from ..half_texels import render_half_texel_operand
 from ..implicit_constructor_conversions import converted_assignment_value
 from ..MetalAst import (
     ArrayAccessNode,
@@ -588,6 +589,9 @@ class MetalStatementMixin:
                 self.materialized_constexpr_expression_contexts.pop()
         op = node.operator
         if op != "=" and op.endswith("="):
+            rhs = render_half_texel_operand(
+                self, op[:-1], node.right, rhs, self.expression_metal_type(node.right)
+            )
             bfloat_plan = self.metal_bfloat_arithmetic_plan(
                 op[:-1],
                 self.expression_metal_type(node.left),

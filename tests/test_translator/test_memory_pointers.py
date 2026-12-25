@@ -535,8 +535,8 @@ def test_slices_a_rust_helper_takes_are_the_buffers(tmp_path):
             "void f(float* p) { *p = 1.0f; }",
             "float x[2]; float y[2]; float* r = x; if (i > 2) r = y; f(r);",
         ),
-        # Memory read as another type.
-        ("void f(__global int* p) { *p = 1; }", "f((__global int*)a);"),
+        # An atomic operation on memory of another type.
+        ("void f(__global int* p) { atomic_inc(p); }", "f((__global int*)a);"),
         # A pointer that moves over a scalar.
         ("void f(float* p) { p[1] = 1.0f; }", "float x; f(&x); a[0] = x;"),
     ],

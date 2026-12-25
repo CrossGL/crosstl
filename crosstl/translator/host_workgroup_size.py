@@ -188,6 +188,11 @@ def _name(node: Any) -> str | None:
     return name if isinstance(name, str) else None
 
 
+_LEAF_TYPES = frozenset({str, int, float, bool})
+_SKIPPED_FIELDS = frozenset({"parent", "source_location", "annotations"})
+_CONTAINERS = (dict, list, tuple)
+
+
 def _children(node: Any) -> Iterable[Any]:
     if isinstance(node, dict):
         return list(node.values())
@@ -199,8 +204,10 @@ def _children(node: Any) -> Iterable[Any]:
     return [
         value
         for key, value in values.items()
-        if key not in ("parent", "source_location", "annotations")
-        and not key.startswith("_")
+        if value is not None
+        and value.__class__ not in _LEAF_TYPES
+        and key not in _SKIPPED_FIELDS
+        and key[0] != "_"
     ]
 
 
@@ -319,11 +326,14 @@ def _first_reason(root: Any, functions: dict, workgroup_variables: dict) -> str 
         if id(node) in seen:
             continue
         seen.add(id(node))
-        if _partition_invariant(node):
-            continue
-        reason = _node_reason(node, functions, workgroup_variables, builtin_parameters)
-        if reason:
-            return reason
+        if not isinstance(node, _CONTAINERS):
+            if _partition_invariant(node):
+                continue
+            reason = _node_reason(
+                node, functions, workgroup_variables, builtin_parameters
+            )
+            if reason:
+                return reason
         children = list(_children(node))
         if type(node).__name__ == "FunctionCallNode":
             callee = _name(getattr(node, "function", None)) or _name(node)

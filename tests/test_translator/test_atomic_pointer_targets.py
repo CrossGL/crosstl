@@ -103,7 +103,7 @@ def test_a_cast_that_only_changes_qualifiers_is_dropped(tmp_path, extension, sou
 
 def test_a_cast_to_another_type_keeps_its_type(tmp_path):
     source = "__global__ void k(unsigned int *p) { atomicAdd((int *)p, 1); }"
-    assert atomic_target(translate(tmp_path, source, "cu")) == "ptr<i32>(p)[0]"
+    assert atomic_target(translate(tmp_path, source, "cu")) == "((i32*)p)[0]"
 
 
 @pytest.mark.parametrize(
