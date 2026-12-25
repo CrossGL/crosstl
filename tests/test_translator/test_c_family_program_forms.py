@@ -14,8 +14,9 @@ def _translate(tmp_path, source, target, suffix=".cu"):
 
 
 def _compile(target, code):
-    if not validators.missing(target):
-        result = validators.validate(target, code, "compute")
+    language = {"directx": "hlsl", "vulkan": "spirv"}.get(target, target)
+    if not validators.missing(language):
+        result = validators.validate(language, code, "compute")
         assert result.accepted, result.log
 
 
@@ -92,3 +93,48 @@ def test_a_structure_with_a_union_is_read(tmp_path, target):
     buffers = [("f", [1.0, 3.0]), ("I", [0, 0])]
     values = kernel_values(tmp_path, UNION, target, buffers, 1, ".cl")
     assert values[1] == [0x3F800000, 3]
+
+
+LOOP_NAMES = """
+struct Turn { int loop; };
+__global__ void k(const int* in, int* out) {
+  int loop = in[0];
+  loop++;
+  loop = loop + 1;
+  loop *= 2;
+  out[0] = loop;
+  { int loop[2]; loop[0] = in[1]; loop[1] = 1; out[1] = loop[0] + loop[1]; }
+  { Turn loop; loop.loop = in[2]; out[2] = loop.loop; }
+}
+"""
+
+
+@pytest.mark.parametrize("target", tuple(VALUE_TARGETS))
+def test_a_variable_may_be_called_loop(tmp_path, target):
+    buffers = [("i", [3, 5, 7]), ("i", [0, 0, 0])]
+    values = kernel_values(tmp_path, LOOP_NAMES, target, buffers, 1, ".cu")
+    assert values[1] == [10, 6, 7]
+
+
+KERNELS_WITH_ONE_NAME = """
+__global__ void whole(int* o, long long d) { o[0] = (int)(o[1] + d / 2); }
+__global__ void real(float* o, float d) { o[0] = o[1] + d / 2; }
+"""
+
+
+@pytest.mark.parametrize("target", ("wgsl", "vulkan", "directx", "slang"))
+def test_arguments_of_other_kernels_do_not_give_a_name_its_type(tmp_path, target):
+    _compile(target, _translate(tmp_path, KERNELS_WITH_ONE_NAME, target))
+
+
+def test_brain_floats_are_metal_kernel_arguments(tmp_path):
+    source = """
+struct Pair { __nv_bfloat16 a; __nv_bfloat16 b[2]; int c; };
+__global__ void fill(__nv_bfloat16* o, __nv_bfloat16 v, int n) {
+  for (int i = 0; i < n; i++) o[i] = v;
+}
+__global__ void pick(__nv_bfloat16* o, Pair p) { o[p.c] = p.b[1]; }
+"""
+    code = " ".join(_translate(tmp_path, source, "metal").split())
+    assert "bfloat v; char _pad1[2]; int n;" in code
+    assert "bfloat a; bfloat b[2]; int c;" in code
