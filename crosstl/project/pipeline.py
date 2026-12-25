@@ -27438,6 +27438,8 @@ def _crossgl_ast_for_project_target(
             raise ValueError(
                 f"Reverse translation not supported for source backend {source_backend}"
             )
+        if source_backend == "slang":
+            reverse_codegen.target = normalize_backend_name(target) or target
         intermediate = reverse_codegen.generate(source_ast)
 
     ast = cgl_spec.parse(

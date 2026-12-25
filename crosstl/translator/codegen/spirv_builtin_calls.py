@@ -1045,6 +1045,9 @@ class SpirvBuiltinCallMixin:
         condition = self.binary_operation(">", bool_type, value, zero_value)
         return self.select_operation(result_type, condition, one_value, zero_value)
 
+    # Whether ``min`` and ``max`` of the source return the operand that is not a NaN.
+    min_max_avoid_nan = False
+
     def call_min_max_clamp_function(
         self, function_name: str, args: List[SpirvId]
     ) -> Optional[SpirvId]:
@@ -1078,6 +1081,14 @@ class SpirvBuiltinCallMixin:
         if operands is None:
             return None
 
+        if (
+            prefix == "F"
+            and function_name != "clamp"
+            and self.min_max_avoid_nan
+            and component_type == "float"
+        ):
+            # The operand that is not a NaN, as DXC writes HLSL's ``min`` and ``max``.
+            prefix = "N"
         op_suffix = {
             "min": "Min",
             "max": "Max",

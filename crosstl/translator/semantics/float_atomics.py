@@ -1,10 +1,9 @@
-"""Float atomics for the targets that have atomic operations on integers only.
+"""Atomics on floats that a target's own form has no place for.
 
 ``atomicAdd(sums[i], x)`` on a buffer of ``float`` comes from Metal's ``atomic_float``, CUDA's ``atomicAdd(float*,
-float)`` and OpenCL's ``atomic_float``. WGSL has ``atomic<i32>`` and ``atomic<u32>`` only (WGSL section 6.2.8), Slang's
-interlocked functions take integers, and SPIR-V needs ``VK_EXT_shader_atomic_float`` for it. A buffer that a float
-atomic changes is therefore declared as ``uint``, which binds the same memory, and :mod:`.memory_views` exchanges its
-words. GLSL and HLSL output have a form of their own and need this one only where theirs has no place for the memory.
+float)`` and OpenCL's ``atomic_float``. Every generator writes the common forms itself. Where one refuses the memory
+because of the pointer that leads to it, or has no compare-exchange on a float, the buffer is declared as ``uint``,
+which binds the same memory, and :mod:`.memory_views` exchanges its words.
 """
 
 from __future__ import annotations
@@ -17,14 +16,16 @@ from .scoped_walk import ScopedWalker
 __all__ = ["floats_need_words"]
 
 _HLSL = frozenset({"hlsl", "directx"})
-_INTEGERS_ONLY = frozenset({"vulkan", "spirv", "wgsl", "slang"})
+# The targets whose generators compare and exchange integers only.
+_COMPARE_WORDS = frozenset({"vulkan", "spirv", "slang"})
+_COMPARES = frozenset({"atomicCompSwap", "atomicCompareExchangeWeak"})
 
 
 class _FloatAtomics(ScopedWalker):
-    def __init__(self, program, defined, exchanges_only):
+    def __init__(self, program, defined, names):
         super().__init__(program)
         self.defined, self.found = defined, False
-        self.exchanges_only = exchanges_only
+        self.names = names  # The functions that count, or ``None`` for all.
 
     def _walk(self, node):
         if isinstance(node, A.VariableNode):
@@ -38,7 +39,7 @@ class _FloatAtomics(ScopedWalker):
             if self.found or not isinstance(child, A.FunctionCallNode):
                 continue
             name = str(call_name(child) or "")
-            if self.exchanges_only and name != "atomicExchange":
+            if self.names is not None and name not in self.names:
                 continue
             if name.startswith("atomic") and name not in self.defined:
                 value = child.arguments and self.scope.infer(child.arguments[0])
@@ -51,8 +52,13 @@ def floats_need_words(program, target, source="", asked=False):
     ``asked`` is whether the target's own form was refused. HLSL as ``source`` exchanges floats only: DXC rejects its
     other interlocked functions on them, and so do the generators.
     """
-    if target not in _INTEGERS_ONLY and not asked:
-        return False
+    names = None
+    if str(source).lower() in _HLSL:
+        names = frozenset({"atomicExchange"})
+    if not asked:
+        if target not in _COMPARE_WORDS:
+            return False
+        names = _COMPARES
     if not any(
         str(call_name(node) or "").startswith("atomic")
         for node in program.walk()
@@ -60,6 +66,6 @@ def floats_need_words(program, target, source="", asked=False):
     ):
         return False
     defined = {str(function.name) for function in iter_functions(program)}
-    walker = _FloatAtomics(program, defined, str(source).lower() in _HLSL)
+    walker = _FloatAtomics(program, defined, names)
     walker.run_program()
     return walker.found

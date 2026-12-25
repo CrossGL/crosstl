@@ -11,9 +11,9 @@ with the variable's set and binding. An access is ``bufs[k][0].m...``, the singl
 element ``k``, and ``OpArrayLength`` on element ``k`` is ``spirvArrayLength(bufs[k], m)``. The SPIR-V storage block
 pass (:mod:`crosstl.translator.semantics.storage_blocks`) rewrites both into the forms the GLSL importer produces.
 
-An array of uniform blocks is refused with :class:`SpirvBlockArrayUnsupportedError`. CrossGL keeps a uniform block's
-layout rule on a ``cbuffer``, which has no array form, and a plain struct array would take each target's default
-layout instead of the module's ``Offset`` and ``ArrayStride`` decorations.
+An array of uniform blocks becomes ``ConstantBuffer<B> blocks[N]`` with the rule that gives the module's offsets
+(``@ buffer_layout``), and an access is ``blocks[k].m``. One whose members need offsets of their own, or an array of
+shader records, is refused with :class:`SpirvBlockArrayUnsupportedError`.
 """
 
 from __future__ import annotations
@@ -33,8 +33,7 @@ class SpirvBlockArrayUnsupportedError(TranslationDiagnostic):
         self.missing_capabilities = ("spirv.import.block_array",)
         super().__init__(
             f"SPIR-V variable '{variable}' is an array of {storage_class} blocks; CrossGL declares arrays of "
-            "storage blocks only (StorageBuffer, or Uniform with BufferBlock), since a uniform block keeps its "
-            "layout only on a single cbuffer",
+            "storage blocks, and of uniform blocks whose members follow the std140, std430 or scalar rules",
             target="cgl",
             code=f"{CODE_PREFIX}spirv-block-array-unsupported",
         )

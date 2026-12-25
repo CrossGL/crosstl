@@ -73,7 +73,7 @@ class VulkanLayoutMixin:
             layout_type = "SHADER_RECORD"
         else:
             return None
-        if instance_suffix and layout_type != "BUFFER":
+        if instance_suffix and layout_type == "SHADER_RECORD":
             raise SpirvBlockArrayUnsupportedError(
                 self.spirv_assembly_value_name(variable_id, names, decorations)
                 or variable_id,
@@ -164,6 +164,9 @@ class VulkanLayoutMixin:
             )
             if block_layout is not None:
                 node.buffer_layout = block_layout.layout
+                if block_layout.member_offsets is not None and instance_suffix:
+                    # The elements take their layout from one rule; offsets of their own have no form.
+                    raise SpirvBlockArrayUnsupportedError(variable_name, storage_class)
                 if block_layout.member_offsets is not None:
                     # One explicit offset per emitted field, in struct_fields order.
                     node.member_offsets = tuple(

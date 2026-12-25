@@ -207,7 +207,6 @@ def test_crossgl_residency_lowers_to_arb_sparse_texture2(tmp_path):
         ("wgsl", "WGSL has no sparse textures"),
         ("cuda", "CUDA texture fetches report no tile residency"),
         ("hip", "HIP texture fetches report no tile residency"),
-        ("slang", "no lowering for texture residency feedback"),
         ("rust", "no lowering for texture residency feedback"),
         ("mojo", "no lowering for texture residency feedback"),
     ],

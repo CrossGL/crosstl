@@ -4929,14 +4929,34 @@ def test_wgsl_codegen_refuses_array_texture_coordinate_from_a_user_function():
         WGSLCodeGen().generate(parse_shader(shader))
 
 
-def test_wgsl_codegen_rejects_plain_sampler_for_explicit_shadow_compare():
+def test_wgsl_codegen_declares_sampler_that_only_compares_as_comparison():
     shader = """
-    shader WGSLBadShadowSampler {
+    shader WGSLShadowSampler {
         sampler2DShadow shadowMap;
         sampler plainSampler;
         fragment {
             float main(vec2 uv @ TEXCOORD0) @ gl_FragColor {
                 return textureCompare(shadowMap, plainSampler, uv, 0.5);
+            }
+        }
+    }
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+    assert "var plainSampler: sampler_comparison;" in generated
+    assert "textureSampleCompare(shadowMap, plainSampler, uv, 0.5)" in generated
+
+
+def test_wgsl_codegen_rejects_sampler_that_filters_and_compares():
+    shader = """
+    shader WGSLBadShadowSampler {
+        sampler2DShadow shadowMap;
+        sampler2D image;
+        sampler plainSampler;
+        fragment {
+            float main(vec2 uv @ TEXCOORD0) @ gl_FragColor {
+                return textureCompare(shadowMap, plainSampler, uv, 0.5)
+                    * texture(image, plainSampler, uv).x;
             }
         }
     }

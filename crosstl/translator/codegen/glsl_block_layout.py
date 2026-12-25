@@ -54,6 +54,7 @@ from .hlsl_buffer_layout import (
     HLSL_BUFFER_LAYOUTS,
     HLSL_CBUFFER_LAYOUT,
     HlslLayoutError,
+    HlslLayoutType,
     HlslMemberPlacement,
     align_to,
     array_type,
@@ -93,6 +94,8 @@ CROSSGL_SCALARS = {
     "f64": "double",
     "int64": "long",
     "uint64": "ulong",
+    "int64_t": "long",
+    "uint64_t": "ulong",
     "i64": "long",
     "u64": "ulong",
     "half": "float16",
@@ -409,6 +412,8 @@ def crossgl_layout_type(
     ``constant_value(expression)`` evaluates an array size that is not a
     literal, returning ``None`` when it is not a constant.
     """
+    if isinstance(type_name, HlslLayoutType):
+        return type_name
     if not isinstance(type_name, str):
         return crossgl_type_node_layout_type(
             type_name, struct_members, row_major, stack, constant_value
@@ -472,6 +477,8 @@ def crossgl_layout_type(
 def crossgl_type_node_layout_type(
     type_node, struct_members, row_major=False, stack=(), constant_value=None
 ):
+    if isinstance(type_node, HlslLayoutType):
+        return type_node
     if isinstance(type_node, PrimitiveType):
         name = str(type_node.name)
         if name not in CROSSGL_SCALARS:
