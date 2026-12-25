@@ -28,6 +28,7 @@ from .rust_gpu_interface import (
     UNIFORM_VALUE_KIND,
     WORKGROUP_KIND,
     is_uniform_value,
+    repeated_builtin_input,
     storage_slice_parts,
 )
 from .rust_gpu_spec_constants import (
@@ -760,6 +761,16 @@ class RustResourceAttributeMixin:
             ]
         )
         return f"#[spirv({', '.join(spirv_args)})] "
+
+    def add_rust_resource_parameter(self, params, resource_info):
+        """Add a resource to an entry point's ``params``; the local it declares from it, else ``None``."""
+        param = self.generate_rust_resource_parameter(resource_info)
+        if resource_info.get("kind") == BUILTIN_INPUT_KIND:
+            local = repeated_builtin_input(params, param)
+            if local is not None:
+                return local
+        params.append(param)
+        return self.rust_resource_parameter_local(resource_info)
 
     def generate_rust_resource_parameter(self, resource_info):
         """One entry-point parameter: a bound resource, workgroup memory or a built-in input (rust_gpu_interface)."""
