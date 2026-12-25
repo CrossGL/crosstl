@@ -3,7 +3,7 @@
 The DirectX, Metal, OpenGL and SPIR-V generators write a selected entry without the program's other kernels and
 without the buffers and scalar-parameter blocks the kernel lowering hoists out of those kernels' parameters. The
 undeclared-name checks read all of them anyway, so one kernel over a type CrossGL does not define refused every other
-kernel of the file: a file that defines ``fill_f32`` next to an unknown ``fill_f8`` (as real kernel libraries do under
+kernel of the file: a file that defines ``fill_f32`` next to an fp8 ``fill_f8`` (as real kernel libraries do under
 ``#if __CUDA_ARCH__ >= 800``) could not translate ``fill_f32`` to any target. A whole-file translation, and a
 translation of the kernel over the undeclared type, still fail closed.
 """
@@ -25,7 +25,7 @@ extern "C" __global__ void fill_f32(float *buf, float value, const size_t numel)
     }
 }
 
-extern "C" __global__ void fill_f8(__nv_fp8_unknown *buf, __nv_fp8_unknown value, const size_t numel) {
+extern "C" __global__ void fill_f8(__nv_fp8_e4m3 *buf, __nv_fp8_e4m3 value, const size_t numel) {
     for (unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; i < numel; i += blockDim.x * gridDim.x) {
         buf[i] = value;
     }
@@ -46,7 +46,7 @@ def _translate(tmp_path, language, backend, entry_point=None):
 def test_selected_kernel_skips_other_kernels_types(tmp_path, language, backend):
     code = _translate(tmp_path, language, backend, entry_point="fill_f32")
     assert "fill_f32" in code
-    assert "__nv_fp8_unknown" not in code
+    assert "__nv_fp8_e4m3" not in code
     assert "fill_f8" not in code
 
 
@@ -60,7 +60,7 @@ def test_undeclared_type_still_refused(tmp_path, language, backend, entry_point)
         getattr(error.value, "project_diagnostic_code", None)
         == "project.translate.undeclared-type"
     )
-    assert "__nv_fp8_unknown" in str(error.value)
+    assert "__nv_fp8_e4m3" in str(error.value)
 
 
 @pytest.mark.skipif(shutil.which("xcrun") is None, reason="needs the Metal compiler")

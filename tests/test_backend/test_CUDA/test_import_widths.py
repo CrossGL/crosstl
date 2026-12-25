@@ -143,7 +143,7 @@ def test_other_calls_are_not_bfloat16_conversions(name, args):
 
 
 def test_directed_bfloat16_rounding_stays_refused(tmp_path):
-    source = "#include <cuda_bf16.h>\n__global__ void k(__nv_bfloat16* a, float* o) { a[0] = __ll2bfloat16_rz((long long)o[0]); }\n"
+    source = "#include <cuda_bf16.h>\n__global__ void k(__nv_bfloat16* a, float* o) { a[0] = __float2bfloat16_rz(o[0]); }\n"
     with pytest.raises(Exception) as raised:
         _translate(tmp_path, source, "cgl")
     assert getattr(raised.value, "code", "").endswith("directed-rounding-unsupported")

@@ -272,7 +272,7 @@ class CudaExpressionMixin:
                 if raw_member_access in self.builtin_map:
                     return self.builtin_map[raw_member_access]
 
-        obj = postfix_operand(self.visit(object_node))
+        obj = self.visit(object_node)
         member_access = f"{obj}.{node.member}"
         if (
             member_access in self.builtin_map
@@ -346,9 +346,9 @@ class CudaExpressionMixin:
         if subscript is not None:
             return subscript
         if hasattr(node, "array_expr"):
-            array = postfix_operand(self.visit(node.array_expr))
+            array = self.visit(node.array_expr)
         else:
-            array = postfix_operand(self.visit(node.array))
+            array = self.visit(node.array)
 
         self.subscript_index_depth += 1
         try:

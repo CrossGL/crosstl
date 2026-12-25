@@ -212,13 +212,13 @@ _FUNCTIONS = {
         _type("u", 16),
         _type("f", 16),
         (),
-        "f16(unpackHalf2x16(uint(v)).x)",
+        "float16_t(unpackHalf2x16(uint(v)).x)",
     ),
     "int16BitsToFloat16": (
         _type("i", 16),
         _type("f", 16),
         (),
-        "f16(unpackHalf2x16(uint(int(v)) & 65535u).x)",
+        "float16_t(unpackHalf2x16(uint(int(v)) & 65535u).x)",
     ),
     "doubleBitsToUint64": (
         _type("f", 64),

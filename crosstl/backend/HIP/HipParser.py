@@ -6,7 +6,6 @@ from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.loop_controls import hinted_loop, pragma_loop_attribute
 from crosstl.translator.refusals import HipSyntaxError
 
-from ..CUDA.comparison_tokens import mark_comparisons
 from ..CUDA.namespace_qualifiers import (
     refuse_namespace_member_collisions,
     step_declarations,
@@ -461,11 +460,6 @@ class HipParser(
         # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens, kind=lambda token: token.type, value=lambda token: token.value
-        )
-        tokens = mark_comparisons(
-            tokens,
-            lambda token: token.value,
-            lambda token: Token("LE", token.value, token.line, token.column),
         )
         self.namespace_declarations = []
         self.tokens = tokens

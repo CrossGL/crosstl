@@ -302,7 +302,7 @@ class HipExpressionMixin:
         subscript = vector_matrix_subscript(self, node, HipLoweringRefused, "HIP")
         if subscript is not None:
             return subscript
-        array = postfix_operand(self.visit(node.array))
+        array = self.visit(node.array)
         self.subscript_index_depth += 1
         try:
             index = self.visit(node.index)
@@ -380,7 +380,7 @@ class HipExpressionMixin:
             if raw_member_access in self.builtin_map:
                 return self.builtin_map[raw_member_access]
 
-        object_expr = postfix_operand(self.visit(node.object))
+        object_expr = self.visit(node.object)
         member_access = f"{object_expr}.{node.member}"
         if not raw_object_shadows_builtin and member_access in self.builtin_map:
             return self.builtin_map[member_access]

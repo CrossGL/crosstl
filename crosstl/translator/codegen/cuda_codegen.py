@@ -19,7 +19,6 @@ from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
-from ..semantics.unsized_arrays import is_launch_sized
 from ..unhandled import UNHANDLED
 from .barrier_peephole import merge_adjacent_cuda_barriers
 from .c_narrow_integer_vectors import generic_narrow_vector_spelling
@@ -920,8 +919,6 @@ class CudaCodeGen(
                     elif qualifier == "static":
                         qualifiers.append("static")
                     elif "workgroup" in qualifier or "shared" in qualifier:
-                        if is_launch_sized(node):
-                            qualifiers.append("extern")
                         qualifiers.append("__shared__")
                     elif "uniform" in qualifier:
                         qualifiers.append("__constant__")
@@ -935,12 +932,7 @@ class CudaCodeGen(
 
             declaration_type = self.glsl_buffer_block_declaration_type(var_type, node)
             declarator = self.apply_volatile_qualifier_to_declarator(
-                self.format_typed_declarator(
-                    declaration_type,
-                    node.name,
-                    dynamic_array_as_pointer=not is_launch_sized(node),
-                ),
-                node,
+                self.format_typed_declarator(declaration_type, node.name), node
             )
             declaration = f"{qualifier_str}{declarator}"
             declaration = self.apply_restrict_qualifier_to_declaration(

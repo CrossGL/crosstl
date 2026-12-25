@@ -13,7 +13,6 @@ from ..function_templates import generic_call_name
 from ..half_intrinsics import format_half_intrinsic
 from ..pointer_math_import import format_pointer_output_call
 from ..sizeof_operands import sizeof_type_operand
-from ..value_conversions import format_conversion_call, format_half_conversion_call
 
 
 class CudaImportIntrinsicMixin:
@@ -179,11 +178,11 @@ class CudaImportIntrinsicMixin:
         bfloat16_conversion = format_bfloat16_conversion(raw_name, args)
         if bfloat16_conversion is not None:
             return bfloat16_conversion
-        fp16_intrinsic = format_half_conversion_call(self, raw_name, args)
+        fp16_intrinsic = self.format_cuda_fp16_intrinsic_call(raw_name, args)
         if fp16_intrinsic is not None:
             return fp16_intrinsic
 
-        type_cast_intrinsic = format_conversion_call(raw_name, args)
+        type_cast_intrinsic = self.format_cuda_type_cast_intrinsic_call(raw_name, args)
         if type_cast_intrinsic is not None:
             return type_cast_intrinsic
 
@@ -392,6 +391,129 @@ class CudaImportIntrinsicMixin:
                 "0",
             )
         return self.block_votes.call(function_name, self.format_wave_predicate(args[0]))
+
+    def format_cuda_fp16_intrinsic_call(self, function_name, args):
+        if isinstance(function_name, str) and function_name.startswith("::"):
+            function_name = function_name[2:]
+
+        if (
+            function_name in {
+                "__float2half",
+                "__float2half_rn",
+                "__float2half_rd",
+                "__float2half_ru",
+                "__float2half_rz",
+            }
+            and len(args) == 1
+        ):
+            return f"f16({args[0]})"
+        if function_name == "__float2half2_rn" and len(args) == 1:
+            return self.format_vector_constructor("vec2", [args[0], args[0]], "f16")
+        if function_name == "__float22half2_rn" and len(args) == 1:
+            return self.format_vector_constructor(
+                "vec2",
+                [
+                    self.format_vector_component_access(args[0], "x"),
+                    self.format_vector_component_access(args[0], "y"),
+                ],
+                "f16",
+            )
+        if function_name == "__floats2half2_rn" and len(args) == 2:
+            return self.format_vector_constructor("vec2", args, "f16")
+        if function_name == "__half22float2" and len(args) == 1:
+            return self.format_vector_constructor(
+                "vec2",
+                [
+                    self.format_vector_component_access(args[0], "x"),
+                    self.format_vector_component_access(args[0], "y"),
+                ],
+                "f32",
+            )
+        if function_name == "__half2float" and len(args) == 1:
+            return f"f32({args[0]})"
+        if function_name == "__low2float" and len(args) == 1:
+            return f"f32({self.format_vector_component_access(args[0], 'x')})"
+        if function_name == "__high2float" and len(args) == 1:
+            return f"f32({self.format_vector_component_access(args[0], 'y')})"
+        if function_name == "__hadd2" and len(args) == 2:
+            return f"({args[0]} + {args[1]})"
+        if function_name == "__hmul2" and len(args) == 2:
+            return f"({args[0]} * {args[1]})"
+        if function_name == "__hfma2" and len(args) == 3:
+            return f"fma({args[0]}, {args[1]}, {args[2]})"
+        return None
+
+    def format_cuda_type_cast_intrinsic_call(self, function_name, args):
+        if isinstance(function_name, str) and function_name.startswith("::"):
+            function_name = function_name[2:]
+
+        bit_reinterpret_intrinsics = {
+            "__double_as_longlong": "doubleBitsToLong",
+            "__float_as_int": "floatBitsToInt",
+            "__float_as_uint": "floatBitsToUint",
+            "__int_as_float": "intBitsToFloat",
+            "__longlong_as_double": "longBitsToDouble",
+            "__uint_as_float": "uintBitsToFloat",
+        }
+        mapped_name = bit_reinterpret_intrinsics.get(function_name)
+        if mapped_name is not None and len(args) == 1:
+            return f"{mapped_name}({args[0]})"
+
+        integer_conversion = self.format_cuda_float_to_integer_conversion_intrinsic(
+            function_name, args
+        )
+        if integer_conversion is not None:
+            return integer_conversion
+
+        return None
+
+    def format_cuda_float_to_integer_conversion_intrinsic(self, function_name, args):
+        if len(args) != 1:
+            return None
+
+        conversion_intrinsics = {
+            "__float2int_rd": ("i32", "floor"),
+            "__float2int_rn": ("i32", "roundEven"),
+            "__float2int_ru": ("i32", "ceil"),
+            "__float2int_rz": ("i32", None),
+            "__float2uint_rd": ("u32", "floor"),
+            "__float2uint_rn": ("u32", "roundEven"),
+            "__float2uint_ru": ("u32", "ceil"),
+            "__float2uint_rz": ("u32", None),
+            "__float2ll_rd": ("i64", "floor"),
+            "__float2ll_rn": ("i64", "roundEven"),
+            "__float2ll_ru": ("i64", "ceil"),
+            "__float2ll_rz": ("i64", None),
+            "__float2ull_rd": ("u64", "floor"),
+            "__float2ull_rn": ("u64", "roundEven"),
+            "__float2ull_ru": ("u64", "ceil"),
+            "__float2ull_rz": ("u64", None),
+            "__double2int_rd": ("i32", "floor"),
+            "__double2int_rn": ("i32", "roundEven"),
+            "__double2int_ru": ("i32", "ceil"),
+            "__double2int_rz": ("i32", None),
+            "__double2uint_rd": ("u32", "floor"),
+            "__double2uint_rn": ("u32", "roundEven"),
+            "__double2uint_ru": ("u32", "ceil"),
+            "__double2uint_rz": ("u32", None),
+            "__double2ll_rd": ("i64", "floor"),
+            "__double2ll_rn": ("i64", "roundEven"),
+            "__double2ll_ru": ("i64", "ceil"),
+            "__double2ll_rz": ("i64", None),
+            "__double2ull_rd": ("u64", "floor"),
+            "__double2ull_rn": ("u64", "roundEven"),
+            "__double2ull_ru": ("u64", "ceil"),
+            "__double2ull_rz": ("u64", None),
+        }
+        conversion = conversion_intrinsics.get(function_name)
+        if conversion is None:
+            return None
+
+        target_type, rounding_function = conversion
+        value = args[0]
+        if rounding_function is None:
+            return f"{target_type}({value})"
+        return f"{target_type}({rounding_function}({value}))"
 
     def is_unsigned_operand(self, operand):
         """Whether the CrossGL text ``operand`` is an unsigned conversion, or a variable or element of that type."""

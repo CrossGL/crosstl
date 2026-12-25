@@ -28,7 +28,6 @@ from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
-from ..semantics.unsized_arrays import is_launch_sized
 from ..unhandled import UNHANDLED
 from .barrier_peephole import merge_adjacent_cuda_barriers
 from .comma_expressions import (
@@ -601,11 +600,7 @@ class HipCodeGen(
             var_type = var_type or "int"
             self.register_variable_type(node.name, var_type, node, initial_value)
             var_type = self.glsl_buffer_block_declaration_type(var_type, node)
-            declaration = self.format_typed_declarator(
-                var_type,
-                node.name,
-                dynamic_array_as_pointer=not is_launch_sized(node),
-            )
+            declaration = self.format_typed_declarator(var_type, node.name)
 
         declaration = self.apply_resource_memory_qualifiers_to_declaration(
             declaration, node.name, node

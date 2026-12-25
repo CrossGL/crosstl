@@ -115,9 +115,12 @@ class CudaFunctionCallMixin:
 
         is_user_function = self.is_user_defined_function(func_name)
         if not is_user_function:
-            scalar_alias_constructor = pointer_address(
-                self, func_name, raw_args, args
-            ) or self.cuda_scalar_alias_constructor_expression(func_name, args)
+            address = pointer_address(self, func_name, raw_args, args)
+            if address is not None:
+                return address
+            scalar_alias_constructor = self.cuda_scalar_alias_constructor_expression(
+                func_name, args
+            )
             if scalar_alias_constructor is not None:
                 return scalar_alias_constructor
         if not is_user_function:

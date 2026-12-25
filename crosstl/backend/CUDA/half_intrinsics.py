@@ -198,8 +198,6 @@ def _operand_type(converter, node):
             return "__half"
         if name in {"__float2bfloat16", "__float2bfloat16_rn", "__double2bfloat16"}:
             return "__nv_bfloat16"
-        if name == "make_half2" or name.endswith(("2half2", "2half2_rn")):
-            return "__half2"
         if HALF_INTRINSICS.get(name) is not None and name not in (
             _OVERLOADED_WITH_INTEGERS
         ):

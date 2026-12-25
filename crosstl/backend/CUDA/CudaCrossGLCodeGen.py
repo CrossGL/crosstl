@@ -54,9 +54,7 @@ from .function_templates import (
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
-from .library_functions import define_library_functions
 from .minifloats import lower_minifloats
-from .numeric_limits import resolve_numeric_limits
 from .parameter_defaults import parameter_default_suffix
 from .pointer_casts import crossgl_cast, referenced_type
 from .static_local_memory import hoist_static_locals
@@ -333,11 +331,7 @@ class CudaToCrossGLConverter(
         self.indent_level = 0
         instantiate_templates(ast_node)
         drop_unreferenced_functions(ast_node)
-        resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
-        define_library_functions(
-            ast_node, TypeReader(ast_node).type_of, self.parsed_functions
-        )
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
         lower_struct_methods(ast_node, self.refuse_import)
@@ -380,7 +374,7 @@ class CudaToCrossGLConverter(
         )
         self.cuda_async_sync_scopes = [{}]
         self.variable_type_scopes = [{}]
-        self.integer_constants = IntegerConstants(getattr(ast_node, "functions", None))
+        self.integer_constants = IntegerConstants()
         self.warp_mask_value_scopes = [{}]
         self.namespace_aliases = getattr(ast_node, "namespace_aliases", {}) or {}
         self.global_resource_binding_count = 0

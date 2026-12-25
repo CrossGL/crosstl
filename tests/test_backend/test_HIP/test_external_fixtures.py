@@ -1249,14 +1249,14 @@ def test_external_rocm_vulkan_interop_numeric_limits_max_codegen_reparse():
     constexpr uint64_t frame_timeout = std::numeric_limits<uint64_t>::max();
     """
 
-    _ast, crossgl = assert_crossgl_reparses(source)
-    declaration = parse_hip_source(source).statements[0]
+    ast, crossgl = assert_crossgl_reparses(source)
+    declaration = ast.statements[0]
 
     assert isinstance(declaration, VariableNode)
     assert declaration.name == "frame_timeout"
     assert declaration.vtype == "uint64_t"
     assert declaration.value.name == "std::numeric_limits<uint64_t>::max"
-    assert "const u64 frame_timeout = u64(18446744073709551615u);" in crossgl
+    assert "var frame_timeout: u64 = numeric_limits_max<u64>();" in crossgl
     assert "std::numeric_limits<uint64_t>::max()" not in crossgl
 
 
@@ -2511,8 +2511,8 @@ def test_rocm_math_api_fast_float_intrinsics_codegen_reparse():
 
     with pytest.raises(DirectedRoundingUnsupportedError):
         assert_crossgl_reparses(
-            "#include <hip/hip_bf16.h>\n"
-            "__device__ __hip_bfloat16 f(long long x) { return __ll2bfloat16_rz(x); }"
+            "#include <hip/hip_fp16.h>\n"
+            "__device__ __half f(float a) { return __float2half_rd(a); }"
         )
 
 
