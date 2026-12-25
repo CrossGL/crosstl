@@ -245,13 +245,22 @@ def hlsl_function(hlsl, name):
 
 
 @pytest.mark.parametrize("backend", ["directx", "vulkan"])
-def test_pixel_coordinates_are_refused(tmp_path, backend):
+def test_a_gather_at_pixel_coordinates_is_refused(tmp_path, backend):
+    source = PIXEL.replace("tex.sample(", "tex.gather(")
     with pytest.raises(FixedSamplerCoordinatesUnsupportedError) as raised:
-        _translate(tmp_path, PIXEL, backend)
+        _translate(tmp_path, source, backend)
     assert (
         raised.value.project_diagnostic_code
         == f"project.translate.{backend}-unnormalized-sampler-coordinates-unsupported"
     )
+
+
+def test_a_sample_at_pixel_coordinates_is_a_fetch(tmp_path):
+    hlsl = _translate(tmp_path, PIXEL, "directx")
+    assert "tex.Load(" in hlsl
+    assert "SamplerState" not in hlsl
+    _compile_hlsl(tmp_path, hlsl)
+    _assemble(tmp_path, _translate(tmp_path, PIXEL, "vulkan"))
 
 
 def _validate_glsl(tmp_path, glsl):
@@ -368,3 +377,26 @@ def test_hlsl_keeps_the_record_of_a_sampler_renamed_from_a_keyword(tmp_path):
     assert re.search(r"SamplerState linear_ : register\(s0\);", hlsl), hlsl
     assert records["linear_"]["register"] == "s0"
     assert records["linear_"]["state"]["mag_filter"] == "linear"
+
+
+UNUSED = """#include <metal_stdlib>
+using namespace metal;
+static float shadow(depth2d<float> map, float2 uv, float z) {
+    constexpr sampler less(filter::linear, compare_func::less);
+    return map.sample_compare(less, uv, z);
+}
+fragment float4 shade(float4 position [[position]], texture2d<float> tex [[texture(0)]]) {
+    constexpr sampler s(filter::linear);
+    return tex.sample(s, position.xy);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["opengl", "gles"])
+def test_glsl_needs_no_state_for_a_sampler_of_an_unused_function(tmp_path, target):
+    path = tmp_path / "unused.metal"
+    path.write_text(UNUSED, encoding="utf-8")
+    code = crosstl.translate(str(path), target, format_output=False)
+    (record,) = parse_fixed_sampler_contract(code)
+    assert record["name"] == "s"
+    assert [uniform["uniform"] for uniform in record["uniforms"]] == ["tex"]

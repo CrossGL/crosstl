@@ -1,6 +1,7 @@
 """Ordered mixed-type inputs, including readback of every input and the output guard."""
 
 import json
+import struct
 import sys
 from dataclasses import replace
 from types import SimpleNamespace
@@ -312,6 +313,9 @@ def test_vulkan_passes_all_storage_files_and_constants(tmp_path, monkeypatch, co
         if block:
             prefix = "push" if block["kind"] == "push" else f"{count + 1}:uniform"
             assert seen[-1][-1] == f"{prefix}:{tmp_path / native.CONSTANTS}"
+    # A constants block in another descriptor set names the set before the binding.
+    native.execute_vulkan(dict(job, constants={"slot": 2, "set": 3, "kind": "uniform"}))
+    assert seen[-1][-1] == f"3.2:uniform:{tmp_path / native.CONSTANTS}"
 
 
 def test_opengl_binds_and_reads_back_all_buffers(tmp_path, monkeypatch):
@@ -349,6 +353,7 @@ def test_opengl_binds_and_reads_back_all_buffers(tmp_path, monkeypatch):
 def test_metal_binds_and_reads_back_all_buffers(tmp_path, monkeypatch):
     cell, path, _ = staged(tmp_path, "metal-apple", count=3)
     job = json.loads(path.read_text())
+    job["sizes"] = [{"slot": 7, "of": 1, "unit": 4}]
     device = MagicMock()
     device.name.return_value = "Apple test"
     device.newLibraryWithSource_options_error_.return_value = (MagicMock(), None)
@@ -357,13 +362,14 @@ def test_metal_binds_and_reads_back_all_buffers(tmp_path, monkeypatch):
     device.newComputePipelineStateWithFunction_error_.return_value = (pipeline, None)
     command = device.newCommandQueue.return_value.commandBuffer.return_value
     command.error.return_value = None
-    buffers = []
+    buffers, uploads = [], []
 
     def buffer(data, length, options):
         value = MagicMock()
         value.length.return_value = length
         value.contents.return_value.as_buffer.return_value = data + b"changed"
         buffers.append(value)
+        uploads.append(data)
         return value
 
     device.newBufferWithBytes_length_options_.side_effect = buffer
@@ -372,7 +378,10 @@ def test_metal_binds_and_reads_back_all_buffers(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "Metal", metal)
     native.execute_metal(job)
     encoder = command.computeCommandEncoder.return_value
-    assert len(buffers) == encoder.setBuffer_offset_atIndex_.call_count == 4
+    size, stored = buffers.pop(), uploads.pop()
+    encoder.setBuffer_offset_atIndex_.assert_any_call(size, 0, 7)
+    assert stored == struct.pack("<I", len(uploads[1]) // 4)
+    assert len(buffers) + 1 == encoder.setBuffer_offset_atIndex_.call_count == 5
     for slot, (buffer, filename) in enumerate(zip(buffers, native.buffer_files(3))):
         encoder.setBuffer_offset_atIndex_.assert_any_call(buffer, 0, slot)
         assert (path.parent / filename).read_bytes().endswith(b"changed")

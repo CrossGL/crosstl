@@ -4,7 +4,7 @@ WGSL output used to refuse every wave operation (``WGSL target does not support 
 reductions, scans, votes, ballots, lane reads and quad reads now map to WGSL's ``subgroup*`` and ``quad*`` functions;
 ``bool`` operands of the functions that take numbers travel as ``u32`` 0 or 1; ``WaveGetLaneIndex()`` and the
 operations written with it read the ``subgroup_invocation_id`` built-in input of the entry point. Operations WGSL has
-no built-in for are refused by name.
+no built-in for are computed with these (test_wave_operation_helpers).
 """
 
 import re
@@ -181,7 +181,7 @@ def test_quad_lane_chosen_at_run_time_shuffles_within_the_quad(tmp_path):
     _naga(code, tmp_path)
 
 
-def test_lane_index_in_a_helper_function_is_refused(tmp_path):
+def test_lane_index_in_a_helper_function_reads_the_entry_input(tmp_path):
     source = """
 shader Helper {
     compute {
@@ -194,16 +194,15 @@ shader Helper {
     }
 }
 """
-    with pytest.raises(WGSLRefusal, match=r"WaveGetLaneIndex\(\)"):
-        _translate(tmp_path, source)
+    code = _translate(tmp_path, source)
+    assert re.search(r"fn lane\(\w+: u32\) -> u32", code)
+    assert "@builtin(subgroup_invocation_id)" in code
+    _naga(code, tmp_path)
 
 
 @pytest.mark.parametrize(
     "result_type, expression, reason",
     [
-        ("vec3", "WavePrefixInclusiveMin(f)", "no subgroup built-in function"),
-        ("vec3", "WaveClusteredSum(f, 4u)", "no subgroup built-in function"),
-        ("uint", "WaveBallotBitCount(WaveActiveBallot(b))", "no subgroup built-in"),
         ("vec3", "WaveActiveSum(bb)", "numbers only"),
         ("vec3", "WaveActiveBitAnd(f)", "integers only"),
         ("bool", "WaveActiveAllTrue(bb)", "one bool operand"),

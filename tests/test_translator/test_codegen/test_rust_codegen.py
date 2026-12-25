@@ -61,6 +61,7 @@ from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.refusals import RustRefusal
+from crosstl.translator.semantics import apply_rule_carrying
 from tools.coverage import rustgpu
 
 
@@ -11709,7 +11710,7 @@ def test_basic_sampled_texture_calls_map_to_rust_helpers_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -11794,7 +11795,7 @@ def test_hlsl_texture_member_helpers_map_to_rust_placeholders_and_compile(tmp_pa
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -11848,7 +11849,7 @@ def test_rust_texture_helper_diagnostics_reject_invalid_resources():
     """
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(unsupported_member)))
 
@@ -12281,7 +12282,7 @@ def test_resource_arrays_map_to_rust_arrays_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: storage image 'fixedImages' \(image2D\) has no format layout qualifier, and rust\-g",
+        match=r"resource: 'fixedWeights' \(StructuredBuffer<float>\[2\]\) is not lowered to a rust-gpu resource binding",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -12416,7 +12417,7 @@ def test_storage_image_and_buffer_helpers_map_to_rust_resources_and_compile(tmp_
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: storage image 'colorImage' \(image2D\) has no format layout qualifier, and rust\-gp",
+        match=r"resource: 'appendValues' \(AppendStructuredBuffer<uint>\) is not lowered to a rust-gpu resource binding",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -12865,7 +12866,7 @@ def test_multisample_storage_image_helpers_map_to_rust_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: storage image 'msImage' \(image2DMS\) has no format layout qualifier, and rust\-gpu",
+        match=r"'imageLoad' has no spirv-std method for these operands on a Image!\(2D, type=f32, sampled=false, multisampled\)",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -13918,7 +13919,7 @@ def test_matrix_intrinsics_infer_rust_value_types_and_smoke_compile(tmp_path):
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
-def test_rust_refuses_rectangular_matrix_parameters():
+def test_rust_refuses_rectangular_matrix_stage_inputs():
     code = """
     shader RectangularMatrix {
         fragment {
@@ -13930,7 +13931,7 @@ def test_rust_refuses_rectangular_matrix_parameters():
     }
     """
 
-    with pytest.raises(RustRefusal, match="glam has no 3x4 matrix of f32"):
+    with pytest.raises(RustLoweringRefused, match="holds as a structure of columns"):
         generate_code(parse_code(tokenize_code(code)))
 
 
@@ -14198,11 +14199,20 @@ def test_integer_bit_intrinsics_infer_result_types_and_smoke_compile(tmp_path):
     }
     """
 
+    # The generator alone writes the functions core has; the semantic passes define the others.
     with pytest.raises(
         RustLoweringRefused,
-        match="function: 'bitfieldReverse' has no rust-gpu lowering",
+        match="function: 'findLSB' has no rust-gpu lowering",
     ):
         generate_code(parse_code(tokenize_code(code)))
+    program = parse_code(tokenize_code(code))
+    apply_rule_carrying(program, "cgl", "rust")
+    generated_code = generate_code(program)
+
+    assert "u32::reverse_bits(__v.x)" in generated_code
+    assert "(u32::count_ones(scalarMask) as i32)" in generated_code
+    assert "cgl_rule_builtin_bitfieldExtract_i32_v3(signedMask" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_bit_reinterpret_intrinsics_preserve_shape_and_smoke_compile(tmp_path):
@@ -14476,7 +14486,7 @@ def test_pack_unpack_intrinsics_infer_result_types_and_smoke_compile(tmp_path):
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
-def test_double_packing_is_refused():
+def test_double_packing_is_a_bit_cast():
     code = """
     shader DoublePacking {
         fragment {
@@ -14488,10 +14498,10 @@ def test_double_packing_is_refused():
     }
     """
 
-    with pytest.raises(
-        RustLoweringRefused, match="function: 'packDouble2x32' has no rust-gpu lowering"
-    ):
-        generate_code(parse_code(tokenize_code(code)))
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+    assert (
+        "let packedDouble: f64 = __cgl_pack_double_2x32(doubleBits);" in generated_code
+    )
 
 
 def test_scalar_left_vector_arithmetic_lowers_to_lane_constructors(tmp_path):
@@ -15253,10 +15263,11 @@ def test_double_vector_and_matrix_types_emit_rust_names(tmp_path):
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    with pytest.raises(
-        RustRefusal, match=r"glam has no 3x4 matrix of f32 \(Mat3x4<f32>\)"
-    ):
-        generate_code(ast)
+    generated_code = generate_code(ast)
+    assert "affine: Mat3x4" in generated_code
+    assert "jacobian: DMat4x3" in generated_code
+    assert "pub struct DMat4x3" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_matrix_constructors_flatten_vector_args_once(tmp_path):
@@ -15346,10 +15357,9 @@ def test_inferred_matrix_constructor_bindings_use_matrix_types(tmp_path):
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    with pytest.raises(
-        RustRefusal, match=r"glam has no 3x4 matrix of f32 \(Mat3x4<f32>\)"
-    ):
-        generate_code(ast)
+    generated_code = generate_code(ast)
+    assert "let affine: Mat3x4 = Mat3x4::from_cols_array(" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_inferred_matrix_binary_bindings_prefer_matrix_operands(tmp_path):
@@ -15477,30 +15487,36 @@ def test_mixed_vector_and_matrix_scalar_binary_operands_cast_to_components():
         in generated_code
     )
     assert (
-        "let inferredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + precise);"
+        "let inferredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + DMat2::from_cols_array(&[precise; 4]));"
         in generated_code
     )
     assert (
-        "let inferredMatReverse: DMat2 = (precise + DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]));"
+        "let inferredMatReverse: DMat2 = (DMat2::from_cols_array(&[precise; 4]) + DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]));"
         in generated_code
     )
     assert (
-        "let declaredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + precise);"
+        "let declaredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + DMat2::from_cols_array(&[precise; 4]));"
         in generated_code
     )
-    assert "let indexedMat: Mat2 = (transform + (index as f32));" in generated_code
+    assert (
+        "let indexedMat: Mat2 = (transform + Mat2::from_cols_array(&[(index as f32); 4]));"
+        in generated_code
+    )
     assert (
         "let sameVec: Vec2 = Vec2::new((amount.x + weight), (amount.y + weight));"
         in generated_code
     )
-    assert "let sameMat: DMat2 = (preciseInput + precise);" in generated_code
+    assert (
+        "let sameMat: DMat2 = (preciseInput + DMat2::from_cols_array(&[precise; 4]));"
+        in generated_code
+    )
     assert "(pixel + weight)" not in generated_code
     assert "(transform + precise)" not in generated_code
     assert "{ let __cgl_vec_arg_" not in generated_code
     assert "{ let __cgl_mat_arg_" not in generated_code
 
 
-def test_matrix_vector_binary_operands_promote_components_and_result_size():
+def test_matrix_vector_binary_operands_promote_components_and_result_size(tmp_path):
     code = """
     void probe(
         mat2 transform,
@@ -15515,10 +15531,10 @@ def test_matrix_vector_binary_operands_promote_components_and_result_size():
         let inferredMatVec = transform * preciseAmount;
         let inferredMatVecReverseComponents = preciseTransform * amount;
         let inferredMatIntVec = transform * pixel;
-        dvec2 declaredMatVec = transform * amount;
+        dvec2 declaredMatVec = dvec2(transform * amount);
         let inferredVecMat = preciseAmount * transform;
         let inferredVecMatReverseComponents = amount * preciseTransform;
-        dvec2 declaredVecMat = amount * transform;
+        dvec2 declaredVecMat = dvec2(amount * transform);
         let rectMatVec = affine * uv;
         let rectVecMat = normal * affine;
     }
@@ -15526,10 +15542,10 @@ def test_matrix_vector_binary_operands_promote_components_and_result_size():
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    with pytest.raises(
-        RustRefusal, match=r"glam has no 2x3 matrix of f32 \(Mat2x3<f32>\)"
-    ):
-        generate_code(ast)
+    generated_code = generate_code(ast)
+    assert "let rectMatVec: Vec3 = (affine * uv);" in generated_code
+    assert "let rectVecMat: Vec2 = ((affine).transpose() * normal);" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_vector_comparison_binary_operands_emit_boolean_lanes(tmp_path):
@@ -17268,8 +17284,8 @@ def test_array_literals_emit_rust_array_initializers():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert ("static GLOBAL_WEIGHTS: [f32; 4] = [1.0, 2.0, 0.0, 0.0];") in generated_code
-    assert "static GLOBAL_WEIGHTS: [f32; 4] = [1.0, 2.0, Default" not in generated_code
+    assert ("const GLOBAL_WEIGHTS: [f32; 4] = [1.0, 2.0, 0.0, 0.0];") in generated_code
+    assert "const GLOBAL_WEIGHTS: [f32; 4] = [1.0, 2.0, Default" not in generated_code
     assert "let values: [f32; 4] = [1.0, 2.0, 3.0, 4.0];" in generated_code
     assert (
         "return [1.0, 2.0, Default::default(), Default::default()];"
@@ -19519,15 +19535,14 @@ def test_rust_hlsl_matrix_alias_constructors_compile(tmp_path):
             half3x2 halfBasis = half3x2(1.0);
             min16float3x2 minBasis = min16float3x2(1.0);
             float16_t3x2 explicitBasis = float16_t3x2(1.0);
-            return basis.c0 + halfBasis.c0 + minBasis.c0 + explicitBasis.c0;
+            return basis[0] + halfBasis[0] + minBasis[0] + explicitBasis[0];
         }
     }
     """
 
-    with pytest.raises(
-        RustRefusal, match=r"glam has no 2x3 matrix of f32 \(Mat2x3<f32>\)"
-    ):
-        generate_code(parse_code(tokenize_code(code)))
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+    assert "basis: Mat2x3" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_rust_stage_local_function_captures_entry_params(tmp_path):
@@ -20059,11 +20074,15 @@ def test_rust_memory_barrier_variants_emit_sync_intrinsics():
         }
     }
     """
-    with pytest.raises(
-        RustLoweringRefused,
-        match="function: 'memoryBarrierImage' has no rust-gpu lowering",
-    ):
-        generate_code(parse_code(tokenize_code(code)))
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    # memoryBarrierImage is OpMemoryBarrier(Device, AcquireRelease | ImageMemory), as the SPIR-V output writes it.
+    assert (
+        "spirv_std::arch::memory_barrier::<{ spirv_std::memory::Scope::Device as u32 }, "
+        "{ spirv_std::memory::Semantics::ACQUIRE_RELEASE.bits() "
+        "| spirv_std::memory::Semantics::IMAGE_MEMORY.bits() }>();" in generated_code
+    )
+    assert "memoryBarrierImage" not in generated_code
 
 
 def test_rust_user_defined_synchronization_names_are_not_lowered():
@@ -20114,11 +20133,9 @@ def test_rust_synchronization_helper_contract_compiles(tmp_path):
     }
     """
 
-    with pytest.raises(
-        RustLoweringRefused,
-        match="function: 'memoryBarrierImage' has no rust-gpu lowering",
-    ):
-        generate_code(parse_code(tokenize_code(code)))
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+    assert "memoryBarrierImage" not in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_multiple_wave_ops_in_one_function():
@@ -20238,32 +20255,6 @@ def test_rust_turbofish_spells_nested_and_several_type_arguments(tmp_path):
     assert "return second::<f32, i32>(x, i);" in generated
     assert "ivec2" not in generated.split("// Compute Shader")[0].replace("IVec2", "")
     assert_generated_rust_smoke_compiles(generated, tmp_path)
-
-
-def test_shader_clock_builtins_are_refused_for_rust():
-    source_code = """
-    shader Clock {
-        compute {
-            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
-            buffer uint64_t* out_buf;
-            buffer uvec2* pair_buf;
-            void main() {
-                out_buf[0] = clockARB() + clockRealtimeEXT();
-                pair_buf[0] = clock2x32ARB() + clockRealtime2x32EXT();
-            }
-        }
-    }
-"""
-    with pytest.raises(RustLoweringRefused) as refused:
-        generate_code(parse_code(tokenize_code(source_code)))
-    for name in (
-        "clockARB",
-        "clock2x32ARB",
-        "clockRealtimeEXT",
-        "clockRealtime2x32EXT",
-    ):
-        assert name in str(refused.value)
-    assert "shader clock builtin" in str(refused.value)
 
 
 def test_user_function_named_like_a_shader_clock_is_kept_for_rust():

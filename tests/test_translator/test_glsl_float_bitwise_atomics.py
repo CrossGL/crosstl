@@ -16,9 +16,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.glsl_float_atomic_storage import (
-    OpenGLFloatAtomicStorageError,
-)
 from crosstl.translator.diagnostics import TranslationDiagnostic
 
 GLSLANG = shutil.which("glslangValidator")
@@ -113,16 +110,25 @@ def test_compare_store_of_a_structure_member_discards_the_previous_value(tmp_pat
 
 
 # Metal output compares the bits through atomic_uint: tests/test_translator/test_metal_float_bitwise_atomics.py.
+# SPIR-V and WGSL store the floats as words: tests/test_translator/test_float_bit_atomics.py.
 # CUDA and HIP run it on the int atomicCAS: tests/test_translator/test_cuda_hip_metal_builtins.py.
-@pytest.mark.parametrize("backend", ["vulkan", "rust"])
+@pytest.mark.parametrize("backend", ["rust"])
 def test_targets_without_float_compare_exchange_refuse_it(tmp_path, backend):
     with pytest.raises(TranslationDiagnostic, match="atomicCompSwap"):
         _translate(tmp_path, COMPARE_EXCHANGE, backend)
 
 
-def test_a_group_shared_destination_is_refused(tmp_path):
-    with pytest.raises(OpenGLFloatAtomicStorageError):
-        _translate(tmp_path, GROUP_SHARED, "opengl")
+def test_a_group_shared_destination_is_stored_as_words(tmp_path):
+    glsl = _translate(tmp_path, GROUP_SHARED, "opengl")
+    flat = _collapsed(glsl)
+    assert "shared uint shared_value;" in flat
+    assert "shared_value = floatBitsToUint(1.0);" in flat
+    assert re.search(
+        r"uint \w+ = atomicCompSwap\(shared_value, floatBitsToUint\(\w+\), floatBitsToUint\(\w+\)\); "
+        r"return uintBitsToFloat\(\w+\);",
+        flat,
+    )
+    _glslang(tmp_path, glsl)
 
 
 def test_hlsl_output_keeps_the_bitwise_call(tmp_path):

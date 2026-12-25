@@ -24,6 +24,7 @@ from .enum_utils import (
 )
 from .slang_declaration_modifiers import slang_precise_prefix
 from .slang_rasterizer_order import slang_rasterizer_ordered_type
+from .slang_scalar_buffers import slang_scalar_buffer_type
 from .slang_specialization_constants import plan_slang_specialization_constants
 
 
@@ -172,7 +173,11 @@ class SlangDeclarationsMixin:
             return f"var {name}"
         mapped_type = self.map_resource_type_with_format(type_name, node)
         # Only the declaration names the rasterizer-ordered view; its accesses are those of the RW type.
-        declared_type = slang_rasterizer_ordered_type(self, mapped_type, node)
+        declared_type = self.slang_storage_array_elements.wrapped_resource_type(
+            slang_scalar_buffer_type(
+                slang_rasterizer_ordered_type(self, mapped_type, node), node
+            )
+        )
         if self.slang_needs_fixed_unsized_value_array(mapped_type) and (
             getattr(node, "initial_value", None) is None
         ):

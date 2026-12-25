@@ -144,6 +144,17 @@ def execute_metal(job):
         if buffer is None:
             raise RuntimeError("Metal buffer allocation failed")
         buffers.append((binding, buffer, filename))
+    sizes = []
+    for record in job.get("sizes", ()):
+        # The number of units the bound buffer holds, as the artifact's size buffer declares them.
+        measured = next(b for slot, b, _ in buffers if slot == record["of"])
+        data = struct.pack("<I", measured.length() // record["unit"])
+        buffer = device.newBufferWithBytes_length_options_(
+            data, len(data), Metal.MTLResourceStorageModeShared
+        )
+        if buffer is None:
+            raise RuntimeError("Metal size buffer allocation failed")
+        sizes.append((record["slot"], buffer))
     block, data = _constants(job, "uniform")
     constants = None
     if block is not None:
@@ -157,6 +168,8 @@ def execute_metal(job):
     encoder.setComputePipelineState_(pipeline)
     for binding, buffer, _ in buffers:
         encoder.setBuffer_offset_atIndex_(buffer, 0, binding)
+    for slot, buffer in sizes:
+        encoder.setBuffer_offset_atIndex_(buffer, 0, slot)
     if constants is not None:
         encoder.setBuffer_offset_atIndex_(constants, 0, block["slot"])
     # Held until the command buffer completes.
@@ -238,8 +251,22 @@ def execute_vulkan(job):
     if block is not None and block["kind"] == "push":
         args.append(f"push:{directory / CONSTANTS}")
     elif block is not None:
-        args.append(f"{block['slot']}:uniform:{directory / CONSTANTS}")
-    result = run(args, timeout=job.get("timeout", VULKAN_TIMEOUT))
+        # vkrun reads ``B`` as set 0 binding B and ``S.B`` as set S binding B.
+        slot = (
+            f"{block['set']}.{block['slot']}"
+            if block.get("set")
+            else f"{block['slot']}"
+        )
+        args.append(f"{slot}:uniform:{directory / CONSTANTS}")
+    if job.get("resources"):
+        from . import vulkan_resources
+
+        # The images, samplers and texel buffers :mod:`.vulkan_resources` describes.
+        args.append(f"res:{vulkan_resources.manifest(job['resources'], directory)}")
+    # lavapipe runs the workgroups in index order without worker threads, so image atomics do not depend on
+    # scheduling (:mod:`.vulkan_resources`).
+    env = {**os.environ, "LP_NUM_THREADS": "0"} if job.get("ordered") else None
+    result = run(args, timeout=job.get("timeout", VULKAN_TIMEOUT), env=env)
     if result.status == "timeout":
         raise ExecutionTimeout(f"vkrun exceeded {job.get('timeout', VULKAN_TIMEOUT)} s")
     if re.match(r"error (vkCreateShaderModule|vkCreateComputePipelines)", result.log):

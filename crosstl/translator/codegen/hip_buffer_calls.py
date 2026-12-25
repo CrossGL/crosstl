@@ -7,7 +7,9 @@ from ..ast import (
     PointerAccessNode,
     UnaryOpNode,
 )
+from .cuda_hip_pointer_buffers import pointer_buffer_call
 from .cuda_metal_builtins import float_compare_swap, wide_atomic_pointer
+from .cuda_volatile_atomics import nonvolatile_atomic_pointer
 
 # The system-scoped atomics HIP does not declare, and the helper that performs each.
 HIP_SYSTEM_WRAPPING_ATOMICS = {
@@ -33,6 +35,10 @@ class HipBufferCallMixin:
         )
         if byte_address_call is not None:
             return byte_address_call
+
+        pointer_call = pointer_buffer_call(self, func_name, raw_args)
+        if pointer_call is not None:
+            return pointer_call
 
         member_call = self.structured_buffer_member_call(function_expr)
         if member_call is not None:
@@ -516,9 +522,13 @@ class HipBufferCallMixin:
             target_pointer = target_code
         else:
             target_pointer = f"&{target_code}"
+        target_spelling = self.map_type(self.type_name_string(atomic_type))
+        target_pointer = nonvolatile_atomic_pointer(
+            self, target_expr, target_pointer, target_spelling
+        )
         target_pointer = wide_atomic_pointer(
             target_pointer,
-            self.map_type(self.type_name_string(atomic_type)),
+            target_spelling,
             scalar_kind,
         )
         value_args = ", ".join(args[1:])

@@ -1,0 +1,687 @@
+"""Local variables read and written as another type through a pointer cast, written on their own scalars.
+
+C kernels take the bits of a value apart through its address: ``*(int*)&f``, ``((float*)&v)[1]``, ``*(Pair*)&words``.
+Most targets have no pointer to a local variable, or none that changes its type. :func:`lower_private_views` writes
+each access as the scalars it covers:
+
+.. code-block:: c
+
+    int i = *(int*)&f;            int i = asint(f);
+    ((float*)&v)[1] = 2.0;        v[1] = 2.0;
+    Pair p = *(Pair*)&words;      Pair p = cgl_view_load_Pair_from_ivec2(words);
+    *(Pair*)&words = p;           cgl_view_store_Pair_to_ivec2(words, p);
+
+- Types are laid out by the rules of the source language, and an access has to stay inside the variable.
+- An index that is not a constant selects a word of a variable that is a vector or an array of 32-bit scalars.
+- A pointer local (``int* p = (int*)&f;``) that is only dereferenced and never moved is the variable it points into.
+
+Other uses, such as a cast pointer that a function receives, stay as they are for the passes and generators after this
+one. So does a ``double`` read from or written as words where the target has no ``packDouble2x32``.
+"""
+
+from __future__ import annotations
+
+import copy
+from types import SimpleNamespace
+from typing import NamedTuple
+
+from .. import ast as A
+from .hub_types import iter_functions
+from .memory_places import literal_int, pointee_type
+from .memory_views import (
+    _COMPONENTS,
+    _FROM_UINT,
+    ViewWords,
+    _scalar_of,
+    _ViewError,
+    converted,
+    layout_rules,
+    packs_vectors,
+    spelling,
+)
+from .rewrite import call, child_slot_list, get_child, is_pure, set_child
+from .scoped_walk import ScopedWalker
+from .structured_layouts import _layout, _parse_helpers
+
+__all__ = ["lower_private_views"]
+
+_SHARED = frozenset(
+    {"threadgroup", "workgroup", "groupshared", "shared", "static", "device", "buffer"}
+)
+
+
+# CUDA and HIP output cast the pointer itself, and CrossGL keeps the cast. So does Metal output for a Metal program,
+# whose casts name the address space.
+_NATIVE_POINTERS = frozenset({"", "cgl", "crossgl", "cuda", "hip"})
+# These targets take the two words of a ``double``.
+_DOUBLE_WORDS = frozenset(
+    {"directx", "hlsl", "opengl", "glsl", "slang", "spirv", "vulkan"}
+)
+
+
+class _Scalar(NamedTuple):
+    kind: str
+    bits: int
+    offset: int
+    text: str
+
+    @property
+    def end(self):
+        return self.offset + self.bits // 8
+
+
+class _Memory(NamedTuple):
+    """The bytes of the local variable ``name`` from ``offset`` on; ``index`` is a sum of ``(factor, node)``."""
+
+    name: str
+    type: object
+    offset: int
+    index: tuple = ()
+
+    def moved(self, node, stride):
+        value = _integer(node)
+        if value is None:
+            return self._replace(index=(*self.index, (stride, node)))
+        return self._replace(offset=self.offset + value * stride)
+
+
+class _Pointer(NamedTuple):
+    memory: _Memory
+    pointee: object
+    cast: bool  # Whether the pointee is not the type of the memory there.
+
+
+class _Layouts(ViewWords):
+    """The scalars of values, and the helper functions that copy one type's bytes into another's."""
+
+    def __init__(self, program, rules, packed, doubles):
+        super().__init__(program, rules, packed)
+        self.doubles = doubles
+        self.names = {f.name for f in iter_functions(program)}
+
+    def size(self, shape):
+        return _layout(shape, self.rules)[0]
+
+    def scalars(self, shape, text):
+        return [
+            _Scalar(kind, 8 if kind == "b" else bits, offset, value)
+            for kind, bits, offset, value in self._scalars(shape, 0, text)
+        ]
+
+    def _check(self, shape):
+        if not _is_double(shape):
+            super()._check(shape)
+
+    def _scalars(self, shape, offset, value):
+        if _is_double(shape) and not self.doubles:
+            raise _ViewError("a double")
+        return super()._scalars(shape, offset, value)
+
+    def _word_of(self, memory, offset):
+        """The ``uint`` text of the four bytes at ``offset`` of the scalars ``memory``."""
+        parts = []
+        for scalar in memory:
+            if scalar.end <= offset or scalar.offset >= offset + 4:
+                continue
+            if scalar.bits == 32 and scalar.offset == offset:
+                return _bits_text(scalar)
+            if scalar.bits == 64 and (offset - scalar.offset) % 4 == 0:
+                high = offset != scalar.offset
+                if scalar.kind == "f":
+                    return f"unpackDouble2x32({scalar.text}).{'y' if high else 'x'}"
+                wide = f"uint64({scalar.text})"
+                return f"uint({wide} >> 32)" if high else f"uint({wide})"
+            if scalar.offset < offset or scalar.end > offset + 4:
+                raise _ViewError("a value across two words")
+            shift = 8 * (scalar.offset - offset)
+            text = _bits_text(scalar)
+            parts.append(f"({text} << {shift}u)" if shift else text)
+        return f"({' | '.join(parts)})" if parts else "0u"
+
+    def load(self, memory_shape, shape, offset):
+        """The function that reads ``shape`` at byte ``offset`` of a ``memory_shape``."""
+        memory = self.scalars(memory_shape, "memory")
+        exact = {(s.kind, s.bits, s.offset): s.text for s in memory}
+        wanted = self.scalars(shape, "loaded")
+
+        def value(scalar):
+            start = scalar.offset + offset
+            found = exact.get((scalar.kind, scalar.bits, start))
+            if found is not None:
+                return found
+            word = start // 4 * 4
+            if scalar.bits == 64:
+                low, high = (self._word_of(memory, start + step) for step in (0, 4))
+                if scalar.kind == "f":
+                    return f"packDouble2x32(uvec2({low}, {high}))"
+                joined = f"(uint64({low}) | (uint64({high}) << 32))"
+                return joined if scalar.kind == "u" else f"int64({joined})"
+            text = self._word_of(memory, word)
+            if scalar.bits == 32:
+                if start % 4:
+                    raise _ViewError("a value across two words")
+                return _from_bits(scalar.kind, text)
+            return _narrow(scalar, text, 8 * (start - word))
+
+        body = " ".join(f"{s.text} = {value(s)};" for s in wanted)
+        name = self._name("load", shape, "from", memory_shape, offset)
+        return self._declare(
+            name,
+            f"{_spelling(shape)} {name}({_declaration(memory_shape, 'memory')}) "
+            f"{{ {_spelling(shape)} loaded; {body} return loaded; }}",
+        )
+
+    def store(self, memory_shape, shape, offset):
+        """The function that writes a ``shape`` at byte ``offset`` of a ``memory_shape``."""
+        written = [
+            s._replace(offset=s.offset + offset) for s in self.scalars(shape, "value")
+        ]
+        lines = []
+        for scalar in self.scalars(memory_shape, "memory"):
+            covering = [
+                w for w in written if w.end > scalar.offset and w.offset < scalar.end
+            ]
+            if not covering:
+                continue
+            first = covering[0]
+            if first[:3] == scalar[:3]:
+                lines.append(f"{scalar.text} = {first.text};")
+                continue
+            lines.append(f"{scalar.text} = {self._merged(scalar, covering)};")
+        name = self._name("store", shape, "to", memory_shape, offset)
+        return self._declare(
+            name,
+            f"void {name}(inout {_declaration(memory_shape, 'memory')}, {_spelling(shape)} value) "
+            f"{{ {' '.join(lines)} }}",
+        )
+
+    def _merged(self, scalar, written):
+        """The new value of ``scalar``, whose bytes the scalars ``written`` cover in whole or in part."""
+        if scalar.bits == 64:
+            if {w.bits for w in written} != {32}:
+                raise _ViewError("a part of a 64-bit value")
+            words = [
+                self._word_of([scalar, *written][::-1], scalar.offset + step)
+                for step in (0, 4)
+            ]
+            if scalar.kind == "f":
+                return f"packDouble2x32(uvec2({words[0]}, {words[1]}))"
+            joined = f"(uint64({words[0]}) | (uint64({words[1]}) << 32))"
+            return joined if scalar.kind == "u" else f"int64({joined})"
+        word = scalar.offset // 4 * 4
+        if len(written) == 1 and written[0].offset <= scalar.offset:
+            part = written[0]
+            if part.bits == 64 or part.end < scalar.end:
+                text = self._word_of(written, scalar.offset)
+                if part.bits != 64:
+                    raise _ViewError("a value across two others")
+            else:
+                text = self._word_of(written, word)
+            if scalar.bits == 32:
+                return _from_bits(scalar.kind, text)
+            return _narrow(scalar, text, 8 * (scalar.offset - word))
+        if scalar.bits != 32:
+            raise _ViewError("a value across two others")
+        mask = sum(
+            ((1 << w.bits) - 1) << (8 * (w.offset - scalar.offset)) for w in written
+        )
+        text = self._word_of(written, scalar.offset)
+        if mask != 0xFFFFFFFF:
+            text = f"(({_bits_text(scalar)} & {0xFFFFFFFF ^ mask}u) | {text})"
+        return _from_bits(scalar.kind, text)
+
+    def _name(self, action, shape, joint, memory_shape, offset):
+        at = f"_at_{offset}" if offset else ""
+        return f"cgl_view_{action}_{_spelling(shape)}_{joint}_{_key(memory_shape)}{at}"
+
+    def _declare(self, name, text):
+        if name not in self.helpers:
+            if name in self.names:
+                raise _ViewError(f"the program declares {name}")
+            self.helpers[name] = (name, text)
+        return name
+
+
+def _is_double(shape):
+    return shape.form == "opaque" and shape.opaque[:2] == ("f", 64)
+
+
+def _spelling(shape):
+    if _is_double(shape) and not shape.opaque[3]:
+        return "double" if shape.opaque[2] == 1 else f"dvec{shape.opaque[2]}"
+    return spelling(shape)
+
+
+def _key(shape):
+    if shape.form == "array":
+        return f"{_key(shape.element)}_{shape.count}"
+    return _spelling(shape)
+
+
+def _declaration(shape, name):
+    counts = ""
+    while shape.form == "array":
+        counts, shape = f"{counts}[{shape.count}]", shape.element
+    return f"{_spelling(shape)} {name}{counts}"
+
+
+def _bits_text(scalar):
+    """The bits of ``scalar``, in the low bits of a ``uint``."""
+    kind, bits, text = scalar.kind, scalar.bits, scalar.text
+    if kind == "b":
+        return f"uint({text})"
+    if bits == 32:
+        return {"f": "asuint({})", "i": "uint({})", "u": "{}"}[kind].format(text)
+    if kind == "f":
+        return f"(packHalf2x16(vec2(float({text}), 0.0)) & 65535u)"
+    return f"(uint({text}) & {(1 << bits) - 1}u)"
+
+
+def _from_bits(kind, text):
+    return text if kind == "u" else f"{_FROM_UINT[kind]}({text})"
+
+
+def _narrow(scalar, word, shift):
+    """The 8- or 16-bit ``scalar`` at bit ``shift`` of the ``uint`` text ``word``."""
+    if scalar.bits + shift > 32:
+        raise _ViewError("a value across two words")
+    kind, bits = scalar.kind, scalar.bits
+    name = f"{'u' if kind == 'u' else ''}int{bits}"
+    if kind == "i":
+        return f"{name}(int({word} << {32 - bits - shift}u) >> {32 - bits})"
+    part = f"(({word} >> {shift}u) & {(1 << bits) - 1}u)"
+    if kind == "b":
+        return f"({part} != 0u)"
+    if kind == "f":
+        return f"float16(unpackHalf2x16({part}).x)"
+    return f"{name}({part})"
+
+
+def _integer(node):
+    if isinstance(node, A.UnaryOpNode) and node.operator == "-":
+        value = _integer(node.operand)
+        return None if value is None else -value
+    return literal_int(node)
+
+
+class _Views(ScopedWalker):
+    def __init__(self, program, layouts):
+        super().__init__(program)
+        self.layouts = layouts
+        self.locals = set()
+        self.pointers = {}
+
+    def run(self, function, stage):
+        if function.body is None:
+            # A declaration without a definition, such as a kernel that only instantiates a template.
+            return
+        self.locals = _private_names(function)
+        self.pointers = {}
+        self.function = function
+        if not self.locals or not _has_casts(function):
+            return
+        self.kept = set()
+        original = copy.deepcopy(function.body)
+        while True:
+            super().run(function, stage)
+            left = {
+                node.name
+                for node in _nodes(function.body)
+                if isinstance(node, A.IdentifierNode) and node.name in self.pointers
+            }
+            if not left:
+                return
+            # An access through these pointers has no form on the variable, so none of theirs is rewritten.
+            self.kept |= left
+            self.pointers = {}
+            function.body = copy.deepcopy(original)
+
+    def _walk(self, node):
+        if node is None or isinstance(node, (A.FunctionNode, A.StructNode)):
+            return
+        scoped = isinstance(node, (A.BlockNode, A.ForNode))
+        if scoped:
+            self.scope.push()
+        for field, key in child_slot_list(node):
+            child = get_child(node, field, key)
+            replacement = self._lowered(child)
+            if replacement is not None:
+                replacement.source_location = getattr(child, "source_location", None)
+                set_child(node, field, key, replacement)
+                child = replacement
+            self._walk(child)
+        if isinstance(node, A.VariableNode):
+            self.scope.declare(node.name, node.var_type)
+            self._note_pointer(node)
+        if isinstance(node, A.BlockNode):
+            node.statements = [
+                s
+                for s in node.statements
+                if not (isinstance(s, A.VariableNode) and s.name in self.pointers)
+            ]
+        if scoped:
+            self.scope.pop()
+
+    # Pointers -----------------------------------------------------------------------------------------------------
+
+    def _note_pointer(self, node):
+        """Remember the pointer local ``node`` when every use of it can be written on the variable it points into."""
+        pointee = pointee_type(node, "var_type")
+        if pointee is None or node.initial_value is None:
+            return
+        try:
+            pointer = self._pointer(node.initial_value)
+        except _ViewError:
+            return
+        if (
+            pointer is None
+            or node.name in self.kept
+            or not pointer.cast
+            or pointer.memory.index
+            or not _only_dereferenced(self.function, node.name)
+        ):
+            return
+        self.pointers[node.name] = pointer._replace(pointee=pointee)
+
+    def _pointer(self, node):
+        """The :class:`_Pointer` that the pointer expression ``node`` is, or ``None``."""
+        if isinstance(node, A.PointerReinterpretNode):
+            source = self._pointer(node.expression)
+            pointee = getattr(node.target_type, "pointee_type", None)
+            if source is None or pointee is None:
+                return None
+            return _Pointer(source.memory, pointee, True)
+        if isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            place = self._place(node.operand)
+            return place and _Pointer(*place)
+        if isinstance(node, A.IdentifierNode) and node.name in self.pointers:
+            return self.pointers[node.name]
+        if isinstance(node, A.BinaryOpNode) and node.operator in ("+", "-"):
+            pointer = self._pointer(node.left)
+            if pointer is None:
+                return None
+            index = node.right
+            if node.operator == "-":
+                index = A.UnaryOpNode("-", index)
+            return pointer._replace(
+                memory=pointer.memory.moved(index, self._stride(pointer.pointee))
+            )
+        place = self._place(node)
+        if place is not None and isinstance(place[1], A.ArrayType):
+            return _Pointer(place[0], place[1].element_type, place[2])
+        return None
+
+    def _stride(self, value_type):
+        return self.layouts.stride(self.layouts.shape(value_type))
+
+    def _place(self, node):
+        """``(memory, type, cast)`` of the part of a local variable that the lvalue ``node`` names, or ``None``."""
+        if isinstance(node, A.IdentifierNode):
+            declared = self.scope.node_type(node)
+            if node.name not in self.locals or declared is None:
+                return None
+            if isinstance(declared, A.ReferenceType) or pointee_type(
+                SimpleNamespace(type=declared), "type"
+            ):
+                return None
+            return _Memory(node.name, declared, 0), declared, False
+        if isinstance(node, A.UnaryOpNode) and node.operator == "*":
+            pointer = self._pointer(node.operand)
+            return pointer and tuple(pointer)
+        if isinstance(node, A.PointerAccessNode):
+            pointer = self._pointer(node.pointer_expr)
+            return pointer and self._member(*pointer, node.member)
+        if isinstance(node, A.MemberAccessNode):
+            place = self._place(node.object_expr)
+            return place and self._member(*place, node.member)
+        if isinstance(node, A.SwizzleNode):
+            place = self._place(node.vector_expr)
+            return place and self._member(*place, node.components)
+        if isinstance(node, A.ArrayAccessNode):
+            pointer = self._pointer(node.array_expr)
+            if pointer is not None:
+                stride = self._stride(pointer.pointee)
+                return (
+                    pointer.memory.moved(node.index_expr, stride),
+                    pointer.pointee,
+                    pointer.cast,
+                )
+            place = self._place(node.array_expr)
+            if place is None:
+                return None
+            memory, value_type, cast = place
+            part, stride, _count = self.layouts._parts(self.layouts.shape(value_type))
+            return memory.moved(node.index_expr, stride), _type(part), cast
+        return None
+
+    def _member(self, memory, value_type, cast, member):
+        shape = self.layouts.shape(value_type)
+        if shape.form == "struct":
+            for (name, _part, offset), declared in zip(
+                self.layouts.members(shape), self._member_types(shape.name)
+            ):
+                if name == member:
+                    return (
+                        memory._replace(offset=memory.offset + offset),
+                        declared,
+                        cast,
+                    )
+            return None
+        if len(member) != 1 or member not in _COMPONENTS:
+            return None
+        part, stride, count = self.layouts._parts(shape)
+        lane = _COMPONENTS[member]
+        if lane >= count:
+            return None
+        return memory._replace(offset=memory.offset + lane * stride), _type(part), cast
+
+    def _member_types(self, name):
+        return [m.member_type for m in self.layouts.shapes.structs[name].members]
+
+    # Accesses -----------------------------------------------------------------------------------------------------
+
+    def _lowered(self, node):
+        """What to write for ``node``, or ``None`` to keep it."""
+        try:
+            if isinstance(node, A.AssignmentNode):
+                return self._stored(node)
+            if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
+                place = self._cast_place(node.operand)
+                if place is not None:
+                    raise _ViewError("a step of a view")
+            place = self._cast_place(node)
+            return None if place is None else self._loaded(*place)
+        except _ViewError:
+            return None
+
+    def _cast_place(self, node):
+        if not isinstance(
+            node,
+            (
+                A.UnaryOpNode,
+                A.PointerAccessNode,
+                A.MemberAccessNode,
+                A.ArrayAccessNode,
+                A.SwizzleNode,
+            ),
+        ):
+            return None
+        place = self._place(node)
+        if place is None or not place[2]:
+            return None
+        return place[:2]
+
+    def _scalar_at(self, memory, shape):
+        """The scalar of the variable at ``memory`` as ``(kind, expression)`` when it has the size of ``shape``."""
+        if shape.form != "scalar" or shape.kind not in "fiu":
+            return None
+        whole = self.layouts.shape(memory.type)
+        if memory.index:
+            return self._word_at(memory, whole)
+        for scalar in self.layouts.scalars(whole, memory.name):
+            if scalar.offset == memory.offset and scalar.bits == 32:
+                return scalar.kind, _expression(scalar.text)
+        return None
+
+    def _word_at(self, memory, whole):
+        """The word of a vector or an array of 32-bit scalars that an index which is not constant selects."""
+        element = whole.element if whole.form == "array" else whole
+        kind, bits = _scalar_of(element) if element.form != "struct" else ("", 0)
+        if whole.form == "array" and element.form != "scalar":
+            raise _ViewError("an index into an array of vectors")
+        if bits != 32 or kind == "b" or element.form not in ("scalar", "vector"):
+            raise _ViewError("an index into a value of several types")
+        if memory.offset % 4 or any(f % 4 for f, _node in memory.index):
+            raise _ViewError("an index of a part of a word")
+        terms = [_scaled(node, factor // 4) for factor, node in memory.index]
+        if memory.offset:
+            terms.append(_int(memory.offset // 4))
+        index = terms[0]
+        for term in terms[1:]:
+            index = A.BinaryOpNode(index, "+", term)
+        return kind, A.ArrayAccessNode(A.IdentifierNode(memory.name), index)
+
+    def _check(self, memory, shape):
+        whole = self.layouts.shape(memory.type)
+        if memory.index:
+            raise _ViewError("an index that is not constant")
+        if memory.offset < 0 or memory.offset + self.layouts.size(
+            shape
+        ) > self.layouts.size(whole):
+            raise _ViewError("an access outside the variable")
+        if shape.form == "array":
+            raise _ViewError("an array value")
+        return whole
+
+    def _loaded(self, memory, value_type):
+        shape = self.layouts.shape(value_type)
+        found = self._scalar_at(memory, shape)
+        if found is not None:
+            return converted(shape.kind, *found)
+        whole = self._check(memory, shape)
+        name = self.layouts.load(whole, shape, memory.offset)
+        return call(name, [A.IdentifierNode(memory.name)])
+
+    def _stored(self, node):
+        place = self._cast_place(node.target)
+        if place is None:
+            return None
+        memory, value_type = place
+        shape, value = self.layouts.shape(value_type), node.value
+        if node.operator != "=":
+            if not all(is_pure(index) for _factor, index in memory.index):
+                raise _ViewError("an index with an effect")
+            value = A.BinaryOpNode(
+                self._loaded(memory, value_type), node.operator[:-1], value
+            )
+        if shape.form == "scalar":
+            value_kind = self.scope.infer(node.value)
+            if (
+                isinstance(node.value, A.LiteralNode)
+                or value_kind is None
+                or (
+                    value_kind.kind,
+                    value_kind.bits,
+                    value_kind.lanes,
+                )
+                != (shape.kind, 32, 1)
+            ):
+                value = call(_spelling(shape), [value])
+        found = self._scalar_at(copy.deepcopy(memory), shape)
+        if found is not None:
+            kind, target = found
+            return A.AssignmentNode(target, converted(kind, shape.kind, value))
+        whole = self._check(memory, shape)
+        name = self.layouts.store(whole, shape, memory.offset)
+        return call(name, [A.IdentifierNode(memory.name), value])
+
+
+def _int(value):
+    return A.LiteralNode(value, A.PrimitiveType("int"))
+
+
+def _scaled(node, factor):
+    node = call("int", [node])
+    return node if factor == 1 else A.BinaryOpNode(node, "*", _int(factor))
+
+
+def _expression(text):
+    [function] = _parse_helpers([f"void cgl_view() {{ cgl_view_place = {text}; }}"])
+    statement = function.body.statements[0]
+    return getattr(statement, "expression", statement).value
+
+
+def _type(shape):
+    [function] = _parse_helpers([f"{_spelling(shape)} cgl_view() {{ }}"])
+    return function.return_type
+
+
+def _nodes(root):
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        yield node
+        pending.extend(get_child(node, f, k) for f, k in child_slot_list(node))
+
+
+def _has_casts(function):
+    return any(isinstance(n, A.PointerReinterpretNode) for n in _nodes(function.body))
+
+
+def _private_names(function):
+    """The names of the by-value parameters and private locals of ``function`` that it declares once."""
+    names = {}
+    for parameter in function.parameters or []:
+        private = not _SHARED & {str(q) for q in parameter.qualifiers or []}
+        names.setdefault(parameter.name, []).append(
+            private and not getattr(parameter, "attributes", None)
+        )
+    for node in _nodes(function.body) if function.body is not None else ():
+        if isinstance(node, A.VariableNode):
+            names.setdefault(node.name, []).append(
+                not _SHARED & {str(q) for q in node.qualifiers or []}
+            )
+    return {name for name, private in names.items() if private == [True]}
+
+
+def _only_dereferenced(function, name):
+    """Whether every use of the pointer local ``name`` reads or writes what it points at."""
+
+    def allowed(node, dereferenced):
+        if isinstance(node, A.IdentifierNode):
+            return node.name != name or dereferenced
+        for field, key in child_slot_list(node):
+            child = get_child(node, field, key)
+            inner = (
+                (isinstance(node, A.UnaryOpNode) and node.operator == "*")
+                or (isinstance(node, A.ArrayAccessNode) and child is node.array_expr)
+                or isinstance(node, A.PointerAccessNode)
+                or (
+                    dereferenced
+                    and isinstance(node, A.BinaryOpNode)
+                    and node.operator in ("+", "-")
+                )
+            )
+            if not allowed(child, inner):
+                return False
+        return True
+
+    return allowed(function.body, False)
+
+
+def lower_private_views(program, target, source="") -> None:
+    """Write the accesses to local variables through pointers of another type in ``program`` on their own scalars."""
+    target = str(target or "").lower()
+    if target in _NATIVE_POINTERS or target == str(source or "").lower() == "metal":
+        return
+    if not any(_has_casts(f) for f in iter_functions(program) if f.body is not None):
+        return
+    layouts = _Layouts(
+        program,
+        layout_rules(source),
+        packs_vectors(source),
+        target in _DOUBLE_WORDS,
+    )
+    _Views(program, layouts).run_program()
+    helpers = [_parse_helpers([text])[0] for _name, text in layouts.helpers.values()]
+    program.functions = [*helpers, *(program.functions or [])]

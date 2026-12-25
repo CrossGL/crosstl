@@ -47,7 +47,7 @@ def _float_literal(expr):
     if not isinstance(value, float):
         return None
     literal_type = getattr(expr, "literal_type", None)
-    if getattr(literal_type, "name", literal_type) != "float":
+    if getattr(literal_type, "name", literal_type) not in {"float", "double"}:
         return None
     return sign, expr
 
@@ -75,6 +75,13 @@ def _double_constant(expr):
     if sign and text.startswith("-"):
         return f"{text[1:]}lf"
     return f"{sign}{text}lf"
+
+
+def double_conversion_constant(generator, name, arguments):
+    """The constant that ``double(0.1)``, a conversion of one literal, is; ``None`` for any other call of ``name``."""
+    if name != "double" or name in generator.function_return_types:
+        return None
+    return _double_constant(arguments[0]) if len(arguments or []) == 1 else None
 
 
 def binary64_float_literal(generator, expr, expected_type):

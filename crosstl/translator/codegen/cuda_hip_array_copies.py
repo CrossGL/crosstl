@@ -25,10 +25,13 @@ from ..ast import (
 )
 from ..semantics.hub_types import call_name, is_pure_callee
 from ..semantics.rewrite import is_pure
+from .cuda_hip_array_returns import array_call_store, is_array_call
 
 __all__ = [
+    "array_parts",
     "generate_cpp_array_copy",
     "generate_cpp_array_initializer",
+    "struct_member_arguments",
 ]
 
 _ARRAY_TYPE = re.compile(
@@ -36,7 +39,8 @@ _ARRAY_TYPE = re.compile(
 )
 
 
-def _array_parts(type_name):
+def array_parts(type_name):
+    """``(element type, extent)`` of the spelling of an array type, or ``None``."""
     if not isinstance(type_name, str):
         return None
     match = _ARRAY_TYPE.match(type_name)
@@ -60,16 +64,19 @@ def generate_cpp_array_copy(codegen, target, value):
     should be handled by the array-constructor lowering instead.
     """
     target_type = codegen.type_name_string(codegen.expression_result_type(target))
-    if _array_parts(target_type) is None:
+    if array_parts(target_type) is None:
         return None
     if isinstance(value, ArrayLiteralNode):
         return _array_literal_assignment(codegen, target, value, target_type)
     value_type = codegen.type_name_string(codegen.expression_result_type(value))
-    if _array_parts(value_type) is None:
+    if array_parts(value_type) is None:
         return None
 
+    if is_array_call(codegen, value):
+        store = array_call_store(codegen, codegen.visit(target), value)
+        return f"{'    ' * codegen.indent_level}{store};"
     if isinstance(value, FunctionCallNode):
-        # Leave array-constructor and function-return assignments to the dedicated pass.
+        # Leave array-constructor assignments to the dedicated pass.
         return None
 
     if not (is_pure(target) and is_pure(value)):
@@ -85,13 +92,13 @@ def generate_cpp_array_copy(codegen, target, value):
 
 
 def _copy_lines(codegen, target_expr, value_expr, target_type, base_indent):
-    element_type, extent = _array_parts(target_type)
+    element_type, extent = array_parts(target_type)
     index = _fresh_array_index(codegen)
     target_access = ArrayAccessNode(target_expr, IdentifierNode(index))
     value_access = ArrayAccessNode(value_expr, IdentifierNode(index))
 
     lines = [f"{base_indent}for (int {index} = 0; {index} < {extent}; ++{index}) {{"]
-    if _array_parts(element_type) is not None:
+    if array_parts(element_type) is not None:
         lines.extend(
             _copy_lines(
                 codegen,
@@ -131,7 +138,7 @@ def _is_constant_element(expr):
 
 def _exact_literal(literal, target_type):
     """Whether ``literal`` gives every element of array ``target_type``, at every level of nesting."""
-    parts = _array_parts(target_type)
+    parts = array_parts(target_type)
     if parts is None:
         return not isinstance(literal, ArrayLiteralNode)
     element_type, extent = parts
@@ -189,11 +196,11 @@ def _fresh_array_value(codegen):
 
 
 def _literal_lines(codegen, target_expr, literal, target_type, base_indent):
-    element_type, _extent = _array_parts(target_type)
+    element_type, _extent = array_parts(target_type)
     lines = []
     for index, element in enumerate(literal.elements):
         access = ArrayAccessNode(target_expr, LiteralNode(index, PrimitiveType("int")))
-        if _array_parts(element_type) is not None:
+        if array_parts(element_type) is not None:
             lines.extend(
                 _literal_lines(codegen, access, element, element_type, base_indent)
             )
@@ -211,7 +218,12 @@ def generate_cpp_array_initializer(codegen, expr, field_type):
     function call, or its element type is not a C array.
     """
     field_type_name = codegen.type_name_string(field_type)
-    parts = _array_parts(field_type_name)
+    parts = array_parts(field_type_name)
+    if parts is not None and is_array_call(codegen, expr):
+        return codegen.refuse_lowering(
+            f"array initializer: a '{field_type_name}' member is initialized from a call; "
+            "store the call's result in a variable first"
+        )
     if (
         parts is None
         or expr is None
@@ -219,7 +231,7 @@ def generate_cpp_array_initializer(codegen, expr, field_type):
     ):
         return None
     if (
-        _array_parts(codegen.type_name_string(codegen.expression_result_type(expr)))
+        array_parts(codegen.type_name_string(codegen.expression_result_type(expr)))
         is None
     ):
         return None
@@ -239,10 +251,23 @@ def _initializer_elements(codegen, expr, parts):
     elements = []
     for index in range(extent):
         element = ArrayAccessNode(expr, LiteralNode(index, PrimitiveType("int")))
-        nested = _array_parts(element_type)
+        nested = array_parts(element_type)
         if nested is not None:
             rendered = _initializer_elements(codegen, element, nested)
         else:
             rendered = codegen.visit(element)
         elements.append(rendered)
     return "{" + ", ".join(elements) + "}"
+
+
+def struct_member_arguments(codegen, raw_args, args):
+    """``args`` with a brace list for each array: a C++ array member cannot be initialized from another array."""
+    if len(raw_args) != len(args):
+        return args
+    return [
+        generate_cpp_array_initializer(
+            codegen, raw, codegen.expression_result_type(raw) or ""
+        )
+        or text
+        for raw, text in zip(raw_args, args)
+    ]

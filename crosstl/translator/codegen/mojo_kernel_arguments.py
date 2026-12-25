@@ -25,6 +25,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MojoRefusal
+from ..semantics.sampler_states import is_fixed_sampler_declaration
 from .mojo_tables import (
     MOJO_BUILTIN_PLACEHOLDERS,
     MOJO_DTYPE_INFO,
@@ -48,6 +49,7 @@ MOJO_COMPUTED_BUILTIN_PLACEHOLDERS = {
     "local_invocation_index": f"UInt32({_LINEAR_THREAD_INDEX})",
     "subgroup_size": "UInt32(WARP_SIZE)",
     "subgroup_invocation_id": "UInt32(lane_id())",
+    "streaming_multiprocessor_id": "UInt32(sm_id())",
     "subgroup_id": f"UInt32(({_LINEAR_THREAD_INDEX}) // WARP_SIZE)",
     "num_subgroups": (
         "UInt32((block_dim.x * block_dim.y * block_dim.z + WARP_SIZE - 1) // WARP_SIZE)"
@@ -210,6 +212,7 @@ class MojoKernelArgumentMixin:
     def reset_mojo_kernel_arguments(self, ast=None):
         self.mojo_module_kernel_arguments = {}
         self.mojo_stage_kernel_arguments = {}
+        self.mojo_module_constant_names = set()
         self.reset_mojo_buffer_objects(ast)
 
     def mojo_kernel_argument_type(self, node, variable_type):
@@ -232,11 +235,18 @@ class MojoKernelArgumentMixin:
             if size in (None, ""):
                 # A storage buffer's runtime-sized array is the buffer itself: a pointer to its first element.
                 return f"{element_type}*"
-        if not qualifiers & MOJO_UNIFORM_QUALIFIERS:
-            return None
+        resource_type = self.mojo_texture_argument_type(variable_type)
+        if resource_type is not None:
+            self.register_mojo_image_format(node, variable_type)
+            return resource_type
         if self.is_resource_type_name(variable_type):
             return None
-        return variable_type
+        if qualifiers & MOJO_UNIFORM_QUALIFIERS or self.mojo_type_holds_resource(
+            variable_type
+        ):
+            # A structure of textures and samplers is passed by value, as a texture is.
+            return variable_type
+        return None
 
     def declare_mojo_kernel_argument(self, name, variable_type, stage_scope=False):
         """Record a buffer or uniform value as a kernel argument instead of a module-scope variable."""
@@ -255,7 +265,7 @@ class MojoKernelArgumentMixin:
         described = f"{name}: {self.type_name(type_name)}" if type_name else name
         raise MojoRefusal(
             f"Mojo has no global variables, so {what} declared outside a function ({described}) has no Mojo "
-            "spelling; only uniform values, storage buffers of a runtime-sized array and HLSL structured and "
+            "spelling; only uniform values, textures, samplers, storage buffers of a runtime-sized array and HLSL structured and "
             "byte-address buffers, which become kernel arguments, private variables, which become kernel locals, "
             "and constants can be declared there"
         )
@@ -265,7 +275,11 @@ class MojoKernelArgumentMixin:
             str(qualifier).lower()
             for qualifier in getattr(node, "qualifiers", []) or []
         }
-        return "const" in qualifiers or getattr(node, "is_mutable", True) is False
+        # ``constant`` is MSL's program-scope constant, read as CrossGL's.
+        return (
+            bool(qualifiers & {"const", "constant"})
+            or getattr(node, "is_mutable", True) is False
+        )
 
     def generate_module_variable_declaration(self, node, stage_scope=False):
         """Declare a module- or stage-scope variable as a kernel argument or a constant.
@@ -274,10 +288,15 @@ class MojoKernelArgumentMixin:
         global variables: a private variable of each invocation becomes a local of the kernel (mojo_private_globals),
         a GPU index input variable becomes a local of each function that reads it, and a storage block or any
         other host-visible variable raises a typed refusal. An HLSL structured or byte-address buffer becomes a
-        pointer argument (mojo_buffer_objects). Textures, images, samplers and structures holding them still keep
-        the module-scope ``var`` the generator wrote before Mojo dropped global variables (#2338).
+        pointer argument (mojo_buffer_objects). Textures, images, samplers and structures holding them are passed
+        by value: they are small descriptors that point at the texels.
         """
         name = getattr(node, "name", None)
+        if is_fixed_sampler_declaration(node):
+            self.register_variable_type(name, "sampler")
+            return (
+                f"comptime {self.mojo_identifier(name)} = {self.mojo_sampler_state()}\n"
+            )
         if isinstance(node, ArrayNode):
             array_type = self.mojo_array_kernel_argument_type(node)
             if array_type is not None:
@@ -314,18 +333,16 @@ class MojoKernelArgumentMixin:
             return comment + self.declare_mojo_kernel_argument(
                 name, argument_type, stage_scope
             )
-        if not self.mojo_type_holds_resource(variable_type):
-            if self.is_mojo_private_global(node):
-                return self.declare_mojo_private_global(
-                    node, variable_type, stage_scope
-                )
-            what = (
-                "a structure variable or storage block"
-                if self.is_struct_type_name(variable_type)
-                else "a variable"
-            )
-            self.refuse_mojo_module_variable(name, what, variable_type)
-        return self.generate_legacy_module_variable(node, variable_type, stage_scope)
+        if self.is_mojo_private_global(node) and not self.mojo_type_holds_resource(
+            variable_type
+        ):
+            return self.declare_mojo_private_global(node, variable_type, stage_scope)
+        what = (
+            "a structure variable or storage block"
+            if self.is_struct_type_name(variable_type)
+            else "a variable"
+        )
+        self.refuse_mojo_module_variable(name, what, variable_type)
 
     def mojo_type_holds_resource(self, type_name, seen=None):
         """Whether ``type_name`` is a resource, an array of resources or a structure with a resource member."""
@@ -349,32 +366,10 @@ class MojoKernelArgumentMixin:
             for field_type in fields.values()
         )
 
-    def generate_legacy_module_variable(self, node, variable_type, stage_scope):
-        """The module-scope ``var`` still written for a texture, image, sampler, HLSL buffer object or a structure
-        holding one."""
-        self.register_variable_type(node.name, variable_type)
-        resource_comment = self.generate_resource_metadata_comment(node, variable_type)
-        name = self.mojo_identifier(node.name)
-        if self.is_array_type_name(variable_type):
-            return (
-                f"{resource_comment}var {name} = "
-                f"{self.array_initial_value_for_type(variable_type)}\n"
-            )
-        if self.is_struct_type_name(variable_type):
-            return f"{resource_comment}var {name} = {self.zero_value_for_type(variable_type)}\n"
-        mapped_type = self.map_type(variable_type)
-        init_value = (
-            self.zero_value_for_type(variable_type)
-            if stage_scope
-            else self.resource_binding_initial_value(
-                node.name, mapped_type, variable_type
-            )
-        )
-        return f"{resource_comment}var {name}: {mapped_type} = {init_value}\n"
-
     def generate_module_constant_declaration(self, node, variable_type):
         """A compile-time ``comptime`` value for a constant declared outside a function."""
         self.register_variable_type(node.name, variable_type)
+        self.mojo_module_constant_names.add(node.name)
         context = f"global declaration {node.name}"
         self.validate_expression_target_shape(
             node.initial_value, variable_type, context
@@ -405,8 +400,8 @@ class MojoKernelArgumentMixin:
     def mojo_gpu_index_local(self, name, type_name, source):
         """A local holding a GPU index read from one of Mojo's index values, in the CrossGL type."""
         local_name = self.mojo_identifier(name)
-        if source == "local_invocation_index":
-            value = MOJO_COMPUTED_BUILTIN_PLACEHOLDERS["local_invocation_index"]
+        value = MOJO_COMPUTED_BUILTIN_PLACEHOLDERS.get(source)
+        if value is not None:
             scalar = self.map_type(type_name)
             return f"var {local_name}: {scalar} = {scalar}({value})"
         vector_info = self.vector_type_info(type_name)
@@ -432,6 +427,13 @@ class MojoKernelArgumentMixin:
         if not semantic:
             return None
         source = MOJO_ENTRY_SEMANTIC_SOURCES.get(self.normalized_semantic_key(semantic))
+        if source is None and semantic in MOJO_GPU_BUILTIN_ALIASES:
+            source = MOJO_GPU_INDEX_SOURCES.get(MOJO_GPU_BUILTIN_ALIASES[semantic][0])
+        if source is None and semantic in MOJO_BUILTIN_PLACEHOLDERS:
+            computed = MOJO_BUILTIN_PLACEHOLDERS[semantic][0]
+            source = (
+                computed if computed in MOJO_COMPUTED_BUILTIN_PLACEHOLDERS else None
+            )
         if source is None:
             raise MojoRefusal(
                 f"Mojo compute entry parameter {name} has no GPU index source for semantic {semantic}; a Mojo "

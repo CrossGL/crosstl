@@ -8,6 +8,7 @@ from ..ast import (
     CooperativeMatrixOpNode,
     CooperativeMatrixType,
     FunctionCallNode,
+    FunctionNode,
     IdentifierNode,
     PointerType,
     PreprocessorNode,
@@ -15,7 +16,6 @@ from ..ast import (
     StructNode,
     VariableNode,
 )
-from ..explicit_specializations import functions_by_called_name
 from ..refusals import MetalRefusal
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..semantics.constant_buffers import lower_constant_buffer_resources
@@ -30,17 +30,11 @@ from ..validation import (
     collect_cbuffer_member_global_conflicts,
     collect_duplicate_cbuffer_names,
 )
-from .array_utils import (
-    format_c_style_array_declaration,
-    split_array_type_suffix,
-)
+from .array_utils import format_c_style_array_declaration, split_array_type_suffix
 from .barrier_peephole import merge_adjacent_metal_barriers
 from .call_graph import validate_recursion_free
-from .entry_selection import entry_type_references
-from .enum_utils import (
-    enum_struct_fields,
-    generic_enum_specialized_fields,
-)
+from .entry_selection import entry_function_names, entry_type_references
+from .enum_utils import enum_struct_fields, generic_enum_specialized_fields
 from .generic_pointer_spaces import (
     assign_generic_pointer_spaces,
     refuse_written_generic_pointers,
@@ -50,6 +44,7 @@ from .metal_argument_tables import (
     assign_metal_argument_tables,
     drop_other_entry_arguments,
 )
+from .metal_buffer_sizes import declare_metal_buffer_sizes
 from .metal_combined_samplers import bind_combined_samplers
 from .metal_double_refusal import refuse_metal_double_values
 from .metal_draw_base_indices import offset_metal_draw_base_indices
@@ -81,6 +76,7 @@ from .metal_stage_input_builtins import (
 )
 from .metal_tessellation_control import lower_metal_tessellation_control
 from .metal_typed_buffers import lower_metal_typed_buffers
+from .metal_unbounded_arrays import lower_unbounded_resource_arrays
 from .metal_union_abi import NATIVE_UNION_ABIS, verify_foreign_union_layout
 from .metal_vertex_input_builtins import refuse_unbound_metal_vertex_inputs
 from .pointer_reinterpret import (
@@ -88,6 +84,7 @@ from .pointer_reinterpret import (
     validate_pointer_reinterpretation_target,
 )
 from .relational_builtins import lower_relational_builtins
+from .resource_array_bounds import ResourceArrayIndexUnboundedError
 from .sampler_pairs import canonicalize_separate_textures
 from .stage_utils import requested_stage_name
 from .workgroup_size_extents import fold_workgroup_size_extents
@@ -336,34 +333,16 @@ class MetalProgramEntryMixin:
         return names
 
     def entry_reachable_function_names(self, ast, entry_function):
-        functions = list(getattr(ast, "functions", []) or [])
-        for _stage_type, stage in getattr(ast, "stages", {}).items():
-            functions.extend(getattr(stage, "local_functions", []) or [])
-        functions_by_name = functions_by_called_name(functions)
+        return entry_function_names(
+            ast, [entry_function], self.function_call_name, self.entry_code_nodes
+        )
 
-        reachable_names = set()
-        pending = [entry_function]
-        visited = set()
-        while pending:
-            function = pending.pop()
-            if id(function) in visited:
-                continue
-            visited.add(id(function))
-            for node in self.metal_render_walks.body_nodes_of_type(
-                function, FunctionCallNode
-            ):
-                name = self.function_call_name(node)
-                if not name or name in reachable_names:
-                    continue
-                candidates = functions_by_name.get(name, ())
-                if not candidates:
-                    continue
-                reachable_names.add(name)
-                reachable_names.update(
-                    candidate.name for candidate in candidates if candidate.name
-                )
-                pending.extend(candidates)
-        return reachable_names
+    def entry_code_nodes(self, root):
+        if isinstance(root, FunctionNode):
+            return self.metal_render_walks.body_nodes_of_type(
+                root, (FunctionCallNode, IdentifierNode)
+            )
+        return self.entry_ast_nodes(root)
 
     def generate_stage(self, ast, shader_type):
         """Generate Metal source for a single requested shader stage."""
@@ -376,13 +355,23 @@ class MetalProgramEntryMixin:
         """
         lower_relational_builtins(ast)
         select_narrowing_constructor_components(ast)
-        return merge_adjacent_metal_barriers(
-            self.refusals.run(self.render_checked_program, ast, target_stage)
-        )
+        self.unbounded_resource_arrays = frozenset()
+        while True:
+            try:
+                return merge_adjacent_metal_barriers(
+                    self.refusals.run(self.render_checked_program, ast, target_stage)
+                )
+            except ResourceArrayIndexUnboundedError as error:
+                # An argument buffer holds the array, whose length the host then decides, where its uses allow it.
+                if error.array is None or error.array in self.unbounded_resource_arrays:
+                    raise
+                self.unbounded_resource_arrays |= {error.array}
 
     def render_checked_program(self, ast, target_stage=None):
         """Render the program and refuse the types the Metal language does not have."""
-        ast = assign_generic_pointer_spaces(ast, self.refuse_lowering)
+        ast = assign_generic_pointer_spaces(
+            ast, self.refuse_lowering, pointer_arrays=True
+        )
         self.program_type_names = declared_type_names(ast)
         self.written_foreign_type_names = set()
         self.metal_safe_math = metal_safe_math_requested(ast)
@@ -422,7 +411,9 @@ class MetalProgramEntryMixin:
         ast = lower_byte_address_buffers(ast, self.refuse_lowering)
         ast = lower_metal_typed_buffers(ast, self.refuse_lowering)
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
+        ast = declare_metal_buffer_sizes(ast)
         ast = lower_runtime_texture_arrays(ast)
+        ast = lower_unbounded_resource_arrays(ast, self.unbounded_resource_arrays)
         ast = canonicalize_separate_textures(ast, "Metal", depth_for_compares=True)
         ast = bind_combined_samplers(ast)
         validate_pointer_reinterpretation_target(ast, "metal")
@@ -432,8 +423,9 @@ class MetalProgramEntryMixin:
         ast = lower_metal_fragment_interlocks(ast)
         ast = rename_metal_keyword_members(ast)
         ast = self.rename_metal_reserved_program_identifiers(ast)
+        original = ast
         ast = rename_msl_library_functions(ast)
-        ast = rename_metal_namespace_names(ast)
+        ast = rename_metal_namespace_names(ast, in_place=ast is not original)
         ast = rename_metal_keyword_parameters(ast)
         ast = lower_metal_post_tessellation(ast, self)
         ast = assign_metal_argument_tables(ast, self)

@@ -22,6 +22,7 @@ from .directx_values import (
 )
 from .generic_function_utils import generic_function_call_name
 from .hlsl_conservative_depth import hlsl_conservative_depth_semantic
+from .hlsl_float_atomics import generate_byte_address_float_atomic
 from .hlsl_image_formats import dxc_vulkan_image_format_prefix
 from .hlsl_semantic_attributes import (
     hlsl_argument_semantic_name,
@@ -629,6 +630,11 @@ class DirectXAtomicResourceMixin:
             self.required_byteaddress_atomic_helpers
         ):
             helper_name = self.byteaddress_atomic_helper_name(operation, component_type)
+            if component_type == "float":
+                helpers.append(
+                    generate_byte_address_float_atomic(helper_name, operation)
+                )
+                continue
             value_type = self.map_type(component_type)
             use_uint_bits = self.byteaddress_atomic_uses_uint_bits(
                 operation, component_type
@@ -1177,6 +1183,10 @@ class DirectXAtomicResourceMixin:
                     )
                     if location_semantic is not None:
                         return location_semantic
+                    location = self.hlsl_location_attribute_index(attr)
+                    if location is not None:
+                        # A structure that no entry point takes or returns.
+                        return f"TEXCOORD{location}"
                 return self.semantic_attribute_name(attr)
         return None
 

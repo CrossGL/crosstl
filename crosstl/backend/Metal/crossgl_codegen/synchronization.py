@@ -1,5 +1,8 @@
 """Atomic fences, barriers and atomic functions."""
 
+import re
+
+from ...pointer_elements import pointed_element
 from ..barrier_import import metal_barrier_statements
 from ..bit_scan_import import lower_scan as lower_bit_scan
 from ..bit_scan_import import scan_function as bit_scan_function
@@ -7,6 +10,7 @@ from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
     BinaryOpNode,
+    MemberAccessNode,
     TernaryOpNode,
     UnaryOpNode,
     VariableNode,
@@ -18,6 +22,10 @@ from .support import (
     MetalAtomicFetchSubLoweringError,
     MetalAtomicLoadLoweringError,
     MetalAtomicStoreLoweringError,
+)
+
+_STORAGE_QUALIFIERS = re.compile(
+    r"\b(?:const|volatile|coherent|device|constant|threadgroup|thread)\b"
 )
 
 
@@ -222,17 +230,12 @@ class MetalSynchronizationMixin:
                 raise error(
                     "requires writable thread storage for expected", source_location
                 )
-            target_type = self.metal_pointer_pointee_type_once(
-                self.expression_metal_type(args[0])
-            )
-            expected_type = self.metal_pointer_pointee_type_once(
-                self.expression_metal_type(args[1])
-            )
+            target_type = self.metal_expression_pointee_type(args[0])
+            expected_type = self.metal_expression_pointee_type(args[1])
             if (
                 target_type is None
-                or expected_type is None
-                or not self.is_portable_atomic_scalar_type(self.map_type(target_type))
-                or self.map_type(expected_type) != self.map_type(target_type)
+                or not self.is_portable_atomic_scalar_type(target_type)
+                or expected_type != target_type
             ):
                 raise error(
                     "requires matching scalar int, uint or float target and expected storage",
@@ -272,12 +275,8 @@ class MetalSynchronizationMixin:
                 raise MetalAtomicLoadLoweringError(
                     "requires tracked device or threadgroup storage", source_location
                 )
-            pointee = self.metal_pointer_pointee_type_once(
-                self.expression_metal_type(args[0])
-            )
-            if pointee is None or not self.is_portable_atomic_scalar_type(
-                self.map_type(pointee)
-            ):
+            pointee = self.metal_expression_pointee_type(args[0])
+            if pointee is None or not self.is_portable_atomic_scalar_type(pointee):
                 raise MetalAtomicLoadLoweringError(
                     "requires a scalar int, uint or float atomic target",
                     source_location,
@@ -366,23 +365,49 @@ class MetalSynchronizationMixin:
             return f"atomicAdd({target}, 0u - {value})"
         return f"atomicAdd({target}, -({value}))"
 
+    def metal_expression_pointee_type(self, expr):
+        """The CrossGL type an expression of pointer or array type points at, else ``None``."""
+        metal_type = str(self.expression_metal_type(expr) or "")
+        if metal_type.endswith("]"):
+            pointee = re.sub(r"\[[^\]]*\]", "", metal_type, count=1)
+        else:
+            pointee = self.metal_pointer_pointee_type_once(metal_type)
+        return pointee and self.map_type(_STORAGE_QUALIFIERS.sub("", pointee).strip())
+
     def generate_metal_atomic_target(self, expr, is_main):
         # Metal addresses an atomic as a pointer (`&buffer[i]` or a pointer var);
         # the CrossGL atomic intrinsics and the GLSL/DirectX/SPIR-V backends
         # address the lvalue. Peel a leading address-of, and emit a structured
         # buffer element as a plain subscript `buffer[index]` (not buffer_load,
-        # which the DirectX typed-buffer-atomic lowering does not recognise).
+        # which copies the element an atomic has to change in place).
         if isinstance(expr, UnaryOpNode) and getattr(expr, "op", None) == "&":
             expr = expr.operand
-        elif self.metal_pointer_pointee_type_once(self.expression_metal_type(expr)):
-            expr = ArrayAccessNode(expr, 0)
-        if self.is_structured_buffer_element_access(expr):
-            buffer = self.generate_without_structured_buffer_index_lowering(
-                expr.array, is_main
-            )
-            index = self.generate_expression(expr.index, is_main)
-            return f"{buffer}[{index}]"
-        return self.generate_expression(expr, is_main)
+        elif self.metal_expression_pointee_type(expr):
+            expr = pointed_element(expr, self.metal_expression_pointee_type)
+        target = self.generate_expression(expr, is_main)
+        element = expr
+        while not self.is_structured_buffer_element_access(element):
+            if isinstance(element, MemberAccessNode):
+                first = ArrayAccessNode(element.object, "0")
+                if element.is_pointer and self.is_structured_buffer_element_access(
+                    first
+                ):
+                    # `st->n` names the first element of the buffer.
+                    element = first
+                    break
+                element = element.object
+            elif isinstance(element, ArrayAccessNode):
+                element = element.array
+            else:
+                return target
+        buffer = self.generate_without_structured_buffer_index_lowering(
+            element.array, is_main
+        )
+        place = f"{buffer}[{self.generate_index(element.index, is_main)}]"
+        for loaded in (self.generate_expression(element, is_main), f"(*{buffer})"):
+            if target.startswith(loaded):
+                return place + target[len(loaded) :]
+        return target
 
     def metal_mem_flag_names(self, args):
         if len(args) != 1:

@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from typing import (
+    Any,
     Dict,
     Iterable,
     List,
@@ -14,6 +15,8 @@ from typing import (
 
 from ..namespaced_specializations import specialization_namespaces
 from ..return_type_enablers import return_type_enabler_condition
+from ..struct_head_specifiers import skip_struct_head_specifiers
+from ..text_scanners import next_template_head
 from .support import (
     IDENTIFIER_RE,
     MLX_HOST_NAME_DECL_RE,
@@ -22,6 +25,11 @@ from .support import (
     _MetalTemplateStruct,
     _MLXKernelInstantiation,
 )
+
+_TEMPLATE_STRUCT_KEY_RE = re.compile(
+    r"\s*(?:\[\[[^\]]*\]\]\s*)*(?:struct|class|union)\b\s*"
+)
+_TEMPLATE_STRUCT_NAME_RE = re.compile(r"(?P<name>[A-Za-z_][A-Za-z0-9_:]*)\b")
 
 
 class MetalTemplateInstantiationMixin:
@@ -109,7 +117,7 @@ class MetalTemplateInstantiationMixin:
             template.name: template for template in self._find_template_functions(code)
         }
         for match in re.finditer(
-            r"(?:^|[;\n])\s*(?P<declaration>(?:template\s+)?\[\[|template\s+(?!<))",
+            r"(?:^|[;\n])\s*(?P<declaration>(?:template\s*)?\[\[|template\s+(?!<))",
             code,
         ):
             # The declaration starts at its first token, after the separator and blank space before it.
@@ -219,10 +227,9 @@ class MetalTemplateInstantiationMixin:
         )
         pos = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[pos:])
-            if match is None:
+            start = next_template_head(code, pos)
+            if start is None:
                 break
-            start = pos + match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
@@ -319,10 +326,9 @@ class MetalTemplateInstantiationMixin:
         template_type_traits = self._find_template_type_traits(code, namespace_spans)
         pos = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[pos:])
-            if match is None:
+            start = next_template_head(code, pos)
+            if start is None:
                 break
-            start = pos + match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
@@ -330,13 +336,13 @@ class MetalTemplateInstantiationMixin:
                 continue
 
             declaration_start = angle_end + 1
-            header = code[declaration_start : declaration_start + 512]
-            header_match = re.match(
-                r"\s*(?:\[\[[^\]]*\]\]\s*)*(?:struct|class|union)\s+"
-                r"(?P<name>[A-Za-z_][A-Za-z0-9_:]*)\b",
-                header,
-                re.DOTALL,
-            )
+            header_match = _TEMPLATE_STRUCT_KEY_RE.match(code, declaration_start)
+            if header_match is not None:
+                # `struct alignas(sizeof(T) * N) Name`
+                name_start, _specifiers = skip_struct_head_specifiers(
+                    code, header_match.end()
+                )
+                header_match = _TEMPLATE_STRUCT_NAME_RE.match(code, name_start)
             parameter_text = code[angle_start + 1 : angle_end]
             parameter_records = self._parse_template_parameter_list(parameter_text)
             if header_match is None or not parameter_records:
@@ -353,7 +359,7 @@ class MetalTemplateInstantiationMixin:
                 body_start is None or semicolon < body_start
             )
             if forward:
-                after_name = declaration_start + header_match.end()
+                after_name = header_match.end()
                 if (
                     not include_forward_declarations
                     or code[after_name:semicolon].strip()
@@ -574,7 +580,7 @@ class MetalTemplateInstantiationMixin:
         if name_match is None:
             return None
         return_type = self._replace_identifiers(
-            header[: name_match.start()],
+            self._strip_template_argument_comments(header[: name_match.start()]),
             substitutions,
         )
         return_type = re.sub(r"\[\[[^\]]*\]\]", " ", return_type)
@@ -771,6 +777,36 @@ class MetalTemplateInstantiationMixin:
         if re.fullmatch(r"(?:true|false|[-+]?\d+[uUlL]*)", normalized):
             return normalized
         return f"({normalized})"
+
+    def _typed_static_initializer_reference(
+        self, initializer: str, member: Any, masked: str, span: Tuple[int, int]
+    ) -> str:
+        """The initializer as a value of the member's type where only the type tells what it means.
+
+        ``static constexpr constant long init = 0;`` passed as ``f(x, Op::init)`` is a ``long`` argument, which selects
+        another overload of ``f`` than the ``int`` of ``f(x, 0)``. An integer for a floating-point member is one too.
+        """
+        reference = self._static_initializer_reference(initializer)
+        if not re.fullmatch(r"[-+]?\d+[uUlL]*", reference) or member.array_suffix:
+            return reference
+        words = [
+            word
+            for word in IDENTIFIER_RE.findall(member.type_text)
+            if word not in {"static", "constexpr", "constant", "const"}
+        ]
+        if len(words) != 1:
+            return reference
+        if words[0] in {"float", "half", "bfloat"}:
+            return f"{words[0]}({reference})"
+        before = masked[max(0, span[0] - 80) : span[0]]
+        after = masked[span[1] : span[1] + 80]
+        if (
+            re.search(r"(?:,|[\w>]\s*\()\s*$", before)
+            and words[0] in {"long", "ulong", "int64_t", "uint64_t"}
+            and after.lstrip()[:1] in {",", ")"}
+        ):
+            return f"{words[0]}({reference})"
+        return reference
 
     def _substitute_static_constants_in_declarations(
         self,

@@ -32,6 +32,7 @@ from ..ast import (
     WaveOpNode,
     WildcardPatternNode,
 )
+from ..loop_controls import writes_loop_control
 from .match_utils import (
     generate_match_expression_assignment,
     generate_ordered_conditional_match,
@@ -39,6 +40,7 @@ from .match_utils import (
     infer_match_expression_result_type,
     is_switch_lowerable_match,
 )
+from .slang_bound_uniforms import constant_buffer_structure
 from .slang_switch_cases import slang_case_needs_scope
 
 
@@ -159,6 +161,7 @@ class SlangControlFlowMixin:
 
         return self.statement_with_prelude(prelude, result)
 
+    @writes_loop_control("slang")
     def generate_for(self, node):
         init = (
             self.generate_for_header_statement(
@@ -182,6 +185,8 @@ class SlangControlFlowMixin:
             if node.update
             else ""
         )
+        # A store to a buffer block ends in a semicolon of its own.
+        update = update.rstrip().removesuffix(";")
 
         result = f"for ({init}; {condition}; {update})\n{{\n"
 
@@ -193,6 +198,7 @@ class SlangControlFlowMixin:
         result += self.indent() + "}"
         return result
 
+    @writes_loop_control("slang")
     def generate_for_in(self, node):
         pattern = getattr(node, "pattern", "item")
         iterable = getattr(node, "iterable", None)
@@ -219,6 +225,7 @@ class SlangControlFlowMixin:
         result += self.indent() + "}"
         return result
 
+    @writes_loop_control("slang")
     def generate_while(self, node):
         condition = self.slang_precise_condition(
             node.condition,
@@ -250,6 +257,7 @@ class SlangControlFlowMixin:
         result += self.indent() + "}"
         return result
 
+    @writes_loop_control("slang")
     def generate_do_while(self, node):
         condition = self.slang_precise_condition(
             node.condition,
@@ -619,6 +627,7 @@ class SlangControlFlowMixin:
         return (
             self.pointer_pointee_type_name(vtype)
             or self.reference_referent_type_name(vtype)
+            or constant_buffer_structure(vtype)
             or vtype
         )
 

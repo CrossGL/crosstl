@@ -61,8 +61,14 @@ class RustEntryResourceMixin:
 
     def reset_entry_resource_declarations(self):
         self.entry_stage_declarations = []
+        self.entry_prologue = []
+        self.entry_hit_attribute = None
+        self.entry_element_spellings = {}
+        self.entry_element_copies = {}
+        self.entry_attributes = ""
         self.entry_program_declarations = []
         self.entry_workgroup_names = set()
+        self.entry_block_names = set()
 
     def refuse_workgroup_helper_arguments(self, function_name, args):
         """Refuse passing an entry's workgroup memory to a function the program declares.
@@ -100,6 +106,17 @@ class RustEntryResourceMixin:
                 args.extend(str(arg) for arg in attr.args)
         return args
 
+    def sized_storage_element(self, param, shader_type):
+        """The structure a ``&T`` storage buffer parameter of an entry point holds one of, else ``None``."""
+        if shader_type is None or "storage_buffer" not in self.spirv_attribute_args(
+            param
+        ):
+            return None
+        rust_type = re.sub(
+            r"^&\s*(?:'\w+\s+)?(?:mut\s+)?", "", str(param.vtype or "").strip()
+        )
+        return rust_type if self.is_sized_storage_value(rust_type) else None
+
     def declare_entry_resource_parameter(self, param, param_type, name, semantic):
         """Declare the resource parameter ``param`` of an entry point beside its stage; ``False`` keeps it a parameter.
 
@@ -118,7 +135,14 @@ class RustEntryResourceMixin:
             return self.declare_entry_spec_constant(args, param_type, name)
         if "push_constant" in args:
             self.entry_stage_declarations.append(
-                f"uniform {declarator} @ push_constant;"
+                f"uniform {declarator} @ push_constant{self.push_constant_layout(param_type)};"
+            )
+            return True
+        if "uniform" in args and self.placed_uniform(param_type):
+            block = self.crossgl_identifier(f"{name}_block", self.entry_block_names)
+            self.entry_block_names.add(block)
+            self.entry_stage_declarations.append(
+                f"cbuffer {block}{semantic} @buffer_layout(metal) {{ {declarator}; }}"
             )
             return True
         if "uniform" in args:

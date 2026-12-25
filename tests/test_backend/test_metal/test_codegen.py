@@ -6975,7 +6975,8 @@ def test_codegen_sizeof_and_cast():
     """
     result = convert(code)
     assert "int a = 4;" in result
-    assert "alignof(float4)" in result
+    assert "int b = 16;" in result
+    assert "alignof(" not in result
     assert "int c = 16;" in result
     assert "int d = 2;" in result
     assert "int e = 32;" in result
@@ -6986,7 +6987,7 @@ def test_codegen_sizeof_and_cast():
 def test_codegen_rejects_sizeof_known_aggregate_without_layout_contract():
     code = """
     struct Payload {
-        alignas(16) float value;
+        device float* value;
     };
 
     int payload_size() {
@@ -8905,7 +8906,7 @@ def test_codegen_preserves_native_address_space_qualifiers():
     crossgl = convert(code)
 
     assert "void update(inout threadgroup Payload scratch" in crossgl
-    assert "inout device float[] values" in crossgl
+    assert "device float* values" in crossgl
     assert "in constant uint count" in crossgl
     assert "inout thread float localValue" in crossgl
     assert "threadgroup Payload scratch;" in crossgl
@@ -8915,7 +8916,7 @@ def test_codegen_preserves_native_address_space_qualifiers():
 
     metal = MetalCodeGen().generate(parse_crossgl(crossgl))
     assert "void update(threadgroup Payload& scratch" in metal
-    assert "device float values[]" in metal
+    assert "device float* values" in metal
     assert "constant uint& count" in metal
     assert "thread float& localValue" in metal
     assert "threadgroup Payload scratch;" in metal
@@ -9168,9 +9169,8 @@ def test_codegen_nested_const_reference_alias_reaches_native_targets(tmp_path):
     assert "frag_at" not in crossgl
     assert "accum" not in crossgl
     assert (
-        "CrossGLMetalVectorIndex_vec2_set(stored, k, "
-        "CrossGLMetalVectorIndex_vec2_get("
-        "self.Ctile.val_frags[i * 2 + j], k))" in crossgl
+        "stored[k] = CrossGLMetalVectorIndex_vec2_get("
+        "self.Ctile.val_frags[i * 2 + j], k);" in crossgl
     )
 
     ast = parse_crossgl(crossgl)
@@ -9183,7 +9183,7 @@ def test_codegen_nested_const_reference_alias_reaches_native_targets(tmp_path):
         assert "frag_at" not in generated
         assert "accum" not in generated
         assert "val_frags[4]" in generated
-        assert "CrossGLMetalVectorIndex_vec2_set(stored," in generated
+        assert "stored[k] = " in generated
         assert "CrossGLMetalVectorIndex_vec2_get(self.Ctile.val_frags[" in generated
         assert f"{store_call}(loop, stored" in generated
 
@@ -11727,14 +11727,59 @@ def test_metal_target_preserves_homogeneous_scalar_array_struct_storage_read(
 
 
 @pytest.mark.parametrize(
-    ("members", "parameter", "body", "reason"),
+    ("members", "parameter", "body", "view"),
     [
         (
             "uint[2] values;",
             "const device float* source",
             "Pair local; local = *((device Pair*)source);",
-            "source-element-layout-mismatch",
+            "local = *reinterpret_cast<const device Pair*>(source);",
         ),
+        (
+            "uint first; uint second;",
+            "const device uint* source",
+            "Pair local; local = *((device Pair*)source);",
+            "local = *reinterpret_cast<const device Pair*>(source);",
+        ),
+        (
+            "uint[2] values;",
+            "device uint* source, Pair local",
+            "*((device Pair*)source) = local;",
+            "*reinterpret_cast<device Pair*>(source) = local;",
+        ),
+        (
+            "uint[2] values;",
+            "const device uint* source",
+            "const device Pair* view = (const device Pair*)source;",
+            "const device Pair* view = reinterpret_cast<const device Pair*>(source);",
+        ),
+    ],
+    ids=(
+        "same-width-different-scalar-kind",
+        "mixed-member-record",
+        "writable-dereference",
+        "pointer-escape",
+    ),
+)
+def test_metal_target_keeps_aggregate_storage_pointer_views(
+    members, parameter, body, view, tmp_path
+):
+    metal = MetalCodeGen().generate(parse_crossgl(f"""
+        shader main {{
+            struct Pair {{ {members} }}
+            void view_storage({parameter}) {{ {body} }}
+        }}
+        """))
+
+    assert view in normalize(metal)
+    assert_metal_compute_validates_if_available(
+        metal, tmp_path, "metal-aggregate-storage-pointer-view"
+    )
+
+
+@pytest.mark.parametrize(
+    ("members", "parameter", "body", "reason"),
+    [
         (
             "uint[2] values;",
             "const threadgroup uint* source",
@@ -11742,31 +11787,13 @@ def test_metal_target_preserves_homogeneous_scalar_array_struct_storage_read(
             "address-space-mismatch",
         ),
         (
-            "uint first; uint second;",
-            "const device uint* source",
-            "Pair local; local = *((device Pair*)source);",
-            "target-lowering-unavailable",
-        ),
-        (
             "uint[2] values;",
-            "device uint* source, Pair local",
+            "const device uint* source, Pair local",
             "*((device Pair*)source) = local;",
-            "target-lowering-unavailable",
-        ),
-        (
-            "uint[2] values;",
-            "const device uint* source",
-            "const device Pair* view = (const device Pair*)source;",
-            "target-lowering-unavailable",
+            "const-removal",
         ),
     ],
-    ids=(
-        "same-width-different-scalar-kind",
-        "address-space-change",
-        "mixed-member-record",
-        "writable-dereference",
-        "pointer-escape",
-    ),
+    ids=("address-space-change", "write-through-const"),
 )
 def test_metal_target_rejects_unproven_aggregate_storage_pointer_views(
     members, parameter, body, reason
@@ -11784,7 +11811,7 @@ def test_metal_target_rejects_unproven_aggregate_storage_pointer_views(
     assert error.target_backend == "metal"
     assert error.target_type == "Pair"
     assert error.reason == reason
-    if reason in {"source-element-layout-mismatch", "address-space-mismatch"}:
+    if reason == "address-space-mismatch":
         assert error.access == "read"
 
 
@@ -11811,10 +11838,6 @@ def test_metal_target_lowers_local_single_field_parameter_reinterpret_read(tmp_p
     ("members", "body"),
     [
         (
-            "uint8 bits;",
-            "uint8 local = value; return *((thread ByteView*)(&local));",
-        ),
-        (
             "uint8 bits; uint8 tag;",
             "return *((thread ByteView*)(&value));",
         ),
@@ -11827,7 +11850,7 @@ def test_metal_target_lowers_local_single_field_parameter_reinterpret_read(tmp_p
             "auto pointer = (thread ByteView*)(&value); return *pointer;",
         ),
     ],
-    ids=("local-storage", "multiple-fields", "mismatched-field", "pointer-escape"),
+    ids=("multiple-fields", "mismatched-field", "pointer-escape"),
 )
 def test_metal_target_rejects_unproven_local_single_field_reinterpret_views(
     members, body
@@ -11843,7 +11866,26 @@ def test_metal_target_rejects_unproven_local_single_field_reinterpret_views(
     error = exc_info.value
     assert error.target_backend == "metal"
     assert error.target_type == "ByteView"
-    assert error.reason == "target-lowering-unavailable"
+    # ``value`` is a ``uint`` parameter in Metal output, so its bytes are not the source's.
+    assert error.reason == "source-storage-widened"
+
+
+def test_metal_target_views_narrow_local_through_a_record(tmp_path):
+    metal = MetalCodeGen().generate(parse_crossgl("""
+            shader main {
+                struct ByteView { uint8 bits; }
+                ByteView read(uint8 value) {
+                    uint8 local = value;
+                    return *((thread ByteView*)(&local));
+                }
+            }
+            """))
+
+    assert "uchar local = " in metal
+    assert "return *reinterpret_cast<thread ByteView*>(&local);" in metal
+    assert_metal_compute_validates_if_available(
+        metal, tmp_path, "metal-narrow-local-record-view"
+    )
 
 
 def test_metal_target_emits_static_struct_constants_without_pseudo_attributes(
@@ -13274,21 +13316,14 @@ def test_codegen_resource_vector_components_preserve_buffer_indexing(tmp_path):
         f"uint selected = {helper}_get(buffer_load(values, index.x), index.y);"
         in normalized
     )
-    assert (
-        f"{helper}_set_resource(values, index.x, index.y, selected + 1u);" in normalized
-    )
-    assert f"{helper}_add_assign_resource(values, index.x, 0, 2u);" in normalized
-    assert (
-        f"uint {helper}_set_resource(device uvec4* data, "
-        "uint element_index, uint lane, uint selected)" in normalized
-    )
-    assert "buffer_load(data, element_index)" in normalized
-    assert "buffer_store(data, element_index, value)" in normalized
+    # Other threads may write the other components meanwhile, so the vector is not written back.
+    assert "values[index.x][index.y] = selected + 1u;" in normalized
+    assert "values[index.x][0] += 2u;" in normalized
+    assert "buffer_store(values" not in normalized
     assert "buffer_load(buffer_load(values" not in normalized
 
     glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
-    assert f"{helper}_set_resource_glsl_data_values_uvec4" in glsl
-    assert "values[(data_offset + int(element_index))] = value;" in glsl
+    assert "values[index.x][index.y] = (selected + 1u);" in glsl
     assert_opengl_compute_validates_if_available(
         glsl, tmp_path, "metal-resource-vector-components"
     )
@@ -13402,22 +13437,12 @@ def test_codegen_component_updates_accept_enum_and_ptrdiff_contracts():
 
     crossgl = convert(source)
     normalized = normalize(crossgl)
-    helper = "CrossGLMetalVectorIndex_uvec4_add_assign"
 
-    assert f"uint {helper}(inout uvec4 value, uint lane, int64 right)" in normalized
-    assert f"uint {helper}(inout uvec4 value, uint lane, uint right)" in normalized
     # The block-scope enum moves to module scope, so its enumerator is written LocalDelta::LocalStep.
-    assert f"{helper}(values, lane, LocalDelta::LocalStep);" in normalized
-    assert f"{helper}(values, lane, delta);" in normalized
+    assert "values[lane] += LocalDelta::LocalStep;" in normalized
+    assert "values[lane] += delta;" in normalized
     # Unscoped enumerators are written as CrossGL's scoped E::A.
-    assert (
-        f"{helper}_resource(values, ResourceIndex::First, lane, ResourceIndex::Delta);"
-        in normalized
-    )
-    assert (
-        f"uint {helper}_resource(device uvec4* data, "
-        "uint element_index, uint lane, uint right)" in normalized
-    )
+    assert "values[ResourceIndex::First][lane] += ResourceIndex::Delta;" in normalized
 
     assert parse_crossgl(crossgl) is not None
 
@@ -13455,24 +13480,12 @@ def test_codegen_resource_component_updates_evaluate_operands_once(tmp_path):
 
     crossgl = convert(source)
     normalized = normalize(crossgl)
-    helper = "CrossGLMetalVectorIndex_uvec4"
+    component = "values[next_index(element)][next_lane(lane)]"
 
-    assert (
-        f"{helper}_set_resource(values, next_index(element), "
-        "next_lane(lane), next_value(payload))" in normalized
-    )
-    assert (
-        f"{helper}_add_assign_resource(values, next_index(element), "
-        "next_lane(lane), next_value(payload))" in normalized
-    )
-    assert (
-        f"{helper}_pre_increment_resource(values, next_index(element), "
-        "next_lane(lane))" in normalized
-    )
-    assert (
-        f"{helper}_post_increment_resource(values, next_index(element), "
-        "next_lane(lane))" in normalized
-    )
+    assert f"assigned = {component} = next_value(payload);" in normalized
+    assert f"compounded = {component} += next_value(payload);" in normalized
+    assert f"prefixed = (++{component});" in normalized
+    assert f"postfixed = {component}++;" in normalized
     assert normalized.count("next_index(element)") == 4
     assert normalized.count("next_lane(lane)") == 4
     assert normalized.count("next_value(payload)") == 2
@@ -13529,8 +13542,7 @@ def test_codegen_nested_resource_vector_paths_load_and_store_root_once(tmp_path)
         "next_element(element)).lanes[next_path(path)], next_lane(lane))" in normalized
     )
     assert (
-        "CrossGLMetalVectorIndex_uvec4_add_assign_resource_lanes_index("
-        "values, next_element(element), next_path(path), next_lane(lane), 2u)"
+        "values[next_element(element)].lanes[next_path(path)][next_lane(lane)] += 2u;"
         in normalized
     )
     assert (
@@ -13538,9 +13550,8 @@ def test_codegen_nested_resource_vector_paths_load_and_store_root_once(tmp_path)
         "next_element(element)).matrix[next_path(path)], next_lane(lane))" in normalized
     )
     assert (
-        "CrossGLMetalVectorIndex_vec3_set_resource_matrix_index("
-        "values, next_element(element), next_path(path), next_lane(lane), "
-        "matrix_value + 1.0)" in normalized
+        "values[next_element(element)].matrix[next_path(path)][next_lane(lane)] = "
+        "matrix_value + 1.0;" in normalized
     )
     assert normalized.count("next_element(element)") == 4
     assert normalized.count("next_path(path)") == 4

@@ -136,6 +136,14 @@ def test_spirv_atomic_load_from_a_helper_reaches_workgroup_memory(tmp_path):
     _spirv_val(tmp_path, assembly)
 
 
+def test_spirv_atomic_store_of_a_float_writes_its_word(tmp_path):
+    assembly = _translate(
+        tmp_path, "vulkan", "atomicStore(gf, 1.0); b.head = uint(atomicLoad(gf));"
+    )
+    assert [kind for kind, *_ in _spirv_atomics(assembly)] == ["load", "store"]
+    _spirv_val(tmp_path, assembly)
+
+
 @pytest.mark.parametrize(
     "body, helpers, reason",
     [
@@ -155,9 +163,9 @@ def test_spirv_atomic_load_from_a_helper_reaches_workgroup_memory(tmp_path):
             "atomicLoad requires an addressable target",
         ),
         (
-            "atomicStore(gf, 1.0);",
-            "",
-            "atomicStore currently supports only int or uint",
+            "atomicStore(gb, true);",
+            "shared bool gb;",
+            "atomicStore currently supports only int, uint or float",
         ),
         (
             "atomicStore(r.ro, 1u);",
@@ -170,7 +178,7 @@ def test_spirv_atomic_load_from_a_helper_reaches_workgroup_memory(tmp_path):
         "private",
         "shadowing-local",
         "shadowing-parameter",
-        "float",
+        "bool",
         "readonly",
         "arity",
     ],

@@ -15,7 +15,7 @@ LABELS = (LABEL, "coverage", "epic")
 # A read that fails in GitHub or on the way there is tried again after each of these waits, in seconds.
 RETRIES = (2, 10, 30)
 _TRANSIENT = re.compile(
-    r"HTTP 5\d\d|connection reset|stream error|timeout|EOF", re.IGNORECASE
+    r"HTTP (?:429|5\d\d)|connection reset|stream error|timeout|EOF", re.IGNORECASE
 )
 
 
@@ -164,6 +164,9 @@ class GitHub(CoverageGitHub):
 
     def unassign(self, number: int, login: str) -> None:
         self._api("DELETE", f"issues/{number}/assignees", {"assignees": [login]})
+
+    def comments(self, number: int) -> list[dict]:
+        return self.pages(f"issues/{number}/comments")
 
     def comment(self, number: int, body: str) -> None:
         self._api("POST", f"issues/{number}/comments", {"body": body})

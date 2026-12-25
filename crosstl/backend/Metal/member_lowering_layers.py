@@ -22,6 +22,8 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from .local_lambdas import lift_local_lambdas
+
 # Materialization state that member lowering and struct materialization grow.
 # A retry restores it so that the retry names and emits exactly what one pass
 # over the hinted source would.
@@ -33,6 +35,7 @@ _RESTORED_STATE = (
     "_instantiated_template_member_calls",
     "_materialized_function_names",
     "_materialized_function_templates",
+    "_elided_static_members",
 )
 MAX_LATE_SPECIALIZATION_RETRIES = 8
 HINT_PREFIX = "crosstl_member_layer_specialization_"
@@ -141,7 +144,10 @@ def lower_members_with_late_specializations(
         result = lower(source)
         late = _late_specializations(preprocessor, result, known)
         if not late:
-            return _without_hints(result, error_type) if spellings else result
+            if spellings:
+                result = _without_hints(result, error_type)
+            # The body of a member can hold a lambda; it is one of a function now.
+            return lift_local_lambdas(preprocessor, result)
         new = [spelling for _name, spelling in late if spelling not in spellings]
         if not new:
             names = ", ".join(name for name, _spelling in late)

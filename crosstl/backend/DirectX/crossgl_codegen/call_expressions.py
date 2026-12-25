@@ -69,15 +69,19 @@ class CallExpressionMixin:
             )
             if byte_address_access is not None:
                 return byte_address_access
+            four_offsets = {
+                **dict.fromkeys(self.texture_gather_component_map, 6),
+                **dict.fromkeys(self.texture_gather_compare_component_map, 7),
+            }.get(method_member)
             if (
-                method_member == "GatherCmpRed"
-                and len(rendered_args) in {7, 8}
+                four_offsets is not None
+                and len(rendered_args) in {four_offsets, four_offsets + 1}
                 and resource_base in {"Texture2D", "Texture2DArray"}
             ):
-                call = self.texture_gather_compare_red_offsets_expression(
-                    obj, rendered_args[:7]
+                call = self.texture_gather_offsets_expression(
+                    obj, method_member, rendered_args, resource_type
                 )
-                if len(rendered_args) == 8:
+                if len(rendered_args) > four_offsets:
                     self.resource_method_diagnostic(
                         method_member, {"dropped_parameters": ["status output"]}
                     )
@@ -161,6 +165,9 @@ class CallExpressionMixin:
                     expr.args, self.source_parameter_types(func_name, expr.args)
                 )
             ]
+        converted_callee = self.converted_out_argument_callee(func_name, expr.args)
+        if converted_callee is not None:
+            return f"{converted_callee}({', '.join(rendered_args)})"
         legacy_texture_call = self.legacy_texture_function_call(
             func_name, expr.args, rendered_args, is_main
         )
@@ -174,7 +181,9 @@ class CallExpressionMixin:
         if func_name == "select" and len(rendered_args) == 3:
             if func_name in self.source_function_names:
                 raise HLSLSelectOverloadError()
-            condition, true_value, false_value = rendered_args
+            condition, true_value, false_value = self.convert_select_values(
+                expr.args, rendered_args
+            )
             return f"select({false_value}, {true_value}, {condition})"
         if func_name not in self.source_function_names:
             rendered_args = self.truncate_intrinsic_vector_arguments(
@@ -186,6 +195,10 @@ class CallExpressionMixin:
         )
         if matrix_constructor is not None:
             return matrix_constructor
+        if func_name == "transpose" and len(expr.args) == 1:
+            if self.thin_matrix_shape(expr.args[0]) is not None:
+                # A row and a column have the same components.
+                return rendered_args[0]
         if func_name == "mul" and len(expr.args) == 2:
             return self.mul_call_expression(expr.args, rendered_args)
         if func_name == "mad" and len(expr.args) == 3:
@@ -199,7 +212,10 @@ class CallExpressionMixin:
             return f"vec4(1.0, {src0}.y * {src1}.y, {src0}.z, {src1}.w)"
         if func_name == "saturate":
             if expr.args:
-                return f"clamp({self.generate_expression(expr.args[0], is_main)}, 0.0, 1.0)"
+                value = self.convert_intrinsic_arguments(
+                    func_name, expr.args, rendered_args
+                )[0]
+                return f"clamp({value}, 0.0, 1.0)"
             return "clamp(0.0, 0.0, 1.0)"
         if func_name == "rcp" and len(expr.args) == 1:
             value = self.maybe_parenthesize(expr.args[0], rendered_args[0])
@@ -213,6 +229,12 @@ class CallExpressionMixin:
         precise_call = self.precise_intrinsic_call(func_name, expr.args, rendered_args)
         if precise_call is not None:
             return precise_call
+        if func_name not in self.source_function_names:
+            rendered_args = self.convert_intrinsic_arguments(
+                func_name, expr.args, rendered_args
+            )
+            args = ", ".join(rendered_args)
+        source_name = func_name
         if func_name != "round" or not self.source_function_accepts_argument_count(
             func_name, len(expr.args)
         ):
@@ -235,7 +257,7 @@ class CallExpressionMixin:
             and self.raytracing_matrix_call_raw_type(expr) is not None
         ):
             return f"transpose({call})"
-        return call
+        return self.unsigned_intrinsic_result(expr, source_name, call)
 
     def generate_member_access_expression(
         self,
@@ -247,6 +269,9 @@ class CallExpressionMixin:
         alias = self.stage_struct_parameter_member_alias(expr)
         if alias is not None:
             return self.render_identifier(alias)
+        static = self.struct_static_member_access(expr)
+        if static is not None:
+            return static
         matrix_swizzle = self.generate_matrix_swizzle(expr, is_main)
         if matrix_swizzle is not None:
             return matrix_swizzle

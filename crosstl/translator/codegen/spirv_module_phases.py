@@ -4,9 +4,10 @@ The phases emit the module header and base types, declare the types and constant
 their metadata, declare the globals, and emit the helper and entry functions in order.
 """
 
-from ..ast import ConstantNode, EnumNode, StructNode
+from ..ast import ConstantNode, EnumNode, IdentifierNode, StructNode
 from ..host_workgroup_size import function_entry_execution_config
 from .array_utils import collect_literal_int_constants
+from .ast_walk import walk_ast_values
 from .enum_utils import (
     collect_generic_enum_specializations,
     collect_generic_enum_struct_definitions,
@@ -17,10 +18,11 @@ from .generic_function_utils import (
     generic_function_parameters,
     prepare_generic_function_specializations,
 )
+from .spirv_entry_bindings import entry_buffer_table_bindings
 from .spirv_entry_workgroup_sizes import plan_entry_workgroup_sizes
 from .spirv_fragment_interlock import plan_fragment_interlock
 from .spirv_mesh_builtins import is_glsl_mesh_builtin_output_declaration
-from .spirv_specialized_workgroup_size import module_compute_stage_config
+from .workgroup_size_extents import EXTENT_CONSTANT_ATTRIBUTE, WORKGROUP_SIZE_BUILTIN
 
 
 class SpirvModulePhaseMixin:
@@ -52,6 +54,13 @@ class SpirvModulePhaseMixin:
             constant
             for constant in getattr(ast, "constants", []) or []
             if not self.spirv_specialization_constant_attributes(constant)
+        ] + [
+            # ``static const int LOW = 7;`` is a variable of the program, but as constant as ``const int LOW = 7;``.
+            ConstantNode(variable.name, variable.var_type, variable.initial_value)
+            for variable in getattr(ast, "global_variables", []) or []
+            if "const" in (getattr(variable, "qualifiers", None) or [])
+            and getattr(variable, "initial_value", None) is not None
+            and not self.spirv_specialization_constant_attributes(variable)
         ]
         self.literal_int_constants = collect_literal_int_constants(
             literal_integer_declarations
@@ -95,11 +104,71 @@ class SpirvModulePhaseMixin:
             self.type_name_string,
         )
 
+    def plan_spirv_workgroup_sizes(self, ast, top_level_entries=None):
+        """Plan the entries' workgroup sizes before any constant or global is generated.
+
+        A module-scope constant or an array extent may read a specialized ``gl_WorkGroupSize``
+        component, so the module's one size (or the fact that its entries differ) must be known
+        before the constants and globals, not only before the helper functions.
+        """
+        if self.workgroup_sizes_planned:
+            return
+        self.workgroup_sizes_planned = True
+        if top_level_entries is None:
+            top_level_entries = []
+            for func in getattr(ast, "functions", None) or []:
+                if getattr(func, "body", None) is None:
+                    continue
+                if generic_function_parameters(func):
+                    continue
+                qualifier = self.get_function_qualifier(func)
+                if func.name == "main" or qualifier in {
+                    "vertex",
+                    "fragment",
+                    "compute",
+                    "geometry",
+                    "tessellation_control",
+                    "tessellation_evaluation",
+                    "mesh",
+                    "task",
+                    "object",
+                    "amplification",
+                    "ray_generation",
+                    "ray_intersection",
+                    "ray_closest_hit",
+                    "ray_miss",
+                    "ray_any_hit",
+                    "ray_callable",
+                }:
+                    top_level_entries.append((func, qualifier))
+        configs = [
+            function_entry_execution_config(func)
+            for func, qualifier in top_level_entries
+            if qualifier in {"compute", "mesh", "task", "object", "amplification"}
+        ]
+        if not configs:
+            configs = [
+                dict(getattr(stage, "execution_config", None) or {})
+                for stage_type, stage in (getattr(ast, "stages", None) or {}).items()
+                if self.spirv_execution_model(self.stage_key(stage_type))
+                in {"GLCompute", "MeshEXT", "TaskEXT"}
+                and getattr(stage, "entry_point", None) is not None
+            ]
+        # Built-ins read outside a stage take the size of the module's workgroup entries when
+        # they all declare the same one; differing entries leave a shared read without a value.
+        self.module_compute_entry_config = (
+            configs[0]
+            if configs and all(config == configs[0] for config in configs)
+            else None
+        )
+        plan_entry_workgroup_sizes(self, ast, top_level_entries)
+
     def declare_spirv_module_types_and_constants(
         self,
         ast,
     ):
         """Declare the specialization constants first, then the enum metadata, the structs of the program and of each stage, and the remaining named constants."""
+        self.plan_spirv_workgroup_sizes(ast)
         preprocessed_specialization_constant_declarations = set()
         for constant in getattr(ast, "constants", []) or []:
             if not isinstance(constant, ConstantNode):
@@ -119,6 +188,49 @@ class SpirvModulePhaseMixin:
         for stage in (getattr(ast, "stages", None) or {}).values():
             self.collect_enum_metadata(getattr(stage, "local_structs", []) or [])
         self.register_generic_enum_metadata()
+
+        # A constant that reads gl_WorkGroupSize (including the extent constants of a
+        # specialized array size) is declared before the structs, so a struct member array
+        # sized by it resolves; its scalar dependencies come with it, in dependency order.
+        constants_by_name = {
+            constant.name: constant
+            for constant in getattr(ast, "constants", []) or []
+            if isinstance(constant, ConstantNode)
+        }
+
+        def declare_early(constant, seen):
+            if id(constant) in seen or (
+                id(constant) in preprocessed_specialization_constant_declarations
+            ):
+                return
+            seen.add(id(constant))
+            for node in walk_ast_values(getattr(constant, "value", None)):
+                if isinstance(node, IdentifierNode):
+                    dependency = constants_by_name.get(node.name)
+                    if dependency is not None and dependency is not constant:
+                        declare_early(dependency, seen)
+            type_name = self.type_name_string(getattr(constant, "const_type", None))
+            if type_name is None:
+                return
+            primitive = self.normalize_primitive_name(type_name)
+            if (
+                primitive in {"bool", "float", "double", "int", "uint", "i64", "u64"}
+                or self.vector_component_type_and_count(type_name) is not None
+            ):
+                self.process_named_constant_declaration(constant)
+                preprocessed_specialization_constant_declarations.add(id(constant))
+
+        for constant in getattr(ast, "constants", []) or []:
+            if not isinstance(constant, ConstantNode):
+                continue
+            if any(
+                getattr(attr, "name", None) == EXTENT_CONSTANT_ATTRIBUTE
+                for attr in getattr(constant, "attributes", None) or []
+            ) or any(
+                isinstance(node, IdentifierNode) and node.name == WORKGROUP_SIZE_BUILTIN
+                for node in walk_ast_values(getattr(constant, "value", None))
+            ):
+                declare_early(constant, set())
 
         self.process_enum_structs(ast.structs)
         for stage in (getattr(ast, "stages", None) or {}).values():
@@ -226,6 +338,7 @@ class SpirvModulePhaseMixin:
         global_specialization_constant_declarations,
     ):
         """Declare the constant buffers, the default uniform block and the global variables that are not specialization constants."""
+        self.awaited_entry_bindings = entry_buffer_table_bindings(self, ast)
         for cbuffer in getattr(ast, "cbuffers", []) or []:
             self.process_cbuffer_declaration(cbuffer)
         self.declare_default_uniform_block(ast)
@@ -238,6 +351,7 @@ class SpirvModulePhaseMixin:
             ):
                 continue
             self.process_global_variable_declaration(var)
+        self.awaited_entry_bindings = frozenset()
         if not getattr(ast, "stages", None):
             self.bind_default_uniform_block()
 
@@ -278,19 +392,7 @@ class SpirvModulePhaseMixin:
             else:
                 helper_functions.append(func)
 
-        compute_entry_configs = [
-            function_entry_execution_config(func)
-            for func, qualifier in top_level_entries
-            if qualifier == "compute"
-        ]
-        if compute_entry_configs and all(
-            config == compute_entry_configs[0] for config in compute_entry_configs
-        ):
-            # Built-ins read outside a stage take the size of the module's compute entries.
-            self.module_compute_entry_config = compute_entry_configs[0]
-        elif not compute_entry_configs:
-            self.module_compute_entry_config = module_compute_stage_config(self, ast)
-        plan_entry_workgroup_sizes(self, ast, top_level_entries)
+        self.plan_spirv_workgroup_sizes(ast, top_level_entries)
 
         if self.tessellation_control_stage is None:
             for func, qualifier in top_level_entries:
@@ -299,7 +401,7 @@ class SpirvModulePhaseMixin:
                     break
 
         for func in self.order_functions_by_dependencies(helper_functions):
-            if self.function_has_storage_buffer_parameters(func):
+            if self.function_is_only_inlined(func):
                 continue
             self.process_function_node(func)
         return top_level_entries
@@ -352,7 +454,7 @@ class SpirvModulePhaseMixin:
                                 )
                             processed_local_functions.add(id(func))
                             continue
-                        if self.function_has_storage_buffer_parameters(func):
+                        if self.function_is_only_inlined(func):
                             processed_local_functions.add(id(func))
                             continue
                         self.process_function_node(func, stage=stage)

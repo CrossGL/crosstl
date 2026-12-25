@@ -26,6 +26,7 @@ from crosstl.translator.ast import (
     WaveOpNode,
 )
 from crosstl.translator.codegen.cuda_codegen import CudaCodeGen
+from crosstl.translator.codegen.cuda_matrix_helpers import matrix_type_helpers
 from crosstl.translator.codegen.cuda_refusals import CudaLoweringRefused
 from crosstl.translator.codegen.stage_refusals import StageUnsupportedError
 from crosstl.translator.lexer import Lexer
@@ -2738,6 +2739,113 @@ class TestCudaCodeGen:
         assert "(lhs.x % rhs.x)" not in cuda_code
         assert "(lhs.x % rhs)" not in cuda_code
 
+    def test_half_abs_and_sign_compute_in_float(self):
+        source_code = """
+        shader Sign {
+            half s(half a) { return sign(a); }
+            f16vec3 b(f16vec3 v) { return abs(v); }
+            f16vec4 t(f16vec4 v) { return sign(v); }
+        }
+        """
+
+        ast = Parser(Lexer(source_code).tokens).parse()
+        cuda_code = CudaCodeGen().generate(ast)
+
+        # abs(__half) and __half compared with a literal are ambiguous in the half headers.
+        assert (
+            "return __float2half((__half2float(a)) > 0.0f ? 1.0f : "
+            "((__half2float(a)) < 0.0f ? -1.0f : 0.0f));"
+        ) in cuda_code
+        assert "__float2half(fabsf(__half2float(value.z)))" in cuda_code
+        assert (
+            "__float2half((__half2float(value.w)) > 0.0f ? 1.0f : "
+            "((__half2float(value.w)) < 0.0f ? -1.0f : 0.0f))"
+        ) in cuda_code
+        assert "abs(value.x)" not in cuda_code
+        assert "(value.x) > 0 ?" not in cuda_code
+        assert "(a) > 0.0f" not in cuda_code
+
+    @pytest.mark.parametrize("spelling", ["f16vec2", "half2", "vec2<f16>"])
+    def test_native_half2_math_builtins_compute_each_lane_in_float(
+        self, spelling, tmp_path
+    ):
+        # https://github.com/CrossGL/crosstl/issues/5297
+        source_code = f"""
+        shader M {{
+            compute {{
+                {spelling} f({spelling} a, {spelling} b, {spelling} c, half s) {{
+                    {spelling} r0 = abs(a) + sign(a) + fract(a);
+                    {spelling} r1 = min(a, b) + max(a, b) + clamp(a, b, c);
+                    {spelling} r2 = step(a, b) + atan(a, b) + smoothstep(a, b, c);
+                    {spelling} r3 = fma(a, b, c) + min(a, s) + clamp(a, s, s);
+                    {spelling} r4 = mix(a, b, s) + step(s, a) + clamp(a, 0.0, 1.0);
+                    {spelling} r5 = mix(a, b, c);
+                    return r0 + r1 + r2 + r3 + r4 + r5;
+                }}
+            }}
+        }}
+        """
+
+        cuda_code = CudaCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
+
+        assert (
+            "half2 r0 = ((cgl_half2_abs(a) + cgl_half2_sign(a)) + cgl_half2_fract(a));"
+            in cuda_code
+        )
+        assert (
+            "half2 r1 = ((cgl_half2_min(a, b) + cgl_half2_max(a, b)) + "
+            "cgl_half2_clamp(a, b, c));" in cuda_code
+        )
+        assert (
+            "half2 r2 = ((cgl_half2_step(a, b) + cgl_half2_atan(a, b)) + "
+            "cgl_half2_smoothstep(a, b, c));" in cuda_code
+        )
+        assert (
+            "half2 r3 = ((__hfma2(a, b, c) + cgl_half2_min_vh(a, s)) + "
+            "cgl_half2_clamp_vhh(a, s, s));" in cuda_code
+        )
+        assert (
+            "half2 r4 = ((cgl_half2_mix_vvh(a, b, s) + cgl_half2_step_hv(s, a)) + "
+            "cgl_half2_clamp_vff(a, 0.0f, 1.0f));" in cuda_code
+        )
+        # A half2 weight keeps the native arithmetic, which compiles.
+        assert "half2 r5 = (a + ((b - a) * c));" in cuda_code
+        # Each lane is compared on its own; HIP compares two __half2 as one bool.
+        assert (
+            "return __floats2half2_rn(((__low2float(x)) > 0.0f ? 1.0f : "
+            "((__low2float(x)) < 0.0f ? -1.0f : 0.0f)), "
+            "((__high2float(x)) > 0.0f ? 1.0f : "
+            "((__high2float(x)) < 0.0f ? -1.0f : 0.0f)));" in cuda_code
+        )
+        assert (
+            "__device__ inline half2 cgl_half2_step_hv(__half edge, half2 x)"
+            in cuda_code
+        )
+        assert "((__high2float(x)) < (__half2float(edge)) ? 0.0f : 1.0f)" in cuda_code
+        assert (
+            "fminf(fmaxf(__low2float(x), __low2float(minVal)), __low2float(maxVal))"
+            in cuda_code
+        )
+        assert (
+            "cgl_smoothstep_float(__high2float(edge0), __high2float(edge1), "
+            "__high2float(x))" in cuda_code
+        )
+        for bare in ("fabsf(a)", "fminf(a, b)", "fmaxf(a, b)", "atan2f(a, b)"):
+            assert bare not in cuda_code
+        assert "fmaf(a, b, c)" not in cuda_code
+        assert "(a) > 0.0f" not in cuda_code
+        helpers = re.findall(
+            r"__device__ inline half2 cgl_half2_\w+\(.*?\n}", cuda_code, re.S
+        )
+        for helper in helpers:
+            if "_sin(" in helper or "_pow_" in helper:
+                continue
+            assert not re.search(
+                r"\b(?:x|y|a|edge|minVal|maxVal)\.[xy]\b", helper
+            ), helper
+        if shutil.which("nvcc") is not None:
+            compile_cuda_if_nvcc_available(cuda_code, tmp_path)
+
     def test_half_scalar_and_half2_remainder_take_the_float_helpers(self):
         # https://github.com/CrossGL/crosstl/issues/3119
         source_code = """
@@ -4553,7 +4661,7 @@ class TestCudaCodeGen:
         assert " = mat2(" not in cuda_code
         assert " = dmat2(" not in cuda_code
         compile_matrix_helpers_if_cxx_available(
-            codegen.generate_cuda_matrix_type_helpers(),
+            matrix_type_helpers(),
             tmp_path,
         )
 
@@ -5674,6 +5782,45 @@ class TestCudaCodeGen:
         assert "uint4 uvs = cgl_uint4_sign(uv);" in cuda_code
         assert " = sign(" not in cuda_code
 
+    def test_scalar_sign_evaluates_a_call_or_increment_once_in_cuda(self):
+        source_code = """
+        shader TestShader {
+            compute {
+                float next(float x) {
+                    return x - 1.0;
+                }
+
+                void main() {
+                    float a = -2.0;
+                    float fs = sign(next(a));
+                    int i = -1;
+                    int is = sign(i++);
+                    int64_t big = 8589934592;
+                    int64_t bs = sign(big++);
+                    float plain = sign(a);
+                }
+            }
+        }
+        """
+
+        lexer = Lexer(source_code)
+        parser = Parser(lexer.tokens)
+        ast = parser.parse()
+
+        cuda_code = CudaCodeGen().generate(ast)
+
+        assert "__device__ inline float cgl_float_sign(float value)" in cuda_code
+        assert "__device__ inline int cgl_int_sign(int value)" in cuda_code
+        assert "__device__ inline int64_t cgl_int64_t_sign(int64_t value)" in cuda_code
+        assert "float fs = cgl_float_sign(next(a));" in cuda_code
+        assert "int is = cgl_int_sign(i++);" in cuda_code
+        assert "int64_t bs = cgl_int64_t_sign(big++);" in cuda_code
+        assert cuda_code.count("next(a)") == 1
+        assert (
+            "float plain = ((a) > 0.0f ? 1.0f : "
+            "((a) < 0.0f ? -1.0f : 0.0f));" in cuda_code
+        )
+
     def test_vector_min_max_lowers_to_cuda_helpers(self):
         source_code = """
         shader TestShader {
@@ -5773,7 +5920,7 @@ class TestCudaCodeGen:
         assert "uint a = min(x, 32u);" in cuda_code
         assert "int b = max(y, 3);" in cuda_code
         assert "uint mixed = min(static_cast<unsigned int>(y), 32u);" in cuda_code
-        assert "double wide = fmax(d, 2.0f);" in cuda_code
+        assert "double wide = fmax(d, static_cast<double>(2.0f));" in cuda_code
         assert "float narrow = fminf(f, 1.0f);" in cuda_code
         # int64_t is long on LP64 Linux, so both operands are cast to one type.
         assert (
@@ -16084,7 +16231,10 @@ class TestCudaCodeGen:
         assert "__device__ float bumpScalar(float weight)" in cuda_code
         assert "weight = (weight + 1.0f);" in cuda_code
         assert "return (weight * 2.0f);" in cuda_code
-        assert "__device__ float bumpArray(float values[3], int slot)" in cuda_code
+        assert (
+            "__device__ float bumpArray(float values_crosstl_input[3], int slot)"
+            in cuda_code
+        )
         assert "values[slot] = (values[slot] + 1.0f);" in cuda_code
         assert "values[0] = (values[slot] * 0.5f);" in cuda_code
         assert "return (values[slot] + values[0]);" in cuda_code
@@ -16138,7 +16288,7 @@ class TestCudaCodeGen:
         assert "struct Payload {" in cuda_code
         assert "float values[3];" in cuda_code
         assert (
-            "__device__ float bumpNested(float values[2][3], int row, int col)"
+            "__device__ float bumpNested(float values_crosstl_input[2][3], int row, int col)"
             in cuda_code
         )
         assert "values[row][col] = (values[row][col] + 1.0f);" in cuda_code
@@ -20769,7 +20919,8 @@ class TestCudaCodeGen:
         assert "__constant__" in cuda_code
         assert "__constant__ float4x4 viewProjection;" in cuda_code
         assert "__constant__ float3 cameraPosition;" in cuda_code
-        assert "__constant__ float time;" in cuda_code
+        # <time.h> declares a function time.
+        assert "__constant__ float global_time;" in cuda_code
         assert "__constant__ int frameCount;" in cuda_code
         assert (
             "// CrossGL resource metadata: name=SceneParams kind=cbuffer set=0 "

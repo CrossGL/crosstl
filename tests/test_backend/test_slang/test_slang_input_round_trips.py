@@ -185,7 +185,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     assert "void widen(float d) { hi += d; }" in text
 
 
-def test_generic_member_functions_are_refused(tmp_path):
+def test_generic_member_functions_are_copied_for_each_call(tmp_path):
     source = COMPUTE + """struct Box {
     float v;
     T pick<T>(T a) { return a; }
@@ -195,13 +195,13 @@ def test_generic_member_functions_are_refused(tmp_path):
 void main(uint3 id : SV_DispatchThreadID) {
     Box b;
     b.v = 1.0;
-    outp[id.x] = b.v;
+    outp[id.x] = b.pick<float>(b.v) + float(b.pick(id.x));
 }
 """
-    with pytest.raises(
-        SlangImportRefused, match="'pick' of Slang structure 'Box' is generic"
-    ):
-        to_crossgl(tmp_path, source)
+    written = to_crossgl(tmp_path, source)
+    assert "float pick_float(float a)" in written
+    assert "uint pick_uint(uint a)" in written
+    assert "b.pick_float(b.v) + float(b.pick_uint(id.x))" in written
 
 
 def test_packoffset_members_keep_their_registers(tmp_path):
@@ -218,7 +218,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 """
     crossgl = to_crossgl(tmp_path, source)
     text = squash(crossgl)
-    assert "@ buffer_layout(hlsl_cbuffer) cbuffer Params {" in text
+    assert "@ buffer_layout(hlsl_cbuffer) cbuffer Params @vk_binding(3, 0) {" in text
     assert "@ packoffset(c0.y) vec3 b;" in text
     slang = to_slang(tmp_path, crossgl)
     assert "float3 b : packoffset(c0.y);" in slang

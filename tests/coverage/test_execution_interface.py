@@ -1,5 +1,6 @@
 """The buffers, constants and inputs a translation must keep for its probe to run."""
 
+import re
 import xml.etree.ElementTree as ElementTree
 from dataclasses import replace
 
@@ -51,6 +52,42 @@ def test_a_counter_buffer_nothing_uses_is_left_out_of_hlsl_spirv():
     assert "counter_var_outp" not in kept
     assert '"main" %id\n' in kept and "%outp Binding 1" in kept
     assert "%type_ACSBuffer_counter = OpTypeStruct" in kept
+
+
+IMAGES = """\
+               OpDecorate %outp Binding 0
+               OpDecorate %tex Binding 0
+               OpDecorate %maps Binding 4
+               OpDecorate %words Binding 5
+               OpDecorate %smp Binding 0
+         %16 = OpTypeImage %float 2D 2 0 0 1 Unknown
+         %17 = OpTypeImage %float Buffer 2 0 0 1 Rgba32f
+%_arr_16_uint_2 = OpTypeArray %16 %uint_2
+         %18 = OpTypeSampler
+%_ptr_UniformConstant_16 = OpTypePointer UniformConstant %16
+%_ptr_UniformConstant__arr = OpTypePointer UniformConstant %_arr_16_uint_2
+%_ptr_UniformConstant_17 = OpTypePointer UniformConstant %17
+%_ptr_UniformConstant_18 = OpTypePointer UniformConstant %18
+       %outp = OpVariable %_ptr_Uniform_float Uniform
+        %tex = OpVariable %_ptr_UniformConstant_16 UniformConstant
+       %maps = OpVariable %_ptr_UniformConstant__arr UniformConstant
+      %words = OpVariable %_ptr_UniformConstant_17 UniformConstant
+        %smp = OpVariable %_ptr_UniformConstant_18 UniformConstant
+"""
+
+
+def test_textures_get_bindings_apart_from_the_buffers():
+    # Direct3D numbers t0 and u0 apart, DXC's SPIR-V gives both binding 0.
+    moved = lowering.with_image_bindings(IMAGES)
+    bindings = dict(re.findall(r"OpDecorate %(\w+) Binding (\d+)", moved))
+    shift = lowering.IMAGE_SHIFT
+    assert bindings == {
+        "outp": "0",
+        "smp": "0",
+        "tex": str(shift),
+        "maps": str(shift + 4),
+        "words": str(shift + 5),
+    }
 
 
 # A compute module that uses 64-bit floats and declares capabilities it does not use, as rust-gpu writes them.
@@ -424,6 +461,29 @@ def test_multiple_inputs_keep_binding_and_constants_checks(
         )
         == ""
     )
+
+
+def test_a_specialized_workgroup_size_is_not_a_rebinding(tmp_path):
+    from tests.conformance import interface
+
+    # slangc writes LocalSizeId for a specialized workgroup size. The harness reads constant operands and has no size
+    # for others, such as a specialization expression.
+    source = _mixed_interface("spirv", 1, False)
+    literal, specialized = (tmp_path / name for name in ("literal", "specialized"))
+    literal.write_text(source)
+    changed, count = re.subn(
+        r"OpExecutionMode (%\w+) LocalSize \d+ \d+ \d+",
+        r"OpExecutionModeId \1 LocalSizeId %one %one %one",
+        source,
+    )
+    assert count == 1
+    specialized.write_text(changed)
+    assert execution.rebinding("spirv", literal, literal, False) == ""
+    assert execution.rebinding("spirv", literal, specialized, False) == ""
+    with pytest.raises(interface.WorkgroupSizeUnread):
+        interface.interface(specialized, "spirv", 1)
+    specialized.write_text(changed + "%one = OpSpecConstant %uint 1\n")
+    assert interface.interface(specialized, "spirv", 1)["group"] == (1, 1, 1)
 
 
 @pytest.mark.parametrize("language", ["metal", "glsl", "spirv"])

@@ -22,10 +22,9 @@ FULL_BACKEND_EXAMPLES = (
     "graphics/SimpleShader.cgl",
 )
 
-# Every example except GenericPatternMatching, whose generic functions SPIR-V output refuses until they are
-# monomorphized.
 VULKAN_EXAMPLES = (
     "advanced/ArrayTest.cgl",
+    "advanced/GenericPatternMatching.cgl",
     "compute/ParticleSimulation.cgl",
     "cross_platform/UniversalPBRShader.cgl",
     "gpu_computing/MatrixMultiplication.cgl",
@@ -72,18 +71,6 @@ MOJO_PLACEHOLDER_MARKERS = (
     "# CrossGL wave/subgroup placeholders",
     "# CrossGL ray tracing placeholders",
 )
-MOJO_PLACEHOLDER_EXAMPLE_CASES = (
-    (
-        "cross_platform/UniversalPBRShader.cgl",
-        "mojo",
-        ("# CrossGL resource placeholders",),
-    ),
-    (
-        "graphics/ComplexShader.cgl",
-        "mojo",
-        ("# CrossGL resource placeholders",),
-    ),
-)
 # Mojo has no global variables, and a storage block declared outside a function is not a kernel argument yet
 # (#2338), so Mojo output refuses these examples and names the declaration.
 MOJO_MODULE_VARIABLE_EXAMPLE_REFUSALS = (
@@ -104,14 +91,13 @@ RUST_EXAMPLE_REFUSALS = (
         "'__shfl_down_sync' has no rust-gpu lowering",
     ),
 )
-# OpenCL C output refuses, by construct, what it has no faithful spelling for yet: a 3-lane vector inside a buffer
-# structure, whose OpenCL C float3 takes 16 bytes where the std430 vec3 leaves its last 4 to the next member
-# (OpenCL C 3.0 section 6.3.5), and warp shuffles.
+# OpenCL C output refuses, by construct, what it has no faithful spelling for yet: a buffer of one structure whose last
+# member is a runtime array, and warp shuffles.
 OPENCL_EXAMPLE_REFUSALS = (
     (
         "compute/ParticleSimulation.cgl",
         "opencl",
-        "holds the 3-lane vector member",
+        "the buffer 'particle_buffer' is not a runtime-sized array",
     ),
     (
         "gpu_computing/MatrixMultiplication.cgl",
@@ -119,10 +105,6 @@ OPENCL_EXAMPLE_REFUSALS = (
         "'__shfl_down_sync' is neither a program function nor an OpenCL C built-in",
     ),
 )
-MOJO_PLACEHOLDER_EXAMPLE_CASE_KEYS = {
-    (relative_path, backend)
-    for relative_path, backend, _markers in MOJO_PLACEHOLDER_EXAMPLE_CASES
-}
 FULL_BACKEND_EXAMPLE_CASES = tuple(
     (relative_path, backend)
     for relative_path in FULL_BACKEND_EXAMPLES
@@ -130,7 +112,6 @@ FULL_BACKEND_EXAMPLE_CASES = tuple(
     if (relative_path, backend) not in WEBGL_COMPUTE_EXAMPLE_DIAGNOSTIC_CASES
     and (relative_path, backend) not in CUDA_WARP_EXAMPLE_DIAGNOSTICS
     and (relative_path, backend) not in MOJO_WARP_EXAMPLE_REFUSALS
-    and (relative_path, backend) not in MOJO_PLACEHOLDER_EXAMPLE_CASE_KEYS
     and (relative_path, backend)
     not in {(path, name) for path, name, _ in MOJO_MODULE_VARIABLE_EXAMPLE_REFUSALS}
     and (relative_path, backend)
@@ -147,6 +128,7 @@ PRIMARY_GRAPHICS_FIXED_CASES = (
     ("advanced/GenericPatternMatching.cgl", "metal"),
     ("advanced/GenericPatternMatching.cgl", "opengl"),
     ("advanced/GenericPatternMatching.cgl", "webgl"),
+    ("advanced/GenericPatternMatching.cgl", "wgsl"),
     ("cross_platform/UniversalPBRShader.cgl", "directx"),
     ("cross_platform/UniversalPBRShader.cgl", "metal"),
     ("cross_platform/UniversalPBRShader.cgl", "opengl"),
@@ -159,31 +141,12 @@ PRIMARY_GRAPHICS_FIXED_CASES = (
     ("graphics/ComplexShader.cgl", "wgsl"),
 )
 
-ADDITIONAL_FIXED_CASES = (("cross_platform/UniversalPBRShader.cgl", "slang"),)
-
-GENERIC_FUNCTION_UNSUPPORTED_BACKEND_CASES = (
-    (
-        "advanced/GenericPatternMatching.cgl",
-        "mojo",
-        "Mojo generic payload enum specializations must be concrete",
-    ),
-    (
-        "advanced/GenericPatternMatching.cgl",
-        "slang",
-        "Slang codegen cannot emit unresolved generic parameter 'T'; "
-        "specialize generic declarations before Slang generation",
-    ),
+ADDITIONAL_FIXED_CASES = (
+    ("advanced/GenericPatternMatching.cgl", "slang"),
+    ("cross_platform/UniversalPBRShader.cgl", "slang"),
 )
 
-KNOWN_PRIMARY_GRAPHICS_DIAGNOSTICS = (
-    (
-        "advanced/GenericPatternMatching.cgl",
-        "wgsl",
-        ValueError,
-        "WGSL target cannot specialize generic struct Option; "
-        "member OptionType uses unsupported EnumNode",
-    ),
-)
+KNOWN_PRIMARY_GRAPHICS_DIAGNOSTICS = ()
 
 
 def _example_path(relative_path):
@@ -337,21 +300,6 @@ def test_opencl_examples_report_typed_refusals(relative_path, backend, construct
     assert construct in str(raised.value)
 
 
-@pytest.mark.parametrize(
-    "relative_path,backend,expected_markers", MOJO_PLACEHOLDER_EXAMPLE_CASES
-)
-def test_mojo_placeholder_examples_are_tracked(
-    relative_path, backend, expected_markers
-):
-    generated = crosstl.translate(
-        str(_example_path(relative_path)), backend=backend, format_output=False
-    )
-
-    _assert_generated_output_has_no_internal_failures(generated)
-    for marker in expected_markers:
-        assert marker in generated
-
-
 @pytest.mark.parametrize("relative_path,backend", KNOWN_PRIMARY_GRAPHICS_GAPS)
 def test_known_primary_graphics_example_gaps_are_tracked(relative_path, backend):
     generated = crosstl.translate(
@@ -397,18 +345,6 @@ def test_additional_fixed_examples_translate(relative_path, backend):
     _assert_generated_output_is_usable(generated)
     if backend == "slang":
         assert "unsupported Slang match" not in generated
-
-
-@pytest.mark.parametrize(
-    "relative_path,backend,message", GENERIC_FUNCTION_UNSUPPORTED_BACKEND_CASES
-)
-def test_generic_function_examples_report_backend_diagnostics(
-    relative_path, backend, message
-):
-    with pytest.raises(ValueError, match=re.escape(message)):
-        crosstl.translate(
-            str(_example_path(relative_path)), backend=backend, format_output=False
-        )
 
 
 @pytest.mark.parametrize(

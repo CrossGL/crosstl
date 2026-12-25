@@ -10,7 +10,7 @@ from ..ast import (
 )
 from .array_utils import evaluate_literal_int_expression
 from .mojo_integer_promotion import promoted_type
-from .mojo_shared_memory import split_pointee_address_space
+from .mojo_shared_memory import pointee_type_text, split_pointee_address_space
 from .mojo_tables import (
     MOJO_ATOMIC_OP_ALIASES,
     MOJO_BUFFER_OP_ALIASES,
@@ -110,14 +110,12 @@ class MojoTypeMixin:
         return None
 
     def is_pointer_type_name(self, type_name):
-        type_text = str(type_name or "").strip()
-        return type_text.endswith("*")
+        return self.parse_pointer_type_name(type_name) is not None
 
     def parse_pointer_type_name(self, type_name):
-        type_text = str(type_name or "").strip()
-        if not self.is_pointer_type_name(type_text):
-            return None
-        return split_pointee_address_space(type_text[:-1].strip())[1]
+        """The pointee of a pointer type, without its address space, or ``None`` for any other type."""
+        pointee = pointee_type_text(type_name)
+        return None if pointee is None else split_pointee_address_space(pointee)[1]
 
     def parse_array_type_name(self, type_name):
         type_text = str(type_name)
@@ -360,6 +358,12 @@ class MojoTypeMixin:
         return None
 
     def binary_expression_result_type(self, op, left_type, right_type):
+        pointers = [t for t in (left_type, right_type) if self.is_pointer_type_name(t)]
+        if len(pointers) == 1 and op in {"+", "-"}:
+            return pointers[0]
+        matrix = self.matrix_binary_result_type(op, left_type, right_type)
+        if matrix is not None:
+            return matrix
         comparison = self.vector_comparison_info(op, left_type, right_type)
         if comparison is not None:
             return self.vector_type_name_for_dtype_width("DType.bool", comparison[1])
@@ -560,7 +564,7 @@ class MojoTypeMixin:
             if member == "imageSamples":
                 return "int"
             if member in MOJO_ATOMIC_OP_ALIASES:
-                return self.image_result_type_name(resource_type)
+                return self.image_atomic_result_type_name(resource_type)
             return None
 
         if member in {
@@ -600,12 +604,9 @@ class MojoTypeMixin:
                 return MOJO_DTYPE_INFO[dtype][0]
             return self.vector_type_name_for_dtype_width(dtype, source_width)
 
-        value_type = self.image_value_type(resource_type)
-        if value_type == "Int32":
-            return "int"
-        if value_type == "UInt32":
-            return "uint"
-        return "vec4"
+        return self.vector_type_name_for_dtype_width(
+            self.mojo_texture_dtype(resource_type), 4
+        )
 
     def vector_type_info(self, type_name):
         if type_name is None:

@@ -18,24 +18,40 @@ temporary when the value could read the storage it overwrites. The element at by
 lane ``o / sizeof(T)`` of the view, which is the little-endian byte order ``@union_layout`` requires, so every
 access reads and writes exactly the bytes it does in the source.
 
-A structure member is split only when its fields are 8-, 16- or 32-bit scalars whose natural layout has the size
-and alignment ``@union_member_layout`` records; any other member keeps its type and the generator's refusal. An
-access the rewrite cannot express exactly (a pointer to the member, an increment, a whole write inside an
-expression, or a member whose union cannot be determined) raises :class:`UnionWordViewError`.
+A structure member is split only when its fields are 8-, 16- or 32-bit scalars, vectors of them, or fixed arrays
+of such scalars, and their layout in the union's source language has the size and alignment
+``@union_member_layout`` records; any other member keeps its type and the generator's refusal. A member type may be
+named through a program-scope type alias (``typedef half ggml_half;``), which the HLSL and GLSL outputs keep. An
+access the rewrite cannot express exactly (an increment, a whole write inside an expression, or a member whose union
+cannot be determined) raises :class:`UnionWordViewError`.
+
+Word storage has no address for a member, so a program with a pointer to one (``&block->d``) is left to
+:mod:`.memory_pointers`, which writes its pointers as offsets into the buffers' words, and is split afterwards
+(:func:`split_unions_after_pointers`).
 """
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass, field
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import _struct_name, element_type_node, type_from_name
+from .memory_pointers import WORD_VIEWS
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker
+from .type_aliases import resolve_program_alias_types
 
-__all__ = ["UnionWordViewError", "split_union_word_views"]
+__all__ = [
+    "UnionWordViewError",
+    "split_union_word_views",
+    "split_unions_after_pointers",
+]
+
+# Marks a program whose unions are split after its pointers are written.
+_AFTER_POINTERS = "unions_after_pointers"
 
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # The generators that carry a union as canonical 32-bit words.
@@ -58,6 +74,7 @@ _ELEMENTS = {
 _NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
 _SWIZZLES = ("xyzw", "rgba", "stpq")
 _SWIZZLE = re.compile(r"[xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4}")
+_UPDATES = frozenset({"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="})
 _BUFFER_READS = frozenset({"buffer_load"})
 
 
@@ -87,11 +104,13 @@ class _Plan:
 
     union: str
     member: str
-    shape: str  # "vector", "struct" or "scalar"
+    shape: str  # "vector", "struct", "array" or "scalar"
     constructor: str
     vector_prefix: str = ""
     elements: dict = field(default_factory=dict)
     first: bool = False
+    # The fields of a "struct" plan, whose ``elements`` are keyed by (field, component).
+    fields: dict = field(default_factory=dict)
 
 
 def _int(node):
@@ -130,11 +149,20 @@ def _type_name(type_node):
     return None
 
 
-def _value_shape(type_node):
+def _value_shape(type_node, aliases):
     """``(kind, bits, lanes)`` of an 8-, 16- or 32-bit integer or float scalar or vector type, else ``None``."""
     name = _type_name(type_node)
+    if name in aliases:
+        return _value_shape(aliases[name], {})
     if name is None:
-        return None
+        # ``vector<f16,2>``, as an importer writes the type of an alias.
+        arguments = getattr(type_node, "generic_args", None) or []
+        if getattr(type_node, "name", None) != "vector" or len(arguments) != 2:
+            return None
+        element, lanes = _value_shape(arguments[0], aliases), _int(arguments[1])
+        if element is None or element[2] != 1 or lanes not in (2, 3, 4):
+            return None
+        return element[0], element[1], lanes
     if name == "bfloat16":
         return None
     match = _NARROW_VECTOR.fullmatch(name)
@@ -146,10 +174,23 @@ def _value_shape(type_node):
     return hub.kind, hub.bits, hub.lanes
 
 
+def _vector_layout(width, lanes, packed, abi):
+    """``(size, alignment)`` of a vector of ``lanes`` elements of ``width`` bytes in the union's source language.
+
+    Metal rounds three elements up to four and aligns a vector to its size, unless it is packed (MSL sections 2.2
+    and 2.3). CUDA and HIP align three elements like one and other vectors to their size.
+    """
+    if packed or (lanes == 3 and abi != "metal"):
+        return lanes * width, width
+    size = (4 if lanes == 3 else lanes) * width
+    return size, size
+
+
 class _Unions:
     """The decomposition plans of the program's ``@union_layout`` structures."""
 
     def __init__(self, program):
+        self.aliases = resolve_program_alias_types(program)
         self.structs = {
             node.name: node
             for node in getattr(program, "structs", None) or []
@@ -166,14 +207,14 @@ class _Unions:
 
     def _plan_union(self, struct):
         layout = _layout(struct, "union_layout", 4)
-        if layout is None or layout[0] not in (4, 8, 16) or layout[1] != layout[0]:
+        if layout is None or layout[0] not in (2, 4, 8, 16) or layout[1] != layout[0]:
             return
-        size = layout[0]
+        size, abi = layout[0], self._abi(struct)
         names = {member.name for member in struct.members if member.name}
         members = []
         changed = False
         for position, member in enumerate(struct.members):
-            plan = self._plan_member(struct.name, member, size, names)
+            plan = self._plan_member(struct.name, member, size, names, abi)
             if plan is None:
                 members.append(member)
                 continue
@@ -184,7 +225,20 @@ class _Unions:
         if changed:
             struct.members = members
 
-    def _plan_member(self, union, member, size, names):
+    @staticmethod
+    def _abi(struct):
+        argument = _attribute(struct, "union_layout").arguments[3]
+        name = getattr(argument, "name", getattr(argument, "value", argument))
+        return "metal" if str(name).lower() in ("metal", "msl") else str(name).lower()
+
+    def struct_named(self, type_node):
+        """The structure ``type_node`` names, directly or through a type alias."""
+        name = _struct_name(type_node) or ""
+        if name in self.aliases:
+            name = _struct_name(self.aliases[name]) or ""
+        return self.structs.get(name)
+
+    def _plan_member(self, union, member, size, names, abi):
         if not isinstance(member, A.StructMemberNode) or not member.name:
             return None
         layout = _layout(member, "union_member_layout", 3)
@@ -193,12 +247,12 @@ class _Unions:
         offset, member_size, alignment = layout[:3]
         if offset < 0 or member_size <= 0 or offset + member_size > size:
             return None
-        nested = self.structs.get(_type_name(member.member_type) or "")
+        nested = self.struct_named(member.member_type)
         if nested is not None:
             return self._plan_struct(
-                union, member, nested, offset, member_size, alignment, size, names
+                union, member, nested, offset, member_size, alignment, size, names, abi
             )
-        shape = _value_shape(member.member_type)
+        shape = _value_shape(member.member_type, self.aliases)
         if shape is None:
             return None
         kind, bits, lanes = shape
@@ -221,27 +275,26 @@ class _Unions:
         return self._name_views(plan, size, names)
 
     def _plan_struct(
-        self, union, member, nested, offset, member_size, alignment, size, names
+        self, union, member, nested, offset, member_size, alignment, size, names, abi
     ):
         if _attribute(nested, "union_layout") is not None:
             return None
         plan = _Plan(union, member.name, "struct", nested.name)
         cursor, widest = 0, 1
         for nested_member in nested.members or []:
-            shape = _value_shape(getattr(nested_member, "member_type", None))
-            if not isinstance(nested_member, A.StructMemberNode) or shape is None:
+            laid_out = self._plan_field(union, member, nested_member, abi)
+            if laid_out is None:
                 return None
-            kind, bits, lanes = shape
-            if lanes != 1 or not nested_member.name:
-                return None
-            width = bits // 8
-            cursor = -(-cursor // width) * width
-            plan.elements[nested_member.name] = (
-                _ELEMENTS[(kind, bits)][0],
-                offset + cursor,
-            )
-            cursor += width
-            widest = max(widest, width)
+            sub_plan, spelling, width, count, field_size, field_alignment = laid_out
+            cursor = -(-cursor // field_alignment) * field_alignment
+            plan.fields[nested_member.name] = sub_plan
+            for component in range(count):
+                plan.elements[(nested_member.name, component)] = (
+                    spelling,
+                    offset + cursor + component * width,
+                )
+            cursor += field_size
+            widest = max(widest, field_alignment)
         total = -(-cursor // widest) * widest
         if (
             not plan.elements
@@ -250,7 +303,55 @@ class _Unions:
             or offset % widest
         ):
             return None
-        return self._name_views(plan, size, names)
+        self._name_views(plan, size, names)
+        for (name, component), element in plan.elements.items():
+            plan.fields[name].elements[component] = element
+        return plan
+
+    def _plan_field(self, union, member, nested_member, abi):
+        """``(plan, element, element width, elements, size, alignment)`` of a structure's field, or ``None``."""
+        if not isinstance(nested_member, A.StructMemberNode) or not nested_member.name:
+            return None
+        names = {
+            str(getattr(attribute, "name", "")).lower()
+            for attribute in nested_member.attributes or []
+        }
+        if names - {"packed"}:
+            return None
+        type_node, extent = nested_member.member_type, None
+        if isinstance(type_node, A.ArrayType):
+            type_node, extent = type_node.element_type, _int(type_node.size)
+            if not extent or extent < 0:
+                return None
+        shape = _value_shape(type_node, self.aliases)
+        if shape is None:
+            return None
+        kind, bits, lanes = shape
+        spelling, prefix = _ELEMENTS[(kind, bits)]
+        width = bits // 8
+        label = f"{member.name}.{nested_member.name}"
+        if extent is not None:
+            if lanes != 1:
+                return None
+            plan = _Plan(union, label, "array", f"{spelling}[{extent}]")
+            return plan, spelling, width, extent, extent * width, width
+        if lanes == 1:
+            return (
+                _Plan(union, label, "scalar", spelling),
+                spelling,
+                width,
+                1,
+                width,
+                width,
+            )
+        plan = _Plan(union, label, "vector", f"{prefix}{lanes}", prefix)
+        return (
+            plan,
+            spelling,
+            width,
+            lanes,
+            *_vector_layout(width, lanes, "packed" in names, abi),
+        )
 
     @staticmethod
     def _name_views(plan, size, names):
@@ -345,8 +446,8 @@ class _Rewriter(ScopedWalker):
     def _struct_of(self, expr):
         """The structure name of ``expr``'s value, following pointers, buffers and buffer reads; ``None`` if unknown."""
         type_node = self._type_of(expr)
-        name = _struct_name(type_node) if type_node is not None else None
-        return name if name in self.unions.structs else None
+        struct = self.unions.struct_named(type_node) if type_node is not None else None
+        return struct.name if struct is not None else None
 
     def _type_of(self, expr):
         if isinstance(expr, A.IdentifierNode):
@@ -364,7 +465,7 @@ class _Rewriter(ScopedWalker):
                 base = element_type_node(pointer) if pointer is not None else None
             else:
                 base = self._type_of(inner)
-            struct = self.unions.structs.get(_struct_name(base) or "")
+            struct = self.unions.struct_named(base)
             for member in getattr(struct, "members", None) or []:
                 if getattr(member, "name", None) == expr.member:
                     return member.member_type
@@ -401,6 +502,20 @@ class _Rewriter(ScopedWalker):
             "the union of this access cannot be determined",
         )
 
+    def _resolve(self, expr):
+        """``(plan, access)``: the decomposed member or field ``expr`` names, and its access to the union."""
+        if isinstance(expr, A.MemberAccessNode):
+            outer = self._plan(expr.object_expr)
+            if outer is not None and outer.shape == "struct":
+                if expr.member not in outer.fields:
+                    self._refuse(
+                        outer,
+                        f"field '{expr.member}' is not a field of '{outer.constructor}'",
+                    )
+                return outer.fields[expr.member], expr.object_expr
+        plan = self._plan(expr)
+        return (plan, expr) if plan is not None else None
+
     def _refuse(self, plan, detail):
         raise UnionWordViewError(self.target, plan.union, plan.member, detail)
 
@@ -412,7 +527,31 @@ class _Rewriter(ScopedWalker):
             return view
         return A.ArrayAccessNode(view, _literal(element.index))
 
+    def _value(self, plan, base):
+        """The whole value of the member or field ``plan`` describes."""
+        if plan.shape != "struct":
+            return self._construct(
+                plan, base, plan.constructor, list(plan.elements.values())
+            )
+        if len(plan.elements) > 1 and not _side_effect_free(base):
+            self._refuse(
+                plan, "a whole read evaluates the containing expression more than once"
+            )
+        return A.FunctionCallNode(
+            A.IdentifierNode(plan.constructor),
+            [self._value(sub_plan, base) for sub_plan in plan.fields.values()],
+        )
+
     def _construct(self, plan, base, spelling, elements):
+        if plan.shape == "array":
+            if not _side_effect_free(base):
+                self._refuse(
+                    plan,
+                    "a whole read evaluates the containing expression more than once",
+                )
+            return A.ArrayLiteralNode(
+                [self._element(base, element) for element in elements]
+            )
         if len(elements) == 1:
             return self._element(base, elements[0])
         if not _side_effect_free(base):
@@ -435,9 +574,9 @@ class _Rewriter(ScopedWalker):
     # Rewriting -----------------------------------------------------------------------------------------------
     def _access(self, expr, role):
         """The replacement of an access through a decomposed member, after rewriting its operands; or ``None``."""
-        outer, inner, plan = expr, None, None
+        outer, found = expr, None
         if isinstance(expr, (A.MemberAccessNode, A.SwizzleNode, A.ArrayAccessNode)):
-            operand = (
+            found = self._resolve(
                 expr.object_expr
                 if isinstance(expr, A.MemberAccessNode)
                 else (
@@ -446,31 +585,37 @@ class _Rewriter(ScopedWalker):
                     else expr.array_expr
                 )
             )
-            plan = self._plan(operand)
-            if plan is not None:
-                inner = operand
-        if plan is None:
-            plan = self._plan(expr)
-            if plan is None:
+        if found is None or found[0].shape == "struct":
+            outer, found = None, self._resolve(expr)
+            if found is None:
                 return None
-            inner, outer = expr, None
-        if isinstance(outer, A.ArrayAccessNode) and plan.shape != "vector":
+        plan, inner = found
+        if isinstance(outer, A.ArrayAccessNode) and plan.shape not in (
+            "vector",
+            "array",
+        ):
             return None
         self._walk_slot(inner, "object_expr", None)
         base = inner.object_expr
         if outer is None:
+            if role != "value" and plan.shape == "scalar":
+                self.changed += 1
+                return self._checked(plan, role, self._element(base, plan.elements[0]))
             if role != "value":
                 self._refuse(
                     plan,
                     f"a whole-member {role} needs one write per element in statement position",
                 )
             self.changed += 1
-            return self._construct(
-                plan, base, plan.constructor, list(plan.elements.values())
-            )
+            return self._value(plan, base)
         if isinstance(outer, A.ArrayAccessNode):
             self._walk_slot(outer, "index_expr", None)
             first = plan.elements[0]
+            if first.index is None:
+                if not _side_effect_free(outer.index_expr):
+                    self._refuse(plan, "the index of its only element has side effects")
+                self.changed += 1
+                return self._checked(plan, role, self._element(base, first))
             index = outer.index_expr
             if first.index:
                 index = A.BinaryOpNode(index, "+", _literal(first.index))
@@ -481,14 +626,6 @@ class _Rewriter(ScopedWalker):
         text = (
             outer.member if isinstance(outer, A.MemberAccessNode) else outer.components
         )
-        if plan.shape == "struct":
-            element = plan.elements.get(text)
-            if element is None:
-                self._refuse(
-                    plan, f"field '{text}' is not a field of '{plan.constructor}'"
-                )
-            self.changed += 1
-            return self._checked(plan, role, self._element(base, element))
         indices = self._components(plan, text) if plan.shape == "vector" else None
         if indices is None:
             self._refuse(
@@ -523,20 +660,59 @@ class _Rewriter(ScopedWalker):
                 return "update"
         return "value"
 
+    def _expand_update(self, assignment):
+        """Write ``element op= value`` as ``element = element op value`` when one element is updated.
+
+        The storage holds the element's bits, so no target has an lvalue of its type; only a 32-bit unsigned element
+        is a storage word itself and keeps the update.
+        """
+        target = assignment.target
+        if assignment.operator not in _UPDATES or not _side_effect_free(target):
+            return
+        found, component = self._resolve(target), None
+        if found is None or found[0].shape == "struct":
+            if isinstance(target, A.MemberAccessNode):
+                found, component = self._resolve(target.object_expr), target.member
+            elif isinstance(target, A.SwizzleNode):
+                found, component = self._resolve(target.vector_expr), target.components
+            elif isinstance(target, A.ArrayAccessNode):
+                found = self._resolve(target.array_expr)
+            if found is None or found[0].shape not in ("vector", "array"):
+                return
+        elif found[0].shape != "scalar":
+            return
+        if component is not None and len(component) != 1:
+            return
+        spelling = next(iter(found[0].elements.values())).spelling
+        if spelling == "uint":
+            return
+        updated = A.BinaryOpNode(
+            clone(target), assignment.operator[:-1], assignment.value
+        )
+        assignment.value = A.FunctionCallNode(A.IdentifierNode(spelling), [updated])
+        assignment.operator = "="
+
     def _whole_write(self, statement):
         """One write per element for ``object.member = value;``, in a block; ``None`` for other statements."""
         assignment = statement
         if isinstance(statement, A.ExpressionStatementNode):
             assignment = statement.expression
-        if not isinstance(assignment, A.AssignmentNode) or assignment.operator != "=":
+        if not isinstance(assignment, A.AssignmentNode):
             return None
-        plan = self._plan(assignment.target)
-        if plan is None:
+        if assignment.operator != "=":
+            self._expand_update(assignment)
             return None
-        inner = assignment.target
+        found = self._resolve(assignment.target)
+        if found is None:
+            return None
+        plan, inner = found
         self._walk_slot(inner, "object_expr", None)
         self._walk_slot(assignment, "value", None)
         base, value = inner.object_expr, assignment.value
+        if plan.shape == "scalar" and inner is not assignment.target:
+            self.changed += 1
+            assignment.target = self._element(base, plan.elements[0])
+            return statement
         if not _side_effect_free(base):
             self._refuse(
                 plan, "a whole write evaluates the containing expression more than once"
@@ -553,11 +729,16 @@ class _Rewriter(ScopedWalker):
             )
             value = A.IdentifierNode(name)
         for key, element in plan.elements.items():
-            if plan.shape == "scalar":
-                source = clone(value)
-            else:
-                component = key if plan.shape == "struct" else "xyzw"[key]
-                source = A.MemberAccessNode(clone(value), component)
+            source, component = clone(value), key
+            part = plan
+            if plan.shape == "struct":
+                name, component = key
+                part = plan.fields[name]
+                source = A.MemberAccessNode(source, name)
+            if part.shape == "vector":
+                source = A.MemberAccessNode(source, "xyzw"[component])
+            elif part.shape == "array":
+                source = A.ArrayAccessNode(source, _literal(component))
             target = self._element(base, element)
             statements.append(
                 A.ExpressionStatementNode(A.AssignmentNode(target, source, "="))
@@ -610,7 +791,31 @@ class _Rewriter(ScopedWalker):
             self.scope.pop()
 
 
-def split_union_word_views(program, target) -> int:
+def _points_at_a_member(program, target):
+    """Whether ``program`` takes the address of a member and the rewrite refuses it."""
+    if not any(
+        isinstance(node, A.UnaryOpNode)
+        and node.op == "&"
+        and isinstance(node.operand, (A.MemberAccessNode, A.ArrayAccessNode))
+        for node in program.walk()
+    ):
+        return False
+    tried = copy.deepcopy(program)
+    unions = _Unions(tried)
+    try:
+        _Rewriter(tried, unions, target).run_program()
+    except UnionWordViewError:
+        return True
+    return False
+
+
+def split_unions_after_pointers(program, target) -> None:
+    """:func:`split_union_word_views` for a program it left to :mod:`.memory_pointers` first."""
+    if program.annotations.pop(_AFTER_POINTERS, False):
+        split_union_word_views(program, target, pointers_written=True)
+
+
+def split_union_word_views(program, target, pointers_written=False) -> int:
     """Split the union members word storage cannot carry into lane views for ``target``; returns the rewrites."""
     if str(target or "").lower() not in _TARGETS or not isinstance(
         program, A.ShaderNode
@@ -620,6 +825,9 @@ def split_union_word_views(program, target) -> int:
         _attribute(node, "union_layout") is not None
         for node in getattr(program, "structs", None) or []
     ):
+        return 0
+    if not pointers_written and _points_at_a_member(program, str(target)):
+        program.annotations[WORD_VIEWS] = program.annotations[_AFTER_POINTERS] = True
         return 0
     unions = _Unions(program)
     if not unions.plans:

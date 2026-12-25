@@ -18,6 +18,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import DirectXRefusal
+from ..semantics.hub_types import is_pure_callee
 from ..validation import expression_debug_name
 from .array_utils import format_c_style_array_declaration
 from .directx_values import (
@@ -26,9 +27,14 @@ from .directx_values import (
 )
 from .generic_function_utils import numeric_trait_method_result_type
 from .hlsl_array_list_assignment import generate_hlsl_array_list_assignment
+from .hlsl_float_atomics import (
+    COMPARE_EXCHANGES,
+    FLOAT_ATOMICS,
+    float_atomic_body,
+    word_float_atomic_body,
+)
 from .hlsl_groupshared_atomics import is_hlsl_groupshared_atomic_target
 from .hlsl_word_views import (
-    hlsl_word_float_atomic_body,
     hlsl_word_view_atomic_lvalue,
     hlsl_word_view_atomic_storage,
 )
@@ -499,6 +505,15 @@ class DirectXTypedBufferAtomicMixin:
                 storage["index_types"].append(index_type)
                 storage["arguments"].append(self.generate_expression(index))
             return storage
+        if allow_workgroup and is_hlsl_groupshared_atomic_target(self, target):
+            # A group-shared variable, whole or the root of a member or element, is named inside the helper.
+            return {
+                "resource_type": None,
+                "root": self.generate_expression(target),
+                "arguments": [],
+                "index_types": [],
+                "suffix": "",
+            }
         name = self.expression_name(target)
         resource_type = self.hlsl_struct_buffer_resource_types.get(name)
         if resource_type is not None:
@@ -651,6 +666,7 @@ class DirectXTypedBufferAtomicMixin:
         for helper in self.hlsl_float_atomic_helpers.values():
             roles = [
                 "storage",
+                "compare",
                 "value",
                 "original",
                 "observed",
@@ -674,6 +690,8 @@ class DirectXTypedBufferAtomicMixin:
                 f"{kind} {names[f'index{index}']}"
                 for index, kind in enumerate(helper["index_types"])
             )
+            if helper["operation"] in COMPARE_EXCHANGES:
+                parameters.append(f"float {names['compare']}")
             if helper["operation"] != "atomicLoad":
                 parameters.append(f"float {names['value']}")
             parameters.append(f"out float {names['original']}")
@@ -687,29 +705,11 @@ class DirectXTypedBufferAtomicMixin:
             code += f"void {helper['name']}({', '.join(parameters)}) {{\n"
             physical_kind = helper.get("physical_kind", "float")
             if physical_kind != "float":
-                code += hlsl_word_float_atomic_body(
+                code += word_float_atomic_body(
                     helper["operation"], target, names, physical_kind
                 )
-            elif helper["operation"] == "atomicLoad":
-                # Equal compare/replacement bits make this a non-modifying atomic read.
-                code += f"    InterlockedCompareExchangeFloatBitwise({target}, 0.0f, 0.0f, {names['original']});\n"
-            elif helper["operation"] in {"atomicExchange", "atomicStore"}:
-                code += f"    InterlockedExchange({target}, {names['value']}, {names['original']});\n"
             else:
-                code += (
-                    f"    float {names['observed']};\n"
-                    f"    InterlockedCompareExchangeFloatBitwise({target}, 0.0f, 0.0f, {names['observed']});\n"
-                    "    [allow_uav_condition]\n"
-                    "    while (true) {\n"
-                    f"        float {names['expected']} = {names['observed']};\n"
-                    f"        precise float {names['desired']} = {names['expected']} + {names['value']};\n"
-                    f"        InterlockedCompareExchangeFloatBitwise({target}, {names['expected']}, {names['desired']}, {names['observed']});\n"
-                    f"        if (asuint({names['observed']}) == asuint({names['expected']})) {{\n"
-                    f"            {names['original']} = {names['expected']};\n"
-                    "            return;\n"
-                    "        }\n"
-                    "    }\n"
-                )
+                code += float_atomic_body(helper["operation"], target, names)
             code += "}\n\n"
         return code
 
@@ -768,15 +768,25 @@ class DirectXTypedBufferAtomicMixin:
                 f"{min_args} or {max_args} argument(s), got {len(args)}"
             )
 
+        def atomic_scalar_kind(expr):
+            kind = self.scalar_expression_kind(expr)
+            if kind is not None:
+                return kind
+            mapped = self.map_type(self.expression_result_type(expr))
+            return mapped if mapped in {"int64_t", "uint64_t"} else None
+
         target_type = self.expression_result_type(target)
-        target_kind = self.scalar_expression_kind(target)
-        float_atomic = self.map_type(target_type) == "float" and func_name in {
-            "atomicLoad",
-            "atomicStore",
-            "atomicAdd",
-            "atomicExchange",
+        target_kind = atomic_scalar_kind(target)
+        float_atomic = (
+            self.map_type(target_type) == "float" and func_name in FLOAT_ATOMICS
+        )
+        # Shader model 6.6 declares InterlockedMax and InterlockedMin on a
+        # uint64_t UAV element; the other 64-bit atomics stay refused.
+        wide_atomic = target_kind == "uint64_t" and func_name in {
+            "atomicMax",
+            "atomicMin",
         }
-        if target_kind not in {"int", "uint"} and not float_atomic:
+        if target_kind not in {"int", "uint"} and not float_atomic and not wide_atomic:
             target_label = self.type_name_string(target_type) or str(resource_type)
             raise DirectXRefusal(
                 f"DirectX typed buffer atomic '{func_name}' requires a scalar "
@@ -785,13 +795,16 @@ class DirectXTypedBufferAtomicMixin:
 
         value_args = args[1 : 1 + value_arg_count]
         for index, value_arg in enumerate(value_args, start=1):
-            value_kind = self.scalar_expression_kind(value_arg)
+            value_kind = atomic_scalar_kind(value_arg)
             if value_kind is None or value_kind == target_kind:
                 continue
-            if {value_kind, target_kind} <= {"int", "uint"}:
+            if {value_kind, target_kind} <= {"int", "uint"} or (
+                wide_atomic and value_kind in {"int", "uint"}
+            ):
                 # The memory operand fixes the operation's signedness, as in
                 # GLSL, SPIR-V and Metal; the operand is rendered as an
-                # explicit bit-preserving int/uint conversion.
+                # explicit bit-preserving int/uint conversion. A 32-bit value
+                # for a 64-bit target is likewise widened explicitly below.
                 continue
             role = "compare value" if value_arg_count == 2 and index == 1 else "value"
             if value_arg_count == 2 and index == 2:
@@ -803,7 +816,7 @@ class DirectXTypedBufferAtomicMixin:
 
         original_arg = args[min_args] if len(args) > min_args else None
         if original_arg is not None:
-            original_kind = self.scalar_expression_kind(original_arg)
+            original_kind = atomic_scalar_kind(original_arg)
             if original_kind != target_kind:
                 original_type = (
                     self.type_name_string(self.expression_result_type(original_arg))
@@ -841,9 +854,7 @@ class DirectXTypedBufferAtomicMixin:
             )
         target_args = [rendered_target]
         if float_atomic:
-            storage = self.hlsl_buffer_atomic_storage(
-                target, allow_workgroup=func_name in {"atomicLoad", "atomicStore"}
-            )
+            storage = self.hlsl_buffer_atomic_storage(target, allow_workgroup=True)
             if storage is None:
                 raise DirectXRefusal(
                     "DirectX float atomic requires a writable typed buffer element"
@@ -1160,12 +1171,16 @@ class DirectXTypedBufferAtomicMixin:
                     continue
                 if (
                     allow_buffer_loads
-                    and name == "buffer_load"
-                    and len(arguments) == 2
+                    and (
+                        (name == "buffer_load" and len(arguments) == 2)
+                        or is_pure_callee(str(name))
+                    )
                     and not self.hlsl_function_name_is_shadowed(name)
                 ):
-                    # A buffer load reads one element and writes nothing. The
+                    # A buffer load or a math call writes nothing. The
                     # walk still checks the buffer and index expressions.
+                    continue
+                if allow_buffer_loads and name in self.pure_user_function_names:
                     continue
                 if (
                     isinstance(name, str)
@@ -1177,11 +1192,14 @@ class DirectXTypedBufferAtomicMixin:
                         )
                         or (
                             allow_numeric_constructors
-                            and self.value_component_count(name) is not None
+                            and (
+                                self.value_component_count(name) is not None
+                                or self.hlsl_matrix_dimensions(name) is not None
+                            )
                         )
                         or (
                             allow_bfloat_constructors
-                            and self.is_hlsl_bfloat16_type(name)
+                            and self.hlsl_bfloat16_lanes(name) is not None
                         )
                     )
                 ):

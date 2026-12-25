@@ -1,11 +1,14 @@
 """Rust method, associated-function, constructor, resource and builtin calls as CrossGL calls."""
 
+import re
+
 from .exact_methods import EXACT_METHODS
 from .glam_api import is_glam_method_name
+from .ray_queries import is_ray_query_method
+from .ray_stages import is_ray_flags_method
 from .RustAst import (
     ArrayNode,
     ClosureNode,
-    FunctionCallNode,
     MemberAccessNode,
     TupleNode,
 )
@@ -26,6 +29,11 @@ class RustCallMixin:
         impl_call = self.format_user_impl_method_call(method_name, obj, args)
         if impl_call is not None:
             return impl_call
+        variant_call = self.format_variant_method_call(
+            method_name, obj, args, receiver_type, arg_nodes
+        )
+        if variant_call is not None:
+            return variant_call
 
         byte_addressable_call = self.format_rust_gpu_byte_addressable_buffer_call(
             method_name,
@@ -45,8 +53,26 @@ class RustCallMixin:
         if resource_call is not None:
             return resource_call
 
+        ray_flags_call = self.format_ray_flags_call(
+            method_name, obj, args, receiver_type
+        )
+        if ray_flags_call is not None:
+            return ray_flags_call
+
+        ray_query_call = self.format_ray_query_call(
+            method_name, obj, args, receiver_type
+        )
+        if ray_query_call is not None:
+            return ray_query_call
+
         if method_name == "len" and not args:
             return f"{obj}.length()"
+
+        library_call = self.format_glam_library_method(
+            method_name, obj, args, arg_nodes, receiver_type, receiver_node
+        )
+        if library_call is not None:
+            return library_call
 
         if is_glam_method_name(method_name) or method_name in {"all", "any"}:
             glam_call = self.format_glam_method_call(
@@ -229,6 +255,8 @@ class RustCallMixin:
         return None
 
     def method_call_may_need_special_format(self, method_name, arg_nodes):
+        if is_ray_query_method(method_name) or is_ray_flags_method(method_name):
+            return True
         if not isinstance(method_name, str):
             return False
 
@@ -444,6 +472,18 @@ class RustCallMixin:
         if fetch_with_call is not None:
             return fetch_with_call
 
+        if method_name == "read_subpass" and len(args) == 1:
+            # The coordinate is an offset from the fragment, which GLSL's subpassLoad does not take.
+            if re.sub(r"\s|\(\)", "", args[0]) not in (
+                "ivec2(0)",
+                "ivec2(0,0)",
+            ):
+                self.refuse_import(
+                    "'read_subpass' at another coordinate than IVec2::ZERO: CrossGL reads the fragment's own texel",
+                    placeholder="0",
+                )
+            return f"subpassLoad({obj})"
+
         mapped = self.function_map.get(method_name)
         if mapped is None:
             mapped = self.map_rust_gpu_resource_method(
@@ -511,12 +551,20 @@ class RustCallMixin:
         args,
         mapped_resource_type,
     ):
-        if method_name != "fetch_with" or len(args) != 2:
-            return None
         if not mapped_resource_type.startswith("sampler"):
             return None
+        if method_name == "fetch" and len(args) == 1:
+            # OpImageFetch without an operand reads level 0, which a multisampled image and a texel buffer lack.
+            levels = "MS" not in mapped_resource_type and not (
+                mapped_resource_type.startswith("samplerBuffer")
+            )
+            return (
+                f"texelFetch({', '.join([obj, args[0], *(['0'] if levels else [])])})"
+            )
+        if method_name != "fetch_with" or len(args) != 2:
+            return None
 
-        parsed_operand = self.parse_rust_gpu_sample_index_operand(args[-1])
+        parsed_operand = self.parse_rust_gpu_fetch_operand(args[-1])
         if parsed_operand is None:
             return None
 
@@ -540,7 +588,7 @@ class RustCallMixin:
 
         return operand_name, args
 
-    def parse_rust_gpu_sample_index_operand(self, operand):
+    def parse_rust_gpu_fetch_operand(self, operand):
         parsed = self.parse_generated_call_expression(operand.strip())
         if parsed is None:
             return None
@@ -548,7 +596,7 @@ class RustCallMixin:
         function_name, args = parsed
         function_name, _ = self.split_function_type_arguments(function_name)
         operand_name = function_name.rsplit("::", 1)[-1]
-        if operand_name != "sample_index" or len(args) != 1:
+        if operand_name not in {"sample_index", "lod"} or len(args) != 1:
             return None
 
         return args[0]
@@ -671,7 +719,9 @@ class RustCallMixin:
         bitcast_info = self.primitive_float_bitcast_info(receiver_type)
         if bitcast_info is None:
             return None
-        return f"{bitcast_info['to_bits']}({obj})"
+        bits = f"{bitcast_info['to_bits']}({obj})"
+        # CrossGL's doubleBitsToLong is signed, and Rust's bits are a u64.
+        return f"uint64_t({bits})" if bitcast_info["bits_type"] == "uint64_t" else bits
 
     def format_primitive_float_bitcast_associated_call(self, function_name, args):
         bitcast_info = self.primitive_float_bitcast_associated_info(
@@ -680,7 +730,10 @@ class RustCallMixin:
         )
         if bitcast_info is None:
             return None
-        return f"{bitcast_info['from_bits']}({args[0]})"
+        bits = args[0]
+        if bitcast_info["bits_type"] == "uint64_t":
+            bits = f"int64_t({bits})"
+        return f"{bitcast_info['from_bits']}({bits})"
 
     def format_unresolved_associated_call(self, function_name, args):
         parsed = self.parse_top_level_associated_function_path(function_name)
@@ -961,8 +1014,24 @@ class RustCallMixin:
         )
 
     def format_path_constructor_call_parts(self, function_name, args, arg_nodes=None):
+        # Every call expression reaches this first, so the spirv_std::arch functions are written here.
+        arch_call = self.format_spirv_arch_call(function_name, args, arg_nodes)
+        if arch_call is not None:
+            return arch_call
+        packing_call = self.format_packing_call(function_name, args)
+        if packing_call is not None:
+            return packing_call
         if "::" not in function_name:
             return None
+        ray_flags = self.ray_flags_from_bits(function_name, args)
+        if ray_flags is not None:
+            return ray_flags
+
+        library_call = self.format_glam_library_associated_call(
+            function_name, args, arg_nodes or []
+        )
+        if library_call is not None:
+            return library_call
 
         type_name, constructor_name = function_name.rsplit("::", 1)
         if constructor_name not in {"new", "splat", "from"} and not (
@@ -1015,7 +1084,9 @@ class RustCallMixin:
             # glam's From between vectors of one size (Vec3 from Vec3A, DVec3 from Vec3) converts each element.
             return f"{mapped_type}({args[0]})"
         if isinstance(arg_node, TupleNode):
-            values = self.split_wrapped_comma_values(args[0], "(", ")")
+            values = [
+                self.generate_expression(element) for element in arg_node.elements
+            ]
         elif isinstance(arg_node, ArrayNode) and arg_node.size is None:
             values = self.split_wrapped_comma_values(args[0], "{", "}")
         else:
@@ -1123,6 +1194,13 @@ class RustCallMixin:
     def format_scalar_associated_constant(self, value):
         if not isinstance(value, str):
             return None
+        type_path, _separator, name = value.rpartition("::")
+        ray_flag = self.ray_flag_constant(type_path, name)
+        if ray_flag is not None:
+            return ray_flag
+        intersection_kind = self.intersection_kind_constant(type_path, name)
+        if intersection_kind is not None:
+            return intersection_kind
         return self.SCALAR_ASSOCIATED_CONSTANTS.get(value)
 
     def format_impl_associated_const(self, value):
@@ -1163,11 +1241,22 @@ class RustCallMixin:
             return None
 
         method_name = expr.name.member
-        if not self.method_call_may_need_special_format(method_name, expr.args):
+        element = self.indexed_element(expr)
+        if element is not None:
+            return self.generate_expression(element)
+        mapped = self.format_vector_map(expr)
+        if mapped is not None:
+            return mapped
+        if (
+            self._variant_receiver(expr) is None
+            and not self.method_call_may_need_special_format(method_name, expr.args)
+            and not self.is_glam_library_method(
+                method_name, self.infer_value_type(expr.name.object)
+            )
+        ):
             return None
 
-        if method_name == "unwrap_or" and len(expr.args) == 1:
-            return self.format_option_unwrap_or_call(expr.name.object, expr.args[0])
+        self.expect_variant_method_types(expr)
 
         obj = self.generate_expression(expr.name.object)
         receiver_type = self.infer_value_type(expr.name.object)
@@ -1211,20 +1300,6 @@ class RustCallMixin:
             receiver_type,
             receiver_node=expr.name.object,
         )
-
-    def format_option_unwrap_or_call(self, receiver, fallback):
-        if not isinstance(receiver, FunctionCallNode):
-            return None
-        if not isinstance(receiver.name, str):
-            return None
-
-        helper_name = self.ensure_option_unwrap_or_helper(receiver.name)
-        if helper_name is None:
-            return None
-
-        args = [self.generate_expression(arg) for arg in receiver.args]
-        args.append(self.generate_expression(fallback))
-        return f"{helper_name}({', '.join(args)})"
 
     def format_unary_expression_intrinsic_call(self, function_name, args):
         if len(args) != 1 or not isinstance(function_name, str):

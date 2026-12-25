@@ -19,6 +19,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.rewrite import is_pure
 from ..validation import expression_debug_name
 from .array_utils import split_array_type_suffix
 from .builtin_variable_types import crossgl_builtin_variable_type
@@ -28,6 +29,7 @@ from .glsl_instance_index import INSTANCE_INDEX
 from .glsl_mesh_builtin_values import glsl_mesh_builtin_value
 from .glsl_narrow_integer_literals import widened_integer_literal
 from .opengl_values import OpenGLTemplateTypeError
+from .standard_constant_types import standard_constant_type
 
 
 class OpenGLAggregateAssignmentMixin:
@@ -210,8 +212,11 @@ class OpenGLAggregateAssignmentMixin:
         "not enough data provided for construction". The element type's
         constructor makes the conversion explicit. An argument that is already
         the element type, or of an element type the argument's width cannot be
-        told for, is left as it was.
+        told for, is left as it was. The one zero of ``float[2][3](0)``, C's zero
+        for a whole array of arrays, is the zero of its first inner array.
         """
+        if element_type.endswith("]") and self.literal_int_value(argument) == 0:
+            return self.glsl_value_initialized_expression(argument, element_type)
         if not (
             self.is_vector_value_type(element_type)
             or self.glsl_matrix_dimensions(element_type) is not None
@@ -431,7 +436,12 @@ class OpenGLAggregateAssignmentMixin:
             return None
         if name == INSTANCE_INDEX or name in DRAW_PARAMETERS:
             return crossgl_builtin_variable_type(name)
-        return crossgl_builtin_variable_type(self.glsl_target_builtin_identifier(name))
+        builtin = crossgl_builtin_variable_type(
+            self.glsl_target_builtin_identifier(name)
+        )
+        if builtin is None and not self.glsl_identifier_is_resolved(name):
+            return standard_constant_type(name)
+        return builtin
 
     def glsl_bool_vector_type(self, vector_type):
         mapped_type = self.map_type(vector_type)
@@ -1157,9 +1167,10 @@ class OpenGLAggregateAssignmentMixin:
         if isinstance(expression, MemberAccessNode):
             return self.glsl_stable_update_target(expression.object)
         if isinstance(expression, ArrayAccessNode):
-            return self.glsl_stable_update_target(
-                expression.array
-            ) and self.glsl_side_effect_free_expression(expression.index)
+            return self.glsl_stable_update_target(expression.array) and (
+                self.glsl_side_effect_free_expression(expression.index)
+                or is_pure(expression.index, {"buffer_load"})
+            )
         return False
 
     def glsl_boolean_compound_assignment_error(

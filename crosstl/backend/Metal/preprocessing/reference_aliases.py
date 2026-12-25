@@ -6,6 +6,7 @@ from heapq import (
     heappop,
     heappush,
 )
+from operator import attrgetter
 from typing import (
     Callable,
     Dict,
@@ -23,6 +24,7 @@ from ..forwarding_reference_accessors import (
 from ..function_parameter_lists import parameter_list_start
 from ..method_arity import named_parameter_arguments
 from ..reference_alias_arguments import call_argument_designates
+from ..text_scanners import declares_function
 from .support import (
     IDENTIFIER_RE,
     LEXICAL_SCOPE_CACHE_LIMIT,
@@ -37,6 +39,8 @@ from .support import (
     _MetalStructMethod,
     _MetalTypeAliasBinding,
 )
+
+_declaration_position = attrgetter("declaration_position")
 
 
 class MetalReferenceAliasMixin:
@@ -1215,7 +1219,9 @@ class MetalReferenceAliasMixin:
                 active_scopes[-1][0] <= position < active_scopes[-1][1]
             ):
                 active_scopes.pop()
-            if self._containing_span(position, ignored_spans) is not None:
+            if self._containing_span(
+                position, ignored_spans
+            ) is not None or declares_function(code, match.end("name")):
                 continue
 
             scope_start, scope_end = (
@@ -1399,12 +1405,19 @@ class MetalReferenceAliasMixin:
         name: str,
         position: int,
     ) -> Optional[_MetalTypeAliasBinding]:
+        # The bindings are in declaration order, so the innermost one is the last whose scope holds the position. Of
+        # several at one declaration the first counts.
+        bindings = type_aliases.get(name, [])
         best: Optional[_MetalTypeAliasBinding] = None
-        for binding in type_aliases.get(name, []):
-            if binding.declaration_position > position:
+        for index in range(
+            bisect_right(bindings, position, key=_declaration_position) - 1, -1, -1
+        ):
+            binding = bindings[index]
+            if (
+                best is not None
+                and binding.declaration_position != best.declaration_position
+            ):
                 break
-            if not (binding.scope_start <= position < binding.scope_end):
-                continue
-            if best is None or binding.declaration_position > best.declaration_position:
+            if binding.scope_start <= position < binding.scope_end:
                 best = binding
         return best

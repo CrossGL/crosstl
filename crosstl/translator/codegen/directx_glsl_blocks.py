@@ -28,6 +28,7 @@ from .glsl_buffer_block_arrays import (
     glsl_buffer_whole_array_reason,
 )
 from .glsl_buffer_layout import (
+    GLSL_BUFFER_LAYOUTS,
     byte_offset_add,
     collect_lowered_glsl_buffer_blocks,
     glsl_buffer_block_node_type,
@@ -41,7 +42,10 @@ from .hlsl_byteaddress_typed_access import (
     hlsl_byteaddress_is_typed_access,
     hlsl_byteaddress_typed_load,
     hlsl_byteaddress_typed_store,
+    hlsl_byteaddress_wide_column,
+    is_stored_value_path,
 )
+from .hlsl_float_atomics import FLOAT_ATOMICS
 from .hlsl_image_formats import (
     declared_texel_type,
     normalized_texel_type,
@@ -215,6 +219,8 @@ class DirectXGlslBlockMixin:
         else:
             vtype_str = str(vtype)
 
+        if self.stores_groupshared_bfloat16(node):
+            return self.hlsl_bfloat16_storage_type(vtype_str)
         if "[" in vtype_str and "]" in vtype_str:
             base_type, array_suffix = split_array_type_suffix(vtype_str)
             base_mapped = self.map_image_base_type_with_format(base_type, node)
@@ -450,6 +456,7 @@ class DirectXGlslBlockMixin:
             component_refusal=lambda info: hlsl_byteaddress_component_refusal(
                 self, info
             ),
+            layouts=GLSL_BUFFER_LAYOUTS,
         )
         self.record_unsupported_glsl_buffer_block_layout_failures(
             parameters, blocks, var_failures, struct_failures
@@ -468,12 +475,12 @@ class DirectXGlslBlockMixin:
                 continue
             layout = self.glsl_buffer_block_layout(node)
             layout_key = str(layout).lower()
-            if layout_key in {"std140", "std430"}:
+            if layout_key in GLSL_BUFFER_LAYOUTS:
                 continue
             type_name = str(self.resource_base_type(node_type))
             reason = (
                 f"unsupported layout {layout}: DirectX ByteAddressBuffer lowering "
-                "currently supports std140 and std430 only"
+                "currently supports std140, std430 and scalar only"
             )
             var_failures[var_name] = reason
             struct_failures.setdefault(type_name, reason)
@@ -621,9 +628,17 @@ class DirectXGlslBlockMixin:
     def hlsl_byteaddress_load(self, buffer_name, offset, access):
         if access.get("matrix_columns"):
             columns = []
+            wide_column = hlsl_byteaddress_wide_column(access)
             for _, column_offset in matrix_column_offsets(
                 offset, access["matrix_columns"], access["column_stride"]
             ):
+                if wide_column is not None:
+                    columns.append(
+                        hlsl_byteaddress_typed_load(
+                            self, buffer_name, column_offset, wide_column
+                        )
+                    )
+                    continue
                 load = (
                     f"{buffer_name}."
                     f"{self.hlsl_byteaddress_load_method(access['matrix_rows'])}"
@@ -693,9 +708,13 @@ class DirectXGlslBlockMixin:
         return f"({expression})"
 
     def hlsl_byteaddress_matrix_store(self, buffer_name, offset, value, access):
-        value_expr = self.hlsl_indexable_expression(value)
-        store_method = self.hlsl_byteaddress_store_method(access["matrix_rows"])
         lines = []
+        value_expr = str(value)
+        if not is_stored_value_path(value):
+            value_expr = self.next_hlsl_temp_variable("matrix_store")
+            lines.append(f"{access['hlsl_type']} {value_expr} = {value}")
+        store_method = self.hlsl_byteaddress_store_method(access["matrix_rows"])
+        wide_column = hlsl_byteaddress_wide_column(access)
         for column, column_offset in matrix_column_offsets(
             offset, access["matrix_columns"], access["column_stride"]
         ):
@@ -703,9 +722,16 @@ class DirectXGlslBlockMixin:
             swizzle = "".join(
                 f"_m{row}{column}" for row in range(access["matrix_rows"])
             )
+            column_value = f"{value_expr}.{swizzle}"
+            if wide_column is not None:
+                lines.append(
+                    hlsl_byteaddress_typed_store(
+                        self, buffer_name, column_offset, column_value, wide_column
+                    )
+                )
+                continue
             lines.append(
-                f"{buffer_name}.{store_method}"
-                f"({column_offset}, asuint({value_expr}.{swizzle}))"
+                f"{buffer_name}.{store_method}({column_offset}, asuint({column_value}))"
             )
         return "\n".join(lines)
 
@@ -1208,11 +1234,22 @@ class DirectXGlslBlockMixin:
                 "requires a scalar int or uint buffer member",
                 access,
             )
-        if access.get("component_type") not in {"int", "uint"}:
+        # Shader model 6.6 declares InterlockedMax and InterlockedMin on a
+        # uint64_t byte-address element; the other 64-bit atomics stay refused.
+        wide_atomic = access.get("component_type") == "uint64_t" and func_name in {
+            "atomicMax",
+            "atomicMin",
+        }
+        float_atomic = (
+            access.get("component_type") == "float" and func_name in FLOAT_ATOMICS
+        )
+        if access.get("component_type") not in {"int", "uint"} and not (
+            wide_atomic or float_atomic
+        ):
             return self.unsupported_glsl_buffer_block_atomic_call(
                 target,
                 func_name,
-                "currently supports only int or uint buffer members",
+                "has no Direct3D form on this buffer member; it takes int, uint or, except for a bitwise operation, float members",
                 access,
             )
 
@@ -1223,12 +1260,14 @@ class DirectXGlslBlockMixin:
         self.validate_hlsl_byteaddress_atomic_result_context(func_name, access)
 
         component_type = access["component_type"]
+        if float_atomic:
+            operation = func_name
         helper_name = self.byteaddress_atomic_helper_name(operation, component_type)
         self.required_byteaddress_atomic_helpers.add(
             (operation, intrinsic, component_type)
         )
 
-        if operation == "compare_exchange":
+        if len(args) == 3:
             compare_value = self.hlsl_byteaddress_atomic_value(args[1], access)
             replacement = self.hlsl_byteaddress_atomic_value(args[2], access)
             return (
@@ -1236,6 +1275,8 @@ class DirectXGlslBlockMixin:
                 f"{compare_value}, {replacement})"
             )
 
+        if func_name == "atomicLoad" and float_atomic:
+            return f"{helper_name}({access['buffer']}, {offset})"
         if func_name == "atomicLoad":
             value = "0u" if component_type == "uint" else "0"
         else:

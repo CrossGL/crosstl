@@ -2,6 +2,7 @@
 
 import pytest
 
+import crosstl
 from crosstl.project import ProjectConfig, translate_project
 from crosstl.translator import parse
 from tests.test_translator.test_directx_float_atomics import _compile
@@ -150,3 +151,32 @@ def test_metal_project_partial_local_ids_compile(tmp_path, local_type):
     assert payload["summary"]["translatedCount"] == 1
     generated = (tmp_path / payload["artifacts"][0]["path"]).read_text()
     _compile(generated, tmp_path)
+
+
+@pytest.mark.parametrize("subgroup_first", [False, True])
+def test_metal_narrow_indices_compile(tmp_path, subgroup_first):
+    """The SIMD-group index is computed from the thread index, whatever width the kernel gives that one."""
+    parameters = [
+        "ushort lane [[thread_index_in_threadgroup]]",
+        "ushort simd [[simdgroup_index_in_threadgroup]]",
+    ]
+    if subgroup_first:
+        parameters.reverse()
+    source = tmp_path / "kernel.metal"
+    source.write_text(f"""#include <metal_stdlib>
+using namespace metal;
+kernel void run(device uint* output [[buffer(0)]], {", ".join(parameters)},
+                uint grid [[thread_position_in_grid]]) {{
+    output[grid] = uint(simd) * 100u + uint(lane);
+}}""")
+    hlsl = crosstl.translate(source, "directx", format_output=False)
+    lines = [line.strip() for line in hlsl.splitlines()]
+    names = ("uint16_t lane =", "uint crossglPhysicalSubgroupID =", "uint16_t simd =")
+    order = [
+        next(index for index, line in enumerate(lines) if line.startswith(name))
+        for name in names
+    ]
+
+    assert order == sorted(order)
+    size = "".join(f"#define CROSSGL_WORKGROUP_SIZE_{axis} 8\n" for axis in "XYZ")
+    _compile(size + hlsl, tmp_path, profile="cs_6_2")

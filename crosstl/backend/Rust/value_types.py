@@ -1,131 +1,71 @@
 """Type inference for Rust values, calls, generic substitutions and Option payloads."""
 
 import re
+from contextlib import contextmanager
 
 from .import_tables import RUST_NUMERIC_LITERAL_RE
 from .RustAst import (
     ArrayAccessNode,
     ArrayNode,
+    AssignmentNode,
+    ASTNode,
     BinaryOpNode,
+    BreakNode,
     CastNode,
+    ContinueNode,
+    DereferenceNode,
+    ForNode,
     FunctionCallNode,
-    FunctionNode,
     IfNode,
     LabeledBlockNode,
+    LetNode,
+    LoopNode,
+    MatchesMacroNode,
     MatchNode,
     MemberAccessNode,
+    ReferenceNode,
     ReturnNode,
     StructInitializationNode,
     StructNode,
     TernaryOpNode,
+    TupleNode,
     UnaryOpNode,
     VariableNode,
+    WhileNode,
 )
 
 # The element type of the structured buffer a storage-buffer slice parameter imports as.
 STRUCTURED_BUFFER_ELEMENT_RE = re.compile(r"^(?:RW)?StructuredBuffer<(.+)>$")
 
+# The CrossGL scalar, vector and matrix types that a ``let`` is declared with.
+_VALUE_TYPE_RE = re.compile(
+    r"float|double|int|uint|bool|[biud]?vec[234]|d?mat[234](?:x[234])?"
+)
+
+_BOOLEAN_OPERATORS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
+
+
+def inner_dimensions(array_suffix):
+    """The dimensions of an element of an array whose dimensions are ``array_suffix``: ``[3]`` for ``[2][3]``."""
+    return re.sub(r"^\[[^\[\]]*\]", "", array_suffix.strip())
+
+
+def walk_nodes(value, inside_loop=False):
+    """``(node, inside_loop)`` of every node below ``value``, in source order; the flag tells of an inner loop."""
+    if isinstance(value, (list, tuple)):
+        for element in value:
+            yield from walk_nodes(element, inside_loop)
+        return
+    if not isinstance(value, ASTNode):
+        return
+    yield value, inside_loop
+    inside_loop = inside_loop or isinstance(value, (LoopNode, WhileNode, ForNode))
+    for child in vars(value).values():
+        yield from walk_nodes(child, inside_loop)
+
 
 class RustValueTypeMixin:
     """Value, call-result and member types of ``RustToCrossGLConverter``."""
-
-    def option_payload_type_name(self, type_name):
-        generic = self.parse_generic_type(type_name)
-        if generic is None:
-            return None
-
-        base_name, args = generic
-        if base_name.rsplit("::", 1)[-1] != "Option" or len(args) != 1:
-            return None
-        return args[0]
-
-    def lookup_option_payload_return_type(self, function_name):
-        if not isinstance(function_name, str):
-            return None
-
-        base_name, _ = self.split_function_type_arguments(function_name)
-        if "::" in base_name:
-            base_name = base_name.rsplit("::", 1)[-1]
-        return_type = self.lookup_user_function_return_type(base_name)
-        return self.option_payload_type_name(return_type)
-
-    def option_unwrap_or_helper_name(self, function_name):
-        base_name, _ = self.split_function_type_arguments(function_name)
-        base_name = base_name.rsplit("::", 1)[-1]
-        return self.crossgl_identifier(
-            f"{base_name}_unwrap_or",
-            forbidden=set(self.user_function_names),
-        )
-
-    def ensure_option_unwrap_or_helper(self, function_name):
-        payload_type = self.lookup_option_payload_return_type(function_name)
-        if payload_type is None:
-            return None
-
-        base_name, _ = self.split_function_type_arguments(function_name)
-        base_name = base_name.rsplit("::", 1)[-1]
-        source_func = self.function_definitions.get(base_name)
-        if source_func is None:
-            return None
-        if getattr(source_func, "generics", None):
-            return None
-
-        helper_name = self.option_unwrap_or_helper_name(base_name)
-        if helper_name not in self.option_unwrap_or_helpers:
-            self.option_unwrap_or_helpers[helper_name] = {
-                "function": source_func,
-                "payload_type": payload_type,
-                "fallback_name": self.crossgl_identifier("_rust_option_fallback"),
-            }
-        return helper_name
-
-    def generate_option_unwrap_or_helpers(self, indent=1):
-        code = ""
-        generated = set()
-        while True:
-            pending = [
-                (name, info)
-                for name, info in self.option_unwrap_or_helpers.items()
-                if name not in generated
-            ]
-            if not pending:
-                break
-
-            for helper_name, helper in pending:
-                code += self.generate_option_unwrap_or_helper(
-                    helper_name,
-                    helper,
-                    indent,
-                )
-                generated.add(helper_name)
-        return code
-
-    def generate_option_unwrap_or_helper(self, helper_name, helper, indent=1):
-        source_func = helper["function"]
-        payload_type = helper["payload_type"]
-        fallback_name = helper["fallback_name"]
-        fallback_param = VariableNode(payload_type, fallback_name)
-        helper_func = FunctionNode(
-            payload_type,
-            helper_name,
-            list(getattr(source_func, "params", []) or []) + [fallback_param],
-            source_func.body,
-            attributes=[],
-            visibility=getattr(source_func, "visibility", None),
-            generics=[],
-            where_clauses=[],
-            is_async=getattr(source_func, "is_async", False),
-            is_unsafe=getattr(source_func, "is_unsafe", False),
-            abi=getattr(source_func, "abi", None),
-            is_const=getattr(source_func, "is_const", False),
-        )
-
-        previous_fallback_name = self.current_option_unwrap_fallback_name
-        self.current_option_unwrap_fallback_name = fallback_name
-        try:
-            return self.generate_function(helper_func, indent=indent)
-        finally:
-            self.current_option_unwrap_fallback_name = previous_fallback_name
 
     def collect_function_type_signatures(self, ast):
         signatures = {}
@@ -273,6 +213,8 @@ class RustValueTypeMixin:
             return None
 
         type_name = self.strip_reference_type(type_name)
+        if type_name in self.current_impl_aliases:
+            type_name = self.current_impl_aliases[type_name]
         if type_name == "Self" and struct_name:
             if struct_name == "()":
                 return "Unit"
@@ -303,16 +245,31 @@ class RustValueTypeMixin:
         glam_type = self.infer_glam_value_type(expression)
         if glam_type is not None:
             return glam_type
+        variant_type = self.infer_variant_value_type(expression)
+        if variant_type is not None:
+            return variant_type
+        ray_query_type = self.infer_ray_query_value_type(expression)
+        if ray_query_type is not None:
+            return ray_query_type
         if isinstance(expression, StructInitializationNode):
+            if expression.struct_name == "Self" and self.current_impl_type:
+                return self.normalize_receiver_type("Self", self.current_impl_type)
             return expression.struct_name
         if isinstance(expression, LabeledBlockNode):
             return self.infer_block_expression_value_type(expression.body)
         if isinstance(expression, ArrayNode):
             return self.infer_array_value_type(expression)
+        if isinstance(expression, TupleNode):
+            return self.infer_tuple_type(expression)
         if isinstance(expression, BinaryOpNode):
             return self.infer_binary_expression_value_type(expression)
         if isinstance(expression, UnaryOpNode):
-            return self.infer_value_type(expression.operand)
+            return self.infer_unary_operator_impl_type(
+                expression
+            ) or self.infer_value_type(expression.operand)
+        if isinstance(expression, (ReferenceNode, DereferenceNode)):
+            # A reference is imported as the value it refers to.
+            return self.infer_value_type(expression.expression)
         if isinstance(expression, CastNode):
             target_type = getattr(expression, "target_type", None)
             return target_type if isinstance(target_type, str) else None
@@ -326,19 +283,22 @@ class RustValueTypeMixin:
                 ]
             )
         if isinstance(expression, IfNode):
-            return self.common_inferred_value_type(
-                [
-                    self.infer_branch_body_value_type(expression.if_body),
-                    self.infer_branch_body_value_type(expression.else_body),
-                ]
+            return self.common_branch_value_type(
+                [expression.if_body, expression.else_body]
             )
         if isinstance(expression, MatchNode):
-            return self.common_inferred_value_type(
-                [
-                    self.infer_branch_body_value_type(arm.body)
-                    for arm in getattr(expression, "arms", [])
-                ]
-            )
+            known = getattr(expression, "value_type", None)
+            if known is not None:
+                return known
+            with self.inference_scope():
+                self.add_match_arm_types(expression)
+                return self.common_branch_value_type(
+                    [arm.body for arm in getattr(expression, "arms", [])]
+                )
+        if isinstance(expression, MatchesMacroNode):
+            return "bool"
+        if isinstance(expression, LoopNode):
+            return self.common_branch_value_type(self.loop_break_values(expression))
         if self.is_block_expression_node(expression):
             return self.infer_block_expression_value_type(expression)
         if isinstance(expression, str):
@@ -353,7 +313,12 @@ class RustValueTypeMixin:
         if isinstance(
             expression, (str, VariableNode, MemberAccessNode, ArrayAccessNode)
         ):
-            return self.lookup_value_type(self.generate_expression(expression))
+            known = self.lookup_value_type(self.generate_expression(expression))
+            if known is None and isinstance(expression, MemberAccessNode):
+                return self.lookup_struct_member_type(
+                    self.infer_value_type(expression.object), expression.member
+                )
+            return known
         return None
 
     def infer_array_value_type(self, expression):
@@ -407,6 +372,8 @@ class RustValueTypeMixin:
             return "float"
         if suffix in {"f64"}:
             return "double"
+        if suffix in {"i64", "u64"}:
+            return suffix
         if suffix.startswith("u"):
             return "uint"
         if suffix.startswith("i"):
@@ -433,25 +400,55 @@ class RustValueTypeMixin:
             return first_type
         return None
 
-    def inferred_array_declarator(self, type_name, target_name):
-        """A typed declarator for a ``let`` whose inferred type is an array or a non-generic struct.
+    def inferred_array_declarator(self, type_name, target_name, value=None):
+        """A typed declarator for a ``let`` whose inferred type is an array, a non-generic struct, or the scalar,
+        vector or matrix type of ``value``.
 
-        CrossGL's untyped ``let`` leaves the type to each generator, which cannot see through an initializer list,
-        and the shared aggregate passes (equality, copies) need a struct operand's type.
+        CrossGL's untyped ``let`` leaves the type to each generator, which cannot see through an initializer list or
+        every built-in function, and the shared aggregate passes (equality, copies) need a struct operand's type.
+        A ``value`` whose type only its unsuffixed literals tell takes it from later uses, so it keeps the ``let``.
         """
         if not type_name:
             return None
 
-        if self.split_array_type(self.map_type(type_name)) is None:
+        mapped = self.map_type(type_name)
+        if (
+            _VALUE_TYPE_RE.fullmatch(mapped) is not None
+            and value is not None
+            and not self.is_typed_by_literals(value)
+        ):
+            return self.format_typed_declarator(type_name, target_name)
+        if self.split_array_type(mapped) is None and mapped not in self.tuple_structs:
             resolved = self.resolve_struct_type(self.normalize_receiver_type(type_name))
             if resolved is None or resolved[1]:
                 return None
         return self.format_typed_declarator(type_name, target_name)
 
+    def is_typed_by_literals(self, value):
+        """Whether unsuffixed literals are all that tells the type of the arithmetic ``value``."""
+        if isinstance(value, BinaryOpNode) and value.op not in _BOOLEAN_OPERATORS:
+            operands = (
+                [value.left] if value.op in {"<<", ">>"} else [value.left, value.right]
+            )
+            return all(
+                self.is_typed_by_literals(operand)
+                or self.infer_value_type(operand) is None
+                for operand in operands
+            )
+        if isinstance(value, UnaryOpNode):
+            return self.is_typed_by_literals(value.operand)
+        return _is_unsuffixed_numeric_literal(value)
+
     def infer_binary_expression_value_type(self, expression):
-        if expression.op in {"==", "!=", "<", ">", "<=", ">=", "&&", "||"}:
+        if expression.op in _BOOLEAN_OPERATORS:
             return "bool"
 
+        implemented_type = self.infer_operator_impl_type(expression)
+        if implemented_type is not None:
+            return implemented_type
+        quaternion_type = self.infer_quaternion_binary_type(expression)
+        if quaternion_type is not None:
+            return quaternion_type
         left_type = self.infer_value_type(expression.left)
         # A shift has its left operand's type, whatever the shift amount's (core::ops::Shl, Shr).
         if expression.op in {"<<", ">>"} and left_type:
@@ -463,6 +460,9 @@ class RustValueTypeMixin:
         if right_type and _is_unsuffixed_numeric_literal(expression.left):
             return right_type
         if left_type and right_type:
+            glam_type = self.infer_glam_binary_type(left_type, right_type)
+            if glam_type is not None:
+                return glam_type
             return self.common_inferred_value_type([left_type, right_type])
         return left_type or right_type
 
@@ -471,7 +471,16 @@ class RustValueTypeMixin:
             return None
 
         path = self.resolve_imported_module_path(expression)
-        type_name = path.rsplit("::", 1)[0]
+        type_name, constant_name = path.rsplit("::", 1)
+        if type_name == "Self" and self.current_impl_type:
+            path = f"{self.current_impl_type}::{constant_name}"
+        if path in self.associated_const_types:
+            return self.associated_const_types[path]
+        if self.ray_flag_constant(type_name, constant_name) is not None:
+            return "RayFlags"
+        quaternion = self.quaternion_type(type_name)
+        if quaternion is not None:
+            return quaternion
         mapped_type = self.map_type(type_name)
         if mapped_type == type_name:
             return None
@@ -488,19 +497,98 @@ class RustValueTypeMixin:
             return self.infer_branch_body_value_type(body[-1])
         return self.infer_value_type(body)
 
+    def common_branch_value_type(self, bodies):
+        """The type the values of ``bodies`` share, else ``None``.
+
+        A body that leaves the function or the loop has the type ``!``, which is any type, and an unsuffixed literal
+        takes the type of the other bodies (The Rust Reference, "Never type" and "Literal expressions").
+        """
+        literal_types, value_types = [], []
+        for body in bodies:
+            value, type_name = self.infer_branch_value(body)
+            if isinstance(value, (ReturnNode, BreakNode, ContinueNode)):
+                continue
+            if self.is_untyped_variant(value):
+                continue
+            literal = _is_unsuffixed_numeric_literal(value)
+            (literal_types if literal else value_types).append(type_name)
+        return self.common_inferred_value_type(value_types or literal_types)
+
+    @contextmanager
+    def inference_scope(self):
+        """A scope for the types of locals whose declarations are not written yet."""
+        self.push_value_type_scope()
+        self.push_name_alias_scope()
+        try:
+            yield
+        finally:
+            self.pop_name_alias_scope()
+            self.pop_value_type_scope()
+
+    def infer_let_type(self, node):
+        """Record the type of the local ``node`` declares in the inference scope."""
+        type_name = node.vtype or self.infer_value_type(node.value)
+        # A local of an unknown type still hides the one its name had.
+        self.current_name_alias_scope()[node.name] = f"{node.name} (inferred)"
+        self.add_value_type(f"{node.name} (inferred)", type_name)
+
+    def infer_branch_value(self, body):
+        """``(node, type)`` of the value the branch ``body`` has, after the locals it declares."""
+        with self.inference_scope():
+            while True:
+                block = (
+                    self.get_block_expression_node(body)
+                    if self.is_block_expression_node(body)
+                    else None
+                )
+                if block is None and not (isinstance(body, list) and body):
+                    return body, self.infer_branch_body_value_type(body)
+                if block is None:
+                    statements, value = body[:-1], body[-1]
+                else:
+                    statements = list(getattr(block, "statements", None) or [])
+                    value = self.get_block_expression(block)
+                    if value is None:
+                        if not statements:
+                            return body, None
+                        value = statements.pop()
+                for statement in statements:
+                    if isinstance(statement, LetNode) and isinstance(
+                        statement.name, str
+                    ):
+                        self.infer_let_type(statement)
+                body = value
+
+    def loop_break_values(self, loop):
+        """The values the ``break`` statements of ``loop`` give it."""
+        return [
+            node.value
+            for node, inside_loop in walk_nodes(loop.body)
+            if isinstance(node, BreakNode)
+            and node.value is not None
+            and (node.label == loop.label if node.label else not inside_loop)
+        ]
+
+    def infer_deferred_local_type(self, name, statements):
+        """The type of the first value ``statements`` assign to the local ``name``, declared without one."""
+        literal_type = None
+        with self.inference_scope():
+            for node, _inside_loop in walk_nodes(statements):
+                if isinstance(node, LetNode) and isinstance(node.name, str):
+                    if node.name == name:
+                        break
+                    self.infer_let_type(node)
+                if not isinstance(node, AssignmentNode) or node.left != name:
+                    continue
+                value_type = self.infer_value_type(node.right)
+                if _is_unsuffixed_numeric_literal(node.right):
+                    literal_type = literal_type or value_type
+                elif value_type:
+                    return value_type
+        return literal_type
+
     def infer_block_expression_value_type(self, expression):
-        block_node = self.get_block_expression_node(expression)
-        if block_node is None:
-            return None
-
-        block_expression = self.get_block_expression(block_node)
-        if block_expression is not None:
-            return self.infer_value_type(block_expression)
-
-        statements = getattr(block_node, "statements", []) or []
-        if not statements:
-            return None
-        return self.infer_branch_body_value_type(statements[-1])
+        return self.infer_branch_value(expression)[1]
 
     def common_inferred_value_type(self, type_names):
         if not type_names or any(not type_name for type_name in type_names):
@@ -508,7 +596,8 @@ class RustValueTypeMixin:
 
         first_type = self.normalize_receiver_type(type_names[0])
         if all(
-            self.normalize_receiver_type(type_name) == first_type
+            self.map_type(self.normalize_receiver_type(type_name))
+            == self.map_type(first_type)
             for type_name in type_names
         ):
             return first_type
@@ -532,6 +621,11 @@ class RustValueTypeMixin:
         raw_function_name = self.function_call_name(expression.name)
         if raw_function_name is None:
             return None
+        arch_return_type = self.infer_spirv_arch_return_type(
+            raw_function_name, expression.args
+        )
+        if arch_return_type is not None:
+            return arch_return_type
         builtin_return_type = self.infer_builtin_function_return_type(
             raw_function_name,
             expression.args,
@@ -558,7 +652,15 @@ class RustValueTypeMixin:
                 expression.args,
                 explicit_type_args,
             )
-        return self.lookup_user_function_return_type(function_name)
+        return self.lookup_user_function_return_type(
+            function_name
+        ) or self.tuple_struct_type(function_name)
+
+    def tuple_struct_type(self, name):
+        """``name`` where a call of it constructs a structure without field names."""
+        struct = self.resolve_struct_type(name)
+        members = self.struct_member_types.get(struct[0], {}) if struct else {}
+        return name if "field0" in members else None
 
     def infer_impl_associated_function_call_return_type(self, function_name, args):
         match = self.lookup_impl_associated_function_match(function_name)
@@ -570,6 +672,9 @@ class RustValueTypeMixin:
     def infer_impl_method_call_return_type(self, expression):
         member_access = expression.name
         method_name = getattr(member_access, "member", None)
+        element = self.indexed_element(expression)
+        if element is not None:
+            return self.infer_value_type(element)
         builtin_return_type = self.infer_builtin_method_return_type(
             method_name,
             self.infer_value_type(member_access.object),
@@ -598,8 +703,14 @@ class RustValueTypeMixin:
         )
         if primitive_bitcast_return_type is not None:
             return primitive_bitcast_return_type
+        packing = self.packing_function(function_name)
+        if packing is not None:
+            return packing[1]
 
         if "::" in function_name:
+            library_type = self.infer_glam_library_associated_type(function_name, args)
+            if library_type is not None:
+                return library_type
             type_name, method_name = function_name.rsplit("::", 1)
             if method_name in {"new", "splat", "from"}:
                 mapped_type = self.map_type(type_name)
@@ -616,9 +727,17 @@ class RustValueTypeMixin:
         )
 
     def infer_builtin_method_return_type(self, method_name, receiver_type, args):
+        library_type = self.infer_glam_library_method_type(
+            method_name, receiver_type, args
+        )
+        if library_type is not None:
+            return library_type
         glam_type = self.infer_glam_method_return_type(method_name, receiver_type, args)
         if glam_type is not None:
             return glam_type
+        scalar_type = self.infer_scalar_method_type(method_name, receiver_type, args)
+        if scalar_type is not None:
+            return scalar_type
         if method_name == "extend" and len(args) == 1:
             return self.extended_vector_constructor(receiver_type)
         if method_name == "truncate" and not args:
@@ -795,9 +914,21 @@ class RustValueTypeMixin:
         if not generic_names:
             return return_type
 
+        substitutions = self.generic_call_substitutions(
+            signature, args, explicit_type_args
+        )
+        if substitutions:
+            return self.apply_type_substitutions(return_type, substitutions)
+        return return_type
+
+    def generic_call_substitutions(self, signature, args, explicit_type_args=None):
+        """The type or constant that each generic parameter of ``signature`` has in a call with ``args``."""
+        generic_names = signature.get("generic_names") or []
+        # A call may leave out the lifetimes, which come first.
+        named = [name for name in generic_names if not str(name).startswith("'")]
         substitutions = {}
         conflicts = set()
-        for generic_name, type_arg in zip(generic_names, explicit_type_args or []):
+        for generic_name, type_arg in zip(named, explicit_type_args or []):
             self.bind_generic_type_substitution(
                 generic_name,
                 type_arg,
@@ -819,13 +950,9 @@ class RustValueTypeMixin:
 
         for generic_name in conflicts:
             substitutions.pop(generic_name, None)
-        if substitutions:
-            return self.apply_type_substitutions(return_type, substitutions)
-        return return_type
+        return substitutions
 
     def infer_call_argument_type(self, arg):
-        if isinstance(arg, str):
-            return self.lookup_value_type(arg)
         inferred_type = self.infer_value_type(arg)
         if inferred_type is not None:
             return inferred_type
@@ -863,6 +990,14 @@ class RustValueTypeMixin:
                 substitutions,
                 conflicts,
             )
+            for size, actual_size in zip(
+                re.findall(r"\[([^\]]*)\]", pattern_array[1]),
+                re.findall(r"\[([^\]]*)\]", actual_array[1]),
+            ):
+                if size.strip() in generic_names and actual_size.strip():
+                    self.bind_generic_type_substitution(
+                        size.strip(), actual_size.strip(), substitutions, conflicts
+                    )
             return
 
         for pattern_candidate in self.generic_type_match_candidates(pattern_type):
@@ -1154,12 +1289,12 @@ class RustValueTypeMixin:
         normalized = self.normalize_receiver_type(type_name)
         array_parts = self.split_array_type(normalized)
         if array_parts:
-            return array_parts[0]
+            return array_parts[0] + inner_dimensions(array_parts[1])
 
         mapped = self.map_type(normalized)
         array_parts = self.split_array_type(mapped)
         if array_parts:
-            return array_parts[0]
+            return array_parts[0] + inner_dimensions(array_parts[1])
 
         # A storage-buffer slice parameter, which the importer types as a structured buffer.
         for candidate in (normalized, mapped):
@@ -1178,6 +1313,13 @@ class RustValueTypeMixin:
         if array_parts:
             struct_type = array_parts[0]
 
+        elements = self.tuple_type_elements(struct_type)
+        if elements is not None:
+            index = str(member_name).removeprefix("field")
+            if index.isdigit() and int(index) < len(elements):
+                return self.normalize_receiver_type(elements[int(index)])
+            return None
+
         resolved = self.resolve_struct_type(struct_type)
         if resolved is None:
             return None
@@ -1194,7 +1336,7 @@ class RustValueTypeMixin:
             member_type = self.apply_type_substitutions(member_type, substitutions)
         return self.normalize_receiver_type(member_type)
 
-    def resolve_member_access_name(self, obj, member_name):
+    def resolve_member_access_name(self, obj, member_name, node=None):
         member_base, type_args = self.split_function_type_arguments(member_name)
         if type_args:
             member_name = self.format_function_type_arguments(member_base, type_args)
@@ -1203,11 +1345,15 @@ class RustValueTypeMixin:
             return member_name
 
         receiver_type = self.lookup_value_type(obj)
+        if receiver_type is None and node is not None:
+            receiver_type = self.infer_value_type(node)
         if receiver_type is None:
             return member_name
 
         field_name = self.tuple_field_member_name(member_name)
-        tuple_elements = self.split_tuple_type(receiver_type)
+        tuple_elements = self.tuple_type_elements(
+            receiver_type
+        ) or self.split_tuple_type(receiver_type)
         if tuple_elements is not None and int(member_name) < len(tuple_elements):
             return field_name
 
@@ -1230,6 +1376,11 @@ class RustValueTypeMixin:
         return f"field{member_name}"
 
     def resolve_struct_type(self, type_name, seen=None):
+        if not type_name:
+            return None
+        variant_type = self.variant_type(type_name)
+        if variant_type is not None:
+            return variant_type.name, {}
         seen = seen or set()
         generic = self.parse_generic_type(type_name)
         if generic is not None:

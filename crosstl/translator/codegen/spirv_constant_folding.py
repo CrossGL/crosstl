@@ -239,6 +239,28 @@ def _resolve_name(generator, name: str):
         # Specialization constants have no entry in the value tables, so
         # expressions over them keep the OpSpecConstantOp path.
         return _constant_value_of(generator, constant_id.id)
+    if name == "gl_WorkGroupSize":
+        # A fixed workgroup size is a constant expression (GLSL 4.60 section 7.1.3), so it folds.
+        # A specialized or host-chosen size has no value here; the OpSpecConstantOp path reads it
+        # from the WorkgroupSize composite, and entries of different sizes have no single value.
+        from .spirv_specialized_workgroup_size import (
+            stage_has_specialized_workgroup_size,
+        )
+
+        stage = generator.current_stage
+        if not generator.module_has_one_workgroup_size:
+            return None
+        if stage is None and generator.module_compute_entry_config is None:
+            return None
+        if stage_has_specialized_workgroup_size(generator, stage):
+            return None
+        try:
+            size = generator.compute_local_size(stage)
+        except Exception:
+            return None
+        return make_vector(
+            tuple(ScalarConstant("uint", dimension) for dimension in size)
+        )
     int_value = generator.active_literal_int_constants().get(name)
     if isinstance(int_value, int) and not isinstance(int_value, bool):
         return _integer_constant(int_value)

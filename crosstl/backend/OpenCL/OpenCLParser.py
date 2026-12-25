@@ -228,8 +228,8 @@ class OpenCLParser(HipParser):
         "SEMICOLON",
     }
 
-    def __init__(self, tokens):
-        super().__init__(tokens)
+    def __init__(self, tokens, file_path=None, source=None):
+        super().__init__(tokens, file_path=file_path, source=source)
         self.opencl_type_alias_targets = {}
 
     def reject_disallowed_local_memory_space(self, qualifiers, name):
@@ -670,6 +670,33 @@ class OpenCLParser(HipParser):
 
         return qualifiers
 
+    POSTFIX_DECLARATION_QUALIFIER_VALUES = {
+        "__constant__",
+        "__shared__",
+        "__global__",
+        "__device__",
+        "__generic__",
+        "__managed__",
+    }
+
+    def extract_postfix_declaration_qualifiers(self, type_name, qualifiers):
+        """Move postfix OpenCL address-space qualifiers before the first ``*`` to ``qualifiers``."""
+        head, sep, tail = str(type_name).partition("*")
+        base_head, bracket, array_tail = head.partition("[")
+        kept_tokens = []
+        for token in base_head.split():
+            if token in self.POSTFIX_DECLARATION_QUALIFIER_VALUES:
+                if token not in qualifiers:
+                    qualifiers.append(token)
+            else:
+                kept_tokens.append(token)
+        new_head = " ".join(kept_tokens)
+        if bracket:
+            new_head = f"{new_head}{bracket}{array_tail}"
+        if sep:
+            return f"{new_head} {sep}{tail}".strip()
+        return new_head
+
     def parse_variable_declaration_type(self, qualifiers, attributes=None):
         attributes = attributes if attributes is not None else []
         saved_pos = self.pos
@@ -707,7 +734,9 @@ class OpenCLParser(HipParser):
                 base_type = self.parse_type()
             qualifiers.extend(self.parse_declaration_qualifiers())
             attributes.extend(parsed_attributes)
-            return " ".join([*type_prefixes, base_type]).strip()
+            return self.extract_postfix_declaration_qualifiers(
+                " ".join([*type_prefixes, base_type]).strip(), qualifiers
+            )
 
         self.pos = saved_pos
         self.current_token = saved_token
@@ -716,7 +745,7 @@ class OpenCLParser(HipParser):
         attributes.extend(self.parse_type_attribute_prefixes())
         base_type = self.parse_type()
         qualifiers.extend(self.parse_declaration_qualifiers())
-        return base_type
+        return self.extract_postfix_declaration_qualifiers(base_type, qualifiers)
 
     def parse_variable_declarator(
         self, base_type, qualifiers, allow_prefix, attributes=None

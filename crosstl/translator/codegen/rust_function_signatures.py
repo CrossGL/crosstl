@@ -8,6 +8,7 @@ from ..ast import (
     AssignmentNode,
     BinaryOpNode,
     BlockNode,
+    CommaExpressionNode,
     ConstructorNode,
     DoWhileNode,
     ExpressionStatementNode,
@@ -28,16 +29,15 @@ from ..ast import (
     VariableNode,
     WhileNode,
 )
-from ..host_workgroup_size import function_entry_execution_config
 from ..refusals import RustRefusal
-from .host_workgroup_size_ids import is_host_sized_workgroup
 from .rust_exact_lookups import call_names_resolving_to
 from .rust_gpu_images import rust_gpu_image_parameter_type
 from .rust_gpu_math_calls import rust_gpu_math_mutated_roots
-from .rust_gpu_ray_queries import rust_gpu_ray_query_mutated_roots
+from .rust_gpu_ray_queries import (
+    rust_gpu_ray_query_mutated_roots,
+    rust_gpu_ray_query_parameter_type,
+)
 from .rust_memory_atomics import rust_memory_atomic_location_roots
-from .specialized_workgroup_size import require_fixed_workgroup_size
-from .stage_utils import compute_local_size
 
 
 class RustFunctionSignatureMixin:
@@ -56,21 +56,7 @@ class RustFunctionSignatureMixin:
 
     def generate_rust_compute_stage_attribute(self, func, stage_node=None):
         """The rust-gpu compute entry attribute with the workgroup size (``@numthreads`` or the stage layout)."""
-        numthreads = self.rust_compute_stage_numthreads(func)
-        if numthreads is None:
-            config = getattr(stage_node, "execution_config", None)
-            if stage_node is None:
-                # A top-level ``@ compute fn``: the parser records its @workgroup_size or host sizing.
-                config = function_entry_execution_config(func) or None
-            require_fixed_workgroup_size(
-                config, "Rust", "rust-gpu takes the workgroup size as literals"
-            )
-            if is_host_sized_workgroup(config):
-                raise RustRefusal(
-                    "Rust compute stage needs a workgroup size: rust-gpu takes it as literals"
-                )
-            numthreads = compute_local_size(config)
-        threads = ", ".join(str(value) for value in numthreads)
+        threads = ", ".join(self.rust_entry_workgroup_size(func, stage_node, "compute"))
         return f"#[spirv(compute(threads({threads})))]\n"
 
     def rust_compute_stage_numthreads(self, func):
@@ -332,6 +318,10 @@ class RustFunctionSignatureMixin:
                     if root_name:
                         names.add(root_name)
                 collect(current.operand)
+                return
+
+            if isinstance(current, CommaExpressionNode):
+                collect(current.expressions)
                 return
 
             if isinstance(current, BinaryOpNode):
@@ -978,6 +968,9 @@ class RustFunctionSignatureMixin:
         image_type = rust_gpu_image_parameter_type(self, param_type)
         if image_type is not None:
             return image_type
+        ray_query_type = rust_gpu_ray_query_parameter_type(param_type)
+        if ray_query_type is not None:
+            return ray_query_type
         rust_type = self.map_type(param_type)
         if self.callable_signature_parts(rust_type) is None:
             return rust_type

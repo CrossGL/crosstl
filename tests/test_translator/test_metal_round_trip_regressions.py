@@ -129,8 +129,8 @@ def test_narrow_builtin_arguments_take_their_register_type(tmp_path):
 
 def test_vector_dot_reaches_the_library_beside_a_scalar_overload(tmp_path):
     code = flat(translate(tmp_path, SCALAR_DOT_OVERLOAD))
-    assert "float dot_fn(float x, float y)" in code
-    assert "o[id] = dot(a[id], a[id]) + dot_fn(b[id], b[id]);" in code
+    assert "float dot__metal_overload_1(float x, float y)" in code
+    assert "o[id] = dot(a[id], a[id]) + dot__metal_overload_1(b[id], b[id]);" in code
 
 
 def test_metal_vector_scalar_operands_take_the_component_type(tmp_path):
@@ -174,3 +174,17 @@ def test_metal_compiles(tmp_path, case):
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("backend", ("cgl", "opengl", "directx", "metal"))
+def test_call_names_the_specialization_of_the_other_spelling(tmp_path, backend):
+    """Every target's text must name the function that is declared, the CrossGL one included."""
+    source = TEMPLATE_SPECIALIZATIONS.replace(
+        "p[id] = max_value<uchar>();", "o[id] += uint(max_value<uchar>());"
+    ).replace(", device uchar* p [[buffer(1)]]", "")
+    path = tmp_path / "k.metal"
+    path.write_text(source, encoding="utf-8")
+    output = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert "max_value<uint" not in output
+    for name in ("max_value_u3cuint32_t_u3e", "max_value_u3cuint8_t_u3e"):
+        assert output.count(f"{name}(") >= 2

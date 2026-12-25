@@ -15,6 +15,7 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
     PointerAccessNode,
+    PointerReinterpretNode,
     RayQueryOpNode,
     RayTracingOpNode,
     ShaderNode,
@@ -23,6 +24,7 @@ from ..ast import (
 )
 from ..refusals import HipRefusal
 from ..semantics.declared_types import declared_type_names
+from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
@@ -35,10 +37,18 @@ from .comma_expressions import (
 )
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .cuda_componentwise_math import componentwise_math_result_type
+from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
+from .cuda_hip_array_returns import array_call_declaration, returned_array_type
 from .cuda_library_functions import rename_cuda_library_functions
+from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
+from .cuda_matrix_types import matrix_expression_type
 from .cuda_reserved_names import rename_reserved_program_names
-from .cuda_subscripts import matrix_column_type
+from .cuda_storage_texel_buffers import (
+    CudaStorageTexelBufferMixin,
+    storage_texel_buffer_type,
+)
+from .cuda_subscripts import matrix_column_type, matrix_product_assignment
 from .cuda_surface_texels import CudaSurfaceTexelMixin
 from .cuda_texel_buffers import (
     TEXEL_BUFFER_QUERY_SPEC,
@@ -99,6 +109,7 @@ from .resource_diagnostics import ResourceDiagnosticMixin
 from .resource_query import ResourceQueryMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .stage_utils import is_fragment_output_parameter
+from .type_query_memo import scoped_type_query
 from .value_array_parameters import (
     collect_function_parameters_by_name,
     collect_struct_names,
@@ -165,6 +176,7 @@ class HipCodeGen(
     HipVectorTypeMixin,
     HipTextureMixin,
     CudaTexelBufferMixin,
+    CudaStorageTexelBufferMixin,
     CudaSurfaceTexelMixin,
     HipBufferCallMixin,
     HipBufferMetadataMixin,
@@ -254,6 +266,7 @@ class HipCodeGen(
         self.function_parameters_by_name = {}
         self.value_array_struct_names = frozenset()
         self.helper_functions = {}
+        self.volatile_memory_names = set()
         self.query_resource_names = set()
         self.query_metadata_function_params = {}
         self.query_functions_by_name = {}
@@ -326,6 +339,8 @@ class HipCodeGen(
         node = rename_reserved_program_names(node)
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(node)
+        # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.
+        type_double_literals(node)
         # HIP has no hidden buffer counter, so a counted RWStructuredBuffer gets an explicit one.
         node = materialize_structured_buffer_counters(node, _refuse_buffer_counter)
         self.code_lines = []
@@ -350,6 +365,7 @@ class HipCodeGen(
         )
         self.value_array_struct_names = collect_struct_names(node)
         self.helper_functions = {}
+        self.volatile_memory_names = set()
         # File-scope constants already folded, by name (cuda_constant_folding).
         self.folded_constants = {}
         # Workgroup variables declared at file scope because a stage function uses them (cuda_shared_memory).
@@ -407,7 +423,7 @@ class HipCodeGen(
         self.reserve_explicit_hip_resource_bindings(node)
 
         self.add_includes()
-        self.add_generated_code(self.generate_hip_matrix_type_helpers())
+        self.add_line(MATRIX_HELPERS_MARKER)
         self.add_line()
         if self.has_geometry_stage(node):
             self.add_generated_code(self.generate_hip_geometry_stream_helpers())
@@ -421,7 +437,7 @@ class HipCodeGen(
         self.visit(node)
         self.insert_helper_functions()
 
-        return "\n".join(self.code_lines)
+        return insert_matrix_helpers("\n".join(self.code_lines))
 
     def visit(self, node: ASTNode) -> str:
         """Dispatch an AST node to its HIP visitor method."""
@@ -470,7 +486,9 @@ class HipCodeGen(
 
         if hasattr(node, "return_type"):
             self.current_function_return_type = node.return_type
-            return_type = self.map_type(node.return_type)
+            return_type = returned_array_type(self, node.return_type) or self.map_type(
+                node.return_type
+            )
         else:
             self.current_function_return_type = "void"
             return_type = "void"
@@ -602,6 +620,11 @@ class HipCodeGen(
             declaration = f"{' '.join(qualifiers)} {declaration}"
 
         if initial_value is not None:
+            array_call = array_call_declaration(
+                self, node.name, declaration, initial_value
+            )
+            if array_call is not None:
+                return array_call
             array_initializer = generate_cpp_array_initializer(
                 self, initial_value, var_type
             )
@@ -631,6 +654,9 @@ class HipCodeGen(
             )
         if diagnostic is not None:
             return diagnostic
+        product = matrix_product_assignment(self, node.left, node.right, operator)
+        if product is not None:
+            return self.format_assignment_expression(product)
         # C++ has no floating %=; x = x % y lowers the remainder through fmodf.
         remainder = float_remainder_assignment(
             node.left,
@@ -713,19 +739,7 @@ class HipCodeGen(
                 return "half{}"
             return f"__float2half({args[0]})"
 
-        if constructor_type not in {"vec2<f16>", "half2", "f16vec2"}:
-            return None
-
-        if not args:
-            return "__float2half2_rn(0.0f)"
-
-        if len(args) == 1:
-            arg_type = self.type_name_string(self.expression_result_type(raw_args[0]))
-            if arg_type in {"vec2<f16>", "half2", "f16vec2"}:
-                return args[0]
-            return f"__float2half2_rn({args[0]})"
-
-        return f"__floats2half2_rn({args[0]}, {args[1]})"
+        return None
 
     @property
     def local_variable_types(self):
@@ -755,14 +769,16 @@ class HipCodeGen(
         return super().vector_type_info(type_name)
 
     def vector_type_for_components(self, component_type, component_count):
-        # half has no vecN spelling: f16vec3 and f16vec4 lower to the
-        # cgl_half helpers and f16vec2 to the native half2
+        # half has no vecN spelling: f16vecN lowers to the cgl_half helpers
         if component_type == "half" and 2 <= component_count <= 4:
             return f"f16vec{component_count}"
         return super().vector_type_for_components(component_type, component_count)
 
     def generate_resource_call(self, func_name, raw_args, args):
         handled = self.texel_buffer_call(func_name, raw_args, args)
+        if handled is not UNHANDLED:
+            return handled
+        handled = self.storage_texel_buffer_call(func_name, raw_args, args)
         if handled is not UNHANDLED:
             return handled
 
@@ -878,10 +894,14 @@ class HipCodeGen(
             return self.sampled_texture_value_type(resource_type)
         return super().resource_call_result_type(func_name, raw_args)
 
+    @scoped_type_query
     def expression_result_type(self, node):
         """Infer expression result types with HIP buffer operations."""
         if is_comma_expression(node):
             return self.expression_result_type(comma_result_operand(node))
+        matrix_type = matrix_expression_type(self, node)
+        if matrix_type is not None:
+            return matrix_type
         if isinstance(node, (IdentifierNode, VariableNode)):
             name = getattr(node, "name", None)
             if not self.source_identifier_shadows_builtin(name):
@@ -926,6 +946,9 @@ class HipCodeGen(
             )
             if componentwise_type is not None:
                 return componentwise_type
+            half2_math_type = half2_math_result_type(self, func_name, raw_args)
+            if half2_math_type is not None:
+                return half2_math_type
             if func_name in HIP_WAVE_OP_ARITIES:
                 return self.wave_result_type(
                     func_name,
@@ -941,7 +964,7 @@ class HipCodeGen(
             if func_name in self.HIP_SHADER_CLOCK_RESULT_TYPES:
                 return self.HIP_SHADER_CLOCK_RESULT_TYPES[func_name]
             if (
-                func_name in {"inverseSqrt", "rsqrt"}
+                func_name in {"inverseSqrt", "rsqrt", "modf", "frexp", "ldexp"}
                 and raw_args
                 and not self.is_user_defined_function(func_name)
             ):
@@ -997,6 +1020,8 @@ class HipCodeGen(
             member_type = self.member_access_member_type(node)
             if member_type is not None:
                 return member_type
+        if isinstance(node, PointerReinterpretNode):
+            return f"ptr<{self.type_name_string(node.target_type.pointee_type)}>"
         if isinstance(node, PointerAccessNode):
             member_type = self.pointer_access_member_type(node)
             if member_type is not None:
@@ -1023,6 +1048,9 @@ class HipCodeGen(
         base_type = self.resource_base_type(type_name)
         if sampled_texel_buffer_type(base_type) is not None:
             return dict(TEXEL_BUFFER_QUERY_SPEC)
+        if storage_texel_buffer_type(base_type) is not None:
+            # The descriptor of a storage texel buffer holds its size.
+            return None
         if isinstance(base_type, str) and base_type.startswith(
             ("isampler", "usampler")
         ):

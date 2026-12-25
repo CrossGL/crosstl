@@ -9,6 +9,8 @@ from typing import (
     Tuple,
 )
 
+from ..builtin_type_spellings import canonical_builtin_type
+from ..library_alias_templates import without_library_template_qualifier
 from ..partial_struct_specializations import select_most_specialized
 from ..source_analysis_cache import memoized
 from ..text_scanners import strip_top_level_default_value
@@ -397,7 +399,7 @@ class MetalStructSpecializationMixin:
             allow_unqualified_remove_cv_t=allow_unqualified_remove_cv_t,
             dependent_identifiers=set(template.template_parameters),
         )
-        target = re.sub(r"^metal::", "", target)
+        target = canonical_builtin_type(re.sub(r"^(?:::)?metal::", "", target))
         if target not in self._METAL_SCALAR_VECTOR_TYPES:
             return None
         return target
@@ -584,7 +586,9 @@ class MetalStructSpecializationMixin:
         return (
             struct_name,
             tuple(
-                self._normalize_struct_specialization_argument(argument)
+                canonical_builtin_type(
+                    self._normalize_struct_specialization_argument(argument)
+                )
                 for argument in template_arguments
             ),
         )
@@ -948,6 +952,13 @@ class MetalStructSpecializationMixin:
                 concrete_type = self._canonical_template_binding_pointee_type(
                     concrete_type
                 )
+        # `array<T, N>`, `metal::array<T, N>` and `::metal::array<T, N>` spell one library template.
+        template_type = without_library_template_qualifier(
+            template_type, outermost=True
+        )
+        concrete_type = without_library_template_qualifier(
+            concrete_type, outermost=True
+        )
         template_id = self._exact_template_type_id(template_type)
         concrete_id = self._exact_template_type_id(concrete_type)
         if template_id is not None and concrete_id is not None:

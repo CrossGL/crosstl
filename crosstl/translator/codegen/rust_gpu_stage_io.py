@@ -11,7 +11,9 @@ value with a semantic. The generator writes:
   start of the body a local of the CrossGL structure built from those parameters, so the body reads ``input.uv`` as
   the source does;
 - one ``&mut`` parameter for each output value, and in place of every ``return value;`` a write of each member of
-  the value through its parameter followed by ``return;``.
+  the value through its parameter followed by ``return;``;
+- for an ``out`` parameter, a local of its name that the body writes, and a copy of it to the ``&mut`` parameters
+  wherever the entry point returns.
 
 Locations follow :mod:`.stage_io_semantic_locations`, as on every other target, so vertex outputs and fragment inputs
 written for different targets still match; a fragment output's ``SV_TargetN``, ``gl_FragColorN`` or ``COLORn`` names
@@ -24,8 +26,7 @@ that writes the stencil reference ``stencil_ref_replacing_ext``, and one that as
 
 Refused, with the value named: interpolation modes rust-gpu has no attribute for (``noperspective``, ``centroid``,
 ``sample``), ``bool`` and 8- or 16-bit varyings, structure members of an interface structure, built-ins this
-table does not name or that the stage cannot read or write, and ``out`` parameters of an entry point other than the
-fragment colour output.
+table does not name or that the stage cannot read or write, and ``inout`` parameters of an entry point.
 """
 
 from __future__ import annotations
@@ -34,9 +35,10 @@ import re
 from dataclasses import dataclass, field
 
 from ..ast import ArrayNode
+from .c_reference_parameters import is_output_parameter
 from .rust_gpu_interface import COMPUTE_SEMANTIC_BUILTINS
 from .stage_io_semantic_locations import allocate_locations, semantic_location
-from .stage_utils import requests_early_fragment_tests
+from .stage_utils import is_fragment_output_parameter, requests_early_fragment_tests
 
 __all__ = ["GRAPHICS_STAGES", "RustGpuStageIoMixin"]
 
@@ -101,6 +103,8 @@ _BUILTINS = {
         "gl_barycoordext": _entry("bary_coord", ("vec3",)),
         "sv_barycentrics": _entry("bary_coord", ("vec3",)),
         "gl_barycoordnoperspext": _entry("bary_coord_no_persp", ("vec3",)),
+        "gl_samplemaskin": _entry("sample_mask", _INDEX),
+        "sv_coverage": _entry("sample_mask", _INDEX),
     },
     ("fragment", _OUT): {
         "gl_fragdepth": _entry("frag_depth", ("float",)),
@@ -109,6 +113,8 @@ _BUILTINS = {
         "sv_depthlessequal": _entry("frag_depth", ("float",)),
         "gl_fragstencilrefext": _entry("frag_stencil_ref_ext", _INDEX),
         "sv_stencilref": _entry("frag_stencil_ref_ext", _INDEX),
+        "gl_samplemask": _entry("sample_mask", _INDEX),
+        "sv_coverage": _entry("sample_mask", _INDEX),
     },
 }
 # Conservative depth: the attribute or semantic of a depth output, as the fragment execution mode it asks for.
@@ -119,7 +125,10 @@ _DEPTH_MODES = {
     "sv_depthgreaterequal": "depth_greater",
     "sv_depthlessequal": "depth_less",
 }
-_DISTANCE_BUILTINS = frozenset({"clip_distance", "cull_distance"})
+# Built-ins rust-gpu declares as an array, by the Rust type of its elements: a CrossGL scalar is element 0. The
+# SampleMask built-in is an array of 32-bit words (Vulkan, VUID-SampleMask-SampleMask-04359); GLSL declares
+# gl_SampleMask and gl_SampleMaskIn as ``int[]`` and HLSL SV_Coverage as a ``uint``.
+_ARRAY_BUILTINS = {"clip_distance": "f32", "cull_distance": "f32", "sample_mask": "u32"}
 _RESERVED_PREFIXES = ("gl_", "sv_")
 _FRAGMENT_TARGET = re.compile(r"(?:sv_target|gl_fragcolor|gl_fragdata|out_color)(\d*)")
 _FRAGMENT_COLOR = re.compile(r"color(\d*)")
@@ -149,6 +158,7 @@ class _Value:
     builtin: dict | None = None
     location: int | None = None
     path: str = ""  # ``.member`` of the CrossGL value, or empty for the whole value.
+    local: str | None = None  # the body's variable an ``out`` parameter is, else the returned value holds it.
     derived_name: str | None = (
         None  # the parameter of the second built-in a derived value subtracts
     )
@@ -280,15 +290,19 @@ class RustGpuStageIoMixin:
         interface = StageInterface()
         used = self.rust_stage_io_used_names(func, param_list)
         inputs = []
+        output_parameters = []
         for param in param_list:
             qualifiers = {
                 str(q).lower() for q in getattr(param, "qualifiers", None) or []
             }
-            if qualifiers & {"out", "inout"}:
+            if "inout" in qualifiers:
                 self.refuse_lowering(
-                    f"stage: {shader_type} entry parameter '{param.name}' is an output parameter; rust-gpu output "
-                    "is written for returned values only"
+                    f"stage: {shader_type} entry parameter '{param.name}' is an inout parameter; a rust-gpu "
+                    "interface value is an input or an output"
                 )
+                continue
+            if "out" in qualifiers:
+                output_parameters.append(param)
                 continue
             inputs.append(
                 self.rust_stage_io_param_values(param, shader_type, used, interface)
@@ -302,13 +316,17 @@ class RustGpuStageIoMixin:
         outputs = self.rust_stage_io_return_values(
             func, shader_type, return_type, return_semantic, used
         )
+        for param in output_parameters:
+            outputs += self.rust_stage_io_output_parameter(
+                param, shader_type, used, interface
+            )
         self.assign_rust_stage_io_locations(outputs, shader_type, _OUT)
         for value in outputs:
             interface.params.append(
                 self.rust_stage_io_parameter(value, shader_type, _OUT, used)
             )
             interface.outputs.append(
-                (value.name, value.path, value.builtin, value.type_name)
+                (value.name, value.path, value.builtin, value.type_name, value.local)
             )
         if shader_type == "fragment":
             interface.modes = self.rust_stage_io_fragment_modes(
@@ -452,24 +470,71 @@ class RustGpuStageIoMixin:
             )
             self.classify_rust_stage_io_value(value, shader_type, _OUT)
             return [value]
+        return self.rust_stage_io_member_outputs(
+            return_type, members, "out_", shader_type, used
+        )
+
+    def rust_stage_io_member_outputs(
+        self, type_name, members, prefix, shader_type, used, local=None
+    ):
+        """One output value for each member of output structure ``type_name``."""
         values = []
         for member_name, member_type, member_node in members:
             if self.rust_stage_io_members(member_type) is not None:
                 self.refuse_lowering(
-                    f"stage: {shader_type} output '{return_type}.{member_name}' is a structure; rust-gpu interface "
+                    f"stage: {shader_type} output '{type_name}.{member_name}' is a structure; rust-gpu interface "
                     "values are scalars, vectors and arrays"
                 )
                 continue
             value = _Value(
-                self.rust_stage_io_unique(f"out_{member_name}", used),
+                self.rust_stage_io_unique(f"{prefix}{member_name}", used),
                 member_type,
                 self.rust_stage_io_semantic(member_node),
                 member_node,
                 path=f".{self.rust_identifier(member_name)}",
+                local=local,
             )
             self.classify_rust_stage_io_value(value, shader_type, _OUT)
             values.append(value)
         return values
+
+    def rust_single_fragment_output(self, shader_type, param_list):
+        """``(parameter, type, semantic)`` of a fragment entry's color when it is the one output, which it returns."""
+        if sum(is_output_parameter(param) for param in param_list) > 1:
+            return None
+        for param in param_list:
+            semantic = self.node_semantic(param)
+            if is_fragment_output_parameter(shader_type, param, semantic):
+                return param, self.function_parameter_type(param), semantic
+        return None
+
+    def rust_stage_io_output_parameter(self, param, shader_type, used, interface):
+        """The output values of ``out`` parameter ``param``, and the prologue's variable the body writes it as.
+
+        The body may read the variable back, write it by components and pass it to a function, so it is a local that
+        the entry point copies to its rust-gpu output where it returns.
+        """
+        type_name = self.function_parameter_type(param)
+        name = self.rust_identifier(param.name)
+        rust_type = self.rust_stage_io_rust_type(type_name)
+        members = self.rust_stage_io_members(type_name)
+        interface.prologue.append(
+            f"{self.rust_stage_io_let(param.name)} {name}: {rust_type} = "
+            f"{self.rust_gpu_default_value(rust_type)};"
+        )
+        if members is None:
+            value = _Value(
+                self.rust_stage_io_unique(f"{name}_out", used),
+                type_name,
+                self.rust_stage_io_semantic(param),
+                param,
+                local=name,
+            )
+            self.classify_rust_stage_io_value(value, shader_type, _OUT)
+            return [value]
+        return self.rust_stage_io_member_outputs(
+            type_name, members, f"{name}_", shader_type, used, name
+        )
 
     # -- classification -------------------------------------------------------------------------------------
 
@@ -490,7 +555,7 @@ class RustGpuStageIoMixin:
         if builtin is not None:
             base, _size = self.rust_stage_io_array_parts(value.type_name)
             if base not in builtin["types"] or (
-                _size is not None and builtin["attribute"] not in _DISTANCE_BUILTINS
+                _size is not None and builtin["attribute"] not in _ARRAY_BUILTINS
             ):
                 self.refuse_lowering(
                     f"stage: built-in {value.semantic} is declared {value.type_name}; rust-gpu delivers it as "
@@ -534,6 +599,10 @@ class RustGpuStageIoMixin:
             return None
         return scalar, 0, 1
 
+    def rust_stage_io_is_rectangular(self, type_name):
+        info = self.matrix_type_info(type_name)
+        return info is not None and info["columns"] != info["rows"]
+
     def check_rust_stage_io_varying(self, value, shader_type, direction):
         base, size = self.rust_stage_io_array_parts(value.type_name)
         shape = self.rust_stage_io_scalar(base)
@@ -549,12 +618,26 @@ class RustGpuStageIoMixin:
                 f"stage: {what} has type {value.type_name}; rust-gpu user varyings are 32- or 64-bit scalars "
                 "and vectors, or arrays of them"
             )
+        elif shape[1] == 0 and self.rust_stage_io_is_rectangular(base):
+            self.refuse_lowering(
+                f"stage: {what} is a {base}, which Rust output holds as a structure of columns; the stage at the other "
+                "end of the interface declares a matrix, and Vulkan matches neither with the other"
+            )
         attributes = _attribute_names(value.node)
         unsupported = sorted(attributes & _UNSUPPORTED_INTERPOLATION)
         if unsupported:
             self.refuse_lowering(
                 f"stage: {what} asks for {unsupported[0]} interpolation, which rust-gpu has no attribute for"
             )
+        for name, use in (
+            ("component", "shares a location by component"),
+            ("index", "is a source of dual-source blending"),
+        ):
+            number = self.rust_stage_io_integer_attribute(value, name)
+            if number:
+                self.refuse_lowering(
+                    f"stage: {what} {use} ({name} {number}), which rust-gpu has no attribute for"
+                )
 
     def assign_rust_stage_io_locations(self, values, shader_type, direction):
         varyings = [value for value in values if value.builtin is None]
@@ -569,24 +652,31 @@ class RustGpuStageIoMixin:
         for value, location in zip(varyings, allocate_locations(entries)):
             value.location = location
 
-    def rust_stage_io_fixed_location(self, value, shader_type, direction):
+    def rust_stage_io_integer_attribute(self, value, name):
+        """The integer ``value`` declares as ``@name(integer)``, or ``None``."""
         for attr in getattr(value.node, "attributes", None) or []:
-            if str(getattr(attr, "name", "")).lower() != "location":
+            if str(getattr(attr, "name", "")).lower() != name:
                 continue
             arguments = (
                 getattr(attr, "arguments", None) or getattr(attr, "args", None) or []
             )
             if arguments:
-                location = self.literal_int_value(arguments[0])
-                if location is None:
+                number = self.literal_int_value(arguments[0])
+                if number is None:
                     try:
-                        location = int(
+                        number = int(
                             str(getattr(arguments[0], "value", arguments[0])), 0
                         )
                     except ValueError:
-                        location = None
-                if location is not None:
-                    return location
+                        number = None
+                if number is not None:
+                    return number
+        return None
+
+    def rust_stage_io_fixed_location(self, value, shader_type, direction):
+        location = self.rust_stage_io_integer_attribute(value, "location")
+        if location is not None:
+            return location
         key = _key(value.semantic)
         explicit = _LOCATION_SEMANTIC.fullmatch(str(value.semantic or "").lower())
         if explicit is not None:
@@ -611,9 +701,11 @@ class RustGpuStageIoMixin:
         derived_param = ""
         if value.builtin is not None:
             attributes.append(value.builtin["attribute"])
-            if value.builtin["attribute"] in _DISTANCE_BUILTINS:
+            if value.builtin["attribute"] in _ARRAY_BUILTINS:
                 _base, size = self.rust_stage_io_array_parts(value.type_name)
-                rust_type = f"[f32; {size or 1}]"
+                rust_type = (
+                    f"[{_ARRAY_BUILTINS[value.builtin['attribute']]}; {size or 1}]"
+                )
             if value.derived_name:
                 derived_param = f", #[spirv({value.builtin['derived']})] {value.derived_name}: {rust_type}"
             if "invariant" in _attribute_names(value.node) and direction == _OUT:
@@ -648,7 +740,26 @@ class RustGpuStageIoMixin:
         """The expression that reads ``value`` as its CrossGL type."""
         if value.derived_name:
             return f"{value.name}.wrapping_sub({value.derived_name})"
+        if value.builtin is not None and value.builtin["attribute"] in _ARRAY_BUILTINS:
+            return self.rust_array_builtin_value(value.name, value.type_name, False)
         return value.name
+
+    def rust_array_builtin_value(self, source, type_name, to_builtin):
+        """``source`` converted between a CrossGL scalar or array and the array a rust-gpu built-in holds.
+
+        ``to_builtin`` writes the built-in's array from the CrossGL value; otherwise the CrossGL value is read from
+        the built-in. Integer elements change signedness with ``as``, which keeps their bits.
+        """
+        base, size = self.rust_stage_io_array_parts(type_name)
+        element = self.map_type(base)
+        builtin_element = {"int": "u32", "uint": "u32"}.get(base, element)
+        target = builtin_element if to_builtin else element
+        cast = "" if element == builtin_element else f" as {target}"
+        if size is None:
+            return f"[{source}{cast}]" if to_builtin else f"({source}[0]{cast})"
+        if not cast:
+            return source
+        return "[" + ", ".join(f"{source}[{i}]{cast}" for i in range(int(size))) + "]"
 
     def rust_stage_io_fragment_modes(self, func, outputs, stage_node):
         modes = []
@@ -672,20 +783,17 @@ class RustGpuStageIoMixin:
 
     def generate_rust_stage_output_return(self, indent_str, return_expr):
         """``return value;`` of a vertex or fragment entry point: each output written through its parameter."""
-        if return_expr is None:
-            return f"{indent_str}return;\n"
-        temporary = self.rust_output_return_temporary()
-        lines = [f"{indent_str}let {temporary} = {return_expr};\n"]
-        for name, path, builtin, _type_name in self.current_rust_stage_outputs:
-            source = f"{temporary}{path}"
-            _base, size = self.rust_stage_io_array_parts(_type_name)
-            if (
-                builtin is not None
-                and builtin["attribute"] in _DISTANCE_BUILTINS
-                and size is None
-            ):
-                lines.append(f"{indent_str}*{name} = [{source}];\n")
-            else:
-                lines.append(f"{indent_str}*{name} = {source};\n")
+        lines = []
+        temporary = None
+        if return_expr is not None:
+            temporary = self.rust_output_return_temporary()
+            lines.append(f"{indent_str}let {temporary} = {return_expr};\n")
+        for name, path, builtin, type_name, local in self.current_rust_stage_outputs:
+            if local is None and temporary is None:
+                continue
+            source = f"{local or temporary}{path}"
+            if builtin is not None and builtin["attribute"] in _ARRAY_BUILTINS:
+                source = self.rust_array_builtin_value(source, type_name, True)
+            lines.append(f"{indent_str}*{name} = {source};\n")
         lines.append(f"{indent_str}return;\n")
         return "".join(lines)

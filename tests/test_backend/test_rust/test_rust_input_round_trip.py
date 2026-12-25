@@ -90,8 +90,8 @@ def test_struct_default_is_an_explicit_zero_constructor(tmp_path):
         "Frame f = Frame(Pair(0.0, 0), {0u, 0u}, vec3(0.0, 0.0, 0.0), false);"
         in crossgl
     )
-    assert "let v = vec4(0.0, 0.0, 0.0, 0.0);" in crossgl
-    assert "let k = 0.0;" in crossgl
+    assert "vec4 v = vec4(0.0, 0.0, 0.0, 0.0);" in crossgl
+    assert "float k = 0.0;" in crossgl
     assert "::default()" not in crossgl
     assert "let mut p: Pair = Pair::new(0.0, 0);" in rust
 
@@ -129,9 +129,9 @@ def test_integer_not_is_bitwise_complement(tmp_path):
     outp[i] = e as f32 + c.x as f32 + if g { 1.0 } else { 0.0 };""",
     )
     crossgl, _ = round_trip(source, tmp_path)
-    assert "let e = ((~(~k)) + (-(~k)));" in crossgl
-    assert "let c = (~a);" in crossgl
-    assert "let g = (!(!b));" in crossgl
+    assert "int e = ((~(~k)) + (-(~k)));" in crossgl
+    assert "ivec2 c = (~a);" in crossgl
+    assert "bool g = (!(!b));" in crossgl
 
 
 def test_vector_equality_compares_the_whole_vector(tmp_path):
@@ -245,7 +245,7 @@ def test_integer_literals_keep_their_unsigned_type(tmp_path):
     assert "uint top = 4294967295u;" in crossgl
     assert "uint mask = 2147483648u;" in crossgl
     assert "int(4294967280u)" in crossgl
-    assert "let one = 1.0;" in crossgl
+    assert "float one = 1.0;" in crossgl
 
 
 def test_vector_float_predicates_reduce_like_glam(tmp_path):

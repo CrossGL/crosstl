@@ -385,6 +385,7 @@ class CudaResourceAccessMixin:
             or re.search(r"\bvolatile\b", declarator)
         ):
             return declarator
+        self.volatile_memory_names.add(node.name)
         if declarator.startswith("const "):
             return f"const volatile {declarator[len('const '):]}"
         return f"volatile {declarator}"
@@ -459,6 +460,7 @@ class CudaResourceAccessMixin:
             "imageCubeArray",
             "image2DMS",
             "image2DMSArray",
+            "imageBuffer",
         }
         return base_type in image_shapes or any(
             base_type == f"{prefix}{shape}"

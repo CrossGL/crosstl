@@ -10,12 +10,15 @@ branch::
                                if (c) { r = p; } else { r = q; }
 
 The condition is evaluated once and only the chosen branch is evaluated, as in the C-family source. A conditional in
-a branch is lowered again as that branch's assignment. Anywhere else, such as ``(c ? p : q).a``, the conditional is
-refused with ``ValueError`` rather than written as a ``select`` that naga rejects.
+a branch is lowered again as that branch's assignment, and a returned conditional becomes a ``return`` in each branch.
+Inside a larger expression, such as ``(c ? p : q).a``, ``wgsl_conditional_temporaries`` moves the conditional to a
+temporary. Where no statement can hold it, such as a module-scope initializer, it is refused with ``ValueError``
+rather than written as a ``select`` that naga rejects.
 
 An initializer is part of the declaration it initializes, so in ``Pair r = c ? q : r;`` inside a block the ``r``
 being read is the outer one, as in GLSL and WGSL. Moving the declaration above the ``if``/``else`` would make it
-read the new, zero-initialized variable instead, so an initializer that reads the name it declares is refused too.
+read the new, zero-initialized variable instead, so an initializer that reads the name it declares is assigned to a
+temporary first.
 """
 
 from __future__ import annotations
@@ -29,12 +32,14 @@ from ..ast import (
     FunctionCallNode,
     IdentifierNode,
     IfNode,
+    ReturnNode,
     SwizzleNode,
     TernaryOpNode,
     UnaryOpNode,
     VariableNode,
 )
 from ..refusals import WGSLRefusal
+from ..semantics.hub_types import call_name
 
 SELECT_SCALAR_TYPES = frozenset({"bool", "i32", "u32", "f32", "f16"})
 
@@ -102,6 +107,19 @@ class WGSLCompositeConditionalMixin:
                     BlockNode([AssignmentNode(stmt.target, value.false_expr)]),
                 )
             ]
+        if isinstance(stmt, ReturnNode):
+            value = self.matrix_select_as_ternary(stmt.value)
+            if not isinstance(value, TernaryOpNode) or self.is_select_operand_type(
+                self.expression_type(value.true_expr)
+            ):
+                return None
+            return [
+                IfNode(
+                    value.condition,
+                    BlockNode([ReturnNode(value.true_expr)]),
+                    BlockNode([ReturnNode(value.false_expr)]),
+                )
+            ]
         return None
 
     def matrix_select_as_ternary(self, expression):
@@ -132,10 +150,20 @@ class WGSLCompositeConditionalMixin:
             )
         return TernaryOpNode(condition, true_value, false_value)
 
-    @staticmethod
-    def composite_select_value_has_side_effects(expression):
+    def composite_select_value_has_side_effects(self, expression):
+        """Whether lowering ``expression`` to an if/else arm could skip an effect.
+
+        Every call counts as side-effecting except a call to a user function
+        with no side effects; its arguments are still walked, so a side effect
+        nested inside them still refuses.
+        """
+        pure_user_functions = getattr(self, "pure_user_function_names", frozenset())
         return any(
-            isinstance(node, (FunctionCallNode, AssignmentNode))
+            (
+                isinstance(node, FunctionCallNode)
+                and call_name(node) not in pure_user_functions
+            )
+            or isinstance(node, AssignmentNode)
             or (
                 isinstance(node, UnaryOpNode)
                 and str(getattr(node, "operator", getattr(node, "op", "")))

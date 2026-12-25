@@ -14,20 +14,48 @@ passes it on. ``out`` and ``inout`` parameters are pointers to the caller's vari
 called ``main``, so the entry ``main`` is written ``compute_main``.
 
 Every construct the emitter has no faithful spelling for raises :class:`~.opencl_refusals.OpenCLLoweringRefused`:
-other stages, textures and samplers, matrices, bool vectors, function overloads, recursion, and the layouts OpenCL C
+other stages, textures and samplers, matrices, bool vectors, recursion, and the layouts OpenCL C
 gives otherwise than CrossGL's buffers (a 3-lane vector or a ``bool`` inside a buffer structure).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .. import ast as A
+from ..semantics.double_literals import type_double_literals
+from ..semantics.helpers import is_helper
+from .host_workgroup_size_ids import is_host_sized_workgroup
+from .opencl_aggregates import RESULT, OpenCLAggregateMixin, copy_lines
 from .opencl_builtins import WORK_ITEM_VALUES as _BUILTIN_VALUES
 from .opencl_builtins import convert, helper_definition, needs_subgroups
-from .opencl_expressions import OpenCLExpressionMixin, Symbol, call_name
+from .opencl_calls import OpenCLCallMixin
+from .opencl_expressions import OpenCLExpressionMixin, Symbol
+from .opencl_images import (
+    OpenCLImageMixin,
+    image_accesses,
+    is_image_attribute,
+    is_image_resource,
+)
+from .opencl_layouts import OpenCLLayoutMixin, member_declaration, support_types
+from .opencl_matrices import OpenCLMatrixMixin
+from .opencl_memory import ADDRESS_SPACES, OpenCLMemoryMixin
 from .opencl_names import cl_name
 from .opencl_refusals import OpenCLLoweringRefused, refuse
+from .opencl_resources import (
+    RESOURCE_KINDS,
+    Resource,
+    called_names,
+    constant_buffer,
+    declared_names,
+    entry_resource,
+    entry_resources,
+    identifier_names,
+    image_kind,
+    resource_kinds,
+    structured_buffer,
+    writes_name,
+)
 from .opencl_rules import (  # noqa: F401  (registers the rule-table entries)
     OPENCL_RULE_ENTRIES,
 )
@@ -35,7 +63,16 @@ from .opencl_statements import OpenCLStatementMixin
 from .opencl_subgroups import (  # noqa: F401  (registers the native rotations)
     lower_wave_operation,
 )
-from .opencl_types import VOID, CLType, convert_type, declaration, literal_int, spell
+from .opencl_types import (
+    SAMPLER,
+    VOID,
+    CLType,
+    convert_type,
+    declaration,
+    literal_int,
+    spell,
+    value,
+)
 from .stage_refusals import StageUnsupportedError
 
 __all__ = ["OpenCLCodeGen", "OpenCLLoweringRefused"]
@@ -45,15 +82,8 @@ _KERNEL_ONLY_REASON = (
     "a __kernel enqueued over an NDRange is the only entry point, and there is no graphics or ray-tracing "
     "pipeline to run another stage"
 )
-_RESOURCE_QUALIFIERS = ("buffer", "uniform", "shared", "storage", "workgroup")
-# The kind of kernel resource each declaration qualifier makes.
-_RESOURCE_KINDS = {
-    "buffer": "buffer",
-    "storage": "buffer",
-    "uniform": "uniform",
-    "shared": "shared",
-    "workgroup": "shared",
-}
+# What a program variable with a value for each work-item may be qualified as.
+_PRIVATE_QUALIFIERS = frozenset({"static", "private", "thread", "var", "mut"})
 _STAGE_ATTRIBUTES = frozenset(
     {
         "compute",
@@ -80,13 +110,12 @@ _BUILTIN_PARAMETERS = {
     "num_subgroups": "gl_NumSubgroups",
     "subgroup_id": "gl_SubgroupID",
 }
-_PARAMETER_MODES = {"in": "in", "out": "out", "inout": "inout", "const": "in"}
-# The address space of the memory a pointer parameter with each qualifier points into.
-_POINTER_SPACES = {
-    "buffer": "__global",
-    "storage": "__global",
-    "shared": "__local",
-    "workgroup": "__local",
+_PARAMETER_MODES = {
+    "thread": "in",
+    "in": "in",
+    "out": "out",
+    "inout": "inout",
+    "const": "in",
 }
 
 
@@ -100,55 +129,20 @@ class _Unit:
     functions: list
     kernels: list
     half: bool
+    mipmaps: bool
     double: bool
 
 
-class _Resource:
-    """A kernel resource: its CrossGL name, OpenCL C name, kind, type and kernel declarator."""
-
-    def __init__(self, name, kind, cl_type, parameter, members=None):
-        self.name = name
-        self.cl = cl_name(name)
-        self.kind = kind
-        self.type = cl_type
-        self.parameter = parameter
-        # A constant block's members, each read by its own name: source name -> (OpenCL C member, type).
-        self.members = members or {}
-        self.names = set(self.members) if kind == "cbuffer" else {name}
-
-    def symbols(self):
-        """The names this resource declares and the symbol each one reads."""
-        if self.kind == "cbuffer":
-            return {
-                member: Symbol(f"{self.cl}.{cl}", t, "", "uniform")
-                for member, (cl, t) in self.members.items()
-            }
-        return {self.name: self.symbol()}
-
-    def symbol(self):
-        space = {"buffer": "__global", "shared": "__local", "uniform": "__constant"}[
-            self.kind
-        ]
-        if self.kind == "uniform" and self.type.kind != "pointer":
-            space = ""
-        return Symbol(self.cl, self.type, space, self.kind)
-
-    def capture_declarator(self):
-        """The parameter a function that reads this resource takes it through."""
-        if self.kind == "cbuffer":
-            return self.parameter
-        if self.kind == "shared":
-            t = self.type
-            if t.kind != "array":
-                refuse(
-                    f"resource: the workgroup variable '{self.name}' is read by a function; only workgroup "
-                    "arrays are passed to functions"
-                )
-            return f"__local {declaration(t, self.cl)}"
-        return self.parameter
-
-
-class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
+class OpenCLCodeGen(
+    OpenCLExpressionMixin,
+    OpenCLStatementMixin,
+    OpenCLMemoryMixin,
+    OpenCLAggregateMixin,
+    OpenCLCallMixin,
+    OpenCLImageMixin,
+    OpenCLLayoutMixin,
+    OpenCLMatrixMixin,
+):
     """Writes OpenCL C 3.0 kernels for CrossGL compute programs."""
 
     def generate(self, ast):
@@ -157,6 +151,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         Each compute stage is one ``__kernel`` of the program. A program without a compute stage is a library of
         functions, which OpenCL C compiles as it is (``clCompileProgram`` needs no kernel).
         """
+        type_double_literals(ast)
         stages, entries = self._entries(ast)
         if len(stages) <= 1:
             return self._assemble(
@@ -171,9 +166,13 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         self._collect_constants(ast)
         if stage is not None:
             self.workgroup_size = self._workgroup_size(stage)
+        self._collect_image_accesses(ast, stage, entries)
         self._collect_resources(ast, stage)
+        self._collect_private_globals()
         self._collect_functions(ast, stage, entries)
         self._compute_captures()
+        for entry in entries:
+            self._place_entry_parameters(entry)
         structs = self._struct_lines()
         constants = self._constant_lines()
         functions = [
@@ -191,6 +190,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             functions=functions,
             kernels=kernels,
             half=self.uses_half,
+            mipmaps=self.uses_mipmaps,
             double=self.uses_double,
         )
 
@@ -221,8 +221,17 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         if clashes:
             refuse(f"stage: the kernel name '{clashes[0]}' is also a function's")
         self.uses_half = any(unit.half for unit in units)
+        self.uses_mipmaps = any(unit.mipmaps for unit in units)
         self.uses_double = any(unit.double for unit in units)
         parts = [self._header()]
+        body = "\n".join(
+            [*structs.values(), *constants.values(), *helpers.values()]
+            + [text for _, text in functions.values()]
+            + list(kernels.values())
+        )
+        support = [text for _, text in support_types(body)]
+        if support:
+            parts.append("\n".join(support))
         for block in (
             list(structs.values()),
             list(constants.values()),
@@ -244,10 +253,24 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         self.struct_fields = {}
         self.constant_values = {}
         self.constants = []
+        self.fixed_samplers = []
         self.resources = {}
         self.resource_order = []
+        self.enums = {}
+        self.enumerators = {}
+        # Structures whose members a buffer packs or a constant block places, and their fields before that.
+        self.packed_structs = set()
+        self.placed_structs = {}
+        self.unplaced_fields = {}
+        # The memory an ``inout`` parameter refers to, by function and parameter name, where it is not private.
+        self.reference_spaces = {}
+        self.temporaries = {}
+        self.uses_mipmaps = False
+        self.image_access = None
         self.functions = {}
         self.function_order = []
+        # The pointer parameters that functions write through, found when a call first passes a pointer.
+        self.pointer_writes = None
         self.signatures = {}
         self.captures = {}
         self.helpers = {}
@@ -259,6 +282,9 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         self.return_type = VOID
         self.current_function = None
         self.work_item_aliases = {}
+        # The kernel's ``__local`` variables by name while a kernel body is written, else None.
+        self.kernel_locals = None
+        self.private_globals = []
 
     def note_type(self, t):
         if t is not None and t.kind == "value" and t.value.kind == "f":
@@ -328,7 +354,20 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         return compute, entries
 
     def _workgroup_size(self, stage):
+        """The size the kernel requires, or None when the host chooses it at dispatch."""
         config = getattr(stage, "execution_config", None) or {}
+        if is_host_sized_workgroup(config):
+            return None
+        # ``@ numthreads(x, y, z)`` and ``@ workgroup_size``, as HLSL, Slang and WGSL entries carry, are one tuple.
+        for name in ("local_size", "workgroup_size", "numthreads"):
+            if name in config:
+                sizes = [
+                    literal_int(str(size).rstrip("uU"), self.constant_values)
+                    for size in config[name]
+                ]
+                if any(size is None or size <= 0 for size in sizes):
+                    refuse(f"stage: {name} is not three positive integer literals")
+                return tuple(sizes)
         sizes = []
         for axis in ("local_size_x", "local_size_y", "local_size_z"):
             if axis not in config:
@@ -351,9 +390,11 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         nodes = list(getattr(ast, "structs", None) or []) + list(
             getattr(stage, "local_structs", None) or []
         )
+        for node in [n for n in nodes if isinstance(n, A.EnumNode)]:
+            self.collect_enumeration(node)
+            self.structs[node.name] = self.enums[node.name]
+        nodes = [node for node in nodes if not isinstance(node, A.EnumNode)]
         for node in nodes:
-            if isinstance(node, A.EnumNode):
-                refuse(f"enumeration: '{node.name}' has no OpenCL C lowering yet")
             if node.name in self.structs:
                 refuse(f"structure: '{node.name}' is declared twice")
             if getattr(node, "generic_params", None):
@@ -407,7 +448,9 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         return order
 
     def struct_members(self, name):
-        return [(cl, t) for _, cl, t in self.struct_fields[name]]
+        return [
+            (cl, t) for source, cl, t in self.struct_fields[name] if source is not None
+        ]
 
     def struct_member(self, name, member):
         for source, cl, t in self.struct_fields.get(name, []):
@@ -422,19 +465,28 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         for node in getattr(ast, "constants", None) or []:
             if node.name in self.constant_values:
                 refuse(f"constant: '{node.name}' is declared twice")
+            if self.is_fixed_sampler(node):
+                self.fixed_samplers.append((node.name, node.value))
+                continue
             t = convert_type(node.const_type, self.structs, self.constant_values)
             self.note_declared(t)
             self.constants.append((node, t))
             self.constant_values[node.name] = node.value
         for node in getattr(ast, "global_variables", None) or []:
             qualifiers = set(getattr(node, "qualifiers", None) or [])
-            if _resource_kinds(node):
+            if self.is_fixed_sampler(node):
+                self.fixed_samplers.append((node.name, node.initial_value))
                 continue
-            if "const" not in qualifiers or node.initial_value is None:
-                refuse(
-                    f"global: the program-scope variable '{node.name}' is private to each invocation, which "
-                    "OpenCL C has no program-scope spelling for"
-                )
+            if resource_kinds(node):
+                continue
+            if not qualifiers & {"const", "constant"} or node.initial_value is None:
+                unknown = sorted(qualifiers - _PRIVATE_QUALIFIERS)
+                if unknown:
+                    refuse(
+                        f"global: the program-scope variable '{node.name}' is {' '.join(unknown)}"
+                    )
+                self.private_globals.append(node)
+                continue
             t = convert_type(node.var_type, self.structs, self.constant_values)
             self.note_declared(t)
             self.constants.append(
@@ -444,6 +496,9 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
 
     def _constant_lines(self):
         lines = []
+        for name, state in self.fixed_samplers:
+            lines.append(self.fixed_sampler(name, state))
+            self.scopes[0][name] = Symbol(cl_name(name), SAMPLER, "", "constant")
         for node, t in self.constants:
             name = cl_name(node.name)
             lines.append(
@@ -456,13 +511,14 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         nodes = [
             node
             for node in getattr(ast, "global_variables", None) or []
-            if _resource_kinds(node)
+            if resource_kinds(node) and not self.is_fixed_sampler(node)
         ] + list(getattr(stage, "local_variables", None) or [])
+        nodes += entry_resources(getattr(stage, "entry_point", None))
         for node in nodes:
             if self._work_item_input(node):
                 continue
             qualifiers = set(getattr(node, "qualifiers", None) or [])
-            kinds = _resource_kinds(node)
+            kinds = resource_kinds(node)
             if len(kinds) != 1:
                 refuse(
                     f"resource: the stage variable '{node.name}' is not a buffer, uniform or shared variable"
@@ -479,6 +535,31 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         )
         for block in blocks:
             self._constant_block(block)
+
+    def _collect_private_globals(self):
+        for node in self.private_globals:
+            if node.name in self.resources:
+                refuse(f"resource: '{node.name}' is declared twice")
+            t = convert_type(node.var_type, self.structs, self.constant_values)
+            if t.kind not in ("value", "struct", "array", "matrix"):
+                refuse(
+                    f"global: the program-scope variable '{node.name}' is a {t.kind}"
+                )
+            self.note_declared(t)
+            resource = Resource(node.name, "private", t, None)
+            resource.initial = node.initial_value
+            self.resources[node.name] = resource
+            self.resource_order.append(node.name)
+
+    def _private_line(self, resource):
+        """The declaration of a private program variable in a kernel, zero where the program gives no value."""
+        text = declaration(resource.type, resource.cl)
+        if resource.initial is not None:
+            return f"{_INDENT}{text} = {self.initializer(resource.initial, resource.type)};"
+        if resource.type.is_value:
+            zero = "0" if resource.type.is_scalar else f"({spell(resource.type)})(0)"
+            return f"{_INDENT}{text} = {zero};"
+        return f"{_INDENT}{text} = {{0}};"
 
     def _work_item_input(self, node):
         """Bind a stage input that names a compute built-in (``uint3 id @input @gl_GlobalInvocationID``) to it.
@@ -542,8 +623,13 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         self.struct_fields[type_name] = fields
         self.struct_order.append(type_name)
         block_type = CLType("struct", name=type_name)
-        self._check_buffer_layout(block_type, block.name)
-        resource = _Resource(
+        self.place_block(block, block.name, type_name)
+        members = {
+            source: (member, t)
+            for source, member, t in self.struct_fields[type_name]
+            if source is not None
+        }
+        resource = Resource(
             f"{block.name}_values", "cbuffer", block_type, None, members
         )
         resource.parameter = f"{cl_name(type_name)} {resource.cl}"
@@ -551,14 +637,24 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         self.resource_order.append(resource.name)
 
     def _resource(self, node, kind, qualifiers):
-        if kind == "buffer" and _structured_buffer(node.var_type) is not None:
+        if kind == "image":
+            t = convert_type(node.var_type, self.structs, self.constant_values)
+            names = {a.name for a in getattr(node, "attributes", None) or []}
+            t = self.with_access(t, self.image_access(None, node.name), names)
+            cl = cl_name(node.name)
+            return Resource(node.name, kind, t, declaration(t, cl))
+        if kind == "buffer" and structured_buffer(node.var_type) is not None:
             t = None
         else:
-            t = convert_type(node.var_type, self.structs, self.constant_values)
+            t = convert_type(
+                constant_buffer(node.var_type) or node.var_type,
+                self.structs,
+                self.constant_values,
+            )
             self.note_declared(t)
         cl = cl_name(node.name)
         if kind == "buffer":
-            structured = _structured_buffer(node.var_type)
+            structured = structured_buffer(node.var_type)
             if structured is not None:
                 element = convert_type(
                     structured[1], self.structs, self.constant_values
@@ -583,50 +679,73 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             pointer = CLType(
                 "pointer", element=element, space="__global", const=readonly
             )
-            return _Resource(node.name, kind, pointer, declaration(pointer, cl))
+            return Resource(node.name, kind, pointer, declaration(pointer, cl))
+        if kind == "local":
+            if t.kind != "pointer" and not (t.kind == "array" and t.size is None):
+                refuse(
+                    f"resource: the workgroup argument '{node.name}' is neither a pointer nor an array without length"
+                )
+            pointer = CLType("pointer", element=t.element, space="__local")
+            return Resource(node.name, kind, pointer, declaration(pointer, cl))
         if kind == "uniform":
+            if t.kind == "pointer":
+                self._place_uniform(node, t.element)
+                t = CLType("pointer", element=t.element, space="__constant", const=True)
+                return Resource(node.name, kind, t, declaration(t, cl))
             if t.kind == "array":
                 if t.size is None:
                     refuse(f"resource: the uniform array '{node.name}' has no length")
-                self._check_buffer_layout(t.element, node.name)
+                self._place_uniform(node, t.element)
                 pointer = CLType(
                     "pointer", element=t.element, space="__constant", const=True
                 )
-                return _Resource(node.name, kind, pointer, declaration(pointer, cl))
-            if t.kind == "value" and (t.is_bool or t.value.bits == 16):
+                return Resource(node.name, kind, pointer, declaration(pointer, cl))
+            if t.kind == "value" and t.is_bool:
+                # A kernel argument may not be a bool (section 6.11), so the host passes a uint.
+                t = replace(t, stored=value("u", 32, t.lanes))
+                return Resource(node.name, kind, t, member_declaration(t, cl))
+            if t.kind == "value" and t.value.bits == 16:
                 refuse(
                     f"resource: the uniform '{node.name}' is a {spell(t)}, which an OpenCL C kernel argument "
                     "may not be (section 6.11)"
                 )
             if t.kind == "struct":
-                self._check_buffer_layout(t, node.name)
-            elif t.kind != "value":
+                self._place_uniform(node, t)
+            elif t.kind not in ("value", "matrix"):
                 refuse(
                     f"resource: the uniform '{node.name}' has no OpenCL C kernel argument type"
                 )
-            return _Resource(node.name, kind, t, declaration(t, cl))
+            return Resource(node.name, kind, t, declaration(t, cl))
         if t.kind == "array" and t.size is None:
             refuse(f"resource: the workgroup array '{node.name}' has no length")
-        if t.kind not in ("value", "struct", "array"):
+        if t.kind not in ("value", "struct", "array", "matrix"):
             refuse(
                 f"resource: the workgroup variable '{node.name}' has no OpenCL C type"
             )
-        return _Resource(node.name, kind, t, None)
+        return Resource(node.name, kind, t, None)
+
+    def _place_uniform(self, node, t):
+        """Lay the structure of a uniform out by the rules its declaration names."""
+        if t.kind == "struct":
+            self.place_block(node, node.name, t.name)
+        else:
+            self._check_buffer_layout(t, node.name)
 
     def _check_buffer_layout(self, t, name):
-        """Refuse buffer elements whose OpenCL C layout differs from CrossGL's (3-lane vectors and bools)."""
+        """Pack the 3-lane vectors that buffer elements hold inside structures, and refuse their bools."""
         if t.kind == "array":
             self._check_buffer_layout(t.element, name)
         elif t.kind == "struct":
-            for member, _, member_type in self.struct_fields[t.name]:
-                inner = member_type
-                while inner.kind == "array":
-                    inner = inner.element
-                if inner.kind == "value" and inner.lanes == 3:
-                    refuse(
-                        f"resource: '{name}' holds the 3-lane vector member '{t.name}.{member}', which OpenCL C "
-                        "pads to 4 lanes inside a structure"
-                    )
+            if any(
+                f.is_value and f.lanes == 3 for _, _, f in self.struct_fields[t.name]
+            ):
+                self.note_packed_members(t.name)
+            elif t.name in self.placed_structs and any(
+                source is None or f.packed or f.stored
+                for source, _, f in self.struct_fields[t.name]
+            ):
+                self.note_packed_members(t.name)
+            for _source, _, member_type in self.struct_fields[t.name]:
                 self._check_buffer_layout(member_type, name)
         elif t.kind == "value" and t.is_bool:
             refuse(
@@ -634,15 +753,28 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             )
 
     # Functions ----------------------------------------------------------------------------------------------------
-    def _collect_functions(self, ast, stage, entries=()):
+    def _program_functions(self, ast, stage, entries):
         entry_ids = {id(entry) for entry in entries}
-        nodes = [
+        return [
             node
             for node in list(getattr(ast, "functions", None) or []) + list(
                 getattr(stage, "local_functions", None) or []
             )
             if id(node) not in entry_ids
         ]
+
+    def _collect_image_accesses(self, ast, stage, entries):
+        functions = {
+            id(node): node for node in self._program_functions(ast, stage, entries)
+        }
+        bodies = list(entries) or [getattr(stage, "entry_point", None)]
+        accesses = image_accesses(functions, [body for body in bodies if body])
+        self.image_access = lambda function, name: accesses(
+            None if function is None else id(function), name
+        )
+
+    def _collect_functions(self, ast, stage, entries=()):
+        nodes = self._program_functions(ast, stage, entries)
         self.entry_names = set()
         for entry in entries:
             cl = "compute_main" if entry.name == "main" else cl_name(entry.name)
@@ -652,11 +784,12 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         written = {
             resource.cl for resource in self.resources.values()
         } | self.entry_names
+        functions = {}
         for node in nodes:
-            if node.name in self.functions:
-                refuse(
-                    f"function: '{node.name}' is overloaded, which OpenCL C has no lowering for"
-                )
+            # A prototype declares the function that a later node defines.
+            if node.body is not None or node.name not in functions:
+                functions[node.name] = node
+        for name, node in functions.items():
             if node.body is None:
                 refuse(f"function: '{node.name}' has no body")
             if getattr(node, "generic_params", None):
@@ -667,17 +800,17 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                 refuse(
                     f"function: '{node.name}' is also the name of a structure or resource"
                 )
-            cl = cl_name(node.name)
+            cl = cl_name(name)
             if cl in written:
                 refuse(f"function: two declarations are written '{cl}'")
             written.add(cl)
-            self.functions[node.name] = node
-            self.function_order.append(node.name)
-            self.signatures[node.name] = self._signature(node)
+            self.functions[name] = node
+            self.function_order.append(name)
+            self.signatures[name] = self._signature(name, node)
 
-    def _signature(self, node):
+    def _signature(self, name, node):
         return_type = convert_type(node.return_type, self.structs, self.constant_values)
-        if return_type.kind in ("array", "pointer"):
+        if return_type.kind == "pointer":
             refuse(
                 f"function: '{node.name}' returns a {return_type.kind}, which C cannot"
             )
@@ -687,16 +820,20 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             qualifiers = list(getattr(parameter, "qualifiers", None) or [])
             modes = [_PARAMETER_MODES[q] for q in qualifiers if q in _PARAMETER_MODES]
             spaces = sorted(
-                {_POINTER_SPACES[q] for q in qualifiers if q in _POINTER_SPACES}
+                {ADDRESS_SPACES[q] for q in qualifiers if q in ADDRESS_SPACES}
             )
             unknown = [
                 q
                 for q in qualifiers
                 if q not in _PARAMETER_MODES
-                and q not in _POINTER_SPACES
+                and q not in ADDRESS_SPACES
                 and q != "readonly"
             ]
-            if unknown or getattr(parameter, "attributes", None):
+            attributes = {a.name for a in getattr(parameter, "attributes", None) or []}
+            if image_kind(parameter.param_type):
+                attributes = {a for a in attributes if not is_image_attribute(a)}
+            unknown.extend(sorted(attributes))
+            if unknown:
                 refuse(
                     f"function: the parameter '{parameter.name}' of '{node.name}' has qualifiers {unknown}"
                 )
@@ -705,23 +842,46 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                 if candidate != "in":
                     mode = candidate
             t = convert_type(parameter.param_type, self.structs, self.constant_values)
-            if spaces:
+            if is_image_resource(t):
+                if t.kind == "array":
+                    refuse(
+                        f"function: the parameter '{parameter.name}' of '{node.name}' is an array of textures"
+                    )
+                if mode != "in":
+                    refuse(
+                        f"function: the {mode} parameter '{parameter.name}' of '{node.name}' is a texture"
+                    )
+                t = self.with_access(t, self.image_access(node, parameter.name))
+                parameters.append((parameter.name, cl_name(parameter.name), t, mode))
+                continue
+            if spaces and t.kind in ("value", "struct", "matrix"):
+                # A reference to device or constant memory: by value where the function only reads it.
+                if len(spaces) != 1:
+                    refuse(
+                        f"function: the parameter '{parameter.name}' of '{node.name}' names two address spaces"
+                    )
+                if mode != "in":
+                    self.reference_spaces[name, parameter.name] = spaces[0]
+            elif spaces:
                 t = self._pointer_parameter(
                     node, parameter, t, spaces, mode, qualifiers
                 )
-            elif t.kind in ("void", "pointer"):
+            elif t.kind == "pointer":
+                if mode != "in" or t.element.kind in ("void", "pointer", "array"):
+                    refuse(
+                        f"function: the parameter '{parameter.name}' of '{node.name}' is a pointer that OpenCL C "
+                        "output does not lower"
+                    )
+            elif t.kind == "void":
                 refuse(
                     f"function: the parameter '{parameter.name}' of '{node.name}' has type {t.kind}"
                 )
             if (
                 t.kind == "array"
                 and mode == "in"
-                and _writes_name(node.body, parameter.name)
+                and writes_name(node.body, parameter.name)
             ):
-                refuse(
-                    f"function: '{node.name}' writes its array parameter '{parameter.name}', which C passes by "
-                    "reference"
-                )
+                mode = "copy"
             self.note_declared(t)
             parameters.append((parameter.name, cl_name(parameter.name), t, mode))
         return return_type, parameters
@@ -757,10 +917,13 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
     def _compute_captures(self):
         direct, calls = {}, {}
         for name in self.function_order:
-            names = _identifier_names(self.functions[name].body)
-            own = {p[0] for p in self.signatures[name][1]} | _declared_names(
-                self.functions[name].body
-            )
+            # A parameter hides a resource in the whole function, and a helper a semantic pass added reads none.
+            names = identifier_names(self.functions[name].body) - {
+                parameter[0] for parameter in self.signatures[name][1]
+            }
+            if is_helper(self.functions[name]):
+                names = set()
+            own = declared_names(self.functions[name].body)
             used = [r for r in self.resource_order if self.resources[r].names & names]
             shadowed = (
                 sorted(set().union(*(self.resources[r].names for r in used)) & own)
@@ -772,7 +935,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                     f"function: '{name}' declares '{shadowed[0]}', the name of a kernel resource"
                 )
             direct[name] = set(used)
-            calls[name] = _called_names(self.functions[name].body) & set(self.functions)
+            calls[name] = self._callees(self.functions[name].body)
         self._refuse_recursion(calls)
         for name in self.function_order:
             reached, pending = set(), [name]
@@ -785,6 +948,10 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                 needed |= direct[current]
                 pending.extend(calls[current])
             self.captures[name] = [r for r in self.resource_order if r in needed]
+
+    def _callees(self, body):
+        """The program functions that ``body`` calls."""
+        return called_names(body) & set(self.functions)
 
     def _refuse_recursion(self, calls):
         state = {}
@@ -807,13 +974,19 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
     def _prototype(self, name):
         return_type, parameters = self.signatures[name]
         texts = []
-        for _, cl, t, mode in parameters:
-            if mode != "in" and t.kind != "array":
-                texts.append(f"{spell(t)}* {cl}")
+        for source, cl, t, mode in parameters:
+            if mode == "copy":
+                texts.append(declaration(t, f"{cl}_value"))
+            elif mode != "in" and t.kind != "array":
+                space = self.reference_spaces.get((name, source), "")
+                texts.append(f"{space} {spell(t)}* {cl}".lstrip())
             else:
                 texts.append(declaration(t, cl))
         for resource in self.captures[name]:
             texts.append(self.resources[resource].capture_declarator())
+        if return_type.kind == "array":
+            texts.append(declaration(return_type, RESULT))
+            return_type = VOID
         return f"{spell(return_type)} {cl_name(name)}({', '.join(texts) or 'void'})"
 
     def _function_text(self, name):
@@ -824,95 +997,43 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         self.in_compute = True
         self.push_scope()
         for resource in self.captures[name]:
-            for source, symbol in self.resources[resource].symbols().items():
+            for source, symbol in self.resources[resource].captured_symbols().items():
                 self.declare(source, symbol)
+        copies = []
         for source, cl, t, mode in parameters:
+            if mode == "copy":
+                copies.append(f"{_INDENT}{declaration(t, cl)};")
+                copies += copy_lines(cl, f"{cl}_value", t, _INDENT)
             if mode != "in" and t.kind != "array":
-                self.declare(source, Symbol(f"(*{cl})", t, "", "out"))
+                self.declare(
+                    source,
+                    Symbol(
+                        f"(*{cl})",
+                        t,
+                        self.reference_spaces.get((name, source), ""),
+                        "out",
+                    ),
+                )
             else:
                 self.declare(source, Symbol(cl, t, "", "param"))
+        self.temporaries = {}
         lines = self.block_lines(node.body.statements, 1, scoped=False)
+        copies += self.temporary_lines(_INDENT)
         self.pop_scope()
         self.current_function = None
-        return "\n".join([self._prototype(name) + " {", *lines, "}"])
-
-    def user_call(self, name, arguments):
-        return_type, parameters = self.signatures[name]
-        if len(arguments) != len(parameters):
-            refuse(
-                f"function: '{name}' takes {len(parameters)} arguments, not {len(arguments)}"
-            )
-        texts = []
-        for argument, (_, _, t, mode) in zip(arguments, parameters):
-            if t.kind == "pointer":
-                texts.append(self._pointer_argument(name, argument, t))
-                continue
-            if mode == "in":
-                if t.kind == "array":
-                    text, source = self.expression(argument)
-                    if source != t:
-                        refuse(
-                            f"function: an argument of '{name}' is not its array type"
-                        )
-                    texts.append(text)
-                else:
-                    texts.append(self.typed(argument, t))
-                continue
-            if isinstance(argument, A.MemberAccessNode):
-                _, base_type, _ = self.lvalue(argument.object_expr)
-                if base_type.is_vector:
-                    refuse(
-                        f"function: a vector lane passed to the {mode} parameter of '{name}'"
-                    )
-            if isinstance(argument, A.ArrayAccessNode):
-                _, base_type, _ = self.lvalue(argument.array_expr)
-                if base_type.is_vector:
-                    refuse(
-                        f"function: a vector lane passed to the {mode} parameter of '{name}'"
-                    )
-            text, source, space = self.lvalue(argument)
-            if source != t:
-                refuse(
-                    f"function: the {mode} argument of '{name}' does not have the parameter's type"
-                )
-            if space == "__constant":
-                refuse(
-                    f"function: a constant passed to the {mode} parameter of '{name}'"
-                )
-            texts.append(text if t.kind == "array" else f"&{text}")
-        for resource in self.captures[name]:
-            for source in sorted(self.resources[resource].names):
-                symbol = self.lookup(source)
-                if symbol is None or symbol.kind not in ("buffer", "uniform", "shared"):
-                    refuse(
-                        f"function: '{name}' reads the resource '{source}', which is hidden here"
-                    )
-            texts.append(self.resources[resource].cl)
-        return f"{cl_name(name)}({', '.join(texts)})", return_type
-
-    def _pointer_argument(self, name, argument, t):
-        """A buffer or workgroup pointer passed to the pointer parameter ``t`` of ``name``, as it is."""
-        text, source = self.expression(argument)
-        if (
-            source.kind != "pointer"
-            or source.element != t.element
-            or source.space != t.space
-            or (source.const and not t.const)
-        ):
-            refuse(
-                f"function: a pointer argument of '{name}' does not point to {declaration(t, '').strip()} memory"
-            )
-        return text
+        return "\n".join([self._prototype(name) + " {", *copies, *lines, "}"])
 
     # Kernel -------------------------------------------------------------------------------------------------------
     def _kernel_text(self, stage):
         entry = stage.entry_point
         if entry is None or entry.body is None:
             refuse("stage: the compute stage has no entry function")
-        if entry.parameters:
-            refuse(
-                "stage: the compute entry takes parameters, which OpenCL C output does not lower yet"
-            )
+        for parameter in entry.parameters or []:
+            if entry_resource(parameter) is None:
+                refuse(
+                    f"stage: the parameter '{parameter.name}' of the compute entry is neither a resource nor a "
+                    "built-in input"
+                )
         name = "compute_main" if entry.name == "main" else cl_name(entry.name)
         if name in {cl_name(f) for f in self.functions}:
             refuse(f"stage: the kernel name '{name}' is also a function's")
@@ -920,7 +1041,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         self.return_type = VOID
         self.in_compute = True
         self.push_scope()
-        parameters, locals_ = [], []
+        parameters, locals_, private = [], [], []
         for resource_name in self.resource_order:
             resource = self.resources[resource_name]
             for source, symbol in resource.symbols().items():
@@ -929,9 +1050,17 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                 locals_.append(
                     f"{_INDENT}__local {declaration(resource.type, resource.cl)};"
                 )
+            elif resource.kind == "private":
+                private.append(self._private_line(resource))
             else:
                 parameters.append(resource.parameter)
+        self.kernel_locals = {}
+        self.temporaries = {}
         body = self.block_lines(entry.body.statements, 1, scoped=False)
+        locals_ += self.temporary_lines(_INDENT)
+        locals_ += [f"{_INDENT}{line}" for line in self.kernel_locals.values()]
+        locals_ += private
+        self.kernel_locals = None
         self.pop_scope()
         self.in_compute = False
         attribute = ""
@@ -982,7 +1111,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                 prelude.append(f"{_INDENT}{line};")
         own = {parameter.name for parameter in entry.parameters or []}
         used = self._resources_reached(entry.body, own)
-        locals_ = []
+        locals_, private = [], []
         for resource_name in self.resource_order:
             if resource_name not in used:
                 continue
@@ -993,9 +1122,17 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                 locals_.append(
                     f"{_INDENT}__local {declaration(resource.type, resource.cl)};"
                 )
+            elif resource.kind == "private":
+                private.append(self._private_line(resource))
             else:
                 parameters.append(resource.parameter)
+        self.kernel_locals = {}
+        self.temporaries = {}
         body = self.block_lines(entry.body.statements, 1, scoped=False)
+        locals_ += self.temporary_lines(_INDENT)
+        locals_ += [f"{_INDENT}{line}" for line in self.kernel_locals.values()]
+        locals_ += private
+        self.kernel_locals = None
         self.pop_scope()
         self.in_compute = False
         attribute = ""
@@ -1006,6 +1143,22 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             f"__kernel{attribute} void {name}({', '.join(parameters) or 'void'})"
         )
         return name, "\n".join([signature + " {", *locals_, *prelude, *body, "}"])
+
+    def _place_entry_parameters(self, entry):
+        """Fix the layouts of the structures a function-form entry's resources hold, before any body reads one."""
+        for parameter in entry.parameters or []:
+            qualifiers = set(parameter.resource_qualifiers or []) | set(
+                parameter.qualifiers or []
+            )
+            kinds = {RESOURCE_KINDS[q] for q in qualifiers if q in RESOURCE_KINDS}
+            if kinds and "shared" not in kinds and len(kinds) == 1:
+                node = A.VariableNode(
+                    parameter.name,
+                    parameter.param_type,
+                    attributes=parameter.attributes,
+                    qualifiers=sorted(qualifiers),
+                )
+                self._resource(node, next(iter(kinds)), qualifiers)
 
     def _entry_parameter(self, entry, parameter):
         """The kernel argument and prelude line of one parameter of a function-form compute entry."""
@@ -1025,7 +1178,13 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                     )
             elif attribute.name in _BUILTIN_VALUES:
                 builtin = attribute.name
-            elif attribute.name not in ("group", "binding", "set"):
+            elif attribute.name not in (
+                "group",
+                "binding",
+                "set",
+                "restrict",
+                "buffer_layout",
+            ):
                 refuse(
                     f"stage: the parameter '{parameter.name}' of '{entry.name}' has the attribute @{attribute.name}"
                 )
@@ -1036,29 +1195,32 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         qualifiers = set(parameter.resource_qualifiers or []) | set(
             parameter.qualifiers or []
         )
-        kinds = {_RESOURCE_KINDS[q] for q in qualifiers if q in _RESOURCE_KINDS}
+        kinds = {RESOURCE_KINDS[q] for q in qualifiers if q in RESOURCE_KINDS}
         if len(kinds) > 1 or (
             qualifiers
-            - set(_RESOURCE_KINDS)
+            - set(RESOURCE_KINDS)
             - {"read", "read_write", "readonly", "write"}
         ):
             refuse(
                 f"stage: the parameter '{parameter.name}' of '{entry.name}' has qualifiers {sorted(qualifiers)}"
             )
         kind = next(iter(kinds), None)
+        if kind is None and image_kind(parameter.param_type):
+            kind = "image"
         if kind == "shared":
-            refuse(
-                f"stage: the workgroup parameter '{parameter.name}' of '{entry.name}'"
-            )
+            kind = "local"
         if kind is not None:
             node = A.VariableNode(
-                parameter.name, parameter.param_type, qualifiers=sorted(qualifiers)
+                parameter.name,
+                parameter.param_type,
+                attributes=parameter.attributes,
+                qualifiers=sorted(qualifiers),
             )
             resource = self._resource(node, kind, qualifiers)
             self.declare(parameter.name, resource.symbol())
             return resource.parameter, None
         if t.kind in ("void", "pointer", "array") or (
-            t.is_value and (t.is_bool or t.value.bits == 16)
+            t.is_value and not t.is_bool and t.value.bits == 16
         ):
             refuse(
                 f"stage: the parameter '{parameter.name}' of '{entry.name}' has a type an OpenCL C kernel "
@@ -1066,16 +1228,18 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             )
         if t.kind == "struct":
             self._check_buffer_layout(t, parameter.name)
+        if t.is_value and t.is_bool:
+            t = replace(t, stored=value("u", 32, t.lanes))
         self.declare(parameter.name, Symbol(cl, t, "", "uniform"))
-        return declaration(t, cl), None
+        return member_declaration(t, cl), None
 
     def _resources_reached(self, body, own):
         """The program resources ``body`` reads directly or through the functions it calls."""
-        names = _identifier_names(body)
+        names = identifier_names(body)
         used = {
             r for r in self.resource_order if self.resources[r].names & (names - own)
         }
-        for callee in _called_names(body) & set(self.functions):
+        for callee in self._callees(body):
             used |= set(self.captures[callee])
         return used
 
@@ -1084,7 +1248,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         for name in self.struct_order:
             cl = cl_name(name)
             members = [
-                f"{_INDENT}{declaration(t, member)};"
+                f"{_INDENT}{member_declaration(t, member)};"
                 for _, member, t in self.struct_fields[name]
             ]
             if not members:
@@ -1098,83 +1262,8 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         lines = ["// Generated by CrossTL: OpenCL C 3.0"]
         if self.uses_half:
             lines.append("#pragma OPENCL EXTENSION cl_khr_fp16 : enable")
+        if self.uses_mipmaps:
+            lines.append("#pragma OPENCL EXTENSION cl_khr_mipmap_image : enable")
         if self.uses_double:
             lines.append("#pragma OPENCL EXTENSION cl_khr_fp64 : enable")
         return "\n".join(lines)
-
-
-_STRUCTURED_BUFFERS = frozenset({"StructuredBuffer", "RWStructuredBuffer"})
-
-
-def _structured_buffer(type_node):
-    """``(wrapper, element type)`` of a ``StructuredBuffer<T>`` or ``RWStructuredBuffer<T>``, or ``None``."""
-    if isinstance(type_node, A.NamedType) and type_node.name in _STRUCTURED_BUFFERS:
-        arguments = type_node.generic_args or []
-        if len(arguments) != 1:
-            refuse(f"resource: {type_node.name} takes one element type")
-        return type_node.name, arguments[0]
-    return None
-
-
-def _resource_kinds(node):
-    """The kernel resource kinds a declaration's qualifiers or type make it: a list of zero or more."""
-    qualifiers = set(getattr(node, "qualifiers", None) or [])
-    kinds = {_RESOURCE_KINDS[q] for q in _RESOURCE_QUALIFIERS if q in qualifiers}
-    if _structured_buffer(getattr(node, "var_type", None)) is not None:
-        kinds.add("buffer")
-    return sorted(kinds)
-
-
-# AST walks ------------------------------------------------------------------------------------------------------------
-def _walk(node):
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        if isinstance(current, (list, tuple)):
-            stack.extend(reversed(current))
-            continue
-        if not isinstance(current, A.ASTNode):
-            continue
-        yield current
-        for key, child in vars(current).items():
-            if key in ("annotations", "parent"):
-                continue
-            if isinstance(child, (A.ASTNode, list, tuple)):
-                stack.append(child)
-
-
-def _identifier_names(node):
-    return {n.name for n in _walk(node) if isinstance(n, A.IdentifierNode)}
-
-
-def _declared_names(node):
-    return {n.name for n in _walk(node) if isinstance(n, A.VariableNode)}
-
-
-def _called_names(node):
-    names = set()
-    for n in _walk(node):
-        if isinstance(n, A.FunctionCallNode):
-            try:
-                names.add(call_name(n))
-            except OpenCLLoweringRefused:
-                continue
-    return names
-
-
-def _writes_name(body, name):
-    for n in _walk(body):
-        target = None
-        if isinstance(n, A.AssignmentNode):
-            target = n.target
-        elif isinstance(n, A.UnaryOpNode) and n.operator in ("++", "--"):
-            target = n.operand
-        while isinstance(target, (A.ArrayAccessNode, A.MemberAccessNode)):
-            target = (
-                target.array_expr
-                if isinstance(target, A.ArrayAccessNode)
-                else target.object_expr
-            )
-        if isinstance(target, A.IdentifierNode) and target.name == name:
-            return True
-    return False

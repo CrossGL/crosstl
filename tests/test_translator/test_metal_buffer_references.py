@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -128,6 +129,23 @@ def test_preserves_pointer_and_constant_reference_layouts(
 
 
 @pytest.mark.parametrize(
+    "qualifiers",
+    [
+        "volatile device",
+        "volatile coherent(system) device",
+        "coherent(device) device",
+        "device coherent( system ) const",
+    ],
+)
+@pytest.mark.parametrize("indirection", ["*", "&"])
+def test_coherence_qualifiers_keep_the_device_layout(tmp_path, qualifiers, indirection):
+    resource = _reflect(tmp_path, f"{qualifiers} uint{indirection}")
+    plain = _reflect(tmp_path, f"device uint{indirection}")
+    assert resource["scalarLayout"] == plain["scalarLayout"]
+    assert resource["scalarLayout"]["storageLayout"] == "metal-buffer"
+
+
+@pytest.mark.parametrize(
     "declaration",
     [
         "device float3&",
@@ -138,6 +156,10 @@ def test_preserves_pointer_and_constant_reference_layouts(
         "device constant int&",
         "thread int&",
         "device int**",
+        "coherent(system) constant uint&",
+        "coherent(threadgroup) device uint*",
+        "coherent(device) coherent(system) device uint*",
+        "volatile volatile device uint*",
     ],
 )
 def test_unproven_reference_layout_remains_unavailable(tmp_path, declaration):
@@ -467,7 +489,7 @@ def test_writable_entry_reference_single_file_retains_resources(
     )
     assert "value_offset" not in generated
     if target == "directx":
-        assert "value += " in generated
+        assert re.search(r"void increment\(\) \{\s*value\[0\] \+= int", generated)
 
 
 @pytest.mark.parametrize("target,width", REFERENCE_TARGETS)
@@ -551,14 +573,15 @@ kernel void references({qualifiers} {vector}& samples [[buffer(0)]],
     assert f"RWStructuredBuffer<{vector}> value : register(u2);" in generated
     assert f"{vector} references_bias;" in generated
     assert "void CSMain()" in generated
-    assert f"void adjust(inout {vector} value)" in generated
-    assert "adjust(value[0]);" in generated
+    # The helper writes the element of the buffer, not a copy of it.
+    assert re.search(r"void adjust\(\) \{\s*value\[0\]\.x \+= ", generated)
+    assert "adjust();" in generated
     ir_vector = {"int": "ivec", "uint": "uvec", "float": "vec"}[base_type]
     helper = f"CrossGLMetalVectorIndex_{ir_vector}{width}"
     assert (
-        f"{helper}_add_assign(value[0], 1, "
-        f"(samples[0].x + {helper}_get(references_bias, 1)));"
-    ) in generated
+        f"value[0][1] += (samples[0].x + {helper}_get(references_bias, 1));"
+        in generated
+    )
     assert "_offset" not in generated
 
 

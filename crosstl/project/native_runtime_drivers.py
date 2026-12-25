@@ -14,8 +14,9 @@ from typing import Any, Mapping, Sequence
 
 from crosstl.translator.resource_storage import encoded_storage_dtype
 
+from . import vulkan_versions
 from .runtime_value_encoding import validate_value_encoding
-from .runtime_values import exact_types_within, flatten_values, scalars_fit
+from .runtime_values import flatten_scalars, flatten_values, pack_scalars
 from .runtime_verification import (
     NativeRuntimeBufferBinding,
     NativeRuntimeDispatchRequest,
@@ -198,6 +199,7 @@ _INT_TYPES = frozenset({int})
 _OPENGL_SPIRV_HEADER_BYTE_LENGTH = 5 * 4
 _OPENGL_SUBGROUP_SIZE_KHR = 0x9532
 _OPENGL_SUBGROUP_EXTENSION = "GL_KHR_shader_subgroup"
+_OPENGL_VERSION = 0x1F02
 _OPENGL_REQUIRED_SUBGROUP_WIDTH_RE = re.compile(
     r"^\s*#define\s+CROSSTL_REQUIRED_SUBGROUP_WIDTH\s+" r"(?P<width>[^\s]+)\s*$",
     re.MULTILINE,
@@ -295,10 +297,12 @@ class DirectXComputeRuntime:
         module_loader: Any | None = None,
         platform_name: str | None = None,
         buffer_view_executor: Any | None = None,
+        worker_timeout_seconds: float = 120,
     ):
         self._module_loader = module_loader or importlib.import_module
         self.platform_name = platform_name or sys.platform
         self._buffer_view_executor = buffer_view_executor
+        self.worker_timeout_seconds = worker_timeout_seconds
 
     def is_available(
         self,
@@ -548,6 +552,7 @@ class DirectXComputeRuntime:
                     view_keys,
                     state,
                     device=device,
+                    timeout_seconds=self.worker_timeout_seconds,
                 )
 
             physical_resources: dict[tuple[Any, ...], _DirectXBufferResource] = {}
@@ -1506,6 +1511,7 @@ class OpenGLComputeRuntime:
         except Exception:
             gl_spirv = None
 
+        _read_opengl_version(gl)
         specialize_shader = None
         specialize_entry_point = None
         arb_specialize = getattr(gl_spirv, "glSpecializeShaderARB", None)
@@ -1520,6 +1526,21 @@ class OpenGLComputeRuntime:
         ):
             specialize_shader = core_specialize
             specialize_entry_point = "glSpecializeShader"
+        if specialize_shader is None:
+            # The context already confirmed the capability above, through its
+            # extension list or its version. PyOpenGL can still report the
+            # entry point missing when a false first extension lookup was
+            # cached for this context, so resolve it from the platform
+            # instead of trusting that lookup. The shader compile status is
+            # still checked after the call, as with the PyOpenGL entry point.
+            names = []
+            if extension_available:
+                names.append("glSpecializeShaderARB")
+            if version_code >= 460:
+                names.append("glSpecializeShader")
+            resolved = self._resolve_opengl_specialize_shader(names)
+            if resolved is not None:
+                specialize_shader, specialize_entry_point = resolved
 
         required_entry_points = (
             "glShaderBinary",
@@ -1581,6 +1602,42 @@ class OpenGLComputeRuntime:
             specialize_entry_point=str(specialize_entry_point),
             binary_format=int(binary_format),
         )
+
+    def _resolve_opengl_specialize_shader(
+        self, names: Sequence[str]
+    ) -> tuple[Any, str] | None:
+        """The specialize entry point from the platform, or ``None``.
+
+        Only called for names the current context already confirmed, through
+        the GL_ARB_gl_spirv extension or OpenGL 4.6, so a non null address is
+        the driver entry point for a capability it advertises.
+        """
+        try:
+            platform = self._module_loader("OpenGL.platform")
+            get_procedure = platform.PLATFORM.getExtensionProcedure
+        except Exception:
+            return None
+        function_type = (
+            ctypes.WINFUNCTYPE
+            if sys.platform == "win32" and hasattr(ctypes, "WINFUNCTYPE")
+            else ctypes.CFUNCTYPE
+        )
+        signature = function_type(
+            None,
+            ctypes.c_uint,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_uint),
+            ctypes.POINTER(ctypes.c_uint),
+        )
+        for name in names:
+            try:
+                address = get_procedure(name.encode("utf-8"))
+            except Exception:
+                continue
+            if address:
+                return signature(address), name
+        return None
 
     def _create_spirv_shader(
         self,
@@ -2092,7 +2149,7 @@ class VulkanComputeRuntime:
             applicationVersion=1,
             pEngineName="CrossTL",
             engineVersion=1,
-            apiVersion=getattr(vk, "VK_API_VERSION_1_1", vk.VK_API_VERSION_1_0),
+            apiVersion=vulkan_versions.packed(vulkan_versions.instance_version(vk)),
         )
         options: dict[str, Any] = {}
         instance_extensions = self._instance_extension_names(vk)
@@ -2206,6 +2263,9 @@ class _VulkanDispatchContext:
         )
         # Keep the properties alive: cffi frees it, and its nested limits, once unreferenced.
         properties = vk.vkGetPhysicalDeviceProperties(self.physical_device)
+        vulkan_versions.check_spirv_version(
+            self.shader_code, vulkan_versions.instance_version(vk), properties
+        )
         limits = properties.limits
         _validate_dispatch_limits(
             self.workgroup_count,
@@ -3988,6 +4048,23 @@ def _opengl_entry_point_available(function: Any) -> bool:
         return False
 
 
+def _read_opengl_version(gl: Any) -> None:
+    """Resolve glGetString before the first extension lookup of a process.
+
+    PyOpenGL 4.0.0 reads the extension list with glGetString. When that call is
+    also the one that resolves the function, it reads no list, and PyOpenGL
+    keeps every extension it was asked about as missing for the context.
+    """
+    query = getattr(gl, "glGetString", None)
+    if not callable(query):
+        return
+    try:
+        query(getattr(gl, "GL_VERSION", _OPENGL_VERSION))
+    except Exception:
+        # The entry points are checked next and report what is missing.
+        return
+
+
 def _opengl_context_version_code(context: Any) -> int:
     try:
         return int(getattr(context, "version_code", 0) or 0)
@@ -5190,7 +5267,7 @@ def _pack_values(
     target: str = "Vulkan",
     encoding: str | None = None,
 ) -> bytes:
-    values = _flatten_values(value)
+    values, types = flatten_scalars(value)
     try:
         validate_value_encoding(encoding, dtype, values)
     except ValueError as exc:
@@ -5204,7 +5281,11 @@ def _pack_values(
             "<" + ("H" if dtype in {"float16", "bfloat16"} else "I") * expected_count,
             *values,
         )
-    if dtype == "bool" and not exact_types_within(values, _BOOL_TYPES):
+    payload = pack_scalars(values, dtype, types=types)
+    if payload is not None:
+        # Exact scalars that fit pack as the checks and code below would.
+        return payload
+    if dtype == "bool" and not types <= _BOOL_TYPES:
         raise RuntimeExecutorUnavailable(
             f"{target} boolean buffer values must be true or false."
         )
@@ -5215,15 +5296,13 @@ def _pack_values(
             if dtype.startswith("int")
             else (0, (1 << width) - 1)
         )
-        if not exact_types_within(values, _INT_TYPES) or (
+        if not types <= _INT_TYPES or (
             values and not (low <= min(values) and max(values) <= high)
         ):
             raise RuntimeExecutorUnavailable(
                 f"{target} narrow integer buffer values must be integers in [{low}, {high}]."
             )
     if dtype in {"float16", "float32"}:
-        if scalars_fit(values, dtype):
-            return struct.pack("<" + _dtype_format(dtype) * expected_count, *values)
         special_bits = (
             {
                 "nan": 0x7E00,

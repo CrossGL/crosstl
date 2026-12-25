@@ -11,6 +11,8 @@ from typing import (
 
 from ..arithmetic_conversions import builtin_arithmetic_conversion
 from ..array_element_receivers import array_element_receiver_end
+from ..builtin_type_spellings import one_word_integer_types
+from ..member_address_types import decayed_member_array_type
 from .support import (
     IDENTIFIER_RE,
     _MetalBufferTypeView,
@@ -41,7 +43,7 @@ class MetalTypeInferenceMixin:
             "mutable",
         }
         kept = [token for token in tokens if token not in dropped]
-        return " ".join(kept).strip()
+        return one_word_integer_types(" ".join(kept).strip())
 
     def _normalize_known_address_space_pointer_type(
         self, type_text: str
@@ -303,8 +305,16 @@ class MetalTypeInferenceMixin:
             return None
         base = operand[:bracket].strip()
         if IDENTIFIER_RE.fullmatch(base) is None:
-            return None
-        pointer_type = self._buffer_pointer_type(buffer_element_types, base)
+            # `&messages->entries[index]`
+            pointer_type = decayed_member_array_type(
+                self,
+                base,
+                buffer_element_types,
+                local_variable_types,
+                struct_field_types,
+            )
+        else:
+            pointer_type = self._buffer_pointer_type(buffer_element_types, base)
         if pointer_type is None:
             return None
         # `&rows[i]` of `T rows[N][M]` points to a row array, not to a `T`.

@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import functools
 import importlib
 import importlib.util
 import inspect
@@ -26,16 +27,28 @@ from .translator.codegen import (
 )
 from .translator.codegen.ast_text_leaks import refuse_ast_text
 from .translator.codegen.entry_selection import prepare_entry_scoped_target
+from .translator.codegen.index_range_contracts import check_index_ranges
 from .translator.codegen.pointer_reinterpret import (
     validate_pointer_reinterpretation_target,
 )
 from .translator.default_arguments import lower_default_arguments
 from .translator.plugin_loader import discover_backend_plugins
+from .translator.refusals import SourceSyntaxError
 from .translator.semantics import (
     apply_rule_carrying,
     generate_refusing_undeclared_identifiers,
 )
+from .translator.semantics.narrow_storage import LAYOUTS as NARROW_BUFFER_LAYOUTS
+from .translator.semantics.narrow_storage import (
+    check_narrow_buffer_layout,
+    request_narrow_buffer_layout,
+)
 from .translator.semantics.rule_pragmas import rule_pragma
+from .translator.semantics.subgroup_matrices import keep_native_matrices
+from .translator.semantics.word_view_fallback import (
+    generate_or_view_words,
+    request_word_views,
+)
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     BINARY_SPIRV_UNSUPPORTED_MESSAGE,
@@ -58,7 +71,7 @@ CLI_PROG = "crosstl"
 
 
 class EntryPointSelectionUnsupportedError(ValueError):
-    """Raised when a target cannot emit an independently loadable entry."""
+    """Raised when an entry is selected for CrossGL output, which carries the whole program."""
 
     project_diagnostic_code = "project.translate.entry-point-target-unsupported"
     missing_capabilities = ("artifact.entry-point-selection",)
@@ -164,6 +177,8 @@ def translate_with_metadata(
     defines: Optional[Mapping[str, str]] = None,
     source_options: Optional[Mapping[str, Any]] = None,
     entry_point: Optional[str] = None,
+    narrow_buffer_layout: str = "widened",
+    index_ranges: str = "assumed",
 ) -> TranslationResult:
     """Translate a shader file and return the code with its binding table.
 
@@ -180,6 +195,8 @@ def translate_with_metadata(
         defines=defines,
         source_options=source_options,
         entry_point=entry_point,
+        narrow_buffer_layout=narrow_buffer_layout,
+        index_ranges=index_ranges,
     )
     records = ()
     reporter = getattr(codegen, "resource_binding_records", None)
@@ -203,6 +220,8 @@ def translate(
     defines: Optional[Mapping[str, str]] = None,
     source_options: Optional[Mapping[str, Any]] = None,
     entry_point: Optional[str] = None,
+    narrow_buffer_layout: str = "widened",
+    index_ranges: str = "assumed",
 ) -> str:
     """Translate a shader file to another language.
 
@@ -221,6 +240,12 @@ def translate(
             reverse code generator options. Defaults to None.
         entry_point (str, optional): Emit one independently loadable source entry
             when the target backend supports entry-scoped generation.
+        narrow_buffer_layout (str, optional): How a target without 8- and 16-bit storage
+            holds such values in storage buffers: "widened" gives each one 32 bits,
+            "source" keeps the source's byte offsets (OpenGL, DirectX). Defaults to "widened".
+        index_ranges (str, optional): What OpenGL output, whose subscripts have 32 bits,
+            does with a 64-bit one it cannot prove to fit: "assumed" converts it, which
+            is exact for every element, "proved" refuses it. Defaults to "assumed".
 
     Returns:
         str: The translated shader code
@@ -235,6 +260,8 @@ def translate(
         defines=defines,
         source_options=source_options,
         entry_point=entry_point,
+        narrow_buffer_layout=narrow_buffer_layout,
+        index_ranges=index_ranges,
     )
     return generated_code
 
@@ -248,6 +275,7 @@ class _TargetProgram:
     normalized_backend: str
     program: Any = None
     code: Optional[str] = None
+    index_ranges: str = "assumed"
 
 
 def _target_program(
@@ -259,7 +287,14 @@ def _target_program(
     defines,
     source_options,
     entry_point,
+    entry_points=None,
+    word_views=False,
+    narrow_buffer_layout="widened",
 ):
+    """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``.
+
+    ``word_views`` writes reinterpreted pointers on 32-bit words (:mod:`.translator.semantics.word_view_fallback`).
+    """
     file_path = os.fspath(file_path)
     if not isinstance(file_path, str):
         raise TypeError(
@@ -272,6 +307,7 @@ def _target_program(
     backend = (backend or "cgl").strip().lower()
     requested_backend = backend
     normalized_backend = normalize_backend_name(requested_backend) or requested_backend
+    check_narrow_buffer_layout(narrow_buffer_layout, normalized_backend)
 
     source_spec = (
         SOURCE_REGISTRY.get(source_backend)
@@ -374,6 +410,8 @@ def _target_program(
             raise ValueError(
                 f"Unsupported translation scenario: {file_path} to {backend}"
             )
+        if source_spec.name == "slang":
+            reverse_codegen.target = normalized_backend
         # Translate to CrossGL first, then to target backend
         lower_default_arguments(ast)
         intermediate_code = reverse_codegen.generate(ast)
@@ -382,7 +420,9 @@ def _target_program(
             raise ValueError("CrossGL parser not available for intermediate step")
         cgl_ast = cgl_spec.parse(intermediate_code)
         if source_spec.name == "opencl" and normalized_backend != "webgl":
-            cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
+            cgl_ast = normalize_opencl_intermediate_for_target(
+                cgl_ast, normalized_backend
+            )
             validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
         if source_spec.name == "cuda" and normalized_backend in {
             "directx",
@@ -393,7 +433,13 @@ def _target_program(
         if source_spec.name == "hip" and normalized_backend == "directx":
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
         program = cgl_ast
-    apply_rule_carrying(program, source_spec.name, normalized_backend, entry_point)
+    if word_views:
+        request_word_views(program)
+    request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
+    keep_native_matrices(program, requested_backend)
+    apply_rule_carrying(
+        program, source_spec.name, normalized_backend, entry_points or entry_point
+    )
     lower_default_arguments(program)
     target.program = program
     return target
@@ -403,6 +449,9 @@ def _generate_for_target(target, entry_point, program=None):
     """Generate one artifact of ``target``: the whole program, or the entry ``entry_point``."""
     program = target.program if program is None else program
     codegen = get_codegen(target.requested_backend)
+    set_index_ranges = getattr(codegen, "set_index_ranges", None)
+    if callable(set_index_ranges):
+        set_index_ranges(target.index_ranges)
     selected_ast, remaining_entry_point = prepare_entry_scoped_target(
         codegen,
         program,
@@ -443,8 +492,11 @@ def _translate_with_codegen(
     defines=None,
     source_options=None,
     entry_point=None,
+    narrow_buffer_layout="widened",
+    index_ranges="assumed",
 ):
-    target = _target_program(
+    import_target = functools.partial(
+        _target_program,
         file_path,
         backend,
         source_backend,
@@ -452,12 +504,20 @@ def _translate_with_codegen(
         defines=defines,
         source_options=source_options,
         entry_point=entry_point,
+        narrow_buffer_layout=narrow_buffer_layout,
     )
+    check_index_ranges(index_ranges)
+    target = import_target()
+    target.index_ranges = index_ranges
     codegen = None
     if target.code is not None:
         generated_code = target.code
     else:
-        generated_code, codegen = _generate_for_target(target, entry_point)
+        generated_code, codegen = generate_or_view_words(
+            target.program,
+            lambda program: _generate_for_target(target, entry_point, program),
+            lambda: import_target(word_views=True).program,
+        )
     generated_code = _finish_output(
         generated_code, target.normalized_backend, format_output, save_shader
     )
@@ -474,6 +534,8 @@ def translate_entries(
     include_paths: Optional[Sequence[str]] = None,
     defines: Optional[Mapping[str, str]] = None,
     source_options: Optional[Mapping[str, Any]] = None,
+    narrow_buffer_layout: str = "widened",
+    index_ranges: str = "assumed",
 ) -> dict:
     """Translate each of ``entry_points`` to its own artifact, reading and importing the source once.
 
@@ -482,24 +544,37 @@ def translate_entries(
     Returns the artifacts by entry name, in the order given.
     """
     names = [_validated_entry_point(name) for name in entry_points]
-    target = _target_program(
-        file_path,
-        backend,
-        source_backend,
-        include_paths=include_paths,
-        defines=defines,
-        source_options=source_options,
-        entry_point=names[0] if names else None,
+    import_target = functools.lru_cache(maxsize=None)(
+        lambda word_views=False: _target_program(
+            file_path,
+            backend,
+            source_backend,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+            entry_point=names[0] if names else None,
+            entry_points=names,
+            narrow_buffer_layout=narrow_buffer_layout,
+            word_views=word_views,
+        )
     )
+    target = import_target()
+    copies = callable(
+        getattr(get_codegen(target.requested_backend), "entry_scoped_ast", None)
+    )
+    check_index_ranges(index_ranges)
+    target.index_ranges = index_ranges
     artifacts = {}
     for name in names:
-        program = target.program
-        if not callable(
-            getattr(get_codegen(target.requested_backend), "entry_scoped_ast", None)
-        ):
+
+        def generate(program, name=name):
             # A generator legalizes the program it is given in place; entry_scoped_ast returns a copy instead.
-            program = copy.deepcopy(program)
-        code, _codegen = _generate_for_target(target, name, program=program)
+            program = program if copies else copy.deepcopy(program)
+            return _generate_for_target(target, name, program)
+
+        code, _codegen = generate_or_view_words(
+            target.program, generate, lambda: import_target(True).program
+        )
         artifacts[name] = _finish_output(
             code, target.normalized_backend, format_output, None
         )
@@ -517,14 +592,7 @@ def _generate_target_code(codegen, ast, entry_point, backend=None, program=None)
         if entry_point is None:
             code = codegen.generate(ast)
         else:
-            generate_entry = getattr(codegen, "generate_entry", None)
-            if not callable(generate_entry):
-                raise EntryPointSelectionUnsupportedError(
-                    "Entry-scoped artifact generation is not supported for the requested "
-                    "target backend",
-                    entry_point=entry_point,
-                )
-            code = generate_entry(ast, entry_point)
+            code = codegen.generate_entry(ast, entry_point)
         refuse_ast_text(code, backend)
         return code
 
@@ -571,15 +639,24 @@ def _run_single_file(args):
     output_path = args.output or _derive_single_file_output(args.input, backend)
     write_stdout = _is_stdout_output(output_path)
     defines = _parse_project_define_overrides(getattr(args, "define", None))
-    generated = translate(
-        args.input,
-        backend=backend,
-        save_shader=None if write_stdout else output_path,
-        format_output=not args.no_format,
-        source_backend=getattr(args, "source_backend", None),
-        include_paths=getattr(args, "include_dir", None),
-        defines=defines or None,
-    )
+    layout = args.narrow_buffer_layout
+    options = {} if layout == "widened" else {"narrow_buffer_layout": layout}
+    try:
+        generated = translate(
+            args.input,
+            backend=backend,
+            save_shader=None if write_stdout else output_path,
+            format_output=not args.no_format,
+            source_backend=getattr(args, "source_backend", None),
+            include_paths=getattr(args, "include_dir", None),
+            defines=defines or None,
+            **options,
+        )
+    except SourceSyntaxError as exc:
+        if getattr(args, "diagnostics_format", "text") == "json":
+            print(json.dumps(exc.to_json(), indent=2), file=sys.stderr)
+            return 1
+        raise
     if write_stdout:
         print(generated, end="" if generated.endswith("\n") else "\n")
     else:
@@ -604,6 +681,12 @@ def _legacy_parser():
     parser.add_argument(
         "--no-format", action="store_true", help="Disable code formatting"
     )
+    parser.add_argument(
+        "--diagnostics-format",
+        choices=("text", "json"),
+        default="text",
+        help="How to render a parse error: human-readable text (default) or a JSON diagnostic",
+    )
     parser.add_argument("--source-backend", help="Override source parser backend")
     parser.add_argument(
         "--include-dir",
@@ -616,6 +699,13 @@ def _legacy_parser():
         action="append",
         type=_project_define_arg,
         help="Source parser preprocessor define as NAME or NAME=VALUE; repeatable",
+    )
+    parser.add_argument(
+        "--narrow-buffer-layout",
+        choices=NARROW_BUFFER_LAYOUTS,
+        default="widened",
+        help="How storage buffers hold 8- and 16-bit values where the target has no storage of that size: "
+        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL and DirectX only)",
     )
     parser.set_defaults(func=_run_single_file)
     return parser
@@ -1348,10 +1438,12 @@ def _load_project_runtime_executors(
     *,
     native_adapter_specs=(),
     validate_native_runtime=True,
+    native_timeout_seconds=None,
 ):
     executors = _load_project_native_runtime_adapters(
         native_adapter_specs,
         validate=validate_native_runtime,
+        timeout_seconds=native_timeout_seconds,
     )
     for spec in specs or ():
         key, separator, reference = spec.partition("=")
@@ -1364,7 +1456,7 @@ def _load_project_runtime_executors(
     return executors
 
 
-def _load_project_native_runtime_adapters(specs, *, validate):
+def _load_project_native_runtime_adapters(specs, *, validate, timeout_seconds=None):
     if not specs:
         return {}
     from .project import native_runtime_parity_adapter
@@ -1392,6 +1484,7 @@ def _load_project_native_runtime_adapters(specs, *, validate):
             normalized_target,
             runtime=runtime,
             validate=validate,
+            timeout_seconds=timeout_seconds if runtime is None else None,
         )
     return executors
 
@@ -1669,6 +1762,7 @@ def _run_execute_project_test_runner(args):
             args.runtime_executor,
             native_adapter_specs=args.native_runtime_adapter,
             validate_native_runtime=not args.no_native_runtime_validation,
+            native_timeout_seconds=args.native_runtime_timeout,
         ),
     )
     if args.format == "sarif":
@@ -7219,6 +7313,12 @@ def _build_parser():
         "--no-format", action="store_true", help="Disable code formatting"
     )
     translate_parser.add_argument(
+        "--diagnostics-format",
+        choices=("text", "json"),
+        default="text",
+        help="How to render a parse error: human-readable text (default) or a JSON diagnostic",
+    )
+    translate_parser.add_argument(
         "--source-backend", help="Override source parser backend"
     )
     translate_parser.add_argument(
@@ -7232,6 +7332,13 @@ def _build_parser():
         action="append",
         type=_project_define_arg,
         help="Source parser preprocessor define as NAME or NAME=VALUE; repeatable",
+    )
+    translate_parser.add_argument(
+        "--narrow-buffer-layout",
+        choices=NARROW_BUFFER_LAYOUTS,
+        default="widened",
+        help="How storage buffers hold 8- and 16-bit values where the target has no storage of that size: "
+        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL and DirectX only)",
     )
     translate_parser.set_defaults(func=_run_single_file)
 
@@ -7652,6 +7759,15 @@ def _build_parser():
         help=(
             "Use a built-in native runtime parity adapter for TARGET; repeatable. "
             "MODULE:OBJECT may provide the backend runtime driver."
+        ),
+    )
+    execute_test_runner_parser.add_argument(
+        "--native-runtime-timeout",
+        type=float,
+        metavar="SECONDS",
+        help=(
+            "Deadline of each operation of a built-in native runtime driver "
+            "(default: 120)"
         ),
     )
     execute_test_runner_parser.add_argument(

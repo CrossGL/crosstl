@@ -20,8 +20,10 @@ from ..ast import (
     WhileNode,
 )
 from .for_initializers import join_for_initializer
+from .hlsl_matrix_column_writes import slang_column_increment
 from .matrix_compound_assignment import matrix_product_assignment
 from .slang_buffer_out_arguments import slang_buffer_out_argument_statement
+from .slang_constant_references import slang_constant_reference_operand
 from .slang_workgroup_locals import slang_workgroup_local_prefix
 
 
@@ -162,6 +164,9 @@ class SlangStatementsMixin:
         elif isinstance(node, ExpressionStatementNode):
             if isinstance(node.expression, AssignmentNode):
                 return self.generate_assignment_statement(node.expression)
+            column_increment = slang_column_increment(self, node.expression)
+            if column_increment is not None:
+                return self.generate_assignment_statement(column_increment)
             tail_return = self.generate_tail_expression_statement(node)
             if tail_return is not None:
                 return tail_return
@@ -267,7 +272,9 @@ class SlangStatementsMixin:
         )
 
     def generate_assignment(self, node):
-        node = self.slang_promoted_compound_assignment(node)
+        node = self.slang_promoted_compound_assignment(
+            slang_constant_reference_operand(self, node)
+        )
         matrix_product = self.slang_matrix_product_assignment(node)
         if matrix_product is not None:
             return self.generate_assignment(matrix_product)
@@ -295,17 +302,30 @@ class SlangStatementsMixin:
         # Slang's floating % and %= are the truncated remainder, as CrossGL's.
         return f"{left} {node.operator} {right}"
 
+    def block_store_with_prelude(self, node):
+        """The store to a member of a GLSL buffer block and the statements before it, or ``([], None)``."""
+        self.expression_prelude_stack.append([])
+        self.expression_prelude_result_stack.append(set())
+        try:
+            store = self.generate_glsl_buffer_block_store(
+                node.left, node.right, node.operator
+            )
+            return self.expression_prelude_stack[-1], store
+        finally:
+            self.expression_prelude_stack.pop()
+            self.expression_prelude_result_stack.pop()
+
     def generate_assignment_statement(self, node):
-        node = self.slang_promoted_compound_assignment(node)
+        node = self.slang_promoted_compound_assignment(
+            slang_constant_reference_operand(self, node)
+        )
         matrix_product = self.slang_matrix_product_assignment(node)
         if matrix_product is not None:
             return self.generate_assignment_statement(matrix_product)
-        block_store = self.generate_glsl_buffer_block_store(
-            node.left, node.right, node.operator
-        )
+        prelude, block_store = self.block_store_with_prelude(node)
         if block_store is not None:
             self.slang_precise_lowered_store(node)
-            return block_store
+            return self.statement_with_prelude(prelude, block_store)
         column_assignment = self.hlsl_matrix_orientation.column_assignment(
             node.left, node.right, node.operator, statement_context=True
         )
@@ -428,13 +448,16 @@ class SlangStatementsMixin:
 
     def generate_expression_with_expected(self, expr, expected_type):
         previous_expected_type = self.current_expression_expected_type
+        previous_value_node = self.slang_expected_value_node
         self.current_expression_expected_type = self.type_name_string(expected_type)
+        self.slang_expected_value_node = expr
         try:
             return self.slang_promoted_store(
                 expr, self.generate_expression(expr), expected_type
             )
         finally:
             self.current_expression_expected_type = previous_expected_type
+            self.slang_expected_value_node = previous_value_node
 
     def generate_expression_without_expected(self, expr):
         previous_expected_type = self.current_expression_expected_type

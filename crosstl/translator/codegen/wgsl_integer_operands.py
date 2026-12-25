@@ -12,6 +12,9 @@ converted to the unsigned type first, as GLSL 4.60 does for ``&``, ``|`` and ``^
 for the overloads of ``min``, ``max`` and ``clamp``; WGSL has no implicit conversions. An ``int`` or ``uint``
 operand of an arithmetic or comparison operator whose other operand is floating-point is converted to that type, as
 GLSL 4.60 section 4.1.10 does; an untyped literal stays an abstract integer, which WGSL converts itself.
+
+WGSL's arithmetic operators take a vector and a scalar, but its comparison operators need two operands of one type
+(WGSL, "Comparison Expressions"), so a scalar compared with a vector is replicated as HLSL, MSL and CrossGL do.
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ __all__ = [
     "mixed_integer_call_type",
     "unsigned_bitwise_operand_types",
     "wgsl_bitwise_operands",
+    "wgsl_bitwise_result_type",
+    "wgsl_comparison_operands",
     "wgsl_mixed_integer_call_arguments",
     "wgsl_mixed_integer_operands",
     "wgsl_shift_amount",
@@ -207,6 +212,26 @@ def wgsl_mixed_integer_operands(codegen, left, right):
     return tuple(rendered)
 
 
+def wgsl_comparison_operands(codegen, left, right, rendered):
+    """The converted operands ``rendered`` of a comparison, with a scalar beside a vector replicated to its size."""
+    types = [codegen.expression_type(operand) for operand in (left, right)]
+    shapes = [codegen.vector_shape(operand_type) for operand_type in types]
+    if (shapes[0] is None) == (shapes[1] is None):
+        return rendered
+    scalar = 0 if shapes[0] is None else 1
+    if types[scalar] is None and not isinstance((left, right)[scalar], LiteralNode):
+        return rendered
+    component, size = shapes[1 - scalar]
+    other = codegen.scalar_type_name(types[scalar])
+    # wgsl_mixed_integer_operands has given both operands this type; a literal takes it from the constructor.
+    if other in FLOAT_SCALARS and component not in FLOAT_SCALARS:
+        component = other
+    elif (component, other) == ("i32", "u32"):
+        component = "u32"
+    replicated = f"vec{size}<{component}>({rendered[scalar]})"
+    return (replicated, rendered[1]) if scalar == 0 else (rendered[0], replicated)
+
+
 def wgsl_shift_amount(codegen, amount, shifted_type, rendered=None):
     """The WGSL spelling of shift ``amount`` for a value of ``shifted_type``."""
     if rendered is None:
@@ -260,6 +285,17 @@ def unsigned_bitwise_operand_types(codegen, left, right):
         )
         for operand, operand_type in zip(operands, types)
     )
+
+
+def wgsl_bitwise_result_type(codegen, left, right):
+    """The type of a bitwise expression: the one its operands share, or the other operand's beside a literal."""
+    types = unsigned_bitwise_operand_types(codegen, left, right)
+    for literal, other in ((left, types[1]), (right, types[0])):
+        if is_abstract_integer_literal(literal) and _integer_component(
+            codegen, other
+        ) in ("i32", "u32"):
+            return other
+    return codegen._common_value_type(*types)
 
 
 def wgsl_bitwise_operands(codegen, left, right):

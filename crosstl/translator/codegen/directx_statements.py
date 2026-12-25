@@ -10,16 +10,20 @@ from ..ast import (
     ContinueNode,
     IdentifierNode,
     IfNode,
+    MatchNode,
+    PointerType,
     RangeNode,
     ReferenceType,
     ReturnNode,
     VariableNode,
 )
+from ..loop_controls import writes_loop_control
 from .array_utils import (
     evaluate_literal_int_expression,
     format_c_style_array_declaration,
     split_array_type_suffix,
 )
+from .directx_pointer_alias_errors import DirectXResourcePointerAliasError
 from .directx_values import (
     DirectXCooperativeMatrixUnsupportedError,
     DirectXForInIterableError,
@@ -37,9 +41,14 @@ from .hlsl_atomic_conditions import (
     generate_hlsl_atomic_condition_while,
     hlsl_atomic_condition_loop_guard,
 )
+from .hlsl_loop_updates import hlsl_statement_loop_update
 from .hlsl_struct_list_assignment import generate_hlsl_struct_list_assignment
-from .hlsl_word_views import generate_hlsl_word_view_assignment
+from .hlsl_word_views import (
+    generate_hlsl_word_view_assignment,
+    refuse_hlsl_view_write,
+)
 from .match_utils import (
+    generate_match_expression_assignment,
     generate_ordered_conditional_match,
     generate_switch_match,
     is_switch_lowerable_match,
@@ -47,8 +56,248 @@ from .match_utils import (
 from .matrix_compound_assignment import matrix_product_assignment
 
 
+class _HLSLImplicitBuiltinShadow:
+    """Suspend an implicit compute built-in alias while declaring a shadowing name."""
+
+    def __init__(self, generator, name):
+        self.generator = generator
+        self.name = name
+        self.active = name in generator.current_hlsl_implicit_builtin_aliases
+        self.outer_alias = None
+        self.new_alias = None
+        self.finished = False
+
+    def __enter__(self):
+        if self.active:
+            self.outer_alias = self.generator.current_identifier_aliases.pop(
+                self.name, None
+            )
+        return self
+
+    def switch_to_initializer_scope(self):
+        if not self.active:
+            return
+        self.new_alias = self.generator.current_identifier_aliases.pop(self.name, None)
+        if self.outer_alias is not None:
+            self.generator.current_identifier_aliases[self.name] = self.outer_alias
+
+    def finish(self):
+        if not self.active or self.finished:
+            return
+        self.finished = True
+        self.generator.current_hlsl_implicit_builtin_aliases.discard(self.name)
+        if self.new_alias is not None:
+            self.generator.current_identifier_aliases[self.name] = self.new_alias
+        else:
+            self.generator.current_identifier_aliases.pop(self.name, None)
+
+    def __exit__(self, exc_type, exc, tb):
+        self.finish()
+
+
 class DirectXStatementMixin:
     """Statement members of ``HLSLCodeGen``."""
+
+    def hlsl_implicit_builtin_shadow(self, name):
+        return _HLSLImplicitBuiltinShadow(self, name)
+
+    def generate_hlsl_variable_declaration_statement(self, stmt, indent, indent_str):
+        with self.hlsl_implicit_builtin_shadow(stmt.name) as shadow:
+            source_vtype = self.hlsl_source_variable_declared_type(stmt)
+            vtype = self.local_variable_declared_type(stmt)
+            self.local_variable_types[stmt.name] = self.type_name_string(vtype)
+            self.local_variable_source_types[stmt.name] = self.type_name_string(
+                source_vtype
+            )
+            if id(stmt) in self.hlsl_hoisted_groupshared_declaration_ids:
+                return ""
+            resource_pointer_alias = (
+                self.generate_hlsl_resource_pointer_alias_declaration(stmt, indent)
+            )
+            if resource_pointer_alias is not None:
+                return self.hlsl_record_generated_statement_int_constants(
+                    stmt, resource_pointer_alias
+                )
+            if isinstance(source_vtype, PointerType):
+                address_space = str(source_vtype.address_space or "").strip().lower()
+                if address_space in {"", "thread", "private", "function"}:
+                    raise DirectXPrivatePointerParameterError(
+                        "DirectX cannot emit an unlowered private pointer local "
+                        f"'{self.current_function_name}.{stmt.name}'",
+                        function_name=self.current_function_name,
+                        parameter_name=stmt.name,
+                        reason="local-pointer-declaration-unsupported",
+                        source_location=getattr(stmt, "source_location", None),
+                    )
+                raise DirectXResourcePointerAliasError(
+                    f"DirectX cannot tell which buffer the pointer '{stmt.name}' reaches",
+                    function_name=self.current_function_name,
+                    pointer_name=stmt.name,
+                    reason="local-pointer-backing-unresolved",
+                    source_location=getattr(stmt, "source_location", None),
+                )
+            if isinstance(source_vtype, ReferenceType):
+                raise DirectXPrivatePointerParameterError(
+                    "DirectX cannot preserve aliasing for local reference "
+                    f"'{self.current_function_name}.{stmt.name}'",
+                    function_name=self.current_function_name,
+                    parameter_name=stmt.name,
+                    reason="local-reference-declaration-unsupported",
+                    source_location=getattr(stmt, "source_location", None),
+                )
+            stmt_name = self.hlsl_declaration_identifier_name(stmt.name)
+            shadow.switch_to_initializer_scope()
+            if self.is_unsupported_glsl_buffer_block_struct_type(vtype):
+                self.current_unsupported_glsl_buffer_block_local_variables.add(
+                    stmt.name
+                )
+                return self.hlsl_record_generated_statement_int_constants(
+                    stmt,
+                    f"{indent_str}"
+                    f"{self.unsupported_glsl_buffer_block_local_variable_placeholder('HLSL', vtype, stmt.name)};\n",
+                )
+
+            declaration_type = self.hlsl_crossgl_fixed_array_value_type(
+                vtype
+            ) or self.map_type(vtype)
+            base_declaration = format_c_style_array_declaration(
+                declaration_type, stmt_name
+            )
+            declaration = f"{self.local_variable_qualifier(stmt)}{base_declaration}"
+            initial_value = getattr(stmt, "initial_value", None)
+            if isinstance(initial_value, MatchNode):
+                code = f"{indent_str}{declaration};\n"
+                code += generate_match_expression_assignment(
+                    self,
+                    initial_value,
+                    stmt_name,
+                    vtype,
+                    indent,
+                    "HLSL",
+                )
+                return self.hlsl_record_generated_statement_int_constants(stmt, code)
+            if initial_value is not None:
+                storage_struct_init = self.generate_hlsl_storage_struct_view_copy(
+                    stmt_name,
+                    vtype,
+                    initial_value,
+                    indent,
+                    declaration=declaration,
+                )
+                if storage_struct_init is not None:
+                    return self.hlsl_record_generated_statement_int_constants(
+                        stmt, storage_struct_init
+                    )
+                aggregate_init = (
+                    self.generate_hlsl_aggregate_conditional_initialization(
+                        initial_value,
+                        f"{self.local_variable_qualifier(stmt, omit_const=True)}"
+                        f"{base_declaration}",
+                        stmt_name,
+                        vtype,
+                        indent,
+                    )
+                )
+                if aggregate_init is not None:
+                    return self.hlsl_record_generated_statement_int_constants(
+                        stmt, aggregate_init
+                    )
+                aggregate_value = (
+                    self.render_hlsl_aggregate_conditional_value_expression(
+                        initial_value,
+                        vtype,
+                        indent,
+                        context="initializer",
+                    )
+                )
+                if aggregate_value is not None:
+                    aggregate_code, init_expr = aggregate_value
+                    aggregate_code += f"{indent_str}{declaration} = {init_expr};\n"
+                    return self.hlsl_record_generated_statement_int_constants(
+                        stmt, aggregate_code
+                    )
+                # The statements after the declaration write the variable.
+                assigned_declaration = (
+                    f"{self.local_variable_qualifier(stmt, omit_const=True)}"
+                    f"{base_declaration}"
+                )
+                ternary_init = (
+                    self.generate_hlsl_typed_buffer_atomic_ternary_initialization(
+                        initial_value,
+                        assigned_declaration,
+                        stmt_name,
+                        vtype,
+                        indent,
+                    )
+                )
+                if ternary_init is not None:
+                    return self.hlsl_record_generated_statement_int_constants(
+                        stmt, ternary_init
+                    )
+                atomic_init = self.generate_hlsl_typed_buffer_atomic_statement(
+                    initial_value, stmt_name, vtype
+                )
+                if atomic_init is not None:
+                    return self.hlsl_record_generated_statement_int_constants(
+                        stmt,
+                        f"{indent_str}{assigned_declaration};\n"
+                        f"{self.generate_statement_code(atomic_init, indent)}",
+                    )
+                if self.hlsl_expression_contains_typed_buffer_atomic(initial_value):
+                    code, init_expr = (
+                        self.render_hlsl_typed_buffer_atomic_value_expression(
+                            initial_value, vtype, indent
+                        )
+                    )
+                    code += f"{indent_str}{declaration} = {init_expr};\n"
+                    return self.hlsl_record_generated_statement_int_constants(
+                        stmt, code
+                    )
+                lifted_init = self.hlsl_typed_buffer_atomic_lifted_expression(
+                    initial_value, vtype
+                )
+                if lifted_init is not None:
+                    lift_statements, init_expr = lifted_init
+                    code = self.generate_statement_code(
+                        "\n".join(lift_statements), indent
+                    )
+                    code += f"{indent_str}{declaration} = {init_expr};\n"
+                    return self.hlsl_record_generated_statement_int_constants(
+                        stmt, code
+                    )
+                struct_initializer = self.hlsl_struct_initializer_components(
+                    vtype, initial_value
+                )
+                if struct_initializer is not None:
+                    _type_name, fields, rendered_args, field_exprs = struct_initializer
+                    is_const = "const" in self.local_variable_qualifier(stmt).split()
+                    target = (
+                        self.next_hlsl_temp_variable("struct_init")
+                        if is_const
+                        else stmt_name
+                    )
+                    struct_init = self.render_hlsl_struct_field_assignments(
+                        target, fields, rendered_args, field_exprs, indent
+                    )
+                    if is_const:
+                        self.local_variable_types[target] = self.type_name_string(vtype)
+                        code = (
+                            f"{indent_str}{declaration_type} {target};\n{struct_init}"
+                        )
+                        code += f"{indent_str}{declaration} = {target};\n"
+                    else:
+                        code = f"{indent_str}{declaration};\n{struct_init}"
+                    return self.hlsl_record_generated_statement_int_constants(
+                        stmt, code
+                    )
+                init_expr = self.generate_expression_with_expected(initial_value, vtype)
+                return self.hlsl_record_generated_statement_int_constants(
+                    stmt, f"{indent_str}{declaration} = {init_expr};\n"
+                )
+            else:
+                return self.hlsl_record_generated_statement_int_constants(
+                    stmt, f"{indent_str}{declaration};\n"
+                )
 
     def generate_assignment(self, node, *, statement_context=False):
         if hasattr(node, "target") and hasattr(node, "value"):
@@ -177,6 +426,7 @@ class DirectXStatementMixin:
         word_store = generate_hlsl_word_view_assignment(self, node, target, value, op)
         if word_store is not None:
             return word_store
+        refuse_hlsl_view_write(self, target)
 
         pointer_store = self.generate_hlsl_resource_pointer_dereference_assignment(
             target, value, op
@@ -587,10 +837,14 @@ class DirectXStatementMixin:
         code += "\n"
         return code
 
+    @writes_loop_control("directx")
     def generate_for(self, node, indent):
         indent_str = "    " * indent
         previous_local_variable_types = dict(self.local_variable_types)
         previous_identifier_aliases = dict(self.current_identifier_aliases)
+        previous_hlsl_implicit_builtin_aliases = set(
+            self.current_hlsl_implicit_builtin_aliases
+        )
         previous_resource_pointer_aliases = dict(
             self.current_hlsl_resource_pointer_aliases
         )
@@ -664,7 +918,13 @@ class DirectXStatementMixin:
                 else:
                     update = self.generate_hlsl_discarded_update(node.update)
 
-            code = f"{indent_str}for ({init}; {condition}; {update}) {{\n"
+            code = ""
+            if "\n" in update:
+                code, condition_guard = hlsl_statement_loop_update(
+                    self, node.update, condition, condition_guard, indent
+                )
+                condition = update = ""
+            code += f"{indent_str}for ({init}; {condition}; {update}) {{\n"
             code += condition_guard
 
             body = getattr(node, "body", [])
@@ -675,6 +935,9 @@ class DirectXStatementMixin:
         finally:
             self.local_variable_types = previous_local_variable_types
             self.current_identifier_aliases = previous_identifier_aliases
+            self.current_hlsl_implicit_builtin_aliases = (
+                previous_hlsl_implicit_builtin_aliases
+            )
             self.current_hlsl_resource_pointer_aliases = (
                 previous_resource_pointer_aliases
             )
@@ -699,6 +962,9 @@ class DirectXStatementMixin:
     def generate_scoped_statement_body(self, body, indent):
         previous_local_variable_types = dict(self.local_variable_types)
         previous_identifier_aliases = dict(self.current_identifier_aliases)
+        previous_hlsl_implicit_builtin_aliases = set(
+            self.current_hlsl_implicit_builtin_aliases
+        )
         previous_resource_pointer_aliases = dict(
             self.current_hlsl_resource_pointer_aliases
         )
@@ -720,6 +986,9 @@ class DirectXStatementMixin:
         finally:
             self.local_variable_types = previous_local_variable_types
             self.current_identifier_aliases = previous_identifier_aliases
+            self.current_hlsl_implicit_builtin_aliases = (
+                previous_hlsl_implicit_builtin_aliases
+            )
             self.current_hlsl_resource_pointer_aliases = (
                 previous_resource_pointer_aliases
             )
@@ -740,6 +1009,7 @@ class DirectXStatementMixin:
             return step
         return self.generate_discarded_expression(expression).strip().rstrip(";")
 
+    @writes_loop_control("directx")
     def generate_for_in(self, node, indent):
         indent_str = "    " * indent
         pattern = getattr(node, "pattern", "item")
@@ -747,6 +1017,9 @@ class DirectXStatementMixin:
         previous_local_variable_types = dict(self.local_variable_types)
         previous_local_variable_source_types = dict(self.local_variable_source_types)
         previous_identifier_aliases = dict(self.current_identifier_aliases)
+        previous_hlsl_implicit_builtin_aliases = set(
+            self.current_hlsl_implicit_builtin_aliases
+        )
         previous_resource_pointer_aliases = dict(
             self.current_hlsl_resource_pointer_aliases
         )
@@ -767,117 +1040,131 @@ class DirectXStatementMixin:
         try:
             if getattr(node, "binding_type", None) is not None:
                 return generate_typed_array_for_in(self, node, indent, target="directx")
-            pattern_name = self.hlsl_declaration_identifier_name(pattern)
-            self.current_unsupported_glsl_buffer_block_local_variables.discard(pattern)
-
-            if isinstance(iterable_node, RangeNode):
-                self.local_variable_types[pattern] = "int"
-                self.local_variable_source_types[pattern] = "int"
-                start = self.generate_expression(iterable_node.start)
-                end = self.generate_expression(iterable_node.end)
-                comparator = "<=" if iterable_node.inclusive else "<"
-                code = (
-                    f"{indent_str}for (int {pattern_name} = {start}; "
-                    f"{pattern_name} {comparator} {end}; ++{pattern_name}) {{\n"
+            with self.hlsl_implicit_builtin_shadow(pattern) as shadow:
+                pattern_name = self.hlsl_declaration_identifier_name(pattern)
+                shadow.switch_to_initializer_scope()
+                self.current_unsupported_glsl_buffer_block_local_variables.discard(
+                    pattern
                 )
-                code += self.generate_scoped_statement_body(
-                    getattr(node, "body", []), indent + 1
-                )
-                code += f"{indent_str}}}\n"
-                return code
 
-            binding_qualifier = self.validate_hlsl_for_in_binding(node, pattern)
-            iterable_type = self.hlsl_for_in_iterable_type(node, pattern, iterable_node)
+                if isinstance(iterable_node, RangeNode):
+                    self.local_variable_types[pattern] = "int"
+                    self.local_variable_source_types[pattern] = "int"
+                    start = self.generate_expression(iterable_node.start)
+                    end = self.generate_expression(iterable_node.end)
+                    comparator = "<=" if iterable_node.inclusive else "<"
+                    shadow.finish()
+                    code = (
+                        f"{indent_str}for (int {pattern_name} = {start}; "
+                        f"{pattern_name} {comparator} {end}; ++{pattern_name}) {{\n"
+                    )
+                    code += self.generate_scoped_statement_body(
+                        getattr(node, "body", []), indent + 1
+                    )
+                    code += f"{indent_str}}}\n"
+                    return code
 
-            # Preserve the established shorthand where an integer expression is
-            # the exclusive upper bound of a counted loop.
-            if self.is_scalar_integer_type(iterable_type):
-                self.local_variable_types[pattern] = "int"
-                self.local_variable_source_types[pattern] = "int"
-                iterable = self.generate_expression(iterable_node)
-                code = (
-                    f"{indent_str}for (int {pattern_name} = 0; "
-                    f"{pattern_name} < {iterable}; ++{pattern_name}) {{\n"
+                binding_qualifier = self.validate_hlsl_for_in_binding(node, pattern)
+                iterable_type = self.hlsl_for_in_iterable_type(
+                    node, pattern, iterable_node
                 )
-                code += self.generate_scoped_statement_body(
-                    getattr(node, "body", []), indent + 1
-                )
-                code += f"{indent_str}}}\n"
-                return code
 
-            extent, element_type = self.hlsl_for_in_array_shape(
-                node, pattern, iterable_type
-            )
-            if extent == 0:
-                if not self.hlsl_expression_is_repeatable(iterable_node):
+                # Preserve the established shorthand where an integer expression is
+                # the exclusive upper bound of a counted loop.
+                if self.is_scalar_integer_type(iterable_type):
+                    self.local_variable_types[pattern] = "int"
+                    self.local_variable_source_types[pattern] = "int"
+                    iterable = self.generate_expression(iterable_node)
+                    shadow.finish()
+                    code = (
+                        f"{indent_str}for (int {pattern_name} = 0; "
+                        f"{pattern_name} < {iterable}; ++{pattern_name}) {{\n"
+                    )
+                    code += self.generate_scoped_statement_body(
+                        getattr(node, "body", []), indent + 1
+                    )
+                    code += f"{indent_str}}}\n"
+                    return code
+
+                extent, element_type = self.hlsl_for_in_array_shape(
+                    node, pattern, iterable_type
+                )
+                if extent == 0:
+                    if not self.hlsl_expression_is_repeatable(iterable_node):
+                        self.raise_hlsl_for_in_iterable_error(
+                            node,
+                            pattern,
+                            iterable_type,
+                            reason="side-effecting-empty-array",
+                        )
+                    return ""
+
+                mapped_iterable_type = self.map_type(iterable_type)
+                mapped_element_type = self.map_type(element_type)
+                element_base, _element_suffix = split_array_type_suffix(
+                    mapped_element_type
+                )
+                if self.is_resource_parameter_type(
+                    element_base
+                ) or self.is_hlsl_global_resource_type(element_base):
                     self.raise_hlsl_for_in_iterable_error(
                         node,
                         pattern,
                         iterable_type,
-                        reason="side-effecting-empty-array",
+                        binding_type=element_type,
+                        reason="unsupported-element-type",
                     )
-                return ""
 
-            mapped_iterable_type = self.map_type(iterable_type)
-            mapped_element_type = self.map_type(element_type)
-            element_base, _element_suffix = split_array_type_suffix(mapped_element_type)
-            if self.is_resource_parameter_type(
-                element_base
-            ) or self.is_hlsl_global_resource_type(element_base):
-                self.raise_hlsl_for_in_iterable_error(
-                    node,
-                    pattern,
-                    iterable_type,
-                    binding_type=element_type,
-                    reason="unsupported-element-type",
+                used_names = set(self.local_variable_types)
+                used_names.update(self.global_variable_types)
+                used_names.update(self.current_identifier_aliases.values())
+                used_names.update(self.current_identifier_reserved_names)
+                container_name = self.hlsl_unique_local_identifier(
+                    f"{pattern}_crossgl_iterable", used_names
                 )
+                used_names.add(container_name)
+                index_name = self.hlsl_unique_local_identifier(
+                    f"{pattern}_crossgl_index", used_names
+                )
+                iterable = self.generate_expression_with_expected(
+                    iterable_node, iterable_type
+                )
+                shadow.finish()
+                container_declaration = format_c_style_array_declaration(
+                    mapped_iterable_type, container_name
+                )
+                pattern_declaration = format_c_style_array_declaration(
+                    mapped_element_type, pattern_name
+                )
+                pattern_declaration = f"{binding_qualifier}{pattern_declaration}"
 
-            used_names = set(self.local_variable_types)
-            used_names.update(self.global_variable_types)
-            used_names.update(self.current_identifier_aliases.values())
-            used_names.update(self.current_identifier_reserved_names)
-            container_name = self.hlsl_unique_local_identifier(
-                f"{pattern}_crossgl_iterable", used_names
-            )
-            used_names.add(container_name)
-            index_name = self.hlsl_unique_local_identifier(
-                f"{pattern}_crossgl_index", used_names
-            )
-            iterable = self.generate_expression_with_expected(
-                iterable_node, iterable_type
-            )
-            container_declaration = format_c_style_array_declaration(
-                mapped_iterable_type, container_name
-            )
-            pattern_declaration = format_c_style_array_declaration(
-                mapped_element_type, pattern_name
-            )
-            pattern_declaration = f"{binding_qualifier}{pattern_declaration}"
-
-            self.local_variable_types[container_name] = iterable_type
-            self.local_variable_source_types[container_name] = iterable_type
-            self.local_variable_types[index_name] = "int"
-            self.local_variable_source_types[index_name] = "int"
-            self.local_variable_types[pattern] = element_type
-            self.local_variable_source_types[pattern] = element_type
-            code = (
-                f"{indent_str}{{\n"
-                f"{indent_str}    {container_declaration} = {iterable};\n"
-                f"{indent_str}    for (int {index_name} = 0; "
-                f"{index_name} < {extent}; ++{index_name}) {{\n"
-                f"{indent_str}        {pattern_declaration} = "
-                f"{container_name}[{index_name}];\n"
-            )
-            code += self.generate_scoped_statement_body(
-                getattr(node, "body", []), indent + 2
-            )
-            code += f"{indent_str}    }}\n"
-            code += f"{indent_str}}}\n"
-            return code
+                self.local_variable_types[container_name] = iterable_type
+                self.local_variable_source_types[container_name] = iterable_type
+                self.local_variable_types[index_name] = "int"
+                self.local_variable_source_types[index_name] = "int"
+                self.local_variable_types[pattern] = element_type
+                self.local_variable_source_types[pattern] = element_type
+                code = (
+                    f"{indent_str}{{\n"
+                    f"{indent_str}    {container_declaration} = {iterable};\n"
+                    f"{indent_str}    for (int {index_name} = 0; "
+                    f"{index_name} < {extent}; ++{index_name}) {{\n"
+                    f"{indent_str}        {pattern_declaration} = "
+                    f"{container_name}[{index_name}];\n"
+                )
+                code += self.generate_scoped_statement_body(
+                    getattr(node, "body", []), indent + 2
+                )
+                code += f"{indent_str}    }}\n"
+                code += f"{indent_str}}}\n"
+                return code
         finally:
             self.local_variable_types = previous_local_variable_types
             self.local_variable_source_types = previous_local_variable_source_types
             self.current_identifier_aliases = previous_identifier_aliases
+            self.current_hlsl_implicit_builtin_aliases = (
+                previous_hlsl_implicit_builtin_aliases
+            )
             self.current_hlsl_resource_pointer_aliases = (
                 previous_resource_pointer_aliases
             )
@@ -1034,6 +1321,7 @@ class DirectXStatementMixin:
             or getattr(getattr(node, "iterable", None), "source_location", None),
         )
 
+    @writes_loop_control("directx")
     def generate_while(self, node, indent):
         atomic_loop = generate_hlsl_atomic_condition_while(self, node, indent)
         if atomic_loop is not None:
@@ -1051,6 +1339,7 @@ class DirectXStatementMixin:
         code += f"{indent_str}}}\n"
         return code
 
+    @writes_loop_control("directx")
     def generate_do_while(self, node, indent):
         atomic_loop = generate_hlsl_atomic_condition_do_while(self, node, indent)
         if atomic_loop is not None:
@@ -1232,27 +1521,29 @@ class DirectXStatementMixin:
         return self.generate_expression(init).strip().rstrip(";")
 
     def generate_for_variable_initializer(self, node, include_type=True):
-        source_vtype = self.hlsl_source_variable_declared_type(node)
-        vtype = self.local_variable_declared_type(node)
-        self.local_variable_types[node.name] = self.type_name_string(vtype)
-        self.local_variable_source_types[node.name] = self.type_name_string(
-            source_vtype
-        )
-        name = self.hlsl_declaration_identifier_name(node.name)
-        mapped_type = self.map_type(vtype)
-        declaration = format_c_style_array_declaration(mapped_type, name)
-        if include_type:
-            declaration = f"{self.local_variable_qualifier(node)}{declaration}"
-        else:
-            prefix = f"{mapped_type} "
-            if declaration.startswith(prefix):
-                declaration = declaration[len(prefix) :]
+        with self.hlsl_implicit_builtin_shadow(node.name) as shadow:
+            source_vtype = self.hlsl_source_variable_declared_type(node)
+            vtype = self.local_variable_declared_type(node)
+            self.local_variable_types[node.name] = self.type_name_string(vtype)
+            self.local_variable_source_types[node.name] = self.type_name_string(
+                source_vtype
+            )
+            name = self.hlsl_declaration_identifier_name(node.name)
+            shadow.switch_to_initializer_scope()
+            mapped_type = self.map_type(vtype)
+            declaration = format_c_style_array_declaration(mapped_type, name)
+            if include_type:
+                declaration = f"{self.local_variable_qualifier(node)}{declaration}"
+            else:
+                prefix = f"{mapped_type} "
+                if declaration.startswith(prefix):
+                    declaration = declaration[len(prefix) :]
 
-        initial_value = getattr(node, "initial_value", None)
-        if initial_value is not None:
-            value = self.generate_expression_with_expected(initial_value, vtype)
-            declaration = f"{declaration} = {value}"
-        return declaration
+            initial_value = getattr(node, "initial_value", None)
+            if initial_value is not None:
+                value = self.generate_expression_with_expected(initial_value, vtype)
+                declaration = f"{declaration} = {value}"
+            return declaration
 
     def is_hlsl_builtin_option_none_expression(self, expr):
         if not getattr(self, "hlsl_builtin_option_available", False):

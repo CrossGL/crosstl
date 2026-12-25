@@ -34,6 +34,7 @@ from .image_access_contracts import (
     image_access_satisfies_requirement,
 )
 from .spirv_atomic_load_store import spirv_atomic_load_store_access
+from .spirv_local_scalar_pointers import LOCAL_SCALAR_POINTER_BINDING
 from .spirv_swizzle_reference_arguments import write_back_swizzle_reference_bindings
 from .spirv_value_result_arguments import (
     VALUE_RESULT_WRITE_BACK,
@@ -43,6 +44,7 @@ from .spirv_values import (
     SpirvId,
     UnsupportedSPIRVFeatureError,
 )
+from .spirv_written_parameters import store_written_value_parameters
 from .stage_utils import (
     order_functions_by_dependencies as order_functions_by_call_dependencies,
 )
@@ -1402,6 +1404,12 @@ class SpirvStorageBufferAccessMixin:
         }
         self.current_function_literal_int_constants = {}
         self.inline_storage_buffer_call_stack.append((function_key, func_name))
+        previous_local_scalar_pointer_names = self.spirv_local_scalar_pointer_names
+        self.spirv_local_scalar_pointer_names = previous_local_scalar_pointer_names | {
+            binding["name"]
+            for binding in prepared_bindings
+            if binding.get(LOCAL_SCALAR_POINTER_BINDING)
+        }
 
         try:
             for binding in prepared_bindings:
@@ -1415,6 +1423,15 @@ class SpirvStorageBufferAccessMixin:
                         )
                     self.resource_alias_variables.add(param_name)
                 self.local_variables[param_name] = parameter_value
+            store_written_value_parameters(
+                self,
+                function_node,
+                [
+                    binding["name"]
+                    for binding in prepared_bindings
+                    if binding["kind"] == "value"
+                ],
+            )
 
             result = self.inline_function_body(function_node)
             write_back_swizzle_reference_bindings(self, prepared_bindings)
@@ -1426,6 +1443,7 @@ class SpirvStorageBufferAccessMixin:
             return self.default_value_for_function(function_node)
         finally:
             self.inline_storage_buffer_call_stack.pop()
+            self.spirv_local_scalar_pointer_names = previous_local_scalar_pointer_names
             self.restore_local_declaration_scope_state(previous_declaration_state)
             self.current_return_type = previous_return_type
             self.current_return_type_source = previous_return_type_source

@@ -11,10 +11,13 @@ these scans treat strings exactly as the scans they replaced did.
 """
 
 import re
+from bisect import bisect_left
+from functools import lru_cache
 from typing import Callable, List, Optional, Tuple
 
 ReadString = Callable[[str, int], Tuple[str, int]]
 
+_TEMPLATE_HEAD = re.compile(r"template\s*<")
 _COMMA_STOPS = re.compile(r"[\"'/<>()\[\]{},]")
 _DEFAULT_VALUE_STOPS = re.compile(r"[\"'/<>()\[\]{}=]")
 _PARAMETER_STOPS = re.compile(r"[\"'/<>()\[\]]")
@@ -399,3 +402,55 @@ def find_named_type_declarations(
     ]
     found.sort(key=lambda item: item[0])
     return [(name, match) for _start, name, match in found]
+
+
+_FIRST_PARAMETER = re.compile(
+    r"\s*(?:void\s*)?\)|\s*(?:(?:const|device|constant|thread|threadgroup)\s+)*[A-Za-z_][\w:]*"
+    r"(?:\s*<[^()]*>)?\s*[*&\s]\s*[A-Za-z_]\w*\s*[,)=\[]"
+)
+
+
+def declares_function(code: str, name_end: int) -> bool:
+    """Whether the declarator that ends at ``name_end`` declares a function instead of a variable.
+
+    ``Cell make(float weight) {`` and ``Cell make(float weight);`` declare functions that return a ``Cell``, while
+    ``Cell cell(weight);`` initializes a variable.
+    """
+    opening = re.compile(r"\s*\(").match(code, name_end)
+    if opening is None:
+        return False
+    depth = 0
+    for index in range(opening.end() - 1, len(code)):
+        character = code[index]
+        if character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+            if depth == 0:
+                break
+    else:
+        return False
+    if re.compile(r"\s*\{").match(code, index + 1):
+        return True
+    parameter = _FIRST_PARAMETER.match(code, opening.end())
+    return parameter is not None and "*" not in parameter.group(0).strip()
+
+
+@lru_cache(maxsize=16)
+def _template_heads(code):
+    heads = [match.start() for match in _TEMPLATE_HEAD.finditer(code)]
+    return [
+        start
+        for start in heads
+        if start == 0 or not (code[start - 1].isalnum() or code[start - 1] == "_")
+    ]
+
+
+def next_template_head(code, position):
+    """The first ``template <`` of ``code`` from ``position`` on, or ``None``.
+
+    A dozen passes look for templates in the same unit, so its positions are found once.
+    """
+    heads = _template_heads(code)
+    index = bisect_left(heads, position)
+    return heads[index] if index < len(heads) else None

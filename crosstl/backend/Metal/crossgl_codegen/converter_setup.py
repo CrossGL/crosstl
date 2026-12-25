@@ -12,6 +12,7 @@ from ..MetalParser import (
 from ..preprocessor import (
     DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
 )
+from .member_function_owners import MemberFunctionOwners
 
 
 class MetalConverterSetupMixin:
@@ -28,16 +29,22 @@ class MetalConverterSetupMixin:
         binary32_log_profile,
         binary32_power_operand_profile,
         binary32_power_accuracy_profile,
+        binary32_trigonometric_accuracy_profile,
         floating_contraction_profile,
         preserve_resource_origins,
+        keep_target_constant_layouts,
         threadgroup_size,
     ):
-        """Check and store the threadgroup size, the resource-origin flag, and the contraction, power, FMA, division, binary16, comparison, atan2 and log profiles."""
+        """Check and store the threadgroup size, the resource-origin and constant-layout flags, and the contraction, power, trigonometric, FMA, division, binary16, comparison, atan2 and log profiles."""
         # The host picks a Metal kernel's threadgroup size at dispatch time; this option names it.
         self.threadgroup_size = normalize_threadgroup_size_option(threadgroup_size)
         if type(preserve_resource_origins) is not bool:
             raise MetalSourceRefusal("preserve_resource_origins must be a boolean")
         self.preserve_resource_origins = preserve_resource_origins
+        if type(keep_target_constant_layouts) is not bool:
+            raise MetalSourceRefusal("keep_target_constant_layouts must be a boolean")
+        # Set by the project pipeline, whose reflection reports the target's constant-buffer layout to the host.
+        self.keep_target_constant_layouts = keep_target_constant_layouts
         if floating_contraction_profile not in (None, "rne-gradual", "rne-flush"):
             raise MetalSourceRefusal(
                 "floating_contraction_profile must be 'rne-gradual', 'rne-flush', "
@@ -53,6 +60,13 @@ class MetalConverterSetupMixin:
                 "binary32_power_accuracy_profile must be 'portable-finite' or None"
             )
         self.binary32_power_accuracy_profile = binary32_power_accuracy_profile
+        if binary32_trigonometric_accuracy_profile not in (None, "portable"):
+            raise MetalSourceRefusal(
+                "binary32_trigonometric_accuracy_profile must be 'portable' or None"
+            )
+        self.binary32_trigonometric_accuracy_profile = (
+            binary32_trigonometric_accuracy_profile
+        )
         if binary32_power_operand_profile not in (None, "flush-subnormals"):
             raise MetalSourceRefusal(
                 "binary32_power_operand_profile must be 'flush-subnormals' or None"
@@ -294,6 +308,7 @@ class MetalConverterSetupMixin:
         self.struct_name_map = {}
         self.ambiguous_struct_names = set()
         self.nested_struct_types_by_owner = {}
+        self.member_function_owners = MemberFunctionOwners(self)
         self.struct_static_constants = {}
         self.struct_static_constant_members = {}
         self.struct_static_constant_owner_candidates = {}
@@ -307,6 +322,7 @@ class MetalConverterSetupMixin:
         self.local_struct_type_aliases = {}
         self.local_integral_constant_bindings = {}
         self.global_integral_constant_bindings = {}
+        self.scoped_enumerator_constants = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
         self.local_aggregate_reserved_names = set()
@@ -350,7 +366,6 @@ class MetalConverterSetupMixin:
         self.metal_enum_member_types = {}
         self.small_vector_index_types = {}
         self.small_vector_index_operations = set()
-        self.small_vector_resource_index_operations = {}
         self.wide_vector_types = {}
         self.wide_vector_binary_helpers = set()
         self.wide_vector_compound_helpers = set()

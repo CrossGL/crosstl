@@ -643,6 +643,11 @@ class SpirvStageBuiltinMixin:
 
         spirv_id = SpirvId(id_value, type_id.type, name)
         self.value_types[id_value] = type_id
+        # A constant instruction a module-scope constant may read a component of
+        # (OpSpecConstantOp CompositeExtract when the size is specialized).
+        self.workgroup_size_composite_components[id_value] = components
+        if specialized:
+            self.specialization_constant_result_ids.add(id_value)
         return spirv_id
 
     def process_dotted_builtin(self, name: str) -> Optional[SpirvId]:
@@ -739,11 +744,9 @@ class SpirvStageBuiltinMixin:
         """Reject fixed array extents that SPIR-V cannot represent."""
         if size is None:
             return
-        specialization_length = self.named_specialization_array_length(size)
-        if specialization_length is not None:
-            resolved_size = self.specialization_constant_default_values.get(
-                specialization_length.id
-            )
+        named_length = self.named_constant_array_length(size)
+        if named_length is not None:
+            resolved_size = self.constant_default_value(named_length)
         else:
             resolved_size = evaluate_literal_int_expression(
                 size, self.active_literal_int_constants()
@@ -756,15 +759,20 @@ class SpirvStageBuiltinMixin:
             missing_capabilities=("spirv.nonpositive_array_extent",),
         )
 
-    def named_specialization_array_length(self, name: str) -> Optional[SpirvId]:
-        """Return an integer specialization constant usable as an array length."""
+    def named_constant_array_length(self, name: str) -> Optional[SpirvId]:
+        """Return a named integer constant usable as an array length.
+
+        A plain constant whose value only folds during generation (``const uint W =
+        gl_WorkGroupSize.x * 2u;`` at a fixed size) is as usable as a specialization
+        constant: both are constant instructions an ``OpTypeArray`` length may name.
+        """
         if not isinstance(name, str):
             return None
         normalized_name = name.strip()
         if normalized_name in self.current_function_literal_int_constant_shadows:
             return None
         value = self.named_constants.get(normalized_name)
-        if value is None or not self.is_specialization_constant_value(value):
+        if value is None or not self.is_constant_instruction(value):
             return None
         value_type = self.value_types.get(value.id)
         if value_type is None:
@@ -772,15 +780,20 @@ class SpirvStageBuiltinMixin:
         primitive_type = self.normalize_primitive_name(value_type.type.base_type)
         return value if primitive_type in self.INTEGER_TYPE_NAMES else None
 
+    def named_specialization_array_length(self, name: str) -> Optional[SpirvId]:
+        """Return an integer specialization constant usable as an array length."""
+        value = self.named_constant_array_length(name)
+        if value is None or not self.is_specialization_constant_value(value):
+            return None
+        return value
+
     def array_length_default_value(self, size, fallback: int = 1) -> int:
         """Return a concrete default used only for static layout bookkeeping."""
         if isinstance(size, int):
             return size
-        specialization_length = self.named_specialization_array_length(size)
-        if specialization_length is not None:
-            value = self.specialization_constant_default_values.get(
-                specialization_length.id
-            )
+        named_length = self.named_constant_array_length(size)
+        if named_length is not None:
+            value = self.constant_default_value(named_length)
             if isinstance(value, int):
                 return value
             raise UnsupportedSPIRVFeatureError(
@@ -795,10 +808,10 @@ class SpirvStageBuiltinMixin:
         return fallback if literal_size is None else literal_size
 
     def array_length_constant(self, size) -> SpirvId:
-        """Resolve a literal or named specialization-dependent array length."""
-        specialization_length = self.named_specialization_array_length(size)
-        if specialization_length is not None:
-            return specialization_length
+        """Resolve a literal or named constant array length."""
+        named_length = self.named_constant_array_length(size)
+        if named_length is not None:
+            return named_length
         return self.register_constant(size, self.register_primitive_type("int"))
 
     def type_contains_specialization_sized_array(
@@ -856,6 +869,12 @@ class SpirvStageBuiltinMixin:
             or not hasattr(array_id.type, "base_type")
         ):
             return None
+
+        element_type = self.array_element_type_from_type(
+            self.registered_value_type(array_id)
+        )
+        if element_type is not None:
+            return element_type
 
         array_type = array_id.type.base_type
 

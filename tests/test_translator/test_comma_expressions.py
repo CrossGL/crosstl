@@ -257,9 +257,9 @@ def test_wgsl_hoists_discarded_operands_into_statements(tmp_path):
         run_tool([naga, str(write(tmp_path, "probe.wgsl", generated))])
 
 
-def test_wgsl_refuses_an_effectful_comma_in_a_ternary_arm(tmp_path):
-    with pytest.raises(ValueError, match="comma expression whose discarded operand"):
-        translate(tmp_path, "wgsl")
+def test_wgsl_runs_an_effectful_comma_in_the_chosen_ternary_arm(tmp_path):
+    generated = " ".join(translate(tmp_path, "wgsl").split())
+    assert "{ c = 1; r = 2.0; } else { c = 3; r = 4.0; }" in generated
 
 
 def test_wgsl_drops_a_pure_discarded_operand_in_a_ternary_arm(tmp_path):
@@ -272,7 +272,7 @@ def test_wgsl_drops_a_pure_discarded_operand_in_a_ternary_arm(tmp_path):
 
 @pytest.mark.parametrize(
     ("backend", "code"),
-    [("rust", "rust-lowering-unsupported"), ("mojo", "mojo-lowering-unsupported")],
+    [("mojo", "mojo-lowering-unsupported")],
 )
 def test_targets_without_a_lowering_refuse_with_a_typed_diagnostic(
     tmp_path, backend, code
@@ -468,7 +468,8 @@ def test_glsl_discarded_comma_operands_drop_the_old_value(tmp_path):
         ),
         (
             ".rs",
-            "fn pair(a: i32, b: i32) -> i32 {\n    let t = (a, b);\n    t.1\n}\n",
+            # Elements whose types are known make the tuple a structure (test_backend/test_rust/test_tuples.py).
+            "fn pair(a: Texture, b: Texture) {\n    let t = (a, b);\n    bind(t);\n}\n",
             "(a, b,)",
         ),
     ],

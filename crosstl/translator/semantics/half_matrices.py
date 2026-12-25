@@ -10,20 +10,22 @@ same shape, and keeps the invariant that every element holds a binary16 value:
   product and of a matrix-vector product are dot products, which the pass computes in binary32 and rounds once (as it
   does ``dot``);
 - ``m[i]`` is a half column and ``m[i][j]`` a half scalar; ``transpose`` is exact, and ``determinant`` and ``inverse``
-  round their binary32 result.
+  round their binary32 result, as ``matrixCompMult`` and the ``outerProduct`` of two half vectors do.
 
 An operation of a half matrix and a ``float`` value is a ``float`` operation, as for scalars and vectors. Refused with
 :class:`.half.HalfFloatUnsupportedError`: division, remainder and increments of a half matrix, other built-ins on half
 matrices, and half matrix spellings without a column-major shape (``half3x3`` has 3 columns in MSL and 3 rows in HLSL,
-so the importers spell half matrices ``f16matCxR``). The pass also refuses half matrices left in device, constant or
-buffer memory, whose binary16 layout the emitters cannot express.
+so the importers spell half matrices ``f16matCxR``). Half matrices in buffers and structures become ``float`` ones
+too (:func:`widened_storage`).
 """
 
 from __future__ import annotations
 
+import copy
 import re
 
 from .. import ast as A
+from ..matrix_shape import crossgl_matrix_shape
 from .half_helpers import matrix_name
 from .hub_types import HubType, call_name
 from .rewrite import call, set_child
@@ -35,13 +37,14 @@ __all__ = [
     "mark_matrix",
     "matrix_shape",
     "widened_matrix",
+    "widened_storage",
 ]
 
 HALF = HubType("f", 16)
 MATRIX_MARK = "cgl_half_matrix"
 _SHAPED = re.compile(r"f16mat([234])(?:x([234]))?")
 _GENERIC = re.compile(r"mat([234])x([234])<(?:f16|half|float16|float16_t)>")
-_FLOAT_MATRIX = re.compile(r"d?mat[234](?:x[234])?")
+_FLOAT_MATRIX = re.compile(r"(d?)mat([234])(?:x([234]))?")
 _HALF_ELEMENTS = frozenset({"half", "float16", "float16_t", "f16"})
 _FLOAT_ELEMENTS = {
     "float": "float",
@@ -104,6 +107,32 @@ def widened_matrix(node):
     return A.MatrixType(A.PrimitiveType("float"), shape[1], shape[0])
 
 
+def widened_storage(node):
+    """``node`` with the half matrices it stores as ``float`` ones; ``None`` if it stores none.
+
+    A buffer holds a half matrix as a ``float`` one, as the emitters hold half scalars and vectors as 32-bit words.
+    """
+    if isinstance(node, A.NamedType) and node.generic_args:
+        inner = [widened_storage(argument) for argument in node.generic_args]
+        if not any(inner):
+            return None
+        duplicate = copy.copy(node)
+        duplicate.generic_args = [
+            new or old for new, old in zip(inner, node.generic_args)
+        ]
+        return duplicate
+    for field in ("element_type", "pointee_type", "referenced_type"):
+        if isinstance(node, A.MatrixType) or not hasattr(node, field):
+            continue
+        inner = widened_storage(getattr(node, field))
+        if inner is None:
+            return None
+        duplicate = copy.copy(node)
+        setattr(duplicate, field, inner)
+        return duplicate
+    return widened_matrix(node)
+
+
 def mark_matrix(node, shape):
     node.annotations[MATRIX_MARK] = shape
     return node
@@ -112,9 +141,7 @@ def mark_matrix(node, shape):
 def column_of(base, scope):
     """The half column type of ``base[i]`` when ``base`` is a half matrix (carried or declared), or ``None``."""
     shape = base.annotations.get(MATRIX_MARK) if isinstance(base, A.ASTNode) else None
-    if shape is None and isinstance(
-        base, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)
-    ):
+    if shape is None:
         shape = matrix_shape(scope.node_type(base))
     return HALF.with_lanes(shape[1]) if shape is not None else None
 
@@ -151,22 +178,48 @@ class MatrixRules:
         carried = expr.annotations.get(MATRIX_MARK)
         if carried is not None:
             return carried
-        if isinstance(expr, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)):
-            return matrix_shape(self.scope.node_type(expr))
-        if isinstance(expr, A.UnaryOpNode) and expr.op == "*":
-            pointer = self.scope.node_type(expr.operand)
-            return matrix_shape(getattr(pointer, "pointee_type", None))
         if isinstance(expr, A.FunctionCallNode):
             callee = self.functions.get(call_name(expr))
-            if callee and len(callee) == 1:
-                return matrix_shape(callee[0].return_type)
-        return None
+            if callee:
+                return matrix_shape(callee[0].return_type) if len(callee) == 1 else None
+        return matrix_shape(self.scope.node_type(expr))
 
     def float_matrix_kind(self, expr):
-        """``(name, shape)`` of a named ``float`` or ``double`` matrix expression, or ``None``."""
-        if isinstance(expr, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)):
-            return float_matrix(self.scope.node_type(expr))
-        return None
+        """``(name, shape)`` of a ``float`` or ``double`` matrix in memory, from a function or a constructor, or
+        ``None``."""
+        if isinstance(expr, A.FunctionCallNode):
+            callee = self.functions.get(call_name(expr))
+            if callee:
+                return float_matrix(callee[0].return_type) if len(callee) == 1 else None
+            constructed = crossgl_matrix_shape(call_name(expr))
+            if constructed is not None:
+                return constructed[0], constructed[1:]
+        return float_matrix(self.scope.node_type(expr))
+
+    def float_matrix_operation(self, expr):
+        """``(name, shape)`` of arithmetic with a ``float`` or ``double`` matrix, or ``None``; ``shape`` is a lane count
+        where the result is a vector."""
+        if isinstance(expr, A.UnaryOpNode) and expr.op in ("+", "-"):
+            kind = self.kind(expr.operand)
+            matrix = kind is not None and kind.columns and kind.name != "half"
+            return (kind.name, _shape(kind)) if matrix else None
+        if not isinstance(expr, A.BinaryOpNode) or expr.op not in ("+", "-", "*", "/"):
+            return None
+        kinds = [self.kind(expr.left), self.kind(expr.right)]
+        if None in kinds or not any(kind.columns for kind in kinds):
+            return None
+        names = {kind.name for kind in kinds}
+        if not names & {"float", "double"}:
+            return None
+        left, right = map(_shape, kinds)
+        shape = (
+            left
+            if expr.op == "/" and right == 1
+            else result_shape(expr.op, left, right)
+        )
+        if shape is None:
+            return None
+        return ("double" if "double" in names else "float"), shape
 
     def rewrite_matrix_binary(self, node, left, right):
         """``left`` and ``right`` are the operand kinds of ``node``, one of them a half matrix."""
@@ -260,7 +313,7 @@ class MatrixRules:
         arguments = list(node.arguments or [])
         shapes = [self.matrix_value(argument) for argument in arguments]
         if not any(shapes):
-            return None
+            return self.rewrite_outer_product(name, arguments, node)
         if _FLOAT_MATRIX.fullmatch(name):
             # A float or double matrix holds every binary16 value exactly.
             return node
@@ -272,4 +325,16 @@ class MatrixRules:
                 return self.helper("cgl_half_round", 1, [node], node)
             if name == "inverse" and columns == rows:
                 return self.helper("cgl_half_round", shapes[0], [node], node)
+        if name == "matrixCompMult" and len(arguments) == 2 and shapes[0] == shapes[1]:
+            return self.helper("cgl_half_round", shapes[0], [node], node)
         self.refuse(f"'{name}' on a half matrix", "matrix-builtin", node)
+
+    def rewrite_outer_product(self, name, arguments, node):
+        """``outerProduct(c, r)`` of two half vectors: each element is one product, rounded once."""
+        if name != "outerProduct" or len(arguments) != 2:
+            return None
+        column, row = (self.half_value(argument) for argument in arguments)
+        if column is None or row is None or 1 in (column.lanes, row.lanes):
+            return None
+        shape = (row.lanes, column.lanes)
+        return self.helper("cgl_half_round", shape, [node], node)

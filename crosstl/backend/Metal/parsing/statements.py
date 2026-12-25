@@ -1,5 +1,10 @@
 """Statements in the Metal parser: blocks, declaration detection, local variables, if, for, range-for, while, do-while, return, switch and case statements."""
 
+from crosstl.translator.loop_controls import (
+    directive_pragma_text,
+    hinted_loop,
+    pragma_loop_attribute,
+)
 from crosstl.translator.refusals import MetalSyntaxError
 
 from ...switch_clauses import record_default_position
@@ -243,6 +248,21 @@ class MetalStatementParsingMixin:
 
         return idx < len(self.tokens) and self.tokens[idx][0] == "LPAREN"
 
+    def parse_after_pragma(self, text):
+        """The loop that a pragma about unrolling belongs to; ``None`` for another pragma."""
+        attribute = pragma_loop_attribute(text)
+        if attribute is None:
+            return None
+        statement = None
+        while statement is None and (
+            self.current_token[0] == "PREPROCESSOR"
+            or self.current_token == ("IDENTIFIER", "_Pragma")
+        ):
+            statement = self.parse_statement()
+        if statement is None and self.current_token[0] not in ("RBRACE", "EOF"):
+            statement = self.parse_statement()
+        return hinted_loop(attribute, statement)
+
     def parse_statement(self):
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
@@ -251,11 +271,11 @@ class MetalStatementParsingMixin:
             self.eat("IDENTIFIER")
             return None
         if self.current_token[0] == "PREPROCESSOR":
+            text = self.current_token[1]
             self.parse_preprocessor_directive()
-            return None
+            return self.parse_after_pragma(directive_pragma_text(text))
         if self.current_token == ("IDENTIFIER", "_Pragma"):
-            self.parse_pragma_statement()
-            return None
+            return self.parse_after_pragma(self.parse_pragma_statement())
         if self.current_token[0] == "USING":
             # Retain body-local ``using X = Y;`` aliases (parse_using_statement
             # returns a TypeAliasNode) so codegen can resolve declarations that
@@ -471,31 +491,35 @@ class MetalStatementParsingMixin:
         return nodes
 
     def parse_if_statement(self):
+        self.local_variable_scopes.append(set())
+        try:
+            return self.parse_if_chain("IF")
+        finally:
+            self.local_variable_scopes.pop()
+
+    def parse_if_chain(self, keyword):
+        """Parse an ``if`` and its ``else`` parts; ``keyword`` is the token that starts it."""
         start_token = self.current_token
-        if_chain = []
         else_if_chain = []
-        if_constexpr = []
         else_if_constexpr = []
         else_body = None
-        self.eat("IF")
-        if_constexpr.append(self.parse_optional_if_constexpr())
-        self.eat("LPAREN")
-        condition = self.parse_expression(allow_comma=True)
-        self.eat("RPAREN")
+        self.eat(keyword)
+        if_constexpr = [self.parse_optional_if_constexpr()]
+        leading, condition = self.parse_selection_header()
         self.parse_control_statement_attributes()
-        body = self.parse_statement_body()
-        if_chain.append((condition, body))
-        while self.current_token[0] == "ELSE_IF":
+        if_chain = [(condition, self.parse_statement_body())]
+        while self.current_token[0] == "ELSE_IF" and else_body is None:
+            if self.else_if_declares_a_variable():
+                # Its variables are in scope from here on only: `else { T x = f(); if (x) ... }`.
+                else_body = [self.parse_if_chain("ELSE_IF")]
+                break
             self.eat("ELSE_IF")
             else_if_constexpr.append(self.parse_optional_if_constexpr())
-            self.eat("LPAREN")
-            condition = self.parse_expression(allow_comma=True)
-            self.eat("RPAREN")
+            _leading, condition = self.parse_selection_header()
             self.parse_control_statement_attributes()
-            body = self.parse_statement_body()
-            else_if_chain.append((condition, body))
+            else_if_chain.append((condition, self.parse_statement_body()))
 
-        if self.current_token[0] == "ELSE":
+        if self.current_token[0] == "ELSE" and else_body is None:
             self.eat("ELSE")
             else_body = self.parse_statement_body()
 
@@ -509,7 +533,7 @@ class MetalStatementParsingMixin:
         node.source_location = self.source_span_from_tokens(
             start_token, self.tokens[self.pos - 1]
         )
-        return node
+        return self.with_leading_statements(leading, node)
 
     def parse_optional_if_constexpr(self):
         if self.current_token[0] == "CONSTEXPR":
@@ -537,9 +561,9 @@ class MetalStatementParsingMixin:
                 init = self.parse_for_tail_items(init, "SEMICOLON")
         self.eat("SEMICOLON")
 
-        condition = None
+        condition, leading = None, []
         if self.current_token[0] != "SEMICOLON":
-            condition = self.parse_expression(allow_comma=True)
+            leading, condition = self.parse_loop_condition()
         self.eat("SEMICOLON")
 
         update = None
@@ -550,9 +574,9 @@ class MetalStatementParsingMixin:
         self.eat("RPAREN")
 
         self.parse_control_statement_attributes()
-        body = self.parse_statement_body()
+        body = self.with_loop_condition(leading, self.parse_statement_body())
 
-        return ForNode(init, condition, update, body)
+        return ForNode(init, None if leading else condition, update, body)
 
     def parse_for_tail_items(self, first_item, terminator):
         items = [first_item]
@@ -633,13 +657,17 @@ class MetalStatementParsingMixin:
         return ReturnNode(value)
 
     def parse_while_statement(self):
-        self.eat("WHILE")
-        self.eat("LPAREN")
-        condition = self.parse_expression(allow_comma=True)
-        self.eat("RPAREN")
-        self.parse_control_statement_attributes()
-        body = self.parse_statement_body()
-        return WhileNode(condition, body)
+        self.local_variable_scopes.append(set())
+        try:
+            self.eat("WHILE")
+            self.eat("LPAREN")
+            leading, condition = self.parse_loop_condition()
+            self.eat("RPAREN")
+            self.parse_control_statement_attributes()
+            body = self.with_loop_condition(leading, self.parse_statement_body())
+            return WhileNode(condition, body)
+        finally:
+            self.local_variable_scopes.pop()
 
     def parse_do_while_statement(self):
         self.eat("DO")
@@ -657,10 +685,17 @@ class MetalStatementParsingMixin:
         return expr
 
     def parse_switch_statement(self):
-        self.eat("SWITCH")
-        self.eat("LPAREN")
-        expression = self.parse_expression()
-        self.eat("RPAREN")
+        self.local_variable_scopes.append(set())
+        try:
+            self.eat("SWITCH")
+            leading, expression = self.parse_selection_header()
+            return self.with_leading_statements(
+                leading, self.parse_switch_body(expression)
+            )
+        finally:
+            self.local_variable_scopes.pop()
+
+    def parse_switch_body(self, expression):
         self.eat("LBRACE")
         self.local_type_scopes.append(set())
 

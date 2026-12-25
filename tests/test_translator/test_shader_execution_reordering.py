@@ -1,4 +1,5 @@
-"""HLSL Shader Model 6.9 shader execution reordering: kept for Direct3D, refused for every other target.
+"""HLSL Shader Model 6.9 shader execution reordering: kept for Direct3D, lowered for GLSL, SPIR-V and Slang, refused
+elsewhere.
 
 ``dx::MaybeReorderThread(hint, bits)`` is the reorder overload that takes no hit object, so it names neither
 ``dx::HitObject`` nor a ``dx::HitObject::`` method, and a hit object refusal would not cover it. The Metal, GLSL,
@@ -6,6 +7,9 @@ Slang, CUDA, HIP, Rust and Mojo generators used to copy the call into their outp
 rejects it: ``xcrun metal`` reports ``error: use of undeclared identifier 'dx'`` and ``glslangValidator`` reports
 ``'::' : not supported``. See :mod:`crosstl.translator.semantics.shader_execution_reordering`.
 """
+
+import shutil
+import subprocess
 
 import pytest
 
@@ -59,10 +63,13 @@ void main() {
 """
 
 TARGETS = ["metal", "opengl", "vulkan", "slang", "cuda", "hip", "rust", "mojo"]
+# GLSL lowers the (hint, bits) overload to reorderThreadEXT (test_glsl_invocation_reorder.py).
+LOWERING_TARGETS = {"opengl", "vulkan", "slang"}
+HINT_REFUSING_TARGETS = [t for t in TARGETS if t not in LOWERING_TARGETS]
 KERNEL_ONLY_TARGETS = {"cuda", "hip"}
 
 
-@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("target", HINT_REFUSING_TARGETS)
 @pytest.mark.parametrize(
     ("name", "source"),
     [("reorder.hlsl", RAYGEN_REORDER), ("reorder.cgl", CROSSGL_REORDER)],
@@ -114,3 +121,48 @@ def test_a_ray_stage_without_reordering_still_translates(tmp_path):
                 crosstl.translate(str(path), backend=target)
             continue
         assert crosstl.translate(str(path), backend=target).strip()
+
+
+@pytest.mark.parametrize("source", [RAYGEN_REORDER, RAYGEN_REORDER_IN_HELPER])
+def test_spirv_reorders_threads_around_the_hint(tmp_path, source):
+    path = tmp_path / "reorder.hlsl"
+    path.write_text(source, encoding="utf-8")
+    assembly = crosstl.translate(str(path), backend="vulkan")
+    assert "OpCapability ShaderInvocationReorderEXT" in assembly
+    assert 'OpExtension "SPV_EXT_shader_invocation_reorder"' in assembly
+    assert "OpReorderThreadWithHintEXT %" in assembly
+    if shutil.which("spirv-as") is None or shutil.which("spirv-val") is None:
+        pytest.skip("SPIRV-Tools are not installed")
+    listing, module = tmp_path / "reorder.spvasm", tmp_path / "reorder.spv"
+    listing.write_text(assembly, encoding="utf-8")
+    environment = ["--target-env", "vulkan1.2"]
+    for command in (
+        ["spirv-as", *environment, str(listing), "-o", str(module)],
+        ["spirv-val", *environment, str(module)],
+    ):
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+
+
+def test_slang_writes_and_reads_its_own_name(tmp_path):
+    path = tmp_path / "reorder.hlsl"
+    path.write_text(RAYGEN_REORDER, encoding="utf-8")
+    slang = crosstl.translate(str(path), backend="slang")
+    assert "    ReorderThread(hint, 2u);" in slang
+    back = tmp_path / "reorder.slang"
+    back.write_text(slang, encoding="utf-8")
+    assert "dx::MaybeReorderThread(hint, 2u);" in crosstl.translate(
+        str(back), backend="directx"
+    )
+
+
+@pytest.mark.parametrize("target", ["vulkan", "slang"])
+def test_a_reorder_call_of_another_stage_is_refused(tmp_path, target):
+    path = tmp_path / "reorder.cgl"
+    path.write_text(
+        CROSSGL_REORDER.replace("ray_generation {", "compute {"), encoding="utf-8"
+    )
+    with pytest.raises(
+        ShaderExecutionReorderingUnsupportedError, match="stage|shaders"
+    ):
+        crosstl.translate(str(path), backend=target)

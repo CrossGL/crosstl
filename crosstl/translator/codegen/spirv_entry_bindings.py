@@ -18,7 +18,69 @@ from __future__ import annotations
 
 from .spirv_argument_tables import argument_table_index
 
-__all__ = ["reserve_entry_buffer_bindings"]
+__all__ = [
+    "entry_buffer_table_bindings",
+    "reserve_entry_buffer_bindings",
+    "restore_shadowed_globals",
+    "shadowed_global_state",
+]
+
+
+def shadowed_global_state(codegen, function_node):
+    """What the generator knows of the module's variables whose names parameters of an entry point take.
+
+    A resource parameter is declared as a module variable of its own and takes over the name in every table, so the
+    entry points after it, which use the global, need the entries back (:func:`restore_shadowed_globals`).
+    """
+    names = {
+        name
+        for name in (
+            getattr(parameter, "name", None)
+            for parameter in codegen.function_parameters(function_node)
+        )
+        if name in codegen.global_variables
+    }
+    if not names:
+        return None
+    tables = {
+        field: {name: table[name] for name in names if name in table}
+        for field, table in vars(codegen).items()
+        if isinstance(table, dict)
+    }
+    return names, tables
+
+
+def restore_shadowed_globals(codegen, state) -> None:
+    """Give the names of :func:`shadowed_global_state` back to the module's variables."""
+    if state is None:
+        return
+    names, tables = state
+    for field, entries in tables.items():
+        table = getattr(codegen, field)
+        for name in names:
+            if isinstance(table.get(name), int):
+                # A count of the uses of a name goes on.
+                continue
+            if name in entries:
+                table[name] = entries[name]
+            else:
+                table.pop(name, None)
+
+
+def entry_buffer_table_bindings(codegen, ast) -> frozenset:
+    """The ``(set, n)`` of every entry point parameter ``@ buffer(n)`` of the program.
+
+    Module resources are declared before any entry point. One without a binding, such as the textures of a Metal
+    argument buffer, goes around these, so that the buffers keep the numbers the host binds them to.
+    """
+    bindings = set()
+    for stage in (getattr(ast, "stages", None) or {}).values():
+        entry = getattr(stage, "entry_point", None)
+        for parameter in getattr(entry, "parameters", None) or []:
+            index = argument_table_index(codegen, parameter, ("buffer",))
+            if index is not None:
+                bindings.add((codegen.resource_descriptor_set(parameter), index[1]))
+    return frozenset(bindings)
 
 
 def reserve_entry_buffer_bindings(codegen, parameters) -> int:

@@ -747,6 +747,45 @@ def test_rewritten_half_operations_keep_their_type_in_enclosing_expressions(tmp_
     assert "max(cgl_half_round4((l + s)), vec4<f32>(0.0))" in wgsl
 
 
+def test_half_values_behind_pointers_have_a_type(tmp_path):
+    # ``p->d`` is a half and ``p->w`` a float: the first product rounds, the second is a float operation (#5489).
+    helpers = (
+        "struct Block { half d; float w; };\n"
+        "float scaled(thread const Block* p, thread const half* q, int k) {\n"
+        "    float narrow = k ? (p->d / 16.0h) : (*p).d;\n"
+        "    float wide = 2.0h * p->w;\n"
+        "    return narrow + wide + *(q + 1) * p->d;\n"
+        "}\n"
+    )
+    body = (
+        "    Block blocks[2];\n"
+        "    blocks[1].d = half(a[i]);\n"
+        "    blocks[1].w = a[i];\n"
+        "    half scales[2] = { 1.0h, half(a[i]) };\n"
+        "    o[i] = scaled(&blocks[1], scales, int(i));"
+    )
+    metal(tmp_path, body, "vulkan", helpers)
+    wgsl = metal(tmp_path, body, "wgsl", helpers)
+    assert re.search(r"narrow: f32 = select\(.*, cgl_half_div\(.*, 16\.0\)", wgsl)
+    assert re.search(r"wide: f32 = \(2\.0 \* [^;]*\.w\);", wgsl)
+    assert re.search(r"cgl_half_round\(\([^;]*\[[^;]*\] \* [^;]*\.d\)\)", wgsl)
+
+
+def test_half_matrices_convert_from_pointed_at_matrices(tmp_path):
+    body = (
+        "    float4x4 wide = float4x4(1.0);\n"
+        "    wide[1].y = a[i];\n"
+        "    thread const float4x4* w = &wide;\n"
+        "    half4x4 m = half4x4(*w);\n"
+        "    thread const half4x4* n = &m;\n"
+        "    half3 v = (*n)[1].xyz * half(a[i]);\n"
+        "    o[i] = float((*n)[1].y * 2.0h + v.x);"
+    )
+    wgsl = metal(tmp_path, body, "wgsl")
+    assert "= cgl_half_round4x4(*w);" in wgsl
+    assert "cgl_half_round3(((*n)[1].xyz * cgl_half_round(" in wgsl
+
+
 @pytest.mark.parametrize(
     "body, reason",
     [
@@ -937,7 +976,7 @@ def test_non_square_half_matrices_keep_their_shape(tmp_path):
             "matrix-step",
         ),
         (
-            "    f16mat2 m = f16mat2(a[i]);\n    m = matrixCompMult(m, m);\n    o[i] = float(m[0][0]);",
+            "    f16mat2 m = f16mat2(a[i]);\n    m = abs(m);\n    o[i] = float(m[0][0]);",
             "matrix-builtin",
         ),
         (
@@ -953,14 +992,19 @@ def test_unsupported_half_matrix_constructs_are_refused(tmp_path, target, body, 
     assert raised.value.reason_code == reason
 
 
-def test_half_matrices_in_buffers_and_unshaped_spellings_are_refused(tmp_path):
+def test_half_matrices_in_buffers_are_float_ones(tmp_path):
     source = METAL_KERNEL.replace(
         "uint i [[thread_position_in_grid]]",
-        "device half3x3* p [[buffer(2)]], uint i [[thread_position_in_grid]]",
-    ).format(helpers="", body="    o[i] = float(p[0][0][0]);")
-    with pytest.raises(HalfFloatUnsupportedError) as raised:
-        translate(tmp_path, source, "wgsl", ".metal")
-    assert raised.value.reason_code == "matrix-storage"
+        "device half2x2* p [[buffer(2)]], uint i [[thread_position_in_grid]]",
+    ).format(
+        helpers="", body="    p[1] = p[0] * half(a[i]);\n    o[i] = float(p[0][0][0]);"
+    )
+    wgsl = translate(tmp_path, source, "wgsl", ".metal")
+    assert "p: array<mat2x2<f32>>;" in wgsl
+    assert "p[1] = cgl_half_round2x2((p[0] * cgl_half_round(f32(a[i]))));" in wgsl
+
+
+def test_unshaped_half_matrices_are_refused():
     # ``half3x3`` has three columns in MSL and three rows in HLSL; CrossGL spells half matrices f16matCxR.
     register_default_sources()
     program = SOURCE_REGISTRY.get("cgl").parse(

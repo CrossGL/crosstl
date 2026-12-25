@@ -4,6 +4,7 @@ from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
     AssignmentNode,
+    FunctionCallNode,
     IdentifierNode,
     MemberAccessNode,
     UnaryOpNode,
@@ -17,7 +18,19 @@ from .mojo_tables import (
     MOJO_RAY_STAGE_TYPES,
     MOJO_SUPPORTED_STAGE_TYPES,
 )
+from .specialization_constants import walk_nodes
 from .stage_utils import is_fragment_output_parameter
+
+# The positions of the out parameters of CrossGL's built-in functions.
+_WRITTEN_BUILTIN_ARGUMENTS = {
+    "modf": (1,),
+    "frexp": (1,),
+    "sincos": (1, 2),
+    "uaddCarry": (2,),
+    "usubBorrow": (2,),
+    "umulExtended": (2, 3),
+    "imulExtended": (2, 3),
+}
 
 
 class MojoFunctionMixin:
@@ -119,6 +132,9 @@ class MojoFunctionMixin:
         mutated_params = self.collect_mutated_parameters(
             getattr(func, "body", []), param_names
         )
+        if shader_type is not None:
+            images = self.mojo_formatted_images(param_infos, extra_param_infos)
+            mutated_params = mutated_params | {name for name, _ in images}
         params = []
         local_alias_declarations = []
         emitted_param_names = set()
@@ -258,6 +274,7 @@ class MojoFunctionMixin:
                 stage_node, indent + 1
             )
         if shader_type is not None:
+            code += self.mojo_image_format_statements(images, indent + 1)
             code += self.mojo_private_global_declarations(indent + 1)
         if fragment_output_info is not None:
             output_param, output_type, _semantic = fragment_output_info
@@ -463,10 +480,31 @@ class MojoFunctionMixin:
         return candidate
 
     def collect_mutated_parameters(self, body, param_names):
-        mutated = set()
-        for stmt in self.body_statements(body):
-            self.collect_mutated_parameters_from_node(stmt, param_names, mutated)
-        return mutated
+        """The parameters that ``body`` assigns, takes the address of or passes to an out or inout parameter."""
+        written = set()
+        for node in walk_nodes(body):
+            targets = ()
+            if isinstance(node, AssignmentNode):
+                targets = (node.left,)
+            elif isinstance(node, UnaryOpNode):
+                # Mojo passes a parameter by an immutable reference, so its address can be written only as a var.
+                if self.map_operator(node.op) in ("++", "--", "&"):
+                    targets = (node.operand,)
+            elif isinstance(node, FunctionCallNode):
+                targets = self.written_call_arguments(node)
+            written.update(self.assignment_target_root(target) for target in targets)
+        return written & set(param_names)
+
+    def written_call_arguments(self, call):
+        """The arguments of ``call`` that it writes. A function's overloads share the positions of theirs."""
+        function = getattr(call, "function", None)
+        if getattr(function, "member", None) == "GetDimensions":
+            return self.get_get_dimensions_out_arguments(call)
+        name = self.function_call_name(call)
+        positions = self.function_written_parameters.get(
+            name, _WRITTEN_BUILTIN_ARGUMENTS.get(name, ())
+        )
+        return [arg for index, arg in enumerate(call.args) if index in positions]
 
     def body_statements(self, body):
         if hasattr(body, "statements"):
@@ -476,41 +514,6 @@ class MojoFunctionMixin:
         if body is None:
             return []
         return [body]
-
-    def collect_mutated_parameters_from_node(self, node, param_names, mutated):
-        if node is None:
-            return
-
-        if isinstance(node, AssignmentNode):
-            root_name = self.assignment_target_root(node.left)
-            if root_name in param_names:
-                mutated.add(root_name)
-            self.collect_mutated_parameters_from_node(node.right, param_names, mutated)
-            return
-
-        if isinstance(node, UnaryOpNode) and self.map_operator(node.op) in ["++", "--"]:
-            root_name = self.assignment_target_root(node.operand)
-            if root_name in param_names:
-                mutated.add(root_name)
-            return
-
-        dimensions_call = self.get_expression_statement_call(node)
-        if dimensions_call is not None:
-            func_expr = getattr(dimensions_call, "function", None)
-            if func_expr is None:
-                func_expr = getattr(dimensions_call, "name", None)
-            if (
-                isinstance(func_expr, MemberAccessNode)
-                and getattr(func_expr, "member", None) == "GetDimensions"
-            ):
-                for arg in self.get_get_dimensions_out_arguments(dimensions_call):
-                    root_name = self.assignment_target_root(arg)
-                    if root_name in param_names:
-                        mutated.add(root_name)
-                return
-
-        for child in self.node_children(node):
-            self.collect_mutated_parameters_from_node(child, param_names, mutated)
 
     def node_children(self, node):
         children = []

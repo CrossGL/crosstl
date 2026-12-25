@@ -9,6 +9,7 @@ from ..array_extents import (
     integral_constant_declaration_value,
     size_unsized_array_declaration,
 )
+from ..array_parameters import adjust_array_parameters
 from ..CudaAst import (
     CastNode,
     DesignatedInitializerNode,
@@ -18,6 +19,7 @@ from ..CudaAst import (
 )
 from ..group_parameters import tile_in_block
 from ..local_memory_spaces import crossgl_zero_value
+from ..local_reference_import import local_variable_type, referenced_object
 from ..parameter_defaults import merge_declared_defaults
 from ..reference_parameters import ReferenceParameters
 from ..union_layout_import import anonymous_union_members
@@ -56,6 +58,7 @@ class CudaImportDeclarationMixin:
                     self.namespace_scope_variable = False
                 self.emit("")
 
+        adjust_array_parameters(node)
         self.reference_parameters = ReferenceParameters(node)
         merge_declared_defaults(getattr(node, "functions", None))
         if hasattr(node, "functions") and node.functions:
@@ -286,12 +289,16 @@ class CudaImportDeclarationMixin:
                 self.emit(f"var {output_name}: {var_type} = {value};")
                 return
 
-            value = self.format_variable_initializer_value(node.value)
+            bound = referenced_object(node.vtype, self.resolve_type_alias, node.value)
+            value = self.format_variable_initializer_value(bound)
             self.register_warp_mask_value(node.name, output_name, value)
             if self.is_namespace_scope_constant(node):
                 self.namespace_constant_names.add(node.name)
                 self.emit(f"const {var_type} {output_name} = {value};")
                 return
+            var_type = local_variable_type(
+                node.vtype, self.resolve_type_alias, var_type, bound
+            )
             self.emit(f"var {output_name}: {var_type} = {value};")
         else:
             self.register_warp_mask_value(node.name, output_name, None)
@@ -633,20 +640,21 @@ class CudaImportDeclarationMixin:
         size_unsized_array_declaration(node)
         var_type = self.convert_cuda_variable_type_to_crossgl(node.vtype, node.name)
         self.register_vector1_name(node.name, node.vtype)
-        if (
-            node.value is None
-            and self.function_body_depth > 0
-            and "static" in node.qualifiers
-        ):
+        if self.function_body_depth > 0 and "static" in node.qualifiers:
             # A function-scope static __constant__ local has static storage,
             # so without an initializer every element is zero, and device
             # code cannot write constant memory. Emit it as a function-scope
-            # constant of zeros: it must neither take a resource binding
-            # (which would also collide with the kernel parameters) nor be
+            # constant, of zeros or of its initializer: it must neither take a
+            # resource binding (which would also collide with the kernel parameters) nor be
             # read uninitialized by a later backend. A block-scope extern
             # declaration names a namespace-scope variable the host may have
             # written, so it is not one.
-            self.emit(f"let {node.name}: {var_type} = {crossgl_zero_value(var_type)};")
+            value = (
+                crossgl_zero_value(var_type)
+                if node.value is None
+                else self.visit(node.value)
+            )
+            self.emit(f"let {node.name}: {var_type} = {value};")
             return
         binding = self.allocate_global_resource_binding()
         if node.value:

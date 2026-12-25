@@ -6,24 +6,25 @@ from typing import Tuple
 from crosstl.translator.ast import (
     ArrayAccessNode,
     ArrayType,
-    AssignmentNode,
     AttributeNode,
     BinaryOpNode,
     BlockNode,
-    ExpressionStatementNode,
     ForNode,
     FunctionCallNode,
     FunctionNode,
     IdentifierNode,
     IfNode,
     LiteralNode,
+    MemberAccessNode,
     NamedType,
+    PointerType,
     PrimitiveType,
     ReturnNode,
     ShaderStage,
     StageNode,
     StructMemberNode,
     StructNode,
+    UnaryOpNode,
     VariableNode,
     VectorType,
 )
@@ -39,6 +40,8 @@ DIRECTX_RELOCATABLE_BINDING_ANNOTATION = "directx.relocatable_binding"
 # The kernel whose parameter a program-scope resource or ``<kernel>_Args`` block was. A target that gives each entry
 # its own argument table (Metal) passes the declaration to that kernel only and checks its binding there.
 ENTRY_ARGUMENT_ANNOTATION = "entry_argument"
+# The targets whose kernels take buffers, images and plain values as arguments, as OpenCL C kernels do.
+TARGETS_WITH_KERNEL_ARGUMENTS = frozenset({"cuda", "hip", "mojo", "opencl"})
 _TARGET_SCALAR_TYPE_ALIASES = {
     "f32": "float",
     "f64": "double",
@@ -47,6 +50,9 @@ _TARGET_SCALAR_TYPE_ALIASES = {
     "i64": "int64_t",
     "u64": "uint64_t",
 }
+_SCALAR_TYPE_NAMES = frozenset(
+    {*_TARGET_SCALAR_TYPE_ALIASES, *_TARGET_SCALAR_TYPE_ALIASES.values()}
+)
 _STAGE_CONTROL_ATTRIBUTES = {"compute", "workgroup_size", "local_size"}
 _EVENT_LOCAL_MEMORY_BUILTINS = {
     "async_work_group_copy",
@@ -236,7 +242,14 @@ def _opencl_target_contracts(cgl_ast):
             )
         )
 
-    for builtin_name in sorted(called_names.intersection(_EVENT_LOCAL_MEMORY_BUILTINS)):
+    # Before OpenCL C 2.0 these names are not reserved, so a call to a helper the
+    # program defines under one of them is an ordinary call.
+    defined_names = {
+        function.name for function in functions if _function_statements(function)
+    }
+    for builtin_name in sorted(
+        called_names.intersection(_EVENT_LOCAL_MEMORY_BUILTINS) - defined_names
+    ):
         contracts.append(
             OpenCLTargetUnsupportedContract(
                 code=OPENCL_TARGET_BUILTIN_CODE,
@@ -255,11 +268,6 @@ def _opencl_target_contracts(cgl_ast):
             )
         )
 
-    # Before OpenCL C 2.0 these names are not reserved, so a call to a helper the
-    # program defines under one of them is an ordinary call.
-    defined_names = {
-        function.name for function in functions if _function_statements(function)
-    }
     for builtin_name in sorted(
         called_names.intersection(_DEVICE_ENQUEUE_EVENT_BUILTINS) - defined_names
     ):
@@ -502,6 +510,19 @@ def _stage_local_variable(parameter):
     return variable
 
 
+def _placed_as_in_std140(value_type):
+    """Whether std140 gives a kernel argument of ``value_type``, and what follows it, the offsets OpenCL C does.
+
+    It does for a scalar and a vector of two or four components. OpenCL C pads a three-component vector to four
+    (6.3.5, "Alignment of Types"), packs the members of a structure by C's rules and has no 16-byte array stride.
+    """
+    if isinstance(value_type, VectorType):
+        return value_type.size != 3
+    if isinstance(value_type, PrimitiveType):
+        return True
+    return str(getattr(value_type, "name", "")) in _SCALAR_TYPE_NAMES
+
+
 def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
     members = [
         StructMemberNode(
@@ -510,11 +531,11 @@ def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
         )
         for parameter in scalar_parameters
     ]
-    cbuffer = StructNode(
-        f"{function_name}_Args",
-        members,
-        attributes=[_binding_attribute(binding)],
-    )
+    attributes = [_binding_attribute(binding)]
+    if not all(_placed_as_in_std140(member.member_type) for member in members):
+        # Metal's rules place the members of a structure as OpenCL C does.
+        attributes.append(AttributeNode("buffer_layout", [IdentifierNode("metal")]))
+    cbuffer = StructNode(f"{function_name}_Args", members, attributes=attributes)
     cbuffer.is_cbuffer = True
     return _mark_directx_relocatable_binding(
         cbuffer,
@@ -529,6 +550,8 @@ _OPAQUE_RESOURCE_TYPE_PREFIXES = (
     "uimage",
     "sampler",
     "isampler",
+    "itexture",
+    "utexture",
     "usampler",
 )
 
@@ -627,6 +650,87 @@ def _specialize_workgroup_pointer_helpers(functions):
             parameter.qualifiers = qualifiers
 
 
+def _declared_workgroup_names(function):
+    """The ``__local`` parameters of a kernel and the ``__local`` variables that a function declares."""
+    names = {
+        parameter.name
+        for parameter in getattr(function, "parameters", []) or []
+        if _is_workgroup_resource_parameter(parameter)
+    }
+    for node in function.walk():
+        spaces = getattr(node, "address_space_qualifiers", None) or []
+        if isinstance(node, VariableNode) and "workgroup" in {
+            str(space).lower() for space in spaces
+        }:
+            names.add(node.name)
+    return names
+
+
+def _pointed_names(argument):
+    """The variables that a pointer argument (``p``, ``p + n``, ``n + p``, ``&p[n]``) is computed from."""
+    if isinstance(argument, IdentifierNode):
+        return {argument.name}
+    if isinstance(argument, BinaryOpNode) and argument.operator in {"+", "-"}:
+        return _pointed_names(argument.left) | _pointed_names(argument.right)
+    if isinstance(argument, UnaryOpNode) and argument.operator == "&":
+        element = argument.operand
+        while isinstance(element, (ArrayAccessNode, MemberAccessNode)):
+            element = (
+                element.array_expr
+                if isinstance(element, ArrayAccessNode)
+                else element.object_expr
+            )
+        return _pointed_names(element)
+    return set()
+
+
+def _mark_workgroup_pointer_parameters(functions, target_backend):
+    """Give each helper parameter that points into ``__local`` memory its address space.
+
+    CrossGL's ``ptr<T>`` names none. CUDA and HIP pointers do not either, but a Mojo pointer into workgroup memory is
+    another type, so a Mojo helper that takes both kinds of pointer for one parameter is refused.
+    """
+    by_name = {function.name: function for function in functions}
+    workgroup = {f.name: _declared_workgroup_names(f) for f in functions}
+    pointed, other = set(), []
+    changed = True
+    while changed:
+        changed = False
+        for function in functions:
+            for call in function.walk():
+                if not isinstance(call, FunctionCallNode):
+                    continue
+                callee = by_name.get(_function_call_name(call))
+                parameters = getattr(callee, "parameters", None) or []
+                for parameter, argument in zip(parameters, call.arguments):
+                    if not _is_pointer_named_type(parameter.param_type):
+                        continue
+                    key = (callee.name, parameter.name)
+                    if not _pointed_names(argument) & workgroup[function.name]:
+                        other.append((function.name, *key, argument))
+                    elif key not in pointed:
+                        pointed.add(key)
+                        workgroup[callee.name].add(parameter.name)
+                        changed = True
+    for caller, callee, name, argument in other:
+        if (
+            target_backend == "mojo"
+            and (callee, name) in pointed
+            and not _pointed_names(argument) & workgroup[caller]
+        ):
+            raise OpenCLTargetUnsupportedError(
+                f"{OPENCL_TARGET_UNSUPPORTED_CODE}: cannot lower OpenCL source to mojo: the parameter '{name}' of "
+                f"'{callee}' takes pointers to __local and to other memory, which are different types in Mojo"
+            )
+    for callee, name in pointed:
+        for parameter in by_name[callee].parameters:
+            if parameter.name == name:
+                parameter.param_type = PointerType(
+                    _clone_target_type(parameter.param_type.generic_args[0]),
+                    address_space="workgroup",
+                )
+
+
 def _prune_unused_empty_helpers(functions):
     called_names = _collect_called_function_names_from_functions(functions)
     return [
@@ -634,133 +738,6 @@ def _prune_unused_empty_helpers(functions):
         for function in functions
         if not _is_empty_nonvoid_function(function) or function.name in called_names
     ]
-
-
-def _is_call_statement(statement, builtin_name):
-    if not isinstance(statement, ExpressionStatementNode):
-        return False
-    expression = getattr(statement, "expression", None)
-    return (
-        isinstance(expression, FunctionCallNode)
-        and _function_call_name(expression) == builtin_name
-    )
-
-
-def _identifier(name):
-    return IdentifierNode(str(name))
-
-
-def _local_invocation_index():
-    return _identifier("lid")
-
-
-def _array_access_with_offset(array_expr, index_expr):
-    if (
-        isinstance(array_expr, BinaryOpNode)
-        and array_expr.operator == "+"
-        and isinstance(array_expr.left, IdentifierNode)
-    ):
-        return ArrayAccessNode(
-            array_expr.left,
-            BinaryOpNode(array_expr.right, "+", index_expr),
-        )
-    return ArrayAccessNode(array_expr, index_expr)
-
-
-def _lower_async_work_group_copy(statement):
-    expression = getattr(statement, "expression", None)
-    arguments = getattr(expression, "arguments", getattr(expression, "args", [])) or []
-    if len(arguments) < 3:
-        return statement
-
-    local_index = _local_invocation_index()
-    destination = arguments[0]
-    source = arguments[1]
-    count = arguments[2]
-    assignment = AssignmentNode(
-        ArrayAccessNode(destination, local_index),
-        _array_access_with_offset(source, local_index),
-    )
-    return IfNode(
-        BinaryOpNode(local_index, "<", count),
-        BlockNode([assignment]),
-    )
-
-
-def _event_token_name(argument):
-    name = getattr(argument, "name", None)
-    if name:
-        return name
-    operand = getattr(argument, "operand", None)
-    return getattr(operand, "name", None)
-
-
-def _collect_event_local_memory_tokens(statements):
-    names = set()
-    for statement in statements:
-        for child in statement.walk():
-            if not isinstance(child, FunctionCallNode):
-                continue
-            call_name = _function_call_name(child)
-            arguments = getattr(child, "arguments", getattr(child, "args", [])) or []
-            if call_name == "async_work_group_copy" and len(arguments) >= 4:
-                token_name = _event_token_name(arguments[3])
-                if token_name:
-                    names.add(token_name)
-            elif call_name == "wait_group_events":
-                for argument in arguments[1:]:
-                    token_name = _event_token_name(argument)
-                    if token_name:
-                        names.add(token_name)
-    return names
-
-
-def _normalize_opencl_event_local_memory_statement(statement, event_tokens):
-    if isinstance(statement, VariableNode) and statement.name in event_tokens:
-        return []
-    if _is_call_statement(statement, "wait_group_events"):
-        return []
-    if _is_call_statement(statement, "async_work_group_copy"):
-        return [_lower_async_work_group_copy(statement)]
-
-    if isinstance(statement, BlockNode):
-        _normalize_opencl_event_local_memory_statements(
-            statement.statements,
-            event_tokens,
-        )
-    elif isinstance(statement, IfNode):
-        _normalize_opencl_event_local_memory_branch(statement.then_branch, event_tokens)
-        if statement.else_branch is not None:
-            _normalize_opencl_event_local_memory_branch(
-                statement.else_branch,
-                event_tokens,
-            )
-    elif isinstance(statement, ForNode):
-        _normalize_opencl_event_local_memory_branch(statement.body, event_tokens)
-    return [statement]
-
-
-def _normalize_opencl_event_local_memory_branch(branch, event_tokens):
-    statements = getattr(branch, "statements", None)
-    if isinstance(statements, list):
-        _normalize_opencl_event_local_memory_statements(statements, event_tokens)
-
-
-def _normalize_opencl_event_local_memory_statements(statements, event_tokens):
-    normalized = []
-    for statement in list(statements):
-        normalized.extend(
-            _normalize_opencl_event_local_memory_statement(statement, event_tokens)
-        )
-    statements[:] = normalized
-
-
-def _normalize_opencl_event_local_memory(functions):
-    for function in functions:
-        statements = _function_statements(function)
-        if isinstance(statements, list):
-            event_tokens = _collect_event_local_memory_tokens(statements)
-            _normalize_opencl_event_local_memory_statements(statements, event_tokens)
 
 
 def _is_signed_int_type(type_node):
@@ -900,14 +877,35 @@ def _normalize_opencl_for_loop_counter_types(functions):
             )
 
 
-def normalize_opencl_intermediate_for_target(cgl_ast):
-    """Lower OpenCL bridge compute parameters to neutral CrossGL resources."""
+def _kernel_stage(function, parameters=(), local_variables=()):
+    """The compute stage of a kernel, which keeps ``parameters`` and declares ``local_variables``."""
+    function.parameters = list(parameters)
+    function.attributes = _target_function_attributes(function)
+    _strip_synthetic_builtin_aliases(function)
+    return StageNode(
+        ShaderStage.COMPUTE,
+        function,
+        local_variables=list(local_variables),
+        execution_config=_stage_execution_config(function),
+    )
+
+
+def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
+    """Lower the kernels of an OpenCL bridge program for ``target_backend``.
+
+    A kernel becomes a compute stage. The graphics targets bind resources at module scope, so its buffers and images
+    become neutral CrossGL resources and its plain values one constant block. CUDA, HIP, Mojo and OpenCL C kernels
+    take buffers and values as arguments (``TARGETS_WITH_KERNEL_ARGUMENTS``), so there the kernel keeps its parameters
+    and the host passes the same list; only ``__local`` arguments, which CUDA, HIP and Mojo kernels declare, leave it.
+    """
 
     functions = list(getattr(cgl_ast, "functions", []) or [])
     _materialize_opencl_sdk_reduce_helpers(functions)
-    _specialize_workgroup_pointer_helpers(functions)
+    if target_backend in TARGETS_WITH_KERNEL_ARGUMENTS:
+        _mark_workgroup_pointer_parameters(functions, target_backend)
+    else:
+        _specialize_workgroup_pointer_helpers(functions)
     _normalize_opencl_for_loop_counter_types(functions)
-    _normalize_opencl_event_local_memory(functions)
     functions = _prune_unused_empty_helpers(functions)
     target_functions = []
     remaining_functions = []
@@ -918,16 +916,39 @@ def normalize_opencl_intermediate_for_target(cgl_ast):
         else:
             remaining_functions.append(function)
 
-    if not target_functions:
+    if not target_functions or target_backend == "opencl":
         return cgl_ast
 
     cgl_ast.functions = remaining_functions
+    if target_backend in TARGETS_WITH_KERNEL_ARGUMENTS:
+        for function in target_functions:
+            parameters = getattr(function, "parameters", None) or []
+            cgl_ast.stages.append(
+                ShaderStage.COMPUTE,
+                _kernel_stage(
+                    function,
+                    [p for p in parameters if not _is_workgroup_resource_parameter(p)],
+                    map(
+                        _stage_local_variable,
+                        filter(_is_workgroup_resource_parameter, parameters),
+                    ),
+                ),
+            )
+        return cgl_ast
 
     for function in target_functions:
         global_variables = []
         local_variables = []
         scalar_parameters = []
         next_binding = 0
+        # The numbers that the kernel's buffers already have. An image written before a buffer must not take one.
+        taken = {
+            binding
+            for binding in map(
+                _parameter_binding, getattr(function, "parameters", []) or []
+            )
+            if binding is not None
+        }
 
         for parameter in getattr(function, "parameters", []) or []:
             qualifiers = _resource_qualifiers(parameter)
@@ -963,6 +984,8 @@ def normalize_opencl_intermediate_for_target(cgl_ast):
                 binding = _parameter_binding(parameter)
                 if binding is None:
                     binding = next_binding
+                    while binding in taken:
+                        binding += 1
                 next_binding = max(next_binding, binding + 1)
                 global_variables.append(
                     _mark_directx_relocatable_binding(
@@ -998,17 +1021,9 @@ def normalize_opencl_intermediate_for_target(cgl_ast):
         for variable in global_variables:
             variable.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
         cgl_ast.global_variables.extend(global_variables)
-        function.parameters = []
-        function.attributes = _target_function_attributes(function)
-        _strip_synthetic_builtin_aliases(function)
         cgl_ast.stages.append(
             ShaderStage.COMPUTE,
-            StageNode(
-                ShaderStage.COMPUTE,
-                function,
-                local_variables=local_variables,
-                execution_config=_stage_execution_config(function),
-            ),
+            _kernel_stage(function, local_variables=local_variables),
         )
 
     return cgl_ast

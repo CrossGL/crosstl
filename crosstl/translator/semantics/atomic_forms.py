@@ -12,7 +12,8 @@ HLSL's argument list for any other destination (a group-shared variable, a membe
 generator printed those calls as they were, which glslang rejects, the Metal and SPIR-V generators refused them, and
 the CUDA and HIP generators replaced them with a comment and ``0``, so the operation never ran.
 
-:func:`canonicalize_atomic_calls` rewrites, for the OpenGL, SPIR-V, Metal, CUDA, HIP and Rust targets:
+:func:`canonicalize_atomic_calls` rewrites, for the OpenGL, SPIR-V, Metal, CUDA, HIP, Mojo, Rust, WGSL and
+Slang targets:
 
 * the statement ``atomicOp(dest, value, original)`` into ``original = atomicOp(dest, value)`` for ``atomicAdd``,
   ``atomicMin``, ``atomicMax``, ``atomicAnd``, ``atomicOr``, ``atomicXor`` and ``atomicExchange``;
@@ -36,12 +37,15 @@ HLSL output keeps the interlocked argument lists, which are its native form. For
 DirectX generator writes value-returning atomics on buffer elements only and printed ``uint o = InterlockedAdd(g,
 1u);`` for a group-shared ``g``, which DXC rejects: ``T o = atomicOp(dest, value);`` becomes ``T o;
 atomicOp(dest, value, o);`` and ``o = atomicOp(dest, value);`` becomes ``atomicOp(dest, value, o);``, and the same
-for ``atomicCompSwap(dest, compare, value)``.
+for ``atomicCompSwap(dest, compare, value)``. Of the operations on a ``float``, only the exchange has an interlocked
+function, so the others stay as they are. A ``const`` variable that an atomic initializes loses its ``const``, because
+HLSL writes the original value through an ``out`` argument.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from .atomic_loads import lower_atomic_loads
 from .byte_address_buffers import BYTE_ADDRESS_BUFFER_KINDS
 from .hub_types import call_name, iter_functions
 from .rewrite import call, child_slots, get_child, set_child
@@ -76,7 +80,23 @@ _COMPARE_EXCHANGES = frozenset(
 )
 _COMPARE_STORES = frozenset({_COMPARE_STORE, _FLOAT_BITWISE_COMPARE_STORE})
 TARGETS = frozenset(
-    {"opengl", "glsl", "vulkan", "spirv", "metal", "cuda", "hip", "rust"}
+    {
+        "opengl",
+        "glsl",
+        "vulkan",
+        "spirv",
+        "metal",
+        "cuda",
+        "hip",
+        "mojo",
+        "rust",
+        "wgsl",
+        "slang",
+    }
+)
+# Slang declares these itself, for ``float`` memory.
+_SLANG_FUNCTIONS = frozenset(
+    {_FLOAT_BITWISE_COMPARE_EXCHANGE, _FLOAT_BITWISE_COMPARE_STORE}
 )
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 
@@ -113,9 +133,17 @@ class _AtomicWalker(ScopedWalker):
         if arguments and self.is_byte_address_buffer(arguments[0]):
             # ``atomicOp(buffer, address, value)`` is the byte-address form, which returns the previous value.
             return None
-        if name in _RETURNING_OUT_ORIGINAL and len(arguments) == 3:
+        if (
+            name in _RETURNING_OUT_ORIGINAL
+            and len(arguments) == 3
+            and _can_be_assigned(arguments[2])
+        ):
             return A.AssignmentNode(arguments[2], call(name, arguments[:2]))
-        if name in _COMPARE_EXCHANGES and len(arguments) == 4:
+        if (
+            name in _COMPARE_EXCHANGES
+            and len(arguments) == 4
+            and _can_be_assigned(arguments[3])
+        ):
             return A.AssignmentNode(arguments[3], call(_COMPARE_SWAP, arguments[:3]))
         if name in _COMPARE_STORES and len(arguments) == 3:
             return call(_COMPARE_SWAP, arguments)
@@ -130,6 +158,13 @@ class _AtomicWalker(ScopedWalker):
         )
 
 
+def _can_be_assigned(expression):
+    return isinstance(
+        expression,
+        (A.IdentifierNode, A.MemberAccessNode, A.ArrayAccessNode, A.SwizzleNode),
+    )
+
+
 def _rename(node, name):
     function = A.IdentifierNode(name)
     node.function = function
@@ -137,7 +172,9 @@ def _rename(node, name):
 
 
 def canonicalize_atomic_calls(program, target) -> int:
-    """Rewrite HLSL-style atomic calls in place for ``target``; returns how many were rewritten."""
+    """Rewrite HLSL-style atomic calls, and the loads and stores of :mod:`.atomic_loads`, in place for ``target``;
+    returns how many HLSL-style calls there were."""
+    lower_atomic_loads(program, target)
     if not isinstance(program, A.ShaderNode) or str(target or "") not in TARGETS:
         return 0
     defined = {
@@ -145,6 +182,8 @@ def canonicalize_atomic_calls(program, target) -> int:
         for function in iter_functions(program)
         if isinstance(getattr(function, "name", None), str)
     }
+    if target == "slang":
+        defined |= _SLANG_FUNCTIONS
     walker = _AtomicWalker(program, defined)
     walker.run_program()
     return walker.rewritten
@@ -232,6 +271,10 @@ class _OutArgumentWalker(ScopedWalker):
             return None
         if _root_name(arguments[0]) not in self.shared:
             return None
+        destination = self.scope.infer(arguments[0])
+        if name != "atomicExchange" and getattr(destination, "kind", None) == "f":
+            # Direct3D has no such operation on a float; the generator writes a compare-exchange loop.
+            return None
         return (
             name,
             arguments,
@@ -247,9 +290,26 @@ class _OutArgumentWalker(ScopedWalker):
         operands = [*arguments] if original is None else [*arguments, original]
         return A.ExpressionStatementNode(call(_HLSL_INTERLOCKED[name], operands))
 
+    def release_constant(self, variable):
+        """Drop ``const`` from a variable that an atomic initializes: HLSL writes it through an ``out`` argument."""
+        value = variable.initial_value
+        name = call_name(value) if isinstance(value, A.FunctionCallNode) else None
+        if name in self.defined or not (
+            name in _HLSL_INTERLOCKED
+            or name == "atomicLoad"
+            or str(name).startswith("imageAtomic")
+        ):
+            return
+        variable.qualifiers = [
+            qualifier
+            for qualifier in variable.qualifiers or []
+            if str(qualifier).lower() != "const"
+        ]
+
     def statement_forms(self, statement):
         """The statements that replace ``statement``, or ``None`` to keep it."""
         if isinstance(statement, A.VariableNode):
+            self.release_constant(statement)
             found = self.atomic_call(statement.initial_value)
             if found is None or len(found[1]) != found[2]:
                 return None

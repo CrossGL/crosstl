@@ -1,0 +1,257 @@
+"""Metal's threadgroup arguments and variables, in the form each target gives workgroup memory.
+
+An MSL kernel can take one value of threadgroup memory as an argument, ``threadgroup T& t [[threadgroup(n)]]``: the
+host sizes the slot and binds nothing (MSL 4.1 section 5.2.1). Only Metal has such arguments. HLSL output declared
+``inout T t``, which the entry point cannot have, SPIR-V declared an ``Input`` variable, GLSL left ``t`` undeclared,
+CUDA, HIP and Mojo passed a private copy to every thread, and Rust, Slang and WGSL refused the kernel. The argument
+is the same memory as ``threadgroup T t;`` declared in the kernel's body, one ``T`` per threadgroup without an initial
+value (MSL 4.1 section 4.4), so it is declared there. A pointer argument names memory whose size only the host knows
+and is left alone.
+
+A threadgroup variable declared in the kernel's body is workgroup memory too, and some targets need another form of it:
+
+- the CUDA and HIP generators know it by CrossGL's ``shared``, and declared a ``threadgroup`` one private to each
+  thread;
+- rust-gpu has workgroup memory only as an entry-point argument, which the Rust generator writes for a stage's
+  ``shared`` variables, so the variable moves to the stage, or to the module from a kernel that is a plain function,
+  as CUDA's are. It was a local of each invocation;
+- WGSL declares workgroup memory at module scope, where the variable needs a name of its own;
+- Mojo declares workgroup memory in the kernel, and only arrays of it, so a module's variables move to the compute
+  stages and a single value becomes an array of one element.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+
+from .. import ast as A
+from .declaration_scopes import ScopedRenamer
+from .rewrite import child_slots, clone, get_child, set_child
+from .scoped_walk import program_stages
+from .storage_blocks import _walk
+
+__all__ = ["place_threadgroup_memory"]
+
+_KEEPING = frozenset({"metal", "cgl", "crossgl", ""})
+_WORKGROUP = frozenset(
+    {"groupshared", "shared", "threadgroup", "thread_group", "workgroup"}
+)
+
+
+def _names(values):
+    return {str(getattr(value, "name", value)).lower() for value in values or []}
+
+
+def _threadgroup_value(parameter):
+    """The type of the value a ``threadgroup T& t [[threadgroup(n)]]`` parameter refers to, else ``None``."""
+    declared = getattr(parameter, "param_type", None)
+    qualifiers = _names(getattr(parameter, "qualifiers", None))
+    if "threadgroup" not in _names(getattr(parameter, "attributes", None)):
+        return None
+    if isinstance(declared, A.ReferenceType):
+        space = str(getattr(declared, "address_space", "") or "").lower()
+        in_memory = "threadgroup" in qualifiers | {space}
+        return declared.referenced_type if in_memory else None
+    if isinstance(declared, A.PointerType):
+        return None
+    return declared if {"inout", "threadgroup"} <= qualifiers else None
+
+
+def _declare_references(entry):
+    """Declare the threadgroup reference arguments of ``entry`` in its body; returns how many there were."""
+    variables, kept = [], []
+    for parameter in entry.parameters or []:
+        value_type = _threadgroup_value(parameter)
+        if value_type is None:
+            kept.append(parameter)
+            continue
+        variable = A.VariableNode(
+            parameter.name, value_type, qualifiers=["threadgroup"]
+        )
+        variable.source_location = getattr(parameter, "source_location", None)
+        variables.append(variable)
+    if variables:
+        entry.parameters = kept
+        entry.body.statements[:0] = variables
+    return len(variables)
+
+
+def _is_workgroup_variable(node):
+    """Whether ``node`` declares workgroup memory, and not a pointer into it."""
+    return (
+        isinstance(node, A.VariableNode)
+        and bool(_names(getattr(node, "qualifiers", None)) & _WORKGROUP)
+        and not isinstance(node.var_type, (A.PointerType, A.ReferenceType))
+        and node.initial_value is None
+    )
+
+
+def _declaration_counts(program):
+    """How often the program declares each name."""
+    return Counter(
+        node.name
+        for node in _walk(program)
+        if isinstance(node, (A.VariableNode, A.ParameterNode, A.FunctionNode))
+        and isinstance(node.name, str)
+    )
+
+
+def _name_apart(program, entry, counts):
+    """Give the workgroup variables in the body of ``entry`` names that nothing else in the program has.
+
+    ``counts`` has how often the program declared each name before any was changed.
+    """
+    renamer = ScopedRenamer(
+        set(_declaration_counts(program))
+        | {node.name for node in _walk(program) if isinstance(node, A.IdentifierNode)},
+        lambda node: _is_workgroup_variable(node) and counts[node.name] > 1,
+    )
+    renamer.statements(entry.body.statements or [], {})
+
+
+def _take_workgroup_variables(node):
+    """Remove the workgroup variables declared under ``node`` and return them in order."""
+    taken = []
+    if isinstance(node, A.BlockNode):
+        taken = [item for item in node.statements if _is_workgroup_variable(item)]
+        if taken:
+            node.statements = [
+                item for item in node.statements if not _is_workgroup_variable(item)
+            ]
+    for field, key in list(child_slots(node)):
+        child = get_child(node, field, key)
+        if isinstance(child, A.ASTNode):
+            taken.extend(_take_workgroup_variables(child))
+    return taken
+
+
+def _mark_shared(entry):
+    """Mark the workgroup variables in the body of ``entry`` with CrossGL's own qualifier."""
+    variables = [node for node in _walk(entry.body) if _is_workgroup_variable(node)]
+    for variable in variables:
+        variable.qualifiers = ["shared"]
+    return len(variables)
+
+
+def _move_to_stage(program, stage, entry, counts):
+    if not _mark_shared(entry):
+        return 0
+    _name_apart(program, entry, counts)
+    variables = _take_workgroup_variables(entry.body)
+    stage.local_variables = [*(stage.local_variables or []), *variables]
+    return len(variables)
+
+
+def _move_to_module(program, counts):
+    """Move the workgroup variables of the functions outside stages, such as CUDA's kernels, to the module."""
+    moved = []
+    for function in program.functions or []:
+        if (
+            isinstance(function, A.FunctionNode)
+            and isinstance(function.body, A.BlockNode)
+            and _mark_shared(function)
+        ):
+            _name_apart(program, function, counts)
+            moved += _take_workgroup_variables(function.body)
+    program.global_variables = [*(program.global_variables or []), *moved]
+    return len(moved)
+
+
+def _index_uses(node, names, hidden=frozenset()):
+    """Write each use of a variable of ``names`` under ``node`` that no other declaration hides as its element 0."""
+    if isinstance(node, (A.BlockNode, A.ForNode)):
+        hidden = set(hidden)
+    for field, key in list(child_slots(node)):
+        child = get_child(node, field, key)
+        if isinstance(child, A.IdentifierNode):
+            if child.name not in names or child.name in hidden:
+                continue
+            if isinstance(node, A.FunctionCallNode) and field == "function":
+                continue
+            element = A.ArrayAccessNode(child, A.LiteralNode(0, A.PrimitiveType("int")))
+            element.source_location = child.source_location
+            set_child(node, field, key, element)
+        elif isinstance(child, A.ASTNode):
+            _index_uses(child, names, hidden)
+            if (
+                isinstance(child, A.VariableNode)
+                and isinstance(hidden, set)
+                and not _is_workgroup_variable(child)
+            ):
+                hidden.add(child.name)
+
+
+def _values_to_arrays(program, stage, entry, counts):
+    """Declare the single workgroup values of ``stage`` as arrays of one element."""
+    _name_apart(program, entry, counts)
+    names = set()
+    for node in [*(stage.local_variables or []), *_walk(entry.body)]:
+        if _is_workgroup_variable(node) and not isinstance(node.var_type, A.ArrayType):
+            size = A.LiteralNode(1, A.PrimitiveType("int"))
+            node.var_type = node.vtype = A.ArrayType(node.var_type, size)
+            names.add(node.name)
+    return names
+
+
+def _index_program(program, names):
+    """Index the uses of the workgroup values ``names`` in every function of ``program``."""
+    functions = list(program.functions or [])
+    for stage in program_stages(program):
+        functions += [*(stage.local_functions or []), stage.entry_point]
+    for function in functions:
+        if isinstance(function, A.FunctionNode) and function.body is not None:
+            parameters = {parameter.name for parameter in function.parameters or []}
+            _index_uses(function.body, names, parameters)
+
+
+def _declare_in_stages(program):
+    """Move the workgroup variables of the module to the compute stages, whose kernels declare them for Mojo."""
+    variables = [v for v in program.global_variables or [] if _is_workgroup_variable(v)]
+    stages = [
+        stage
+        for stage in program_stages(program)
+        if getattr(stage.stage, "value", stage.stage) == "compute"
+    ]
+    if not variables or not stages:
+        return
+    program.global_variables = [
+        v for v in program.global_variables if not _is_workgroup_variable(v)
+    ]
+    for stage in stages:
+        stage.local_variables = [
+            *(clone(variable) for variable in variables),
+            *(stage.local_variables or []),
+        ]
+
+
+def place_threadgroup_memory(program, target) -> int:
+    """Rewrite the threadgroup arguments and variables ``target`` has no form for; returns how many there were."""
+    target = str(target or "").lower()
+    if target in _KEEPING or not isinstance(program, A.ShaderNode):
+        return 0
+    stages = getattr(program, "stages", None) or {}
+    counts = _declaration_counts(program)
+    count = 0
+    values = set()
+    if target == "mojo":
+        _declare_in_stages(program)
+    elif target == "rust":
+        count += _move_to_module(program, counts)
+    for stage in stages.values() if hasattr(stages, "values") else stages:
+        entry = getattr(stage, "entry_point", None)
+        if not isinstance(entry, A.FunctionNode) or not isinstance(
+            entry.body, A.BlockNode
+        ):
+            continue
+        count += _declare_references(entry)
+        if target in ("cuda", "hip"):
+            count += _mark_shared(entry)
+        elif target == "rust":
+            count += _move_to_stage(program, stage, entry, counts)
+        elif target == "wgsl":
+            _name_apart(program, entry, counts)
+        elif target == "mojo":
+            values |= _values_to_arrays(program, stage, entry, counts)
+    if values:
+        _index_program(program, values)
+    return count + len(values)

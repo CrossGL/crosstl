@@ -16,6 +16,7 @@ from ..refusals import WGSLRefusal
 from .fragment_output_targets import frag_data_attribute_index
 from .host_workgroup_size_ids import is_host_sized_workgroup
 from .stage_utils import normalize_stage_name
+from .wgsl_builtin_stages import refuse_misplaced_builtins
 from .wgsl_clip_distances import refuse_misplaced_clip_distances
 from .wgsl_primitive_index import refuse_misplaced_primitive_index
 from .wgsl_specialized_workgroup_size import (
@@ -82,6 +83,7 @@ class WGSLStageInterfaceMixin:
         entry_point = self.stage_output_lowered_entry_point(
             stage_node, stage_node.entry_point
         )
+        refuse_misplaced_builtins(self, entry_point, stage_name)
         refuse_misplaced_primitive_index(self, entry_point, stage_name)
         refuse_misplaced_clip_distances(self, entry_point, stage_name)
         previous_stage = self._current_stage_name
@@ -106,6 +108,11 @@ class WGSLStageInterfaceMixin:
                 id(parameter)
                 for parameter in getattr(entry_point, "parameters", [])
                 if self.is_stage_resource_parameter(parameter)
+            }
+            self._entry_resource_names = {
+                parameter.name
+                for parameter in getattr(entry_point, "parameters", [])
+                if id(parameter) in stage_resource_parameter_ids
             }
             self.push_identifier_scope(
                 getattr(param, "name", "")
@@ -155,6 +162,7 @@ class WGSLStageInterfaceMixin:
             )
             return "\n".join(overrides + attributes + [f"{signature} {body}"])
         finally:
+            self._entry_resource_names = set()
             self._current_stage_name = previous_stage
             self._current_workgroup_size = previous_workgroup_size
             self._current_function_return_type = previous_function_return_type
@@ -349,6 +357,7 @@ class WGSLStageInterfaceMixin:
         return None
 
     def member_stage_binding(self, member, direction="generic"):
+        implied = None  # by a semantic; an explicit location comes first
         for attr in getattr(member, "attributes", []) or []:
             semantic = str(getattr(attr, "name", attr))
             key = self.semantic_key(semantic)
@@ -358,10 +367,9 @@ class WGSLStageInterfaceMixin:
                 return "location", self.attribute_integer_argument(attr)
             if self.BUILTIN_SEMANTICS.get(key):
                 return "builtin", None
-            location = self.attribute_location(attr, semantic, direction)
-            if location is not None:
-                return "location", location
-        return None, None
+            if implied is None:
+                implied = self.attribute_location(attr, semantic, direction)
+        return (None, None) if implied is None else ("location", implied)
 
     def struct_member_direction(self, struct_name):
         """``"target"`` for the members of a structure a fragment entry point returns, else ``"generic"``."""

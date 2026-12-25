@@ -5,6 +5,7 @@ import re
 from crosstl.translator.renames import renamed
 
 from .import_tables import BLOCK_EXPRESSION_NODE_TYPES
+from .ray_stages import RAY_STAGES
 from .RustAst import (
     ArrayNode,
     AssignmentNode,
@@ -32,6 +33,7 @@ from .RustAst import (
     UseNode,
     WhileNode,
 )
+from .value_types import walk_nodes
 
 
 class RustDeclarationMixin:
@@ -62,6 +64,9 @@ class RustDeclarationMixin:
                     self.associated_consts[f"{type_name}::{const_name}"] = (
                         generated_name
                     )
+                    self.associated_const_types[f"{type_name}::{const_name}"] = (
+                        self.normalize_receiver_type(const.vtype, struct_name)
+                    )
 
     def format_associated_const_identifier(self, type_name, const_name):
         prefix = self.impl_function_prefix(type_name)
@@ -73,10 +78,15 @@ class RustDeclarationMixin:
 
         indent_str = "    " * indent
         declarator = self.format_typed_declarator(
-            const.vtype,
+            self.normalize_receiver_type(const.vtype, type_name),
             self.format_associated_const_identifier(type_name, const.name),
         )
-        value = self.generate_expression(const.value)
+        previous_impl_type = self.current_impl_type
+        self.current_impl_type = type_name
+        try:
+            value = self.generate_expression(const.value)
+        finally:
+            self.current_impl_type = previous_impl_type
         return f"{indent_str}const {declarator} = {value};\n"
 
     def register_use_alias(self, use_stmt):
@@ -155,13 +165,17 @@ class RustDeclarationMixin:
 
         previous_return_type = self.current_function_return_type
         previous_helpers = self.current_closure_helpers
+        previous_impl_type = self.current_impl_type
         self.current_closure_helpers = []
         self.current_function_return_type = func.return_type
+        self.current_impl_type = struct_name
         self.push_value_type_scope(param_types)
         self.push_local_callable_scope()
         self.push_name_alias_scope(name_aliases)
         self.local_binding_name_scopes.append(local_binding_names)
+        self.block_local_names.append(set())
         try:
+            self.expect_body_types(func.body, func.return_type)
             body_code = self.generate_function_body(
                 func.body,
                 indent=indent + 1,
@@ -174,14 +188,19 @@ class RustDeclarationMixin:
             )
             helper_code = "".join(self.current_closure_helpers)
             code += helper_code
-            code += f"{indent_str}{return_type} {func_name}({params_str}) {{\n"
+            generics = self.generic_parameter_list(func.generics)
+            code += (
+                f"{indent_str}{generics}{return_type} {func_name}({params_str}) {{\n"
+            )
             code += pattern_binding_code
             code += body_code
             code += f"{indent_str}}}\n\n"
         finally:
             self.current_function_return_type = previous_return_type
+            self.current_impl_type = previous_impl_type
             self.current_closure_helpers = previous_helpers
             self.local_binding_name_scopes.pop()
+            self.block_local_names.pop()
             self.pop_name_alias_scope()
             self.pop_local_callable_scope()
             self.pop_value_type_scope()
@@ -204,6 +223,10 @@ class RustDeclarationMixin:
         """Render a Rust shader attribute as a named CrossGL stage entry."""
         local_binding_names = self.collect_simple_local_binding_names(func.body)
         self.reset_entry_resource_declarations()
+        self.in_ray_stage = shader_type in RAY_STAGES
+        self.current_stage_modes = self.stage_execution_modes(
+            func.attributes, shader_type
+        )
         params_str, param_types, name_aliases = self.prepare_function_parameters(
             func.params,
             extra_forbidden=local_binding_names,
@@ -230,7 +253,9 @@ class RustDeclarationMixin:
         self.push_local_callable_scope()
         self.push_name_alias_scope(name_aliases)
         self.local_binding_name_scopes.append(local_binding_names)
+        self.block_local_names.append(set())
         try:
+            self.expect_body_types(func.body, func.return_type)
             body_code = self.generate_function_body(
                 func.body,
                 indent=3,
@@ -242,13 +267,16 @@ class RustDeclarationMixin:
                 3,
             )
             helper_code = "".join(self.current_closure_helpers)
+            prologue = self.primitive_stage_prologue(body_code)
         finally:
             self.current_function_return_type = previous_return_type
             self.current_closure_helpers = previous_helpers
             self.local_binding_name_scopes.pop()
+            self.block_local_names.pop()
             self.pop_name_alias_scope()
             self.pop_local_callable_scope()
             self.pop_value_type_scope()
+            self.in_ray_stage = False
             self.reset_entry_resource_declarations()
 
         code = helper_code
@@ -257,7 +285,8 @@ class RustDeclarationMixin:
         for mode_line in self.stage_execution_mode_lines(func, shader_type):
             code += f"        {mode_line}\n"
         code += "".join(f"        {line}\n" for line in stage_declarations)
-        code += f"        {return_type} main({params_str}){numthreads_suffix} {{\n"
+        code += f"        {self.entry_attributes}{return_type} main({params_str}){numthreads_suffix} {{\n"
+        code += "".join(f"            {line}\n" for line in prologue)
         code += pattern_binding_code
         code += body_code
         code += "        }\n"
@@ -327,12 +356,13 @@ class RustDeclarationMixin:
         indent=1,
         loop_contexts=None,
         allow_implicit_final_return=False,
+        shares_block_scope=False,
     ):
         code = ""
         indent_str = "    " * indent
         body = body or []
         loop_contexts = loop_contexts or []
-        scoped_aliases = self.local_aliasing_enabled()
+        scoped_aliases = self.local_aliasing_enabled() and not shares_block_scope
         if scoped_aliases:
             self.push_name_alias_scope()
         pushed_callable_scope = False
@@ -365,18 +395,29 @@ class RustDeclarationMixin:
                 elif isinstance(stmt, UseNode):
                     code += f"{indent_str}// use {stmt.path}\n"
                 elif isinstance(stmt, LetNode):
+                    if stmt.vtype is None and (
+                        stmt.value is None or self.is_untyped_variant(stmt.value)
+                    ):
+                        stmt.vtype = self.infer_deferred_local_type(
+                            stmt.name, body[index + 1 :]
+                        )
+                    if stmt.vtype is None:
+                        stmt.vtype = self.infer_literal_local_type(
+                            stmt,
+                            body[index + 1 :],
+                            (
+                                self.current_function_return_type
+                                if allow_implicit_final_return
+                                else None
+                            ),
+                        )
                     code += self.generate_let_statement(stmt, indent, loop_contexts)
                 elif isinstance(stmt, AssignmentNode):
                     code += self.generate_assignment_statement(
                         stmt, indent, loop_contexts
                     )
                 elif isinstance(stmt, ReturnNode):
-                    option_value = self.generate_option_unwrap_return_expression(
-                        stmt.value
-                    )
-                    if option_value is not None:
-                        code += f"{indent_str}return {option_value};\n"
-                    elif isinstance(stmt.value, LoopNode):
+                    if isinstance(stmt.value, LoopNode):
                         code += self.generate_loop_expression_return(
                             stmt.value, indent, loop_contexts
                         )
@@ -515,6 +556,7 @@ class RustDeclarationMixin:
     def generate_const_statement(self, node, indent):
         indent_str = "    " * indent
         declarator = self.format_typed_declarator(node.vtype, node.name)
+        self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
         return f"{indent_str}const {declarator} = {value};\n"
 
@@ -522,6 +564,7 @@ class RustDeclarationMixin:
         indent_str = "    " * indent
         mutability = "mut " if node.is_mutable else ""
         declarator = self.format_typed_declarator(node.vtype, node.name)
+        self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
         return f"{indent_str}static {mutability}{declarator} = {value};\n"
 
@@ -529,6 +572,12 @@ class RustDeclarationMixin:
         indent_str = "    " * indent
         type_str = ""
 
+        if stmt.vtype is None:
+            # The targets differ in what they call these methods, so the local names the type of their result.
+            stmt.vtype = self.infer_ray_query_value_type(stmt.value)
+            self.settle_variant_type(stmt.value)
+        else:
+            self.expect_type(stmt.value, stmt.vtype)
         if getattr(stmt, "else_body", None) is not None:
             return self.generate_let_else_statement(stmt, indent, loop_contexts)
 
@@ -605,6 +654,7 @@ class RustDeclarationMixin:
                 inferred_declarator = self.inferred_array_declarator(
                     inferred_type,
                     target_name,
+                    stmt.value,
                 )
                 if inferred_declarator is not None:
                     return (
@@ -644,6 +694,7 @@ class RustDeclarationMixin:
                 inferred_declarator = self.inferred_array_declarator(
                     inferred_type,
                     target_name,
+                    stmt.value,
                 )
                 if inferred_declarator is not None:
                     return f"{indent_str}{inferred_declarator} = {value_str};\n"
@@ -654,7 +705,7 @@ class RustDeclarationMixin:
                 self.add_value_type(target_name, stmt.vtype)
                 type_str = self.format_typed_declarator(stmt.vtype, target_name)
                 return f"{indent_str}{type_str};\n"
-            return f"{indent_str}{target_name};\n"
+            return f"{indent_str}auto {target_name};\n"
 
     def generate_macro_pattern_let_statement(self, stmt, indent, loop_contexts=None):
         binding_name = self.size_macro_pattern_binding(stmt.name)
@@ -699,15 +750,12 @@ class RustDeclarationMixin:
             indent,
             loop_contexts,
         )
+        if not self.binds_alternatives(stmt.name):
+            return code + self.generate_let_else_test(
+                stmt, subject, indent, loop_contexts
+            )
         binding_names = self.collect_pattern_binding_names(stmt.name)
-        code += self.generate_let_else_binding_declarations(
-            stmt,
-            binding_names,
-            indent,
-        )
-
         matched_flag = self.next_match_chain_flag_name()
-        code += f"{indent_str}bool {matched_flag} = false;\n"
 
         def success(success_indent):
             success_indent_str = "    " * success_indent
@@ -719,11 +767,15 @@ class RustDeclarationMixin:
             indent + 1,
             success,
         )
+        declarations = self.declare_rewritten_bindings(
+            match_code, stmt, binding_names, indent
+        )
         match_code = self.rewrite_pattern_binding_declarations_as_assignments(
             match_code,
             binding_names,
         )
-
+        code += declarations
+        code += f"{indent_str}bool {matched_flag} = false;\n"
         code += f"{indent_str}if (!{matched_flag}) {{\n"
         code += match_code
         code += f"{indent_str}}}\n"
@@ -736,6 +788,27 @@ class RustDeclarationMixin:
         code += f"{indent_str}}}\n"
         return code
 
+    def generate_let_else_test(self, stmt, subject, indent, loop_contexts=None):
+        """The ``else`` body, which leaves the block, where the pattern does not match, and then the bindings."""
+        indent_str = "    " * indent
+        condition = self.generate_match_pattern_condition(subject, stmt.name)
+        code = ""
+        if condition is not None:
+            code += f"{indent_str}if (!({condition})) {{\n"
+            code += self.generate_scoped_function_body(
+                stmt.else_body, indent + 1, loop_contexts
+            )
+            code += f"{indent_str}}}\n"
+        return code + self.generate_match_pattern_bindings(subject, stmt.name, indent)
+
+    def binds_alternatives(self, pattern):
+        """Whether ``pattern`` has an or-pattern that binds names, which each alternative reads from its own place."""
+        return any(
+            isinstance(node, MatchOrPatternNode)
+            and self.collect_pattern_binding_names(node)
+            for node, _inside_loop in walk_nodes(pattern)
+        )
+
     def generate_let_else_subject(self, expression, indent, loop_contexts=None):
         indent_str = "    " * indent
         subject, code = self.generate_match_subject(
@@ -746,7 +819,11 @@ class RustDeclarationMixin:
 
         if isinstance(subject, str) and not code:
             subject_name = self.next_match_subject_name()
-            code += f"{indent_str}auto {subject_name} = {subject};\n"
+            subject_type = self.infer_value_type(expression)
+            if subject_type:
+                self.add_value_type(subject_name, subject_type)
+            declarator = self.result_declarator(subject_type, subject_name)
+            code += f"{indent_str}{declarator} = {subject};\n"
             subject = subject_name
 
         return subject, code
@@ -769,9 +846,24 @@ class RustDeclarationMixin:
 
         return code
 
+    def declare_rewritten_bindings(self, code, stmt, binding_names, indent):
+        """Declarations of ``binding_names`` with the types that the declarations in ``code`` give them."""
+        declarations = ""
+        for name in binding_names:
+            types = set(
+                re.findall(rf"(?m)^\s*(\w+(?:\[\w*\])*) {re.escape(name)} =(?!=)", code)
+            )
+            if len(types) == 1 and types != {"auto"} and stmt.vtype is None:
+                declarations += f"{'    ' * indent}{types.pop()} {name};\n"
+            else:
+                declarations += self.generate_let_else_binding_declarations(
+                    stmt, [name], indent
+                )
+        return declarations
+
     def rewrite_pattern_binding_declarations_as_assignments(self, code, binding_names):
         for name in sorted(binding_names, key=len, reverse=True):
-            pattern = rf"(?m)^(\s*)auto {re.escape(name)} ="
+            pattern = rf"(?m)^(\s*)\w+(?:\[\w*\])* {re.escape(name)} =(?!=)"
             code = re.sub(pattern, rf"\1{name} =", code)
         return code
 
@@ -845,24 +937,25 @@ class RustDeclarationMixin:
             indent,
             loop_contexts,
         )
+        if not self.binds_alternatives(stmt.name):
+            return code + self.generate_match_pattern_bindings(
+                subject, stmt.name, indent
+            )
         binding_names = self.collect_pattern_binding_names(stmt.name)
-        code += self.generate_let_else_binding_declarations(
-            stmt,
-            binding_names,
-            indent,
-        )
-
         match_code = self.generate_nested_pattern_match(
             subject,
             stmt.name,
             indent,
             lambda success_indent: "",
         )
+        declarations = self.declare_rewritten_bindings(
+            match_code, stmt, binding_names, indent
+        )
         match_code = self.rewrite_pattern_binding_declarations_as_assignments(
             match_code,
             binding_names,
         )
-        return code + match_code
+        return code + declarations + match_code
 
     def is_discard_pattern(self, pattern):
         return pattern == "_"
@@ -900,16 +993,19 @@ class RustDeclarationMixin:
     def generate_tuple_pattern_expression_let(self, stmt, indent, loop_contexts=None):
         indent_str = "    " * indent
         subject_name = self.next_match_tuple_name()
-        code = f"{indent_str}auto {subject_name};\n"
+        subject_type = stmt.vtype or self.infer_value_type(stmt.value)
+        code = f"{indent_str}{self.result_declarator(subject_type, subject_name)};\n"
         code += self.generate_expression_result(
             stmt.value,
             indent,
             subject_name,
             loop_contexts,
         )
+        if subject_type:
+            self.add_value_type(subject_name, subject_type)
 
         type_elements = self.get_tuple_pattern_type_elements(
-            stmt.vtype,
+            subject_type,
             len(stmt.name.elements),
         )
 
@@ -966,10 +1062,29 @@ class RustDeclarationMixin:
                     loop_contexts,
                     type_elements,
                 )
+            type_elements = self.tuple_type_elements(type_name)
+            if (
+                isinstance(value, str)
+                and type_elements is not None
+                and len(type_elements) == len(pattern.elements)
+            ):
+                return "".join(
+                    self.generate_pattern_binding(
+                        element,
+                        f"{value}.{self.tuple_field_member_name(index)}",
+                        indent,
+                        loop_contexts,
+                        element_type,
+                    )
+                    for index, (element, element_type) in enumerate(
+                        zip(pattern.elements, type_elements)
+                    )
+                )
             return self.generate_discarded_expression(value, indent, loop_contexts)
 
         if isinstance(pattern, str):
             if type_name:
+                self.add_value_type(pattern, type_name)
                 return self.generate_typed_pattern_binding(
                     pattern,
                     value,
@@ -1007,10 +1122,20 @@ class RustDeclarationMixin:
             )
             return code
 
-        return f"{indent_str}auto {name} = {self.generate_expression(value)};\n"
+        text = self.generate_expression(value)
+        inferred_type = self.infer_value_type(value)
+        declarator = f"auto {name}"
+        if inferred_type:
+            self.add_value_type(name, inferred_type)
+            declarator = (
+                self.inferred_array_declarator(inferred_type, name, value) or declarator
+            )
+        return f"{indent_str}{declarator} = {text};\n"
 
     def get_tuple_pattern_type_elements(self, type_name, expected_count):
-        elements = self.split_tuple_type(type_name)
+        elements = self.tuple_type_elements(type_name) or self.split_tuple_type(
+            type_name
+        )
         if elements is None or len(elements) != expected_count:
             return None
         return elements
@@ -1068,6 +1193,12 @@ class RustDeclarationMixin:
     def generate_assignment_statement(self, stmt, indent, loop_contexts=None):
         indent_str = "    " * indent
 
+        if stmt.operator == "=":
+            if isinstance(stmt.left, TupleNode):
+                return self.generate_tuple_assignment(stmt, indent, loop_contexts)
+            self.expect_type(stmt.right, self.infer_value_type(stmt.left))
+        elif stmt.operator not in {"<<=", ">>="}:
+            self.expect_literal_width(stmt.right, self.infer_value_type(stmt.left))
         if stmt.operator == "=" and isinstance(stmt.right, LoopNode):
             return self.generate_loop_expression_assignment(stmt, indent, loop_contexts)
         if stmt.operator == "=" and self.is_block_expression_node(stmt.right):

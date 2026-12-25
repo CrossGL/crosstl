@@ -3,25 +3,29 @@
 OpenCL C keeps C's arithmetic (OpenCL C 3.0 section 6.5): scalars of a narrower type than ``int`` promote to
 ``int`` before an operation, so the result of an 8- or 16-bit operation is converted back to its CrossGL type; a
 vector operand never converts implicitly to another vector type, so a scalar operand of another type is converted
-to the vector's element type first; and a comparison of two vectors gives integer lanes, so CrossGL's whole-value
-``==`` and ``!=`` on vectors reduce them with ``all`` and ``any``.
+to the vector's element type first; and a comparison of two vectors gives integer lanes, as CrossGL's does. Where a
+program needs one truth value, ``==`` and ``!=`` on vectors are reduced with ``all`` and ``any``.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .. import ast as A
 from ..semantics.hub_types import type_from_name
+from ..semantics.rewrite import is_pure
 from .opencl_builtins import (
     WORK_ITEM_VALUES,
     common_type,
     convert,
     lower_builtin_call,
+    mask,
     work_item_read,
 )
+from .opencl_layouts import flat_element, pack, slot_element, unpack
+from .opencl_matrices import matrix_from_name
 from .opencl_refusals import refuse
-from .opencl_types import BOOL, CLType, convert_type, spell
+from .opencl_types import BOOL, CLType, convert_type, lane, spell
 
 __all__ = ["Symbol", "OpenCLExpressionMixin"]
 
@@ -72,6 +76,9 @@ class OpenCLExpressionMixin:
             refuse(f"declaration: '{name}' is declared twice in one scope")
         self.scopes[-1][name] = symbol
 
+    def declare_symbol(self, name, text, t, space):
+        self.declare(name, Symbol(text, t, space))
+
     def lookup(self, name):
         for scope in reversed(self.scopes):
             if name in scope:
@@ -92,8 +99,17 @@ class OpenCLExpressionMixin:
             refuse(
                 "expression: an array value is only allowed as a declaration's initializer"
             )
+        if target.kind == "pointer":
+            return self.pointer_as(node, target)
+        if target.packed:
+            return pack(self.typed(node, replace(target, packed=False)), target)
+        if isinstance(node, A.ArrayLiteralNode):
+            return self._braced_value(node, target)
+        if target == BOOL:
+            return self.truth(node)
         text, source = self.expression(node)
-        if target.kind in ("struct", "array") or source.kind in ("struct", "array"):
+        composite = ("struct", "array", "matrix")
+        if target.kind in composite or source.kind in composite:
             if source != target:
                 refuse(
                     f"expression: a {source.kind} value where a {target.kind} is expected"
@@ -115,8 +131,17 @@ class OpenCLExpressionMixin:
             index = self._index(node.index_expr)
             if base_type.kind == "pointer":
                 if base_type.const:
-                    refuse("assignment: the buffer is read-only")
+                    self.reach_read_only("the buffer is read-only")
                 space = base_type.space
+            if base_type.kind == "matrix":
+                return f"{base}.c[{index}]", base_type.element, space
+            if base_type.packed:
+                scalar = base_type.scalar()
+                return (
+                    f"(({f'{space} '.lstrip()}{spell(scalar)}*)&{base})[{index}]",
+                    scalar,
+                    space,
+                )
             return f"{base}[{index}]", self._element(base_type), space
         if isinstance(node, A.MemberAccessNode):
             base, base_type, space = self.lvalue(node.object_expr)
@@ -125,6 +150,10 @@ class OpenCLExpressionMixin:
                 return f"{base}.{member}", member_type, space
             if base_type.is_vector:
                 components = self._swizzle(node.member, base_type.lanes)
+                if base_type.packed and len(components) > 1:
+                    refuse(
+                        "assignment: a swizzle of a packed vector has no address of its own"
+                    )
                 if len(set(components)) != len(components):
                     refuse(
                         "assignment: a swizzle that repeats a component is not assignable"
@@ -140,8 +169,13 @@ class OpenCLExpressionMixin:
                 )
             refuse(f"assignment: '.{node.member}' of a {base_type.kind} value")
         if isinstance(node, A.UnaryOpNode) and node.operator == "*":
-            refuse(
-                "assignment: CrossGL pointer dereference has no OpenCL C lowering yet"
+            text, t, space = self.dereference(node.operand)
+            if self.pointer_value(node.operand)[1].const:
+                self.reach_read_only("the pointer's memory is read-only")
+            return text, t, space
+        if isinstance(node, A.PointerAccessNode):
+            return self.lvalue(
+                A.MemberAccessNode(A.UnaryOpNode("*", node.pointer_expr), node.member)
             )
         refuse(f"assignment: a {type(node).__name__} is not assignable")
 
@@ -177,10 +211,13 @@ class OpenCLExpressionMixin:
         name = node.name
         symbol = self.lookup(name)
         if symbol is not None:
-            return symbol.text, symbol.type
+            return unpack(symbol.text, symbol.type)
         builtin = self.work_item_builtin(name)
         if builtin is not None:
             return self.work_item(builtin, None)
+        enumerator = self.enumerator(name)
+        if enumerator is not None:
+            return enumerator
         refuse(f"identifier: '{node.name}' is not declared for OpenCL C")
 
     def work_item_builtin(self, name):
@@ -200,27 +237,23 @@ class OpenCLExpressionMixin:
         op = node.operator
         left, lt = self.expression(node.left)
         right, rt = self.expression(node.right)
+        if op in _LOGICAL and lt.is_vector and lt == rt and lt.is_bool:
+            return f"({left} {_LOGICAL[op]} {right})", lt
         if op in _LOGICAL:
             return (
-                f"({self._truth(left, lt)} {_LOGICAL[op]} {self._truth(right, rt)})",
+                f"({self.truth(node.left)} {_LOGICAL[op]} {self.truth(node.right)})",
                 BOOL,
             )
+        if "matrix" in (lt.kind, rt.kind):
+            return self.matrix_binary(op, left, lt, right, rt)
+        if "pointer" in (lt.kind, rt.kind):
+            return self.pointer_arithmetic(op, left, lt, right, rt)
         if not (lt.is_value and rt.is_value):
             refuse(f"operator: {op} on {lt.kind} and {rt.kind} operands")
-        if op in _EQUALITY and (lt.is_vector or rt.is_vector):
-            t = common_type([lt, rt])
-            reduce = "all" if op == "==" else "any"
-            return (
-                f"({reduce}({convert(left, lt, t)} {op} {convert(right, rt, t)}) != 0)",
-                BOOL,
-            )
         if op in _RELATIONAL | _EQUALITY:
-            if lt.is_vector or rt.is_vector:
-                refuse(
-                    f"operator: {op} of vectors gives a bool vector, which OpenCL C lacks"
-                )
             t = common_type([lt, rt])
-            return f"({convert(left, lt, t)} {op} {convert(right, rt, t)})", BOOL
+            text = f"({convert(left, lt, t)} {op} {convert(right, rt, t)})"
+            return (mask(text, t) if t.is_vector else text), BOOL.with_lanes(t.lanes)
         if op in _SHIFTS:
             if not (lt.is_integer and rt.is_integer):
                 refuse(f"operator: {op} takes integer operands")
@@ -233,6 +266,8 @@ class OpenCLExpressionMixin:
             if t.is_bool:
                 if op not in _BITWISE:
                     refuse(f"operator: {op} on bool operands")
+                if t.is_vector:
+                    return f"({convert(left, lt, t)} {op} {convert(right, rt, t)})", t
                 return f"(({left} {op} {right}) != 0)", BOOL
             if op in _BITWISE and not t.is_integer:
                 refuse(f"operator: {op} takes integer operands")
@@ -251,6 +286,20 @@ class OpenCLExpressionMixin:
             return f"(({spell(t)}){text})"
         return text
 
+    def truth(self, node):
+        """``node`` as a scalar truth value: ``==`` and ``!=`` of whole vectors where one is needed."""
+        text, t = self.expression(node)
+        if not (t.is_vector and t.is_bool):
+            return self._truth(text, t)
+        if isinstance(node, A.UnaryOpNode) and node.operator == "!":
+            return f"(!{self.truth(node.operand)})"
+        if isinstance(node, A.BinaryOpNode) and node.operator in _LOGICAL:
+            operator = _LOGICAL[node.operator]
+            return f"({self.truth(node.left)} {operator} {self.truth(node.right)})"
+        if isinstance(node, A.BinaryOpNode) and node.operator in _EQUALITY:
+            return f"({'all' if node.operator == '==' else 'any'}({text}) != 0)"
+        return self._truth(text, t)
+
     def _truth(self, text, t):
         if t.is_bool:
             return text
@@ -262,12 +311,20 @@ class OpenCLExpressionMixin:
         op = node.operator
         if op in ("++", "--"):
             target, t, _space = self.lvalue(node.operand)
-            if not t.is_value or t.is_bool:
+            if not (t.is_value or t.kind == "pointer") or t.is_bool:
                 refuse(f"operator: {op} on a {t.kind} value")
             return (f"({target}{op})" if node.is_postfix else f"({op}{target})"), t
+        if op == "&":
+            return self.address_of(node.operand)
+        if op == "*":
+            return self.dereference(node.operand)[:2]
         text, t = self.expression(node.operand)
+        if op == "!" and t.is_vector and t.is_bool:
+            return f"(!{text})", t
         if op == "!":
             return f"(!{self._truth(text, t)})", BOOL
+        if t.kind == "matrix" and op == "-":
+            return self.matrix_negation(text, t)
         if not t.is_value or t.is_bool:
             refuse(f"operator: {op} on a {t.kind} value")
         if op == "-":
@@ -281,32 +338,56 @@ class OpenCLExpressionMixin:
         refuse(f"operator: unary {op} has no OpenCL C lowering")
 
     def _expr_TernaryOpNode(self, node):
-        condition, ct = self.expression(node.condition)
-        if not ct.is_scalar:
-            refuse("operator: ?: with a vector condition")
+        condition = self.truth(node.condition)
         true_text, tt = self.expression(node.true_expr)
         false_text, ft = self.expression(node.false_expr)
-        if tt.kind in ("struct", "array") or ft.kind in ("struct", "array"):
+        composite = ("struct", "array", "matrix")
+        if tt.kind in composite or ft.kind in composite:
             if tt != ft:
                 refuse("operator: ?: of values of different types")
-            return f"({self._truth(condition, ct)} ? {true_text} : {false_text})", tt
+            return f"({condition} ? {true_text} : {false_text})", tt
         t = common_type([tt, ft])
         return (
-            f"({self._truth(condition, ct)} ? {convert(true_text, tt, t)} : {convert(false_text, ft, t)})",
+            f"({condition} ? {convert(true_text, tt, t)} : {convert(false_text, ft, t)})",
             t,
         )
 
     def _expr_AssignmentNode(self, node):
-        target, t, _space = self.lvalue(node.target)
+        text, t = self.assignment(node)
+        if t == BOOL and self._is_vector_lane(node.target):
+            text = f"({text} != 0)"
+        return text, t
+
+    def assignment(self, node):
+        """The text of an assignment, whose value a component of a ``bvec`` leaves as -1 or 0, and its type."""
         op = node.operator
+        rewritten = self._packed_swizzle_assignment(node)
+        if rewritten is not None:
+            return rewritten
+        target, t, _space = self.lvalue(node.target)
         if t.kind == "array":
             refuse("assignment: OpenCL C arrays are not assignable")
+        if op == "=" and t == BOOL and self._is_vector_lane(node.target):
+            return f"({target} = ({self.typed(node.value, t)} ? -1 : 0))", t
         if op == "=":
             return f"({target} = {self.typed(node.value, t)})", t
         binary = op[:-1]
         if binary not in _ARITHMETIC | _BITWISE | _SHIFTS:
             refuse(f"assignment: {op} has no OpenCL C lowering")
         text, vt = self.expression(node.value)
+        if (
+            t.packed
+            or "matrix" in (t.kind, vt.kind)
+            or (t.is_integer and vt.is_float and binary in _ARITHMETIC)
+        ):
+            return self._recomputed(node, binary, target, t)
+        if t.kind == "pointer" and binary in ("+", "-") and vt.is_integer:
+            return f"({target} {op} {text})", t
+        if t == BOOL and vt.is_value and binary in _BITWISE:
+            value, _t = self._expr_BinaryOpNode(
+                A.BinaryOpNode(node.target, binary, node.value)
+            )
+            return f"({target} = {value})", t
         if not (t.is_value and vt.is_value) or t.is_bool:
             refuse(f"assignment: {op} on a {t.kind} value")
         if binary == "%" and t.is_float:
@@ -315,6 +396,63 @@ class OpenCLExpressionMixin:
         if t.is_vector and vt.is_vector and vt.lanes != t.lanes:
             refuse(f"assignment: {op} of vectors of different sizes")
         return f"({target} {op} {operand})", t
+
+    def _recomputed(self, node, binary, target, t):
+        """``a op= b`` as ``a = a op b``, for a value that C has no compound assignment of."""
+        if not is_pure(node.target):
+            refuse(
+                f"assignment: the target of {node.operator} has side effects and is read twice"
+            )
+        text, result = self._expr_BinaryOpNode(
+            A.BinaryOpNode(node.target, binary, node.value)
+        )
+        plain = replace(t, packed=False)
+        if result != plain:
+            text = self.converted(text, result, plain)
+        return f"({target} = {pack(text, t) if t.packed else text})", t
+
+    def _packed_swizzle_assignment(self, node):
+        """``s.a.xy = v`` of a packed vector: the whole vector is read, changed and written back."""
+        target = node.target
+        if not isinstance(target, A.MemberAccessNode):
+            return None
+        if not isinstance(target.object_expr, A.MemberAccessNode):
+            return None
+        whole, t = self.stored_member(target.object_expr)
+        if not t.packed or len(target.member) == 1:
+            return None
+        if not is_pure(target.object_expr):
+            refuse(
+                "assignment: the packed vector is read and written, with side effects"
+            )
+        copy = self.temporary(target, "vector", replace(t, packed=False))
+        self.push_scope()
+        self.declare_symbol("cgl_vector", copy, replace(t, packed=False), "")
+        changed, result = self.assignment(
+            A.AssignmentNode(
+                A.MemberAccessNode(A.IdentifierNode("cgl_vector"), target.member),
+                node.value,
+                node.operator,
+            )
+        )
+        self.pop_scope()
+        written = self.lvalue(target.object_expr)[0]
+        value = self.expression(target.object_expr)[0]
+        return (
+            f"({copy} = {value}, {changed}, {written} = {pack(copy, t)}, {copy}.{target.member})",
+            result,
+        )
+
+    def converted(self, text, source, target):
+        return convert(text, source, target)
+
+    def _is_vector_lane(self, node):
+        """Whether the assignable ``node`` is one component of a vector."""
+        if isinstance(node, A.MemberAccessNode):
+            return self.lvalue(node.object_expr)[1].is_vector
+        if isinstance(node, A.ArrayAccessNode):
+            return self.lvalue(node.array_expr)[1].is_vector
+        return False
 
     def _expr_CastNode(self, node):
         target = convert_type(node.target_type, self.structs, self.constant_values)
@@ -339,16 +477,20 @@ class OpenCLExpressionMixin:
             and self.work_item_builtin(base_node.name) is not None
         ):
             return self.work_item(self.work_item_builtin(base_node.name), node.member)
+        text, t = self.stored_member(node)
+        if t is not None:
+            return unpack(text, t)
+        text, t = self.stored_member(base_node)
+        if t is not None and t.packed:
+            components = self._swizzle(node.member, t.lanes)
+            if len(components) == 1:
+                return f"{text}.{components}", t.scalar()
         text, t = self.expression(base_node)
-        if t.kind == "struct":
-            member, member_type = self.struct_member(t.name, node.member)
-            return f"{text}.{member}", member_type
         if t.is_vector:
             components = self._swizzle(node.member, t.lanes)
-            result = (
-                t.with_lanes(len(components)) if len(components) > 1 else t.scalar()
-            )
-            return f"{text}.{components}", result
+            if len(components) == 1:
+                return lane(text, components, t)
+            return f"{text}.{components}", t.with_lanes(len(components))
         if t.is_scalar:
             components = self._swizzle(node.member, 1)
             if len(components) == 1:
@@ -358,8 +500,34 @@ class OpenCLExpressionMixin:
             )
         refuse(f"member: '.{node.member}' of a {t.kind} value")
 
+    def stored_member(self, node):
+        """A structure member as the structure stores it, and its type; the type is None for another expression."""
+        if isinstance(node, A.IdentifierNode):
+            symbol = self.lookup(node.name)
+            if symbol is not None and (symbol.type.packed or symbol.type.flat):
+                return symbol.text, symbol.type
+        if not isinstance(node, A.MemberAccessNode) or (
+            isinstance(node.object_expr, A.IdentifierNode)
+            and self.lookup(node.object_expr.name) is None
+        ):
+            return None, None
+        text, t = self.expression(node.object_expr)
+        if t.kind != "struct":
+            return None, None
+        member, member_type = self.struct_member(t.name, node.member)
+        return f"{text}.{member}", member_type
+
+    def _expr_PointerAccessNode(self, node):
+        return self._expr_MemberAccessNode(
+            A.MemberAccessNode(A.UnaryOpNode("*", node.pointer_expr), node.member)
+        )
+
+    def _expr_CommaExpressionNode(self, node):
+        rendered = [self.expression(item) for item in node.expressions]
+        return f"({', '.join(text for text, _ in rendered)})", rendered[-1][1]
+
     def _element(self, t):
-        if t.kind in ("array", "pointer"):
+        if t.kind in ("array", "pointer", "matrix"):
             return t.element
         if t.is_vector:
             return t.scalar()
@@ -385,13 +553,26 @@ class OpenCLExpressionMixin:
                 and constant in (0, 1, 2)
             ):
                 return self.work_item(builtin, "xyz"[constant])
-        base, t = self.expression(base_node)
+        base, t = self.stored_member(base_node)
+        if t is None or not t.flat:
+            base, t = self.expression(base_node)
+        if t.flat:
+            return unpack(*flat_element(base, self._index(index_node), t))
+        if t.kind == "matrix":
+            return f"{base}.c[{self._index(index_node)}]", t.element
+        if t.slots:
+            text = slot_element(f"{base}[{self._index(index_node)}]", t.element)
+            return unpack(text, t.element)
+        if t.kind == "array" and t.element.is_value:
+            return unpack(f"{base}[{self._index(index_node)}]", t.element)
         if t.is_vector:
             constant = self.constant_int(index_node)
             if constant is not None:
                 if not 0 <= constant < t.lanes:
                     refuse(f"index: lane {constant} of a {t.lanes}-lane vector")
-                return f"{base}.s{constant}", t.scalar()
+                return lane(base, f"s{constant}", t)
+        if t.is_vector and t.is_bool:
+            return f"({base}[{self._index(index_node)}] != 0)", BOOL
         return f"{base}[{self._index(index_node)}]", self._element(t)
 
     def _expr_WaveOpNode(self, node):
@@ -406,9 +587,18 @@ class OpenCLExpressionMixin:
         if getattr(node, "generic_args", None):
             refuse(f"function: the generic call {name} has no OpenCL C lowering")
         if name in self.functions:
-            return self.user_call(name, arguments)
+            return self.user_call(name, arguments, node)
         if name in self.structs:
             return self._struct_constructor(name, arguments)
+        matrix = matrix_from_name(name)
+        if matrix is not None:
+            return self.matrix_constructor(matrix, arguments)
+        read = self.image_call(name, arguments)
+        if read is not None:
+            return read
+        computed = self.matrix_call(name, arguments)
+        if computed is not None:
+            return computed
         constructed = type_from_name(name)
         if constructed is not None:
             return self._value_constructor(CLType("value", constructed), arguments)
@@ -421,10 +611,15 @@ class OpenCLExpressionMixin:
 
     def _expr_ConstructorNode(self, node):
         t = convert_type(node.constructor_type, self.structs, self.constant_values)
-        if getattr(node, "named_arguments", None):
-            refuse("constructor: named constructor arguments have no OpenCL C lowering")
+        named = getattr(node, "named_arguments", None)
+        if named:
+            if t.kind != "struct" or node.arguments:
+                refuse("constructor: only a structure's members can be named")
+            return self._named_struct_constructor(t.name, named)
         if t.kind == "struct":
             return self._struct_constructor(t.name, list(node.arguments or []))
+        if t.kind == "matrix":
+            return self.matrix_constructor(t, list(node.arguments or []))
         if t.is_value:
             return self._value_constructor(t, list(node.arguments or []))
         refuse(
@@ -435,14 +630,14 @@ class OpenCLExpressionMixin:
         if t.is_vector:
             spell(t)
         if not arguments:
-            refuse(f"constructor: {spell(t)}() without arguments")
+            return f"(({spell(t)})(0))", t
         rendered = [self.expression(argument) for argument in arguments]
         if t.is_scalar:
             if len(rendered) != 1:
                 refuse(f"constructor: {spell(t)} takes one argument")
             text, source = rendered[0]
             if source.is_vector:
-                text, source = f"{text}.x", source.scalar()
+                text, source = lane(text, "x", source)
             return convert(text, source, t), t
         if len(rendered) == 1 and rendered[0][1].is_scalar:
             text, source = rendered[0]
@@ -458,25 +653,71 @@ class OpenCLExpressionMixin:
             if source.lanes > take and position != len(rendered) - 1:
                 refuse(f"constructor: an argument of {spell(t)} is only partly used")
             if source.is_vector and take < source.lanes:
-                text = f"{text}.{'xyzw'[:take]}" if take > 1 else f"{text}.x"
-                source = source.with_lanes(take) if take > 1 else source.scalar()
+                if take > 1:
+                    text = f"{text}.{'xyzw'[:take]}"
+                    source = source.with_lanes(take)
+                else:
+                    text, source = lane(text, "x", source)
             target = element if source.is_scalar else element.with_lanes(source.lanes)
-            parts.append(convert(text, source, target))
+            text = convert(text, source, target)
+            parts.append(f"({text} ? -1 : 0)" if target == BOOL else text)
             filled += take
         if filled != t.lanes:
             refuse(f"constructor: {spell(t)} needs {t.lanes} components, got {filled}")
         self.note_type(t)
         return f"(({spell(t)})({', '.join(parts)}))", t
 
-    def _struct_constructor(self, name, arguments):
+    def _braced_value(self, node, target):
+        """``{a, b}`` where a value of type ``target`` is expected."""
+        elements = list(node.elements or [])
+        if target.kind == "struct":
+            return self._struct_constructor(target.name, elements, partial=True)[0]
+        if target.kind == "matrix":
+            return self.matrix_constructor(target, elements)[0]
+        if target.is_vector or not elements:
+            return self._value_constructor(target, elements)[0]
+        if target.is_scalar and len(elements) == 1:
+            return self.typed(elements[0], target)
+        refuse(f"expression: a list of {len(elements)} values for a {target.kind}")
+
+    def _struct_constructor(self, name, arguments, partial=False):
+        """A C99 compound literal; the members after the last value given are zero (section 6.7.8)."""
         members = self.struct_members(name)
-        if len(arguments) != len(members):
+        if not arguments:
+            return f"(({self.struct_name(name)}){{0}})", CLType("struct", name=name)
+        if len(arguments) > len(members) or not (
+            partial or len(arguments) == len(members)
+        ):
             refuse(
                 f"constructor: {name} has {len(members)} members, not {len(arguments)}"
             )
         values = [
-            self.typed(argument, t) for argument, (_, t) in zip(arguments, members)
+            self.initializer(argument, t)
+            for argument, (_, t) in zip(arguments, members)
         ]
+        if name in self.placed_structs:
+            # Padding members take no value.
+            values = [f".{cl} = {text}" for (cl, _), text in zip(members, values)]
+        return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
+            "struct", name=name
+        )
+
+    def _named_struct_constructor(self, name, named):
+        """A C99 compound literal with designators; members without a value are zero (section 6.7.8)."""
+        values = []
+        for source_name, value in named.items():
+            member, t = self.struct_member(name, source_name)
+            values.append(f".{member} = {self.typed(value, t)}")
+        return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
+            "struct", name=name
+        )
+
+    def _named_struct_constructor(self, name, named):
+        """A C99 compound literal with designators; members without a value are zero (section 6.7.8)."""
+        values = []
+        for source_name, value in named.items():
+            member, t = self.struct_member(name, source_name)
+            values.append(f".{member} = {self.typed(value, t)}")
         return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
             "struct", name=name
         )

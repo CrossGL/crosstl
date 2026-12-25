@@ -7,6 +7,7 @@ from ..ast import (
     MemberAccessNode,
     UnaryOpNode,
 )
+from ..semantics.hub_types import call_name
 from .enum_utils import (
     generate_enum_constructor_call,
 )
@@ -17,27 +18,60 @@ from .generic_function_utils import (
     generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
+from .image_access_contracts import TEXTURE_COMPARE_INTRINSIC_NAMES
 from .slang_binary64_math import slang_binary64_math_refusal
 from .slang_buffer_lengths import (
     slang_glsl_buffer_block_length,
     slang_structured_buffer_length,
 )
 from .slang_buffer_out_arguments import slang_buffer_out_argument_refusal
+from .slang_byte_address_words import slang_byte_address_atomic_call
 from .slang_core_functions import generate_slang_core_function_call
+from .slang_device_memory import slang_device_memory_call
+from .slang_frexp_modf import generate_slang_frexp_modf_call
 from .slang_shader_clocks import generate_slang_shader_clock_call
+from .slang_texture_residency import (
+    slang_texture_lod_clamp_call,
+    slang_texture_residency_call,
+    slang_texture_resident_call,
+)
 from .slang_value_calls import (
     generate_slang_double_word_call,
     generate_slang_sincos_call,
+    slang_array_constructor_type,
     slang_empty_value_constructor,
 )
 from .slang_value_resizes import slang_resize_constructor
 from .slang_wave_shuffles import (
     as_type_target,
 )
+from .texture_lod_clamp import is_texture_lod_clamp_operation
+from .texture_residency import TEXTURE_RESIDENCY_OPERATION, TEXTURE_RESIDENT_OPERATION
 
 
 class SlangCallExpressionMixin:
     """Function-call member of ``SlangCodeGen.generate_expression``."""
+
+    def slang_matrix_select_value_has_side_effects(self, value):
+        """Whether lowering ``value`` to a conditional arm could skip an effect.
+
+        Every call counts as side-effecting except a call to a user function
+        with no side effects; its arguments are still walked, so a side effect
+        nested inside them still refuses.
+        """
+        pure_user_functions = getattr(self, "pure_user_function_names", frozenset())
+        return any(
+            (
+                isinstance(item, FunctionCallNode)
+                and call_name(item) not in pure_user_functions
+            )
+            or isinstance(item, AssignmentNode)
+            or (
+                isinstance(item, UnaryOpNode)
+                and str(getattr(item, "op", "")) in {"++", "--"}
+            )
+            for item in self.walk_ast(value)
+        )
 
     def generate_slang_function_call_expression(
         self,
@@ -64,6 +98,9 @@ class SlangCallExpressionMixin:
             return self.generate_slang_ray_tracing_call_expression(operation, args)
         bit_cast_type = as_type_target(getattr(func_expr, "name", func_expr))
         call_arguments = getattr(node, "arguments", getattr(node, "args", [])) or []
+        device_memory = slang_device_memory_call(self, clock_name, call_arguments)
+        if device_memory is not None:
+            return device_memory
         if bit_cast_type is not None and len(call_arguments) == 1:
             return (
                 f"bit_cast<{self.convert_type(bit_cast_type)}>"
@@ -103,14 +140,7 @@ class SlangCallExpressionMixin:
                     self.generate_expression(false_value),
                 )
             if any(
-                any(
-                    isinstance(item, (FunctionCallNode, AssignmentNode))
-                    or (
-                        isinstance(item, UnaryOpNode)
-                        and str(getattr(item, "op", "")) in {"++", "--"}
-                    )
-                    for item in self.walk_ast(value)
-                )
+                self.slang_matrix_select_value_has_side_effects(value)
                 for value in (false_value, true_value)
             ):
                 return self.refuse_lowering(
@@ -152,6 +182,24 @@ class SlangCallExpressionMixin:
             )
             if glsl_block_atomic_call is not None:
                 return glsl_block_atomic_call
+            byte_address_atomic = slang_byte_address_atomic_call(
+                self, callee, node.args
+            )
+            if byte_address_atomic is not None:
+                return byte_address_atomic
+            if (
+                callee in TEXTURE_COMPARE_INTRINSIC_NAMES
+                and self.current_expression_expected_type is not None
+                and node is not self.slang_expected_value_node
+            ):
+                # An operand of a larger expression is one number, whatever the expression's type is.
+                return self.generate_expression_without_expected(node)
+            if is_texture_lod_clamp_operation(callee):
+                return slang_texture_lod_clamp_call(self, callee, node.args, node)
+            if callee == TEXTURE_RESIDENCY_OPERATION:
+                return slang_texture_residency_call(self, node.args, node)
+            if callee == TEXTURE_RESIDENT_OPERATION:
+                return slang_texture_resident_call(self, node.args, node)
             resource_call = self.generate_resource_call(
                 callee,
                 node.args,
@@ -296,9 +344,13 @@ class SlangCallExpressionMixin:
             core_call = generate_slang_core_function_call(self, callee, node.args)
             if core_call is not None:
                 return core_call
+            converted = generate_slang_frexp_modf_call(self, callee, node.args)
+            if converted is not None:
+                return converted
             callee = self.slang_callee_name(callee)
             if not node.args:
                 zero_value = slang_empty_value_constructor(callee)
                 if zero_value is not None:
                     return zero_value
+            callee = slang_array_constructor_type(callee)
         return f"{callee}({args})"

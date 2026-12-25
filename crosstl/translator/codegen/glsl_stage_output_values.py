@@ -2,7 +2,9 @@
 
 GLSL has no output structure for vertex and fragment entry points: each member of the CrossGL entry's return
 structure becomes its own ``out`` variable or built-in, and a local of that structure type is not declared at all,
-its member accesses naming those outputs instead. A value given to the whole local, ``VSOutput o = VSOutput(...)``
+its member accesses naming those outputs instead. A local that the entry also uses as a whole, as in ``fill(o)`` or
+``o = make(p)``, and one of several such locals stay ordinary structures, whose members are copied to the outputs where
+the entry returns (:func:`splittable_stage_output_locals`). A value given to the whole local, ``VSOutput o = VSOutput(...)``
 or ``o = VSOutput(...)``, must therefore be stored member by member. Generators used to drop the declaration's
 initializer, so outputs the source wrote through the constructor were left undefined.
 
@@ -14,7 +16,13 @@ constructor of the output structure.
 
 from __future__ import annotations
 
-from ..ast import AssignmentNode, IdentifierNode
+from ..ast import (
+    AssignmentNode,
+    IdentifierNode,
+    MemberAccessNode,
+    ReturnNode,
+    VariableNode,
+)
 from ..refusals import OpenGLRefusal
 from .glsl_stage_builtin_members import note_builtin_store
 
@@ -24,6 +32,7 @@ __all__ = [
     "refuse_unwritten_entry_return",
     "render_flattened_stage_output_store",
     "render_stage_struct_value_return",
+    "stage_outputs_used_whole",
 ]
 
 
@@ -164,6 +173,59 @@ def render_stage_struct_value_return(codegen, value, indent):
     return code
 
 
+def stage_outputs_used_whole(codegen, function, type_name, names):
+    """The locals in ``names``, of the output structure ``type_name``, that ``function`` needs as real variables.
+
+    A local whose members alone are read and written needs no variable, because its members are the outputs. One
+    passed to a function, copied, or given a value other than a constructor stays a structure, and returning it
+    copies its members to the outputs (:func:`render_stage_struct_value_return`). So do two locals of the type:
+    only one of them is returned, and both would write the same outputs.
+    """
+    names = set(names)
+    if len(names) > 1:
+        return names
+    struct = codegen.structs_by_name.get(type_name)
+    members = list(getattr(struct, "members", None) or [])
+    member_uses = set()
+    stores = []
+    for node in codegen.walk_ast(function.body):
+        if isinstance(node, MemberAccessNode):
+            member_uses.add(id(node.object))
+        elif isinstance(node, ReturnNode):
+            member_uses.add(id(node.value))
+        elif isinstance(node, AssignmentNode) and node.operator == "=":
+            if getattr(node.target, "name", None) in names:
+                member_uses.add(id(node.target))
+                stores.append((node.target.name, node.value))
+        elif isinstance(node, VariableNode) and node.name in names:
+            if node.initial_value is not None:
+                stores.append((node.name, node.initial_value))
+    whole = {
+        node.name
+        for node in codegen.walk_ast(function.body)
+        if isinstance(node, IdentifierNode)
+        and node.name in names
+        and id(node) not in member_uses
+    }
+    previous = codegen.current_stage_return_type
+    codegen.current_stage_return_type = type_name
+    try:
+        for name, value in stores:
+            reads = {
+                node.name
+                for node in codegen.walk_ast(value)
+                if isinstance(node, IdentifierNode)
+            }
+            if (
+                codegen.stage_struct_constructor_field_values(value, members) is None
+                or reads & names
+            ):
+                whole.add(name)
+    finally:
+        codegen.current_stage_return_type = previous
+    return whole
+
+
 def refuse_unwritten_entry_return(codegen, value):
     """Refuse a value a stage entry returns when no GLSL output receives it.
 
@@ -181,6 +243,13 @@ def refuse_unwritten_entry_return(codegen, value):
     raise OpenGLRefusal(
         f"OpenGL {stage} entry point returns '{return_type}'{where}, and GLSL has no "
         f"stage output that receives the value"
+    )
+
+
+def _names_local(codegen, expression, name):
+    return any(
+        isinstance(node, IdentifierNode) and node.name == name
+        for node in codegen.walk_ast(expression)
     )
 
 

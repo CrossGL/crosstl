@@ -1,0 +1,46 @@
+"""Built-in values and constructs a program may not use as written, before their bodies are rewritten."""
+
+from __future__ import annotations
+
+from ..adaptive_literals import type_adaptive_literals
+from ..buffer_references import legalize_buffer_references
+from ..builtin_names import resolve_builtin_names
+from ..builtin_stage_functions import refuse_misplaced_builtin_functions
+from ..builtin_stage_identifiers import refuse_misplaced_builtin_identifiers
+from ..builtin_stages import refuse_misplaced_builtins
+from ..compiler_hints import drop_compiler_hints
+from ..device_variables import refuse_device_variables
+from ..direct3d_draw_bases import add_direct3d_draw_bases
+from ..hit_objects import refuse_hit_objects
+from ..interpolation_qualifiers import canonicalize_interpolation_qualifiers
+from ..matrix_spellings import refuse_ambiguous_matrix_spellings
+from ..metal_argument_buffers import legalize_metal_resource_types
+from ..reference_members import point_reference_members
+from ..relative_vertex_ids import lower_relative_vertex_ids
+from ..required_wave_sizes import lower_required_wave_sizes
+from ..shader_execution_reordering import refuse_shader_execution_reordering
+from ..spirv_instance_ids import lower_spirv_instance_ids
+
+__all__ = ["run"]
+
+
+def run(program, report, entry_point=None) -> None:
+    """Run this group's passes on ``program``, in order."""
+    drop_compiler_hints(program, report.target)
+    legalize_buffer_references(program, report.target)
+    resolve_builtin_names(program, report.target)
+    canonicalize_interpolation_qualifiers(program, report.target)
+    type_adaptive_literals(program, report.source)
+    refuse_misplaced_builtins(program, report.target)
+    refuse_misplaced_builtin_identifiers(program, report.target)
+    refuse_misplaced_builtin_functions(program, report.target)
+    add_direct3d_draw_bases(program, report.target)
+    lower_relative_vertex_ids(program, report.target)
+    lower_spirv_instance_ids(program, report.target)
+    refuse_ambiguous_matrix_spellings(program, report.target)
+    refuse_hit_objects(program, report.target)
+    refuse_shader_execution_reordering(program, report.target)
+    lower_required_wave_sizes(program, report.target)
+    point_reference_members(program, report.target)
+    legalize_metal_resource_types(program, report.target)
+    refuse_device_variables(program, report.target)

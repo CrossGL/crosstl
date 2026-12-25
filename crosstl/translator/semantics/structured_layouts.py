@@ -14,17 +14,31 @@ element type unchanged, so a translated program read and wrote other bytes than 
   CrossGL marks such buffers ``@buffer_layout(metal)`` where that differs from the HLSL or std430 layout;
 * GLSL's std430 rules, which OpenGL storage blocks and the SPIR-V emitter use, align a three- or four-component
   vector to 16 bytes and a two-component one to 8, size a ``vec3`` 12 bytes and align a struct to its widest member
-  (GLSL 4.60 section 7.6.2.2), so ``vec3 v[]`` has a 16-byte stride and the two structs above take 16 bytes.
+  (GLSL 4.60 section 7.6.2.2), so ``vec3 v[]`` has a 16-byte stride and the two structs above take 16 bytes;
+* CUDA and HIP lay a struct out by C++ rules with their built-in vector types: a two- or four-component vector is
+  aligned to its size, up to 16 bytes, and a three-component one to its scalar (CUDA C++ Programming Guide, "Built-in
+  Vector Types"). ``bool`` takes one byte, and the matrix types the generators declare hold a plain scalar array;
+* Mojo's ``SIMD[dtype, N]`` is aligned to its size and N is a power of two, so the output holds a three-component
+  vector in four lanes. That is MSL's natural layout, without its packed vectors and ``alignas`` members;
+* OpenCL C aligns every vector to its size and stores a 3-lane one in four lanes, as MSL does (OpenCL C 3.0 section
+  6.3.5). The OpenCL C output holds a 3-lane structure member as three scalars (:mod:`..codegen.opencl_layouts`), so
+  only elements of arrays and buffers and matrix columns take the space of four;
+* rust-gpu gives a structure its ``repr(C)`` offsets, and glam aligns ``Vec4``, ``Mat2`` and ``Mat4`` to 16 bytes and
+  its other types to their component, so ``struct { vec3 a; vec3 b; }`` has ``b`` at byte 12.
 
-:func:`legalize_structured_layouts` rewrites, for OpenGL and SPIR-V (std430) and for HLSL (structured-buffer
-rules), every marked buffer whose element type the target lays out differently into a buffer of ``uint`` words,
-and every access to it into word accesses at the declared offsets:
+:func:`legalize_structured_layouts` rewrites, for OpenGL, SPIR-V and WGSL (std430), for HLSL and Slang
+(structured-buffer rules), for CUDA and HIP, for Mojo and for Rust, every marked buffer whose element type the target
+lays out differently into a buffer of ``uint`` words, and every access to it into word accesses at the declared offsets.
+WGSL lays out a ``var<storage>`` struct of 32-bit scalars, vectors, matrices and arrays as std430 does (only the uniform
+address space rounds to 16 bytes), so its rules are std430's:
 
 * a scalar read becomes ``asfloat(b[k])`` (``asint`` for ``int``, the word itself for ``uint``), a scalar write
   ``b[k] = asuint(value)``; a compound assignment, ``++`` or ``--`` statement reads and writes the word;
 * a vector, struct or multi-component swizzle is read and written through generated helper functions that take the
   element's first word, so the index is evaluated once;
 * an atomic on an ``int`` or ``uint`` scalar operates on its word;
+* an element passed to an ``out`` or ``inout`` parameter is copied into a local and back
+  (:mod:`.structured_layout_arguments`);
 * ``buffer_dimensions`` reports elements and the declared stride, and so do the method forms ``b.length()`` (an
   ``int``) and ``b.GetDimensions(count, stride)``, which become ``buffer_dimensions``.
 
@@ -36,8 +50,8 @@ out as 12 tightly packed bytes): ``buffer_append(b, v)`` appends ``__cgl_pack_hl
 An array of buffers (``RWStructuredBuffer<T> b[N]``) becomes an array of word buffers; an access ``b[k][i]`` reads
 the words of ``b[k]``, and a helper function takes ``k`` before the first word.
 
-The element type may be built from 32-bit ``float``, ``int`` and ``uint`` scalars, vectors, structs and arrays of
-those. Any other element type the target lays out differently (matrices, MSL's one-byte booleans, 16- or 64-bit
+The element type may be built from 32-bit ``float``, ``int`` and ``uint`` scalars, vectors, matrices, structs and
+arrays of those. Any other element type the target lays out differently (MSL's one-byte booleans, 16- or 64-bit
 values), and any access the rewrite cannot carry (the buffer passed to a function, a compound assignment whose index
 has effects, a ``min``/``max`` atomic on an ``int``, a float atomic), raises
 :class:`StructuredLayoutUnsupportedError` instead of reading the wrong bytes. Padding words of an MSL layout are
@@ -51,28 +65,61 @@ from functools import lru_cache
 
 from .. import ast as A
 from ..codegen.buffer_member_layout import member_is_packed, member_is_row_major
+from ..codegen.union_layout import union_alignment, union_size, union_storage_field
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .hub_types import call_name, iter_functions, iter_structs, type_from_node
+from .hub_types import (
+    buffer_value_type,
+    call_name,
+    iter_functions,
+    iter_structs,
+    type_from_node,
+)
 from .member_placements import refuse_unplaced_storage_member_offsets
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
+from .sizeof_values import bfloat_lanes
+from .stored_value_types import declared_types, stored_value_types, word_value
+from .structured_layout_arguments import ElementArgumentCopies
+from .type_aliases import resolve_program_alias_types
 
 __all__ = [
     "TARGETS",
     "StructuredLayoutUnsupportedError",
+    "declared_layout",
     "element_stride",
     "holds_boolean",
     "layouts_agree",
     "legalize_structured_layouts",
+    "metal_alignment",
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
-TARGETS = frozenset({"opengl", "glsl", "vulkan", "spirv"}) | HLSL_TARGETS
+# Slang declares HLSL's structured buffers and keeps their element layout.
+_HLSL_RULE_TARGETS = HLSL_TARGETS | {"slang"}
+CUDA_TARGETS = frozenset({"cuda", "hip"})
+OPENCL_TARGETS = frozenset({"opencl"})
+MOJO_TARGETS = frozenset({"mojo"})
+RUST_TARGETS = frozenset({"rust"})
+# WGSL storage buffers follow std430 for every value this pass splits into words.
+WGSL_TARGETS = frozenset({"wgsl", "webgpu"})
+TARGETS = (
+    frozenset({"opengl", "glsl", "vulkan", "spirv"})
+    | _HLSL_RULE_TARGETS
+    | WGSL_TARGETS
+    | CUDA_TARGETS
+    | OPENCL_TARGETS
+    | MOJO_TARGETS
+    | RUST_TARGETS
+)
 # ``@buffer_layout`` values this pass reproduces, and the rules they name.
 _SOURCE_RULES = {"hlsl_structured": "hlsl", "metal": "metal", "std430": "std430"}
 _RULE_NAMES = {
     "hlsl": "HLSL structured buffers",
     "std430": "std430",
     "metal": "MSL",
+    "cuda": "CUDA and HIP",
+    "opencl": "OpenCL C",
+    "mojo": "Mojo",
+    "rust": "rust-gpu",
 }
 # The OpenGL generator stores the struct elements of global buffers as scalarized struct copies itself
 # (glsl_hlsl_structured); buffer parameters are lowered here.
@@ -86,6 +133,17 @@ _QUEUE_CALLS = {
 }
 _KINDS = {"f": "float", "i": "int", "u": "uint", "b": "bool"}
 _VECTOR_PREFIX = {"f": "vec", "i": "ivec", "u": "uvec", "b": "bvec"}
+# The scalar and vector spellings of the other widths, by kind and bits.
+_SIZED_NAMES = {
+    ("u", 8): ("uint8", "u8vec"),
+    ("u", 16): ("uint16", "u16vec"),
+    ("i", 8): ("int8", "i8vec"),
+    ("i", 16): ("int16", "i16vec"),
+    ("f", 16): ("float16", "f16vec"),
+    ("u", 64): ("uint64_t", "u64vec"),
+    ("i", 64): ("int64_t", "i64vec"),
+    ("f", 64): ("double", "dvec"),
+}
 _READ = {"f": "asfloat", "i": "asint"}
 _COMPONENTS = {"x": 0, "y": 1, "z": 2, "w": 3, "r": 0, "g": 1, "b": 2, "a": 3}
 _ATOMICS = frozenset(
@@ -101,7 +159,6 @@ _ATOMICS = frozenset(
     }
 )
 _SIGNED_ORDER_ATOMICS = frozenset({"atomicMin", "atomicMax"})
-_OUT_PARAMETER_BUILTINS = frozenset({"modf", "frexp", "buffer_dimensions"})
 # Methods of a buffer that report its size: GLSL's runtime-array length() and HLSL's GetDimensions(count, stride).
 _DIMENSION_METHODS = frozenset({"length", "GetDimensions"})
 # Fields that hold a statement, where a block may replace it (the slot of a loop header holds an expression).
@@ -130,7 +187,8 @@ class StructuredLayoutUnsupportedError(TranslationDiagnostic):
 @dataclass(frozen=True)
 class _Shape:
     """A value in words: ``scalar`` (kind), ``vector`` (kind, lanes), ``matrix`` (float columns: ``count`` columns
-    of ``lanes`` rows), ``struct`` (name, members) or ``array``.
+    of ``lanes`` rows), ``struct`` (name, members), ``array`` or ``union`` (``lanes`` words, ``kind`` the name its
+    structure gives them, and as members the views that are whole 32-bit values).
 
     ``source`` names the rules (``hlsl`` or ``metal``) the member word offsets and :attr:`words` follow.
     """
@@ -141,7 +199,7 @@ class _Shape:
     name: str = ""
     members: tuple = ()  # (member name, shape, word offset)
     element: _Shape | None = None
-    count: int = 0
+    count: int = 0  # For a union, its bytes where they are not whole words.
     # An ``opaque`` value has no word lowering: (kind, bits, rows, columns), columns 0 for a scalar or vector.
     opaque: tuple = ()
     source: str = "hlsl"
@@ -149,6 +207,8 @@ class _Shape:
     packed: bool = False
     # A struct's ``@metal_alignas(N)`` alignment (0 for none), which raises its alignment under the MSL rules only.
     alignment: int = 0
+    # The storage bits of a scalar or of a vector's lanes. Only :mod:`.narrow_storage` splits other widths than 32.
+    bits: int = 32
 
     @property
     def lowerable(self) -> bool:
@@ -159,17 +219,25 @@ class _Shape:
         return all(member.lowerable for _name, member, _offset in self.members)
 
     @property
+    def stride(self) -> int:
+        """The element stride of an array of this value under its source rules, in bytes."""
+        size, alignment, _leaves = _layout(self, self.source)
+        return _round(size, alignment)
+
+    @property
     def words(self) -> int:
         """The element stride of an array of this value under its source rules, in 32-bit words."""
-        size, alignment, _leaves = _layout(self, self.source)
-        return _round(size, alignment) // 4
+        return self.stride // 4
 
     def type_text(self) -> str:
+        if self.form in ("scalar", "vector") and self.kind != "b" and self.bits != 32:
+            scalar, vector = _SIZED_NAMES[self.kind, self.bits]
+            return scalar if self.form == "scalar" else f"{vector}{self.lanes}"
         if self.form == "scalar":
             return _KINDS[self.kind]
         if self.form == "vector":
             return f"{_VECTOR_PREFIX[self.kind]}{self.lanes}"
-        if self.form == "struct":
+        if self.form in ("struct", "union"):
             return self.name
         if self.form == "matrix":
             return (
@@ -184,7 +252,7 @@ class _Shape:
     def key(self) -> str:
         if self.form in ("scalar", "vector", "matrix"):
             return self.type_text()
-        if self.form == "struct":
+        if self.form in ("struct", "union"):
             return self.name
         return f"{self.element.key()}_{self.count}"
 
@@ -198,26 +266,41 @@ def _vector_layout(scalar, lanes, rules, packed=False):
 
     HLSL structured buffers align a vector to its scalar (D3D11.3 section 5.3.7); std430 aligns a two-component
     vector to twice and a three- or four-component one to four times its scalar (GLSL 4.60 section 7.6.2.2); MSL
-    sizes and aligns ``T3`` like ``T4`` (MSL 3.2 table 2.4), and a ``packed`` vector like its scalars. A target
-    declares a packed vector as a plain one, so only the MSL rules read ``packed``.
+    sizes and aligns ``T3`` like ``T4`` (MSL 3.2 table 2.4), and a ``packed`` vector like its scalars; CUDA aligns a
+    two- or four-component vector to its size, up to 16 bytes, and a three-component one to its scalar; Mojo output
+    declares the vectors MSL's plain ones have. A target declares a packed vector as a plain one, so only the MSL rules read ``packed``.
     """
     leaves = tuple((scalar * lane, scalar) for lane in range(lanes))
-    if rules == "hlsl" or lanes == 1 or (packed and rules == "metal"):
+    if rules == "hlsl" or lanes == 1 or (packed and rules in ("metal", "opencl")):
         return scalar * lanes, scalar, leaves
-    if rules == "metal":
+    if rules in ("metal", "mojo", "opencl"):
         size = scalar * (4 if lanes == 3 else lanes)
         return size, size, leaves
+    if rules == "cuda":
+        size = scalar * lanes
+        return size, scalar if lanes == 3 else min(size, 16), leaves
+    if rules == "rust":
+        # glam aligns Vec4, Mat2 and Mat4 to 16 bytes and its other types to their component.
+        return scalar * lanes, 16 if lanes == 4 else scalar, leaves
     return scalar * lanes, scalar * (2 if lanes == 2 else 4), leaves
 
 
 def _opaque_layout(opaque, rules):
     kind, bits, rows, columns = opaque
-    # MSL bool is one byte; HLSL and GLSL store it in 32 bits.
-    scalar = (1 if rules == "metal" else 4) if kind == "b" else bits // 8
+    # MSL, CUDA, HIP and Mojo bool is one byte; HLSL and GLSL store it in 32 bits.
+    scalar = (
+        (1 if rules in ("metal", "cuda", "mojo") else 4) if kind == "b" else bits // 8
+    )
+    if rules == "rust" and (kind, bits) != ("f", 32):
+        rules = "hlsl"
     if not columns:
         return _vector_layout(scalar, rows, rules)
-    size, alignment, leaves = _vector_layout(scalar, rows, rules)
+    # The matrix structs of CUDA and HIP output hold a scalar array, not vectors.
+    column_rules = "hlsl" if rules == "cuda" else rules
+    size, alignment, leaves = _vector_layout(scalar, rows, column_rules)
     stride = _round(size, alignment)
+    if rules == "rust" and rows == columns == 2:
+        alignment = 16
     return (
         stride * columns,
         alignment,
@@ -231,14 +314,27 @@ def _opaque_layout(opaque, rules):
 
 @lru_cache(maxsize=None)
 def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
-    """``(size, alignment, leaves)`` of ``shape`` under ``rules`` (``hlsl``, ``std430`` or ``metal``); leaves are
-    ``(offset, size)`` pairs of its scalars."""
-    if shape.form == "scalar":
-        return _vector_layout(4, 1, rules)
-    if shape.form == "vector":
-        return _vector_layout(4, shape.lanes, rules, shape.packed)
+    """``(size, alignment, leaves)`` of ``shape`` under ``rules`` (``hlsl``, ``std430``, ``metal``,
+    ``cuda``, ``mojo`` or ``rust``); leaves are ``(offset, size)`` pairs of its scalars.
+    """
+    if shape.form == "union":
+        # HLSL, GLSL and SPIR-V output stores a union as a vector of its words, whose size is its alignment in the
+        # source; a C++ target keeps the union.
+        size = shape.count or 4 * shape.lanes
+        if rules in ("hlsl", "std430") and size == shape.alignment <= 16:
+            return _vector_layout(4, shape.lanes, rules)
+        leaves = tuple((offset, min(4, size - offset)) for offset in range(0, size, 4))
+        return size, shape.alignment, leaves
+    if shape.form in ("scalar", "vector"):
+        scalar = (
+            1 if rules in ("cuda", "mojo") and shape.kind == "b" else shape.bits // 8
+        )
+        if rules == "rust" and shape.kind != "f":
+            rules = "hlsl"  # glam aligns its integer vectors to their component.
+        return _vector_layout(scalar, shape.lanes, rules, shape.packed)
     if shape.form == "opaque":
-        return _opaque_layout(shape.opaque, rules)
+        packed = shape.packed and rules == "metal"
+        return _opaque_layout(shape.opaque, "hlsl" if packed else rules)
     if shape.form == "matrix":
         return _opaque_layout(("f", 32, shape.lanes, shape.count), rules)
     if shape.form == "array":
@@ -255,6 +351,8 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
         )
     offset, alignment, leaves = 0, 1, []
     for _name, member, _word in shape.members:
+        if rules == "opencl" and member.form == "vector" and member.lanes == 3:
+            member = replace(member, packed=True)
         size, member_alignment, member_leaves = _layout(member, rules)
         offset = _round(offset, member_alignment)
         leaves.extend((offset + start, width) for start, width in member_leaves)
@@ -265,7 +363,7 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
     return _round(offset, alignment), alignment, tuple(leaves)
 
 
-def _metal_alignment(struct, context) -> int:
+def metal_alignment(struct, context) -> int:
     """The ``@metal_alignas(N)`` alignment of ``struct``, 0 without one.
 
     MSL raises a struct's alignment to its ``alignas`` and rounds its size to it (C++14 [dcl.align], which MSL 3.2
@@ -301,6 +399,45 @@ def _metal_alignment(struct, context) -> int:
     return value
 
 
+def _rust_slice_reads(shape: _Shape) -> bool:
+    """Whether a rust-gpu slice of ``shape`` reads the layout of its source rules.
+
+    The generator binds a buffer of three-component vectors 16 bytes apart as a slice of four-component ones. Vulkan
+    accepts any other layout than std430's only where no vector crosses a 16-byte boundary and arrays, matrices,
+    structures and the elements keep their std430 alignment (Vulkan specification, "Offset and Stride Assignment").
+    """
+    if shape.form == "vector" and shape.lanes == 3 and shape.source != "hlsl":
+        return True
+    return _same_layout(shape, "rust") and (
+        _same_layout(shape, "std430") or _is_relaxed_block(shape)
+    )
+
+
+def _is_relaxed_block(shape, offset=0, element=True):
+    size, alignment, _leaves = _layout(shape, shape.source)
+    required = _layout(shape, "std430")[1]
+    if element and _round(size, alignment) % required:
+        return False
+    if shape.form in ("scalar", "vector"):
+        return offset // 16 == (offset + 4 * shape.lanes - 1) // 16
+    if offset % required:
+        return False
+    if shape.form == "array":
+        size, alignment, _leaves = _layout(shape.element, shape.source)
+        stride = _round(size, alignment)
+        # The offsets repeat modulo 16 bytes, which is all a vector's position depends on, after at most four.
+        return all(
+            _is_relaxed_block(shape.element, offset + index * stride)
+            for index in range(min(shape.count, 4))
+        )
+    if shape.form == "struct":
+        return all(
+            _is_relaxed_block(member, offset + 4 * word, False)
+            for _name, member, word in shape.members
+        )
+    return _same_layout(shape, "std430")
+
+
 def _same_layout(shape: _Shape, target_rules: str) -> bool:
     """Whether a runtime array of ``shape`` has the same element stride and leaf offsets under its source rules
     and ``target_rules``."""
@@ -315,12 +452,17 @@ def _same_layout(shape: _Shape, target_rules: str) -> bool:
 class _Shapes:
     """The shapes of element types under one source layout (``hlsl`` or ``metal``)."""
 
+    # The bytes a struct's member offsets count in.
+    unit = 4
+
     def __init__(self, program, source):
         self.source = source
         self.structs = {}
         for struct in iter_structs(program):
             if isinstance(struct, A.StructNode) and getattr(struct, "members", None):
                 self.structs.setdefault(struct.name, struct)
+        # The aliases that the MSL, HLSL and GLSL generators declare themselves.
+        self.aliases = resolve_program_alias_types(program)
         self.cache = {}
 
     def opaque(self, type_node, kind, bits, rows, columns=0):
@@ -332,13 +474,55 @@ class _Shapes:
         )
 
     def matrix(self, type_node, bits, rows, columns):
-        # MSL and std430 matrices are arrays of column vectors, the columns CrossGL indexes, so their words can be
-        # addressed; the orientation of an HLSL structured-buffer matrix depends on its packing and is not split.
-        if self.source in ("metal", "std430") and bits == 32:
+        # Every rule set stores a matrix as an array of column vectors, the columns CrossGL indexes, so its words can
+        # be addressed. HLSL's are column-major too unless they are declared row_major, which :func:`_row_major_shape`
+        # handles.
+        if bits == 32:
             return _Shape(
                 "matrix", kind="f", lanes=rows, count=columns, source=self.source
             )
         return self.opaque(type_node, "f", bits, rows, columns)
+
+    def value(self, type_node):
+        """The shape of a scalar or vector type, or ``None`` for another type."""
+        value = buffer_value_type(type_node)
+        if value is None:
+            lanes = bfloat_lanes(type_node)
+            return lanes and self.opaque(type_node, "bf", 16, lanes)
+        if (
+            value.kind not in _KINDS
+            or (value.bits != 32 and value.kind != "b")
+            or (value.kind == "b" and self.source == "metal")
+        ):
+            return self.opaque(type_node, value.kind, value.bits, value.lanes)
+        if value.lanes == 1:
+            return _Shape("scalar", kind=value.kind, source=self.source)
+        return _Shape("vector", kind=value.kind, lanes=value.lanes, source=self.source)
+
+    def union(self, struct, context) -> _Shape:
+        """The words of a ``@union_layout`` structure (:mod:`..codegen.union_layout`)."""
+        size = union_size(struct)
+        if size % 4:
+            return self.opaque(struct.name, "u", 8 * size, 1)
+        members = []
+        for member in struct.members:
+            try:
+                shape = self.of(member.member_type, f"{context}, member {member.name}")
+            except StructuredLayoutUnsupportedError:
+                continue  # bytes and flags have no shape of their own
+            element = shape.element if shape.form == "array" else shape
+            # Its other views hold several values in one word and are read from a copy of the union.
+            if element.form in ("scalar", "vector") and element.kind != "b":
+                members.append((member.name, shape, 0))
+        return _Shape(
+            "union",
+            kind=union_storage_field(struct),
+            lanes=size // 4,
+            name=struct.name,
+            members=tuple(members),
+            source=self.source,
+            alignment=union_alignment(struct),
+        )
 
     def of(self, type_node, context) -> _Shape:
         if isinstance(type_node, A.ArrayType):
@@ -354,19 +538,9 @@ class _Shapes:
                 count=count,
                 source=self.source,
             )
-        value = type_from_node(type_node)
+        value = self.value(type_node)
         if value is not None:
-            if (
-                value.kind not in _KINDS
-                or (value.bits != 32 and value.kind != "b")
-                or (value.kind == "b" and self.source == "metal")
-            ):
-                return self.opaque(type_node, value.kind, value.bits, value.lanes)
-            if value.lanes == 1:
-                return _Shape("scalar", kind=value.kind, source=self.source)
-            return _Shape(
-                "vector", kind=value.kind, lanes=value.lanes, source=self.source
-            )
+            return value
         if isinstance(type_node, A.MatrixType):
             element = type_from_node(type_node.element_type)
             if (
@@ -386,11 +560,15 @@ class _Shapes:
         if matrix is not None:
             columns, rows, bits = matrix
             return self.matrix(type_node, bits, rows, columns)
+        if name in self.aliases and name not in self.structs:
+            return self.of(self.aliases[name], context)
         struct = self.structs.get(name)
         if struct is None:
             raise StructuredLayoutUnsupportedError(
                 f"{context}: the element type {name or type_node!r} has no word layout"
             )
+        if name not in self.cache and union_size(struct):
+            self.cache[name] = self.union(struct, context)
         if name not in self.cache:
             members, offset = [], 0
             for member in struct.members:
@@ -402,14 +580,14 @@ class _Shapes:
                     shape = _packed_shape(shape, member_context)
                 size, alignment, _leaves = _layout(shape, self.source)
                 offset = _round(offset, alignment)
-                members.append((member.name, shape, offset // 4))
+                members.append((member.name, shape, offset // self.unit))
                 offset += size
             self.cache[name] = _Shape(
                 "struct",
                 name=name,
                 members=tuple(members),
                 source=self.source,
-                alignment=_metal_alignment(struct, context),
+                alignment=metal_alignment(struct, context),
             )
         return self.cache[name]
 
@@ -452,7 +630,7 @@ def element_stride(program, type_node, rules, context, cache=None) -> int:
 
 def _cached_shape(program, type_node, source, rules, context, cache):
     cache = {} if cache is None else cache
-    shapes = "metal" if "metal" in (source, rules) else "hlsl"
+    shapes = "metal" if {"metal", "mojo"} & {source, rules} else "hlsl"
     if shapes not in cache:
         cache[shapes] = _Shapes(program, shapes)
     return cache[shapes].of(type_node, context)
@@ -475,7 +653,8 @@ def holds_boolean(program, type_node, context, cache=None) -> bool:
 
 def layouts_agree(program, type_node, source, rules, context, cache=None) -> bool:
     """Whether a runtime array of ``type_node`` has the same stride and scalar offsets under ``rules`` as under
-    the rules of ``source`` (``hlsl``, ``std430`` or ``metal``).
+    the rules of ``source`` (``hlsl``, ``std430`` or ``metal``); ``rules`` may also be a target's (``mojo``
+    or ``rust``).
 
     ``cache`` is as for :func:`element_stride`. Raises :class:`StructuredLayoutUnsupportedError` for a type without
     a layout.
@@ -491,10 +670,10 @@ def layouts_agree(program, type_node, source, rules, context, cache=None) -> boo
 
 def _packed_shape(shape, context):
     """``shape`` stored as MSL packed vectors: a vector, or an array of vectors, of a ``@ packed`` member."""
-    if shape.form == "vector":
-        return replace(shape, packed=True)
-    if shape.form == "array" and shape.element.form == "vector":
-        return replace(shape, element=replace(shape.element, packed=True))
+    vector = shape.element if shape.form == "array" else shape
+    if vector.form == "vector" or vector.opaque[2:] in ((2, 0), (3, 0), (4, 0)):
+        packed = replace(vector, packed=True)
+        return replace(shape, element=packed) if vector is not shape else packed
     raise StructuredLayoutUnsupportedError(
         f"{context}: only vectors and arrays of vectors have a packed form"
     )
@@ -510,11 +689,11 @@ def _matrix_spelling(name):
         bits = {"f": 32, "h": 16, "d": 64}[text[0]]
         # HLSL matrices are column_major by default in buffers: rows x columns spelled, stored by column.
         return int(match.group(2)), int(match.group(1)), bits
-    match = re.fullmatch(r"(d?)mat([234])(?:x([234]))?", text)
+    match = re.fullmatch(r"(d|f16)?mat([234])(?:x([234]))?", text)
     if match:
         columns = int(match.group(2))
         rows = int(match.group(3) or match.group(2))
-        return columns, rows, 64 if match.group(1) else 32
+        return columns, rows, {"d": 64, "f16": 16}.get(match.group(1), 32)
     return None
 
 
@@ -542,7 +721,10 @@ class _Buffer:
 
 @dataclass
 class _Access:
-    """A place inside a lowered buffer: its shape, constant word offset, dynamic terms and swizzle words."""
+    """A place inside a lowered buffer: its shape, constant word offset, dynamic terms and swizzle words.
+
+    ``rest`` holds the steps that select from a copy of a union, for a member whose values are parts of words.
+    """
 
     buffer: _Buffer
     index: object
@@ -552,6 +734,7 @@ class _Access:
     swizzle: tuple | None = None  # word offsets of a multi-component swizzle
     selector: object = None  # the index of the buffer in an array of buffers
     rewritten_selector: object = None
+    rest: tuple = ()  # (step, value) pairs selected from a copy of a union
 
     def dynamic(self):
         selector = [] if self.selector is None else [self.selector]
@@ -560,6 +743,11 @@ class _Access:
             self.index,
             *(expression for expression, _words in self.terms),
         ]
+
+
+def _component(shape):
+    """The shape of one lane of the vector ``shape``."""
+    return replace(shape, form="scalar", lanes=1, packed=False)
 
 
 def _uint(expression):
@@ -578,28 +766,46 @@ def _product(left, right):
     return A.BinaryOpNode(left, "*", right)
 
 
+# Calls without side effects that :func:`.rewrite.is_pure` doesn't know: buffer reads and narrow vectors.
+_PURE_CALLS = frozenset(
+    ["buffer_load"]
+    + [
+        f"{kind}vec{lanes}"
+        for kind in ("i8", "u8", "i16", "u16")
+        for lanes in (2, 3, 4)
+    ]
+)
+
+
 class _Rewriter:
+    # Whether functions without a lowered buffer are visited too, for the arguments of their calls.
+    checks_calls = False
+
     def __init__(self, program, buffers, target, parameter_plans=None):
         self.program = program
         self.buffers = buffers
         self.target = target
         # Function name -> the plan of each parameter of each overload (a :class:`_Buffer` where lowered).
         self.parameter_plans = parameter_plans or {}
+        self.value_types = {}  # id of an assigned value -> it and its type
         self.helpers = {}
+        self.unions = {}  # name -> the function that returns a union from its words
         self.owners = {}  # helper name -> the stage that declares its buffer, or None
-        self.functions = {
-            function.name: function
-            for function in iter_functions(program)
-            if isinstance(getattr(function, "name", None), str)
-        }
+        self.element_arguments = ElementArgumentCopies(
+            program, self.access, _type_node, self.refuse
+        )
 
     def refuse(self, reason):
         raise StructuredLayoutUnsupportedError(reason, target=self.target)
 
     # Access chains ---------------------------------------------------------------------
 
-    def access(self, node):
-        """The :class:`_Access` ``node`` denotes, or ``None`` when it is not inside a lowered buffer."""
+    def access(self, node, part=None):
+        """The :class:`_Access` ``node`` denotes, or ``None`` when it is not inside a lowered buffer.
+
+        A part of a word in a union is a place for a ``part`` of ``"read"``, or of ``"write"`` where the union is one
+        word.
+        """
         steps = []
         while True:
             if isinstance(node, A.MemberAccessNode):
@@ -629,7 +835,18 @@ class _Rewriter:
         if buffer.queue:
             self.refuse(f"the {buffer.queue} {buffer.name} cannot be indexed")
         place = _Access(buffer, node.index_expr, buffer.shape, selector=selector)
-        for step, value in reversed(steps):
+        steps.reverse()
+        for position, (step, value) in enumerate(steps):
+            if place.shape.form == "union" and all(
+                name != value for name, _shape, _offset in place.shape.members
+            ):
+                if part is None or (part == "write" and place.shape.lanes > 1):
+                    self.refuse(
+                        f"{value!r} of the union {place.shape.name} in {buffer.name} holds several values in one "
+                        "32-bit word, so it cannot be written alone or updated in place"
+                    )
+                place.rest = tuple(steps[position:])
+                break
             self.step(place, step, value)
         return place
 
@@ -663,13 +880,18 @@ class _Rewriter:
         leading = [] if selector is None else [_uint(selector)]
         return [*leading, base, *rest]
 
+    @staticmethod
+    def size(shape):
+        """The step from one array element of ``shape`` to the next, in the unit offsets count in."""
+        return shape.words
+
     def step(self, place, step, value):
         shape = place.shape
         if place.swizzle is not None:
             self.refuse(
                 f"a swizzle of a swizzle of {place.buffer.name} is not supported"
             )
-        if step == "member" and shape.form == "struct":
+        if step == "member" and shape.form in ("struct", "union"):
             for name, member, offset in shape.members:
                 if name == value:
                     place.offset += offset
@@ -681,13 +903,11 @@ class _Rewriter:
             if not words or None in words or max(words) >= shape.lanes:
                 self.refuse(f"{value!r} is not a swizzle of a {shape.type_text()}")
             if len(words) == 1:
-                place.offset += words[0]
-                place.shape = _Shape("scalar", kind=shape.kind, source=shape.source)
+                place.shape = _component(shape)
+                place.offset += words[0] * self.size(place.shape)
             else:
                 place.swizzle = tuple(words)
-                place.shape = _Shape(
-                    "vector", kind=shape.kind, lanes=len(words), source=shape.source
-                )
+                place.shape = replace(shape, lanes=len(words), packed=False)
             return
         if step == "index" and shape.form in ("array", "vector", "matrix"):
             if shape.form == "array":
@@ -697,14 +917,14 @@ class _Rewriter:
                     "vector", kind=shape.kind, lanes=shape.lanes, source=shape.source
                 )
             else:
-                element = _Shape("scalar", kind=shape.kind, source=shape.source)
+                element = _component(shape)
             if (
                 isinstance(value, A.LiteralNode)
                 and str(value.value).rstrip("uU").isdigit()
             ):
-                place.offset += int(str(value.value).rstrip("uU")) * element.words
+                place.offset += int(str(value.value).rstrip("uU")) * self.size(element)
             else:
-                place.terms.append((value, element.words))
+                place.terms.append((value, self.size(element)))
             place.shape = element
             return
         self.refuse(
@@ -734,6 +954,17 @@ class _Rewriter:
         return A.ArrayAccessNode(self.buffer_reference(place), index)
 
     def read(self, place):
+        return self.select(self.whole_read(place), place)
+
+    def select(self, value, place):
+        for step, selected in place.rest:
+            if step == "member":
+                value = A.MemberAccessNode(value, selected)
+            else:
+                value = A.ArrayAccessNode(value, self.expression(selected))
+        return value
+
+    def whole_read(self, place):
         base = self.place_base(place)
         if place.shape.form == "scalar" and place.swizzle is None:
             return _from_word(place.shape.kind, self.word(place, base))
@@ -741,12 +972,18 @@ class _Rewriter:
             return self.inline_read(place, base)
         return call(self.load_helper(place), self.helper_arguments(place, base))
 
-    def write(self, place, value):
-        """The assignment, helper call or (for a parameter) block statement that stores ``value``."""
+    def write(self, place, value, value_type=None, operand=False):
+        """The assignment, helper call or (for a parameter) block statement that stores ``value``.
+
+        ``value_type`` and ``operand`` are those of :func:`.stored_value_types.word_value`.
+        """
+        if place.rest:
+            return self.part_write(place, value)
         base = self.place_base(place)
         if place.shape.form == "scalar" and place.swizzle is None:
             if place.buffer.readonly:
                 self.refuse(f"{place.buffer.name} is a read-only structured buffer")
+            value = word_value(place.shape.kind, value, value_type, operand)
             return A.AssignmentNode(
                 self.word(place, base), _to_word(place.shape.kind, value)
             )
@@ -759,44 +996,103 @@ class _Rewriter:
     # once into reserved temporaries.
 
     def inline_read(self, place, base):
-        if not is_pure(base):
+        buffer, _selector = _helper_buffer(place.buffer)
+        replacements = {"base": base}
+        if place.buffer.array:
+            replacements["selector"] = self.place_selector(place)
+        if not all(map(is_pure, replacements.values())):
             self.refuse(
                 f"a read of a vector or struct from the buffer parameter {place.buffer.name} at an index with side "
                 "effects is not supported"
             )
         if place.swizzle is not None:
-            words = _word_reads(place.buffer.name, place.shape.kind, place.swizzle)
+            words = _word_reads(buffer, place.shape.kind, place.swizzle)
             text = f"{place.shape.type_text()}({words})"
         else:
-            text = _value_text(place.buffer.name, place.shape, 0)
+            text = self.value_text(buffer, place.shape)
         function = _parse_helpers(
             [f"{place.shape.type_text()} __cgl_inline(uint base) {{ return {text}; }}"]
         )[0]
         statement = function.body.statements[0]
-        return _substitute(statement.value, {"base": base})
+        return _substitute(statement.value, replacements)
+
+    def part_write(self, place, value):
+        """The block that stores ``value`` in a part of a union of one word: the union is copied, changed and stored."""
+        union, rest = place.shape, place.rest
+        if not all(
+            is_pure(expression, _PURE_CALLS)
+            for expression in [
+                value,
+                *place.dynamic(),
+                *(selected for step, selected in rest if step == "index"),
+            ]
+        ):
+            self.refuse(
+                f"a store to a part of the union {union.name} in {place.buffer.name} whose index or value has side "
+                "effects is not supported"
+            )
+        if place.buffer.readonly:
+            self.refuse(f"{place.buffer.name} is a read-only structured buffer")
+        function = _parse_helpers(
+            [
+                f"void __cgl_part() {{ {{ {union.name} __cgl_value = __cgl_value_in; "
+                f"__cgl_part = 0; __cgl_word = __cgl_value.{union.kind}; }} }}"
+            ]
+        )[0]
+        block = function.body.statements[0]
+        source = replace(
+            place,
+            index=clone(place.index),
+            terms=[(clone(term), words) for term, words in place.terms],
+        )
+        store = _substitute(block, {"__cgl_value_in": self.whole_read(source)})
+        part, word = (
+            getattr(statement, "expression", statement)
+            for statement in store.statements[1:]
+        )
+        target = self.select(A.IdentifierNode("__cgl_value"), place)
+        set_child(part, "target", None, target)
+        set_child(part, "value", None, value)
+        set_child(word, "target", None, self.word(place, self.place_base(place)))
+        return store
 
     def inline_write(self, place, base, value):
         if place.buffer.readonly:
             self.refuse(f"{place.buffer.name} is a read-only structured buffer")
+        buffer, selector = place.buffer.name, ""
+        replacements = {"__cgl_base_in": base, "__cgl_value_in": value}
+        if place.buffer.array:
+            buffer = f"{buffer}[__cgl_selector]"
+            selector = "uint __cgl_selector = __cgl_selector_in; "
+            chosen = self.place_selector(place)
+            if isinstance(chosen, A.LiteralNode):
+                buffer = f"{place.buffer.name}[{chosen.value}]"
+                selector = ""
+            else:
+                replacements["__cgl_selector_in"] = _uint(chosen)
         if place.swizzle is not None:
             lines = [
-                f"{place.buffer.name}[__cgl_base + {offset}u] = "
+                f"{buffer}[__cgl_base + {offset}u] = "
                 f"{_word_write(place.shape.kind, f'__cgl_value[{lane}]')};"
                 for lane, offset in enumerate(place.swizzle)
             ]
         else:
-            lines = _store_lines(
-                place.buffer.name, place.shape, 0, "__cgl_value", "__cgl_base"
-            )
+            lines = _store_lines(buffer, place.shape, 0, "__cgl_value", "__cgl_base")
         type_text = place.shape.type_text()
         function = _parse_helpers(
             [
-                f"void __cgl_inline() {{ {{ uint __cgl_base = __cgl_base_in; {type_text} __cgl_value = "
+                f"void __cgl_inline() {{ {{ {selector}uint __cgl_base = __cgl_base_in; {type_text} __cgl_value = "
                 f"__cgl_value_in; {' '.join(lines)} }} }}"
             ]
         )[0]
         block = function.body.statements[0]
-        return _substitute(block, {"__cgl_base_in": base, "__cgl_value_in": value})
+        return _substitute(block, replacements)
+
+    def value_text(self, buffer, shape, base="base"):
+        """The value of ``shape`` whose words start at ``base``; declares the functions its unions need."""
+        for union in _unions(shape):
+            self.unions[_union_name(union)] = _union_function(union)
+        return _value_text(buffer, shape, 0, base)
 
     def helper_name(self, verb, place):
         if place.swizzle is not None:
@@ -814,7 +1110,7 @@ class _Rewriter:
             if place.swizzle is not None:
                 body = f"return {place.shape.type_text()}({_word_reads(buffer, place.shape.kind, place.swizzle)});"
             else:
-                body = f"return {_value_text(buffer, place.shape, 0)};"
+                body = f"return {self.value_text(buffer, place.shape)};"
             self.helpers[name] = (
                 f"{place.shape.type_text()} {name}({selector}uint base) {{ {body} }}"
             )
@@ -845,7 +1141,7 @@ class _Rewriter:
                 f"the structured buffer {node.name} is used other than through an element"
             )
         place = (
-            self.access(node)
+            self.access(node, "read")
             if isinstance(node, (A.MemberAccessNode, A.SwizzleNode, A.ArrayAccessNode))
             else None
         )
@@ -923,14 +1219,15 @@ class _Rewriter:
 
     def statement_expression(self, node):
         if isinstance(node, A.AssignmentNode):
-            place = self.access(node.target)
+            place = self.access(node.target, "write")
             if place is None:
                 self.children(node)
                 return node
+            _value, value_type = self.value_types.get(id(node.value), (None, None))
             value = self.expression(node.value)
             if node.operator == "=":
-                return self.write(place, value)
-            return self.update(place, node.operator[:-1], value)
+                return self.write(place, value, value_type)
+            return self.update(place, node.operator[:-1], value, value_type)
         if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
             place = self.access(node.operand)
             if place is not None:
@@ -943,13 +1240,14 @@ class _Rewriter:
             return self.function_call(node)
         return self.expression(node)
 
-    def update(self, place, operator, value):
+    def update(self, place, operator, value, value_type=None):
         if not all(is_pure(expression) for expression in place.dynamic()):
             self.refuse(
                 f"a compound assignment to {place.buffer.name} whose index has side effects is not supported"
             )
         current = self.read(place)
-        return self.write(place, A.BinaryOpNode(current, operator, value))
+        result = A.BinaryOpNode(current, operator, value)
+        return self.write(place, result, value_type, operand=True)
 
     def function_call(self, node):
         name = call_name(node)
@@ -977,13 +1275,13 @@ class _Rewriter:
             place = self.access(arguments[0])
             if place is not None:
                 return self.atomic(node, name, place, arguments)
-        out_positions = self.out_positions(name, len(arguments))
+        written = self.element_arguments.positions(name, len(arguments))
         for index, argument in enumerate(arguments):
             passed = self.passed_buffer(name, index, argument)
             if passed is not None:
                 arguments[index] = passed
                 continue
-            if index in out_positions and self.access(argument) is not None:
+            if index in written and self.access(argument) is not None:
                 self.refuse(
                     f"a structured-buffer element passed to an out parameter of {name}"
                 )
@@ -1033,39 +1331,41 @@ class _Rewriter:
         base, offset = argument, None
         if isinstance(argument, A.BinaryOpNode) and argument.operator in ("+", "-"):
             base, offset = argument.left, argument.right
-        if not (isinstance(base, A.IdentifierNode) and base.name in self.buffers):
+        selected = self.selected_buffer(base)
+        if selected is not None:
+            buffer, selector = selected
+            base = A.ArrayAccessNode(base.array_expr, self.expression(selector))
+        elif isinstance(base, A.IdentifierNode) and base.name in self.buffers:
+            buffer = self.buffers[base.name]
+        else:
             return None
-        buffer = self.buffers[base.name]
+        is_array = buffer.array and selected is None
         plans = [
             parameters[index] if index < len(parameters) else None
             for parameters in self.parameter_plans.get(name, [])
         ]
         if not plans or not all(
-            isinstance(plan, _Buffer) and plan.shape == buffer.shape for plan in plans
+            isinstance(plan, _Buffer)
+            and plan.shape == buffer.shape
+            and plan.array == is_array
+            for plan in plans
         ):
             self.refuse(
-                f"the structured buffer {base.name} is passed to {name}, whose parameter does not take its "
+                f"the structured buffer {buffer.name} is passed to {name}, whose parameter does not take its "
                 "layout"
             )
         if any(buffer.readonly and not plan.readonly for plan in plans):
             self.refuse(
-                f"the read-only structured buffer {base.name} is passed to a writable parameter of {name}"
+                f"the read-only structured buffer {buffer.name} is passed to a writable parameter of {name}"
             )
         if offset is None:
             return base
-        words = _product(_uint(self.expression(offset)), _literal(buffer.shape.words))
+        words = self.passed_words(buffer, _uint(self.expression(offset)))
         return A.BinaryOpNode(base, argument.operator, words)
 
-    def out_positions(self, name, count):
-        function = self.functions.get(name)
-        if function is None:
-            return set(range(count)) if name in _OUT_PARAMETER_BUILTINS else set()
-        positions = set()
-        for index, parameter in enumerate(getattr(function, "parameters", None) or []):
-            qualifiers = {str(q) for q in getattr(parameter, "qualifiers", None) or []}
-            if qualifiers & {"out", "inout"}:
-                positions.add(index)
-        return positions
+    def passed_words(self, buffer, offset):
+        """The words ``offset`` elements of ``buffer`` take."""
+        return _product(offset, _literal(buffer.shape.words))
 
     def atomic(self, node, name, place, arguments):
         kind = place.shape.kind
@@ -1114,11 +1414,15 @@ class _Rewriter:
             return node
         helper = f"__cgl_unpack_{suffix}"
         if helper not in self.helpers:
-            value = _value_text("words.w", buffer.shape, 0, "0u")
+            value = self.value_text("words.w", buffer.shape, "0u")
             self.helpers[helper] = (
                 f"{type_text} {helper}({words} words) {{ return {value}; }}"
             )
         return call(helper, [node])
+
+    def element_count(self, buffer, words):
+        """How many elements of ``buffer`` are in ``words`` words."""
+        return A.BinaryOpNode(words, "/", _literal(buffer.shape.words))
 
     def dimensions(self, buffer, arguments, selector=None):
         reference = A.IdentifierNode(buffer.name)
@@ -1127,11 +1431,11 @@ class _Rewriter:
         count = _uint(call("buffer_dimensions", [reference]))
         if not buffer.queue:
             # A queue's elements are word structs, so its length already counts elements.
-            count = A.BinaryOpNode(count, "/", _literal(buffer.shape.words))
+            count = self.element_count(buffer, count)
         if len(arguments) == 1:
             return count
         if len(arguments) == 3 and buffer.inline:
-            stride = _literal(4 * buffer.shape.words)
+            stride = _literal(buffer.shape.stride)
             return A.BlockNode(
                 [
                     A.AssignmentNode(arguments[1], count),
@@ -1142,10 +1446,13 @@ class _Rewriter:
         self.owners[name] = buffer.stage
         if name not in self.helpers:
             text, leading = _helper_buffer(buffer)
-            per_element = "" if buffer.queue else f" / {buffer.shape.words}u"
+            stride, per_element = buffer.shape.stride, ""
+            if not buffer.queue:
+                whole = stride % 4 == 0
+                per_element = f" / {stride // 4}u" if whole else f" * 4u / {stride}u"
             self.helpers[name] = (
                 f"void {name}({leading}out uint count, out uint stride) {{ count = uint(buffer_dimensions({text}))"
-                f"{per_element}; stride = {4 * buffer.shape.words}u; }}"
+                f"{per_element}; stride = {stride}u; }}"
             )
         if len(arguments) == 3:
             leading = [] if selector is None else [_uint(clone(selector))]
@@ -1198,6 +1505,9 @@ def _value_text(buffer, shape, offset, base="base"):
     if shape.form == "vector":
         offsets = range(offset, offset + shape.lanes)
         return f"{shape.type_text()}({_word_reads(buffer, shape.kind, offsets, base)})"
+    if shape.form == "union":
+        words = _word_reads(buffer, "u", range(offset, offset + shape.lanes), base)
+        return f"{_union_name(shape)}({words})"
     if shape.form == "struct":
         members = [
             _value_text(buffer, member, offset + start, base)
@@ -1225,12 +1535,46 @@ def _value_text(buffer, shape, offset, base="base"):
     return f"{element.type_text()}[{shape.count}]({', '.join(elements)})"
 
 
+def _unions(shape):
+    """The union shapes ``shape`` holds."""
+    if shape.form == "array":
+        yield from _unions(shape.element)
+    elif shape.form == "union":
+        yield shape
+    else:
+        for _name, member, _offset in shape.members:
+            yield from _unions(member)
+
+
+def _union_name(shape):
+    return f"__cgl_union_{shape.name}"
+
+
+def _union_function(shape):
+    """The function that returns a union from its words, which no constructor takes."""
+    names = [f"w{word}" for word in range(shape.lanes)]
+    words = ", ".join(names)
+    if shape.lanes > 1:
+        words = f"uvec{shape.lanes}({words})"
+    parameters = ", ".join(f"uint {name}" for name in names)
+    return (
+        f"{shape.name} {_union_name(shape)}({parameters}) "
+        f"{{ {shape.name} value; value.{shape.kind} = {words}; return value; }}"
+    )
+
+
 def _store_lines(buffer, shape, offset, value, base="base"):
     if shape.form == "scalar":
         return [f"{buffer}[{base} + {offset}u] = {_word_write(shape.kind, value)};"]
     if shape.form == "vector":
         return [
             f"{buffer}[{base} + {offset + lane}u] = {_word_write(shape.kind, f'{value}[{lane}]')};"
+            for lane in range(shape.lanes)
+        ]
+    if shape.form == "union":
+        words = f"{value}.{shape.kind}"
+        return [
+            f"{buffer}[{base} + {offset + lane}u] = {words if shape.lanes == 1 else f'{words}[{lane}]'};"
             for lane in range(shape.lanes)
         ]
     if shape.form == "struct":
@@ -1262,7 +1606,8 @@ def _store_lines(buffer, shape, offset, value, base="base"):
 # -- entry point -------------------------------------------------------------------------
 
 
-def _declared_layout(declaration):
+def declared_layout(declaration):
+    """The value of the ``@buffer_layout`` of ``declaration``, or ``None``."""
     for attribute in getattr(declaration, "attributes", None) or []:
         if str(getattr(attribute, "name", "")).lower() != "buffer_layout":
             continue
@@ -1278,7 +1623,7 @@ def _buffer_type(declaration):
     """
     slot = "param_type" if isinstance(declaration, A.ParameterNode) else "var_type"
     var_type = getattr(declaration, slot, None)
-    source = _SOURCE_RULES.get(_declared_layout(declaration))
+    source = _SOURCE_RULES.get(declared_layout(declaration))
     if source is None:
         return None
     if isinstance(var_type, A.PointerType):
@@ -1304,7 +1649,7 @@ def _is_buffer_array(slot, var_type):
     """Whether a declaration of ``var_type`` declares an array of structured buffers."""
     element = getattr(var_type, "element_type", None)
     return (
-        slot == "var_type"
+        slot in ("var_type", "param_type")
         and isinstance(var_type, A.ArrayType)
         and isinstance(element, A.NamedType)
         and element.name in _WRAPPERS
@@ -1332,6 +1677,24 @@ def _word_type(var_type):
     return word, var_type.name == "StructuredBuffer"
 
 
+def _mark_scalar_elements(declaration, element_type, shapes):
+    """Mark a Slang buffer whose element layout is an HLSL structured buffer's and not std430's.
+
+    slangc uses the layout of its own target, which is std430 for SPIR-V and GLSL, unless the declaration names the
+    scalar layout (:mod:`..codegen.slang_scalar_buffers`).
+    """
+    try:
+        shape = shapes.of(element_type, f"structured buffer {declaration.name}")
+        marked = _same_layout(shape, "hlsl") and not _same_layout(shape, "std430")
+    except StructuredLayoutUnsupportedError:
+        return
+    if marked:
+        declaration.attributes = [
+            *(getattr(declaration, "attributes", None) or []),
+            A.AttributeNode("scalar_buffer_elements"),
+        ]
+
+
 def _plan_buffer(declaration, shapes, target, inline, passed=False):
     """A :class:`_Buffer` for a declaration whose layout must change, ``False`` when the generator keeps it, or
     ``None`` when the target's buffer rules already have the declared layout.
@@ -1343,15 +1706,30 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     if found is None:
         return None
     slot, var_type, element_type, source = found
-    target_rules = "hlsl" if target in HLSL_TARGETS else "std430"
+    if target in CUDA_TARGETS:
+        target_rules = "cuda"
+    elif target in OPENCL_TARGETS:
+        target_rules = "opencl"
+    elif target in MOJO_TARGETS:
+        target_rules = "mojo"
+    elif target in RUST_TARGETS:
+        target_rules = "rust"
+    else:
+        target_rules = "hlsl" if target in _HLSL_RULE_TARGETS else "std430"
+    if target == "slang":
+        _mark_scalar_elements(declaration, element_type, shapes[source])
     if source == target_rules:
         return None
     kind = "buffer parameter" if inline else "structured buffer"
     context = f"{kind} {declaration.name}"
     shape = shapes[source].of(element_type, context)
-    if _same_layout(shape, target_rules) and not (
-        target_rules == "std430" and _holds_bool(shape)
-    ):
+    if target_rules == "rust":
+        keeps = _rust_slice_reads(shape) or not shape.lowerable
+    else:
+        keeps = _same_layout(shape, target_rules) and not (
+            target_rules == "std430" and _holds_bool(shape)
+        )
+    if keeps:
         return None
     queue = (
         var_type.name
@@ -1375,7 +1753,7 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     if not shape.lowerable:
         raise StructuredLayoutUnsupportedError(
             f"{context}: its element type is laid out differently by {_RULE_NAMES[source]} and "
-            f"{_RULE_NAMES[target_rules]}, and holds a matrix, boolean, 16-bit or 64-bit value that cannot be "
+            f"{_RULE_NAMES[target_rules]}, and holds a half or double matrix, boolean, 16-bit or 64-bit value that cannot be "
             "split into 32-bit words",
             target=target,
         )
@@ -1420,12 +1798,13 @@ def _passed_names(node, functions, names):
     return names
 
 
-def _lowered_buffers(program, shapes, target):
+def _lowered_buffers(program, plan_buffer):
     """The lowered buffers and the buffers whose element calls are spelled as indexing, each keyed by ``None`` for
     the program's and by ``id(stage)`` for a stage's own, and each function's buffer parameters, parameter names and
     stage key.
 
-    A parameter maps to its :class:`_Buffer`, or to ``False`` when the generator keeps its layout itself.
+    ``plan_buffer(declaration, inline, passed)`` plans one declaration, as :func:`_plan_buffer` does. A parameter
+    maps to its :class:`_Buffer`, or to ``False`` when the generator keeps its layout itself.
     """
     buffers, canonical = {}, {}
     functions = list(iter_functions(program))
@@ -1446,12 +1825,8 @@ def _lowered_buffers(program, shapes, target):
         stage_functions.append(getattr(stage, "entry_point", None))
         stage_of.update((id(item), id(stage)) for item in stage_functions if item)
     for key, declaration in declarations:
-        plan = _plan_buffer(
-            declaration,
-            shapes,
-            target,
-            inline=False,
-            passed=getattr(declaration, "name", None) in passed,
+        plan = plan_buffer(
+            declaration, False, getattr(declaration, "name", None) in passed
         )
         if plan is not None:
             canonical.setdefault(key, set()).add(declaration.name)
@@ -1466,7 +1841,7 @@ def _lowered_buffers(program, shapes, target):
             if not isinstance(name, str):
                 continue
             names.add(name)
-            plan = _plan_buffer(parameter, shapes, target, inline=True)
+            plan = plan_buffer(parameter, True, False)
             if plan is not None:
                 parameters[name] = plan
         scopes[id(function)] = (parameters, names, stage_of.get(id(function)))
@@ -1543,6 +1918,10 @@ def _parse_helpers(texts):
     return list(_parse(texts).functions)
 
 
+def _type_node(shape):
+    return _parse_helpers([f"{shape.type_text()} __cgl_type() {{ }}"])[0].return_type
+
+
 def _add_words_structs(program, buffers, scopes, target):
     """Declare the word struct of every lowered append or consume buffer and buffer parameter."""
     plans = [plan for group in buffers.values() for plan in group.values()]
@@ -1574,7 +1953,17 @@ def legalize_structured_layouts(program, target) -> int:
         source: _Shapes(program, source)
         for source in sorted(set(_SOURCE_RULES.values()))
     }
-    buffers, scopes, canonical = _lowered_buffers(program, shapes, target)
+
+    def plan_buffer(declaration, inline, passed):
+        return _plan_buffer(declaration, shapes, target, inline, passed)
+
+    return rewrite_buffers(program, target, plan_buffer, _Rewriter)
+
+
+def rewrite_buffers(program, target, plan_buffer, rewriter_type) -> int:
+    """Rewrite the buffers ``plan_buffer`` plans and every access to them; returns how many."""
+    declared = declared_types(program)
+    buffers, scopes, canonical = _lowered_buffers(program, plan_buffer)
     if not canonical and not any(entry[0] for entry in scopes.values()):
         return 0
     parameter_plans = {}
@@ -1587,7 +1976,8 @@ def legalize_structured_layouts(program, target) -> int:
             ]
         )
     _add_words_structs(program, buffers, scopes, target)
-    rewriter = _Rewriter(program, {}, target, parameter_plans)
+    rewriter = rewriter_type(program, {}, target, parameter_plans)
+    rewriter.value_types = stored_value_types(program, declared)
     count = sum(len(group) for group in buffers.values())
     for function in list(iter_functions(program)):
         parameters, names, stage = scopes.get(id(function), ({}, set(), None))
@@ -1600,8 +1990,9 @@ def legalize_structured_layouts(program, target) -> int:
         if getattr(function, "body", None) is None:
             continue
         _canonicalize_buffer_calls(function.body, kept)
-        if scope:
+        if scope or rewriter.checks_calls and parameter_plans:
             rewriter.buffers = scope
+            rewriter.element_arguments.rewrite(function)
             rewriter.statement(function.body)
     groups = {}
     for name in sorted(rewriter.helpers):
@@ -1618,4 +2009,12 @@ def legalize_structured_layouts(program, target) -> int:
                 target=target,
             )
         functions[0:0] = _parse_helpers(texts)
+    if rewriter.unions:
+        unions = _parse_helpers(
+            [text for _name, text in sorted(rewriter.unions.items())]
+        )
+        for function in unions:
+            # HLSL output evaluates the fields of a constructor in any order, so it asks for calls without effects.
+            function.resource_aggregate_nonmutating = True
+        program.functions[0:0] = unions
     return count

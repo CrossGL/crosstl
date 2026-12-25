@@ -4,6 +4,8 @@ import re
 
 from ..ast import IdentifierNode
 from ..refusals import WGSLRefusal
+from .dual_source_outputs import blend_source
+from .entry_resources import resources_meet, resources_of_different_entries
 from .stage_io_semantic_locations import semantic_location as shared_semantic_location
 from .wgsl_entry_resources import (
     METAL_BINDING_CLASSES,
@@ -36,6 +38,11 @@ class WGSLBindingMixin:
 
     def wgsl_attributes(self, attributes, direction="generic"):
         rendered = []
+        # HLSL and Slang members have a semantic beside their explicit location, which comes first.
+        placed = any(
+            self.semantic_key(getattr(attr, "name", attr)) == "location"
+            for attr in attributes or []
+        )
         for attr in attributes or []:
             semantic = str(getattr(attr, "name", attr))
             explicit_attribute = self.explicit_wgsl_attribute(attr, semantic)
@@ -50,9 +57,15 @@ class WGSLBindingMixin:
                 continue
 
             location = self.attribute_location(attr, semantic, direction)
-            if location is not None:
+            if location is not None and not placed:
                 rendered.append(f"@location({location})")
 
+        if (
+            self._blends_two_sources
+            and direction == "target"
+            and any(text.startswith("@location(") for text in rendered)
+        ):
+            rendered.append(f"@blend_src({blend_source(attributes)})")
         return " ".join(rendered)
 
     def explicit_wgsl_attribute(self, attr, name):
@@ -136,6 +149,80 @@ class WGSLBindingMixin:
         self.mark_allocated_binding(group, binding)
         return f"@group({group}) @binding({binding})"
 
+    def companion_sampler_binding_attributes(
+        self, sampler_name, texture_attributes, declared_name, *, node=None
+    ):
+        """The binding of a texture's companion sampler, or ``None`` when the output omits it.
+
+        ``declared_name`` is the source name of the texture, which the elements of an array share.
+        """
+        if sampler_name in self._omitted_companion_samplers:
+            return None
+        attributes = self.sampler_binding_attributes_for_texture(
+            texture_attributes, node=node
+        )
+        self._companion_sampler_bindings[sampler_name] = (attributes, declared_name)
+        return attributes
+
+    def unneeded_companion_samplers(self):
+        """The declared companion samplers whose texture comes with samplers of its own.
+
+        That is a separate texture, or one sampled with an explicit sampler, when no function uses the companion.
+        The elements of an array keep or lose theirs together, so that their bindings stay evenly spaced.
+        """
+        by_texture = {}
+        for name, (
+            _attributes,
+            declared_name,
+        ) in self._companion_sampler_bindings.items():
+            by_texture.setdefault(declared_name, set()).add(name)
+        unneeded = set()
+        for declared_name, names in by_texture.items():
+            if names & self._used_companion_samplers:
+                continue
+            if (
+                declared_name in self._separate_texture_names
+                or names & self._replaced_companion_samplers
+            ):
+                unneeded |= names
+        return unneeded
+
+    def omit_unneeded_companion_samplers(
+        self, cbuffers, global_variables, stage_resource_parameters
+    ):
+        """Restart binding allocation without the companion samplers the functions showed to be unneeded.
+
+        Returns whether there were any, in which case the resources have to be declared again.
+        """
+        omitted = self.unneeded_companion_samplers()
+        if not omitted:
+            return False
+        self._omitted_companion_samplers = omitted
+        kept_bindings = {
+            attributes
+            for name, (attributes, _) in self._companion_sampler_bindings.items()
+            if name not in omitted
+        }
+        nodes_without_sampler = {
+            node_id
+            for node_id, (group, binding) in self._reserved_sampler_bindings.items()
+            if f"@group({group}) @binding({binding})" not in kept_bindings
+        }
+        self._next_implicit_binding_by_group = {}
+        self._reserved_bindings_by_group = {}
+        self._allocated_bindings_by_group = {}
+        self._reserved_sampler_bindings = {}
+        self._explicit_binding_owners = {}
+        self._hlsl_register_binding_allocations = {}
+        self._hlsl_register_source_owners = {}
+        self.reserve_explicit_resource_bindings(
+            cbuffers,
+            global_variables,
+            stage_resource_parameters,
+            without_sampler=nodes_without_sampler,
+        )
+        return True
+
     def next_available_binding(self, group, start):
         binding = start
         reserved = self._reserved_bindings_by_group.get(str(group), set())
@@ -166,6 +253,18 @@ class WGSLBindingMixin:
             return None
         return str(group), binding
 
+    def binding_owners_met(self, owners, node):
+        """The resources of ``owners`` that a pipeline may bind together with ``node``."""
+        return [owner for owner in owners if resources_meet(owner, node)]
+
+    def refuse_binding_collision(self, node, owner, group, binding):
+        raise WGSLRefusal(
+            "WGSL target resource binding collision: "
+            f"{self.resource_binding_diagnostic_name(node)} and "
+            f"{self.resource_binding_diagnostic_name(owner)} both declare "
+            f"@group({group}) @binding({binding})"
+        )
+
     def reserve_explicit_binding_for_node(self, node):
         group, binding, register_class = self.explicit_binding_info(node)
         try:
@@ -173,54 +272,37 @@ class WGSLBindingMixin:
         except (TypeError, ValueError):
             return None
         group = str(group)
+        bindings = self._explicit_binding_owners.setdefault(group, {})
+        target_binding = numeric_binding
         if register_class is not None:
             source_key = (group, register_class, numeric_binding)
-            owner = self._hlsl_register_source_owners.get(source_key)
-            if owner is not None:
-                raise WGSLRefusal(
-                    "WGSL target resource binding collision: "
-                    f"{self.resource_binding_diagnostic_name(node)} and "
-                    f"{self.resource_binding_diagnostic_name(owner)} both declare "
-                    f"@group({group}) @binding({numeric_binding})"
-                )
-            self._hlsl_register_source_owners[source_key] = node
-            owner = self._explicit_binding_owners.setdefault(group, {}).get(
-                numeric_binding
-            )
-            if owner is None:
-                target_binding = numeric_binding
-            else:
-                owner_class = self._explicit_binding_register_classes.get(
-                    (group, numeric_binding)
-                )
-                if owner_class is None:
-                    raise WGSLRefusal(
-                        "WGSL target resource binding collision: "
-                        f"{self.resource_binding_diagnostic_name(node)} and "
-                        f"{self.resource_binding_diagnostic_name(owner)} "
-                        f"both declare @group({group}) @binding({numeric_binding})"
-                    )
-                target_binding = self.next_available_binding(group, numeric_binding + 1)
-            self._hlsl_register_binding_allocations[source_key] = target_binding
-            self._explicit_binding_owners[group][target_binding] = node
-            self._explicit_binding_register_classes[(group, target_binding)] = (
-                register_class
-            )
-            self.reserve_binding(group, target_binding)
-            return group, target_binding
-
-        owner = self._explicit_binding_owners.setdefault(group, {}).get(numeric_binding)
-        if owner is not None:
-            raise WGSLRefusal(
-                "WGSL target resource binding collision: "
-                f"{self.resource_binding_diagnostic_name(node)} and "
-                f"{self.resource_binding_diagnostic_name(owner)} both declare "
-                f"@group({group}) @binding({numeric_binding})"
-            )
-        self._explicit_binding_owners[group][numeric_binding] = node
-        self._explicit_binding_register_classes[(group, numeric_binding)] = None
-        self.reserve_binding(group, numeric_binding)
-        return group, numeric_binding
+            owners = self._hlsl_register_source_owners.setdefault(source_key, [])
+            for owner in self.binding_owners_met(owners, node):
+                # Each MSL function has argument tables of its own, so the second function's resource takes a free
+                # binding, as a resource of another table does.
+                if not (
+                    register_class in METAL_BINDING_CLASSES.values()
+                    and resources_of_different_entries(owner, node)
+                ):
+                    self.refuse_binding_collision(node, owner, group, numeric_binding)
+            owners.append(node)
+            for owner, owner_class in bindings.get(numeric_binding, ()):
+                if owner_class is None and resources_meet(owner, node):
+                    self.refuse_binding_collision(node, owner, group, numeric_binding)
+            while self.binding_owners_met(
+                [owner for owner, _class in bindings.get(target_binding, ())], node
+            ):
+                target_binding += 1
+            self._hlsl_register_binding_allocations[
+                (*source_key, getattr(node, "name", None))
+            ] = target_binding
+        else:
+            for owner, _class in bindings.get(numeric_binding, ()):
+                if resources_meet(owner, node):
+                    self.refuse_binding_collision(node, owner, group, numeric_binding)
+        bindings.setdefault(target_binding, []).append((node, register_class))
+        self.reserve_binding(group, target_binding)
+        return group, target_binding
 
     def reserve_explicit_sampler_for_texture_node(self, node):
         components = self.numeric_binding_components(node)
@@ -253,7 +335,11 @@ class WGSLBindingMixin:
                 yield info["member"]
 
     def reserve_explicit_resource_bindings(
-        self, cbuffers, global_variables, stage_resource_parameters=()
+        self,
+        cbuffers,
+        global_variables,
+        stage_resource_parameters=(),
+        without_sampler=(),
     ):
         resource_nodes = list(
             self.explicit_resource_binding_nodes(
@@ -263,6 +349,8 @@ class WGSLBindingMixin:
         for node in resource_nodes:
             self.reserve_explicit_binding_for_node(node)
         for node in resource_nodes:
+            if id(node) in without_sampler:
+                continue
             resource_type = self.declared_resource_type(node)
             if self.sampled_texture_type(resource_type) is not None:
                 self.reserve_explicit_sampler_for_texture_node(node)
@@ -279,8 +367,9 @@ class WGSLBindingMixin:
             numeric_binding = int(str(binding), 0)
         except (TypeError, ValueError):
             return group, binding
-        source_key = (str(group), register_class, numeric_binding)
-        target_binding = self._hlsl_register_binding_allocations.get(source_key)
+        target_binding = self._hlsl_register_binding_allocations.get(
+            (str(group), register_class, numeric_binding, getattr(node, "name", None))
+        )
         if target_binding is None:
             return group, binding
         return group, target_binding

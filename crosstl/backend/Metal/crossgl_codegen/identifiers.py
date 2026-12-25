@@ -3,6 +3,8 @@
 import re
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
+from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_ENUMERATORS
+from ..initialized_array_extents import declarator_array_parts
 from ..MetalAst import (
     EnumNode,
     FunctionCallNode,
@@ -18,7 +20,7 @@ from ..narrow_float_constants import (
 )
 from ..partial_struct_specializations import UndecidedPartialSpecialization
 from ..scalar_type_identity import canonical_scalar_type_spelling
-from ..type_layout import metal_type_layout
+from ..type_layout import metal_operand_layout, metal_type_layout
 from .support import (
     MetalSizeofResolutionError,
     MetalStaticConstantResolutionError,
@@ -148,11 +150,17 @@ class MetalIdentifierMixin:
         ):
             # E::A of a declared enum is CrossGL's own spelling.
             return f"{scoped[0]}::{self.sanitize_identifier(scoped[1])}"
+        runtime_enumerator = str(name).removeprefix("metal::")
+        if runtime_enumerator in METAL_RUNTIME_ENUMERATORS:
+            return runtime_enumerator
         narrow_constant = narrow_float_constant(name)
         if narrow_constant is not None and not self.unscoped_enumerator_is_shadowed(
             name
         ):
             return render_narrow_float_constant(self, narrow_constant)
+        if name == "NULL" and not self.unscoped_enumerator_is_shadowed(name):
+            # The null pointer constant of <metal_stddef>.
+            return "nullptr"
         return self.sanitize_identifier(name)
 
     def unscoped_enumerator_is_shadowed(self, name):
@@ -368,13 +376,14 @@ class MetalIdentifierMixin:
                 self.current_elided_parameter_uses.add(name)
 
     def render_metal_sizeof_expression(self, expr):
-        if str(getattr(expr, "name", "")) != "sizeof":
+        operator = str(getattr(expr, "name", ""))
+        if operator not in {"sizeof", "alignof"}:
             return None
         arguments = getattr(expr, "args", None) or []
         if len(arguments) != 1:
             raise MetalSizeofResolutionError(
                 "expression",
-                "sizeof requires exactly one operand",
+                f"{operator} requires exactly one operand",
                 getattr(expr, "source_location", None),
             )
 
@@ -389,9 +398,18 @@ class MetalIdentifierMixin:
             local_alias = self.local_struct_type_aliases[operand_type]
         resolved_type = self.resolve_type_alias(local_alias)
         layout = self.metal_concrete_type_layout(resolved_type)
+        if layout is None:
+            layout = metal_operand_layout(str(resolved_type))
         if layout is not None:
             self.record_elided_parameter_uses(operand)
-            return str(layout[0])
+            return str(layout[0 if operator == "sizeof" else 1])
+        size = self.metal_sizeof_bytes(resolved_type) if operator == "sizeof" else None
+        if size is not None:
+            self.record_elided_parameter_uses(operand)
+            return str(size)
+        if operator == "alignof":
+            # Metal output keeps the operator, whose value only Metal knows here.
+            return None
 
         normalized_type = self.normalized_metal_type(resolved_type)
         if normalized_type in self.struct_name_map:
@@ -407,6 +425,19 @@ class MetalIdentifierMixin:
                 getattr(expr, "source_location", None),
             )
         return None
+
+    def metal_sizeof_bytes(self, resolved_type):
+        """The size of a type or of a C array ``T[N]``, which has no padding, or ``None`` when it is not known."""
+        layout = self.metal_concrete_type_layout(resolved_type)
+        if layout is not None:
+            return layout[0]
+        array = declarator_array_parts(resolved_type)
+        if array is None:
+            return None
+        element, extent = array
+        extent = self.evaluate_concrete_array_extent(extent)
+        size = self.metal_sizeof_bytes(self.resolve_type_alias(element))
+        return extent * size if isinstance(extent, int) and size else None
 
     def metal_concrete_type_layout(self, metal_type, resolving=None):
         resolved_type = self.resolve_type_alias(metal_type)
@@ -490,7 +521,9 @@ class MetalIdentifierMixin:
             }
             if "static" in qualifiers:
                 continue
-            member_layout = self.metal_struct_member_layout(member, resolving)
+            member_layout = self.metal_struct_member_layout(
+                member, resolving, struct_name
+            )
             if member_layout is None:
                 return None
             member_size, member_alignment = member_layout
@@ -509,7 +542,15 @@ class MetalIdentifierMixin:
             return None
         return aggregate_size, aggregate_alignment
 
-    def metal_struct_member_layout(self, member, resolving):
+    def metal_nested_member_type(self, owner, member_type):
+        """``member_type`` as :attr:`struct_declarations` names it from a member of the structure ``owner``.
+
+        A structure declared inside ``owner`` is recorded as ``owner::name``, and the members name it unqualified.
+        """
+        nested = f"{owner}::{str(member_type).strip()}"
+        return nested if owner and nested in self.struct_declarations else member_type
+
+    def metal_struct_member_layout(self, member, resolving, owner=None):
         if (
             getattr(member, "alignas", None)
             or getattr(member, "bitfield_width", None) is not None
@@ -526,7 +567,9 @@ class MetalIdentifierMixin:
         ):
             return None
 
-        layout = self.metal_concrete_type_layout(member_type, resolving)
+        layout = self.metal_concrete_type_layout(
+            self.metal_nested_member_type(owner, member_type), resolving
+        )
         if layout is None:
             return None
         member_size, member_alignment = layout
@@ -563,6 +606,7 @@ class MetalIdentifierMixin:
             member_layouts[id(member)] = self.metal_struct_member_layout(
                 member,
                 {union_name} if union_name else set(),
+                union_name,
             ) or (0, 0)
         return {
             "size": aggregate_size,

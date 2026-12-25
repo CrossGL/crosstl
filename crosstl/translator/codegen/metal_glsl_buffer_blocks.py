@@ -58,6 +58,7 @@ from .metal_buffer_component_stores import (
     metal_glsl_buffer_component_refusal,
 )
 from .metal_exact_lookups import METAL_MATRIX_ORDER_ATTRIBUTES
+from .metal_imageblocks import IMAGEBLOCK_MEMBER_ATTRIBUTES
 from .metal_raster_order_groups import RASTERIZER_ORDERED
 
 
@@ -147,6 +148,9 @@ class MetalGLSLBufferBlockMixin:
                 or str(getattr(attr, "name", "")).lower() in PAYLOAD_ACCESS_ATTRIBUTES
                 # Access ordering, written as [[raster_order_group(0)]] (metal_raster_order_groups.py).
                 or str(getattr(attr, "name", "")).lower() == RASTERIZER_ORDERED
+                # Storage and access order of an imageblock member (metal_imageblocks.py).
+                or str(getattr(attr, "name", "")).lower()
+                in IMAGEBLOCK_MEMBER_ATTRIBUTES
             ):
                 continue
             if hasattr(attr, "name"):
@@ -577,11 +581,11 @@ class MetalGLSLBufferBlockMixin:
         return code
 
     def glsl_buffer_block_length_call(self, func_expr, args):
-        """``block.member.length()``: a sized array's size; a runtime array is refused, MSL buffers have no size."""
+        """``block.member.length()``: a sized array's size, or a runtime array's from the block's size buffer."""
         if not (
             isinstance(func_expr, MemberAccessNode)
             and getattr(func_expr, "member", None) == "length"
-            and not args
+            and len(args) < 2
         ):
             return None
         object_expr = getattr(
@@ -627,6 +631,12 @@ class MetalGLSLBufferBlockMixin:
             return None
         if access.get("array_size") is not None:
             return f"int({self.generate_expression(access['array_size'])})"
+        if args and access.get("stride"):
+            # The argument is the block's entry in its size buffer (:mod:`.metal_buffer_sizes`).
+            size = self.generate_expression(args[0])
+            if str(access["offset"]) != "0":
+                size = f"({size} - {access['offset']}u)"
+            return f"int({size} / {access['stride']}u)"
         raise BufferLengthUnsupportedError(
             "metal",
             f"length() of runtime array '{access.get('member')}' needs the bound "

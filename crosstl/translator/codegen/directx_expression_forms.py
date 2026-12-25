@@ -6,6 +6,7 @@ from ..ast import (
     FunctionCallNode,
     LiteralNode,
     PointerReinterpretNode,
+    TernaryOpNode,
 )
 from .directx_values import (
     DirectXCooperativeMatrixUnsupportedError,
@@ -20,8 +21,13 @@ from .enum_utils import (
 from .generic_struct_utils import (
     generate_struct_constructor_expression,
 )
+from .hlsl_buffer_block_increments import hlsl_buffer_block_increment
 from .hlsl_builtin_name_reads import refuse_unbound_hlsl_builtin_read
-from .hlsl_matrix_column_writes import hlsl_column_increment
+from .hlsl_matrix_column_writes import (
+    constant_column_components,
+    hlsl_column_increment,
+    hlsl_swizzle_increment,
+)
 from .hlsl_pointer_comparisons import (
     hlsl_pointer_comparison,
     refuse_hlsl_pointer_truth_value,
@@ -29,6 +35,7 @@ from .hlsl_pointer_comparisons import (
 from .hlsl_wave_extended import (
     hlsl_subgroup_lane_mask_expression,
 )
+from .hlsl_word_views import refuse_hlsl_view_write
 from .storage_image_texels import (
     image_load_swizzle_extent,
 )
@@ -352,6 +359,12 @@ class DirectXExpressionFormMixin:
             )
             if column_increment is not None:
                 return column_increment
+            block_increment = hlsl_buffer_block_increment(
+                self, expr, getattr(expr, "operand", None), mapped_op
+            )
+            if block_increment is not None:
+                return block_increment
+            refuse_hlsl_view_write(self, getattr(expr, "operand", None))
         if mapped_op == "*" and not getattr(expr, "is_postfix", False):
             postincrement_load = self.hlsl_resource_pointer_postincrement_load(expr)
             if postincrement_load is not None:
@@ -374,6 +387,11 @@ class DirectXExpressionFormMixin:
             )
             if byte_update is not None:
                 return byte_update
+            swizzle_increment = hlsl_swizzle_increment(
+                self, expr, expr.operand, operand, mapped_op
+            )
+            if swizzle_increment is not None:
+                return swizzle_increment
         complex_unary = self.hlsl_complex64_unary_expression(
             expr,
             operand,
@@ -441,7 +459,7 @@ class DirectXExpressionFormMixin:
         pointer_access = None
         if (
             self.hlsl_resource_pointer_alias_expression(array_expr)
-            or isinstance(array_expr, PointerReinterpretNode)
+            or isinstance(array_expr, (PointerReinterpretNode, TernaryOpNode))
             or isinstance(array_expr, BinaryOpNode)
             and array_expr.op in {"+", "-"}
         ):
@@ -484,6 +502,10 @@ class DirectXExpressionFormMixin:
         array = (
             self.hlsl_tall_matrix_rows.row_read(array_expr, index_expr, array) or array
         )
+        if self.hlsl_storage_array_elements.is_wrapped_buffer_type(
+            self.type_name_string(self.expression_result_type(array_expr))
+        ):
+            return f"{array}[{index}].v"
         return f"{array}[{index}]"
 
     def generate_hlsl_constructor_expression(
@@ -536,6 +558,9 @@ class DirectXExpressionFormMixin:
         block_load = self.generate_glsl_buffer_block_member_load(expr)
         if block_load is not None:
             return block_load
+        components = constant_column_components(self, expr)
+        if components is not None:
+            return components
         obj_expr = getattr(expr, "object_expr", getattr(expr, "object", ""))
         member = getattr(expr, "member", "")
         previous_extent = self.hlsl_image_load_swizzle_extent
@@ -566,6 +591,7 @@ class DirectXExpressionFormMixin:
                     "statement control flow"
                 ),
             )
+        self.refuse_hlsl_pointer_conditional(expr)
         half_selection = self.generate_hlsl_half_selection(expr)
         if half_selection is not None:
             return half_selection

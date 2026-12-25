@@ -137,8 +137,8 @@ def test_elements_with_the_same_layout_are_unchanged(tmp_path, element):
 @pytest.mark.parametrize(
     ("element", "prelude", "body", "reason"),
     (
-        ("float3x3", "", "b[1] = b[0];", "matrix, boolean, 16-bit or 64-bit"),
-        ("M", "struct M { float a; float3x3 m; };", "b[1] = b[0];", "matrix"),
+        ("double3x3", "", "b[1] = b[0];", "matrix, boolean, 16-bit or 64-bit"),
+        ("M", "struct M { float a; double3x3 m; };", "b[1] = b[0];", "matrix"),
         (
             "int3",
             "",
@@ -159,8 +159,8 @@ def test_elements_with_the_same_layout_are_unchanged(tmp_path, element):
         ),
         (
             "float3",
-            "void bump(inout float x) { x += 1.0; }",
-            "bump(b[id.x].y);",
+            "bool bump(inout float x) { x += 1.0; return x < 4.0; }",
+            "while (bump(b[id.x].y)) {}",
             "out parameter of bump",
         ),
     ),
@@ -260,14 +260,18 @@ def test_length_and_get_dimensions_methods_validate_on_spirv(tmp_path):
     _run(["spirv-val", "--target-env", "vulkan1.1", str(binary)])
 
 
-def test_get_dimensions_method_on_hlsl_word_buffer_counts_std430_elements(tmp_path):
-    # Unmarked, the buffer has CrossGL's std430 layout: a vec3 element takes 16 bytes, which HLSL output stores as
-    # 4 words.
+def test_get_dimensions_method_on_a_padded_hlsl_buffer_reports_std430_elements(
+    tmp_path,
+):
+    # Unmarked, the buffer has CrossGL's std430 layout: a vec3 element takes 16 bytes, which HLSL output
+    # declares, so the buffer reports its own elements and stride.
     source = METHODS.replace("@buffer_layout(hlsl_structured) ", "")
     hlsl = _flat(_cgl(tmp_path, "directx", source))
-    assert "StructuredBuffer<uint> values" in hlsl, hlsl
-    assert "count = (uint(cgl_buffer_count(values)) / 4u); stride = 16u;" in hlsl, hlsl
-    assert "values.GetDimensions(a, s)" not in hlsl, hlsl
+    assert "struct vec3_stride16 { float3 value; uint padding0; };" in hlsl, hlsl
+    assert "StructuredBuffer<vec3_stride16> values" in hlsl, hlsl
+    assert "values.GetDimensions(a, s)" in hlsl, hlsl
+    assert "StructuredBuffer<vec3_stride16> many[2]" in hlsl, hlsl
+    assert "many[k].GetDimensions(c, t)" in hlsl, hlsl
 
 
 @pytest.mark.parametrize(

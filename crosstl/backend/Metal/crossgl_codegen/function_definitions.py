@@ -105,6 +105,11 @@ class MetalFunctionDefinitionMixin:
             return (
                 code + f"{generic_prefix}{return_type} {function_name}({params});\n\n"
             )
+        if getattr(func, "is_external_declaration", False):
+            params = ", ".join(
+                declaration for declaration in parameter_declarations if declaration
+            )
+            return code + f"{return_type} {function_name}({params}){suffix};\n\n"
         body = (
             value_param_decls
             + self.metal_mesh_body_prologue(func, indent + 1)
@@ -131,6 +136,8 @@ class MetalFunctionDefinitionMixin:
         )
         code += body
         code += "    }\n\n"
+        if getattr(func, "is_deduced_conversion", False):
+            self.deduced_conversion_text[function_name] = code
         return code
 
     def render_function_parameters(self, func, stage_entry, output_name):
@@ -165,10 +172,18 @@ class MetalFunctionDefinitionMixin:
                     parameter,
                     f"constant parameter {parameter.name} of "
                     f"{getattr(func, 'name', 'a function')}",
+                ) or self.metal_device_reference_layout(
+                    parameter,
+                    f"device parameter {parameter.name} of "
+                    f"{getattr(func, 'name', 'a function')}",
                 )
             if layout is not None:
                 parameter_declarations[index] = (
                     f"@buffer_layout({layout}) " + parameter_declarations[index]
+                )
+            elif stage_entry and self.metal_reference_moves_in_cuda(parameter):
+                parameter_declarations[index] = (
+                    "@host_layout(metal) " + parameter_declarations[index]
                 )
         if stage_entry and self.preserve_resource_origins:
             for index, parameter in enumerate(func.params):

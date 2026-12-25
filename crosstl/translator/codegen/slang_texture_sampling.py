@@ -7,6 +7,15 @@ from .array_utils import (
 )
 from .c_family_operands import postfix_operand
 
+_COMPARABLE = frozenset(
+    {"sampler2D", "sampler2DArray", "samplerCube", "samplerCubeArray"}
+)
+
+
+def shadow_texture_type(resource_type):
+    """The depth texture of ``resource_type``'s shape, whose comparisons Slang's color texture has too."""
+    return f"{resource_type}Shadow" if resource_type in _COMPARABLE else resource_type
+
 
 class SlangTextureSamplingMixin:
     """Texture-sampling members of ``SlangCodeGen``."""
@@ -449,30 +458,47 @@ class SlangTextureSamplingMixin:
         if component_reason:
             return self.unsupported_texture_gather_call(func_name, component_reason)
 
-        method_args = self.slang_texture_method_args(
-            args,
-            coord,
-            *[self.generate_expression(offset_arg) for offset_arg in offset_args],
-        )
-        method = self.texture_gather_method(component_arg)
-        if method is not None:
-            expected_reason = self.texture_result_expected_type_unsupported_reason(
-                func_name, "float4"
-            )
-            if expected_reason:
-                return self.unsupported_texture_gather_call(func_name, expected_reason)
-            return f"{texture_name}.{method}({', '.join(method_args)})"
-        if isinstance(component_arg, LiteralNode):
+        if (
+            isinstance(component_arg, LiteralNode)
+            and self.texture_gather_method(component_arg) is None
+        ):
             return self.unsupported_texture_gather_call(
                 func_name, "component literal must be 0, 1, 2, or 3"
             )
-
+        value_type = self.sampled_texture_value_type(self.get_expression_type(args[0]))
         expected_reason = self.texture_result_expected_type_unsupported_reason(
-            func_name, "float4"
+            func_name, value_type
         )
         if expected_reason:
             return self.unsupported_texture_gather_call(func_name, expected_reason)
 
+        offsets = [self.generate_expression(offset_arg) for offset_arg in offset_args]
+        if len(offsets) != 4:
+            return self.texture_gather_method_expression(
+                texture_name,
+                self.slang_texture_method_args(args, coord, *offsets),
+                component_arg,
+            )
+        # Component i of textureGatherOffsets is texel T_i0_j0 of the footprint at offset i (GLSL 4.60, section 8.9.4),
+        # which a gather returns in w. Slang's method with four offsets reads others, as HLSL's does: it takes
+        # component i of the gather at offset i.
+        texels = [
+            self.texture_gather_method_expression(
+                texture_name,
+                self.slang_texture_method_args(args, coord, offset),
+                component_arg,
+            )
+            + ".w"
+            for offset in offsets
+        ]
+        return f"{value_type}({', '.join(texels)})"
+
+    def texture_gather_method_expression(
+        self, texture_name, method_args, component_arg
+    ):
+        method = self.texture_gather_method(component_arg)
+        if method is not None:
+            return f"{texture_name}.{method}({', '.join(method_args)})"
         component = self.generate_expression(component_arg)
         return self.texture_gather_component_expression(
             texture_name, method_args, component
@@ -549,7 +575,7 @@ class SlangTextureSamplingMixin:
             )
 
         texture_name, coord, compare, extra_args = compare_args
-        if not self.is_shadow_compare_resource(args[0]):
+        if not self.is_shadow_compare_resource(args):
             return self.unsupported_texture_compare_call(
                 func_name, "requires a shadow sampler resource"
             )
@@ -659,7 +685,7 @@ class SlangTextureSamplingMixin:
             )
 
         texture_name, coord, compare, extra_args = compare_args
-        if not self.is_shadow_compare_resource(args[0]):
+        if not self.is_shadow_compare_resource(args):
             return self.unsupported_texture_gather_compare_call(
                 func_name, "requires a shadow sampler resource"
             )
@@ -990,7 +1016,7 @@ class SlangTextureSamplingMixin:
         }.get(resource_type)
 
     def texel_fetch_coordinate_rank(self, resource_type):
-        resource_type = self.sampled_texture_shape_type(resource_type)
+        resource_type = self.texel_fetch_shape_type(resource_type)
         return {
             "sampler1D": 1,
             "sampler1DArray": 2,
@@ -1036,13 +1062,13 @@ class SlangTextureSamplingMixin:
             "sampler2DArrayShadow": 3,
             "samplerCubeShadow": 3,
             "samplerCubeArrayShadow": 4,
-        }.get(resource_type)
+        }.get(shadow_texture_type(resource_type))
 
     def shadow_compare_offset_rank(self, resource_type):
         return {
             "sampler2DShadow": 2,
             "sampler2DArrayShadow": 2,
-        }.get(resource_type)
+        }.get(shadow_texture_type(resource_type))
 
     def shadow_compare_gradient_rank(self, resource_type):
         return {
@@ -1050,10 +1076,13 @@ class SlangTextureSamplingMixin:
             "sampler2DArrayShadow": 2,
             "samplerCubeShadow": 3,
             "samplerCubeArrayShadow": 3,
-        }.get(resource_type)
+        }.get(shadow_texture_type(resource_type))
 
-    def is_shadow_compare_resource(self, node):
-        resource_type = self.resource_base_type(self.get_expression_type(node))
+    def is_shadow_compare_resource(self, args):
+        """Whether the texture ``args[0]`` can be compared: a Slang ``Texture2D`` can, with a comparison sampler."""
+        resource_type = self.resource_base_type(self.get_expression_type(args[0]))
+        if self.is_explicit_sampler_argument(args):
+            resource_type = shadow_texture_type(resource_type)
         return resource_type is None or resource_type in {
             "sampler2DShadow",
             "sampler2DArrayShadow",

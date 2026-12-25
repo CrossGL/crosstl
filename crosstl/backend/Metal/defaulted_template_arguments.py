@@ -58,21 +58,54 @@ def primary_template_structs_by_name(preprocessor: Any, source: str) -> dict[str
 
 
 def canonical_struct_template_arguments(
-    preprocessor: Any, template: Any, template_arguments: list[str]
+    preprocessor: Any,
+    template: Any,
+    template_arguments: list[str],
+    discovered_structs: Any = None,
+    alias_types: Any = None,
 ) -> list[str]:
     """The canonical argument list of the primary-template specialization ``template<template_arguments>``.
 
     Returns ``template_arguments`` unchanged when its completion cannot be resolved, so an unresolvable default never
-    merges two lists.
+    merges two lists. ``discovered_structs`` are the specializations the caller's scan has named but not materialized.
+    ``alias_types`` spells references to alias templates as the types they denote, so that ``Pair<half>``,
+    ``Pair<half, accum_t<half>>`` and ``Pair<half, float>`` are one type when ``accum_t<half>`` is ``float``.
     """
-    complete = preprocessor._template_arguments_with_resolved_defaults
-    completed = complete(template, list(template_arguments))
+    # An argument can name a struct specialization by its template-id or, once materialized, by its concrete name.
+    names = {
+        preprocessor._template_specialization_key(source, list(arguments)): name
+        for name, (
+            source,
+            arguments,
+        ) in preprocessor._materialized_struct_specializations.items()
+    }
+
+    def complete(arguments: list[str]) -> list[str] | None:
+        completed = preprocessor._template_arguments_with_resolved_defaults(
+            template, arguments
+        )
+        if completed is None:
+            return None
+        if alias_types is not None:
+            completed = [alias_types.expand(argument) for argument in completed]
+        if discovered_structs:
+            completed = [
+                preprocessor._replace_discovered_struct_template_references(
+                    argument, discovered_structs
+                )
+                for argument in completed
+            ]
+        return preprocessor._canonical_materialized_struct_arguments(completed, names)
+
+    if alias_types is not None:
+        template_arguments = [alias_types.expand(part) for part in template_arguments]
+    completed = complete(list(template_arguments))
     if completed is None:
         return list(template_arguments)
     canonical = list(template_arguments)
     while canonical:
         shorter = canonical[:-1]
-        if complete(template, shorter) != completed:
+        if complete(shorter) != completed:
             break
         canonical = shorter
     return canonical

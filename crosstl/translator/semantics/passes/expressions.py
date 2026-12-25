@@ -1,0 +1,92 @@
+"""Expressions: initializers, math calls, comparisons, swizzles, boolean operations and atomics."""
+
+from __future__ import annotations
+
+from ..aggregate_equality import lower_aggregate_equality
+from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
+from ..bool_number_conversions import write_bool_number_conversions
+from ..boolean_reductions import lower_boolean_reductions
+from ..brace_initializers import type_brace_initializers
+from ..comma_statements import split_comma_statements
+from ..composed_functions import lower_composed_functions
+from ..declaration_scopes import separate_local_names
+from ..device_references import lower_device_references
+from ..enum_values import lower_enum_values
+from ..float_bit_atomics import lower_float_bit_atomics
+from ..float_relations import lower_float_relations
+from ..glsl_implicit_conversions import write_glsl_conversions
+from ..hlsl_call_forms import rewrite_hlsl_call_forms
+from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
+from ..initializer_shapes import refuse_initializer_shape_mismatches
+from ..integer_dots import lower_integer_dots
+from ..local_references import lower_local_references
+from ..match_statements import lower_match_statements
+from ..matrix_scalar_operands import convert_matrix_scalar_operands
+from ..metal_math_spellings import lower_metal_math_spellings
+from ..non_uniform_indices import strip_non_uniform_qualifiers
+from ..numeric_traits import lower_numeric_traits
+from ..output_argument_copies import copy_output_arguments
+from ..packed_functions import lower_packed_functions
+from ..portable_math import lower_portable_math
+from ..powi_helpers import lower_powi_calls
+from ..runtime_global_initializers import lower_runtime_global_initializers
+from ..scalar_brace_values import zero_empty_scalar_initializers
+from ..scalar_swizzles import expand_scalar_swizzles
+from ..scalar_vector_stores import repeat_scalar_stores
+from ..subpass_inputs import lower_subpass_inputs
+from ..tail_values import return_tail_values
+from ..texture_swizzles import canonicalize_texture_swizzles
+from ..threadgroup_memory import place_threadgroup_memory
+from ..union_word_views import split_union_word_views
+from ..vector_logic import lower_vector_logic
+from ..vector_selections import lower_vector_selections
+from ..vector_value_conversions import write_vector_conversions
+from ..weak_compare_exchange import lower_weak_compare_exchange
+
+__all__ = ["run"]
+
+
+def run(program, report, entry_point=None) -> None:
+    """Run this group's passes on ``program``, in order."""
+    lower_numeric_traits(program, report.target)
+    zero_empty_scalar_initializers(program, report.target)
+    lower_match_statements(program, report.target)
+    return_tail_values(program, report.target)
+    type_brace_initializers(program, report.source, report.target)
+    refuse_initializer_shape_mismatches(program, report.source, report.target)
+    write_glsl_conversions(program, report.source, report.target)
+    lower_composed_functions(program, report.target)
+    # The helpers these calls become have declared result types, which the conversions read.
+    lower_hlsl_intrinsics(program, report.target)
+    write_vector_conversions(program, report.source, report.target)
+    lower_runtime_global_initializers(program, report.target)
+    lower_portable_math(program, report.target)
+    lower_integer_dots(program, report.target)
+    lower_packed_functions(program, report.target)
+    rewrite_hlsl_call_forms(program, report.target)
+    lower_metal_math_spellings(program, report.target)
+    lower_powi_calls(program, report.target)
+    lower_float_relations(program, report.target)
+    lower_enum_values(program, report.target)
+    lower_local_references(program, report.target)
+    split_union_word_views(program, report.target)
+    lower_device_references(program, report.target)
+    place_threadgroup_memory(program, report.target)
+    split_comma_statements(program, report.target)
+    separate_local_names(program, report.source, report.target)
+    canonicalize_texture_swizzles(program)
+    expand_scalar_swizzles(program)
+    repeat_scalar_stores(program, report.target)
+    lower_aggregate_equality(program, report.target)
+    lower_vector_logic(program, report.target)
+    lower_vector_selections(program, report.target)
+    lower_boolean_reductions(program, report.target)
+    write_bool_number_conversions(program, report.target)
+    convert_matrix_scalar_operands(program, report.target)
+    lower_subpass_inputs(program, report.target)
+    strip_non_uniform_qualifiers(program, report.target)
+    lower_float_bit_atomics(program, report.target)
+    canonicalize_atomic_calls(program, report.target)
+    lower_weak_compare_exchange(program, report.target)
+    hlsl_out_argument_atomics(program, report.target)
+    copy_output_arguments(program, report.target)

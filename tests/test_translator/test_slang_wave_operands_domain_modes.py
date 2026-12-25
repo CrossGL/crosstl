@@ -159,7 +159,7 @@ def test_domain_stage_validates_and_omits_hull_modes(
 @pytest.mark.parametrize("domain", ["quad", "isoline"])
 def test_quad_and_isoline_domain_location_is_float2(tmp_path, domain):
     code = translate(tmp_path, domain_program(domain, "vec2"))
-    assert "float2 coord : SV_DomainLocation" in code
+    assert "float2 coord : SV_DomainLocation" in " ".join(code.split())
     compile_slang(tmp_path, code, "main", "domain")
 
 

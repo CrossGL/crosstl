@@ -5,44 +5,90 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from functools import lru_cache
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from crosstl.backend.DirectX.macro_expansion import HAS_INCLUDE_MACROS, METAL_MACROS
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, Macro
 from crosstl.translator.refusals import MetalSourceRefusal
 
+from .address_space_overloads import (
+    address_space_overload_names,
+    without_void_pointer_conversions,
+)
 from .alias_template_types import (
+    AliasTemplateTypes,
     expand_concrete_alias_template_references,
     fold_expression_decltypes,
 )
 from .array_element_receivers import array_element_receiver_end, array_rank_at
+from .atomic_call_results import atomic_call_result_type
+from .atomic_handle_parameters import atomic_handle_template_names
+from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
-from .class_argument_precedence import class_identity_template_outranks
+from .class_scope_calls import definitions_with_calls, with_class_scope_spans
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
+from .constrained_call_arguments import constrained_call_argument_types
 from .constrained_call_carriers import constrained_call_carriers
+from .constrained_call_references import constrained_call_references
 from .constrained_template_retention import (
     DeferredConstrainedCall as _DeferredConstrainedCall,
 )
 from .constrained_template_retention import (
     defines_function,
+    orphaned_specializations,
     removable_constrained_templates,
 )
 from .defaulted_template_arguments import canonical_struct_template_arguments
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
+from .elided_static_members import (
+    name_elided_static_members,
+    record_elided_static_member,
+)
+from .explicit_specialization_aliases import (
+    resolve_explicit_specialization_aliases,
+)
 from .floating_point import NO_CONTRACTION_PRAGMA, contraction_requirement
+from .function_arguments import (
+    names_function_argument,
+    static_member_function_argument,
+    undeduced_argument_positions,
+)
+from .function_name_literals import expand_function_names
+from .function_references import function_references_as_pointers
 from .function_specialization import (
     _explicit_template_function_specialization_for_selected_overload,
     _metal_function_parameter_declarations,
 )
+from .functional_cast_types import functional_cast_type
+from .identifier_scan import named_identifiers
+from .instantiated_alias_types import InstantiatedAliasTypes, without_self_aliases
 from .instantiation_memo import memoized_instantiations
 from .integral_constant_arithmetic import fold_integral_constant_function_arithmetic
 from .integral_constant_tags import (
     concretize_integral_constant_tags,
     library_tag_value_type,
 )
+from .library_alias_templates import expand_library_alias_templates
+from .local_aggregate_carriers import (
+    dependent_vector_template_names,
+    local_aggregate_template_names,
+)
+from .local_lambdas import lift_local_lambdas
+from .lowered_static_calls import name_lowered_static_calls
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
 from .method_struct_carriers import (
@@ -50,16 +96,30 @@ from .method_struct_carriers import (
     method_struct_template_names,
 )
 from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor_layout
+from .named_constant_types import NamedConstantTypes
+from .namespaced_specialization_bodies import (
+    namespaced_specialization_body,
+    record_namespaced_specializations,
+)
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
+from .numeric_limits_constants import (
+    fold_numeric_limits_constants,
+    numeric_limits_constant_template_names,
+)
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
-from .overload_precedence import exact_template_outranks
+from .overload_partial_order import most_specialized_templates
+from .parameter_packs import expand_parameter_packs
+from .parenthesized_receivers import unwrap_parenthesized_receivers
 from .pending_receiver_structs import (
     deferred_receiver_structs,
     final_member_lowering,
+    keeps_members_for_a_later_pass,
+    parameter_receiver_template_names,
+    receiver_keeps_members,
     reset_deferred_receiver_structs,
 )
-from .pointer_conversions import pointer_conversion_type
+from .pointer_conversions import explicit_conversion_type
 from .preprocessing.access_type_inference import MetalAccessTypeInferenceMixin
 from .preprocessing.call_rewriting import MetalCallRewriteMixin
 from .preprocessing.declared_types import MetalDeclaredTypeMixin
@@ -132,14 +192,19 @@ from .preprocessing.template_struct_arguments import MetalTemplateStructArgument
 from .preprocessing.temporary_functors import MetalTemporaryFunctorMixin
 from .preprocessing.type_inference import MetalTypeInferenceMixin
 from .preprocessing.type_traits import MetalTypeTraitMixin
+from .preprocessing.variable_type_views import MetalVariableTypeViewMixin
+from .raytracing_library import lower_raytracing_library
 from .reference_binding import member_call_result
+from .reference_locals import replace_reference_locals
 from .return_type_enablers import fold_concrete_enablers
+from .simd_aliases import expand_simd_type_aliases
 from .simd_group_template_overloads import (
     canonicalize_struct_template_ids,
     only_simd_group_overloads,
     overloads_simd_group_function,
 )
 from .source_analysis_cache import SourceAnalysisCache
+from .specialization_arguments import spell_specialization_arguments
 from .specialized_member_types import specialized_member_type_template_names
 from .static_member_constants import (
     materialized_struct_for_template_id,
@@ -147,15 +212,21 @@ from .static_member_constants import (
 )
 from .struct_homonyms import distinct_struct_homonyms
 from .struct_instance_parameters import struct_instance_parameter_template_names
+from .struct_packing import mark_pragma_packed_structs
 from .swizzle_types import infer_swizzle_type
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
+from .typedef_declarators import normalize_typedef_declarators
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
+    per_type_template_names,
     prune_unreferenced_constrained_templates,
 )
 from .unused_specialization_members import prune_unreferenced_specialization_members
-from .variable_templates import materialize_value_variable_templates
+from .variable_templates import (
+    fold_boolean_variable_templates,
+    materialize_value_variable_templates,
+)
 
 # The preprocessor members live in the ``preprocessing`` subpackage. These names stay importable from here.
 __all__ = [
@@ -182,6 +253,10 @@ __all__ = [
 ENTRY_DISCOVERY_CACHE_LIMIT = 8
 
 
+# Each round instantiates calls whose arguments an earlier round made typable.
+_MAX_DEFERRED_RECEIVER_ROUNDS = 8
+
+
 class MetalPreprocessor(
     MetalTemplateCallMaterializationMixin,
     MetalStatelessGlobalMixin,
@@ -203,6 +278,7 @@ class MetalPreprocessor(
     MetalInternalTemplateCallMixin,
     MetalReferenceAliasMixin,
     MetalDeclaredTypeMixin,
+    MetalVariableTypeViewMixin,
     MetalTypeInferenceMixin,
     MetalAccessTypeInferenceMixin,
     MetalTemplateInstantiationMixin,
@@ -224,9 +300,7 @@ class MetalPreprocessor(
         defines: Optional[Dict[str, str]] = None,
         strict: bool = False,
         max_expansion_depth: int = 64,
-        max_template_specializations: int = (
-            DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
-        ),
+        max_template_specializations: Optional[int] = None,
         template_specialization_limit_source: Optional[str] = None,
         promote_derived_pointer_members: bool = False,
         group_non_type_template_substitutions: bool = True,
@@ -254,6 +328,14 @@ class MetalPreprocessor(
         self.group_non_type_template_substitutions = (
             group_non_type_template_substitutions
         )
+        # Without a configured limit, each kernel the source instantiates adds to the default one.
+        self.specialization_limit_is_configured = (
+            max_template_specializations is not None
+        )
+        if max_template_specializations is None:
+            max_template_specializations = (
+                DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+            )
         if isinstance(max_template_specializations, bool):
             raise MetalSourceRefusal(
                 "Metal max_template_specializations must be a non-negative integer"
@@ -280,7 +362,15 @@ class MetalPreprocessor(
             {}
         )
         self._known_member_function_return_types: Dict[str, str] = {}
+        self._instantiated_aliases: Optional[InstantiatedAliasTypes] = None
+        self._named_constant_types: Optional[NamedConstantTypes] = None
+        self._expanded_pack_names: frozenset[str] = frozenset()
+        self._namespaced_specializations: Dict[Tuple[str, str], List[Dict]] = {}
+        self._sole_specialized_primaries: Set[Tuple[str, str]] = set()
         self._call_result_scope = CallResultScope()
+        self._constraint_variables = None
+        # The conversion operators written out of a template, each as (structure, method name).
+        self.deduced_conversions: Set[Tuple[str, str]] = set()
         # (source, rewrite) for each active call-site scan, innermost last;
         # rewrite(start, end) returns source[start:end] with its member calls
         # rewritten in place.
@@ -297,6 +387,12 @@ class MetalPreprocessor(
         ] = {}
         self._materialized_function_names: Set[str] = set()
         self._materialized_function_templates: Set[Tuple[str, str]] = set()
+        # Static data members that were folded into their uses (elided_static_members.py).
+        self._elided_static_members: Dict[Tuple[str, str], Tuple[Any, str, bool]] = {}
+        # Concrete functions that are reachable although no entry point calls
+        # them yet: a helper defined before the member body that calls it is
+        # lowered (see post_member_helpers.py).
+        self._additional_reachability_roots: FrozenSet[str] = frozenset()
         # Explicit free-function template calls materialized by `preprocess`,
         # shared by its passes so a call first reached after member lowering
         # reuses the helper an earlier pass emitted instead of redefining it.
@@ -325,6 +421,7 @@ class MetalPreprocessor(
         self._source_analysis_cache: SourceAnalysisCache[_MetalSourceAnalysis] = (
             SourceAnalysisCache(SOURCE_ANALYSIS_CACHE_LIMIT)
         )
+        self._static_integral_value_cache: Dict[str, Tuple[bool, Optional[int]]] = {}
         self._local_data_member_memo: Dict[
             str, Optional[Tuple[str, _MetalDataMember]]
         ] = {}
@@ -348,6 +445,37 @@ class MetalPreprocessor(
         for name in sorted(CLANG_FEATURE_TEST_MACROS - set(HAS_INCLUDE_MACROS)):
             self.macros.setdefault(name, Macro(name=name, replacement="0"))
 
+    def lower_library_spellings(self, code: str) -> str:
+        """Write the library names and declarations of an expanded unit the way every later pass reads them."""
+        code = self._canonicalize_metal_library_matrix_typedefs(code)
+        code = expand_simd_type_aliases(self, code)
+        code = lower_raytracing_library(code)
+        code = mark_pragma_packed_structs(self, code)
+        code = normalize_typedef_declarators(code)
+        return distinct_struct_homonyms(code)
+
+    def name_function_specializations(self, code: str) -> str:
+        """Write the omitted arguments of explicit specializations and note the ones in a namespace."""
+        code = spell_specialization_arguments(self, code)
+        record_namespaced_specializations(self, code)
+        return code
+
+    def lower_template_spellings(self, code: str) -> str:
+        """Name the functions, arguments, packs and library aliases of an expanded unit's templates before any is instantiated."""
+        code = expand_function_names(self, code)
+        code = function_references_as_pointers(self, code)
+        code = replace_reference_locals(self, code)
+        code = self.name_function_specializations(code)
+        code, self._expanded_pack_names = expand_parameter_packs(self, code)
+        # `lib::array<T, N>` declared as `using array = ::metal::array<T, N>` (library_alias_templates.py).
+        code = expand_library_alias_templates(self, code)
+        # `result_of<F, T>` as a call operator's result (instantiated_alias_types.py), here in concrete code and in
+        # each instantiation as it is materialized.
+        self._instantiated_aliases = InstantiatedAliasTypes(self, code)
+        code = self._instantiated_aliases.expand(code)
+        self._named_constant_types = NamedConstantTypes(self, code)
+        return code
+
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
         self._source_analysis_cache.clear()
         self._local_data_member_memo.clear()
@@ -359,12 +487,18 @@ class MetalPreprocessor(
         self._materialized_struct_specialization_namespaces.clear()
         self._materialized_struct_primary_templates.clear()
         self._known_member_function_return_types.clear()
+        self._instantiated_aliases = None
+        self._named_constant_types = None
+        self._expanded_pack_names = frozenset()
+        self._namespaced_specializations = {}
         self._instantiated_template_member_calls.clear()
         self._materialized_function_names.clear()
         self._materialized_function_templates.clear()
+        self._elided_static_members.clear()
         self._explicit_template_function_names.clear()
         self._active_static_constexpr_functions.clear()
         self._source_type_alias_bindings.clear()
+        self.deduced_conversions.clear()
         self._active_sizeof_source = ""
         self._sizeof_context_cache = {}
         self._integral_constant_binary_operators.clear()
@@ -379,8 +513,8 @@ class MetalPreprocessor(
         self._static_constexpr_helper_resolution_stack = []
         code = self._strip_leading_compiler_diagnostics(code)
         processed = super().preprocess(code, file_path=file_path)
-        processed = self._canonicalize_metal_library_matrix_typedefs(processed)
-        processed = distinct_struct_homonyms(processed)
+        processed = self.lower_library_spellings(processed)
+        processed = self.lower_template_spellings(processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.
@@ -398,7 +532,9 @@ class MetalPreprocessor(
         self._configure_integral_constant_contracts(processed)
         # Generic-lambda callbacks of a Boolean dispatch helper become their two
         # instantiations, so `p.value` is a constant for the passes below.
-        processed = expand_bool_dispatch_callbacks(self, processed)
+        processed = lift_local_lambdas(
+            self, expand_bool_dispatch_callbacks(self, processed)
+        )
         processed = lower_matmul2d_operations(self, processed)
         # Assertions over constexpr aggregates and operators, such as MLX's
         # `(complex_t<half>{1, 2} * complex_t<half>{3, 4}).real == -5`, are decided while the struct templates and
@@ -406,12 +542,15 @@ class MetalPreprocessor(
         # undecided one is left for the translator's check (translator/semantics/static_assertions.py).
         processed = self._evaluate_static_assertions(processed, keep_unresolved=True)
         processed = self._materialize_project_template_instantiations(processed)
+        processed = resolve_explicit_specialization_aliases(self, processed)
         # Concrete helper bodies must exist while their receiver's methods are
         # still present; lowering the struct first loses those later call sites.
         processed = self._materialize_explicit_template_function_calls(
             processed, include_struct_members=False
         )
         processed = self._materialize_explicit_template_struct_instantiations(processed)
+        # An instantiated body has concrete types for the lambdas in it.
+        processed = lift_local_lambdas(self, processed)
         processed = self._materialize_free_operator_overloads(processed)
         processed = self._elide_stateless_compile_time_globals(processed)
         # Member lowering can introduce fresh concrete struct-template spellings
@@ -421,6 +560,7 @@ class MetalPreprocessor(
         # function templates; equivalent parenthesized arguments share the
         # original concrete specialization through normalized keys.  A layer
         # struct that still declares members is lowered by a retry.
+        processed = unwrap_parenthesized_receivers(processed)
         processed = lower_members_with_late_specializations(
             self,
             processed,
@@ -451,16 +591,48 @@ class MetalPreprocessor(
             processed = self._materialize_explicit_template_struct_instantiations(
                 processed
             )
-        if processed != constrained_source or deferred_receiver_structs(self):
-            # A carrier body that names a functor struct template (`Less<T> op; op(a, b)`) spells it concretely
-            # only now, and a struct a pending template call needed has kept its members until now
-            # (pending_receiver_structs.py); member lowering lowers both.
+        for _round in range(_MAX_DEFERRED_RECEIVER_ROUNDS):
+            # `shift(scan(op, x), op.first(), 1)`: the call can be bound once `scan` is instantiated, while the
+            # structure of `op` still has the members that its arguments and the new body call.
+            if processed == constrained_source or not deferred_receiver_structs(self):
+                break
+            constrained_source = processed
+            processed = self._materialize_explicit_template_struct_instantiations(
+                self._materialize_inferred_constrained_template_function_calls(
+                    processed, simd_group_overloads=True
+                )
+            )
+        if processed != lowered_source or deferred_receiver_structs(self):
+            # A body instantiated since member lowering that names a functor struct template (`Less<T> op; op(a, b)`,
+            # `Decode<4>{}(x)`) spells it concretely only now, and a struct a pending template call needed has kept its
+            # members until now (pending_receiver_structs.py); member lowering lowers both.
+            processed = name_elided_static_members(
+                self, name_lowered_static_calls(self, processed)
+            )
+            before_members = processed
             with final_member_lowering(self):
                 processed = lower_late_member_functions(self, processed)
+            if processed != before_members:
+                # A member lowered only now is a concrete caller the constrained pass has not seen: `add_helper(data,
+                # offset, value)` in `Atomic<half>::add` binds a carrier whose union needs `T`, and `make_pair<half,
+                # float>(v, 0)` in a static member of a functor names a specialization nothing else may call.
+                processed = (
+                    self._materialize_inferred_constrained_template_function_calls(
+                        self._materialize_explicit_template_struct_instantiations(
+                            self._materialize_explicit_template_function_calls(
+                                processed
+                            )
+                        ),
+                        simd_group_overloads=True,
+                    )
+                )
         processed = self._prune_unreferenced_materialized_function_templates(processed)
         # A constrained overload nothing calls would reach CrossGL without its constraint.
         processed = prune_unreferenced_constrained_templates(self, processed)
         processed = prune_unreferenced_specialization_members(self, processed)
+        processed = name_elided_static_members(self, processed)
+        processed = fold_numeric_limits_constants(self, processed)
+        processed = fold_boolean_variable_templates(self, processed)
         processed = materialize_value_variable_templates(self, processed)
         processed = self._substitute_local_integral_constant_array_extents(processed)
         # A dependent member type substituted before its owner was materialized
@@ -482,7 +654,9 @@ class MetalPreprocessor(
                 self, fold_concrete_enablers(self, processed)
             ),
         )
+        processed = resolve_concrete_qualified_type_aliases(self, processed)
         processed = concretize_integral_constant_tags(self, processed)
+        processed = without_self_aliases(self, processed)
         return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
     def preprocess_for_entry_discovery(
@@ -499,8 +673,46 @@ class MetalPreprocessor(
         finally:
             self._discovering_entry_points = False
 
+    def _carried_template_names(
+        self, code: str, templates: Any, simd_group_overloads: bool
+    ) -> Set[str]:
+        """The unconstrained templates only an instantiation at the call's argument types can carry."""
+        # Templates whose result is a decltype of their parameters are carriers (dependent_result_templates.py),
+        # and so are templates that name a member type a specialization may redefine (specialized_member_types.py)
+        # or a struct template with member functions at their own arguments (method_struct_carriers.py).
+        # So are templates that deduce the pointer of an atomic operation (atomic_handle_parameters.py) or that
+        # define a local aggregate or a vector over their parameters (local_aggregate_carriers.py).
+        # Struct-instance parameters (struct_instance_parameters.py) need a carrier only on the generic path, which
+        # alone passes simd_group_overloads: the project materializer deduces and records those calls itself.
+        return (
+            dependent_result_template_names(self, code, templates)
+            | dependent_static_member_template_names(self, code, templates)
+            | specialized_member_type_template_names(self, code, templates)
+            | method_struct_template_names(self, code, templates)
+            | parameter_receiver_template_names(self, code, templates)
+            | numeric_limits_constant_template_names(self, code, templates)
+            | address_space_overload_names(self, code, templates)
+            | atomic_handle_template_names(self, code, templates)
+            | local_aggregate_template_names(self, code, templates)
+            | dependent_vector_template_names(self, code, templates)
+            | per_type_template_names(self, code, templates)
+            # A pack takes whatever a call passes, also the pointers no generic function carries.
+            | self._expanded_pack_names.intersection(
+                template.name for template in templates
+            )
+            | (
+                struct_instance_parameter_template_names(self, code, templates)
+                if simd_group_overloads
+                else set()
+            )
+        )
+
     def _materialize_constrained_template_calls_in_scope(
-        self, code: str, *, simd_group_overloads: bool = False
+        self,
+        code: str,
+        *,
+        simd_group_overloads: bool = False,
+        only_names: Optional[Set[str]] = None,
     ) -> str:
         """Resolve ordinary calls to constrained free function templates.
 
@@ -518,7 +730,7 @@ class MetalPreprocessor(
         overloads whose precedence is not proven fail closed.
         Residual template declarations that participated in this resolution are
         removed so a target generic specializer cannot later discard the SFINAE
-        contract.
+        contract. ``only_names`` limits the pass to the calls of these templates.
         """
 
         templates = self._find_template_functions(code)
@@ -530,21 +742,10 @@ class MetalPreprocessor(
             if template.template_constraints
             or (simd_group_overloads and overloads_simd_group_function(template))
         ]
-        # Templates whose result is a decltype of their parameters are carriers (dependent_result_templates.py),
-        # and so are templates that name a member type a specialization may redefine (specialized_member_types.py)
-        # or a struct template with member functions at their own arguments (method_struct_carriers.py).
-        # Struct-instance parameters (struct_instance_parameters.py) need a carrier only on the generic path, which
-        # alone passes simd_group_overloads: the project materializer deduces and records those calls itself.
-        dependent_results = (
-            dependent_result_template_names(self, code, templates)
-            | dependent_static_member_template_names(self, code, templates)
-            | specialized_member_type_template_names(self, code, templates)
-            | method_struct_template_names(self, code, templates)
-            | (
-                struct_instance_parameter_template_names(self, code, templates)
-                if simd_group_overloads
-                else set()
-            )
+        if only_names is not None:
+            constrained = [item for item in constrained if item.name in only_names]
+        dependent_results = only_names or self._carried_template_names(
+            code, templates, simd_group_overloads
         )
         if not constrained and not dependent_results:
             return code
@@ -568,7 +769,7 @@ class MetalPreprocessor(
             by_name.setdefault(template.name, []).append(template)
 
         template_spans = self._find_template_declaration_spans(code)
-        functions = self._find_non_template_function_definitions(code, template_spans)
+        functions = definitions_with_calls(self, code, template_spans)
         all_body_spans = [function.body_span for function in functions]
         # Unconstrained templates whose bodies call a constrained template are
         # instantiated here too, so those calls bind before the templates go.
@@ -577,10 +778,12 @@ class MetalPreprocessor(
             for template in templates
             if self._containing_span(template.span[0], aggregate_spans) is None
         ]
+        concrete_function_names = {function.name for function in functions}
         carriers = constrained_call_carriers(
+            self,
             free_templates,
             set(by_name),
-            {function.name for function in functions},
+            concrete_function_names,
             [
                 reference
                 for reference in self._find_static_constexpr_calls(
@@ -594,11 +797,12 @@ class MetalPreprocessor(
         )
         carrier_names = {template.name for template in carriers}
         for template in carriers:
-            by_name[template.name] = [template]
+            by_name.setdefault(template.name, []).append(template)
         masked_code = self._mask_comments_and_literals(code)
         # Unreachable bodies join while unreachable_constrained_callers.py resolves them softly.
-        reachable_spans = unreachable_caller_scope(self).extend(
-            self._reachable_function_spans(code, template_spans)
+        reachable = self._reachable_function_spans(code, template_spans)
+        reachable_spans = with_class_scope_spans(
+            self, code, unreachable_caller_scope(self).extend(reachable)
         )
         if reachable_spans is not None:
             # Concrete functions called from reached template bodies are reached too.
@@ -623,7 +827,7 @@ class MetalPreprocessor(
         if not body_spans:
             return code
 
-        references = self._find_static_constexpr_calls(code, set(by_name))
+        references = constrained_call_references(self, code, set(by_name))
         calls = [
             call
             for call in references
@@ -635,7 +839,9 @@ class MetalPreprocessor(
 
         structs = self._find_concrete_struct_definitions(code)
         template_structs = self._find_template_structs(code)
-        context = self._reachability_type_context(code, template_spans, structs)
+        context = self._reachability_type_context(
+            code, template_spans, structs, template_structs
+        )
         # Bodies are only ever appended, and every context view is resolved at a
         # call position. A context of a shorter prefix therefore answers queries
         # before its end; it is rebuilt only when a call in a newer body needs it.
@@ -675,6 +881,18 @@ class MetalPreprocessor(
         native_fallback_names: Set[str] = set()
         deferred_call_ids: Set[int] = set()
         deferred_carrier_calls: List[_DeferredConstrainedCall] = []
+
+        def keep_carrier(call, owner_key, lookup_position):
+            """Keep the template of a call this pass leaves unbound while it binds other calls of the carrier."""
+            if owner_key is None:
+                deferred_call_ids.add(id(call))
+            else:
+                # The next round finds the call in the instantiated body.
+                unreachable_caller_scope(self).defer(call.span[0])
+                deferred_carrier_calls.append(
+                    _DeferredConstrainedCall.of(call, lookup_position)
+                )
+
         carrier_spans = {template.span for template in carriers}
         unconstrained_template_names = {
             template.name
@@ -734,32 +952,34 @@ class MetalPreprocessor(
                 continue
 
             if call.argument_open >= context_end:
-                context = self._reachability_type_context(code, template_spans, structs)
+                context = self._reachability_type_context(
+                    code, template_spans, structs, template_structs
+                )
                 context_end = len(code)
-            buffer_view = self._flatten_types_at(
-                context.buffer_element_types, call.argument_open
+            buffer_view, local_view = self._lazy_variable_type_views_at(
+                code,
+                context.buffer_element_types,
+                context.local_variable_types,
+                call.argument_open,
             )
-            local_view = self._flatten_types_at(
-                context.local_variable_types, call.argument_open
-            )
-            field_types = self._struct_field_types_at(
+            field_types = self._lazy_struct_field_types_at(
                 context.receiver_variable_types,
                 context.structs_by_name,
                 call.argument_open,
             )
-            argument_types = [
-                self._infer_argument_type(
-                    argument,
-                    buffer_view,
-                    local_view,
-                    field_types,
-                    context.structs_by_name,
-                )
-                for argument in call.arguments
-            ]
-            if any(argument_type is None for argument_type in argument_types):
+            argument_types = constrained_call_argument_types(
+                self, call, (buffer_view, local_view, field_types), context
+            )
+            undeduced_positions = undeduced_argument_positions(
+                self, potential_candidates, call
+            )
+            if any(
+                argument_type is None and position not in undeduced_positions
+                for position, argument_type in enumerate(argument_types)
+            ):
                 if call.name in carrier_names:
-                    # The generic path instantiates it; templates it needs stay.
+                    # The generic path instantiates it; it and the templates it needs stay.
+                    keep_carrier(call, owner_key, lookup_position)
                     continue
                 if owner_key is None and only_simd_group_overloads(visible_candidates):
                     # Unconstrained templates keep this call for a later binder,
@@ -779,9 +999,7 @@ class MetalPreprocessor(
                     # A later pass binds the call in the instantiated carrier,
                     # which keeps the templates lookup from its body can see.
                     deferred_carrier_calls.append(
-                        _DeferredConstrainedCall(
-                            call.name, call.qualified_name, lookup_position
-                        )
+                        _DeferredConstrainedCall.of(call, lookup_position)
                     )
                     continue
                 if owner_key is None and unreachable_caller_scope(self).defer(
@@ -813,6 +1031,7 @@ class MetalPreprocessor(
                     namespace_visibility=namespace_visibility,
                 )
                 if associated_namespaces is None and call.name in carrier_names:
+                    keep_carrier(call, owner_key, lookup_position)
                     continue
                 if associated_namespaces is None:
                     self._raise_constrained_free_function_error(
@@ -839,6 +1058,13 @@ class MetalPreprocessor(
             if not argument_count_candidates:
                 continue
 
+            # An alias of the calling body means nothing in the specialization.
+            explicit_template_arguments = [
+                self._resolve_type_aliases_at(
+                    argument, context.source_type_aliases, call.argument_open
+                )
+                for argument in call.template_arguments or []
+            ]
             enabled: List[Tuple[_MetalTemplateFunction, Dict[str, str]]] = []
             saw_unrecognized_constraint = False
             for template, parameters in argument_count_candidates:
@@ -846,7 +1072,7 @@ class MetalPreprocessor(
                 bindings = self._bind_template_method_parameters(
                     method,
                     list(argument_types),
-                    explicit_template_arguments=list(call.template_arguments or []),
+                    explicit_template_arguments=explicit_template_arguments,
                     structs_by_name=context.structs_by_name,
                     argument_type_aliases=context.source_type_aliases,
                     argument_type_position=call.argument_open,
@@ -882,13 +1108,28 @@ class MetalPreprocessor(
                     "a viable SFINAE constraint is not recognized",
                 )
             if len(enabled) > 1:
+                enabled = most_specialized_templates(
+                    self,
+                    without_void_pointer_conversions(self, enabled, argument_types),
+                )
+            if len(enabled) > 1:
                 self._raise_constrained_free_function_error(
                     code,
                     call,
                     "multiple constrained overloads are enabled",
                 )
+            if (
+                not enabled
+                and call.name in carrier_names & concrete_function_names
+                and None not in argument_types
+            ):
+                # `shift(d.index, n)` is a call of the concrete `shift(long)`, not of the carrier `shift(Pair<T>)`.
+                handled_template_spans |= {item.span for item in visible_candidates}
+                native_fallback_names.add(call.name)
+                continue
             if not enabled and call.name in carrier_names:
                 # Deduction failed; the generic path instantiates the carrier.
+                keep_carrier(call, owner_key, lookup_position)
                 continue
             if not enabled:
                 # Every recognized constrained candidate is disabled. Preserve
@@ -908,73 +1149,22 @@ class MetalPreprocessor(
                 native_fallback_names.add(call.name)
                 continue
 
-            for declaration in competing_declarations.get(call.name, []):
-                if declaration.span[0] > max(lookup_position, instantiation_position):
-                    continue
-                if (
-                    call.template_arguments is not None
-                    and self._containing_span(declaration.span[0], template_spans)
-                    is None
-                ):
-                    continue
-                if not self._callable_accepts_argument_count(
-                    ", ".join(declaration.arguments), len(call.arguments)
-                ):
-                    continue
-                declaration_namespace = self._metal_call_reference_namespace(
-                    declaration.qualified_name
-                )
-                lexical_namespace = self._namespace_at(
-                    list(namespace_visibility.namespace_spans), declaration.span[0]
-                )
-                namespaces = (
-                    self._metal_namespace_reference_candidates(
-                        declaration_namespace,
-                        lexical_namespace,
-                        globally_qualified=declaration_namespace.startswith("::"),
-                    )
-                    if declaration_namespace is not None
-                    else [lexical_namespace]
-                )
-                if any(
-                    (
-                        declaration.span[0] <= lookup_position
-                        and self._metal_namespace_declaration_visible(
-                            namespace,
-                            self._metal_call_reference_namespace(call.qualified_name),
-                            lookup_position,
-                            namespace_visibility,
-                        )
-                    )
-                    or (
-                        declaration.span[0] <= instantiation_position
-                        and namespace in associated_namespaces
-                    )
-                    for namespace in namespaces
-                ) and not (
-                    exact_template_outranks(
-                        self,
-                        self._template_function_parameter_text(enabled[0][0]),
-                        enabled[0][1],
-                        argument_types,
-                        declaration.arguments,
-                    )
-                    or class_identity_template_outranks(
-                        self,
-                        code,
-                        context,
-                        enabled[0][0],
-                        enabled[0][1],
-                        argument_types,
-                        declaration,
-                        call.argument_open,
-                    )
-                ):
-                    self._raise_constrained_free_function_error(
-                        code,
-                        call,
-                        "a competing free-function overload has unproven precedence",
-                    )
+            if self._competing_declaration_selected(
+                code,
+                call,
+                competing_declarations.get(call.name, []),
+                *enabled[0],
+                argument_types,
+                context,
+                template_spans,
+                associated_namespaces,
+                namespace_visibility,
+                lookup_position,
+                instantiation_position,
+            ):
+                # The call stays for the non-template overload.
+                native_fallback_names.add(call.name)
+                continue
 
             template, bindings = enabled[0]
             if self._library_overload_selected(
@@ -1068,17 +1258,13 @@ class MetalPreprocessor(
                 preferred_name = self._template_specialization_identifier(
                     template.name, list(ordered_arguments)
                 )
-                prior_owner = generated_name_owners.get(preferred_name)
-                if prior_owner is not None and prior_owner != key:
-                    self._raise_constrained_free_function_error(
-                        code,
-                        call,
-                        "enabled specializations would produce the same concrete "
-                        "helper name",
-                    )
                 specialized_name = preferred_name
                 suffix = 1
-                while specialized_name in reserved_identifiers:
+                while (
+                    specialized_name in reserved_identifiers
+                    # Two overloads with the same arguments: `load<float>` from `device` and from `constant`.
+                    or generated_name_owners.get(specialized_name, key) != key
+                ):
                     specialized_name = f"{preferred_name}_{suffix}"
                     suffix += 1
                 if specialization is not None:
@@ -1107,7 +1293,7 @@ class MetalPreprocessor(
                     {struct.name for struct in structs},
                 )
                 reserved_identifiers.add(specialized_name)
-                generated_name_owners[preferred_name] = key
+                generated_name_owners[specialized_name] = key
                 materialized_names[key] = specialized_name
                 unreachable_caller_scope(self).record_instantiation(
                     template, tuple(ordered_arguments), specialized_name
@@ -1132,7 +1318,9 @@ class MetalPreprocessor(
                     if set(IDENTIFIER_RE.findall(declared_type))
                     & set(template.template_parameters)
                 }
-                for nested in self._find_static_constexpr_calls(code, set(by_name)):
+                for nested in constrained_call_references(
+                    self, code, set(by_name), materialization_start, carrier_names
+                ):
                     if nested.span[0] <= materialization_start + body_start:
                         continue
                     if self._function_reference_is_member_call(
@@ -1194,6 +1382,9 @@ class MetalPreprocessor(
             ),
             self._containing_span,
             deferred_carrier_calls,
+        )
+        removable += orphaned_specializations(
+            removable, free_templates, explicit_specializations.values()
         )
         replacements.extend((start, end, "") for start, end in removable)
         resolved = self._apply_text_replacements(code, replacements)
@@ -1348,7 +1539,9 @@ class MetalPreprocessor(
                 (
                     match.start(),
                     match.end(),
-                    self._static_initializer_reference(initializer),
+                    self._typed_static_initializer_reference(
+                        initializer, candidate[1], masked_code, match.span()
+                    ),
                 )
             )
             used_members.add(key)
@@ -1495,7 +1688,9 @@ class MetalPreprocessor(
                 (
                     match.start(),
                     match.end(),
-                    self._static_initializer_reference(initializer),
+                    self._typed_static_initializer_reference(
+                        initializer, candidate[1], masked_code, match.span()
+                    ),
                 )
             )
             used_members.add(key)
@@ -1520,6 +1715,7 @@ class MetalPreprocessor(
             reference_name = (
                 f"{namespace}::{generated_name}" if namespace else generated_name
             )
+            record_elided_static_member(self, owner_name, member, reference_name, True)
             for start, end in storage_use_spans.get(key, ()):
                 replacements.append((start, end, reference_name))
 
@@ -1547,7 +1743,17 @@ class MetalPreprocessor(
 
         removable_members = (used_members - blocked_members) | hoisted_members
         for key in sorted(removable_members):
-            _struct, member, _initializer = candidate_members[key]
+            struct, member, initializer = candidate_members[key]
+            if key not in hoisted_members:
+                record_elided_static_member(
+                    self,
+                    struct.qualified_name or struct.name,
+                    member,
+                    self._resolve_qualified_static_constant_expression(
+                        initializer, structs_by_owner, resolving={key}
+                    ),
+                    False,
+                )
             assert member.span is not None
             replacements.append((member.span[0], member.span[1], ""))
 
@@ -1588,6 +1794,13 @@ class MetalPreprocessor(
             field_variable_types = variable_types
         if field_structs_by_name is None:
             field_structs_by_name = structs_by_name
+        rewriting = {
+            "instantiated_template_functions": instantiated_template_functions,
+            "template_methods_by_struct": template_methods_by_struct,
+            "methods_by_struct": methods_by_struct,
+            "operator_call_structs": operator_call_structs,
+            "rewrite_structs_by_name": structs_by_name,
+        }
         nested_member_rewrite = self._try_rewrite_nested_member_call_at(
             code,
             ident_start,
@@ -1708,13 +1921,21 @@ class MetalPreprocessor(
                 return None
             after = k + consumed
             call_suffix = self._member_template_call_suffix(code, after)
-            if call_suffix is None:
-                return None
-            arg_open, explicit_template_arguments = call_suffix
             template_overloads = template_methods_by_struct.get(
                 qualified_struct, {}
             ).get(member)
             owner_struct = structs_by_name.get(qualified_struct)
+            if call_suffix is None:
+                return static_member_function_argument(
+                    self,
+                    code,
+                    (ident_start, after),
+                    owner_struct,
+                    member,
+                    template_overloads or [],
+                    **rewriting,
+                )
+            arg_open, explicit_template_arguments = call_suffix
             method = None
             if owner_struct is not None and explicit_template_arguments is None:
                 method = self._select_concrete_method_for_call(
@@ -1753,13 +1974,9 @@ class MetalPreprocessor(
                     arg_open=arg_open,
                     buffer_element_types=buffer_element_types,
                     local_variable_types=local_variable_types,
-                    instantiated_template_functions=instantiated_template_functions,
                     structs_by_name=field_structs_by_name,
                     variable_types=field_variable_types,
-                    template_methods_by_struct=template_methods_by_struct,
-                    methods_by_struct=methods_by_struct,
-                    operator_call_structs=operator_call_structs,
-                    rewrite_structs_by_name=structs_by_name,
+                    **rewriting,
                     explicit_template_arguments=explicit_template_arguments,
                     local_integral_constants=local_integral_constants,
                     argument_type_aliases=type_aliases,
@@ -1779,6 +1996,10 @@ class MetalPreprocessor(
             code, ident_start, temporary_call
         ):
             struct = structs_by_name.get(ident)
+            if ident not in operator_call_structs and keeps_members_for_a_later_pass(
+                self, ident
+            ):
+                return None
             if struct is None or ident not in operator_call_structs:
                 self._raise_temporary_functor_error(
                     code,
@@ -1866,13 +2087,9 @@ class MetalPreprocessor(
                     temporary_call.argument_open,
                     buffer_element_types,
                     local_variable_types,
-                    instantiated_template_functions,
                     structs_by_name=field_structs_by_name,
                     variable_types=field_variable_types,
-                    template_methods_by_struct=template_methods_by_struct,
-                    methods_by_struct=methods_by_struct,
-                    operator_call_structs=operator_call_structs,
-                    rewrite_structs_by_name=structs_by_name,
+                    **rewriting,
                     local_integral_constants=local_integral_constants,
                     argument_type_aliases=type_aliases,
                     argument_type_fallback_position=type_alias_fallback_position,
@@ -1897,7 +2114,10 @@ class MetalPreprocessor(
             struct_names,
             struct_type_aliases,
         )
-        if receiver_declaration is None:
+        if receiver_declaration is None and (
+            code[j] != "(" or ident not in self._find_receiver_declarations(code)
+        ):
+            # A call `f(a, b)` where every `F f;` is in another scope names a function.
             struct_type = self._resolve_declared_type_at(
                 variable_types,
                 ident,
@@ -1967,6 +2187,7 @@ class MetalPreprocessor(
                     or self._receiver_alias_names_library_type(
                         code, receiver_declaration
                     )
+                    or receiver_keeps_members(self, receiver_declaration)
                 ):
                     return None
                 arg_close = self._find_matching_delimiter(code, arg_open, "(", ")")
@@ -2122,13 +2343,9 @@ class MetalPreprocessor(
                     arg_open=arg_open,
                     buffer_element_types=buffer_element_types,
                     local_variable_types=local_variable_types,
-                    instantiated_template_functions=instantiated_template_functions,
                     structs_by_name=field_structs_by_name,
                     variable_types=field_variable_types,
-                    template_methods_by_struct=template_methods_by_struct,
-                    methods_by_struct=methods_by_struct,
-                    operator_call_structs=operator_call_structs,
-                    rewrite_structs_by_name=structs_by_name,
+                    **rewriting,
                     explicit_template_arguments=explicit_template_arguments,
                     local_integral_constants=local_integral_constants,
                     argument_type_aliases=type_aliases,
@@ -2180,13 +2397,9 @@ class MetalPreprocessor(
                     arg_open=j,
                     buffer_element_types=buffer_element_types,
                     local_variable_types=local_variable_types,
-                    instantiated_template_functions=instantiated_template_functions,
                     structs_by_name=field_structs_by_name,
                     variable_types=field_variable_types,
-                    template_methods_by_struct=template_methods_by_struct,
-                    methods_by_struct=methods_by_struct,
-                    operator_call_structs=operator_call_structs,
-                    rewrite_structs_by_name=structs_by_name,
+                    **rewriting,
                     local_integral_constants=local_integral_constants,
                     argument_type_aliases=type_aliases,
                     argument_type_fallback_position=type_alias_fallback_position,
@@ -2335,7 +2548,7 @@ class MetalPreprocessor(
         # are `device T*`, so a call or an `auto` local built from one deduces
         # template arguments like an explicitly typed pointer. Only pointer
         # targets naming exactly one Metal address space are admitted.
-        pointer_cast = pointer_conversion_type(self, expr)
+        pointer_cast = explicit_conversion_type(self, expr)
         if pointer_cast is not None:
             return pointer_cast
 
@@ -2507,22 +2720,19 @@ class MetalPreprocessor(
 
         # A call to a source function whose declarations agree on one return type.
         call_result = infer_call_result_type(
-            self, expr, self._call_result_scope, local_variable_types, structs_by_name
-        )
+            self,
+            expr,
+            self._call_result_scope,
+            local_variable_types,
+            structs_by_name,
+            infer_operand,
+        ) or atomic_call_result_type(self, expr, struct_field_types, infer_operand)
         if call_result is not None:
             return call_result
 
-        # Functional cast `T(expr)` where T is a recognized scalar/vector type.
-        cast = re.match(r"(?P<type>[A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
-        if cast is not None:
-            type_name = cast.group("type")
-            paren_start = expr.find("(")
-            paren_end = self._find_matching_delimiter(expr, paren_start, "(", ")")
-            if (
-                paren_end == len(expr) - 1
-                and type_name in self._METAL_SCALAR_VECTOR_TYPES
-            ):
-                return self._normalize_inferred_type(type_name)
+        cast_type = functional_cast_type(self, expr)
+        if cast_type is not None:
+            return cast_type
 
         # A bare tracked pointer/array preserves its complete qualified pointer
         # type. Binding later peels the pointee only when the DECLARED parameter
@@ -2539,6 +2749,10 @@ class MetalPreprocessor(
             predefined = metal_predefined_constant_type(expr)
             if predefined is not None:
                 return self._normalize_inferred_expression_type(predefined)
+        if self._named_constant_types is not None:
+            constant_type = self._named_constant_types.type_of(expr)
+            if constant_type is not None:
+                return constant_type
 
         # Member access `obj.member` / `obj->member` -> the declared field type.
         # Pointer fields are not value-typeable as a bare access, so a trailing
@@ -2557,19 +2771,14 @@ class MetalPreprocessor(
         )
         if vector_member_type is not None:
             return vector_member_type
-        swizzle_type = infer_swizzle_type(
-            self,
-            expr,
-            lambda base: self._infer_argument_type(
-                base,
-                buffer_element_types,
-                local_variable_types,
-                struct_field_types,
-                structs_by_name,
-            ),
-        )
+        swizzle_type = infer_swizzle_type(self, expr, infer_operand)
         if swizzle_type is not None:
             return swizzle_type
+
+        # `a & b`, `a << b`, `a < b`, `a && b` bind looser than arithmetic (bitwise_argument_types.py).
+        bitwise = infer_bitwise_type(self, expr, infer_operand)
+        if bitwise is not None:
+            return bitwise
 
         # Pointer offset `base + integer`, `integer + base`, or `base - integer`
         # preserves the pointer's complete qualified type for template deduction.
@@ -2599,7 +2808,9 @@ class MetalPreprocessor(
         if binary is not None:
             return binary
 
-        return infer_unary_sign_type(self, expr, infer_operand)
+        return infer_unary_sign_type(
+            self, expr, infer_operand
+        ) or infer_complement_type(self, expr, infer_operand)
 
     def _find_project_template_instantiations(
         self, code: str
@@ -2624,6 +2835,11 @@ class MetalPreprocessor(
             template_arguments,
         ):
             return ""
+        specialized = namespaced_specialization_body(
+            self, template, template_arguments, function_identifier
+        )
+        if specialized is not None:
+            return specialized
         substitutions, variadic_bindings = self._template_argument_bindings(
             template,
             template_arguments,
@@ -2647,6 +2863,8 @@ class MetalPreprocessor(
             )
         )
         materialized = fold_integral_constant_function_arithmetic(self, materialized)
+        if self._instantiated_aliases is not None:
+            materialized = self._instantiated_aliases.expand(materialized)
         materialized = self._rename_function_definition(
             materialized,
             template.name,
@@ -2706,85 +2924,62 @@ class MetalPreprocessor(
                     owners,
                     key=lambda struct: struct.body_span[1] - struct.body_span[0],
                 )
-        i = 0
-        while i < len(code):
-            if code[i] in "\"'":
-                _literal, consumed = self._read_string(code, i)
-                i += consumed
-                continue
-            if code.startswith("//", i):
-                end = code.find("\n", i)
-                if end == -1:
-                    break
-                i = end + 1
-                continue
-            if code.startswith("/*", i):
-                end = code.find("*/", i + 2)
-                if end == -1:
-                    break
-                i = end + 2
+        resume = 0
+        for match in named_identifiers(code, templates_by_name):
+            i = match.start()
+            if i < resume:
                 continue
             span = self._containing_span(i, excluded_spans)
             if span is not None:
-                i = span[1]
+                resume = span[1]
                 continue
             if (
                 included_spans is not None
                 and self._containing_span(i, included_spans) is None
             ):
-                i = self._next_scan_stop(code, i + 1, excluded_spans, included_spans)
                 continue
-            if code[i].isalpha() or code[i] == "_":
-                ident, consumed = self._read_identifier(code, i)
-                if ident == "operator":
-                    i += consumed
-                    continue
-                if ident not in templates_by_name:
-                    i += consumed
-                    continue
-                j = i + consumed
-                while j < len(code) and code[j].isspace():
-                    j += 1
-                if j >= len(code) or code[j] != "<":
-                    i += consumed
-                    continue
-                angle_end = self._find_matching_angle(code, j)
-                if angle_end is None:
-                    i += consumed
-                    continue
-                k = angle_end + 1
-                while k < len(code) and code[k].isspace():
-                    k += 1
-                if k >= len(code) or code[k] != "(":
-                    i += consumed
-                    continue
-                template_arguments = self._split_top_level_commas(
-                    code[j + 1 : angle_end]
-                )
-                key = self._template_specialization_key(ident, template_arguments)
-                if key in explicit_specialization_keys:
-                    i = angle_end + 1
-                    continue
-                span_start = self._scoped_identifier_start(code, i)
-                qualified_name = re.sub(
-                    r"\s*::\s*",
-                    "::",
-                    code[span_start : i + consumed].strip(),
-                )
-                template = templates_by_name[ident]
-                if not self._metal_template_function_call_visible(
-                    template,
-                    qualified_name,
-                    span_start,
-                    namespace_visibility,
-                    template_owners.get(template.span),
-                ):
-                    i = angle_end + 1
-                    continue
-                calls.append((ident, template_arguments, (span_start, angle_end + 1)))
-                i = angle_end + 1
+            ident = match.group()
+            if ident == "operator":
                 continue
-            i = self._next_scan_stop(code, i + 1, excluded_spans, included_spans)
+            consumed = len(ident)
+            j = i + consumed
+            while j < len(code) and code[j].isspace():
+                j += 1
+            if j >= len(code) or code[j] != "<":
+                continue
+            angle_end = self._find_matching_angle(code, j)
+            if angle_end is None:
+                continue
+            k = angle_end + 1
+            while k < len(code) and code[k].isspace():
+                k += 1
+            span_start = self._scoped_identifier_start(code, i)
+            if k >= len(code) or not (
+                code[k] == "(" or names_function_argument(code, span_start, k)
+            ):
+                continue
+            template_arguments = self._split_top_level_commas(code[j + 1 : angle_end])
+            key = self._template_specialization_key(ident, template_arguments)
+            if key in explicit_specialization_keys:
+                resume = angle_end + 1
+                continue
+            qualified_name = re.sub(
+                r"\s*::\s*",
+                "::",
+                code[span_start : i + consumed].strip(),
+            )
+            template = templates_by_name[ident]
+            if not self._metal_template_function_call_visible(
+                template,
+                qualified_name,
+                span_start,
+                namespace_visibility,
+                template_owners.get(template.span),
+            ):
+                resume = angle_end + 1
+                continue
+            calls.append((ident, template_arguments, (span_start, angle_end + 1)))
+            resume = angle_end + 1
         if not calls:
             return calls
 
@@ -2884,7 +3079,7 @@ class MetalPreprocessor(
                 (
                     name
                     for name, binding in visible_local_constants.items()
-                    if binding.value is None and not binding.type_alias
+                    if binding.unresolved
                 ),
             )
             if unresolved_local_constants:
@@ -3041,6 +3236,7 @@ class MetalPreprocessor(
         # the reference need not be followed by "(", so that trailing guard is
         # dropped. References inside template declarations (excluded_spans) are
         # skipped: they are only materialized once their enclosing template is.
+        alias_types = AliasTemplateTypes(self, code)
         concrete_structs = self._find_concrete_struct_definitions(code)
         namespace_spans = self._find_namespace_spans(code)
         concrete_structs_by_name = {struct.name: struct for struct in concrete_structs}
@@ -3104,123 +3300,286 @@ class MetalPreprocessor(
             Tuple[_MetalTemplateStruct, Dict[str, str]],
         ] = {}
         discovered_materialized_structs: Dict[str, Dict[Tuple[str, ...], str]] = {}
-        i = 0
-        while i < len(code):
-            if code[i] in "\"'":
-                _literal, consumed = self._read_string(code, i)
-                i += consumed
-                continue
-            if code.startswith("//", i):
-                end = code.find("\n", i)
-                if end == -1:
-                    break
-                i = end + 1
-                continue
-            if code.startswith("/*", i):
-                end = code.find("*/", i + 2)
-                if end == -1:
-                    break
-                i = end + 2
+        resume = 0
+        for match in named_identifiers(code, struct_templates_by_name):
+            i = match.start()
+            if i < resume:
                 continue
             span = self._containing_span(i, excluded_spans)
             if span is not None:
-                i = span[1]
+                resume = span[1]
                 continue
-            if code[i].isalpha() or code[i] == "_":
-                ident, consumed = self._read_identifier(code, i)
-                if ident not in struct_templates_by_name:
-                    i += consumed
-                    continue
-                j = i + consumed
-                while j < len(code) and code[j].isspace():
-                    j += 1
-                if j >= len(code) or code[j] != "<":
-                    i += consumed
-                    continue
-                angle_end = self._find_matching_angle(code, j)
-                if angle_end is None:
-                    i += consumed
-                    continue
-                primary_template = struct_templates_by_name[ident]
-                reference_start = self._scoped_identifier_start(code, i)
-                reference_name = re.sub(
-                    r"\s*::\s*",
-                    "::",
-                    code[reference_start : i + consumed].strip(),
+            ident = match.group()
+            consumed = len(ident)
+            j = i + consumed
+            while j < len(code) and code[j].isspace():
+                j += 1
+            if j >= len(code) or code[j] != "<":
+                continue
+            angle_end = self._find_matching_angle(code, j)
+            if angle_end is None:
+                continue
+            primary_template = struct_templates_by_name[ident]
+            reference_start = self._scoped_identifier_start(code, i)
+            reference_name = re.sub(
+                r"\s*::\s*",
+                "::",
+                code[reference_start : i + consumed].strip(),
+            )
+            if "::" in reference_name:
+                globally_qualified = reference_name.startswith("::")
+                normalized_reference = reference_name.lstrip(":")
+                expected_name = (
+                    f"{primary_template.namespace}::{ident}"
+                    if primary_template.namespace
+                    else ident
                 )
-                if "::" in reference_name:
-                    globally_qualified = reference_name.startswith("::")
-                    normalized_reference = reference_name.lstrip(":")
-                    expected_name = (
-                        f"{primary_template.namespace}::{ident}"
-                        if primary_template.namespace
-                        else ident
+                visible_names = self._namespace_lookup_names(
+                    normalized_reference,
+                    self._namespace_at(namespace_spans, i),
+                    globally_qualified,
+                )
+                if expected_name not in visible_names:
+                    resume = angle_end + 1
+                    continue
+            template_arguments = self._split_top_level_commas(code[j + 1 : angle_end])
+            if self._template_arguments_contain_qualified_struct_alias(
+                template_arguments,
+                set(struct_templates_by_name),
+            ):
+                resume = j + 1
+                continue
+            visible_local_constants = self._local_integral_constant_bindings_at(
+                local_integral_constants,
+                i,
+            )
+            template_arguments = self._resolve_template_argument_types_at(
+                template_arguments,
+                local_type_aliases,
+                i,
+                self._visible_local_declared_types(visible_local_constants),
+            )
+            local_constants = {
+                name: binding.value
+                for name, binding in visible_local_constants.items()
+                if binding.value is not None
+            }
+            if local_constants:
+                template_arguments = [
+                    self._substitute_template_argument_static_constants(
+                        argument,
+                        local_constants,
                     )
-                    visible_names = self._namespace_lookup_names(
-                        normalized_reference,
-                        self._namespace_at(namespace_spans, i),
-                        globally_qualified,
-                    )
-                    if expected_name not in visible_names:
-                        i = angle_end + 1
-                        continue
-                template_arguments = self._split_top_level_commas(
-                    code[j + 1 : angle_end]
-                )
-                if self._template_arguments_contain_qualified_struct_alias(
-                    template_arguments,
-                    set(struct_templates_by_name),
-                ):
-                    i = j + 1
-                    continue
-                visible_local_constants = self._local_integral_constant_bindings_at(
-                    local_integral_constants,
-                    i,
-                )
-                template_arguments = self._resolve_template_argument_types_at(
-                    template_arguments,
-                    local_type_aliases,
-                    i,
-                    self._visible_local_declared_types(visible_local_constants),
-                )
-                local_constants = {
-                    name: binding.value
+                    for argument in template_arguments
+                ]
+            template_arguments = self._select_conditional_template_arguments(
+                template_arguments
+            )
+            unresolved_local_constants = unresolved_constant_references(
+                template_arguments,
+                (
+                    name
                     for name, binding in visible_local_constants.items()
-                    if binding.value is not None
-                }
-                if local_constants:
+                    if binding.unresolved
+                ),
+            )
+            if unresolved_local_constants:
+                requested_signature = self._template_specialization_signature(
+                    ident, template_arguments
+                )
+                constant_names = ", ".join(
+                    f"'{name}'" for name in unresolved_local_constants
+                )
+                suggested_action = (
+                    "make each function-local template argument a constexpr "
+                    "integral expression composed from concrete values"
+                )
+                raise MetalTemplateSpecializationError(
+                    "Metal nested struct template materialization left "
+                    f"function-local constant {constant_names} unresolved in "
+                    f"'{requested_signature}'. Suggested action: "
+                    f"{suggested_action}.",
+                    requested_signature=requested_signature,
+                    suggested_action=suggested_action,
+                    source_location=self._source_location_for_offsets(
+                        code,
+                        self._scoped_identifier_start(code, i),
+                        angle_end + 1,
+                    ),
+                    nested_struct_name=ident,
+                    unresolved_local_constants=tuple(unresolved_local_constants),
+                )
+            containing_contexts = [
+                context
+                for context in owner_contexts
+                if context[0].span[0] <= i < context[0].span[1]
+            ]
+            if containing_contexts and any(
+                self._containing_span(i, context[1]) is not None
+                for context in containing_contexts
+            ):
+                for owner, _method_spans, context_constants in sorted(
+                    containing_contexts,
+                    key=lambda context: (context[0].span[1] - context[0].span[0]),
+                ):
+                    shadowed: Set[str] = set()
+                    member_template_parameters: Set[str] = set()
+                    for method in [*owner.methods, *owner.template_methods]:
+                        if method.span[0] <= i < method.span[1]:
+                            shadowed.update(method.parameter_names)
+                            shadowed.update(self._local_variable_names(method.body))
+                            member_template_parameters.update(
+                                method.template_parameters
+                            )
+                    for constructor in owner.constructors:
+                        if (
+                            constructor.span is not None
+                            and constructor.span[0] <= i < constructor.span[1]
+                        ):
+                            shadowed.update(constructor.param_names)
+                            shadowed.update(
+                                self._local_variable_names(constructor.body)
+                            )
+                    # A member function body sees the class's constant
+                    # static data members unless a parameter or local
+                    # declaration hides them ([basic.scope.class]), so a
+                    # local `Tile<float, TM>` names the owner's `TM`.
+                    # Innermost owners are visited first and replace the
+                    # names they declare before an enclosing owner can.
+                    visible_constants = {
+                        name: value
+                        for name, value in context_constants.items()
+                        if name not in shadowed
+                        and name not in member_template_parameters
+                    }
+                    if visible_constants:
+                        template_arguments = [
+                            self._substitute_template_argument_static_constants(
+                                argument, visible_constants
+                            )
+                            for argument in template_arguments
+                        ]
+                    visible_aliases = set(owner.type_aliases) - shadowed
+                    if not visible_aliases:
+                        continue
                     template_arguments = [
-                        self._substitute_template_argument_static_constants(
-                            argument,
-                            local_constants,
+                        (
+                            self._canonicalize_struct_scoped_type(
+                                argument,
+                                owner,
+                                concrete_structs_by_name,
+                                excluded_aliases=shadowed,
+                            )
+                            if set(IDENTIFIER_RE.findall(argument)) & visible_aliases
+                            else argument
                         )
                         for argument in template_arguments
                     ]
-                template_arguments = self._select_conditional_template_arguments(
-                    template_arguments
+            if containing_contexts and not any(
+                self._containing_span(i, context[1]) is not None
+                for context in containing_contexts
+            ):
+                resolved_owner_alias = False
+                constants: Dict[str, str] = {}
+                for _owner, _method_spans, context_constants in sorted(
+                    containing_contexts,
+                    key=lambda context: (context[0].span[1] - context[0].span[0]),
+                    reverse=True,
+                ):
+                    constants.update(context_constants)
+                template_arguments = [
+                    self._substitute_template_argument_static_constants(
+                        argument, constants
+                    )
+                    for argument in template_arguments
+                ]
+                owner_aliases: Set[str] = set()
+                # Resolve innermost aliases first so normal owner shadowing is
+                # preserved while a lifted specialization becomes self-contained.
+                for owner, _method_spans, _context_constants in sorted(
+                    containing_contexts,
+                    key=lambda context: (context[0].span[1] - context[0].span[0]),
+                ):
+                    if not owner.type_aliases:
+                        continue
+                    aliases = set(owner.type_aliases)
+                    referenced_aliases = aliases & {
+                        identifier
+                        for argument in template_arguments
+                        for identifier in IDENTIFIER_RE.findall(argument)
+                    }
+                    if not referenced_aliases:
+                        continue
+                    owner_aliases.update(referenced_aliases)
+                    resolved_arguments: List[str] = []
+                    for argument in template_arguments:
+                        if set(IDENTIFIER_RE.findall(argument)) & referenced_aliases:
+                            resolved_argument = self._canonicalize_struct_scoped_type(
+                                argument,
+                                owner,
+                                concrete_structs_by_name,
+                            )
+                            resolved_owner_alias = resolved_owner_alias or (
+                                resolved_argument != argument
+                            )
+                            resolved_arguments.append(resolved_argument)
+                        else:
+                            resolved_arguments.append(argument)
+                    template_arguments = resolved_arguments
+                    owner_aliases.update(
+                        aliases
+                        & {
+                            identifier
+                            for argument in template_arguments
+                            for identifier in IDENTIFIER_RE.findall(argument)
+                        }
+                    )
+                template_arguments = [
+                    self._substitute_template_argument_static_constants(
+                        argument, constants
+                    )
+                    for argument in template_arguments
+                ]
+                unresolved_aliases = sorted(
+                    owner_aliases
+                    & {
+                        identifier
+                        for argument in template_arguments
+                        for identifier in IDENTIFIER_RE.findall(argument)
+                    }
                 )
-                unresolved_local_constants = unresolved_constant_references(
-                    template_arguments,
-                    (
-                        name
-                        for name, binding in visible_local_constants.items()
-                        if binding.value is None and not binding.type_alias
-                    ),
-                )
-                if unresolved_local_constants:
+                if unresolved_aliases:
+                    alias_owner = next(
+                        owner
+                        for owner, _method_spans, _context_constants in sorted(
+                            containing_contexts,
+                            key=lambda context: (
+                                context[0].span[1] - context[0].span[0]
+                            ),
+                        )
+                        if set(owner.type_aliases) & set(unresolved_aliases)
+                    )
+                    owner_specialization = (
+                        self._materialized_struct_specializations.get(alias_owner.name)
+                    )
+                    owner_struct_name = (
+                        owner_specialization[0]
+                        if owner_specialization is not None
+                        else alias_owner.name
+                    )
                     requested_signature = self._template_specialization_signature(
                         ident, template_arguments
                     )
-                    constant_names = ", ".join(
-                        f"'{name}'" for name in unresolved_local_constants
+                    alias_names = ", ".join(
+                        f"'{alias}'" for alias in unresolved_aliases
                     )
                     suggested_action = (
-                        "make each function-local template argument a constexpr "
-                        "integral expression composed from concrete values"
+                        "make each owner-scoped template argument resolve to a "
+                        "concrete type before instantiating the nested struct"
                     )
                     raise MetalTemplateSpecializationError(
                         "Metal nested struct template materialization left "
-                        f"function-local constant {constant_names} unresolved in "
+                        f"owner-scoped alias {alias_names} dependent in "
                         f"'{requested_signature}'. Suggested action: "
                         f"{suggested_action}.",
                         requested_signature=requested_signature,
@@ -3230,385 +3589,189 @@ class MetalPreprocessor(
                             self._scoped_identifier_start(code, i),
                             angle_end + 1,
                         ),
+                        owner_struct_name=owner_struct_name,
+                        owner_aliases=tuple(sorted(owner_aliases)),
                         nested_struct_name=ident,
-                        unresolved_local_constants=tuple(unresolved_local_constants),
                     )
-                containing_contexts = [
-                    context
-                    for context in owner_contexts
-                    if context[0].span[0] <= i < context[0].span[1]
-                ]
-                if containing_contexts and any(
-                    self._containing_span(i, context[1]) is not None
-                    for context in containing_contexts
-                ):
-                    for owner, _method_spans, context_constants in sorted(
-                        containing_contexts,
-                        key=lambda context: (context[0].span[1] - context[0].span[0]),
-                    ):
-                        shadowed: Set[str] = set()
-                        member_template_parameters: Set[str] = set()
-                        for method in [*owner.methods, *owner.template_methods]:
-                            if method.span[0] <= i < method.span[1]:
-                                shadowed.update(method.parameter_names)
-                                shadowed.update(self._local_variable_names(method.body))
-                                member_template_parameters.update(
-                                    method.template_parameters
-                                )
-                        for constructor in owner.constructors:
-                            if (
-                                constructor.span is not None
-                                and constructor.span[0] <= i < constructor.span[1]
-                            ):
-                                shadowed.update(constructor.param_names)
-                                shadowed.update(
-                                    self._local_variable_names(constructor.body)
-                                )
-                        # A member function body sees the class's constant
-                        # static data members unless a parameter or local
-                        # declaration hides them ([basic.scope.class]), so a
-                        # local `Tile<float, TM>` names the owner's `TM`.
-                        # Innermost owners are visited first and replace the
-                        # names they declare before an enclosing owner can.
-                        visible_constants = {
-                            name: value
-                            for name, value in context_constants.items()
-                            if name not in shadowed
-                            and name not in member_template_parameters
-                        }
-                        if visible_constants:
-                            template_arguments = [
-                                self._substitute_template_argument_static_constants(
-                                    argument, visible_constants
-                                )
-                                for argument in template_arguments
-                            ]
-                        visible_aliases = set(owner.type_aliases) - shadowed
-                        if not visible_aliases:
-                            continue
-                        template_arguments = [
-                            (
-                                self._canonicalize_struct_scoped_type(
-                                    argument,
-                                    owner,
-                                    concrete_structs_by_name,
-                                    excluded_aliases=shadowed,
-                                )
-                                if set(IDENTIFIER_RE.findall(argument))
-                                & visible_aliases
-                                else argument
-                            )
-                            for argument in template_arguments
-                        ]
-                if containing_contexts and not any(
-                    self._containing_span(i, context[1]) is not None
-                    for context in containing_contexts
-                ):
-                    resolved_owner_alias = False
-                    constants: Dict[str, str] = {}
-                    for _owner, _method_spans, context_constants in sorted(
-                        containing_contexts,
-                        key=lambda context: (context[0].span[1] - context[0].span[0]),
-                        reverse=True,
-                    ):
-                        constants.update(context_constants)
+                # Reuse a concrete identifier discovered earlier in this scan.
+                # This avoids injecting another template reference and forcing
+                # an additional whole-source materialization pass.
+                if resolved_owner_alias and discovered_materialized_structs:
                     template_arguments = [
-                        self._substitute_template_argument_static_constants(
-                            argument, constants
+                        self._replace_discovered_struct_template_references(
+                            argument,
+                            discovered_materialized_structs,
                         )
                         for argument in template_arguments
                     ]
-                    owner_aliases: Set[str] = set()
-                    # Resolve innermost aliases first so normal owner shadowing is
-                    # preserved while a lifted specialization becomes self-contained.
-                    for owner, _method_spans, _context_constants in sorted(
-                        containing_contexts,
-                        key=lambda context: (context[0].span[1] - context[0].span[0]),
-                    ):
-                        if not owner.type_aliases:
-                            continue
-                        aliases = set(owner.type_aliases)
-                        referenced_aliases = aliases & {
-                            identifier
-                            for argument in template_arguments
-                            for identifier in IDENTIFIER_RE.findall(argument)
-                        }
-                        if not referenced_aliases:
-                            continue
-                        owner_aliases.update(referenced_aliases)
-                        resolved_arguments: List[str] = []
-                        for argument in template_arguments:
-                            if (
-                                set(IDENTIFIER_RE.findall(argument))
-                                & referenced_aliases
-                            ):
-                                resolved_argument = (
-                                    self._canonicalize_struct_scoped_type(
-                                        argument,
-                                        owner,
-                                        concrete_structs_by_name,
-                                    )
-                                )
-                                resolved_owner_alias = resolved_owner_alias or (
-                                    resolved_argument != argument
-                                )
-                                resolved_arguments.append(resolved_argument)
-                            else:
-                                resolved_arguments.append(argument)
-                        template_arguments = resolved_arguments
-                        owner_aliases.update(
-                            aliases
-                            & {
-                                identifier
-                                for argument in template_arguments
-                                for identifier in IDENTIFIER_RE.findall(argument)
-                            }
-                        )
-                    template_arguments = [
-                        self._substitute_template_argument_static_constants(
-                            argument, constants
-                        )
-                        for argument in template_arguments
-                    ]
-                    unresolved_aliases = sorted(
-                        owner_aliases
-                        & {
-                            identifier
-                            for argument in template_arguments
-                            for identifier in IDENTIFIER_RE.findall(argument)
-                        }
-                    )
-                    if unresolved_aliases:
-                        alias_owner = next(
-                            owner
-                            for owner, _method_spans, _context_constants in sorted(
-                                containing_contexts,
-                                key=lambda context: (
-                                    context[0].span[1] - context[0].span[0]
-                                ),
-                            )
-                            if set(owner.type_aliases) & set(unresolved_aliases)
-                        )
-                        owner_specialization = (
-                            self._materialized_struct_specializations.get(
-                                alias_owner.name
-                            )
-                        )
-                        owner_struct_name = (
-                            owner_specialization[0]
-                            if owner_specialization is not None
-                            else alias_owner.name
-                        )
-                        requested_signature = self._template_specialization_signature(
-                            ident, template_arguments
-                        )
-                        alias_names = ", ".join(
-                            f"'{alias}'" for alias in unresolved_aliases
-                        )
-                        suggested_action = (
-                            "make each owner-scoped template argument resolve to a "
-                            "concrete type before instantiating the nested struct"
-                        )
-                        raise MetalTemplateSpecializationError(
-                            "Metal nested struct template materialization left "
-                            f"owner-scoped alias {alias_names} dependent in "
-                            f"'{requested_signature}'. Suggested action: "
-                            f"{suggested_action}.",
-                            requested_signature=requested_signature,
-                            suggested_action=suggested_action,
-                            source_location=self._source_location_for_offsets(
-                                code,
-                                self._scoped_identifier_start(code, i),
-                                angle_end + 1,
-                            ),
-                            owner_struct_name=owner_struct_name,
-                            owner_aliases=tuple(sorted(owner_aliases)),
-                            nested_struct_name=ident,
-                        )
-                    # Reuse a concrete identifier discovered earlier in this scan.
-                    # This avoids injecting another template reference and forcing
-                    # an additional whole-source materialization pass.
-                    if resolved_owner_alias and discovered_materialized_structs:
-                        template_arguments = [
-                            self._replace_discovered_struct_template_references(
-                                argument,
-                                discovered_materialized_structs,
-                            )
-                            for argument in template_arguments
-                        ]
-                template_arguments = [
-                    self._canonicalize_qualified_struct_type_aliases(
-                        argument,
-                        concrete_structs,
-                    )
-                    for argument in template_arguments
-                ]
-                template_arguments = [
-                    self._resolve_concrete_qualified_template_struct_aliases(
-                        argument,
-                        struct_templates_by_name,
-                        partial_specializations,
-                        partial_match_type_aliases,
-                        concrete_structs,
-                        i,
-                        source_code=code,
-                        allow_unqualified_remove_cv_t=(allow_unqualified_remove_cv_t),
-                    )
-                    for argument in template_arguments
-                ]
-                if self._template_arguments_contain_qualified_struct_alias(
+            template_arguments = [
+                self._canonicalize_qualified_struct_type_aliases(
+                    argument,
+                    concrete_structs,
+                )
+                for argument in template_arguments
+            ]
+            template_arguments = [
+                self._resolve_concrete_qualified_template_struct_aliases(
+                    argument,
+                    struct_templates_by_name,
+                    partial_specializations,
+                    partial_match_type_aliases,
+                    concrete_structs,
+                    i,
+                    source_code=code,
+                    allow_unqualified_remove_cv_t=(allow_unqualified_remove_cv_t),
+                )
+                for argument in template_arguments
+            ]
+            if self._template_arguments_contain_qualified_struct_alias(
+                template_arguments,
+                set(struct_templates_by_name),
+            ):
+                resume = angle_end + 1
+                continue
+            resolved_arguments = (
+                self._template_arguments_with_resolved_defaults(
+                    primary_template,
                     template_arguments,
-                    set(struct_templates_by_name),
-                ):
-                    i = angle_end + 1
-                    continue
-                resolved_arguments = (
-                    self._template_arguments_with_resolved_defaults(
-                        primary_template,
-                        template_arguments,
-                    )
-                    or template_arguments
                 )
-                partial_match_arguments = [
-                    self._canonicalize_metal_standard_type_aliases(
-                        self._canonicalize_qualified_struct_type_aliases(
-                            self._resolve_type_aliases_at(
-                                argument,
-                                partial_match_type_aliases,
-                                i,
-                            ),
-                            concrete_structs,
-                        ),
-                        allow_unqualified_remove_cv_t=(allow_unqualified_remove_cv_t),
-                    )
-                    for argument in resolved_arguments
-                ]
-                key = self._struct_specialization_comparison_key(
-                    ident,
-                    partial_match_arguments,
-                )
-                if key in explicit_specialization_keys:
-                    sink = getattr(self, "_explicit_struct_reference_sink", None)
-                    if sink is not None:
-                        sink.append(
-                            (
-                                ident,
-                                list(template_arguments),
-                                key,
-                                (self._scoped_identifier_start(code, i), angle_end + 1),
-                            )
-                        )
-                    i = angle_end + 1
-                    continue
-                matching_partials: List[Tuple[_MetalTemplateStruct, Dict[str, str]]] = (
-                    []
-                )
-                matching_patterns: List[List[str]] = []
-                has_unmaterializable_partial = False
-                for (
-                    partial_template,
-                    specialization_arguments,
-                ) in partial_specializations.get(ident, []):
-                    canonical_specialization_arguments = [
-                        self._canonical_partial_struct_specialization_pattern(
-                            partial_template,
+                or template_arguments
+            )
+            partial_match_arguments = [
+                self._canonicalize_metal_standard_type_aliases(
+                    self._canonicalize_qualified_struct_type_aliases(
+                        self._resolve_type_aliases_at(
                             argument,
                             partial_match_type_aliases,
-                            allow_unqualified_remove_cv_t=(
-                                allow_unqualified_remove_cv_t
-                            ),
+                            i,
+                        ),
+                        concrete_structs,
+                    ),
+                    allow_unqualified_remove_cv_t=(allow_unqualified_remove_cv_t),
+                )
+                for argument in resolved_arguments
+            ]
+            key = self._struct_specialization_comparison_key(
+                ident,
+                partial_match_arguments,
+            )
+            if key in explicit_specialization_keys:
+                sink = getattr(self, "_explicit_struct_reference_sink", None)
+                if sink is not None:
+                    sink.append(
+                        (
+                            ident,
+                            list(template_arguments),
+                            key,
+                            (self._scoped_identifier_start(code, i), angle_end + 1),
                         )
-                        for argument in specialization_arguments
-                    ]
-                    if not self._template_arguments_may_match_partial_struct_specialization(
-                        partial_template,
-                        canonical_specialization_arguments,
-                        partial_match_arguments,
-                        code=code,
-                        position=i,
-                    ):
-                        continue
-                    bindings = self._partial_struct_specialization_bindings(
-                        partial_template,
-                        canonical_specialization_arguments,
-                        partial_match_arguments,
-                        code=code,
-                        position=i,
                     )
-                    if bindings is None:
-                        has_unmaterializable_partial = True
-                    else:
-                        matching_partials.append((partial_template, bindings))
-                        matching_patterns.append(canonical_specialization_arguments)
-                matching_partials = self._most_specialized_struct_partials(
-                    ident,
-                    resolved_arguments,
-                    matching_partials,
-                    matching_patterns,
+                resume = angle_end + 1
+                continue
+            matching_partials: List[Tuple[_MetalTemplateStruct, Dict[str, str]]] = []
+            matching_patterns: List[List[str]] = []
+            has_unmaterializable_partial = False
+            for (
+                partial_template,
+                specialization_arguments,
+            ) in partial_specializations.get(ident, []):
+                canonical_specialization_arguments = [
+                    self._canonical_partial_struct_specialization_pattern(
+                        partial_template,
+                        argument,
+                        partial_match_type_aliases,
+                        allow_unqualified_remove_cv_t=(allow_unqualified_remove_cv_t),
+                    )
+                    for argument in specialization_arguments
+                ]
+                if not self._template_arguments_may_match_partial_struct_specialization(
+                    partial_template,
+                    canonical_specialization_arguments,
+                    partial_match_arguments,
+                    code=code,
+                    position=i,
+                ):
+                    continue
+                bindings = self._partial_struct_specialization_bindings(
+                    partial_template,
+                    canonical_specialization_arguments,
+                    partial_match_arguments,
                     code=code,
                     position=i,
                 )
-                if matching_partials or has_unmaterializable_partial:
-                    resolved_constraint = len(matching_partials) == 1 and any(
-                        re.search(r"\benable_if(?:_t)?\s*<", argument)
-                        for argument in (
-                            self._template_struct_specialization_arguments(
-                                matching_partials[0][0]
-                            )
-                            or []
+                if bindings is None:
+                    has_unmaterializable_partial = True
+                else:
+                    matching_partials.append((partial_template, bindings))
+                    matching_patterns.append(canonical_specialization_arguments)
+            matching_partials = self._most_specialized_struct_partials(
+                ident,
+                resolved_arguments,
+                matching_partials,
+                matching_patterns,
+                code=code,
+                position=i,
+            )
+            if matching_partials or has_unmaterializable_partial:
+                resolved_constraint = len(matching_partials) == 1 and any(
+                    re.search(r"\benable_if(?:_t)?\s*<", argument)
+                    for argument in (
+                        self._template_struct_specialization_arguments(
+                            matching_partials[0][0]
                         )
+                        or []
                     )
-                    qualified_start = angle_end + 1
-                    while (
-                        qualified_start < len(code) and code[qualified_start].isspace()
-                    ):
-                        qualified_start += 1
-                    qualified_member_owner = code.startswith("::", qualified_start)
-                    if (
-                        (
-                            not qualified_member_owner
-                            and not allow_partial_object_specializations
-                            and not resolved_constraint
-                        )
-                        or has_unmaterializable_partial
-                        or len(matching_partials) != 1
-                    ):
-                        i = angle_end + 1
-                        continue
-                    template_arguments = resolved_arguments
-                    selection_key = self._template_specialization_key(
-                        ident,
-                        template_arguments,
-                    )
-                    selected_partial_specializations[selection_key] = matching_partials[
-                        0
-                    ]
-                written_arguments = template_arguments
-                if not (matching_partials or has_unmaterializable_partial):
-                    template_arguments = canonical_struct_template_arguments(
-                        self, primary_template, template_arguments
-                    )
-                span_start = self._scoped_identifier_start(code, i)
-                instantiations.append(
-                    (ident, template_arguments, (span_start, angle_end + 1))
                 )
-                if self._template_arguments_satisfy_parameters(
-                    primary_template, template_arguments
+                qualified_start = angle_end + 1
+                while qualified_start < len(code) and code[qualified_start].isspace():
+                    qualified_start += 1
+                qualified_member_owner = code.startswith("::", qualified_start)
+                if (
+                    (
+                        not qualified_member_owner
+                        and not allow_partial_object_specializations
+                        and not resolved_constraint
+                    )
+                    or has_unmaterializable_partial
+                    or len(matching_partials) != 1
                 ):
-                    specialization_key = self._template_specialization_key(
-                        ident, template_arguments
-                    )
-                    specialized_identifier = self._template_specialization_identifier(
-                        ident, list(specialization_key[1])
-                    )
-                    discovered = discovered_materialized_structs.setdefault(ident, {})
-                    discovered[specialization_key[1]] = specialized_identifier
-                    discovered[
-                        self._template_specialization_key(ident, written_arguments)[1]
-                    ] = specialized_identifier
-                i = angle_end + 1
-                continue
-            i = self._next_scan_stop(code, i + 1, excluded_spans)
+                    resume = angle_end + 1
+                    continue
+                template_arguments = resolved_arguments
+                selection_key = self._template_specialization_key(
+                    ident,
+                    template_arguments,
+                )
+                selected_partial_specializations[selection_key] = matching_partials[0]
+            written_arguments = template_arguments
+            if not (matching_partials or has_unmaterializable_partial):
+                template_arguments = canonical_struct_template_arguments(
+                    self,
+                    primary_template,
+                    template_arguments,
+                    discovered_materialized_structs,
+                    alias_types,
+                )
+            span_start = self._scoped_identifier_start(code, i)
+            instantiations.append(
+                (ident, template_arguments, (span_start, angle_end + 1))
+            )
+            if self._template_arguments_satisfy_parameters(
+                primary_template, template_arguments
+            ):
+                specialization_key = self._template_specialization_key(
+                    ident, template_arguments
+                )
+                specialized_identifier = self._template_specialization_identifier(
+                    ident, list(specialization_key[1])
+                )
+                discovered = discovered_materialized_structs.setdefault(ident, {})
+                discovered[specialization_key[1]] = specialized_identifier
+                discovered[
+                    self._template_specialization_key(ident, written_arguments)[1]
+                ] = specialized_identifier
+            resume = angle_end + 1
+            continue
         return instantiations, selected_partial_specializations
 
     def _reachable_function_spans(
@@ -3620,7 +3783,11 @@ class MetalPreprocessor(
         if not functions:
             return None
 
-        roots = [function for function in functions if function.is_entry]
+        roots = [
+            function
+            for function in functions
+            if function.is_entry or function.name in self._additional_reachability_roots
+        ]
         if not roots:
             return None
 

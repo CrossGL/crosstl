@@ -3408,6 +3408,191 @@ class TestVulkanSPIRVCodeGen:
         assert "WARNING" not in spv_code
         assert_spirv_module_validates(spv_code, tmp_path)
 
+    def test_thread_pointer_to_local_scalar_lowers_to_inout(self, tmp_path):
+        source = tmp_path / "tsum.metal"
+        source.write_text("""#include <metal_stdlib>
+using namespace metal;
+template <int N = 1>
+inline void tsum(thread float* x, threadgroup float* xs, uint lid) {
+  for (int i = 0; i < N; i++) { xs[N * lid + i] = x[i]; }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (int i = 0; i < N; i++) { x[i] = xs[i] + x[i]; }
+}
+kernel void k(device float* o [[buffer(0)]], uint lid [[thread_position_in_threadgroup]]) {
+  threadgroup float local_buffer[32];
+  float mean = o[lid];
+  tsum(&mean, local_buffer, lid);
+  o[lid] = mean;
+}
+""")
+        spv_code = crosstl.translate(str(source), backend="vulkan", format_output=False)
+
+        mean = spirv_named_variable(spv_code, "mean", storage_class="Function")
+        (parameter,) = spirv_value_result_temporaries(spv_code, mean)
+        copies = spirv_whole_copies(spv_code)
+        copy_in = [line for line, dst, src in copies if (dst, src) == (parameter, mean)]
+        copy_out = [
+            line for line, dst, src in copies if (dst, src) == (mean, parameter)
+        ]
+        # The threadgroup array still binds by reference, not by copy.
+        spirv_named_variable(spv_code, "local_buffer", storage_class="Workgroup")
+        # Copied in, written through the parameter's own variable, then copied back.
+        assert copy_in and copy_out
+        assert copy_in[0] < copy_out[-1]
+        assert "OpFunctionCall" not in spv_code
+        assert "WARNING" not in spv_code
+        assert_spirv_module_validates(spv_code, tmp_path)
+
+    def test_opencl_pointer_to_local_scalar_lowers_to_inout(self, tmp_path):
+        source = tmp_path / "minmax.cl"
+        source.write_text(
+            """void swapf(float* a, float* b) { float t = *a; *a = *b; *b = t; }
+void minmax(float x, float y, float* lo, float* hi) { *lo = fmin(x, y); *hi = fmax(x, y); }
+__kernel void k(__global const float* x, __global float* y) {
+    uint i = get_global_id(0);
+    float lo, hi;
+    minmax(x[2u * i], x[2u * i + 1u], &lo, &hi);
+    swapf(&lo, &hi);
+    y[2u * i] = lo; y[2u * i + 1u] = hi;
+}
+"""
+        )
+        spv_code = crosstl.translate(str(source), backend="vulkan", format_output=False)
+
+        copies = spirv_whole_copies(spv_code)
+        for name in ("lo", "hi"):
+            variable = spirv_named_variable(spv_code, name, storage_class="Function")
+            parameters = spirv_value_result_temporaries(spv_code, variable)
+            # Each helper takes its own copy of the variable and copies it back.
+            assert any(
+                (dst, src) == (parameter, variable)
+                for parameter in parameters
+                for _line, dst, src in copies
+            )
+            assert any(
+                (dst, src) == (variable, parameter)
+                for parameter in parameters
+                for _line, dst, src in copies
+            )
+        assert "OpFunctionCall" not in spv_code
+        assert "WARNING" not in spv_code
+        assert_spirv_module_validates(spv_code, tmp_path)
+
+    def test_cuda_pointer_to_local_scalar_lowers_to_inout(self, tmp_path):
+        source = tmp_path / "minmax.cu"
+        source.write_text(
+            """__device__ void minmax(float x, float y, float* lo, float* hi) { *lo = fminf(x, y); *hi = fmaxf(x, y); }
+__global__ void k(const float* x, float* y) {
+    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+    float lo, hi;
+    minmax(x[2u * i], x[2u * i + 1u], &lo, &hi);
+    y[2u * i] = lo; y[2u * i + 1u] = hi;
+}
+"""
+        )
+        spv_code = crosstl.translate(str(source), backend="vulkan", format_output=False)
+
+        copies = spirv_whole_copies(spv_code)
+        for name in ("lo", "hi"):
+            variable = spirv_named_variable(spv_code, name, storage_class="Function")
+            parameters = spirv_value_result_temporaries(spv_code, variable)
+            # The helper takes its own copy of the variable and copies it back.
+            assert any(
+                (dst, src) == (parameter, variable)
+                for parameter in parameters
+                for _line, dst, src in copies
+            )
+            assert any(
+                (dst, src) == (variable, parameter)
+                for parameter in parameters
+                for _line, dst, src in copies
+            )
+        assert "OpFunctionCall" not in spv_code
+        assert "WARNING" not in spv_code
+        assert_spirv_module_validates(spv_code, tmp_path)
+
+    def test_thread_pointer_passed_on_to_helper_chains_copy_in_out(self, tmp_path):
+        source = tmp_path / "chain.metal"
+        source.write_text("""#include <metal_stdlib>
+using namespace metal;
+inline void in1(thread float* a) { *a += 1.0f; }
+inline void outer(thread float* a) { in1(a); *a *= 2.0f; }
+kernel void k(device float* o [[buffer(0)]],
+              uint lid [[thread_position_in_grid]]) {
+  float z = o[lid];
+  outer(&z);
+  o[lid] = z;
+}
+""")
+        spv_code = crosstl.translate(str(source), backend="vulkan", format_output=False)
+
+        # outer(&z) must compute (z + 1) * 2: the inner call copies in from
+        # outer's own parameter variable and copies back to it, rather than
+        # starting from a fresh zero-initialized variable whose write is lost.
+        assert not re.search(r"OpVariable %\d+ Function %\d+", spv_code)
+        z = spirv_named_variable(spv_code, "z", storage_class="Function")
+        copies = spirv_whole_copies(spv_code)
+        copy_in_outer = next(c for c in copies if c[2] == z and c[1] != z)
+        outer = copy_in_outer[1]
+        copy_in_inner = next(
+            c for c in copies if c[2] == outer and c[1] not in (z, outer)
+        )
+        inner = copy_in_inner[1]
+        copy_out_inner = next(
+            c
+            for c in copies
+            if (c[1], c[2]) == (outer, inner) and c[0] > copy_in_inner[0]
+        )
+        copy_out_outer = next(
+            c for c in copies if (c[1], c[2]) == (z, outer) and c[0] > copy_out_inner[0]
+        )
+        lines = spv_code.splitlines()
+        add = next(i for i, line in enumerate(lines) if "OpFAdd" in line)
+        multiply = next(i for i, line in enumerate(lines) if "OpFMul" in line)
+        assert copy_in_outer[0] < copy_in_inner[0] < add < copy_out_inner[0]
+        assert copy_out_inner[0] < multiply < copy_out_outer[0]
+        assert "OpFunctionCall" not in spv_code
+        assert "WARNING" not in spv_code
+        assert_spirv_module_validates(spv_code, tmp_path)
+
+    def test_same_local_scalar_passed_to_two_thread_pointers_is_refused(self, tmp_path):
+        # Each parameter would get its own copy, so both(&m, &m) would add 1
+        # instead of 2; HLSL and GLSL output already refuse this call.
+        source = tmp_path / "twice.metal"
+        source.write_text("""#include <metal_stdlib>
+using namespace metal;
+inline void both(thread float* a, thread float* b) { *a += 1.0f; *b += 1.0f; }
+kernel void k(device float* o [[buffer(0)]],
+              uint lid [[thread_position_in_grid]]) {
+  float m = o[lid];
+  both(&m, &m);
+  o[lid] = m;
+}
+""")
+        with pytest.raises(SpirvLoweringRefused) as refusal:
+            crosstl.translate(str(source), backend="vulkan", format_output=False)
+        assert "binds parameters 'a' and 'b' to the same backing object 'm'" in str(
+            refusal.value
+        )
+        assert "aliased" in str(refusal.value)
+
+        # The same aliasing through a pointer parameter passed on twice.
+        chained = tmp_path / "twice_chained.metal"
+        chained.write_text("""#include <metal_stdlib>
+using namespace metal;
+inline void both(thread float* a, thread float* b) { *a += 1.0f; *b += 1.0f; }
+inline void outer(thread float* a) { both(a, a); }
+kernel void k(device float* o [[buffer(0)]],
+              uint lid [[thread_position_in_grid]]) {
+  float m = o[lid];
+  outer(&m);
+  o[lid] = m;
+}
+""")
+        with pytest.raises(SpirvLoweringRefused) as refusal:
+            crosstl.translate(str(chained), backend="vulkan", format_output=False)
+        assert "same backing object 'a'" in str(refusal.value)
+
     def test_inout_parameter_rejects_non_addressable_argument(self):
         source_code = """
         shader NonAddressableReferenceArgument {
@@ -16462,7 +16647,7 @@ class TestVulkanSPIRVCodeGen:
                 void main() {
                     uint readonlyOld = atomicAdd(readBlock.value, 1u);
                     uint writeonlyOld = atomicAdd(writeBlock.value, 1u);
-                    float floatOld = atomicAdd(floatBlock.value, 1.0);
+                    float floatOld = atomicOr(floatBlock.value, 1.0);
                     uint vectorOld = atomicAdd(vectorBlock.value, 1u);
                 }
             }
@@ -16473,10 +16658,7 @@ class TestVulkanSPIRVCodeGen:
             VulkanSPIRVCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
         spv_code_refused = str(refusal.value)
         assert "atomicAdd requires a read-write storage buffer" in spv_code_refused
-        assert (
-            "atomicAdd currently supports only int or uint buffer members"
-            in spv_code_refused
-        )
+        assert "atomicOr does not support float buffer members" in spv_code_refused
         assert (
             "atomicAdd requires a scalar int or uint buffer member" in spv_code_refused
         )
@@ -21949,12 +22131,12 @@ class TestVulkanSPIRVCodeGen:
         assert spv_code.count("OpCapability ImageGatherExtended") == 1
         assert spv_code.count("OpSNegate") == 2
         assert len(gather_lines) == 4
-        for member_index in range(4):
-            assert re.search(
-                rf"OpCompositeExtract {re.escape(float_type.group(1))} "
-                rf"%\d+ {member_index}\b",
-                spv_code,
-            )
+        # Every offset gives the first texel of its footprint, the last component of a gather.
+        texels = re.findall(
+            rf"OpCompositeExtract {re.escape(float_type.group(1))} (%\d+) 3\b",
+            spv_code,
+        )
+        assert len(set(texels)) == 4
         assert re.search(
             rf"%\d+ = OpCompositeConstruct {re.escape(vec4_type.group(1))} "
             r"%\d+ %\d+ %\d+ %\d+",
@@ -33460,8 +33642,11 @@ class TestSpirvShaderValidation:
         assert "OpIAdd" in spv_code
         assert "WARNING" not in spv_code
 
-        params_block = spirv_named_id(spv_code, "write_value_2_paramsUniformBlock")
+        params_block = spirv_named_id(spv_code, "params_block")
         out_block = spirv_named_id(spv_code, "out_Buffer")
+        # MSL puts tail at byte 8, after two 4-byte array elements.
+        placed_params = spirv_layout_type_id(spv_code, "Params_2", "placed_metal")
+        assert f"OpMemberDecorate {placed_params} 1 Offset 8" in spv_code
         assert f"OpDecorate {params_block} Block" in spv_code
         assert f"OpDecorate {out_block} BufferBlock" in spv_code
         assert_spirv_module_validates(spv_code, tmp_path)

@@ -157,12 +157,12 @@ class HipTypeMixin:
 
         while depth > 0:
             if self.current_token is None:
-                raise self.syntax_error("Unterminated decltype type")
+                self.error("Unterminated decltype type")
 
             token_type = self.current_token.type
             token_value = self.current_token.value
             if token_type == "EOF":
-                raise self.syntax_error("Unterminated decltype type")
+                self.error("Unterminated decltype type")
             if token_type == "LPAREN":
                 depth += 1
                 parts.append(token_value)

@@ -1,5 +1,6 @@
 """Concrete scalar types, sizeof, type traits, template constraint evaluation and constrained overload selection."""
 
+import ast
 import operator
 import re
 from typing import (
@@ -1010,7 +1011,29 @@ class MetalTypeTraitMixin:
             rhs = int(sizeof_match.group("rhs"))
             return self._compare(size, sizeof_match.group("op"), rhs)
 
-        raise self._UnrecognizedConstraint(expression)
+        return self._evaluate_integral_constraint(expression, expr)
+
+    def _evaluate_integral_constraint(self, expression: str, concrete: str) -> bool:
+        """Evaluate a condition over constants, such as ``(OFFSET / N < 4)``.
+
+        A value other than 0 and 1 does not convert to ``bool`` in a template argument. The declared types of the
+        operands are not known here, and a negative operand compares differently as an unsigned one, so both are left
+        unrecognized.
+        """
+        valid, value = self._evaluate_static_integral_expression(concrete)
+        if not valid or value not in (0, 1):
+            raise self._UnrecognizedConstraint(expression)
+        if "-" in concrete:
+            try:
+                nodes = list(ast.walk(ast.parse(concrete, mode="eval")))
+            except SyntaxError:
+                raise self._UnrecognizedConstraint(expression) from None
+            for node in nodes:
+                if isinstance(node, (ast.BinOp, ast.UnaryOp)):
+                    valid, operand = self._evaluate_static_integral_node(node)
+                    if not valid or operand is None or operand < 0:
+                        raise self._UnrecognizedConstraint(expression)
+        return bool(value)
 
     def _split_top_level_boolean_constraint(
         self, expression: str, operators: Tuple[str, ...]
@@ -1083,12 +1106,17 @@ class MetalTypeTraitMixin:
         structs: Optional[Sequence[_MetalStructDefinition]] = None,
         type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
         position: int = 0,
+        lookup_position: Optional[int] = None,
     ) -> Optional[Tuple[_MetalStructMethod, Dict[str, str]]]:
         # Pick the unique overload whose SFINAE constraints ALL evaluate true for
         # that overload's bindings. Returns None when zero or more than one
         # overload is enabled, or when any constraint is unrecognized — every
         # such case is a clean failure (never guess / never mis-select). An
         # overload with NO constraints is considered always-enabled.
+        # A constraint can name a variable template of the source (`is_complex_v<T>`), which is looked up where the
+        # overload is declared.
+        variables = self._constraint_variables
+        names = variables.at(self) if variables is not None else (None, None)
         enabled: List[Tuple[_MetalStructMethod, Dict[str, str]]] = []
         for overload, bindings in candidates:
             try:
@@ -1099,6 +1127,9 @@ class MetalTypeTraitMixin:
                         structs=structs,
                         type_aliases=type_aliases,
                         position=position,
+                        boolean_templates=names[0],
+                        namespace_visibility=names[1],
+                        lookup_position=lookup_position,
                     )
                     for constraint in overload.template_constraints
                 ):

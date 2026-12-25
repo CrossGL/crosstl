@@ -166,7 +166,23 @@ class ParserCooperativeMatrixMixin:
                 f"Cooperative matrix {operation} operand {label} has no "
                 "cooperative-matrix contract"
             )
+        self.require_cooperative_matrix_component_type(expression)
         return contract
+
+    def require_cooperative_matrix_component_type(self, expression):
+        """Refuse a product of two component types that nothing gives a type."""
+        if (
+            isinstance(expression, CooperativeMatrixOpNode)
+            and expression.operation == "multiply"
+            and expression.result_type is not None
+            and not expression.result_is_given
+            and expression.has_mixed_component_types()
+        ):
+            raise CrossGLSyntaxError(
+                "Cooperative matrix multiply has incompatible component type: "
+                "the factors have different ones, so the product needs a "
+                "declaration or an assignment that gives its component type"
+            )
 
     def cooperative_matrix_values_equal(self, left, right):
         """Compare concrete or symbolic contract values structurally."""
@@ -361,23 +377,14 @@ class ParserCooperativeMatrixMixin:
         right,
         left_label="left",
         right_label="right",
-        *,
-        same_component_type=True,
     ):
         """Infer the source-neutral result contract for matrix multiplication.
 
-        A plain product needs one component type. A multiply-accumulate takes
-        its A and B component types independently, as MSL and SPIR-V do.
+        The factors have component types of their own, as in MSL and SPIR-V.
+        A multiply-accumulate takes the result's from the accumulator. That of
+        a plain product is the left factor's until a declaration, an assignment
+        or a return gives another.
         """
-        if same_component_type:
-            self.merge_cooperative_matrix_field(
-                operation,
-                "element_type",
-                left.element_type,
-                right.element_type,
-                left_label,
-                right_label,
-            )
         self.merge_cooperative_matrix_field(
             operation,
             "scope",
@@ -484,6 +491,7 @@ class ParserCooperativeMatrixMixin:
             result = self.infer_cooperative_matrix_multiply_contract(
                 operation, left, right
             )
+            operation_node.factor_types = (left.element_type, right.element_type)
         else:
             destination = None
             if len(arguments) == 4:
@@ -501,7 +509,7 @@ class ParserCooperativeMatrixMixin:
                 arguments[2], operation, "accumulator"
             )
             product = self.infer_cooperative_matrix_multiply_contract(
-                operation, left, right, same_component_type=False
+                operation, left, right
             )
             result = self.constrain_cooperative_matrix_accumulator(
                 operation, product, accumulator
@@ -584,8 +592,14 @@ class ParserCooperativeMatrixMixin:
             expected_contract,
             "inferred result",
             context,
+            # A product has the component type of what it is stored in, as with
+            # MSL's simdgroup_multiply.
+            right_owned_fields=(
+                ("element_type",) if expression.operation == "multiply" else ()
+            ),
         )
         expression.set_result_contract(result)
+        expression.result_is_given = True
 
     def finish_variable_contract(self, variable):
         """Constrain an initializer and register its effective lexical type."""
@@ -598,6 +612,7 @@ class ParserCooperativeMatrixMixin:
 
         effective_type = variable.var_type
         if self.type_is_inferred_declaration(effective_type):
+            self.require_cooperative_matrix_component_type(variable.initial_value)
             effective_type = self.cooperative_matrix_expression_type(
                 variable.initial_value
             )

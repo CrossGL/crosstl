@@ -1406,6 +1406,23 @@ metadata, or establish that a resource remains immutable during execution.
 Those checks require separate runtime contracts. Existing layout and native
 runtime limitations still apply.
 
+**Buffer sizes for Metal.**
+
+A Metal buffer argument has no size a shader can read. When a program reads one,
+through ``length()`` of a storage block's runtime array or ``GetDimensions`` of a
+structured buffer, the Metal output takes it from one more buffer:
+
+.. code-block:: cpp
+
+   // crosstl-buffer-sizes: {"resources":{"lightsSize":{"buffer":"lights","unit":"bytes"}},"schemaVersion":1}
+   kernel void kernel_main(const device uchar* lights [[buffer(0)]],
+                           constant uint* lightsSize [[buffer(1)]])
+
+The host stores one ``uint`` there for the named buffer: the number of bytes it
+binds from the bound offset on, or the number of whole elements when ``unit`` is
+``elements``. For an array of buffers it stores one value per buffer. Reflected
+resources expose the record at ``metadata.bufferSize``.
+
 **Checked integer metadata.**
 
 Project translation can attach integer bounds to an original constant-reference
@@ -2142,6 +2159,29 @@ guessing a source-device flushing rule. This is not an output-underflow profile
 or a full-domain accuracy guarantee. Cross-target result-underflow parity and
 complete project numerical parity remain unresolved.
 
+Sine and cosine
+~~~~~~~~~~~~~~~
+
+Metal's ``precise::sin``, ``precise::cos`` and ``precise::sincos`` use a portable
+binary32 implementation on every target that can keep its operations in order.
+``fast::sin``, ``sin`` and their cosine forms use the target's own function, whose
+error the target chooses: Direct3D asks for an absolute error of 0.0008 between
+-100 pi and 100 pi. A program that needs more, such as an FFT that computes its twiddle
+factors, can select the portable implementation for those calls too:
+
+.. code-block:: toml
+
+   [project.source_options.metal.target_options.directx]
+   binary32_trigonometric_accuracy_profile = "portable"
+
+The profile covers binary32 scalars and vectors in every namespace. ``half`` and
+``bfloat`` calls, and functions the source defines, are unchanged. A global
+initializer that needs the helper produces
+``project.translate.metal-precise-math-unsupported``, and WGSL output refuses the
+profile as it refuses the precise functions. Reports, runtime manifests and
+packages retain ``binary32TrigonometricAccuracyProfile`` and validate it against
+the resolved target and path options. The default remains target-native.
+
 Binary32 remainder
 ~~~~~~~~~~~~~~~~~~
 
@@ -2721,6 +2761,16 @@ offsets. Bounded cumulative pointer updates retain those offsets; proven-zero,
 side-effect-free updates may be omitted only when their result is discarded.
 Unknown rebasing, escaping pointer values, and unsupported aliasing remain
 translation errors.
+
+Metal's ``simdgroup_matrix`` needs no option. For a target without such a type,
+each lane of the subgroup gets a structure with all elements of the matrix, and
+loads, stores, products and elementwise operations become loops over them. The
+lanes share the work: of a matrix that is only stored, a lane computes one
+element of every ``lanes``. Sums of products are computed in ``float`` and
+rounded once to the element type of the result. A transposed load or store at a
+matrix origin other than zero is refused. ``thread_elements()`` reads the
+elements that one lane holds, so it depends on the lane mapping, and those
+programs use the policies below.
 
 Two optional target policies are available through project source options:
 
@@ -3655,6 +3705,15 @@ into the merged dispatch, so either missing side of the runtime contract can be
 completed from the other. This completion does not hide a disagreement when
 both sides are present.
 
+In an artifact with several entry points, each reflected resource and constant
+of HLSL, Metal and SPIR-V output names the entry points that use it in
+``metadata.entryPoint``, or in ``metadata.entryPoints`` when there are several
+or none. ``metadata.entryPointScope`` is ``entry-point``, ``shared`` or
+``unused``. The planner asks the host only for the records of the selected
+entry. A record whose users cannot be determined is left out and reported as
+``project.runtime-verification.entry-point-resource-scope-ambiguous`` or
+``project.runtime-verification.entry-point-constant-scope-ambiguous``.
+
 Downstream runtimes implement the ``RuntimeAdapter`` protocol or subclass
 ``RuntimeExecutor`` and receive the merged contract in ``run(request)``. For
 example, an MLX validation adapter can consume translated Metal artifacts and
@@ -3679,8 +3738,8 @@ factory returning an object with ``run(request)`` or the parity-adapter methods
 ``prepare_buffers(state)``, ``dispatch(state, buffers)``, and
 ``collect_outputs(state, result)``.
 
-For the built-in DirectX, OpenGL, and Vulkan native parity adapters, callers can
-also pass ``--native-runtime-adapter TARGET`` or
+For the built-in DirectX, OpenGL, Vulkan, Metal, WebGPU, CUDA and HIP native parity
+adapters, callers can also pass ``--native-runtime-adapter TARGET`` or
 ``--native-runtime-adapter TARGET=MODULE:OBJECT``. The optional object is the
 backend runtime driver consumed by the native adapter after artifact validation.
 Use ``--no-native-runtime-validation`` only when the caller has already handled
@@ -3693,6 +3752,40 @@ setup failures when the required API, loader, device, or resource contract is
 not available. Their supported resource shapes are intentionally narrower than
 the translated shader languages; a successful translation does not imply that
 one of these reference drivers can execute the complete host workload.
+
+Native Runtime Deadlines
+------------------------
+
+A call into a graphics driver can block for ever, and Python cannot interrupt
+it. The built-in native adapters therefore run the Direct3D, OpenGL, Vulkan,
+WebGPU, CUDA and HIP drivers in a Python process of their own. Each operation (the
+availability check, one dispatch, or a sequence of dispatches) has a deadline of
+120 seconds. Set another one with ``--native-runtime-timeout SECONDS`` or with
+``native_runtime_parity_adapter(target, timeout_seconds=...)``. The Metal driver
+applies the same deadline to each of its commands.
+
+When an operation misses its deadline, CrossTL ends that process and the ones it
+started, so the driver releases its resources. The fixture reports
+``runtime-failed`` with ``reasonKind`` ``operation-timeout``. Its details name
+the target, the operation, and the artifact and entry point of every dispatch.
+They keep the execution plan with inputs and bindings, the steps of the adapter,
+the output of the driver, and in ``stack`` the Python stack of the process at
+the deadline, which shows whether setup, a dispatch or a readback was waiting.
+The translated artifact stays where it was. A driver that crashes reports
+``worker-exited`` with its return code, and later fixtures run in a new process.
+
+A driver that you pass yourself runs in the calling process. To give it a
+deadline, wrap it:
+
+.. code-block:: python
+
+   from crosstl.project import IsolatedComputeRuntime, native_runtime_parity_adapter
+
+   runtime = IsolatedComputeRuntime(MyOpenGLRuntime(), timeout_seconds=30)
+   adapter = native_runtime_parity_adapter("opengl", runtime)
+
+The driver object is sent to the process with ``pickle``, so its class must be
+importable there. One that cannot be sent reports ``runtime-not-transferable``.
 
 Native Dispatch Limits
 ----------------------
@@ -4355,6 +4448,52 @@ diagnostics and runtime-reference review actions forward, and it remains a
 metadata contract only: it does not rewrite host application code, execute
 device code, generate runtime framework code, or install target SDKs.
 
+Native WebGPU Execution
+-----------------------
+
+``WebGPURuntimeParityAdapter`` and ``WebGPUComputeRuntime`` execute WGSL compute
+artifacts on the default WebGPU adapter of the machine, through Vulkan, Metal or
+Direct3D 12. They need the ``wgpu`` Python package, which
+``pip install "crosstl[webgpu-runtime]"`` adds; without it, or without a device,
+the adapter reports itself unavailable. The device validates the shader, the
+bindings and the dispatch as a browser does, so no other tool is required.
+
+A request binds storage and uniform buffers by resource set (``@group``) and
+binding. Outputs need a ``read_write`` storage buffer. Values are 32-bit or
+64-bit integers and 32-bit floats: WGSL output holds a narrower element in a
+32-bit word, and uploads must use that layout. Specialization constants set the
+``override`` with their numeric ID, or their name if they have none. Several
+bindings may view one allocation at offsets that are multiples of the device's
+binding alignment, which is 256 bytes or less. A shader that needs 16-bit floats
+or subgroups runs only on a device with those features.
+
+Native CUDA and HIP Execution
+-----------------------------
+
+``CudaRuntimeParityAdapter`` compiles a CUDA artifact to PTX with ``nvcc``, and
+``CudaComputeRuntime`` runs it through the CUDA driver library.
+``HipRuntimeParityAdapter`` compiles a HIP artifact to a code object with
+``hipcc``, and ``HipComputeRuntime`` runs it through the HIP runtime library. No
+Python package is needed. Without the compiler, the library or a device, the
+adapter reports itself unavailable. ``HipRuntimeParityAdapter(offload_arch=...)``
+names the AMD target; by default it is the one of the machine.
+
+A request names a kernel parameter, or a buffer or block by its name or its set
+and binding. The runtime places each value where the artifact reads it: in a
+kernel argument, behind a pointer in device memory, or in ``__constant__``
+variables. The value of a uniform or storage block has the layout of the source:
+HLSL registers for a ``cbuffer`` with column-major matrices, std430 for a storage
+block or a ``push-constant`` resource, and std140 otherwise. The runtime converts
+it to the layout of the C++ declarations, and back for an output. The value of a
+kernel parameter or of a structured buffer has the bytes of its C++ type, where
+``float3`` has 12. Textures, samplers and memory that the host sizes for each
+workgroup are reported as unsupported.
+
+The dispatch needs ``workgroupSize``, because a CUDA or HIP kernel does not
+declare one. A Metal function constant is set in its variable. Other
+specialization constants are fixed when the artifact is translated, so a
+different value is an error.
+
 Native Metal Package Execution
 ------------------------------
 
@@ -4439,11 +4578,11 @@ definitions and implicit template instantiations retain repeatable linkage, and
 generated constructors and lowered member helpers remain artifact-private.
 Required native tests also link unrelated modules with identical private helper
 names, verify their distinct results and exercise exported visible callables.
-Declaration-only external functions remain a separate limitation: the Metal
-frontend currently drops those declarations, so a translated caller cannot link
-against a definition in another source file. This is tracked in
-`issue #1978 <https://github.com/CrossGL/crosstl/issues/1978>`_; the selected MLX
-library proof does not exercise or establish that capability.
+A function that one Metal file declares and another defines keeps its declaration
+in Metal output, so the translated files link like the originals. Other targets
+refuse a call to such a function, as do declarations in a namespace, of a
+template or with internal linkage; the selected MLX library proof does not
+exercise this capability.
 Eight array layouts execute three datasets with 402 retained complex readbacks,
 including both signed-zero branch cuts. Per-dataset traces must account for each
 selected entry exactly once, and the verifier recomputes references independently
@@ -5236,15 +5375,18 @@ as observed caller data. This opt-in post-dispatch check does not establish
 immutability during execution, authorize index-range assumptions or observe
 every allocation automatically.
 
-Flat mixed-scalar storage records retain each field's name, physical type, byte
-offset, size and alignment, together with the padded record stride. This
-contract applies to Metal pointer buffers, HLSL structured buffers and OpenGL
-std430 storage arrays containing 32-bit floats or signed/unsigned 32/64-bit
-integers. It does not use uniform-block packing or describe a mixed record as a
-homogeneous vector.
+Mixed storage records retain each field's name, physical type, byte offset, size
+and alignment, together with the padded record stride. This contract applies to
+Metal pointer buffers, HLSL structured buffers and OpenGL std430 storage arrays.
+Fields are 32-bit floats, signed/unsigned 32/64-bit integers, booleans, records
+of such fields, and fixed-size arrays of numbers or records. A nested record
+lists its own ``structMembers``, whose offsets count from the start of that
+record. The contract does not use uniform-block packing or describe a mixed
+record as a homogeneous vector.
 
 ``pack_storage_records(layout, records)`` packs named field mappings into
-little-endian ``uint32`` transport words and zeroes padding. Pass the returned
+little-endian ``uint32`` transport words and zeroes padding. A nested record is
+a mapping of its own fields and an array is a list. Pass the returned
 words with ``dtype="uint32"`` and shape
 ``(len(records), layout["elementStrideBytes"] // 4)``. The reflected
 ``elementType="record"`` and ``payloadEncoding="uint32-le-words"`` distinguish
@@ -5252,8 +5394,9 @@ physical transport from shader field types. Explicit physical words can retain
 particular floating-point bit patterns, including NaN payloads. Request
 construction rejects incomplete records, contradictory layouts and invalid
 allocation views; native preparation revalidates the record contract.
-Nested records, member arrays, pointer fields, vectors and mixed narrow-scalar
-records remain unsupported rather than receiving guessed layouts.
+Runtime-sized and multidimensional member arrays, pointer fields, vectors and
+mixed narrow-scalar records remain unsupported rather than receiving guessed
+layouts.
 
 An exact binding name may appear in both ``input_values`` and ``output_values``
 only when the descriptor reflects that resource as ``read_write``. In the

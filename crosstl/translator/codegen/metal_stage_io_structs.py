@@ -43,6 +43,7 @@ from .metal_array_copies import (
     render_metal_split_member_constructor_arguments,
 )
 from .metal_grid_quads import metal_grid_quad_lane_requirements
+from .metal_imageblocks import metal_pixel_format_type, with_raster_order_group
 from .metal_library_structs import is_metal_library_struct
 from .metal_member_attributes import attach_member_attributes
 from .metal_nested_stage_io import collect_metal_nested_stage_io_member_lowerings
@@ -185,7 +186,7 @@ class MetalStageIOStructMixin:
                     or node.name not in self.metal_stage_io_struct_names
                 ),
             )
-            code += member_code
+            code += with_raster_order_group(self, member, member_code)
             dependencies.update(member_dependencies)
         fallback_position = self.metal_vertex_output_position_fallback_member_name(node)
         if fallback_position is not None:
@@ -725,6 +726,7 @@ class MetalStageIOStructMixin:
         A packed vector is aligned to its scalar and takes exactly its components (MSL 3.2 section 2.2.3), the
         layout an MSL source declared with ``packed_float3``; the value is the ordinary vector.
         """
+        type_text = metal_pixel_format_type(self, member, type_text)
         if not member_is_packed(member) or str(type_text).startswith("packed_"):
             return type_text
         template = self.metal_array_template_parts(str(type_text).strip())

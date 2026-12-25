@@ -13,12 +13,15 @@ from crosstl.translator.refusals import OpenGLSourceRefusal
 from crosstl.translator.wave_operations import GLSL_SUBGROUP_FUNCTIONS
 
 from ..switch_clauses import ordered_switch_clauses
+from ..switch_scope_declarations import share_switch_declarations
 from . import atomic_counter_offsets
 from .aggregate_equality import lower_aggregate_equality
 from .block_member_names import (
     function_variable_names,
     instance_block_member_names,
 )
+from .buffer_reference_blocks import buffer_reference_attributes
+from .hit_objects import import_hit_object_call
 from .import_exact_lookups import crossgl_operator, declared_name, folded_operator
 from .import_tables import (
     GLSL_FUNCTION_MAP,
@@ -62,7 +65,7 @@ from .shader_sections import GLSLShaderSectionMixin
 from .shadow_textures import retype_shadow_textures
 from .sparse_textures import import_sparse_texture_call
 from .std140_element_strides import std140_stride_is_std430_stride
-from .subgroup_import import import_subgroup_call
+from .subgroup_import import ARB_BALLOT_VARIABLES, import_subgroup_call
 from .unsupported_types import refuse_unsupported_glsl_types
 from .view_index_import import import_view_index
 
@@ -104,6 +107,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         "raypayloadext": "rayPayloadEXT",
         "raypayloadinext": "rayPayloadInEXT",
         "hitattributeext": "hitAttributeEXT",
+        "hitobjectattributeext": "hitObjectAttributeEXT",
         "callabledataext": "callableDataEXT",
         "callabledatainext": "callableDataInEXT",
     }
@@ -305,7 +309,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     LEGACY_SHADOW_TEXTURE_COMPARE_FUNCTIONS = {
         "shadow2D": "textureCompare",
         "shadow2DLod": "textureCompareLod",
+        "shadow2DRect": "textureCompare",
     }
+    TWO_DIMENSIONAL_SHADOW_SAMPLERS = {"sampler2DShadow", "sampler2DRectShadow"}
     SHADOW_PROJECTED_TEXTURE_COMPARE_FUNCTIONS = {
         "textureProj": "textureCompareProj",
         "textureProjOffset": "textureCompareProjOffset",
@@ -350,6 +356,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             "texture1D": ("texture", "sample"),
             "texture2D": ("texture", "sample"),
             "texture3D": ("texture", "sample"),
+            "texture2DRect": ("texture", "sample"),
+            "texture2DRectProj": ("textureProj", "sample_projected"),
             "textureCube": ("texture", "sample"),
             "texture1DProj": ("textureProj", "sample_projected"),
             "texture2DProj": ("textureProj", "sample_projected"),
@@ -652,6 +660,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return self.expression_resource_type(expr.array)
         if self.combined_sampler_constructor_parts(expr) is not None:
             # Vulkan GLSL ``sampler2DShadow(t, s)``: the constructor names the sampled type.
+            while len(expr.args) == 1:  # ``nonuniformEXT(sampler2DShadow(t[i], s))``
+                expr = expr.args[0]
             return self.function_call_name(expr)
         return None
 
@@ -760,7 +770,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return None
 
         sampler_type = self.expression_shadow_sampler_type(args[0])
-        if sampler_type != "sampler2DShadow":
+        if sampler_type not in self.TWO_DIMENSIONAL_SHADOW_SAMPLERS:
             return None
 
         expected_arg_count = 3 if name.endswith("Lod") else 2
@@ -784,7 +794,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         if compare_name is None or not args:
             return None
 
-        if self.expression_shadow_sampler_type(args[0]) != "sampler2DShadow":
+        sampler_type = self.expression_shadow_sampler_type(args[0])
+        if sampler_type not in self.TWO_DIMENSIONAL_SHADOW_SAMPLERS:
             return None
         if len(args) != self.SHADOW_PROJECTED_TEXTURE_NATIVE_ARG_COUNTS[name]:
             return None
@@ -872,7 +883,17 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         return f"({expression}).{swizzle}"
 
     def combined_sampler_constructor_parts(self, node):
-        if not isinstance(node, FunctionCallNode) or len(node.args) != 2:
+        """The texture and sampler of a Vulkan GLSL ``samplerX(t, s)``, or ``None``.
+
+        ``nonuniformEXT(samplerX(t[i], s))`` marks the constructed value, which CrossGL does not have, so the
+        marker moves to the indices that select it.
+        """
+        if not isinstance(node, FunctionCallNode):
+            return None
+        if self.function_call_name(node) == "nonuniformEXT" and len(node.args) == 1:
+            parts = self.combined_sampler_constructor_parts(node.args[0])
+            return parts and tuple(self.with_nonuniform_index(part) for part in parts)
+        if len(node.args) != 2:
             return None
 
         constructor_name = self.function_call_name(node)
@@ -883,6 +904,21 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return None
 
         return node.args[0], node.args[1]
+
+    def with_nonuniform_index(self, operand):
+        """``t[i]`` as ``t[nonuniformEXT(i)]``; an operand that is no array element is unchanged."""
+        if not isinstance(operand, ArrayAccessNode):
+            return operand
+        index = operand.index
+        marked = (
+            isinstance(index, FunctionCallNode)
+            and self.function_call_name(index) == "nonuniformEXT"
+        )
+        if marked:
+            return operand
+        return ArrayAccessNode(
+            operand.array, FunctionCallNode("nonuniformEXT", [index])
+        )
 
     def texture_function_arguments(self, args, operation=None):
         if not args:
@@ -941,9 +977,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         return str(type_name).startswith(("image", "iimage", "uimage"))
 
     def supports_image_format_metadata(self, type_name):
-        if not self._is_image_resource_type(type_name):
-            return False
-        return str(type_name) not in {"image2DRect", "iimage2DRect", "uimage2DRect"}
+        return self._is_image_resource_type(type_name)
 
     def _is_buffer_qualified(self, var):
         return "buffer" in self._qualifier_set(var)
@@ -2103,7 +2137,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
     def interface_block_attribute_prefix(self, node):
         if not self.is_graphics_interface_block_struct(node):
-            return ""
+            return buffer_reference_attributes(self, node)
 
         attributes = []
         original_name = getattr(node, "glsl_interface_block_name", None)
@@ -2327,6 +2361,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
         if not isinstance(ast, ShaderNode):
             return f"// Unexpected AST node type: {type(ast)}"
+        share_switch_declarations(ast)
 
         previous_shader_type = self.shader_type
         ast_shader_type = getattr(ast, "shader_type", None)
@@ -2617,11 +2652,11 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         elif isinstance(node, IfNode):
             return self.generate_if(node)
         elif isinstance(node, ForNode):
-            return self.generate_for(node)
+            return node.loop_attribute + self.generate_for(node)
         elif isinstance(node, WhileNode):
-            return self.generate_while(node)
+            return node.loop_attribute + self.generate_while(node)
         elif isinstance(node, DoWhileNode):
-            return self.generate_do_while(node)
+            return node.loop_attribute + self.generate_do_while(node)
         elif isinstance(node, ReturnNode):
             return self.generate_return(node) + ";"
         elif isinstance(node, VariableNode):
@@ -2964,7 +2999,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             view_index = import_view_index(node.name)
             if view_index is not None:
                 return view_index
-            return node.name
+            return ARB_BALLOT_VARIABLES.get(node.name) or node.name
         elif isinstance(node, BinaryOpNode):
             operator = crossgl_operator(node.op)
             if operator == ",":
@@ -3016,7 +3051,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         text = str(value)
         double_float_match = DOUBLE_FLOAT_LITERAL_SUFFIX_RE.match(text)
         if double_float_match:
-            return double_float_match.group("body")
+            return f"double({double_float_match.group('body')})"
         half_float_match = HALF_FLOAT_LITERAL_SUFFIX_RE.match(text)
         if half_float_match:
             # A float16_t literal keeps its type: `h * 0.5hf` is binary16 arithmetic, `h * 0.5` binary32.
@@ -3038,22 +3073,32 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     def generate_function_call(self, node):
         structured_length = self.structured_buffer_length_call(node)
         if structured_length is not None:
-            return f"buffer_dimensions({structured_length})"
+            # length() is an int (GLSL 4.60 section 4.1.9), a buffer's element count a uint.
+            return f"int(buffer_dimensions({structured_length}))"
 
         name = node.name
         if isinstance(name, MemberAccessNode):
             name = self.generate_member_access(name)
         elif isinstance(name, VariableNode):
             name = name.name
+        elif isinstance(name, ArrayAccessNode):
+            name = self.generate_expression(name)
         self.mark_structured_reference_arguments(name, node.args)
 
         ray_query_call = self.generate_ray_query_method_call(name, node.args)
         if ray_query_call is not None:
             return ray_query_call
 
+        if name == "helperInvocationEXT" and not node.args:
+            return "gl_HelperInvocation"
+
         subgroup_call = import_subgroup_call(self, name, node.args)
         if subgroup_call is not None:
             return subgroup_call
+
+        hit_object_call = import_hit_object_call(self, name, node.args)
+        if hit_object_call is not None:
+            return hit_object_call
 
         sparse_call = import_sparse_texture_call(self, name, node.args)
         if sparse_call is not None:

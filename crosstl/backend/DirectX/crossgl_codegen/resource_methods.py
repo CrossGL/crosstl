@@ -14,6 +14,21 @@ QUERY_LOD_ARRAY_COORDINATE_WIDTHS = {
     "Texture2DArray": 2,
     "TextureCubeArray": 3,
 }
+# The place of the texel offset among the arguments of a sampling method.
+_SAMPLE_OFFSET_INDEX = {
+    "Sample": 2,
+    "SampleLevel": 3,
+    "SampleBias": 3,
+    "SampleGrad": 4,
+    "SampleCmp": 3,
+    "SampleCmpLevel": 4,
+    "SampleCmpLevelZero": 3,
+    "SampleCmpBias": 4,
+    "SampleCmpGrad": 5,
+    **{f"Gather{channel}": 2 for channel in ("", "Red", "Green", "Blue", "Alpha")},
+    **{f"GatherCmp{channel}": 3 for channel in ("", "Red", "Green", "Blue", "Alpha")},
+}
+_ZERO_OFFSET = re.compile(r"(ivec2\()*0(, 0)?\)*")
 
 
 class ResourceMethodMixin:
@@ -50,6 +65,8 @@ class ResourceMethodMixin:
         )
         if texture_descriptor:
             descriptor = dict(texture_descriptor)
+            if member in _SAMPLE_OFFSET_INDEX and "Offset" in descriptor["function"]:
+                descriptor["sampled_type"] = resource_type
             uses_buffer = (
                 descriptor["buffer_function"] is not None
                 and descriptor["function"] == descriptor["buffer_function"]
@@ -185,6 +202,21 @@ class ResourceMethodMixin:
                 obj, rendered_args, descriptor, raw_args or [], is_main
             )
 
+        offset_index = _SAMPLE_OFFSET_INDEX.get(member)
+        if (
+            offset_index is not None
+            and "Offset" in descriptor["function"]
+            and "Offsets" not in descriptor["function"]
+            and len(raw_args or ()) > offset_index
+            and len(rendered_args) > offset_index
+        ):
+            rendered_args = list(rendered_args)
+            rendered_args[offset_index] = self.texel_offset_operand(
+                raw_args[offset_index],
+                rendered_args[offset_index],
+                self.raw_type_base(descriptor.get("sampled_type")),
+            )
+
         if (
             member == "SampleBias"
             and descriptor["function"] == "textureOffset"
@@ -272,17 +304,29 @@ class ResourceMethodMixin:
             return f"{original} = {atomic_call}"
         return atomic_call
 
-    def texture_gather_compare_red_offsets_expression(self, obj, rendered_args):
-        sampler, coord, compare, *offset_args = rendered_args[:7]
-        components = ("x", "y", "z", "w")
-        values = []
-        for offset, component in zip(offset_args, components):
-            gather = (
-                f"textureGatherCompareOffset({obj}, {sampler}, {coord}, "
-                f"{compare}, {offset})"
-            )
-            values.append(f"{gather}.{component}")
-        return f"vec4({', '.join(values)})"
+    def texture_gather_offsets_expression(
+        self, obj, member, rendered_args, resource_type
+    ):
+        """``GatherRed(S, P, o0, o1, o2, o3)`` and its forms: component ``i`` of the gather at offset ``i``.
+
+        CrossGL's ``textureGatherOffsets`` is GLSL's, which reads texel ``T_i0_j0`` at every offset instead.
+        """
+        compared = self.texture_gather_compare_component_map.get(member)
+        if compared is None:
+            function, head = "textureGatherOffset", 2
+            trailing = [self.texture_gather_component_map[member]]
+        else:
+            # The comparison without a component compares the red one.
+            function, head = "textureGatherCompareOffset", 3
+            trailing = [] if compared == "0" else [compared]
+        operands, offsets = rendered_args[:head], rendered_args[head : head + 4]
+        texels = [
+            f"{function}({', '.join([obj, *operands, offset, *trailing])}).{lane}"
+            for offset, lane in zip(offsets, "xyzw")
+        ]
+        integer = re.search(r"<\s*(u?)int", str(resource_type))
+        prefix = "" if integer is None else integer.group(1) or "i"
+        return f"{prefix}vec4({', '.join(texels)})"
 
     def texture_load_method_arguments(
         self, obj, rendered_args, descriptor, raw_args, is_main=False
@@ -301,9 +345,16 @@ class ResourceMethodMixin:
                     *rendered_args[1:],
                 ]
             if len(raw_args or ()) >= 3 and len(rendered_args) >= 3:
-                rendered_args[2] = self.texel_offset_operand(
+                # No other language fetches a multisample texel with an offset.
+                offset = self.texel_offset_operand(
                     raw_args[2], rendered_args[2], resource_base
                 )
+                descriptor["function"] = "texelFetch"
+                del rendered_args[2]
+                if not _ZERO_OFFSET.fullmatch(offset):
+                    if resource_base == "Texture2DMSArray":
+                        offset = f"ivec3({offset}, 0)"
+                    rendered_args[0] = f"(({rendered_args[0]}) + {offset})"
             return [obj, *rendered_args]
 
         split_location = None

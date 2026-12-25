@@ -496,10 +496,7 @@ def test_narrow_integer_conversions_execute_natively(tmp_path, signed, form):
         assert all(item["unchanged"] for item in observations.values())
 
 
-@pytest.mark.parametrize("target", ("metal", "directx"))
-@pytest.mark.parametrize("update", ("values[index++] += 3", "values[index++]++"))
-@pytest.mark.parametrize("member", (False, True), ids=("element", "field"))
-def test_byte_update_does_not_repeat_an_index_effect(tmp_path, target, update, member):
+def _byte_update(tmp_path, target, update, member):
     source = tmp_path / "update.metal"
     declaration = "uchar values[2] = {uchar(255), uchar(1)};"
     result = "values[0]"
@@ -516,16 +513,32 @@ def test_byte_update_does_not_repeat_an_index_effect(tmp_path, target, update, m
         f"{declaration} int index = 0;\n"
         f"{update}; results[0] = int({result}) + index;\n}}\n"
     )
-    error_type = (
-        UnsupportedMetalFeatureError
-        if target == "metal"
-        else DirectXContextualConversionError
+    return translate(
+        str(source), backend=target, source_backend="metal", format_output=False
     )
-    with pytest.raises(error_type) as error:
-        translate(
-            str(source), backend=target, source_backend="metal", format_output=False
-        )
+
+
+BYTE_UPDATES = pytest.mark.parametrize(
+    "update", ("values[index++] += 3", "values[index++]++")
+)
+BYTE_PLACES = pytest.mark.parametrize("member", (False, True), ids=("element", "field"))
+
+
+@BYTE_UPDATES
+@BYTE_PLACES
+def test_byte_update_with_an_index_effect_is_refused_in_metal(tmp_path, update, member):
+    with pytest.raises(UnsupportedMetalFeatureError) as error:
+        _byte_update(tmp_path, "metal", update, member)
     assert error.value.reason == "byte-update-lvalue-unsupported"
+
+
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+@BYTE_UPDATES
+@BYTE_PLACES
+def test_byte_update_does_not_repeat_an_index_effect(tmp_path, target, update, member):
+    code = _byte_update(tmp_path, target, update, member)
+    assert code.count("index++") == 1
+    _compile(code, target, tmp_path)
 
 
 def test_byte_conversions_and_directx_random_are_required_in_ci():

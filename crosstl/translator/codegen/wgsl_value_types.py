@@ -5,9 +5,11 @@ import re
 from ..ast import (
     ArrayAccessNode,
     ArrayType,
+    BinaryOpNode,
     IdentifierNode,
     MemberAccessNode,
     NamedType,
+    UnaryOpNode,
     VectorType,
 )
 from ..refusals import WGSLRefusal
@@ -86,9 +88,16 @@ class WGSLValueTypeMixin:
         values = {}
         for constant in constants:
             name = getattr(constant, "name", "")
-            value = getattr(getattr(constant, "value", None), "value", None)
+            expression = getattr(constant, "value", None)
+            value = getattr(expression, "value", None)
             if not name:
                 continue
+            if isinstance(expression, (BinaryOpNode, UnaryOpNode, IdentifierNode)):
+                value = (
+                    self.resolve_integer_expression(expression, values)
+                    if self.scalar_type_name(constant.const_type) in {"i32", "u32"}
+                    else None
+                )
             try:
                 values[name] = int(value)
             except (TypeError, ValueError):
@@ -318,6 +327,9 @@ class WGSLValueTypeMixin:
     def vector_component_type(self, vtype):
         if isinstance(vtype, VectorType):
             return self.type_name_string(vtype.element_type)
+        if isinstance(vtype, NamedType) and not vtype.generic_args:
+            shape = self.vector_shape(vtype)
+            return shape[0] if shape is not None else None
         if isinstance(vtype, str):
             match = re.fullmatch(r"vec[234]<([^>]+)>", self.map_type_name(vtype))
             if match:
@@ -425,6 +437,8 @@ class WGSLValueTypeMixin:
         if access_path is None:
             return
         root_name, _path = access_path
+        if self.hides_module_resource(root_name):
+            return
         if self.storage_access_mode(root_name) == "read":
             raise WGSLRefusal(
                 "WGSL target cannot write read-only GLSL buffer block resource "
@@ -469,5 +483,9 @@ class WGSLValueTypeMixin:
                 )
             arguments.append(binding["binding_name"])
             if self.sampled_texture_type(info["member_type"]) is not None:
-                arguments.append(self.texture_sampler_name(binding["binding_name"]))
+                arguments.append(
+                    self.use_companion_sampler(
+                        self.texture_sampler_name(binding["binding_name"])
+                    )
+                )
         return arguments

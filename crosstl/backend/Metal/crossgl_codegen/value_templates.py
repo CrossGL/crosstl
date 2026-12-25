@@ -9,6 +9,7 @@ from ..MetalAst import (
     TypeAliasNode,
 )
 from ..preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+from ..scalar_type_identity import canonical_scalar_type_spelling
 from .support import (
     MetalCallableAliasLoweringError,
     MetalTemplateArgumentResolutionError,
@@ -229,12 +230,27 @@ class MetalValueTemplateMixin:
         text = str(name).strip()
         if "<" not in text or not text.endswith(">"):
             return None
-        compact = text.replace(" ", "")
+        called = canonical_scalar_type_spelling(text).replace(" ", "")
+        if "::" in called[: called.index("<")]:
+            for overloads in self.user_function_overloads_by_name.values():
+                for function in overloads:
+                    declared = str(getattr(function, "qualified_name", None) or "")
+                    if "<" in declared and (
+                        canonical_scalar_type_spelling(declared).replace(" ", "")
+                        == called.removeprefix("::")
+                    ):
+                        # ``lib::f<uint>`` names the explicit specialization ``f<uint>`` of namespace ``lib``.
+                        return self.sanitize_identifier(
+                            self.function_output_name(function)
+                        )
         if any(
-            str(function_name).replace(" ", "") == compact
+            canonical_scalar_type_spelling(str(function_name)).replace(" ", "")
+            == called
             for function_name in self.user_function_names
+            if "<" in str(function_name)
         ):
-            # An explicit specialization (``template<> uint f<uint>(...)``) is its own function.
+            # An explicit specialization (``template<> uint f<uint>(...)``) is its own function, whichever spelling
+            # of its argument types the call uses.
             return None
         angle = text.find("<")
         base = text[:angle].strip()
@@ -259,6 +275,10 @@ class MetalValueTemplateMixin:
             self.map_type(self.normalized_metal_type(self.resolve_type_alias(argument)))
             for argument in arguments
         ]
+        # ``lib::twice<float>`` calls the function that is emitted as ``twice``.
+        output_names = {self.function_output_name(function) for function in candidates}
+        if "::" in base and len(output_names) == 1:
+            base = output_names.pop()
         return f"{self.sanitize_identifier(base)}<{', '.join(mapped)}>"
 
     def value_template_overload_signature(self, function):
@@ -269,6 +289,29 @@ class MetalValueTemplateMixin:
             if name
         )
         return f"{function.name}<{template_parameters}>({parameters})"
+
+    def overloads_accepting_pointers(self, overloads, call_arguments):
+        """The overloads whose pointer parameters take the call's pointers, which never convert to other pointees."""
+        pointees = [
+            self.metal_pointer_pointee_type_once(
+                self.resolve_type_alias(self.expression_metal_type(argument) or "")
+            )
+            for argument in call_arguments
+        ]
+
+        def accepts(function):
+            for parameter, pointee in zip(function.params, pointees):
+                expected = self.metal_pointer_pointee_type_once(
+                    self.resolve_type_alias(parameter.vtype)
+                )
+                if None not in (expected, pointee) and (
+                    self.map_type(self.resolve_type_alias(expected))
+                    != self.map_type(self.resolve_type_alias(pointee))
+                ):
+                    return False
+            return True
+
+        return [function for function in overloads if accepts(function)]
 
     def resolve_value_template_function(
         self,
@@ -325,6 +368,8 @@ class MetalValueTemplateMixin:
                 if self.metal_function_mapped_signature(function)
                 == tuple(argument_types)
             ]
+        if not matching and explicit_call:
+            matching = self.overloads_accepting_pointers(overloads, call_arguments)
         if len(matching) == 1:
             return matching[0] if matching[0] in value_candidates else None
 

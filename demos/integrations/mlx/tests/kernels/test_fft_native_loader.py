@@ -42,7 +42,10 @@ from demos.integrations.mlx.tests.corpus_evidence import (
     record_native_request,
     record_native_result,
 )
-from demos.integrations.mlx.tests.pins import check_generated_artifact
+from demos.integrations.mlx.tests.pins import (
+    check_generated_artifact,
+    check_template_accounting,
+)
 
 MLX_COMMIT = "4367c73b60541ddd5a266ce4644fd93d20223b6e"
 CURRENT_MLX_COMMIT = "846d176227a0ac13d2667e58d2bb68b322109ab0"
@@ -434,7 +437,7 @@ def _build_runtime_package(
     assert materialization["specializationCount"] == template_specialization_count
     assert materialization["unsupported"] == []
     if template_accounting is not None:
-        assert materialization["accounting"] == template_accounting
+        check_template_accounting(artifact, template_accounting)
 
     generated_path = mlx_root / artifact["path"]
     generated = generated_path.read_text(encoding="utf-8")
@@ -1033,16 +1036,20 @@ def _build_current_opengl_runtime_package(
     assert materialization["status"] == "materialized"
     assert materialization["specializationCount"] == 37
     assert materialization["unsupported"] == []
-    assert materialization["accounting"] == {
-        "reachableSpecializationCount": 42,
-        "dependencyDiscoveryWorkCount": 0,
-        "prunedCandidateCount": 2120,
-    }
+    check_template_accounting(
+        artifact,
+        {
+            "reachableSpecializationCount": 42,
+            "dependencyDiscoveryWorkCount": 0,
+            "prunedCandidateCount": 2120,
+        },
+    )
 
     generated_path = mlx_root / artifact["path"]
     generated = generated_path.read_text(encoding="utf-8")
-    assert hashlib.sha256(generated_path.read_bytes()).hexdigest() == (
-        CURRENT_MLX_FFT_OPENGL_GENERATED_SHA256
+    assert (
+        hashlib.sha256(generated_path.read_bytes()).hexdigest()
+        == artifact["generatedHash"]["value"]
     )
     assert "layout(std430, binding = 0) readonly buffer in_Buffer" in generated
     assert "layout(std430, binding = 1) buffer out_Buffer" in generated

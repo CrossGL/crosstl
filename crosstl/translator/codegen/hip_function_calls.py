@@ -10,7 +10,9 @@ from .c_pointer_math import generate_pointer_math_call
 from .c_vector_reductions import generate_vector_reduction_call
 from .c_wide_integer_vectors import wide_integer_vector_constructor
 from .cuda_componentwise_math import generate_componentwise_math_call
-from .cuda_half_scalar_math import generate_scalar_half_math_call
+from .cuda_half2_math import generate_half_math_call
+from .cuda_hip_array_copies import struct_member_arguments
+from .cuda_hip_output_copies import copied_output_call
 from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import hip_pointer_operand_call
 from .cuda_subgroup_barriers import subgroup_barrier_call
@@ -57,6 +59,23 @@ class HipFunctionCallMixin:
         if isinstance(func_expr, str):
             return func_expr, func_expr, func_expr
         return func_expr, None, self.visit(func_expr)
+
+    def hip_user_function_call(self, callee, func_name, raw_args, args):
+        """A call of a function of the program, with temporaries for output arguments references cannot bind to."""
+
+        def call(passed, texts):
+            texts = self.hip_user_function_call_arguments(func_name, passed, texts)
+            return f"{callee}({', '.join(texts)})"
+
+        copied = copied_output_call(
+            self,
+            func_name,
+            raw_args,
+            lambda passed: call(passed, [self.visit(arg) for arg in passed]),
+            self.hip_output_parameter_type,
+            self.hip_output_argument_type,
+        )
+        return call(raw_args, args) if copied is None else copied
 
     def visit_FunctionCallNode(self, node) -> str:
         func_expr, func_name, callee = self._hip_call_target(node)
@@ -178,8 +197,7 @@ class HipFunctionCallMixin:
                 return shader_clock_call
 
         if is_user_function:
-            args = self.hip_user_function_call_arguments(func_name, raw_args, args)
-            return f"{callee}({', '.join(args)})"
+            return self.hip_user_function_call(callee, func_name, raw_args, args)
 
         pointer_math_call = generate_pointer_math_call(
             self, HipLoweringRefused, func_name, raw_args, args
@@ -197,6 +215,8 @@ class HipFunctionCallMixin:
                 f"arguments; got {len(raw_args)}"
             )
 
+        if func_name in self.structs_by_name:
+            args = struct_member_arguments(self, raw_args, args)
         args = self.query_metadata_call_arguments(func_name, raw_args, args)
 
         union_constructor = self.native_unions.constructor(func_name, raw_args, None)
@@ -224,7 +244,7 @@ class HipFunctionCallMixin:
         if reduction_call is not None:
             return reduction_call
 
-        half_math_call = generate_scalar_half_math_call(self, func_name, raw_args, args)
+        half_math_call = generate_half_math_call(self, func_name, raw_args, args)
         if half_math_call is not None:
             return half_math_call
 

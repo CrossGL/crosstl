@@ -14,16 +14,24 @@ from ..DirectxAst import (
     UnaryOpNode,
     VariableNode,
 )
+from ..namespaces import declared_variable_names
 from ..shader_record_import import (
     is_hlsl_shader_record,
     shader_record_layout,
 )
+from ..stage_struct_parameters import whole_value_names
 from ..subpass_inputs import SUBPASS_INPUT_TYPES
 from ..vk_constant_ids import (
     VK_CONSTANT_ID_ATTRIBUTE,
     has_vk_constant_id,
     vk_constant_id_suffix,
 )
+
+
+def _truncated_quotient(left, right):
+    """The integer quotient rounded towards zero, as HLSL divides."""
+    quotient = abs(left) // abs(right)
+    return quotient if (left < 0) == (right < 0) else -quotient
 
 
 class ProgramDeclarationMixin:
@@ -61,11 +69,12 @@ class ProgramDeclarationMixin:
                 "vertex",
                 "fragment",
             } and self.has_stage_struct_output_parameter(params)
+            whole = whole_value_names(getattr(func, "body", None))
             for param in params:
                 type_name = self.raw_type_base(getattr(param, "vtype", None))
                 if type_name not in self.struct_type_names:
                     continue
-                if flattens_entry_structs:
+                if flattens_entry_structs and param.name not in whole:
                     flattened.add(type_name)
                 else:
                     used_elsewhere.add(type_name)
@@ -223,6 +232,76 @@ class ProgramDeclarationMixin:
         visit(root)
         return texture_types
 
+    def reads_named_constant(self, node):
+        """Whether the constant expression ``node`` names an enumerator or another constant."""
+        if isinstance(node, str):
+            return True
+        if isinstance(node, UnaryOpNode):
+            return self.reads_named_constant(node.operand)
+        return isinstance(node, BinaryOpNode) and (
+            self.reads_named_constant(node.left)
+            or self.reads_named_constant(node.right)
+        )
+
+    def computed_array_extent(self, node, size):
+        """The number an array extent such as ``N + 2`` comes to, or ``None`` to keep it as written.
+
+        Targets need the number for a computed extent, and for any extent of an array with an initializer.
+        """
+        if isinstance(size, int) or not self.reads_named_constant(size):
+            return None
+        if isinstance(size, str) and getattr(node, "value", None) is None:
+            return None
+        function = getattr(self, "current_source_function", None)
+        hidden = () if function is None else declared_variable_names(function)
+        constants = {
+            name: value
+            for name, value in {
+                **self.integer_constant_values,
+                **self.enumerator_values,
+            }.items()
+            if name not in hidden and name not in self.specialization_constant_names
+        }
+        value = self.evaluate_integer_constant_node(size, constants)
+        return value if value is not None and value > 0 else None
+
+    def collect_named_constants(self, ast):
+        """Record the program's specialization constants and the values of its enumerators."""
+        self.specialization_constant_names = {
+            node.name
+            for node in getattr(ast, "global_variables", []) or []
+            if has_vk_constant_id(node)
+        }
+        self.enumerator_values = self.collect_enumerator_values(
+            ast, self.integer_constant_values
+        )
+
+    def collect_enumerator_values(self, ast, constants):
+        """The value of each enumerator by its qualified name ``E::A``, where the importer can work it out."""
+        values = {}
+        visible = dict(constants)
+        for enum in getattr(ast, "enums", []) or []:
+            own = dict(visible)
+            following = 0
+            for name, expression in getattr(enum, "members", []) or []:
+                value = (
+                    following
+                    if expression is None
+                    else self.evaluate_integer_constant_node(expression, own)
+                )
+                following = None if value is None else value + 1
+                for known in (own, values, visible):
+                    known.pop(f"{enum.name}::{name}", None)
+                own.pop(name, None)
+                if value is None:
+                    continue
+                own[name] = value
+                for known in (own, values, visible):
+                    known[f"{enum.name}::{name}"] = value
+                if not getattr(enum, "is_scoped", False):
+                    visible[name] = value
+        return values
+
     def collect_integer_constant_values(self, ast):
         constants = {}
         for node in getattr(ast, "global_variables", []) or []:
@@ -280,9 +359,9 @@ class ProgramDeclarationMixin:
         if operator == "*":
             return left * right
         if operator == "/" and right != 0:
-            return left // right
+            return _truncated_quotient(left, right)
         if operator == "%" and right != 0:
-            return left % right
+            return left - right * _truncated_quotient(left, right)
         if operator == "<<":
             return left << right
         if operator == ">>":

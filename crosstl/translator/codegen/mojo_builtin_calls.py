@@ -16,6 +16,7 @@ from .mojo_tables import (
     MOJO_ATOMIC_OP_ALIASES,
     MOJO_DTYPE_INFO,
     MOJO_FLOAT_DTYPES,
+    MOJO_GATHER_METHODS,
     MOJO_GENERIC_TEXTURE_BUILTINS,
     MOJO_INTEGER_DTYPES,
     MOJO_MATRIX_TYPES,
@@ -37,7 +38,7 @@ class MojoBuiltinCallMixin:
         resource_args = list(fetch_args if fetch_args is not None else args)
 
         if operation in {"Sample", "sample", "texture"}:
-            if argument_count >= 2:
+            if argument_count >= 3:
                 return self.generate_resource_builtin_call(
                     args, "sample_offset", "vec4"
                 )
@@ -94,70 +95,12 @@ class MojoBuiltinCallMixin:
                 ),
                 "float",
             ),
-            "Gather": (
-                ("texture_gather_offset" if argument_count >= 2 else "texture_gather"),
-                "vec4",
-            ),
-            "GatherRed": (
-                ("texture_gather_offset" if argument_count >= 2 else "texture_gather"),
-                "vec4",
-            ),
-            "GatherGreen": (
-                ("texture_gather_offset" if argument_count >= 2 else "texture_gather"),
-                "vec4",
-            ),
-            "GatherBlue": (
-                ("texture_gather_offset" if argument_count >= 2 else "texture_gather"),
-                "vec4",
-            ),
-            "GatherAlpha": (
-                ("texture_gather_offset" if argument_count >= 2 else "texture_gather"),
-                "vec4",
-            ),
-            "GatherCmp": (
-                (
-                    "texture_gather_compare_offset"
-                    if argument_count >= 3
-                    else "texture_gather_compare"
-                ),
-                "vec4",
-            ),
-            "GatherCmpRed": (
-                (
-                    "texture_gather_compare_offset"
-                    if argument_count >= 3
-                    else "texture_gather_compare"
-                ),
-                "vec4",
-            ),
-            "GatherCmpGreen": (
-                (
-                    "texture_gather_compare_offset"
-                    if argument_count >= 3
-                    else "texture_gather_compare"
-                ),
-                "vec4",
-            ),
-            "GatherCmpBlue": (
-                (
-                    "texture_gather_compare_offset"
-                    if argument_count >= 3
-                    else "texture_gather_compare"
-                ),
-                "vec4",
-            ),
-            "GatherCmpAlpha": (
-                (
-                    "texture_gather_compare_offset"
-                    if argument_count >= 3
-                    else "texture_gather_compare"
-                ),
-                "vec4",
-            ),
         }.get(operation)
         if resource_builtin is not None:
             helper_base, return_kind = resource_builtin
             return self.generate_resource_builtin_call(args, helper_base, return_kind)
+        if operation in MOJO_GATHER_METHODS:
+            return self.generate_gather_method(operation, args, argument_count)
 
         if operation in MOJO_GENERIC_TEXTURE_BUILTINS:
             helper_base, return_kind = MOJO_GENERIC_TEXTURE_BUILTINS[operation]
@@ -203,6 +146,26 @@ class MojoBuiltinCallMixin:
             )
 
         raise MojoRefusal(f"Unsupported Mojo texture operation {operation}")
+
+    def generate_gather_method(self, operation, args, argument_count):
+        """HLSL's ``GatherGreen`` and the like: a gather whose name says the component."""
+        compares, component = MOJO_GATHER_METHODS[operation]
+        if compares:
+            if component:
+                raise MojoRefusal(
+                    f"Unsupported {operation} for Mojo codegen; a depth texture has "
+                    "one component to compare"
+                )
+            offset = "_offset" if argument_count >= 3 else ""
+            return self.generate_resource_builtin_call(
+                args, f"texture_gather_compare{offset}", "vec4"
+            )
+        if component:
+            args = [*args, component]
+        offset = "_offset" if argument_count >= 2 else ""
+        return self.generate_resource_builtin_call(
+            args, f"texture_gather{offset}", "vec4"
+        )
 
     def generate_texture_op_node(self, expr):
         operation = getattr(expr, "operation", "")
@@ -465,8 +428,15 @@ class MojoBuiltinCallMixin:
         name = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
         return name.replace("__", "_").strip("_").lower()
 
+    def vector_constructor_converts(self, func_name, arg):
+        """Whether a vector constructor converts the leading components of its one vector argument."""
+        info = self.vector_type_info(self.expression_result_type(arg))
+        return (
+            info is not None and info[1] >= self.vector_constructor_info[func_name][1]
+        )
+
     def generate_vector_constructor(self, func_name, args):
-        if len(args) == 1:
+        if len(args) == 1 and not self.vector_constructor_converts(func_name, args[0]):
             self.validate_image_result_target_shape(
                 args[0], func_name, f"vector constructor {func_name} argument 1"
             )
@@ -576,6 +546,7 @@ class MojoBuiltinCallMixin:
                             components.append(pad_literal)
                         column_args.append(f"{column_type}({', '.join(components)})")
                     return f"{matrix_type}({', '.join(column_args)})"
+                return self.matrix_resize(source_matrix_info, matrix_key, args[0])
 
         helper_call = self.generate_matrix_constructor_helper_call(
             dtype, columns, rows, args
@@ -884,6 +855,18 @@ class MojoBuiltinCallMixin:
         validation_args, sampler_arg = self.split_sampler_arg(args)
         texture_type = self.expression_result_type(validation_args[0])
         mapped_type = self.map_type(texture_type)
+        if helper_name == "sample" and len(validation_args) == 3:
+            # The third operand is GLSL's bias or HLSL's texel offset.
+            width = self.vector_type_info(
+                self.expression_result_type(validation_args[2])
+            )
+            dtype = self.expression_mojo_dtype(validation_args[2])
+            offset = width is not None or dtype in {"DType.int32", "DType.uint32"}
+            return self.generate_resource_builtin_call(
+                args, "sample_offset" if offset else "sample", "vec4"
+            )
+        if self.is_shadow_resource_type(mapped_type):
+            return self.generate_resource_builtin_call(args, helper_name, "vec4")
         self.validate_texture_sample_args(validation_args, helper_name, mapped_type)
         if self.resource_sample_coord_type(mapped_type) is not None:
             if sampler_arg is None:
@@ -900,7 +883,9 @@ class MojoBuiltinCallMixin:
             elif helper_name == "sample_grad":
                 self.required_resource_grad_sampler_types.add(mapped_type)
 
-        generated_args = ", ".join(self.generate_expression(arg) for arg in args)
+        generated_args = ", ".join(
+            self.generate_mojo_resource_operand(arg) for arg in args
+        )
         if sampler_arg is not None:
             helper_name = f"{helper_name}_sampler"
         return f"{helper_name}({generated_args})"

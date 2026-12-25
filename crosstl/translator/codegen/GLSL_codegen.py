@@ -57,19 +57,21 @@ from ..matrix_shape import (
     crossgl_matrix_componentwise_type,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.hub_types import call_name
+from ..semantics.rewrite import is_pure, pure_user_function_names
 from ..source_licenses import source_license_comments
 from ..structure_conversions import StructureConversionKind
 from ..validation import expression_debug_name
 from ..vulkan_memory_scope import declares_vulkan_memory_model
 from .array_utils import (
     collect_literal_int_constants,
-    collect_struct_member_types,
     evaluate_literal_int_expression,
     fold_array_type_counts,
     format_c_style_array_declaration,
     split_array_type_suffix,
 )
 from .assignment_values import assignment_value_expression
+from .ast_walk import walk_ast_values
 from .builtin_result_types import GLSL_FAMILY, component_access_type
 from .call_effects import builtin_argument_write_indices
 from .comma_expressions import (
@@ -114,7 +116,7 @@ from .generic_struct_utils import (
 )
 from .glsl_atomic_counters import counter_placements
 from .glsl_call_helpers import emit_glsl_call_helpers
-from .glsl_compute_derivative_groups import compute_derivative_group_layout
+from .glsl_compute_derivative_groups import compute_derivative_group_layouts
 from .glsl_descriptor_sets import GLSLDescriptorSetBindingsMixin
 from .glsl_entry_resource_names import glsl_entry_resource_parameter_names
 from .glsl_exact_lookups import glsl_call_names_resolving_to
@@ -136,12 +138,14 @@ from .glsl_hlsl_structured import GLSLHlslStructuredBuffers
 from .glsl_hlsl_values import GLSLHlslValueMixin
 from .glsl_invariant_builtins import invariant_builtin_redeclarations
 from .glsl_lane_queries import LANE_QUERY, reads_system_input
+from .glsl_lane_symmetry import LaneSymmetryFacts, lane_symmetry_facts
 from .glsl_narrow_vectors import GLSLNarrowVectorMixin, narrow_scalars_promote
 from .glsl_program_requirements import finish_glsl_program_requirements
 from .glsl_quad_lane_reads import glsl_quad_lane_read_call, quad_lane_read_needs_helper
 from .glsl_ray_queries import (
     glsl_ray_desc_declaration,
     glsl_ray_query_constant_expression,
+    glsl_struct_member_types,
 )
 from .glsl_refusals import input_attachment_refusal_reason
 from .glsl_software_subgroup_names import source_owned_name_node_ids
@@ -252,6 +256,10 @@ from .opengl_structured_buffers import OpenGLStructuredBufferMixin
 from .opengl_subgroup_control_flow import OpenGLSubgroupControlFlowMixin
 from .opengl_tables import OpenGLTableMixin
 from .opengl_texture_calls import OpenGLTextureCallMixin
+from .opengl_unbounded_arrays import (
+    OpenGLResourceArraySizeMixin,
+    UnboundedResourceArrays,
+)
 from .opengl_values import (  # noqa: F401  (also imported from this module)
     GLSL_CONVERTED_FRAGMENT_BUILTIN_TYPES,
     GLSL_FLOAT_TO_INTEGER_RULE_HELPERS,
@@ -302,9 +310,7 @@ from .pointer_reinterpret import PointerReinterpretationError, scalar_storage_la
 from .private_vector_views import lower_private_vector_views
 from .reference_aliases import lower_reference_aliases
 from .resource_aggregates import lower_resource_aggregates
-from .resource_array_bounds import DynamicIndexSizes
 from .resource_arrays import (
-    collect_resource_array_size_hints,
     is_private_pointer_parameter,
 )
 from .sampler_pairs import COMBINED_SAMPLER_PAIRS, lower_combined_sampler_pairs
@@ -344,6 +350,7 @@ class GLSLCodeGen(
     OpenGLProgramStructureMixin,
     OpenGLFunctionIntervalMixin,
     OpenGLResourceSpecializationMixin,
+    OpenGLResourceArraySizeMixin,
     OpenGLFixedArrayParameterMixin,
     OpenGLSpecializationConstantMixin,
     OpenGLMeshLayoutMixin,
@@ -566,6 +573,7 @@ class GLSLCodeGen(
         self.emitted_glsl_resource_specialization_names = set()
         self.unsupported_structured_buffer_array_functions = {}
         self.resource_array_size_hints = {}
+        self.unbounded_resource_arrays = UnboundedResourceArrays()
         self.function_resource_array_size_hints = {}
         self.function_private_pointer_array_size_hints = {}
         self.function_private_pointer_required_spans = {}
@@ -1037,6 +1045,7 @@ class GLSLCodeGen(
             "sampler1DShadow": "sampler1DShadow",
             "sampler1DArrayShadow": "sampler1DArrayShadow",
             "sampler2DShadow": "sampler2DShadow",
+            **self.RECTANGLE_TYPES,
             "sampler2DArrayShadow": "sampler2DArrayShadow",
             "samplerCubeShadow": "samplerCubeShadow",
             "samplerCubeArrayShadow": "samplerCubeArrayShadow",
@@ -1047,7 +1056,6 @@ class GLSLCodeGen(
             "isampler3D": "isampler3D",
             "isamplerCube": "isamplerCube",
             "isamplerCubeArray": "isamplerCubeArray",
-            "isampler2DRect": "isampler2DRect",
             "isamplerBuffer": "isamplerBuffer",
             "isampler2DMS": "isampler2DMS",
             "isampler2DMSArray": "isampler2DMSArray",
@@ -1058,7 +1066,6 @@ class GLSLCodeGen(
             "usampler3D": "usampler3D",
             "usamplerCube": "usamplerCube",
             "usamplerCubeArray": "usamplerCubeArray",
-            "usampler2DRect": "usampler2DRect",
             "usamplerBuffer": "usamplerBuffer",
             "usampler2DMS": "usampler2DMS",
             "usampler2DMSArray": "usampler2DMSArray",
@@ -1476,6 +1483,7 @@ class GLSLCodeGen(
             self.structs_by_name,
             storage_loads,
             constants=constant_source_types,
+            reachable=self.glsl_software_subgroup_reachable_nodes,
         )
         self.glsl_software_subgroup_uniform_returns = analysis
         for function in functions:
@@ -1563,6 +1571,9 @@ class GLSLCodeGen(
         entry_seeds = self.glsl_software_subgroup_uniform_seed_names(
             ast, entry_function, target_stage
         )
+        self.glsl_software_subgroup_lane_facts = lane_symmetry_facts(
+            self, ast, entry_function, functions_by_id, edges, entry_seeds
+        )
         self.glsl_software_subgroup_immutable_uniform_names = (
             self.glsl_software_subgroup_immutable_entry_names(
                 entry_function, entry_seeds
@@ -1581,7 +1592,7 @@ class GLSLCodeGen(
         )
         uniform_entry_call_ids = self.glsl_software_subgroup_uniform_top_level_call_ids(
             getattr(entry_function, "body", None)
-        )
+        ) | set(self.glsl_software_subgroup_lane_facts.calls)
         entry_id = id(entry_function)
 
         for call, error in unresolved_edges.get(entry_id, ()):
@@ -1775,6 +1786,7 @@ class GLSLCodeGen(
         self.glsl_software_subgroup_modular_stride_loops = set()
         self.glsl_software_subgroup_call_mutations = {}
         self.glsl_software_subgroup_uniform_call_ids = set()
+        self.glsl_software_subgroup_lane_facts = LaneSymmetryFacts()
         self.glsl_software_subgroup_uniform_returns = UniformReturnAnalysis({}, set())
         self.glsl_software_subgroup_resource_names = set()
         self.glsl_software_subgroup_function_uniform_seeds = {}
@@ -2049,7 +2061,8 @@ class GLSLCodeGen(
                 )
 
     def glsl_software_subgroup_exit_uniform_expression(self, node, names, components):
-        if isinstance(node, LiteralNode):
+        proven = self.glsl_software_subgroup_lane_facts.expressions
+        if isinstance(node, LiteralNode) or id(node) in proven:
             return True
         if isinstance(node, IdentifierNode):
             return node.name in names
@@ -2303,6 +2316,7 @@ class GLSLCodeGen(
                         }
 
         visit(function.body, facts["uniform_names"], facts["uniform_components"])
+        self.glsl_software_subgroup_lane_facts.add_arguments(self, function, arguments)
         return arguments
 
     def validate_glsl_software_subgroup_exits(
@@ -2388,6 +2402,7 @@ class GLSLCodeGen(
             has_exit = any(
                 isinstance(node, (ReturnNode, BreakNode, ContinueNode))
                 and id(node) not in dead_ids
+                and id(node) not in self.glsl_software_subgroup_lane_facts.exits
                 for node in self.glsl_software_subgroup_reachable_nodes(statement)
             )
             fixed = guards.get(id(statement)) if isinstance(statement, IfNode) else None
@@ -2719,7 +2734,8 @@ class GLSLCodeGen(
             getattr(node, "body", None), control_names
         ):
             if isinstance(child, (BreakNode, ContinueNode, ReturnNode)):
-                return False
+                if id(child) not in self.glsl_software_subgroup_lane_facts.exits:
+                    return False
             if isinstance(child, VariableNode):
                 if child.name in visible:
                     return False
@@ -2951,6 +2967,7 @@ class GLSLCodeGen(
         self.function_definitions = {
             func.name: func for func in functions if getattr(func, "name", None)
         }
+        self.pure_user_function_names = pure_user_function_names(functions)
         self.validate_glsl_atomic_fences_before_resource_qualifiers(ast, target_stage)
         self.validate_typed_resource_memory_qualifier_contracts(ast, target_stage)
         self.glsl_function_overloads_by_name = {}
@@ -3203,7 +3220,7 @@ class GLSLCodeGen(
             node.name: node for node in structs if self.is_struct_declaration_node(node)
         }
         self.prepare_opengl_descriptor_set_plan()
-        self.struct_member_types = collect_struct_member_types(
+        self.struct_member_types = glsl_struct_member_types(
             structs, self.type_name_string
         )
         self.remove_glsl_static_struct_member_types(structs)
@@ -3829,6 +3846,9 @@ class GLSLCodeGen(
         self.reserve_explicit_global_resource_bindings(
             resource_declaration_nodes, used_resource_bindings
         )
+        self.reserve_explicit_cbuffer_bindings(
+            ast, target_stage, used_resource_bindings
+        )
         atomic_counters = counter_placements(self, resource_declaration_nodes)
         for index, node in enumerate(resource_declaration_nodes):
             vtype, array_size, array_suffix, resource_count = (
@@ -4168,7 +4188,7 @@ class GLSLCodeGen(
                 qualifier_parts.append("uniform")
                 if precision_qualifiers:
                     qualifier_parts.append(precision_qualifiers)
-                code += self.glsl_vulkan_resources.declaration(
+                code += self.glsl_opaque_resource_declaration(
                     source_var_name,
                     var_name,
                     " ".join(qualifier_parts),
@@ -4272,7 +4292,7 @@ class GLSLCodeGen(
         cbuffers = self.glsl_cbuffer_nodes(ast, target_stage)
         if cbuffers:
             code += "// Constant Buffers\n"
-            code += self.generate_cbuffers(ast, target_stage)
+            code += self.generate_cbuffers(ast, target_stage, used_resource_bindings)
 
         self.collect_glsl_function_local_shared_declarations(ast, target_stage)
         self.glsl_global_workgroup_pointer_aliases = (
@@ -4294,6 +4314,7 @@ class GLSLCodeGen(
         finally:
             self.enforce_concrete_glsl_types = previous_enforce_concrete_glsl_types
         code += self.glsl_vulkan_resources.sampler_declarations(self)
+        code += compute_derivative_group_layouts(self, ast)
         generated_helper_insertion_index = len(code)
         functions = getattr(ast, "functions", [])
         helper_stage_macros = glsl_helper_stage_macros(self, ast)
@@ -8785,9 +8806,6 @@ class GLSLCodeGen(
         is_native_stage_entry = (entry_name or "main") == "main"
         if shader_type in {"compute", "mesh", "task"} and is_native_stage_entry:
             code += self.generate_compute_layout(execution_config)
-            code += compute_derivative_group_layout(
-                self, shader_type, stage_layout_qualifiers, execution_config
-            )
 
         if shader_type in stage_entry_types:
             code += f"void {entry_name or 'main'}() {{\n"
@@ -8887,6 +8905,9 @@ class GLSLCodeGen(
         self.current_stage_output_member_map = self.stage_output_member_map(
             func, shader_type
         )
+        self.current_stage_return_type = self.type_node_name(
+            getattr(func, "return_type", None)
+        )
         self.current_stage_outputs = self.stage_output_member_maps(func, shader_type)
         self.current_stage_parameter_aliases = self.stage_parameter_aliases(
             func, shader_type
@@ -8900,9 +8921,6 @@ class GLSLCodeGen(
             else {}
         )
         self.flattened_stage_variables = set(self.current_stage_outputs)
-        self.current_stage_return_type = self.type_node_name(
-            getattr(func, "return_type", None)
-        )
         self.current_stage_entry_type = shader_type or stage_context
         self.current_identifier_aliases = dict(self.current_identifier_aliases)
         self.current_identifier_aliases.update(
@@ -10332,6 +10350,9 @@ class GLSLCodeGen(
             return infer_match_expression_result_type(self, expr)
         if isinstance(expr, WaveOpNode):
             return self.glsl_wave_result_type(expr.operation, expr.arguments)
+        ray_query_type = self.glsl_ray_query_result_type(expr)
+        if ray_query_type is not None:
+            return ray_query_type
         if isinstance(expr, FunctionCallNode):
             func_expr = getattr(expr, "function", None) or getattr(expr, "name", None)
             func_name = getattr(func_expr, "name", func_expr)
@@ -10404,6 +10425,8 @@ class GLSLCodeGen(
                 and args
                 and func_name not in self.function_return_types
             ):
+                if func_name in {"fmin", "fmax"}:
+                    return self.glsl_common_floating_type(args)
                 return self.expression_result_type(args[0])
             if func_name == "dot" and args:
                 integer_dot = self.glsl_integer_dot_plan(list(args))
@@ -10495,26 +10518,10 @@ class GLSLCodeGen(
                 return "bool"
             if func_name == "imageLoad" and args:
                 return self.image_load_result_type(args[0])
-            if (
-                func_name in {
-                    "texture",
-                    "textureLod",
-                    "textureGrad",
-                    "textureProj",
-                    "textureProjLod",
-                    "textureProjGrad",
-                    "textureOffset",
-                    "textureLodOffset",
-                    "textureGradOffset",
-                    "texelFetch",
-                    "texelFetchOffset",
-                    "textureGather",
-                    "textureGatherOffset",
-                    "textureGatherOffsets",
-                }
-                and args
-            ):
+            if func_name in self.GLSL_SAMPLED_RESULT_FUNCTIONS and args:
                 return self.texture_sampling_result_type(args[0], func_name)
+            if str(func_name).startswith("textureCompare"):
+                return "float"
             if (
                 func_name in glsl_call_names_resolving_to(
                     self,
@@ -10649,6 +10656,27 @@ class GLSLCodeGen(
         else:
             return str(expr)
 
+    def glsl_matrix_select_value_is_repeatable(self, value):
+        """Whether a matrix ``select`` value argument may be skipped by the ternary it lowers to.
+
+        This is deliberately narrower than :meth:`glsl_side_effect_free_expression`: that predicate
+        also gates duplication, reordering and static resource resolution elsewhere, where a call —
+        even to a pure helper — must still count as an effect. Here only skipping matters, so a call
+        to a user function with no side effects is safe, as is any expression ``is_pure`` accepts.
+        """
+        if self.glsl_side_effect_free_expression(value):
+            return True
+        pure_user_functions = getattr(self, "pure_user_function_names", frozenset())
+        if not is_pure(value, pure_user_functions):
+            return False
+        # A user function shadowing a pure built-in name must not slip through ``is_pure``.
+        return not any(
+            isinstance(node, FunctionCallNode)
+            and call_name(node) in self.function_definitions
+            and call_name(node) not in pure_user_functions
+            for node in walk_ast_values(value)
+        )
+
     def generate_glsl_metal_math_call(self, func_name, args, *, call_node=None):
         arities = {"fabs": 1, "fmin": 2, "fmax": 2, "select": 3}
         if func_name not in arities or func_name in self.function_return_types:
@@ -10688,7 +10716,7 @@ class GLSLCodeGen(
                 reject("matrix-condition-not-scalar-bool")
             false_value, true_value, condition = args
             if not all(
-                self.glsl_side_effect_free_expression(value)
+                self.glsl_matrix_select_value_is_repeatable(value)
                 for value in (false_value, true_value)
             ):
                 reject("matrix-select-evaluates-both-value-arguments")
@@ -10700,6 +10728,9 @@ class GLSLCodeGen(
         infos = [self.glsl_value_type_info(item) for item in types]
         if any(info is None or info["width"] not in {1, 2, 3, 4} for info in infos):
             reject("unsupported-operand-type")
+        rendered = [self.generate_expression(arg) for arg in args]
+        if func_name in {"fmin", "fmax"}:
+            infos, rendered = self.glsl_common_floating_operands(infos, rendered)
         value = infos[0]
         values = infos[:2] if func_name != "fabs" else infos
         # abs, isnan and the conditional operator exist in GLSL 3.30, GLSL ES 3.00 and WebGL 2; only a 64-bit
@@ -10734,7 +10765,6 @@ class GLSLCodeGen(
             or builtin in self.local_variable_types
         ):
             reject("target-builtin-shadowed")
-        rendered = [self.generate_expression(arg) for arg in args]
         if func_name == "fabs":
             return f"abs({rendered[0]})"
 
@@ -10906,6 +10936,9 @@ class GLSLCodeGen(
                     args[1], args[0], target_signed=True
                 )
             return f"texelFetch({texture_name}, {coordinate})"
+        rectangle_fetch = self.rectangle_fetch_expression(func_name, args, texture_type)
+        if rectangle_fetch is not None:
+            return rectangle_fetch
 
         self.validate_texture_call_arity(func_name, args)
         self.validate_image_resource_argument(func_name, args)
@@ -10939,7 +10972,7 @@ class GLSLCodeGen(
             return None
 
         if func_name == "imageLoad" and len(args) >= 2:
-            image_name = self.generate_expression(args[0])
+            image_name = self.glsl_loaded_image_name(args[0])
             coord = self.glsl_signed_coordinate_expression(args[1])
             texture_type = self.texture_resource_type(args[0])
             if len(args) >= 3 and self.is_multisample_storage_image_type(texture_type):
@@ -11125,45 +11158,6 @@ class GLSLCodeGen(
             self.generate_expression(arg) for arg in extra_args
         ]
         return f"{func_name}({', '.join(mapped_args)})"
-
-    def collect_resource_array_size_hints(self, ast):
-        texture_globals = self.collect_unsized_sampled_texture_globals(ast)
-        texture_parameters = self.collect_unsized_sampled_texture_parameters(ast)
-        buffer_globals = self.collect_unsized_structured_buffer_globals(ast)
-        functions = self.collect_functions(ast)
-        dynamic_sizes = DynamicIndexSizes(
-            global_arrays=set(texture_globals) | set(buffer_globals),
-            shared_globals=texture_globals,
-            function_arrays=texture_parameters,
-            functions=functions,
-            constants=self.visible_literal_int_constants,
-            target="opengl",
-        )
-        global_hints, function_hints = collect_resource_array_size_hints(
-            global_arrays=texture_globals,
-            function_arrays=texture_parameters,
-            fixed_global_array_sizes=self.collect_fixed_resource_global_sizes(ast),
-            fixed_function_array_sizes=self.collect_fixed_resource_parameter_sizes(ast),
-            functions=functions,
-            walk_nodes=self.walk_ast,
-            expression_name=self.expression_name,
-            literal_int_value=self.literal_int_value,
-            visible_literal_int_constants=self.visible_literal_int_constants,
-            function_call_name=self.function_call_name,
-            initial_size=0,
-            format_size=lambda size: str(size) if size > 1 else "",
-            initial_literal_int_constants=self.initial_literal_int_constants,
-            required_sizes=dynamic_sizes,
-        )
-        global_hints.update(
-            self.collect_structured_buffer_global_array_size_hints(ast, function_hints)
-        )
-        buffer_sizes = dynamic_sizes.result()
-        for name in sorted(set(buffer_globals) & set(buffer_sizes)):
-            hint = str(global_hints.get(name) or "")
-            if buffer_sizes[name] > (int(hint) if hint.isdigit() else 0):
-                global_hints[name] = str(buffer_sizes[name])
-        return global_hints, function_hints
 
     def collect_private_pointer_array_size_hints(self, ast):
         functions = []

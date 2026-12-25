@@ -32,12 +32,13 @@ from . import WgslAst as A
 from .wgsl_builtin_calls import zero_value
 from .wgsl_expressions import ExpressionMixin, Symbol
 from .wgsl_module_context import ModuleContext, names_in
+from .wgsl_pointer_parameters import PointerParameterMixin
+from .wgsl_struct_layout import uniform_layout
 from .wgsl_types import (
     BOOL,
     I32,
     U32,
     Array,
-    Atomic,
     Pointer,
     ResultStruct,
     Sampler,
@@ -149,7 +150,7 @@ class _FunctionState:
         self.switch_depth = 0
 
 
-class WgslToCrossGLConverter(ExpressionMixin):
+class WgslToCrossGLConverter(PointerParameterMixin, ExpressionMixin):
     """Writes a parsed WGSL module (:class:`~.WgslAst.Module`) as CrossGL source text."""
 
     def __init__(self, **_options):
@@ -160,9 +161,14 @@ class WgslToCrossGLConverter(ExpressionMixin):
     def generate(self, module: A.Module) -> str:
         self.ctx = ModuleContext(module)
         self.scopes = []
+        self.result_fields = {}
         self.helpers = {}
         self.helper_lines = []
+        self.function_lines = []
+        self.pointer_functions = {}
+        self.pointer_indices = {}
         self.pending = None
+        self.current_statement = None
         self.function = None
         self.taken = (
             names_in(module)
@@ -178,6 +184,9 @@ class WgslToCrossGLConverter(ExpressionMixin):
             if name in _CROSSGL_RESERVED or name.startswith("gl_") or name == "main":
                 self.renames[name] = self.fresh(f"{name}_")
         self.struct_names = self.renames
+        self.ctx.keep_member_layouts(self.fresh)
+        self.storage_members = self._name_storage_members()
+        self.bound_runtime_structs = {}
         self.module_types = {}
         self.spec_ids = self._assign_spec_ids()
         body = []
@@ -187,22 +196,25 @@ class WgslToCrossGLConverter(ExpressionMixin):
         functions, entries = [], []
         for function in self.ctx.ordered_functions():
             stage = self._stage(function)
-            if stage and any(stage == other for _f, other in entries):
-                raise WgslImportError(
-                    f"a second {stage} entry point ('{function.name}') is not supported",
-                    function.line,
-                )
             (entries if stage else functions).append((function, stage))
-        function_lines = []
         for function, _stage in functions:
-            function_lines += self._function(function)
+            # A function on shared memory is written where it is called, for the memory of the call.
+            if not self.takes_shared_pointer(function):
+                self.function_lines += self._function(
+                    function, self.name(function.name), {}
+                )
         entry_lines = []
+        stages = [stage for _function, stage in entries]
         for function, stage in entries:
-            entry_lines += self._entry(function, stage)
+            # An entry point alone in its stage is CrossGL's main; several keep their names in blocks of their own.
+            alone = stages.count(stage) == 1
+            entry_lines += self._entry(
+                function, stage, "main" if alone else self.name(function.name)
+            )
         lines = ["shader main {"]
         lines += [
             f"    {line}"
-            for line in body + self.helper_lines + function_lines + entry_lines
+            for line in body + self.helper_lines + self.function_lines + entry_lines
         ]
         lines.append("}")
         return "\n".join(lines) + "\n"
@@ -242,7 +254,10 @@ class WgslToCrossGLConverter(ExpressionMixin):
             type_ = (
                 ctx.resolve(node.type) if node.type else self._global_init_type(node)
             )
-            return Symbol("global", type_, self.name(name), space=space)
+            text = self.name(name)
+            if name in self.storage_members:
+                text = f"{text}.{self.storage_members[name]}"
+            return Symbol("global", type_, text, space=space)
         return None
 
     def _value_type(self, name):
@@ -275,12 +290,15 @@ class WgslToCrossGLConverter(ExpressionMixin):
         lines = []
         for node in self.ctx.ordered_structs():
             lines.append(f"struct {self.name(node.name)} {{")
-            for name, type_, attributes, line in self.ctx.struct_fields(node.name):
-                semantics = self._io_attributes(attributes, None, line, member=True)
-                lines.append(
-                    f"    {self.declarator(type_, self.name(name), line)}{semantics};"
-                )
+            lines += [f"    {member}" for member in self._struct_members(node.name)]
             lines.append("};")
+        return lines
+
+    def _struct_members(self, struct):
+        lines = []
+        for name, type_, attributes, line in self.ctx.struct_fields(struct):
+            semantics = self._io_attributes(attributes, None, line, member=True)
+            lines.append(f"{self.declarator(type_, self.name(name), line)}{semantics};")
         return lines
 
     def declarator(self, type_, name, line=None):
@@ -370,9 +388,7 @@ class WgslToCrossGLConverter(ExpressionMixin):
                 node.template_args[1].name if len(node.template_args) > 1 else "read"
             )
             if not isinstance(type_, Array) or type_.count is not None:
-                raise WgslImportError(
-                    f"storage buffer '{node.name}' must be a runtime-sized array", line
-                )
+                return self._storage_block(node, type_, access)
             kind = (
                 "RWStructuredBuffer" if access == "read_write" else "StructuredBuffer"
             )
@@ -380,7 +396,14 @@ class WgslToCrossGLConverter(ExpressionMixin):
             return f"{kind}<{element}> {self.name(node.name)}{self._binding(node)};"
         name = self.name(node.name)
         if space == "uniform":
-            return f"uniform {self.declarator(type_, name, line)}{self._binding(node)};"
+            declarator, binding = self.declarator(type_, name, line), self._binding(
+                node
+            )
+            layout = uniform_layout(type_, self.ctx.struct_types)
+            if layout == "std140":
+                return f"uniform {declarator}{binding};"
+            block = self.fresh(f"{node.name}_block")
+            return f"cbuffer {block}{binding} @buffer_layout({layout}) {{ {declarator}; }};"
         if space == "workgroup":
             return f"shared {self.declarator(type_, name, line)};"
         if space == "private":
@@ -393,6 +416,46 @@ class WgslToCrossGLConverter(ExpressionMixin):
         if space == "handle":
             return self._handle(node, type_)
         raise WgslImportError(f"address space '{space}' is not supported", line)
+
+    def _storage_block(self, node, type_, access):
+        """A storage buffer that holds one value: a GLSL-form block of std430 layout, which WGSL's storage layout is.
+
+        A structure that ends in a runtime-sized array is the block itself. Any other value is the one member of a
+        block of its own, since WGSL may read it whole, pass it on or bind its type twice.
+        """
+        name, line = self.name(node.name), node.line
+        member = self.storage_members.get(node.name)
+        struct = self.fresh(f"{node.name}_block")
+        if member is not None:
+            members = [f"{self.declarator(type_, member, line)};"]
+        elif not self.bound_runtime_structs.get(type_.name):
+            self.bound_runtime_structs[type_.name] = True
+            struct, members = self.name(type_.name), []
+        else:
+            members = self._struct_members(type_.name)
+        lines = [f"struct {struct} {{", *(f"    {text}" for text in members), "};"]
+        readonly = "" if access == "read_write" else " @readonly"
+        declaration = f"{struct} {name} @glsl_buffer_block(std430){self._binding(node)}{readonly};"
+        return "\n    ".join([*(lines if members else []), declaration])
+
+    def _holds_runtime_array(self, type_):
+        return isinstance(type_, StructType) and any(
+            isinstance(member, Array) and member.count is None
+            for _name, member, _attributes, _line in self.ctx.struct_fields(type_.name)
+        )
+
+    def _name_storage_members(self):
+        """The member name of each storage buffer whose value is the one member of its block."""
+        members = {}
+        for node in self.ctx.globals.values():
+            if self._address_space(node) != "storage" or node.type is None:
+                continue
+            type_ = self.ctx.resolve(node.type)
+            if isinstance(type_, Array) and type_.count is None:
+                continue
+            if not self._holds_runtime_array(type_):
+                members[node.name] = self.fresh(f"{node.name}_value")
+        return members
 
     def _handle(self, node, type_):
         line = node.line
@@ -421,29 +484,27 @@ class WgslToCrossGLConverter(ExpressionMixin):
         type_ = self.ctx.resolve(node)
         return type_
 
-    def _function(self, function):
+    def _function(self, function, name, memory):
+        """A function as ``name``; ``memory`` is what its pointers to shared memory point to."""
         params, symbols = [], {}
         for param in function.params:
             type_ = self._signature_type(param.type)
             if isinstance(type_, Pointer):
-                if isinstance(type_.elem, Atomic):
-                    raise WgslImportError(
-                        "a pointer to an atomic parameter is not supported", param.line
-                    )
-                name = self.name(param.name)
-                params.append(f"inout {self.declarator(type_.elem, name, param.line)}")
-                symbols[param.name] = Symbol("param", type_, name, space=type_.space)
+                declared, symbols[param.name] = self.pointer_parameter(
+                    param, type_, memory
+                )
+                params += declared
             else:
-                name = self.name(param.name)
-                params.append(self.declarator(type_, name, param.line))
-                symbols[param.name] = Symbol("param", type_, name, stable=True)
+                parameter = self.name(param.name)
+                params.append(self.declarator(type_, parameter, param.line))
+                symbols[param.name] = Symbol("param", type_, parameter, stable=True)
         return_type = (
             self._signature_type(function.return_type) if function.return_type else None
         )
         returned = (
             self.type_expression(return_type, function.line) if return_type else "void"
         )
-        header = f"{returned} {self.name(function.name)}({', '.join(params)}) {{"
+        header = f"{returned} {name}({', '.join(params)}) {{"
         body = self._function_body(function, symbols, return_type)
         return [header, *body, "}", ""]
 
@@ -456,16 +517,16 @@ class WgslToCrossGLConverter(ExpressionMixin):
         self.function = None
         return [f"    {line}" for line in lines]
 
-    def _entry(self, function, stage):
+    def _entry(self, function, stage, name):
         params, symbols = [], {}
         for param in function.params:
             type_ = self._signature_type(param.type)
             semantics = self._io_attributes(
                 param.attributes, stage, param.line, direction="in"
             )
-            name = self.name(param.name)
-            params.append(f"{self.declarator(type_, name, param.line)}{semantics}")
-            symbols[param.name] = Symbol("param", type_, name, stable=True)
+            parameter = self.name(param.name)
+            params.append(f"{self.declarator(type_, parameter, param.line)}{semantics}")
+            symbols[param.name] = Symbol("param", type_, parameter, stable=True)
         return_type = (
             self._signature_type(function.return_type) if function.return_type else None
         )
@@ -494,8 +555,10 @@ class WgslToCrossGLConverter(ExpressionMixin):
         if stage == "compute":
             lines.append(f"    {self._workgroup_size(function)}")
             prologue = self._workgroup_zero_init(function)
-        # CrossGL's entry point is the function named main in its stage block.
-        header = f"{returned} main({', '.join(params)}){return_semantics} {{"
+        # The entry point of a stage block is the function named main, or the one marked @stage_entry.
+        if name != "main":
+            lines.append("    @ stage_entry")
+        header = f"{returned} {name}({', '.join(params)}){return_semantics} {{"
         body = self._function_body(function, symbols, return_type, stage, prologue)
         lines += [f"    {header}", *[f"    {line}" for line in body], "    }", "}", ""]
         return lines
@@ -516,6 +579,11 @@ class WgslToCrossGLConverter(ExpressionMixin):
             if isinstance(value, int):
                 parts.append(f"local_size_{axis} = {value}")
             elif isinstance(arg, A.Ident) and arg.name in self.spec_ids:
+                # The size a pipeline that sets no constant runs with is the override's default.
+                init = self.ctx.overrides[arg.name].init
+                default = self.ctx.eval_const(init) if init is not None else None
+                if isinstance(default, int):
+                    parts.append(f"local_size_{axis} = {default}")
                 parts.append(f"local_size_{axis}_id = {self.spec_ids[arg.name]}")
             else:
                 raise WgslImportError(
@@ -557,7 +625,9 @@ class WgslToCrossGLConverter(ExpressionMixin):
 
     def _zero_store(self, target, type_, line):
         """Statements that store the zero value of ``type_`` to ``target``."""
-        if isinstance(type_, Array) and (type_.count is None or type_.count > 4):
+        if isinstance(type_, Array) and (
+            type_.count is None or type_.count > 4 or isinstance(type_.elem, Array)
+        ):
             index = self.fresh("zero_index")
             count = type_.count if type_.count is not None else type_.count_text
             if count is None:
@@ -588,12 +658,14 @@ class WgslToCrossGLConverter(ExpressionMixin):
                 parts.append("@ invariant")
             elif name in ("align", "size") and member:
                 raise WgslImportError(
-                    f"structure member attribute @{name} is not supported", line
+                    f"@{name} on an entry point input or output is not supported", line
                 )
             elif name == "blend_src":
-                raise WgslImportError(
-                    "@blend_src (dual-source blending) is not supported", line
-                )
+                source = self.ctx.eval_const(attribute.args[0])
+                if (
+                    source
+                ):  # the second colour of dual-source blending; the first is the default
+                    parts.append(f"@index({source})")
             else:
                 raise WgslImportError(f"attribute @{name} is not supported here", line)
         return "".join(f" {part}" for part in parts)
@@ -651,12 +723,14 @@ class WgslToCrossGLConverter(ExpressionMixin):
                 f"statement {type(node).__name__} is not supported",
                 getattr(node, "line", None),
             )
+        previous, self.current_statement = self.current_statement, node
         saved, self.pending = self.pending, []
         try:
             lines = method(node)
             return [*self.pending, *lines]
         finally:
             self.pending = saved
+            self.current_statement = previous
 
     def hoist(self, type_, text, line=None):
         """A fresh local holding ``text``, declared before the current statement; its name."""
@@ -680,13 +754,84 @@ class WgslToCrossGLConverter(ExpressionMixin):
         self.pending.append("barrier();")
         return name
 
+    def _check_result_hoist(self, node, call, may_write):
+        """Find the call and check expressions it would cross in WGSL evaluation order."""
+        if node is call:
+            return True
+        if isinstance(node, (A.Ident, A.Literal)):
+            return False
+        if isinstance(node, A.Call):
+            operands = node.args
+        else:
+            # AST fields follow evaluation order (left before right, base before
+            # index, lhs before rhs). Nested statements have their own pending list.
+            operands = [
+                value
+                for value in vars(node).values()
+                if isinstance(
+                    value,
+                    (A.Ident, A.Literal, A.Call, A.Binary, A.Index, A.Member, A.Unary),
+                )
+            ]
+
+        for i, operand in enumerate(operands):
+            if not self._check_result_hoist(operand, call, may_write):
+                continue
+            if (isinstance(node, A.Binary) and i and node.op in ("&&", "||")) or (
+                isinstance(node, A.Call) and node.callee.name == "select"
+            ):
+                raise WgslImportError("cannot hoist conditional result call", call.line)
+            for earlier in operands[:i]:
+                if (
+                    isinstance(node, A.Assign)
+                    and node.op == "="
+                    and self.is_simple_reference(earlier)
+                ):
+                    continue
+                if self.has_side_effects(earlier) or (
+                    may_write and not self.is_stable(earlier)
+                ):
+                    raise WgslImportError(
+                        "cannot hoist result call across an earlier expression",
+                        call.line,
+                    )
+            return True
+        return False
+
     def result_struct_call(self, node, result):
-        raise WgslImportError(f"{node.callee.name} is not supported", node.line)
+        line = node.line
+        may_write = result.kind == "atomic_compare_exchange" or self.has_side_effects(
+            node.args
+        )
+        if self.pending is not None and not self._check_result_hoist(
+            self.current_statement, node, may_write
+        ):
+            raise WgslImportError("cannot hoist result call here", line)
+        if result.kind == "atomic_compare_exchange":
+            pointer, compare, desired = node.args
+            target = self.reference_text(pointer)
+            elem = result.field("old_value")
+            old = self.hoist(elem, self.emit_value(compare, elem), line)
+            value = self.emit_value(desired, elem)
+            call = f"atomicCompareExchangeWeak({target}, {old}, {value})"
+            returned = self.hoist(BOOL, call, line)
+            fields = {"old_value": old, "exchanged": returned}
+        else:
+            (_, fract_type), (field, out_type) = result.fields
+            value = self.emit_value(node.args[0], fract_type)
+            out = self.hoist(out_type, zero_value(self, out_type, line), line)
+            returned = self.hoist(fract_type, f"{result.kind}({value}, {out})", line)
+            fields = {"fract": returned, field: out}
+
+        # Member emission has already emitted its base. Direct accesses use the
+        # call node, while local bindings keep the fresh return temporary's name.
+        self.result_fields[id(node)] = self.result_fields[returned] = fields
+        return returned
 
     def result_member(self, node, base_type):
-        raise WgslImportError(
-            f"the result of {base_type.kind} is not supported", node.line
-        )
+        base = node.base
+        key = self.lookup(base.name).text if isinstance(base, A.Ident) else id(base)
+        return self.result_fields[key][node.name]
 
     def _statement_Block(self, node):
         return self._block(node)
@@ -702,6 +847,16 @@ class WgslToCrossGLConverter(ExpressionMixin):
             type_ = self.ctx.resolve(node.type)
         else:
             type_ = concretize(self.type_of(node.init))
+        if isinstance(type_, ResultStruct):
+            if node.kind == "var":
+                raise WgslImportError(
+                    "mutable result structures are not supported", line
+                )
+            value = self.emit(node.init)
+            self.declare(
+                node.name, Symbol(node.kind, type_, value, stable=node.kind == "let")
+            )
+            return []
         if isinstance(type_, Pointer):
             if node.kind != "let":
                 raise WgslImportError("only a let can hold a pointer", line)
@@ -758,9 +913,11 @@ class WgslToCrossGLConverter(ExpressionMixin):
     def _statement_Assign(self, node):
         if node.lhs is None:
             if self.has_side_effects(node.rhs):
-                return [f"{self.emit(node.rhs)};"]
+                return self._discard(node.rhs)
             return []
         target_type = self.deref(self.type_of(node.lhs))
+        if isinstance(target_type, ResultStruct):
+            raise WgslImportError("cannot assign a result structure", node.line)
         target = self.emit(node.lhs)
         if isinstance(target_type, Pointer):
             target_type = target_type.elem
@@ -825,18 +982,13 @@ class WgslToCrossGLConverter(ExpressionMixin):
         return [f"{self.emit(node.target)}{node.op};"]
 
     def _statement_CallStatement(self, node):
-        return [f"{self.emit(node.call)};"]
+        return self._discard(node.call)
 
-    def emit_user_call(self, node):
-        function = self.ctx.functions[node.callee.name]
-        args = []
-        for arg, param in zip(node.args, function.params):
-            type_ = self.ctx.resolve(param.type)
-            if isinstance(type_, Pointer):
-                args.append(self.reference_text(arg))
-            else:
-                args.append(self.emit_value(arg, type_))
-        return f"{self.name(node.callee.name)}({', '.join(args)})"
+    def _discard(self, node):
+        value = self.emit(node)
+        if isinstance(self.type_of(node), ResultStruct):
+            return []
+        return [f"{value};"]
 
     def _statement_If(self, node):
         condition = _unparenthesized(self.emit(node.condition))
@@ -988,6 +1140,30 @@ class WgslToCrossGLConverter(ExpressionMixin):
             self.function.switch_depth -= 1
         lines.append("}")
         return lines
+
+    def require_f16_rounding(self, type_):
+        """``quantizeToF16`` (section 17.5.52): a function, since it reads its argument once per pair of components."""
+        key = ("f16_rounding", type_)
+        if key not in self.helpers:
+            size = type_.size if isinstance(type_, Vector) else 1
+            name = self.helpers[key] = self.fresh(
+                f"wgsl_round_to_f16_{size if size > 1 else ''}".rstrip("_")
+            )
+            half = "unpackHalf2x16(packHalf2x16({}))"
+            value = {
+                1: half.format("vec2(v, 0.0)") + ".x",
+                2: half.format("v"),
+                3: f"vec3({half.format('v.xy')}, {half.format('vec2(v.z, 0.0)')}.x)",
+                4: f"vec4({half.format('v.xy')}, {half.format('v.zw')})",
+            }[size]
+            text = self.type_text(type_)
+            self.helper_lines += [
+                f"{text} {name}({text} v) {{",
+                f"    return {value};",
+                "}",
+                "",
+            ]
+        return self.helpers[key]
 
     # Helpers for integer division.
 

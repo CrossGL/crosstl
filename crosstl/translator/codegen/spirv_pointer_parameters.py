@@ -6,6 +6,7 @@ from typing import (
 )
 
 from ..ast import (
+    ArrayAccessNode,
     ArrayLiteralNode,
     ConstantNode,
     ConstructorNode,
@@ -20,6 +21,12 @@ from ..ast import (
 from ..refusals import VulkanRefusal
 from .array_utils import evaluate_literal_int_expression
 from .buffer_length import BufferLengthUnsupportedError
+from .spirv_local_scalar_pointers import (
+    chained_local_scalar_pointer,
+    duplicate_local_scalar_pointer_binding,
+    local_scalar_pointer_argument_name,
+    prepare_local_scalar_pointer_binding,
+)
 from .spirv_swizzle_reference_arguments import prepare_swizzle_reference_binding
 from .spirv_value_result_arguments import (
     prepare_value_result_binding,
@@ -36,6 +43,27 @@ from .spirv_values import (
 
 class SpirvPointerParameterMixin:
     """Pointer parameter members of ``VulkanSPIRVCodeGen``."""
+
+    def append_local_scalar_pointer_binding(
+        self, prepared, binding, func_name, param_name, arg
+    ) -> bool:
+        """Append a lowered pointer-parameter binding, refusing an aliased second parameter.
+
+        Two parameters lowered from the same variable would each copy in and out of their own
+        variable, so the second copy-out would discard the first parameter's write. Returns
+        False after recording the refusal, matching the HLSL/GLSL diagnostic for this call.
+        """
+        earlier = duplicate_local_scalar_pointer_binding(prepared, binding)
+        if earlier is not None:
+            self.refuse_lowering(
+                f"SPIR-V pointer call to '{func_name}' binds parameters "
+                f"'{earlier['name']}' and '{param_name}' to the same backing "
+                f"object '{local_scalar_pointer_argument_name(arg)}'; "
+                "SPIR-V inout copy-out cannot preserve aliased views"
+            )
+            return False
+        prepared.append(binding)
+        return True
 
     def prepare_pointer_preserving_inline_bindings(
         self,
@@ -70,8 +98,54 @@ class SpirvPointerParameterMixin:
                     )
                 if self.pointer_ternary_statically_selects_null(arg):
                     raise self.unsupported_null_pointer_argument_error(arg)
+                if chained_local_scalar_pointer(self, arg):
+                    # A lowered pointer parameter passed on to another helper:
+                    # copy in from and back to its own Function variable. The
+                    # storage-buffer path below would bind a fresh zero variable
+                    # and silently drop the inner call's write, so a pointee or
+                    # const mismatch here is a refusal, never a fall-through.
+                    local_scalar_binding = prepare_local_scalar_pointer_binding(
+                        self,
+                        func_name,
+                        param,
+                        param_name,
+                        arg,
+                        storage_buffer_type_name,
+                    )
+                    if local_scalar_binding is None:
+                        self.refuse_lowering(
+                            "SPIR-V cannot pass pointer parameter "
+                            f"'{local_scalar_pointer_argument_name(arg)}' on to "
+                            f"parameter {param_name} of '{func_name}': the "
+                            "pointee type does not match or the parameter "
+                            "is const"
+                        )
+                        return None
+                    if not self.append_local_scalar_pointer_binding(
+                        prepared, local_scalar_binding, func_name, param_name, arg
+                    ):
+                        return None
+                    continue
                 pointer_arg = self.variable_pointer_from_expression(arg)
                 if pointer_arg is None:
+                    local_scalar_binding = prepare_local_scalar_pointer_binding(
+                        self,
+                        func_name,
+                        param,
+                        param_name,
+                        arg,
+                        storage_buffer_type_name,
+                    )
+                    if local_scalar_binding is not None:
+                        if not self.append_local_scalar_pointer_binding(
+                            prepared,
+                            local_scalar_binding,
+                            func_name,
+                            param_name,
+                            arg,
+                        ):
+                            return None
+                        continue
                     self.refuse_lowering(
                         f"function call '{func_name}' requires a "
                         f"storage buffer argument for parameter {param_name}"
@@ -962,13 +1036,18 @@ class SpirvPointerParameterMixin:
         size_text = type_name[open_bracket + 1 : close_bracket].strip()
         if not size_text:
             return element_type, None
-        if self.named_specialization_array_length(size_text) is not None:
+        named_length = self.named_constant_array_length(size_text)
+        if named_length is not None and self.is_specialization_constant_value(
+            named_length
+        ):
             return element_type, size_text
 
         literal_size = evaluate_literal_int_expression(
             size_text, self.active_literal_int_constants()
         )
-        return element_type, literal_size
+        if literal_size is not None:
+            return element_type, literal_size
+        return element_type, size_text if named_length is not None else None
 
     def array_base_type_name(self, type_name: str):
         if not type_name or "[" not in type_name:
@@ -1240,9 +1319,13 @@ class SpirvPointerParameterMixin:
 
     def dereference_pointer_from_expression(self, expression) -> Optional[SpirvId]:
         pointer = self.variable_pointer_from_expression(expression)
-        if pointer is None or not self.is_storage_buffer_pointer_arithmetic_base(
-            pointer
-        ):
+        if pointer is None:
+            return None
+        if self.expression_names_local_scalar_pointer(expression):
+            # A pointer parameter lowered to `inout` (see spirv_local_scalar_pointers) is bound
+            # to its own `Function` variable, so dereferencing it loads that variable directly.
+            return pointer
+        if not self.is_storage_buffer_pointer_arithmetic_base(pointer):
             return None
 
         offset_alias = self.storage_buffer_pointer_offset_aliases.get(
@@ -1276,6 +1359,17 @@ class SpirvPointerParameterMixin:
             return structured_access
 
         return None
+
+    def expression_names_local_scalar_pointer(self, expression) -> bool:
+        """Whether ``expression`` names a pointer parameter lowered to ``inout`` for this call."""
+        name = (
+            expression
+            if isinstance(expression, str)
+            else getattr(expression, "name", None)
+        )
+        return name is not None and name in getattr(
+            self, "spirv_local_scalar_pointer_names", set()
+        )
 
     def unsupported_pointer_dereference_error(self, expression):
         return UnsupportedSPIRVFeatureError(
@@ -1338,7 +1432,9 @@ class SpirvPointerParameterMixin:
             isinstance(callee, MemberAccessNode)
             and callee.member == "length"
             and not (getattr(expr, "args", None) or [])
-            and isinstance(callee.object_expr, (IdentifierNode, VariableNode))
+            and isinstance(
+                callee.object_expr, (ArrayAccessNode, IdentifierNode, VariableNode)
+            )
         ):
             handled = self.process_runtime_view_length_call(callee.object_expr)
             if handled is not None:

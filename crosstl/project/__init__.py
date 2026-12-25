@@ -1,5 +1,6 @@
 """Project scanning, translation, validation, and reporting APIs."""
 
+from .cuda_hip_runtime import CudaComputeRuntime, HipComputeRuntime
 from .dispatch_contracts import (
     DISPATCH_CONTRACT_EVALUATION_KIND,
     DISPATCH_CONTRACT_KIND,
@@ -38,6 +39,7 @@ from .host_reflection import (
     ReflectionDiagnostic,
     reflect_target_host_interface,
 )
+from .isolated_runtime import IsolatedComputeRuntime
 from .metal_runtime import MetalComputeRuntime
 from .native_deferred_compilation import (
     NATIVE_DEFERRED_COMPILATION_KIND,
@@ -189,7 +191,9 @@ from .runtime_variant_dispatch import (
     build_runtime_variant_dispatch_request,
 )
 from .runtime_verification import (
+    CudaRuntimeParityAdapter,
     DirectXRuntimeParityAdapter,
+    HipRuntimeParityAdapter,
     MetalRuntimeParityAdapter,
     NativeRuntimeBufferBinding,
     NativeRuntimeConstantBinding,
@@ -235,6 +239,7 @@ from .runtime_verification import (
     RuntimeValue,
     RuntimeVerificationError,
     VulkanRuntimeParityAdapter,
+    WebGPURuntimeParityAdapter,
     build_runtime_test_manifest,
     compare_runtime_outputs,
     default_runtime_test_adapters,
@@ -270,8 +275,11 @@ from .translation_checkpoint import (
     validate_project_translation_checkpoint,
 )
 from .uniform_layout import pack_uniform_block
+from .webgpu_runtime import WebGPUComputeRuntime
 
 __all__ = [
+    "CudaComputeRuntime",
+    "CudaRuntimeParityAdapter",
     "DISPATCH_ARTIFACT_PLAN_KIND",
     "DISPATCH_ARTIFACT_PLAN_SCHEMA_VERSION",
     "DISPATCH_CONTRACT_EVALUATION_KIND",
@@ -334,6 +342,9 @@ __all__ = [
     "ReflectionDiagnostic",
     "DirectXComputeRuntime",
     "DirectXRuntimeParityAdapter",
+    "HipComputeRuntime",
+    "HipRuntimeParityAdapter",
+    "IsolatedComputeRuntime",
     "MetalComputeRuntime",
     "MetalRuntimeParityAdapter",
     "NativeRuntimeBufferBinding",
@@ -413,6 +424,8 @@ __all__ = [
     "RuntimeVerificationError",
     "VulkanRuntimeParityAdapter",
     "VulkanComputeRuntime",
+    "WebGPUComputeRuntime",
+    "WebGPURuntimeParityAdapter",
     "PROJECT_TEST_RUNNER_INSPECTION_KIND",
     "PROJECT_TEST_RUNNER_PLAN_KIND",
     "PROJECT_TEST_RUNNER_REPORT_KIND",

@@ -23,12 +23,29 @@ from ..ast import ArrayAccessNode, MemberAccessNode
 from ..matrix_shape import crossgl_matrix_shape
 from .hlsl_matrix_column_writes import hlsl_column_write
 
-__all__ = ["HLSLMatrixOrientation"]
+__all__ = ["HLSLMatrixOrientation", "is_integer_matrix_name"]
 
+_HALF_MATRIX = re.compile(r"f16mat[234](?:x[234])?")
 _SIMPLE_OPERAND = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\[\]]*\]))*"
     r"|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFhHlLuU]*"
 )
+
+# CrossGL spells integer and boolean matrices ``intRxC``, rows first, and still fills and indexes them by columns.
+_INTEGER_MATRIX = re.compile(r"(int|uint|bool)([234])x([234])")
+
+
+def is_integer_matrix_name(name):
+    """Whether ``name`` is CrossGL's spelling of an integer or boolean matrix."""
+    return _INTEGER_MATRIX.fullmatch(str(name or "")) is not None
+
+
+def _constructed_shape(spelling):
+    """``(scalar, columns, rows)`` of a CrossGL matrix constructor, or ``None``."""
+    integer = _INTEGER_MATRIX.fullmatch(str(spelling or "").strip())
+    if integer is not None:
+        return integer[1], int(integer[3]), int(integer[2])
+    return crossgl_matrix_shape(spelling)
 
 
 def _array(node):
@@ -207,6 +224,31 @@ class HLSLMatrixOrientation:
             self.generator, target, value, op, discarded=statement_context
         )
 
+    def operand(self, matrix_expr):
+        """``matrix_expr`` as text that a subscript or a swizzle can follow."""
+        return _operand(self.generator.generate_expression(matrix_expr))
+
+    def stepper(self, scalar, count, operator):
+        """The function that applies ``++`` or ``--`` to ``count`` components and returns their old values."""
+        vector = f"{scalar}{count}"
+        name = f"__crossgl_{'increment' if operator == '++' else 'decrement'}_{vector}"
+        self.column_setters.setdefault(
+            name,
+            f"{vector} {name}(inout {vector} v) {{\n"
+            f"    {vector} before = v;\n    v {operator[0]}= 1;\n    return before;\n}}\n",
+        )
+        return name
+
+    def component_store(self, scalar, count):
+        """The function that stores the components of a vector in ``count`` separate places."""
+        name = f"__crossgl_store_{scalar}{count}"
+        places = ", ".join(f"out {scalar} c{i}" for i in range(count))
+        stores = " ".join(f"c{i} = v[{i}];" for i in range(count))
+        self.column_setters.setdefault(
+            name, f"void {name}({places}, {scalar}{count} v) {{ {stores} }}\n"
+        )
+        return name
+
     def column_setter(self, scalar, rows, columns):
         name = f"__crossgl_set_column_{scalar}{rows}x{columns}"
         if name not in self.column_setters:
@@ -228,12 +270,18 @@ class HLSLMatrixOrientation:
         ``render(arg)`` renders one argument. A one-matrix argument is handled by the resize constructor, or is a
         copy when the shapes match.
         """
-        shape = crossgl_matrix_shape(constructor_type)
-        if shape is None or not args:
-            return None
-        scalar_kind, columns, rows = shape
-        scalar = "double" if scalar_kind == "double" else "float"
         generator = self.generator
+        shape = _constructed_shape(constructor_type)
+        if shape is not None:
+            scalar, columns, rows = shape
+        elif _HALF_MATRIX.fullmatch(str(constructor_type or "").strip()):
+            scalar, rows, columns = self.dimensions(
+                generator.map_type(constructor_type)
+            )
+        else:
+            return None
+        if not args:
+            return None
         if len(args) == 1:
             if self.expression_dimensions(args[0]) is not None:
                 return None

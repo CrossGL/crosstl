@@ -15,6 +15,7 @@ compute built-in values. The exceptions are spelled here:
 
 from __future__ import annotations
 
+from .. import ast as A
 from ..semantics.hub_types import HubType
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
@@ -49,7 +50,7 @@ _FLOAT_UNARY = {
     name: name
     for name in (
         "sin cos tan asin acos sinh cosh tanh asinh acosh atanh exp exp2 log log2 sqrt floor ceil trunc round "
-        "radians degrees normalize"
+        "radians degrees normalize exp10 log10 cbrt expm1 log1p erf erfc lgamma tgamma sinpi cospi tanpi asinpi acospi atanpi rint"
     ).split()
 }
 _FLOAT_UNARY.update({"inversesqrt": "rsqrt", "rsqrt": "rsqrt", "roundEven": "rint"})
@@ -57,6 +58,7 @@ _FLOAT_UNARY.update({"inversesqrt": "rsqrt", "rsqrt": "rsqrt", "roundEven": "rin
 _FLOAT_NARY = {
     "pow": ("pow", 2),
     "atan2": ("atan2", 2),
+    "atan2pi": ("atan2pi", 2),
     "fmod": ("fmod", 2),
     "mix": ("mix", 3),
     "lerp": ("mix", 3),
@@ -64,6 +66,22 @@ _FLOAT_NARY = {
     "smoothstep": ("smoothstep", 3),
     "fma": ("fma", 3),
     "mad": ("fma", 3),
+    "fmin": ("fmin", 2),
+    "fmax": ("fmax", 2),
+    "fdim": ("fdim", 2),
+    "hypot": ("hypot", 2),
+    "nextafter": ("nextafter", 2),
+    "copysign": ("copysign", 2),
+    "remainder": ("remainder", 2),
+}
+# GLSL's vector relations, which give a ``bool`` per component.
+_VECTOR_RELATIONS = {
+    "lessThan": "<",
+    "lessThanEqual": "<=",
+    "greaterThan": ">",
+    "greaterThanEqual": ">=",
+    "equal": "==",
+    "notEqual": "!=",
 }
 # Functions of integer or floating-point operands of one type.
 _GENERIC_NARY = {"min": ("min", 2), "max": ("max", 2), "clamp": ("clamp", 3)}
@@ -76,6 +94,11 @@ _BITCASTS = {
     "asint": INT,
     "asuint": UINT,
     "asfloat": value("f", 32),
+    "asint16": value("i", 16),
+    "asuint16": value("u", 16),
+    "asfloat16": value("f", 16),
+    "doubleBitsToLong": value("i", 64),
+    "longBitsToDouble": value("f", 64),
 }
 _ATOMICS = {
     "atomicAdd": ("atomic_add", 1),
@@ -87,6 +110,15 @@ _ATOMICS = {
     "atomicExchange": ("atomic_xchg", 1),
     "atomicCompSwap": ("atomic_cmpxchg", 2),
 }
+# OpenCL C exchanges ``float`` values, and no other operation takes one (section 6.15.12.7.1 of OpenCL C 1.2).
+_FLOAT_ATOMICS = frozenset({"atomicExchange", "atomicStore"})
+_COMPARE_EXCHANGES = frozenset(
+    {
+        "atomicCompareExchange",
+        "atomicCompareExchangeWeak",
+        "atomicCompareExchangeStrong",
+    }
+)
 # Barriers and memory fences (OpenCL C 3.0 section 6.15.8 and 6.15.9).
 _BARRIERS = {
     "barrier": "barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)",
@@ -113,6 +145,11 @@ BUILTIN_FUNCTIONS = frozenset(
         *_BITCASTS,
         *_ATOMICS,
         *_BARRIERS,
+        *_COMPARE_EXCHANGES,
+        "atomicLoad",
+        "atomicStore",
+        "buffer_load",
+        "buffer_store",
         "abs",
         "sign",
         "fract",
@@ -126,8 +163,14 @@ BUILTIN_FUNCTIONS = frozenset(
         "reflect",
         "refract",
         "faceforward",
+        *_VECTOR_RELATIONS,
+        "any",
+        "all",
+        "not",
+        "ilogb",
         "isnan",
         "isinf",
+        "isfinite",
         "bitCount",
         "ldexp",
     }
@@ -173,15 +216,34 @@ def convert(text: str, source: CLType, target: CLType) -> str:
             return f"(({text}) != 0)"
         return f"(({spell(target)})({text}))"
     if source.is_scalar:
+        if target.is_bool:
+            return f"(({spell(target)})({convert(text, source, BOOL)} ? -1 : 0))"
         element = target.scalar()
         return f"(({spell(target)})({convert(text, source, element)}))"
     if source.lanes != target.lanes:
         refuse(
             f"conversion: a {source.lanes}-lane vector does not convert to {target.lanes} lanes"
         )
-    if source.is_bool or target.is_bool:
-        spell(BOOL.with_lanes(source.lanes))
+    if target.is_bool:
+        zero = (
+            "0"
+            if source.value.bits == 32 and source.value.kind == "i"
+            else f"({scalar_name(source)})0"
+        )
+        return mask(f"({text} != {zero})", source)
+    if source.is_bool:
+        # -1 for true: the negated lane is 1.
+        text = f"-({text})"
+        if target.value == HubType("i", 32, target.lanes):
+            return f"({text})"
     return f"convert_{spell(target)}({text})"
+
+
+def mask(text: str, compared: CLType) -> str:
+    """A vector comparison of ``compared`` operands, whose integer lanes have their width, as a ``bvec``."""
+    if compared.is_bool or compared.value.bits == 32:
+        return text
+    return f"convert_int{compared.lanes}({text})"
 
 
 def _float_operand(text, t):
@@ -204,6 +266,12 @@ def lower_builtin_call(gen, name, arguments):
         return _BARRIERS[name], CLType("void")
     if name in _ATOMICS:
         return _atomic(gen, name, arguments)
+    if name in ("atomicLoad", "atomicStore"):
+        return _atomic_access(gen, name, arguments)
+    if name in _COMPARE_EXCHANGES:
+        return _compare_exchange(gen, name, arguments)
+    if name in ("buffer_load", "buffer_store"):
+        return _buffer_access(gen, name, arguments)
     rendered = [gen.expression(argument) for argument in arguments]
     texts = [text for text, _ in rendered]
     types = [t for _, t in rendered]
@@ -227,7 +295,7 @@ def lower_builtin_call(gen, name, arguments):
         cl, expected = _FLOAT_NARY[name]
         arity(expected)
         if name in ("mix", "lerp") and types[2].is_bool:
-            refuse("function: mix with a boolean selector has no OpenCL C lowering yet")
+            return _select(texts, types)
         return _nary(gen, cl, texts, types, floating=True)
     if name in _GENERIC_NARY:
         cl, expected = _GENERIC_NARY[name]
@@ -236,9 +304,10 @@ def lower_builtin_call(gen, name, arguments):
     if name in _BITCASTS:
         arity(1)
         source = types[0]
-        if not source.is_value or source.value.bits != 32 or source.is_bool:
-            refuse(f"function: {name} takes 32-bit operands")
         result = _BITCASTS[name].with_lanes(source.lanes)
+        bits = result.value.bits
+        if not source.is_value or source.value.bits != bits or source.is_bool:
+            refuse(f"function: {name} takes {bits}-bit operands")
         return f"as_{spell(result)}({texts[0]})", result
     if name == "abs":
         arity(1)
@@ -280,13 +349,29 @@ def lower_builtin_call(gen, name, arguments):
         if t.lanes != 3:
             refuse("function: cross takes 3-lane vectors")
         return text, t
-    if name in ("isnan", "isinf"):
+    if name in ("any", "all", "not"):
+        arity(1)
+        t = types[0]
+        if not t.is_bool:
+            refuse(f"function: {name} takes a bool operand")
+        if name == "not":
+            return f"(!{texts[0]})", t
+        return (f"({name}({texts[0]}) != 0)" if t.is_vector else texts[0]), BOOL
+    if name in _VECTOR_RELATIONS:
+        arity(2)
+        t = common_type(types)
+        left, right = (convert(text, source, t) for text, source in zip(texts, types))
+        text = f"({left} {_VECTOR_RELATIONS[name]} {right})"
+        return (mask(text, t) if t.is_vector else text), BOOL.with_lanes(t.lanes)
+    if name == "ilogb":
+        arity(1)
+        text, t = _float_operand(texts[0], types[0])
+        return f"ilogb({text})", INT.with_lanes(t.lanes)
+    if name in ("isnan", "isinf", "isfinite"):
         arity(1)
         text, t = _float_operand(texts[0], types[0])
         if t.is_vector:
-            refuse(
-                f"function: {name} of a vector gives a bool vector, which OpenCL C lacks"
-            )
+            return mask(f"{name}({text})", t), BOOL.with_lanes(t.lanes)
         return f"(({name}({text})) != 0)", BOOL
     if name == "bitCount":
         arity(1)
@@ -303,6 +388,33 @@ def lower_builtin_call(gen, name, arguments):
             refuse("function: ldexp takes an integer exponent")
         return f"ldexp({text}, {convert(texts[1], types[1], exponent)})", t
     refuse(f"function: {name} has no OpenCL C lowering")
+
+
+def _buffer_access(gen, name, arguments):
+    """``buffer_load(b, i)`` and ``buffer_store(b, i, v)``: the element ``b[i]`` of a kernel buffer."""
+    if len(arguments) != (2 if name == "buffer_load" else 3):
+        refuse(f"function: {name} with {len(arguments)} arguments")
+    element = A.ArrayAccessNode(arguments[0], arguments[1])
+    if name == "buffer_load":
+        return gen.expression(element)
+    text, _t = gen.assignment(A.AssignmentNode(element, arguments[2]))
+    return text, CLType("void")
+
+
+def _select(texts, types):
+    """``mix(x, y, a)`` with a ``bool`` selector: ``y`` in the components where ``a`` is true."""
+    t = common_type(types[:2])
+    selector = types[2]
+    if selector.lanes != t.lanes:
+        refuse("function: mix takes a selector with the components of its operands")
+    x, y = (convert(text, source, t) for text, source in zip(texts[:2], types[:2]))
+    if t.is_scalar:
+        return f"({texts[2]} ? {y} : {x})", t
+    chosen = texts[2]
+    if not t.is_bool and t.value.bits != 32:
+        width = {8: "char", 16: "short", 64: "long"}[t.value.bits]
+        chosen = f"convert_{width}{t.lanes}({chosen})"
+    return f"select({x}, {y}, {chosen})", t
 
 
 def _nary(gen, cl, texts, types, floating):
@@ -358,13 +470,27 @@ def helper_definition(name, t):
 
 
 def _atomic(gen, name, arguments):
+    """An atomic read-modify-write. HLSL's form stores the old value in a last argument."""
     cl, operands = _ATOMICS[name]
+    result = None
+    if len(arguments) == operands + 2:
+        result, arguments = arguments[-1], arguments[:-1]
     if len(arguments) != operands + 1:
         refuse(f"function: {name} takes {operands + 1} arguments, not {len(arguments)}")
+    target, t, values = _atomic_operands(gen, name, arguments)
+    text = f"{cl}(&{target}, {', '.join(values)})"
+    if result is None:
+        return text, t
+    stored, stored_type, _space = gen.lvalue(result)
+    return f"({stored} = {convert(text, t, stored_type)})", CLType("void")
+
+
+def _atomic_operands(gen, name, arguments):
     target, t, space = gen.lvalue(arguments[0])
     if space not in ("__global", "__local"):
         refuse(f"function: {name} of a value outside a buffer or workgroup variable")
-    if not (t.is_scalar and t.is_integer and t.value.bits == 32):
+    floating = t.is_float and name in _FLOAT_ATOMICS
+    if not (t.is_scalar and (t.is_integer or floating) and t.value.bits == 32):
         refuse(
             f"function: {name} of a {spell(t) if t.is_value else t.kind} value has no OpenCL C atomic"
         )
@@ -372,7 +498,59 @@ def _atomic(gen, name, arguments):
     for argument in arguments[1:]:
         text, source = gen.expression(argument)
         values.append(convert(text, source, t))
-    return f"{cl}(&{target}, {', '.join(values)})", t
+    return target, t, values
+
+
+def _atomic_access(gen, name, arguments):
+    """Relaxed loads and stores: OpenCL C 1.2's ``atomic_or`` and ``atomic_xchg``, which every device has."""
+    if len(arguments) != (1 if name == "atomicLoad" else 2):
+        refuse(f"function: {name} with {len(arguments)} arguments")
+    target, t, values = _atomic_operands(gen, name, arguments)
+    if name == "atomicStore":
+        return f"atomic_xchg(&{target}, {values[0]})", CLType("void")
+    if t.is_float:
+        refuse("function: atomicLoad of a float value has no OpenCL C atomic")
+    return f"atomic_or(&{target}, {convert('0', INT, t)})", t
+
+
+def _compare_exchange(gen, name, arguments):
+    """``atomicCompareExchange(object, expected, desired)``, which returns the old value or stores it in a fourth
+    argument, and Metal's form, which updates ``expected`` and returns whether it exchanged.
+    """
+    if name == "atomicCompareExchange":
+        return _atomic(gen, "atomicCompSwap", arguments)
+    if len(arguments) != 3:
+        refuse(f"function: {name} with {len(arguments)} arguments")
+    target, t, values = _atomic_operands(gen, name, [arguments[0], arguments[2]])
+    expected, expected_type, space = gen.lvalue(arguments[1])
+    if expected_type != t or space:
+        refuse(
+            f"function: the expected value of {name} is not a local of the same type"
+        )
+    helper = gen.require_built_helper(
+        ("compare_exchange", spell(t), "object" + _space_of(gen, arguments[0])),
+        lambda: _compare_exchange_helper(t, _space_of(gen, arguments[0])),
+    )
+    return f"{helper}(&{target}, &{expected}, {values[0]})", BOOL
+
+
+def _space_of(gen, node):
+    return gen.lvalue(node)[2]
+
+
+def _compare_exchange_helper(t, space):
+    scalar = spell(t)
+    name = f"cgl_compare_exchange_{space.strip('_')}_{scalar}"
+    return name, "\n".join(
+        [
+            f"bool {name}(volatile {space} {scalar}* object, {scalar}* expected, {scalar} desired) {{",
+            f"    {scalar} old = atomic_cmpxchg(object, *expected, desired);",
+            "    bool exchanged = old == *expected;",
+            "    *expected = old;",
+            "    return exchanged;",
+            "}",
+        ]
+    )
 
 
 def work_item_read(name, components, workgroup_size):

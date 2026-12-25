@@ -15,7 +15,8 @@ member or element assigned to, the function's return type, or the structure memb
 initializes. A destination whose type the program does not determine, such as a name declared with different types,
 keeps its braces.
 
-A singleton scalar list becomes its sole value, converted to the destination type.
+A singleton scalar list becomes its sole value, converted to the destination type, in all of these places. It does in
+the ``return {x};`` of a function template that returns a type parameter as well.
 Nested singleton lists are unwrapped too; an empty inner list is zero. More than one
 value is refused with :class:`ScalarBraceInitializerError` before code generation.
 
@@ -23,8 +24,13 @@ An enumeration is value-initialized to zero as well. For a plain enumeration, wh
 ``Mode m = {};`` becomes ``Mode m = 0;``: the generators write a variable of a plain enumeration as ``int`` (``i32``
 in WGSL), whatever type the enumeration names (``enum Mode : uint``), so the zero is ``int``'s. Two targets are left
 alone: CUDA output declares the variable with the enumeration's own type, for which ``Mode m = {};`` is already zero
-and ``Mode m = 0;`` is an error, and a Rust enum has no integer value. An enumeration whose variants carry data is a
-structure on most targets and keeps its braces.
+and ``Mode m = 0;`` is an error, and a Rust enum has no integer value.
+
+An empty list has no meaning for an enumeration whose variants carry data (``enum Shape { Circle(float), Square }``):
+C and C++ enumerations carry none, and a Rust enumeration has no empty initializer. Most targets took the first
+variant with a payload of zero, and the others refused the program or wrote code their compiler rejects.
+``Shape s = {};``, ``Shape s[2] = {};``, the assignment, the return value and the member of a brace list are refused with
+:class:`EnumInitializerError` on every target.
 
 A singleton list of a plain enumeration becomes its sole value on every target, unconverted, as if
 ``Mode m = Mode::B;`` were written; nested singleton lists are unwrapped too. An empty inner list is zero where the
@@ -38,7 +44,11 @@ from .. import ast as A
 from ..codegen.enum_utils import collect_plain_enums
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 
-__all__ = ["ScalarBraceInitializerError", "zero_empty_scalar_initializers"]
+__all__ = [
+    "EnumInitializerError",
+    "ScalarBraceInitializerError",
+    "zero_empty_scalar_initializers",
+]
 
 _SKIPPED_FIELDS = frozenset({"parent", "annotations", "source_location"})
 # CrossGL output keeps the program as written.
@@ -91,6 +101,21 @@ class ScalarBraceInitializerError(TranslationDiagnostic):
         )
 
 
+class EnumInitializerError(TranslationDiagnostic):
+    """An empty brace list initializes an enumeration whose variants carry data."""
+
+    code = CODE_PREFIX + "enum-initializer-invalid"
+
+    def __init__(self, target, name, variant, *, source_location=None):
+        self.source_location = source_location
+        self.missing_capabilities = ()
+        super().__init__(
+            f"an empty brace list has no value for the enumeration '{name}', whose variants carry data; name a "
+            f"variant, such as '{name}::{variant}'",
+            target=target,
+        )
+
+
 def zero_empty_scalar_initializers(program, target) -> int:
     """Normalize scalar declaration brace lists to zero or one converted value; return how many."""
     target = str(target or "").lower()
@@ -106,6 +131,16 @@ def zero_empty_scalar_initializers(program, target) -> int:
     }
     enums = {
         enum.name for enum in collect_plain_enums(nodes) if isinstance(enum.name, str)
+    }
+    # Per name, the first variant of an enumeration whose variants carry data.
+    data_enums = {
+        node.name: node.variants[0].name
+        for node in nodes
+        if isinstance(node, A.EnumNode)
+        and any(
+            getattr(variant, "data", None) or variant.fields
+            for variant in node.variants
+        )
     }
     empty_aliases = dict(aliases)
     if target not in _ENUM_TYPED_TARGETS:
@@ -125,6 +160,8 @@ def zero_empty_scalar_initializers(program, target) -> int:
         if not isinstance(value, A.ArrayLiteralNode):
             continue
         declared = getattr(node, type_field, None)
+        if not value.elements:
+            _refuse_data_enum(target, value, declared, aliases, data_enums)
         if value.elements and _enum_name(declared, aliases, enums) is not None:
             setattr(node, value_field, _enum_value(target, node, value, enums))
             count += 1
@@ -149,21 +186,31 @@ def zero_empty_scalar_initializers(program, target) -> int:
                 break
             value = value.elements[0]
         else:
-            # A constructor preserves the destination's width and signedness;
-            # later target legalization handles half and narrow integer types.
-            value_type = _scalar_type(getattr(value, "literal_type", None), {})
-            if (
-                not isinstance(value_type, A.PrimitiveType)
-                or value_type.name != scalar_type.name
-            ):
-                value = A.FunctionCallNode(A.IdentifierNode(scalar_type.name), [value])
+            value = _converted(value, scalar_type)
         setattr(node, value_field, value)
         count += 1
-    return count + _zero_empty_scalar_slots(nodes, aliases, empty_aliases)
+    return count + _zero_empty_scalar_slots(
+        nodes, aliases, empty_aliases, (target, data_enums)
+    )
 
 
-def _zero_empty_scalar_slots(nodes, aliases, empty_aliases):
-    """Zero the empty brace lists assigned, returned, or nested in a brace list whose destination is a scalar."""
+def _refuse_data_enum(target, value, destination, aliases, data_enums):
+    """Refuse the empty list ``value`` for an enumeration whose variants carry data, or an array of one."""
+    destination = _resolved_type(destination, aliases)
+    while isinstance(destination, A.ArrayType):
+        destination = _resolved_type(destination.element_type, aliases)
+    name = _type_name(destination)
+    if name in data_enums:
+        raise EnumInitializerError(
+            target,
+            name,
+            data_enums[name],
+            source_location=getattr(value, "source_location", None),
+        )
+
+
+def _zero_empty_scalar_slots(nodes, aliases, empty_aliases, enums):
+    """Write the scalar of the brace lists assigned, returned, or nested in a brace list whose destination is one."""
     found = {}
     for node in nodes:
         if (
@@ -173,7 +220,7 @@ def _zero_empty_scalar_slots(nodes, aliases, empty_aliases):
         ):
             found.setdefault(node.name, []).append(node)
     structs = {name: same[0] for name, same in found.items() if len(same) == 1}
-    context = (structs, aliases, empty_aliases)
+    context = (structs, aliases, empty_aliases, enums)
 
     functions = []
     local_declarations = set()
@@ -216,6 +263,11 @@ def _zero_empty_scalar_slots(nodes, aliases, empty_aliases):
                 destination = _expression_type(node.target, declared_type, context)
             elif isinstance(node, A.ReturnNode):
                 destination = function.return_type
+                if _is_type_parameter(destination, function):
+                    # ``T`` converts the value as the function's own return does.
+                    while _is_singleton(node.value):
+                        node.value = node.value.elements[0]
+                        count += 1
             else:
                 continue
             value, zeroed = _zero_value(node.value, destination, context)
@@ -236,12 +288,46 @@ def _declaration(node):
     return None
 
 
+def _converted(value, scalar_type):
+    """``value`` as a ``scalar_type``.
+
+    A constructor preserves the destination's width and signedness; later target legalization handles half and narrow
+    integer types.
+    """
+    value_type = _scalar_type(getattr(value, "literal_type", None), {})
+    if isinstance(value_type, A.PrimitiveType) and value_type.name == scalar_type.name:
+        return value
+    return A.FunctionCallNode(A.IdentifierNode(scalar_type.name), [value])
+
+
+def _is_singleton(value):
+    return isinstance(value, A.ArrayLiteralNode) and len(value.elements) == 1
+
+
+def _is_type_parameter(type_node, function):
+    return _type_name(type_node) in {
+        parameter.name for parameter in getattr(function, "generic_params", None) or []
+    }
+
+
 def _zero_value(value, destination, context):
-    """``value`` with its empty brace lists whose destination is a scalar made zero, and how many were."""
+    """``value`` with its brace lists whose destination is a scalar made that scalar, and how many were."""
     if not isinstance(value, A.ArrayLiteralNode):
         return value, 0
     if value.elements:
-        return value, _zero_elements(value, destination, context)
+        scalar_type = _scalar_type(destination, context[1])
+        if scalar_type is None:
+            return value, _zero_elements(value, destination, context)
+        single = value
+        while _is_singleton(single):
+            single = single.elements[0]
+        if not isinstance(single, A.ArrayLiteralNode):
+            return _converted(single, scalar_type), 1
+        if single.elements:
+            return value, 0
+        value = single
+    target, data_enums = context[3]
+    _refuse_data_enum(target, value, destination, context[1], data_enums)
     scalar_type = _scalar_type(destination, context[2])
     if scalar_type is None:
         return value, 0
@@ -270,7 +356,7 @@ def _zero_elements(value, destination, context):
 
 def _element_types(type_node, count, context):
     """The destinations of the ``count`` elements of a brace list initializing ``type_node``, else ``None``."""
-    structs, aliases, _ = context
+    structs, aliases = context[:2]
     type_node = _resolved_type(type_node, aliases)
     if isinstance(type_node, A.ArrayType):
         return [type_node.element_type] * count
@@ -285,14 +371,14 @@ def _element_types(type_node, count, context):
 
 def _is_aggregate(type_node, context):
     """Whether ``type_node`` is an array or a structure of the program."""
-    structs, aliases, _ = context
+    structs, aliases = context[:2]
     type_node = _resolved_type(type_node, aliases)
     return isinstance(type_node, A.ArrayType) or _type_name(type_node) in structs
 
 
 def _expression_type(expression, declared_type, context):
     """The declared type of the variable, structure member or element ``expression`` names, else ``None``."""
-    structs, aliases, _ = context
+    structs, aliases = context[:2]
     if isinstance(expression, A.IdentifierNode):
         return declared_type(expression.name)
     if isinstance(expression, A.MemberAccessNode):

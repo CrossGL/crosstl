@@ -13,6 +13,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MetalRefusal
+from ..semantics.memory_places import is_null_pointer
 from ..validation import collect_duplicate_cbuffer_member_names
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -32,6 +33,7 @@ from .metal_buffer_handle_values import (
     is_metal_buffer_handle_type,
     metal_buffer_handle_pointer_type,
 )
+from .metal_narrow_storage_views import native_width_local_declaration_ids
 from .stage_utils import (
     function_stage_name,
     normalize_stage_name,
@@ -573,6 +575,7 @@ class MetalLocalDeclarationMixin:
         return getattr(stmt, "var_type", None) or getattr(stmt, "vtype", None)
 
     def metal_native_width_local_array_declaration_ids(self, func):
+        viewed = native_width_local_declaration_ids(self, func)
         declarations = {}
         for current in self.metal_render_walks.body_nodes_of_type(
             func, (VariableNode, BackendVariableNode)
@@ -586,9 +589,9 @@ class MetalLocalDeclarationMixin:
             if name and array_suffix and native_type is not None:
                 declarations.setdefault(name, []).append((current, native_type))
         if not declarations:
-            return set()
+            return viewed
 
-        required = set()
+        required = viewed
         for current in self.metal_render_walks.body_nodes_of_type(
             func, FunctionCallNode
         ):
@@ -638,6 +641,9 @@ class MetalLocalDeclarationMixin:
         fixed local array passed to a ``thread T*`` helper must retain the helper's
         ``char``/``uchar``/``short``/``ushort`` pointee width.
         """
+        packed_pointee = self.metal_packed_pointer_locals.get(id(node))
+        if packed_pointee is not None:
+            return f"{packed_pointee}*"
         pointee = self.local_variable_crossgl_pointer_pointee(node)
         if pointee is not None:
             # A CrossGL `ptr<T>` local is a pointer into the address space
@@ -666,6 +672,7 @@ class MetalLocalDeclarationMixin:
         ):
             return mapped_type
 
+        self.current_metal_native_width_names.add(getattr(node, "name", None))
         source_type = self.type_name_string(declared_type)
         base_type, array_suffix = split_array_type_suffix(source_type)
         native_type = self.metal_native_narrow_bitcast_storage_type(base_type)
@@ -774,7 +781,7 @@ class MetalLocalDeclarationMixin:
     def local_pointer_initializer_needs_address(self, node, initial_value):
         if not isinstance(self.local_variable_type_node(node), PointerType):
             return False
-        if initial_value is None:
+        if initial_value is None or is_null_pointer(initial_value):
             return False
         if (
             isinstance(initial_value, UnaryOpNode)
@@ -816,7 +823,7 @@ class MetalLocalDeclarationMixin:
         target_type = self.expression_result_type(target)
         if self.pointer_pointee_type_name(target_type) is None:
             return False
-        if value is None:
+        if value is None or is_null_pointer(value):
             return False
         if self.expression_is_raw_pointer_identifier(value):
             return False
@@ -1284,7 +1291,7 @@ class MetalLocalDeclarationMixin:
             # In `const device T* values[N]`, prefix const/constant qualifies
             # the pointee. The thread-local array slots and their pointer values
             # remain assignable (MLX initializes and advances those slots).
-            qualifiers -= {"const", "constant"}
+            qualifiers -= {"const", "constant", "readonly"}
         if not (is_address_space_alias or is_array_alias):
             if "const" in qualifiers:
                 return "const-qualified local"

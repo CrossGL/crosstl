@@ -12,6 +12,10 @@ from .slang_rasterizer_order import (
 from .slang_resource_memory import (
     slang_resource_parameter_memory_prefix,
 )
+from .slang_scalar_buffers import slang_scalar_buffer_type
+from .slang_value_calls import (
+    slang_array_constructor_type,
+)
 from .slang_varying_locations import (
     entry_parameter_location_prefix,
 )
@@ -126,6 +130,7 @@ class SlangFunctionPartsMixin:
         params = []
         local_alias_declarations = []
         emitted_param_names = set()
+        self.slang_constant_references = {}
         if effective_param_list:
             if effective_param_list and hasattr(effective_param_list[0], "name"):
                 for param in effective_param_list:
@@ -167,7 +172,7 @@ class SlangFunctionPartsMixin:
                         )
                     if intrinsic_alias is None:
                         intrinsic_alias = slang_subgroup_parameter_alias(
-                            self, param, param_type, semantic
+                            self, param, param_type, semantic, shader_type
                         )
                     if intrinsic_alias is not None:
                         local_alias_declarations.append(intrinsic_alias)
@@ -185,8 +190,13 @@ class SlangFunctionPartsMixin:
                         continue
 
                     declaration = format_c_style_array_declaration(
-                        slang_rasterizer_ordered_parameter_type(
-                            self, getattr(node, "name", None), param_type, param
+                        self.slang_storage_array_elements.wrapped_resource_type(
+                            slang_scalar_buffer_type(
+                                slang_rasterizer_ordered_parameter_type(
+                                    self, getattr(node, "name", None), param_type, param
+                                ),
+                                param,
+                            )
                         ),
                         param.name,
                     )
@@ -224,7 +234,10 @@ class SlangFunctionPartsMixin:
                     if constant_reference is not None:
                         declaration, value_type = constant_reference
                         self.register_variable_type(param.name, value_type, param)
-                        params.append(declaration)
+                        if not self.slang_entry_bindings.declare(
+                            param, declaration, f"ConstantBuffer<{value_type}>"
+                        ):
+                            params.append(declaration)
                         emitted_param_names.add(param.name)
                         continue
                     if shader_type is not None and str(param_type).rstrip().endswith(
@@ -235,6 +248,11 @@ class SlangFunctionPartsMixin:
                             f"Slang entry parameter '{param.name}' has the reference type "
                             f"{param_type}, which a Slang entry point cannot take"
                         )
+                    if shader_type is not None and self.slang_entry_bindings.declare(
+                        param, declaration, param_type_name
+                    ):
+                        emitted_param_names.add(param.name)
+                        continue
                     declaration = (
                         entry_parameter_location_prefix(
                             self, param, semantic, shader_type
@@ -330,9 +348,7 @@ class SlangFunctionPartsMixin:
             result += f'[shader("{shader_stage}")]\n'
         function_name = entry_name or node.name
         precise_prefix = "precise " if self.slang_function_is_precise(node) else ""
-        signature = (
-            f"{precise_prefix}{ret_type} {function_name}({params_str}){semantic_str}"
-        )
+        signature = f"{precise_prefix}{slang_array_constructor_type(ret_type)} {function_name}({params_str}){semantic_str}"
         if getattr(node, "body", None) is None and not shader_type:
             # A prototype stays a forward declaration: an empty body would define the function a second time,
             # which slangc rejects once the definition follows.

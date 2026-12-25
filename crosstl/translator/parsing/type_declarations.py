@@ -14,6 +14,8 @@ from ..ast import (
 from ..refusals import CrossGLSyntaxError
 from ..static_assertion_syntax import mark_template_assertions
 
+_INTEGER_TOKENS = frozenset({"NUMBER", "HEX_NUMBER", "BIN_NUMBER", "OCT_NUMBER"})
+
 
 class ParserTypeDeclarationMixin:
     """Type declaration members of ``Parser``."""
@@ -68,6 +70,9 @@ class ParserTypeDeclarationMixin:
                 self.append_parsed_nodes(members, member)
         finally:
             self.restore_generic_parameter_scope(previous_scope)
+        self.structure_members.setdefault(name, set()).update(
+            getattr(member, "name", None) for member in members
+        )
         mark_template_assertions(
             self.static_assertions[first_assertion:], name, generic_params
         )
@@ -129,7 +134,11 @@ class ParserTypeDeclarationMixin:
 
             break
 
-        if self.current_token_is_binding_identifier() and self.peek()[0] == "COLON":
+        if (
+            self.current_token_is_binding_identifier()
+            and self.peek()[0] == "COLON"
+            and self.peek(2)[0] not in _INTEGER_TOKENS
+        ):
             name = self.parse_binding_identifier()
             self.eat("COLON")
             member_type = self.parse_type()
@@ -161,10 +170,14 @@ class ParserTypeDeclarationMixin:
         member_type = self.parse_type()
         member_type = self.parse_array_suffixes(member_type)
 
-        if not self.current_token_is_binding_identifier():
-            self.reject_unexpected_token(
-                "a structure member declaration, before its name"
+        if self.at_bit_width():
+            # An unnamed bit-field only takes up space: ``uint : 3;``.
+            member = StructMemberNode(
+                name=None, member_type=member_type, attributes=leading_attributes
             )
+            member.bit_width = self.parse_bit_width()
+            self.eat("SEMICOLON")
+            return member
 
         members = []
         while True:
@@ -179,6 +192,7 @@ class ParserTypeDeclarationMixin:
                 declarator_type, declaration_qualifiers, resource_qualifiers
             )
 
+            bit_width = self.parse_bit_width() if self.at_bit_width() else None
             attributes = list(leading_attributes)
             attributes.extend(qualifier_attributes)
             attributes.extend(self.parse_post_declaration_attributes())
@@ -194,6 +208,7 @@ class ParserTypeDeclarationMixin:
                 default_value=default_value,
                 attributes=attributes,
                 resource_qualifiers=declaration_resource_qualifiers,
+                bit_width=bit_width,
             )
 
             if self.current_token[0] == "COMMA":
@@ -213,6 +228,17 @@ class ParserTypeDeclarationMixin:
                     "cannot read as a member function"
                 )
             self.reject_unexpected_token(f"structure member {name!r}")
+
+    def at_bit_width(self):
+        """Whether a bit-field's ``: 5`` or ``: (WIDTH)`` follows; a name after the colon is a semantic."""
+        return self.current_token[0] == "COLON" and (
+            self.peek()[0] in _INTEGER_TOKENS or self.peek()[0] == "LPAREN"
+        )
+
+    def parse_bit_width(self):
+        """Parse ``: width``, which makes a structure member a bit-field."""
+        self.eat("COLON")
+        return self.parse_expression()
 
     def parse_enum(self):
         """Parse an enum declaration and its variants."""

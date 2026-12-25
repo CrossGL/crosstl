@@ -1,20 +1,28 @@
 """Reverse code generator that emits CrossGL from Rust AST nodes."""
 
 import re
+from contextlib import contextmanager
 
 from ..import_refusals import ImportRefusalMixin, RustImportRefused
+from .buffer_layouts import RustBufferLayoutMixin
 from .calls import RustCallMixin
 from .closures import RustClosureMixin
 from .control_flow import RustControlFlowMixin
+from .core_functions import RustCoreFunctionMixin
 from .declarations import RustDeclarationMixin
 from .default_values import RustDefaultValueMixin
+from .element_access import RustElementAccessMixin
+from .element_loops import RustElementLoopMixin
 from .entry_resources import RustEntryResourceMixin
 from .enums import RustEnumMixin
 from .exact_methods import RustExactMethodMixin
 from .execution_modes import RustExecutionModeMixin
 from .expression_results import RustExpressionResultMixin
 from .expressions import RustExpressionMixin
+from .generic_instances import RustGenericInstanceMixin, generic_parameter_names
+from .glam_affine import add_affine_types
 from .glam_api import RustGlamApiMixin
+from .glam_library import RustGlamLibraryMixin
 from .image_texels import RustImageTexelMixin
 from .import_tables import (
     BLOCK_EXPRESSION_NODE_TYPES,
@@ -29,16 +37,27 @@ from .import_tables import (
     RUST_TYPE_MAP,
     TRANSPARENT_BLOCK_NODE_TYPES,
 )
+from .literal_locals import RustLiteralLocalMixin
+from .literal_widths import RustLiteralWidthMixin
 from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
+from .operator_impls import RustOperatorImplMixin
 from .operator_spelling import RustOperatorSpellingMixin
+from .primitive_stages import TASK_PAYLOAD, RustPrimitiveStageMixin
+from .ray_queries import RustRayQueryMixin
+from .ray_stages import RustRayStageMixin
 from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
 from .RustLexer import *
 from .RustParser import *
+from .spirv_arch_calls import RustSpirvArchCallMixin
+from .stage_interfaces import RustStageInterfaceMixin
 from .try_operator import RustTryOperatorMixin
+from .tuple_values import RustTupleMixin
 from .type_mapping import RustTypeMappingMixin
+from .unions import RustUnionMixin
 from .value_types import RustValueTypeMixin
+from .variant_values import RustVariantMixin
 
 
 class RustToCrossGLConverter(
@@ -46,19 +65,36 @@ class RustToCrossGLConverter(
     RustImageTexelMixin,
     RustValueTypeMixin,
     RustDefaultValueMixin,
+    RustOperatorImplMixin,
     RustOperatorSpellingMixin,
     RustEnumMixin,
     RustExecutionModeMixin,
+    RustStageInterfaceMixin,
+    RustPrimitiveStageMixin,
+    RustRayQueryMixin,
+    RustRayStageMixin,
     RustDeclarationMixin,
     RustExpressionResultMixin,
     RustTryOperatorMixin,
+    RustTupleMixin,
+    RustVariantMixin,
     RustExactMethodMixin,
     RustGlamApiMixin,
+    RustCoreFunctionMixin,
+    RustGlamLibraryMixin,
+    RustBufferLayoutMixin,
+    RustElementAccessMixin,
+    RustUnionMixin,
     RustReferenceLocalMixin,
+    RustElementLoopMixin,
     RustCallMixin,
     RustControlFlowMixin,
     RustMatchMixin,
+    RustGenericInstanceMixin,
     RustLoopControlMixin,
+    RustLiteralWidthMixin,
+    RustLiteralLocalMixin,
+    RustSpirvArchCallMixin,
     RustExpressionMixin,
     RustClosureMixin,
     RustTypeMappingMixin,
@@ -125,6 +161,7 @@ class RustToCrossGLConverter(
         "exp2": "exp2",
         "ln": "log",
         "log2": "log2",
+        "log10": "log10",
         "sin": "sin",
         "cos": "cos",
         "tan": "tan",
@@ -147,7 +184,7 @@ class RustToCrossGLConverter(
         "min": "min",
         "max": "max",
         "powf": "pow",
-        "powi": "pow",
+        "powi": "powi",
         "atan2": "atan2",
         "rem_euclid": "mod",
         "step": "step",
@@ -171,6 +208,7 @@ class RustToCrossGLConverter(
     RUST_GPU_ASSOCIATED_INTRINSIC_TYPES = {"Derivative"}
     RESOURCE_METHOD_PREFIXES = ("sample", "texture_", "image_", "buffer_")
     RESOURCE_METHOD_NAMES = {
+        "read_subpass",
         "fetch",
         "fetch_with",
         "fetch_with_lod",
@@ -186,6 +224,9 @@ class RustToCrossGLConverter(
     }
     RESOURCE_TYPE_PREFIXES = (
         "sampler",
+        "subpassInput",
+        "isubpassInput",
+        "usubpassInput",
         "image",
         "uimage",
         "iimage",
@@ -335,8 +376,8 @@ class RustToCrossGLConverter(
         self.impl_method_signatures = {}
         self.impl_receiver_method_names = set()
         self.impl_associated_function_names = set()
-        self.option_unwrap_or_helpers = {}
-        self.current_option_unwrap_fallback_name = None
+        self.current_impl_type = None
+        self.current_impl_aliases = {}
         self.value_type_scopes = [{}]
         self.closure_helper_counter = 0
         self.closure_helper_names = set()
@@ -348,7 +389,9 @@ class RustToCrossGLConverter(
         self.reparseable_macro_expression_depth = 0
         self.name_alias_scopes = []
         self.local_binding_name_scopes = []
+        self.block_local_names = []
         self.local_callable_scopes = []
+        self.reset_glam_library()
 
     def get_indent(self):
         return "    " * self.indentation
@@ -383,10 +426,15 @@ class RustToCrossGLConverter(
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):
+        add_affine_types(
+            ast, lambda source: RustParser(RustLexer(source).tokenize()).parse()
+        )
         self.type_aliases = {}
         self.imported_type_aliases = {}
         self.imported_module_aliases = {}
         self.associated_consts = {}
+        self.associated_const_types = {}
+        self.current_impl_aliases = {}
         self.struct_member_types = self.collect_struct_member_types(ast)
         self.struct_generics = self.collect_struct_generics(ast)
         self.labeled_control_counter = 0
@@ -417,22 +465,31 @@ class RustToCrossGLConverter(
             self.impl_receiver_method_names,
             self.impl_associated_function_names,
         ) = self.collect_impl_method_name_sets()
+        self.collect_operator_impls(ast)
         self.value_type_scopes = [{}]
         self.closure_helper_counter = 0
         self.closure_helper_names = set()
         self.local_function_item_counter = 0
         self.local_function_item_names = set()
         self.local_function_item_helper_names = {}
-        self.option_unwrap_or_helpers = {}
-        self.current_option_unwrap_fallback_name = None
+        self.current_impl_type = None
+        self.current_impl_aliases = {}
         self.current_closure_helpers = None
         self.closure_helper_generation_depth = 0
         self.reparseable_macro_expression_depth = 0
         self.name_alias_scopes = []
         self.local_binding_name_scopes = []
+        self.block_local_names = []
         self.local_callable_scopes = []
         self.entry_program_constants = {}
+        self.start_ray_program()
         self.reset_entry_resource_declarations()
+        self.reset_buffer_layouts()
+        self.reset_glam_library()
+        self.start_generic_instances()
+        self.reset_tuples()
+        self.reset_variants(ast)
+        self.reset_unions(ast)
         code = "shader main {\n"
 
         for use_stmt in ast.use_statements:
@@ -451,8 +508,16 @@ class RustToCrossGLConverter(
             if alias_code:
                 code += alias_code
 
+        self.register_spirv_memory_constants(ast)
         for global_var in ast.global_variables:
+            if isinstance(global_var, (ConstNode, StaticNode)):
+                self.expect_type(global_var.value, global_var.vtype)
             if isinstance(global_var, ConstNode):
+                memory_constant = self.format_spirv_memory_constant(global_var)
+                if memory_constant is not None:
+                    self.add_value_type(global_var.name, "u32")
+                    code += f"    {memory_constant}\n"
+                    continue
                 self.add_value_type(global_var.name, global_var.vtype)
                 declarator = self.format_global_declarator(
                     global_var.vtype, global_var.name
@@ -468,14 +533,23 @@ class RustToCrossGLConverter(
                 value = self.generate_global_initializer(global_var.value)
                 code += f"    static {mutability}{declarator} = {value};\n"
 
+        self.plan_buffer_layouts(ast)
         for struct in ast.structs:
             if isinstance(struct, StructNode):
-                code += f"    struct {struct.name} {{\n"
+                members = ""
+                union, member_layouts = self.union_attributes(struct)
                 for member in struct.members:
                     semantic = self.get_semantic_from_attributes(member.attributes)
                     declarator = self.format_typed_declarator(member.vtype, member.name)
-                    code += f"        {declarator}{semantic};\n"
-                code += "    }\n\n"
+                    declarator = (
+                        member_layouts.get(member.name, "")
+                        + self.packed_member_attribute(struct.name, member.vtype)
+                        + declarator
+                    )
+                    members += f"        {declarator}{semantic};\n"
+                code += self.generate_value_structs()
+                code += f"    {union}struct {struct.name} {{\n{members}    }}\n\n"
+        structs_end = len(code)
 
         for impl_block in ast.impl_blocks:
             if getattr(impl_block, "is_negative", False):
@@ -492,9 +566,13 @@ class RustToCrossGLConverter(
                 code += f"    // Associated constants for {impl_block.struct_name}\n"
                 code += consts_code
 
+        functions_start = len(code)
+        generic_functions = []
         for func in ast.functions:
             shader_type = self.get_shader_type_from_attributes(func.attributes)
-            if shader_type:
+            if generic_parameter_names(func.generics) and not shader_type:
+                generic_functions.append(func)
+            elif shader_type:
                 code += f"    // {shader_type.title()} Shader\n"
                 code += self.generate_shader_stage_function(func, shader_type)
             else:
@@ -507,15 +585,28 @@ class RustToCrossGLConverter(
                     f"on {impl_block.struct_name}\n"
                 )
                 continue
+            if id(impl_block) in self.repeated_operator_blocks:
+                continue
+            self.current_impl_aliases = self.impl_type_aliases(impl_block)
             code += f"    // Implementation for {impl_block.struct_name}\n"
             for func in impl_block.functions:
                 code += self.generate_function(
                     func, indent=1, struct_name=impl_block.struct_name
                 )
 
-        code += self.generate_option_unwrap_or_helpers(indent=1)
+        code += self.generate_generic_functions(
+            generic_functions,
+            has_entry_points=any(
+                self.get_shader_type_from_attributes(func.attributes)
+                for func in ast.functions
+            ),
+        )
         code += "}\n"
-        return code
+        library = self.generate_glam_library(indent=1)
+        library += self.generate_variant_helpers(indent=1)
+        library += self.generate_union_constructors()
+        code = code[:functions_start] + library + code[functions_start:]
+        return code[:structs_end] + self.generate_value_structs() + code[structs_end:]
 
     def collect_user_function_names(self, ast):
         names = {getattr(func, "name", None) for func in getattr(ast, "functions", [])}
@@ -644,6 +735,7 @@ class RustToCrossGLConverter(
         aliases = {}
         declarations = []
         param_types = []
+        interface = self.stage_interface(params, shader_type)
 
         for param in params:
             forbidden = (original_names - {param.name}) | used_names | extra_forbidden
@@ -661,7 +753,9 @@ class RustToCrossGLConverter(
                 struct_name,
                 attributes=getattr(param, "attributes", []),
             )
-            if self.is_graphics_mutable_output_parameter(
+            if id(param) in interface:
+                qualifier, semantic = interface[id(param)]
+            elif self.is_graphics_mutable_output_parameter(
                 param, shader_type, qualifier, semantic
             ):
                 qualifier = "out"
@@ -675,12 +769,44 @@ class RustToCrossGLConverter(
                 # A `&mut T` parameter writes the caller's place. Safe Rust lets nothing else reach that place
                 # during the call, so CrossGL's copy-in/copy-out `inout` observes the same values.
                 qualifier = "inout"
-            param_types.append((name, param_type))
+            if shader_type is not None and semantic:
+                semantic = self.stage_parameter_semantic(semantic, qualifier)
+            bound = self.bind_ray_stage_parameter(
+                param, param_type, name, semantic, shader_type, used_names
+            )
+            if bound is not None:
+                aliases[param.name], declaration = bound
+                param_types.append((aliases[param.name], param_type))
+                if declaration is not None:
+                    declarations.append(declaration)
+                continue
+            if TASK_PAYLOAD in self.spirv_attribute_args(param):
+                name = self.declare_task_payload(param_type, name, used_names)
+                aliases[param.name] = name
+                param_types.append((name, param_type))
+                continue
+            if id(param) in interface:
+                bound_name = self.bind_primitive_stage_parameter(
+                    param, param_type, name, semantic, shader_type
+                )
+                if bound_name is not None:
+                    aliases[param.name] = bound_name
+                    param_types.append((bound_name, param_type))
+                    continue
+            element = self.sized_storage_element(param, shader_type)
+            if element is not None:
+                # `&T` storage is a buffer with one element.
+                aliases[param.name] = f"{name}[0]"
+                param_types.append((aliases[param.name], element))
+            else:
+                param_types.append((name, param_type))
             if shader_type is not None and self.declare_entry_resource_parameter(
                 param, param_type, name, semantic
             ):
                 continue
             declaration = self.format_typed_declarator(param_type, name)
+            if shader_type is not None:
+                semantic += self.storage_buffer_layout(param, param_type)
             if qualifier:
                 declaration = f"{qualifier} {declaration}"
             declarations.append(f"{declaration}{semantic}")
@@ -790,18 +916,61 @@ class RustToCrossGLConverter(
         visit(statements)
         return names
 
+    @contextmanager
+    def block_scope(self):
+        """The scope of a block expression whose statements are written beside those around it.
+
+        The value of the block still sees the block's locals, and no later local takes a name the block declared.
+        """
+        self.push_local_callable_scope()
+        aliased = self.local_aliasing_enabled()
+        if aliased:
+            self.push_name_alias_scope()
+        try:
+            yield
+        finally:
+            if aliased:
+                self.block_local_names[-1].update(
+                    self.current_name_alias_scope().values()
+                )
+                self.pop_name_alias_scope()
+            self.pop_local_callable_scope()
+
+    @contextmanager
+    def result_local(self, name):
+        """The CrossGL name of the local ``name`` while its value is written: ``name`` itself still means what it did.
+
+        ``let x = match x { .. }`` reads the ``x`` before it.
+        """
+        if not self.local_aliasing_enabled() or not isinstance(name, str):
+            yield name
+            return
+        scope = self.current_name_alias_scope()
+        alias = self.local_alias(name)
+        reservation = f"let {name}"
+        scope[reservation] = alias
+        try:
+            yield alias
+        finally:
+            del scope[reservation]
+            scope[name] = alias
+
     def declare_local_alias(self, name):
         if not self.local_aliasing_enabled() or not isinstance(name, str):
             return name
+        alias = self.local_alias(name)
+        self.current_name_alias_scope()[name] = alias
+        return alias
 
+    def local_alias(self, name):
+        """A CrossGL name for the local ``name`` that nothing in the function has."""
         forbidden = set(self.local_binding_name_scopes[-1])
         forbidden.discard(name)
         for scope in self.name_alias_scopes:
             forbidden.update(scope.values())
 
-        alias = self.crossgl_identifier(name, forbidden)
-        self.current_name_alias_scope()[name] = alias
-        return alias
+        forbidden.update(self.block_local_names[-1])
+        return self.crossgl_identifier(name, forbidden)
 
     def collect_function_return_types(self, ast):
         return_types = {}

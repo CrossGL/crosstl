@@ -11,10 +11,12 @@ from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
     function_requires_no_contraction,
 )
+from ..switch_scope_declarations import share_switch_declarations
 from ..thread_hierarchy import (
     kernel_workgroup_size_attribute,
     normalize_threadgroup_size_option,
 )
+from ..union_initializers import construct_unions
 from .array_extents import IntegerConstants
 from .block_votes import BlockVoteLibrary, insert_block_vote_functions
 from .buffer_layout_import import EmittedBufferLayouts
@@ -53,6 +55,8 @@ from .function_templates import (
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default_suffix
+from .pointer_casts import crossgl_cast, referenced_type
+from .static_local_memory import hoist_static_locals
 from .struct_methods import lower_struct_methods
 from .surface_formats import (
     SurfaceAccessMixin,
@@ -315,7 +319,21 @@ class CudaToCrossGLConverter(
         self.output = []
         self.indent_level = 0
         drop_unreferenced_functions(ast_node)
+        share_switch_declarations(ast_node)
         lower_struct_methods(ast_node, self.refuse_import)
+        hoist_static_locals(
+            ast_node,
+            [*ast_node.functions, *ast_node.kernels],
+            ast_node.global_variables,
+            lambda variable, _function: ast_node.global_variables.append(variable),
+            self.refuse_import,
+        )
+        ast_node.functions[0:0] = construct_unions(
+            [*ast_node.structs, *(getattr(ast_node, "typedefs", None) or [])],
+            [*ast_node.functions, *ast_node.kernels],
+            source_identifier_names(ast_node),
+            variables=ast_node.global_variables,
+        )
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []
@@ -448,12 +466,16 @@ class CudaToCrossGLConverter(
     def collect_global_resource_object_type_hints_from_function(
         self, node, global_names, hints
     ):
+        if not global_names:
+            return
         local_names = self.collect_declared_variable_names(node)
+        surface_names = set(global_names) - set(local_names)
+        if not surface_names:
+            return
         variable_types = {
             **self.global_surface_variable_types,
             **declared_variable_types(node),
         }
-        surface_names = set(global_names) - set(local_names)
 
         def collect(current):
             if current is None:
@@ -1381,11 +1403,14 @@ class CudaToCrossGLConverter(
             return False
 
     def visit_CastNode(self, node):
+        referenced = referenced_type(str(node.target_type))
+        if referenced is not None:
+            pointee = self.convert_cuda_type_to_crossgl(referenced)
+            return f"(*{crossgl_cast(f'ptr<{pointee}>', f'&{self.visit(node.expression)}')})"
         target_type = self.convert_cuda_type_to_crossgl(node.target_type)
         if self.is_value_compound_literal(node):
             return self.format_compound_literal(node)
-        expression = self.visit(node.expression)
-        return f"{target_type}({expression})"
+        return crossgl_cast(target_type, self.visit(node.expression))
 
     def compound_literal_crossgl_type(self, type_name):
         return self.convert_cuda_type_to_crossgl(type_name)

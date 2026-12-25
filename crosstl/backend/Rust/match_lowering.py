@@ -4,6 +4,7 @@ import re
 
 from .RustAst import (
     ArrayNode,
+    CopiedBinding,
     FunctionCallNode,
     MatchArmNode,
     MatchBindingPatternNode,
@@ -15,6 +16,7 @@ from .RustAst import (
     TryNode,
     TupleNode,
 )
+from .variant_values import PLACE
 
 
 class RustMatchMixin:
@@ -77,6 +79,8 @@ class RustMatchMixin:
         return f"{indent_str}case {self.generate_expression(pattern)}:\n"
 
     def match_requires_if_chain(self, match_node):
+        if self.variant_type(self.infer_value_type(match_node.expression)) is not None:
+            return True
         return any(
             isinstance(arm.pattern, MatchOrPatternNode)
             or arm.guard is not None
@@ -158,28 +162,51 @@ class RustMatchMixin:
         indent,
         branch_generator,
         loop_contexts=None,
+        returns=False,
     ):
+        """``returns``: every arm leaves the function, so the last one needs no test (a match is exhaustive)."""
         subject, code = self.generate_match_subject(
             match_node.expression,
             indent,
             loop_contexts,
         )
 
-        matched_flag = self.next_match_chain_flag_name()
         indent_str = "    " * indent
-        code += f"{indent_str}bool {matched_flag} = false;\n"
+        arms, last = match_node.arms, None
+        if returns and self.is_irrefutable_last_arm(arms[-1]):
+            arms, last = arms[:-1], arms[-1]
+        if arms:
+            matched_flag = self.next_match_chain_flag_name()
+            code += f"{indent_str}bool {matched_flag} = false;\n"
 
-        for arm in match_node.arms:
-            code += self.generate_match_if_chain_arm(
-                subject,
-                arm,
-                matched_flag,
-                indent,
-                branch_generator,
-                loop_contexts,
-            )
+        for arm in arms:
+            with self.binding_references([arm.guard, arm.body]):
+                code += self.generate_match_if_chain_arm(
+                    subject,
+                    arm,
+                    matched_flag,
+                    indent,
+                    branch_generator,
+                    loop_contexts,
+                )
+        if last is not None:
+            code += f"{indent_str}{{\n"
+            with self.binding_references(last.body):
+                code += self.generate_match_pattern_bindings(
+                    subject, last.pattern, indent + 1
+                )
+            code += branch_generator(last.body, indent + 1, loop_contexts)
+            code += f"{indent_str}}}\n"
 
         return code
+
+    def is_irrefutable_last_arm(self, arm):
+        """Whether the last ``arm`` of a match can be written without its test."""
+        pattern = arm.pattern
+        return arm.guard is None and not (
+            isinstance(pattern, MatchOrPatternNode)
+            and self.collect_pattern_binding_names(pattern)
+        )
 
     def generate_match_subject(self, expression, indent, loop_contexts=None):
         indent_str = "    " * indent
@@ -201,7 +228,11 @@ class RustMatchMixin:
 
         if self.match_subject_needs_statement_result(expression):
             subject_name = self.next_match_subject_name()
-            code += f"{indent_str}auto {subject_name};\n"
+            subject_type = self.infer_value_type(expression)
+            if subject_type:
+                self.add_value_type(subject_name, subject_type)
+            declarator = self.result_declarator(subject_type, subject_name)
+            code += f"{indent_str}{declarator};\n"
             code += self.generate_expression_result(
                 expression,
                 indent,
@@ -220,15 +251,34 @@ class RustMatchMixin:
                 expression
             ):
                 subject_name = self.next_match_subject_name()
-                try_code += f"{indent_str}auto {subject_name} = {subject};\n"
+                declarator = self.result_declarator(
+                    self.infer_value_type(expression), subject_name
+                )
+                try_code += f"{indent_str}{declarator} = {subject};\n"
                 subject = subject_name
             return subject, try_code
 
-        subject = self.generate_expression(expression)
-        if self.expression_has_side_effects(expression):
+        if self.expression_contains_inline_result_expression(expression):
+            code, subject = self.generate_materialized_expression(
+                expression, indent, loop_contexts
+            )
+        else:
+            subject = self.generate_expression(expression)
+        subject_type = self.infer_value_type(expression)
+        is_place = PLACE.fullmatch(subject) is not None
+        if self.expression_has_side_effects(expression) or (
+            not is_place and self.variant_type(subject_type) is not None
+        ):
             subject_name = self.next_match_subject_name()
-            code += f"{indent_str}auto {subject_name} = {subject};\n"
+            declarator = self.result_declarator(
+                self.infer_ray_query_value_type(expression)
+                or self.infer_value_type(expression),
+                subject_name,
+            )
+            code += f"{indent_str}{declarator} = {subject};\n"
             subject = subject_name
+            if subject_type:
+                self.add_value_type(subject, subject_type)
 
         return subject, code
 
@@ -261,10 +311,19 @@ class RustMatchMixin:
                 loop_contexts,
             )
             code += element_code
-            code += f"{indent_str}auto {element_name} = " f"{element_value};\n"
+            code += indent_str + self.match_temporary(element, element_name)
+            code += f" = {element_value};\n"
             elements.append(element_name)
 
         return TupleNode(elements), code
+
+    def match_temporary(self, value, name):
+        """The declaration of the local that holds ``value`` while the arms are tested."""
+        value_type = self.infer_value_type(value)
+        if not value_type or self.is_typed_by_literals(value):
+            return f"auto {name}"
+        self.add_value_type(name, value_type)
+        return self.result_declarator(value_type, name)
 
     def generate_match_array_subject(self, expression, indent, loop_contexts=None):
         indent_str = "    " * indent
@@ -282,7 +341,11 @@ class RustMatchMixin:
             code += f"{indent_str}auto {subject_name} = {subject};\n"
             return subject_name, code
 
+        typed = [e for e in expression.elements if not self.is_typed_by_literals(e)]
+        element_type = next(filter(None, map(self.infer_value_type, typed)), None)
         for element in expression.elements:
+            if element_type is not None:
+                self.expect_type(element, element_type)
             if isinstance(element, ArrayNode):
                 nested_subject, nested_code = self.generate_match_array_subject(
                     element,
@@ -299,7 +362,13 @@ class RustMatchMixin:
                 loop_contexts,
             )
             code += element_code
-            code += f"{indent_str}auto {element_name} = " f"{element_value};\n"
+            code += indent_str
+            if element_type is not None:
+                self.add_value_type(element_name, element_type)
+                code += self.result_declarator(element_type, element_name)
+            else:
+                code += self.match_temporary(element, element_name)
+            code += f" = {element_value};\n"
             elements.append(element_name)
 
         return ArrayNode(elements), code
@@ -470,12 +539,10 @@ class RustMatchMixin:
         if isinstance(pattern, MatchBindingPatternNode):
 
             def binding_success(success_indent):
-                success_indent_str = "    " * success_indent
                 binding = ""
                 if not self.is_discard_pattern(pattern.name):
-                    binding = (
-                        f"{success_indent_str}auto {pattern.name} = "
-                        f"{self.generate_match_subject_expression(subject)};\n"
+                    binding = self.generate_subject_binding(
+                        subject, pattern.name, success_indent
                     )
                 return binding + success(success_indent)
 
@@ -558,7 +625,12 @@ class RustMatchMixin:
 
         subject_expr = self.generate_match_subject_expression(subject)
         constructor = self.generate_constructor_helper_name(pattern.name)
-        code = f"{indent_str}if (is_{constructor}({subject_expr})) {{\n"
+        test = self.generate_variant_test(subject_expr, constructor)
+        if not test:
+            return self.generate_nested_constructor_args(
+                subject_expr, constructor, pattern.args, 0, indent, success
+            )
+        code = f"{indent_str}if ({test}) {{\n"
         code += self.generate_nested_constructor_args(
             subject_expr,
             constructor,
@@ -585,7 +657,7 @@ class RustMatchMixin:
 
         if self.is_record_variant_pattern(pattern):
             helper = self.generate_constructor_helper_name(pattern.name)
-            code = f"{indent_str}if (is_{helper}({subject_expr})) {{\n"
+            code = f"{indent_str}if ({self.generate_variant_test(subject_expr, helper)}) {{\n"
             code += fields_success(indent + 1)
             code += f"{indent_str}}}\n"
             return code
@@ -881,7 +953,7 @@ class RustMatchMixin:
 
         if isinstance(arg, MatchOrPatternNode):
             payload_name = self.next_match_payload_name()
-            code = f"{indent_str}auto {payload_name} = {payload};\n"
+            code = self.generate_subject_binding(payload, payload_name, indent)
             code += self.generate_nested_pattern_match(
                 payload_name,
                 arg,
@@ -934,13 +1006,13 @@ class RustMatchMixin:
             return continue_args(indent)
 
         if self.is_simple_pattern_binding(arg):
-            code = f"{indent_str}auto {arg} = {payload};\n"
+            code = self.generate_subject_binding(payload, arg, indent)
             code += continue_args(indent)
             return code
 
         if isinstance(arg, FunctionCallNode):
             payload_name = self.next_match_payload_name()
-            code = f"{indent_str}auto {payload_name} = {payload};\n"
+            code = self.generate_subject_binding(payload, payload_name, indent)
             code += self.generate_nested_pattern_match(
                 payload_name,
                 arg,
@@ -1049,7 +1121,7 @@ class RustMatchMixin:
             conditions = []
             if self.is_record_variant_pattern(pattern):
                 helper = self.generate_constructor_helper_name(pattern.name)
-                conditions.append(f"is_{helper}({subject_expr})")
+                conditions.append(self.generate_variant_test(subject_expr, helper))
 
             for field_name, field_pattern in pattern.fields:
                 conditions.extend(
@@ -1087,7 +1159,8 @@ class RustMatchMixin:
         if isinstance(pattern, FunctionCallNode):
             subject_expr = self.generate_match_subject_expression(subject)
             constructor = self.generate_constructor_helper_name(pattern.name)
-            conditions = [f"is_{constructor}({subject_expr})"]
+            test = self.generate_variant_test(subject_expr, constructor)
+            conditions = [test] if test else []
             arg_count = len(pattern.args)
             for index, arg in enumerate(pattern.args):
                 payload = self.generate_constructor_payload_accessor(
@@ -1099,20 +1172,42 @@ class RustMatchMixin:
                 conditions.extend(self.generate_pattern_conditions(payload, arg))
             return conditions
 
+        unit_variant = self.unit_variant_test(
+            self.generate_match_subject_expression(subject), pattern
+        )
+        if unit_variant is not None:
+            return [unit_variant]
+
         return [
             f"({self.generate_match_subject_expression(subject)} == "
             f"{self.generate_expression(pattern)})"
         ]
 
+    def generate_subject_binding(self, subject, name, indent):
+        """``name`` declared with the matched value, and with its type where that is known."""
+        value = self.generate_match_subject_expression(subject)
+        subject_type = self.lookup_value_type(value)
+        if value == "()":
+            return ""
+        if (
+            name in self.referenced_bindings
+            and not isinstance(name, CopiedBinding)
+            and PLACE.fullmatch(value)
+        ):
+            # The binding is a reference, and the body writes through it.
+            self.current_name_alias_scope()[name] = value
+            self.add_value_type(name, subject_type)
+            return ""
+        if subject_type:
+            self.add_value_type(name, subject_type)
+        declarator = self.result_declarator(subject_type, name)
+        return f"{'    ' * indent}{declarator} = {value};\n"
+
     def generate_match_pattern_bindings(self, subject, pattern, indent):
         if isinstance(pattern, MatchBindingPatternNode):
-            indent_str = "    " * indent
             binding = ""
             if not self.is_discard_pattern(pattern.name):
-                binding += (
-                    f"{indent_str}auto {pattern.name} = "
-                    f"{self.generate_match_subject_expression(subject)};\n"
-                )
+                binding += self.generate_subject_binding(subject, pattern.name, indent)
             binding += self.generate_match_pattern_bindings(
                 subject,
                 pattern.pattern,
@@ -1130,12 +1225,8 @@ class RustMatchMixin:
         if isinstance(pattern, MatchOrPatternNode):
             return ""
 
-        indent_str = "    " * indent
         if self.is_simple_pattern_binding(pattern):
-            return (
-                f"{indent_str}auto {pattern} = "
-                f"{self.generate_match_subject_expression(subject)};\n"
-            )
+            return self.generate_subject_binding(subject, pattern, indent)
 
         if isinstance(pattern, TupleNode):
             code = ""
@@ -1219,6 +1310,10 @@ class RustMatchMixin:
                 return element
             return self.generate_expression(element)
 
+        elements = self.tuple_type_elements(self.infer_value_type(subject))
+        if elements is not None and index < len(elements):
+            value = self.generate_match_subject_expression(subject)
+            return f"{value}.{self.tuple_field_member_name(index)}"
         return f"_rust_tuple_{index}({self.generate_match_subject_expression(subject)})"
 
     def generate_array_element_accessor(self, subject, index):
@@ -1252,7 +1347,8 @@ class RustMatchMixin:
         subject_expr = self.generate_match_subject_expression(subject)
         if self.is_record_variant_pattern(pattern):
             helper = self.generate_constructor_helper_name(pattern.name)
-            return f"unwrap_{helper}_{field_name}({subject_expr})"
+            payload = self.generate_variant_payload(subject_expr, helper, field_name)
+            return payload or f"unwrap_{helper}_{field_name}({subject_expr})"
 
         return f"{subject_expr}.{field_name}"
 
@@ -1263,6 +1359,9 @@ class RustMatchMixin:
         index,
         arg_count,
     ):
+        payload = self.generate_variant_payload(subject, constructor, str(index))
+        if payload is not None:
+            return payload
         if arg_count == 1:
             return f"unwrap_{constructor}({subject})"
         return f"unwrap_{constructor}_{index}({subject})"
@@ -1283,7 +1382,7 @@ class RustMatchMixin:
             return False
         if pattern in {"true", "false", "None", "Some", "Ok", "Err"}:
             return False
-        return pattern[0].islower()
+        return pattern.lstrip("_")[:1].islower()
 
     def match_arm_needs_switch_terminator(self, body):
         return not self.branch_guarantees_control_transfer(body)

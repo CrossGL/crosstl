@@ -2,6 +2,7 @@
 
 import re
 
+from ....translator.codegen.type_query_memo import scoped_type_query
 from ....translator.float_limit_constants import float_limit_constant
 from ....translator.integer_literals import integer_literal_parts
 from ....translator.standard_constants import standard_math_constant
@@ -9,6 +10,7 @@ from ..generic_call_return_types import (
     expression_call_return_type,
     same_arity_overloads,
 )
+from ..imageblocks import imageblock_call_metal_type
 from ..matrix_arithmetic import (
     NOT_MATRIX,
     matrix_arithmetic_shape,
@@ -31,6 +33,7 @@ from ..MetalAst import (
     VectorConstructorNode,
 )
 from ..narrow_float_constants import narrow_float_constant
+from ..portable_builtins import packing_result_type
 from ..texture_method_results import (
     is_depth_texture_name,
     texture_method_result_shape,
@@ -893,6 +896,7 @@ class MetalExpressionTypeMixin:
                     return self.metal_addressable_storage_qualifiers(expression.operand)
         return None
 
+    @scoped_type_query
     def expression_metal_type(self, expr):
         if expr is None:
             return None
@@ -925,7 +929,9 @@ class MetalExpressionTypeMixin:
             if not name:
                 return None
             if getattr(expr, "vtype", None):
-                if self.is_metal_auto_declaration_type(expr.vtype):
+                if self.is_metal_auto_declaration_type(
+                    expr.vtype
+                ) or self.is_metal_auto_reference_type(expr.vtype):
                     inferred_type = self.current_variable_types.get(
                         name, self.global_variable_types.get(name)
                     )
@@ -1046,6 +1052,9 @@ class MetalExpressionTypeMixin:
         if isinstance(expr, TextureSampleNode):
             return self.metal_texture_method_result_type(expr.texture, "sample")
         if isinstance(expr, MethodCallNode):
+            imageblock_type = imageblock_call_metal_type(self, expr)
+            if imageblock_type is not None:
+                return imageblock_type
             return self.metal_texture_method_result_type(expr.object, expr.method)
         if isinstance(expr, FunctionCallNode):
             if str(expr.name) == "sizeof" and len(expr.args) == 1:
@@ -1055,7 +1064,7 @@ class MetalExpressionTypeMixin:
                     return None
                 return self.expression_metal_type(expr.args[0])
             numeric_limits_match = re.fullmatch(
-                r"(?:metal::)?numeric_limits<(.+)>::"
+                r"(?:::)?(?:metal::)?numeric_limits<(.+)>::"
                 r"(?:max|min|lowest|infinity|quiet_NaN|signaling_NaN|epsilon|denorm_min)",
                 str(expr.name),
             )
@@ -1086,6 +1095,9 @@ class MetalExpressionTypeMixin:
             builtin_result_type = self.metal_math_builtin_result_type(expr)
             if builtin_result_type is not None:
                 return builtin_result_type
+            packing_type = packing_result_type(self, expr.name)
+            if packing_type is not None:
+                return packing_type
             atomic_name = str(expr.name).lstrip(":")
             if atomic_name.startswith("metal::"):
                 atomic_name = atomic_name[len("metal::") :]

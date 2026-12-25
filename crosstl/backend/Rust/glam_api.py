@@ -30,7 +30,14 @@ from __future__ import annotations
 
 import re
 
-from .RustAst import ArrayNode, MemberAccessNode, ReferenceNode, VariableNode
+from .RustAst import (
+    ArrayAccessNode,
+    ArrayNode,
+    FunctionCallNode,
+    MemberAccessNode,
+    ReferenceNode,
+    VariableNode,
+)
 
 _MATRIX = re.compile(r"^(d?)mat([234])(?:x([234]))?$")
 _VECTOR = re.compile(r"^(b|i|u|d)?vec([234])$")
@@ -58,6 +65,19 @@ _MATRIX_FUNCTIONS = frozenset({"transpose", "determinant", "inverse"})
 _MUL_TRANSPOSE = re.compile(r"^mul_transpose_vec[234]a?$")
 _CONVERSION = re.compile(r"^as_(d|i|u)?(vec|mat)([234])(a?)$")
 _FROM_MATRIX = re.compile(r"^from_mat([234])(a?)$")
+# The ``a`` forms take and return the 16-byte aligned ``Vec3A``, which holds the same values.
+_POINT_METHODS = frozenset(
+    f"transform_{kind}3{form}" for kind in ("point", "vector") for form in ("", "a")
+)
+_SCALARS = {"": "float", "d": "double", "i": "int", "u": "uint", "b": "bool"}
+_VECTOR_REDUCTIONS = frozenset(
+    "distance distance_squared dot element_product element_sum length length_recip length_squared max_element "
+    "min_element perp_dot".split()
+)
+_ELEMENTWISE = frozenset(
+    "abs ceil clamp cos cross div_euclid exp exp2 floor fract fract_gl lerp ln log2 max min mul_add normalize "
+    "normalize_or_zero powf recip reflect refract rem_euclid round signum sin sqrt step trunc".split()
+)
 _FLOAT_CONSTANTS = {
     "nan": "uintBitsToFloat(0x7fc00000u)",
     "infinity": "uintBitsToFloat(0x7f800000u)",
@@ -78,6 +98,7 @@ GLAM_METHOD_NAMES = frozenset(
     | set(_MATRIX_SCALAR_OPERATORS)
     | _MATRIX_FUNCTIONS
     | {
+        "wrapping_neg",
         "col",
         "row",
         "test",
@@ -94,11 +115,10 @@ GLAM_METHOD_NAMES = frozenset(
         "asinh",
         "atanh",
         "diagonal",
-        "transform_point3",
-        "transform_vector3",
         "transform_point2",
         "transform_vector2",
     }
+    | _POINT_METHODS
 )
 
 
@@ -162,7 +182,25 @@ class RustGlamApiMixin:
             shape = _matrix_shape(self.glam_operand_type(expression.object))
             if shape is not None:
                 return f"{shape[0]}vec{shape[2]}"
+        if isinstance(expression, MemberAccessNode):
+            component = self._infer_glam_component_type(expression)
+            if component is not None:
+                return component
+        if isinstance(expression, ArrayAccessNode) and isinstance(
+            expression.array, FunctionCallNode
+        ):
+            return self.infer_glam_array_element_type(expression)
         return None
+
+    def _infer_glam_component_type(self, expression):
+        """The scalar type of ``v.x`` for a vector or quaternion ``v``, or ``None``."""
+        if expression.member not in _COMPONENTS:
+            return None
+        receiver = self.infer_value_type(expression.object)
+        vector = _vector_shape(
+            self.map_quaternion_type(receiver) or self.glam_mapped_type(receiver)
+        )
+        return None if vector is None else _SCALARS[vector[0]]
 
     def infer_glam_method_return_type(self, method_name, receiver_type, args):
         """The CrossGL result type of glam method ``method_name`` on ``receiver_type``, else ``None``."""
@@ -189,7 +227,7 @@ class RustGlamApiMixin:
                 return f"{prefix}mat{rows}x{columns}" if rows != columns else mapped
             if method_name == "diagonal" and not args:
                 return f"{prefix}vec{columns}"
-            if method_name in {"transform_point3", "transform_vector3"}:
+            if method_name in _POINT_METHODS:
                 return f"{prefix}vec3"
             if method_name in {"transform_point2", "transform_vector2"}:
                 return f"{prefix}vec2"
@@ -211,13 +249,25 @@ class RustGlamApiMixin:
                 return "bool"
             if prefix == "b" and method_name == "bitmask":
                 return "uint"
-            if method_name in {"element_sum", "element_product"} and not args:
-                return {"": "float", "d": "double", "i": "int", "u": "uint"}[prefix]
-            if method_name in _WRAPPING or _WRAPPING_MIXED.match(method_name):
+            if method_name in _VECTOR_REDUCTIONS and prefix != "b":
+                return _SCALARS[prefix]
+            if method_name in _ELEMENTWISE and prefix != "b":
+                return mapped
+            if self._is_wrapping_method(method_name):
                 return mapped
             if method_name in {"saturate", "midpoint", "copysign"}:
                 return mapped
+        if mapped in _INTEGER_SCALARS and self._is_wrapping_method(method_name):
+            return mapped
         return None
+
+    @staticmethod
+    def _is_wrapping_method(method_name):
+        return (
+            method_name == "wrapping_neg"
+            or method_name in _WRAPPING
+            or _WRAPPING_MIXED.match(method_name) is not None
+        )
 
     # Methods ----------------------------------------------------------------------------------------------------
 
@@ -274,6 +324,7 @@ class RustGlamApiMixin:
             lanes = ", ".join(f"{obj}[{i}][{i}]" for i in range(columns))
             return f"{prefix}vec{columns}({lanes})"
         if len(args) == 1 and columns == rows == 4:
+            method_name = method_name.removesuffix("a")
             if method_name == "transform_point3":
                 return f"({obj} * {prefix}vec4({args[0]}, 1.0)).xyz"
             if method_name == "transform_vector3":
@@ -328,7 +379,10 @@ class RustGlamApiMixin:
         return self._format_wrapping(method_name, obj, args, arg_nodes, mapped)
 
     def _format_wrapping(self, method_name, obj, args, arg_nodes, mapped):
-        """``wrapping_add/sub/mul`` of an integer scalar or vector as CrossGL's wrapping integer operators."""
+        """``wrapping_add/sub/mul/neg`` of an integer scalar or vector as CrossGL's wrapping integer operators."""
+        if method_name == "wrapping_neg" and not args:
+            zero = "0u" if mapped.startswith("u") else "0"
+            return f"({zero if mapped in ('int', 'uint') else f'{mapped}({zero})'} - {obj})"
         if len(args) != 1:
             return None
         if method_name in _WRAPPING:

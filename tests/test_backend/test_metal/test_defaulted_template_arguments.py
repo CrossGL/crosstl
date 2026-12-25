@@ -235,7 +235,15 @@ def test_deduction_through_a_defaulted_argument(tmp_path, backend, parameter, lo
         _run("glslangValidator", "-S", "comp", str(artifact))
     else:
         _run(
-            "dxc", "-T", "cs_6_0", "-E", "k", str(artifact), "-Fo", str(tmp_path / "k")
+            "dxc",
+            "-T",
+            "cs_6_2",
+            "-enable-16bit-types",
+            "-E",
+            "CSMain",
+            str(artifact),
+            "-Fo",
+            str(tmp_path / "k"),
         )
 
 

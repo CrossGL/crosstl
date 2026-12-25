@@ -16,6 +16,7 @@ from ..common_ast import (
     TextureSampleNode,
 )
 from ..switch_clauses import record_default_position
+from .cast_names import value_names
 from .class_declarations import class_definitions_as_structs
 from .DirectxAst import (
     AssignmentNode,
@@ -23,6 +24,7 @@ from .DirectxAst import (
     CaseNode,
     DoWhileNode,
     EnumNode,
+    FloatLiteral,
     ForNode,
     FunctionCallNode,
     FunctionNode,
@@ -52,11 +54,17 @@ from .function_templates import (
     begin_template_declaration,
     expire_template_declaration,
     parse_specialization_declarator_arguments,
+    parse_template_parameter_list,
     skip_specialization_declarator_arguments_at,
     take_template_parameters,
 )
 from .matrix_pack_pragma import apply_matrix_orientation, pack_matrix_orientation
 from .namespaces import qualify_namespace_declarations, using_directive_path
+from .template_syntax import (
+    declared_template_names,
+    template_argument_list_end,
+    without_disambiguators,
+)
 
 TYPE_TOKENS = {
     "FLOAT",
@@ -390,18 +398,24 @@ class HLSLParser:
 
     def __init__(self, tokens):
         # HLSL classes are structs (see .class_declarations).
-        tokens = class_definitions_as_structs(tokens)
+        tokens = without_disambiguators(class_definitions_as_structs(tokens))
         self.tokens = tokens
+        self.template_names = declared_template_names(tokens)
         self.current_index = 0
         self.current_token = tokens[0] if tokens else ("EOF", "")
+        self.declared_value_names = None
         self.synthetic_structs = []
         self.synthetic_cbuffer_names = set()
         self.synthetic_enum_count = 0
+        # ``(type, width)`` of the unnamed bit-fields since the last member of the structure being read.
+        self.unnamed_bit_fields = []
         self.effect_stage_entries = {}
         # The orientation the last ``#pragma pack_matrix`` set, if any.
         self.matrix_pack_orientation = None
         # ``(scope, kind, target)`` for each file- or namespace-scope ``using`` directive (see .namespaces).
         self.hlsl_using_directives = []
+        # The ``using`` directives in the body of the function being parsed.
+        self.function_using_directives = []
 
     def parse(self):
         structs = []
@@ -559,6 +573,9 @@ class HLSLParser:
             typedefs=typedefs,
         )
         shader.hlsl_using_directives = list(self.hlsl_using_directives)
+        shader.names_doubles = any(
+            str(token[1]).startswith("double") for token in self.tokens
+        )
         return shader
 
     def is_effect_metadata_block(self):
@@ -809,6 +826,13 @@ class HLSLParser:
             parsed = True
         return parsed
 
+    def parse_member_template_parameters(self):
+        """The parameters of the ``template <...>`` prefixes of a member function, ``None`` without one."""
+        parameters = None
+        while self.is_template_declaration_prefix():
+            parameters = parse_template_parameter_list(self)
+        return parameters
+
     def skip_template_argument_list(self):
         self.eat("LESS_THAN")
         depth = 1
@@ -843,6 +867,7 @@ class HLSLParser:
 
     def parse_using_directive(self, record=False):
         """Parse a ``using`` alias, directive or declaration; ``record`` keeps a file-scope directive."""
+        template_parameters = take_template_parameters(self) if record else None
         self.eat_keyword("USING", "using")
         if self.current_token_is_keyword("NAMESPACE", "namespace"):
             self.eat_keyword("NAMESPACE", "namespace")
@@ -870,6 +895,7 @@ class HLSLParser:
             alias.qualifiers = qualifiers
             alias.attributes = attributes
             alias.array_sizes = array_sizes
+            alias.template_parameters = template_parameters
             return alias
 
         path = self.skip_using_target()
@@ -1210,8 +1236,18 @@ class HLSLParser:
         self.eat("LESS_THAN")
         current = []
         depth = 0
+        parentheses = 0
         while self.current_token[0] != "EOF":
             token_type = self.current_token[0]
+            if token_type == "LPAREN":
+                parentheses += 1
+            elif token_type == "RPAREN":
+                parentheses -= 1
+            if parentheses > 0:
+                # ``(5 > 3)`` compares: only a parenthesized ``>`` is an operator here (C++17 17.2).
+                current.append(self.current_token)
+                self.eat(token_type)
+                continue
             if token_type == "GREATER_THAN" and depth == 0:
                 if current:
                     args.append(self.format_generic_argument_tokens(current))
@@ -1551,13 +1587,14 @@ class HLSLParser:
         struct_attributes = self.parse_attribute_list()
         name = None
         specialization_arguments = None
+        partial_arguments = None
         if self.is_identifier_token(self.current_token[0]):
             name = self.parse_identifier()
             if self.current_token[0] == "LESS_THAN" and template_parameters == []:
                 # ``template <> struct Box<float>``: an explicit specialization keeps its arguments.
                 specialization_arguments = self.parse_generic_arguments()
             elif self.current_token[0] == "LESS_THAN":
-                self.skip_template_argument_list()
+                partial_arguments = self.parse_generic_arguments()
                 specialization_arguments = True
 
         semantic = None
@@ -1568,15 +1605,21 @@ class HLSLParser:
         self.eat("LBRACE")
         members = []
         methods = []
+        type_aliases = {}
+        outer_bit_fields, self.unnamed_bit_fields = self.unnamed_bit_fields, []
         while self.current_token[0] != "RBRACE" and self.current_token[0] != "EOF":
-            templated = self.parse_template_declaration_prefixes()
+            method_parameters = self.parse_member_template_parameters()
             attributes = self.parse_attribute_list()
-            templated = self.parse_template_declaration_prefixes() or templated
+            method_parameters = (
+                self.parse_member_template_parameters() or method_parameters
+            )
             qualifiers = self.parse_qualifiers()
             if self.skip_unexpanded_member_macro():
                 continue
             if self.current_token_is_keyword("USING", "using"):
-                self.parse_using_directive()
+                alias = self.parse_using_directive()
+                if alias is not None and not alias.array_sizes:
+                    type_aliases[alias.name] = alias.alias_type
                 continue
             if self.is_constructor_or_destructor_member(name):
                 methods.append(
@@ -1611,7 +1654,8 @@ class HLSLParser:
                     qualifiers=qualifiers,
                     attributes=attributes,
                 )
-                method.is_template = templated
+                method.is_template = method_parameters is not None
+                method.template_parameters = method_parameters
                 methods.append(method)
             else:
                 declarations = self.parse_variable_declaration_list_rest(
@@ -1625,6 +1669,8 @@ class HLSLParser:
                 members.extend(self.ensure_statement_list(declarations))
 
         self.eat("RBRACE")
+        trailing_bit_fields = self.unnamed_bit_fields
+        self.unnamed_bit_fields = outer_bit_fields
 
         variables = []
         variable_declarations = []
@@ -1648,6 +1694,7 @@ class HLSLParser:
             self.eat("SEMICOLON")
 
         struct_node = StructNode(name, members)
+        struct_node.unnamed_bit_fields = trailing_bit_fields
         struct_node.attributes = struct_attributes
         struct_node.variables = variables
         struct_node.variable_declarations = variable_declarations
@@ -1656,6 +1703,8 @@ class HLSLParser:
         struct_node.methods = methods
         struct_node.template_parameters = template_parameters
         struct_node.specialization_arguments = specialization_arguments
+        struct_node.partial_specialization_arguments = partial_arguments
+        struct_node.type_aliases = type_aliases
         return struct_node
 
     def parse_nested_struct_member(
@@ -1676,6 +1725,8 @@ class HLSLParser:
         self.eat("LBRACE")
         nested_members = []
         nested_methods = []
+        type_aliases = {}
+        outer_bit_fields, self.unnamed_bit_fields = self.unnamed_bit_fields, []
         while self.current_token[0] != "RBRACE" and self.current_token[0] != "EOF":
             self.parse_template_declaration_prefixes()
             member_attributes = self.parse_attribute_list()
@@ -1684,7 +1735,9 @@ class HLSLParser:
             if self.skip_unexpanded_member_macro():
                 continue
             if self.current_token_is_keyword("USING", "using"):
-                self.parse_using_directive()
+                alias = self.parse_using_directive()
+                if alias is not None and not alias.array_sizes:
+                    type_aliases[alias.name] = alias.alias_type
                 continue
             if self.is_constructor_or_destructor_member(nested_name):
                 nested_methods.append(
@@ -1735,11 +1788,15 @@ class HLSLParser:
                 nested_members.extend(self.ensure_statement_list(declarations))
 
         self.eat("RBRACE")
+        trailing_bit_fields = self.unnamed_bit_fields
+        self.unnamed_bit_fields = outer_bit_fields
 
         if not self.is_declarator_identifier_token(self.current_token[0]):
             if nested_name is None:
                 if self.current_token[0] == "SEMICOLON":
                     self.eat("SEMICOLON")
+                    # The members of an anonymous structure are members of the outer one.
+                    self.unnamed_bit_fields += trailing_bit_fields
                     return nested_members
                 raise DirectXSyntaxError(
                     "Expected identifier after anonymous struct member"
@@ -1747,7 +1804,9 @@ class HLSLParser:
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
             nested_struct = StructNode(nested_name, nested_members)
+            nested_struct.unnamed_bit_fields = trailing_bit_fields
             nested_struct.methods = nested_methods
+            nested_struct.type_aliases = type_aliases
             self.synthetic_structs.append(nested_struct)
             return []
 
@@ -1756,7 +1815,9 @@ class HLSLParser:
             parent_name, first_name
         )
         nested_struct = StructNode(struct_type, nested_members)
+        nested_struct.unnamed_bit_fields = trailing_bit_fields
         nested_struct.methods = nested_methods
+        nested_struct.type_aliases = type_aliases
         self.synthetic_structs.append(nested_struct)
         return self.parse_variable_declaration_list_rest(
             struct_type,
@@ -1925,6 +1986,8 @@ class HLSLParser:
         self.eat("LBRACE")
         members = []
         methods = []
+        type_aliases = {}
+        outer_bit_fields, self.unnamed_bit_fields = self.unnamed_bit_fields, []
         while self.current_token[0] != "RBRACE" and self.current_token[0] != "EOF":
             self.parse_template_declaration_prefixes()
             attributes = self.parse_attribute_list()
@@ -1933,7 +1996,9 @@ class HLSLParser:
             if self.skip_unexpanded_member_macro():
                 continue
             if self.current_token_is_keyword("USING", "using"):
-                self.parse_using_directive()
+                alias = self.parse_using_directive()
+                if alias is not None and not alias.array_sizes:
+                    type_aliases[alias.name] = alias.alias_type
                 continue
             if self.is_constructor_or_destructor_member(explicit_name):
                 methods.append(
@@ -1984,6 +2049,8 @@ class HLSLParser:
                 members.extend(self.ensure_statement_list(declarations))
 
         self.eat("RBRACE")
+        trailing_bit_fields = self.unnamed_bit_fields
+        self.unnamed_bit_fields = outer_bit_fields
         alias_name = self.parse_identifier()
         array_sizes = self.parse_array_suffixes()
         self.eat("SEMICOLON")
@@ -1992,8 +2059,10 @@ class HLSLParser:
             "AnonymousStruct", alias_name
         )
         struct_node = StructNode(struct_name, members)
+        struct_node.unnamed_bit_fields = trailing_bit_fields
         struct_node.attributes = struct_attributes
         struct_node.methods = methods
+        struct_node.type_aliases = type_aliases
         self.synthetic_structs.append(struct_node)
 
         alias = TypeAliasNode(struct_name, alias_name)
@@ -2230,6 +2299,7 @@ class HLSLParser:
             body = []
             is_prototype = True
         else:
+            self.function_using_directives = []
             body = self.parse_block()
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
@@ -2261,6 +2331,8 @@ class HLSLParser:
             array_sizes=return_array_sizes,
         )
         function.is_prototype = is_prototype
+        function.using_directives = self.function_using_directives
+        self.function_using_directives = []
         function.template_parameters = template_parameters
         return function
 
@@ -2788,7 +2860,12 @@ class HLSLParser:
         if self.current_token_is_keyword("USING", "using"):
             # A block-scope alias is a statement: it names a type from here to
             # the end of the block.
-            return self.parse_using_directive()
+            directives = self.hlsl_using_directives
+            self.hlsl_using_directives = self.function_using_directives
+            try:
+                return self.parse_using_directive(record=True)
+            finally:
+                self.hlsl_using_directives = directives
 
         if self.current_token[0] == "TYPEDEF":
             return self.parse_typedef()
@@ -3154,20 +3231,18 @@ class HLSLParser:
         ):
             idx += 1
 
-        while (
-            idx + 2 < len(self.tokens)
-            and self.tokens[idx][0] == "COLON"
-            and self.tokens[idx + 1][0] == "COLON"
-            and self.tokens[idx + 2][0] == "IDENTIFIER"
-        ):
-            idx += 3
-
-        if idx < len(self.tokens) and self.tokens[idx][0] == "LESS_THAN":
-            idx = self.skip_angle_list_at(idx)
-            if idx is None:
-                return None
-
-        return idx
+        while True:
+            if (
+                self.token_at_is_double_colon(idx)
+                and self.token_type_at(idx + 2) == "IDENTIFIER"
+            ):
+                idx += 3
+            elif self.token_type_at(idx) == "LESS_THAN":
+                idx = self.skip_angle_list_at(idx)
+                if idx is None:
+                    return None
+            else:
+                return idx
 
     def parse_variable_declaration(
         self,
@@ -3209,7 +3284,7 @@ class HLSLParser:
         declarator_vtype = first_vtype or vtype
         while True:
             if name is None:
-                self.parse_anonymous_bitfield_declaration_rest()
+                self.parse_anonymous_bitfield_declaration_rest(declarator_vtype)
             else:
                 declarations.append(
                     self.parse_variable_declaration_rest(
@@ -3244,12 +3319,14 @@ class HLSLParser:
             "OCT_NUMBER",
         }
 
-    def parse_anonymous_bitfield_declaration_rest(self):
+    def parse_anonymous_bitfield_declaration_rest(self, vtype):
+        """Parse ``: width`` and keep it for the next member, whose place in the structure it moves."""
         bit_width = self.parse_bitfield_width()
         if bit_width is None:
             raise DirectXSyntaxError(
                 f"Expected anonymous bitfield width, got {self.current_token[0]}"
             )
+        self.unnamed_bit_fields.append((vtype, bit_width))
         self.parse_attribute_list()
 
     def parse_variable_declaration_rest(
@@ -3308,6 +3385,7 @@ class HLSLParser:
         )
         var.array_sizes = array_sizes
         var.bit_width = bit_width
+        var.unnamed_bit_fields, self.unnamed_bit_fields = self.unnamed_bit_fields, []
         var.register = register
         var.packoffset = packoffset
         if sampler_state is not None:
@@ -3833,6 +3911,9 @@ class HLSLParser:
             return False
 
         next_token = self.tokens[idx + 1] if idx + 1 < len(self.tokens) else ("EOF", "")
+        signs = {"PLUS", "MINUS", "INCREMENT", "DECREMENT"}
+        if next_token[0] in signs and self.names_value_at(self.current_index + 1):
+            return False
         return next_token[0] in {
             "IDENTIFIER",
             "NUMBER",
@@ -3853,6 +3934,14 @@ class HLSLParser:
             "DECREMENT",
             *TYPE_TOKENS,
         }
+
+    def names_value_at(self, idx):
+        """Whether the token at ``idx`` is the name of a variable of the program, such as ``a`` in ``(a) + b``."""
+        if self.tokens[idx][0] != "IDENTIFIER":
+            return False
+        if self.declared_value_names is None:
+            self.declared_value_names = value_names(self.tokens, TYPE_TOKENS)
+        return self.tokens[idx][1] in self.declared_value_names
 
     def skip_cast_target_type_at(self, idx):
         while idx < len(self.tokens) and self.is_qualifier_token_at(idx):
@@ -3912,130 +4001,39 @@ class HLSLParser:
         return f"{name}<{', '.join(args)}>"
 
     def looks_like_template_call_arguments(self):
-        if self.current_token[0] != "LESS_THAN":
-            return False
-
-        depth = 0
-        idx = self.current_index
-        while idx < len(self.tokens):
-            token_type = self.tokens[idx][0]
-            if token_type == "LESS_THAN":
-                depth += 1
-            elif token_type == "GREATER_THAN":
-                depth -= 1
-                if depth == 0:
-                    next_token = (
-                        self.tokens[idx + 1]
-                        if idx + 1 < len(self.tokens)
-                        else ("EOF", "")
-                    )
-                    return next_token[0] == "LPAREN"
-            elif token_type == "SHIFT_RIGHT" and depth > 1:
-                depth -= 2
-                if depth == 0:
-                    next_token = (
-                        self.tokens[idx + 1]
-                        if idx + 1 < len(self.tokens)
-                        else ("EOF", "")
-                    )
-                    return next_token[0] == "LPAREN"
-            elif depth == 1 and token_type in {"SEMICOLON", "RPAREN", "RBRACE"}:
-                return False
-            elif token_type == "EOF":
-                return False
-            idx += 1
-        return False
+        end, _ = template_argument_list_end(self)
+        return end is not None and self.token_type_at(end) == "LPAREN"
 
     def looks_like_template_id_arguments(self):
-        if self.current_token[0] != "LESS_THAN":
+        end, has_comma = template_argument_list_end(self)
+        if end is None:
             return False
+        follower = self.token_type_at(end)
+        return (
+            follower == "LPAREN"
+            or self.token_at_is_double_colon(end)
+            or (follower == "RPAREN" and self.is_sizeof_operand())
+            or (
+                has_comma
+                and follower in {"SEMICOLON", "COMMA", "RPAREN", "RBRACKET", "COLON"}
+            )
+        )
 
-        depth = 0
-        idx = self.current_index
-        saw_top_level_comma = False
-        while idx < len(self.tokens):
-            token_type = self.tokens[idx][0]
-            if token_type == "LESS_THAN":
-                depth += 1
-            elif token_type == "GREATER_THAN":
-                depth -= 1
-                if depth == 0:
-                    next_token = (
-                        self.tokens[idx + 1]
-                        if idx + 1 < len(self.tokens)
-                        else ("EOF", "")
-                    )
-                    return (
-                        next_token[0] == "LPAREN"
-                        or self.token_at_is_double_colon(idx + 1)
-                        or (
-                            saw_top_level_comma
-                            and next_token[0]
-                            in {
-                                "SEMICOLON",
-                                "COMMA",
-                                "RPAREN",
-                                "RBRACKET",
-                                "COLON",
-                            }
-                        )
-                    )
-            elif token_type == "SHIFT_RIGHT" and depth > 1:
-                depth -= 2
-                if depth == 0:
-                    next_token = (
-                        self.tokens[idx + 1]
-                        if idx + 1 < len(self.tokens)
-                        else ("EOF", "")
-                    )
-                    return (
-                        next_token[0] == "LPAREN"
-                        or self.token_at_is_double_colon(idx + 1)
-                        or (
-                            saw_top_level_comma
-                            and next_token[0]
-                            in {
-                                "SEMICOLON",
-                                "COMMA",
-                                "RPAREN",
-                                "RBRACKET",
-                                "COLON",
-                            }
-                        )
-                    )
-            elif depth == 1 and token_type == "COMMA":
-                saw_top_level_comma = True
-            elif depth == 1 and token_type in {"SEMICOLON", "RPAREN", "RBRACE"}:
-                return False
-            elif token_type == "EOF":
-                return False
-            idx += 1
-        return False
+    def is_sizeof_operand(self):
+        """Whether the name before the current token is the start of ``sizeof(...)``'s operand."""
+        start = self.current_index - 3
+        return (
+            start >= 0
+            and self.tokens[start][1] == "sizeof"
+            and self.tokens[start + 1][0] == "LPAREN"
+        )
 
     def looks_like_scoped_template_arguments(self):
-        if self.current_token[0] != "LESS_THAN":
-            return False
+        end, _ = template_argument_list_end(self)
+        return end is not None and self.is_scoped_template_argument_follower(end)
 
-        depth = 0
-        idx = self.current_index
-        while idx < len(self.tokens):
-            token_type = self.tokens[idx][0]
-            if token_type == "LESS_THAN":
-                depth += 1
-            elif token_type == "GREATER_THAN":
-                depth -= 1
-                if depth == 0:
-                    return self.is_scoped_template_argument_follower(idx + 1)
-            elif token_type == "SHIFT_RIGHT" and depth > 1:
-                depth -= 2
-                if depth == 0:
-                    return self.is_scoped_template_argument_follower(idx + 1)
-            elif depth == 1 and token_type in {"SEMICOLON", "RPAREN", "RBRACE"}:
-                return False
-            elif token_type == "EOF":
-                return False
-            idx += 1
-        return False
+    def token_type_at(self, index):
+        return self.tokens[index][0] if index < len(self.tokens) else "EOF"
 
     def is_scoped_template_argument_follower(self, index):
         if index >= len(self.tokens):
@@ -4238,7 +4236,8 @@ class HLSLParser:
             return self.unsuffixed_nondecimal_literal(token_type, value)
         stripped = re.sub(r"[fFhHuUlL]+$", "", value)
         if "." in stripped or "e" in stripped or "E" in stripped:
-            return float(stripped)
+            suffix = value[len(stripped) :]
+            return FloatLiteral(stripped, suffix) if suffix else float(stripped)
         return int(stripped)
 
     # Suffixes that spell the C type of an unsuffixed non-decimal literal.

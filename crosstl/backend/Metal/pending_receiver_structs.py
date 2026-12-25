@@ -14,7 +14,7 @@ first leaves the instantiation ``tile_add_float_1_1`` calling ``frag_at`` on a `
 :func:`pending_receiver_struct_names` names the concrete structs member lowering keeps whole instead: a struct with
 member functions that a pending free function template names, either by its own name or, for a specialization the
 struct-template pass materialized, by its primary template with an argument list that mentions the template's own
-parameters. A template is pending when concrete code calls it, directly or through other pending templates, and its
+parameters, or with any argument list when the body calls a temporary (``Dequantize<4, float>{}(w)``). A template is pending when concrete code calls it, directly or through other pending templates, and its
 body makes a member call. Once the instantiation round has replaced those calls, the next member-lowering pass lowers
 these structs with the instantiated bodies. :func:`final_member_lowering` turns the deferral off for the last pass, so
 a struct never reaches CrossGL with its members because a call to a template stayed generic.
@@ -36,6 +36,10 @@ _MEMBER_CALL_RE = re.compile(
 # `Op op;` or `apply_helper<T, Op> helper;`: a local whose call `op(a, b)` is a call of its operator().
 _LOCAL_DECLARATION_RE = re.compile(
     r"(?:^|[;{}])\s*(?:thread\s+)?[A-Za-z_][\w:]*\s*(?:<[^;{}()]*>)?\s+([A-Za-z_]\w*)\s*;"
+)
+# `Dequantize<4, float>{}(w)`, `Op()(a, b)`: a call of a temporary's operator().
+_TEMPORARY_CALL_RE = re.compile(
+    r"(?<![\w.])([A-Za-z_]\w*)\s*(?:<[^;{}()]*>)?\s*(?:\{\s*\}|\(\s*\))\s*\("
 )
 
 
@@ -64,6 +68,76 @@ def _makes_receiver_call(masked: str, start: int, end: int) -> bool:
         ):
             return True
     return False
+
+
+def _calls_member_of_parameter(masked: str, template: Any) -> bool:
+    """Whether ``template`` calls a member of, or calls, a parameter whose type is its own type parameter (``Op op``)."""
+
+    types = [name for name in template.template_parameters if name]
+    if not types:
+        return False
+    header = masked[template.span[0] : template.body_start]
+    body = masked[template.body_start : template.span[1]]
+    declared = re.compile(
+        r"(?<![\w:])(?:"
+        + "|".join(re.escape(name) for name in types)
+        + r")\s*(?:const\b\s*)?&?\s*([A-Za-z_]\w*)\s*(?=[,)])"
+    )
+    return any(
+        re.search(
+            rf"(?<![\w.:]){re.escape(match.group(1))}\s*(?:\.\s*[A-Za-z_]\w*\s*)?\(",
+            body,
+        )
+        for match in declared.finditer(header)
+    )
+
+
+def parameter_receiver_template_names(
+    preprocessor: Any, code: str, templates: Sequence[Any]
+) -> set[str]:
+    """Names of the ``templates`` that call members of a parameter, while a struct keeps its members for them.
+
+    ``scan(op, x)`` deduces ``Op``, so ``op.get(x)`` in its body names a member only in the instantiation.
+    """
+
+    if not deferred_receiver_structs(preprocessor):
+        return set()
+    masked = preprocessor._mask_comments_and_literals(code)
+    return {
+        template.name
+        for template in templates
+        if _calls_member_of_parameter(masked, template)
+    }
+
+
+def _passed_struct_names(
+    preprocessor: Any, masked: str, open_paren: int, names: set[str]
+) -> set[str]:
+    """Those of ``names`` that the arguments of the call at ``open_paren`` are objects of.
+
+    An argument is a temporary (``Add{}``) or a variable, whose nearest declaration before the call gives its type.
+    """
+
+    close = preprocessor._find_matching_delimiter(masked, open_paren, "(", ")")
+    if close is None:
+        return set()
+    found = set()
+    for identifier in set(
+        re.findall(
+            r"(?<![\w.:>])([A-Za-z_]\w*)(?=\s*(?:<[^;{}()]*>\s*)?(?:\{\s*\}|\(\s*\))|\s*(?:,|$))",
+            masked[open_paren + 1 : close],
+        )
+    ):
+        if identifier in names:
+            found.add(identifier)
+            continue
+        declarations = re.findall(
+            rf"(?<![\w.])([A-Za-z_]\w*)\s*(?:<[^;{{}}()]*>)?\s*&?\s+{re.escape(identifier)}\s*[;={{,)]",
+            masked[:open_paren],
+        )
+        if declarations and declarations[-1] in names:
+            found.add(declarations[-1])
+    return found
 
 
 def _template_argument_names(masked: str, open_angle: int) -> set[str]:
@@ -112,21 +186,32 @@ def pending_receiver_struct_names(
     masked = preprocessor._mask_comments_and_literals(code)
     primaries = method_struct_template_uses(preprocessor, code, templates)
     concrete_names = sorted({struct.name for struct in method_structs})
+    specializations = preprocessor._materialized_struct_specializations
+    functor_names = {
+        _unqualified(str(specializations[struct.name][0]).lstrip(":"))
+        for struct in method_structs
+        if struct.name in specializations
+    }.union(concrete_names)
     concrete_re = re.compile(
         r"(?<![\w:])(" + "|".join(re.escape(name) for name in concrete_names) + r")\b"
     )
     uses: dict[str, set[str]] = {}
     for template in templates:
-        if not _makes_receiver_call(masked, template.body_start, template.span[1]):
-            continue
-        named = set(primaries.get(template.name, ()))
-        named.update(
+        named = {
             match.group(1)
-            for match in concrete_re.finditer(
-                masked, template.span[0], template.span[1]
+            for match in _TEMPORARY_CALL_RE.finditer(
+                masked, template.body_start, template.span[1]
             )
-        )
-        if named:
+        } & functor_names
+        if _makes_receiver_call(masked, template.body_start, template.span[1]):
+            named.update(primaries.get(template.name, ()))
+            named.update(
+                match.group(1)
+                for match in concrete_re.finditer(
+                    masked, template.span[0], template.span[1]
+                )
+            )
+        if named or _calls_member_of_parameter(masked, template):
             uses.setdefault(template.name, set()).update(named)
     if not uses:
         return set()
@@ -150,6 +235,17 @@ def pending_receiver_struct_names(
         ):
             pending.add(name)
             # `combine<T, Add<T>>(a, b)`: the instantiation calls members of the structs its arguments name.
+            open_paren = masked.find("(", position + len(name))
+            if (
+                open_paren != -1
+                and not masked[position + len(name) : open_paren].strip()
+            ):
+                # `scan(op, x)`: it calls members of the structs its arguments are objects of.
+                call_arguments.setdefault(name, set()).update(
+                    _passed_struct_names(
+                        preprocessor, masked, open_paren, functor_names
+                    )
+                )
             open_angle = masked.find("<", position + len(name))
             if (
                 open_angle != -1
@@ -180,7 +276,6 @@ def pending_receiver_struct_names(
             needed |= {_unqualified(argument) for argument in arguments}
     if not needed:
         return set()
-    specializations = preprocessor._materialized_struct_specializations
     deferred = {
         struct.name
         for struct in method_structs
@@ -240,6 +335,22 @@ def deferred_receiver_structs(preprocessor: Any) -> set[str]:
     """The structs member lowering has kept whole since the last :func:`reset_deferred_receiver_structs`."""
 
     return set(getattr(preprocessor, _DEFERRED_ATTRIBUTE, ()))
+
+
+def keeps_members_for_a_later_pass(preprocessor: Any, struct_name: str) -> bool:
+    """Whether member lowering keeps ``struct_name`` whole for now, so its calls stay for a later pass too."""
+
+    return getattr(preprocessor, _DEFERRAL_ATTRIBUTE, True) and struct_name in getattr(
+        preprocessor, _DEFERRED_ATTRIBUTE, ()
+    )
+
+
+def receiver_keeps_members(preprocessor: Any, declaration: Any) -> bool:
+    """Whether ``declaration`` declares an object of a struct whose members a later pass lowers."""
+
+    return declaration is not None and keeps_members_for_a_later_pass(
+        preprocessor, declaration.raw_type_text.strip().rsplit(maxsplit=1)[-1]
+    )
 
 
 def reset_deferred_receiver_structs(preprocessor: Any) -> None:

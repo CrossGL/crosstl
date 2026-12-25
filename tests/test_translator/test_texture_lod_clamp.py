@@ -348,7 +348,6 @@ def test_crossgl_clamp_operations_lower_to_spirv_min_lod(tmp_path):
         ("wgsl", "lodMinClamp"),
         ("cuda", "minMipmapLevelClamp"),
         ("hip", "minMipmapLevelClamp"),
-        ("slang", "no minimum-LOD operand"),
         ("rust", "no minimum-LOD operand"),
         ("mojo", "no minimum-LOD operand"),
     ],

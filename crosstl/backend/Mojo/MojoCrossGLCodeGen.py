@@ -7,7 +7,20 @@ from crosstl.translator.renames import renamed
 from ..comma_expressions import crossgl_tuple_literal
 from ..import_refusals import ImportRefusalMixin, MojoImportRefused
 from .mojo_arrays import is_array_type_text, materialized_value, mojo_array_type
+from .mojo_atomics import ATOMIC_RULES, pointed_memory
+from .mojo_bit_functions import BIT_RULES
+from .mojo_floor_division import (
+    floor_division,
+    floor_division_assignment,
+    non_negative_names,
+)
+from .mojo_generic_functions import generic_types
+from .mojo_group_functions import GROUP_RULES, GROUP_VALUES
+from .mojo_library_calls import MojoLibraryCalls
+from .mojo_math_functions import MATH_RULES
+from .mojo_simd_methods import SIMD_RULES, bool_vector_not, whole_vector_comparison
 from .mojo_stack_allocations import stack_allocation_declaration
+from .mojo_value_types import MojoValueTypes, pointer_type
 from .MojoAst import *
 from .MojoLexer import *
 from .MojoParser import *
@@ -22,10 +35,18 @@ from .pointer_kernels import (
 )
 
 
-class MojoToCrossGLConverter(ImportRefusalMixin):
+class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixin):
     """Serialize Mojo backend AST nodes back into CrossGL source."""
 
     IMPORT_REFUSAL_TYPE = MojoImportRefused
+    LIBRARY_RULES = {
+        **ATOMIC_RULES,
+        **BIT_RULES,
+        **GROUP_RULES,
+        **MATH_RULES,
+        **SIMD_RULES,
+    }
+    LIBRARY_VALUES = GROUP_VALUES
 
     VERTEX_ATTRIBUTES = {"vertex", "vertex_main", "vertex_shader"}
     FRAGMENT_ATTRIBUTES = {"fragment", "fragment_main", "fragment_shader"}
@@ -201,7 +222,13 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
         # Whether every kernel the program launches is a pointer kernel (pointer_kernels.py).
         self.pointer_kernel_program = False
         self.force_typed_declarations = False
+        # The CrossGL type parameters of the function being rendered, by the Mojo type text each stands for.
+        self.generic_type_names = {}
+        # The locals of that function that never hold a negative value (mojo_floor_division.py).
+        self.non_negative_locals = frozenset()
         self.scoped_value_names = []
+        self.reset_value_types(None)
+        self.reset_library_calls(None)
         self.function_body_depth = 0
         self.named_result_stack = []
         self.loop_else_guard_counter = 0
@@ -354,12 +381,17 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
             ast, self.selected_gpu_kernel_names
         )
         self.scoped_value_names = []
+        self.reset_value_types(ast)
+        self.reset_library_calls(ast)
         global_value_names = [
             getattr(variable, "name", None)
             for variable in getattr(ast, "global_variables", []) or []
             if isinstance(variable, (VariableDeclarationNode, VariableNode))
         ]
         self.push_value_scope(global_value_names)
+        for variable in getattr(ast, "global_variables", []) or []:
+            if isinstance(variable, VariableDeclarationNode):
+                self.remember_declared_type(variable)
         try:
             code = self.generate_shader(ast)
         finally:
@@ -755,10 +787,12 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
         if names:
             scope.update(self.map_identifier_name(name) for name in names if name)
         self.scoped_value_names.append(scope)
+        self.value_type_scopes.append({})
 
     def pop_value_scope(self):
         if self.scoped_value_names:
             self.scoped_value_names.pop()
+            self.value_type_scopes.pop()
 
     def add_scoped_value_name(self, name):
         if name and self.scoped_value_names:
@@ -927,9 +961,17 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
         previous_stage_entry = self.current_function_is_stage_entry
         previous_function_name = self.current_function_name
         previous_force_typed_declarations = self.force_typed_declarations
+        previous_generic_types = self.generic_type_names
+        previous_non_negative = self.non_negative_locals
+        self.non_negative_locals = non_negative_names(self, func)
         self.current_function_is_mojo_gpu_kernel = is_selected_gpu_kernel
         self.current_function_is_stage_entry = stage_entry and func.name != "main"
         self.current_function_name = func.name
+        self.generic_type_names = (
+            generic_types(func, self.structure_members)
+            if self.pointer_kernel_program and not is_selected_gpu_kernel
+            else {}
+        )
         if is_selected_gpu_kernel:
             self.force_typed_declarations = True
         named_result = self.get_named_result_parameter(func)
@@ -949,7 +991,7 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
                     if not p.vtype:
                         continue
                     param_name = self.map_identifier_name(p.name)
-                    param_str = f"{self.map_type(p.vtype)} {param_name}"
+                    param_str = f"{self.map_parameter_type(p)} {param_name}"
                     if getattr(p, "default_value", None) is not None:
                         default_value = self.generate_expression(p.default_value)
                         param_str += f" = {default_value}"
@@ -974,6 +1016,11 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
             if is_selected_gpu_kernel and is_pointer_kernel(func):
                 code += pointer_kernel_header(self, func, indent_str)
             else:
+                type_parameters = ", ".join(
+                    dict.fromkeys(self.generic_type_names.values())
+                )
+                if type_parameters:
+                    return_type = f"generic<{type_parameters}> {return_type}"
                 code += (
                     f"{indent_str}{return_type} {func_name}({params_str})"
                     f"{func_attributes} {{\n"
@@ -990,6 +1037,13 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
             if named_result:
                 scope_names.append(named_result.name)
             self.push_value_scope(scope_names)
+            for param in func.params or []:
+                if param.vtype and not self.is_receiver_parameter(param):
+                    self.remember_value_type(
+                        param.name,
+                        self.generic_type_names.get(f"type_of({param.name})")
+                        or self.value_type_of(param.vtype),
+                    )
             self.named_result_stack.append(named_result_name)
             try:
                 if hasattr(func, "body") and func.body:
@@ -1007,6 +1061,8 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
             self.current_function_is_mojo_gpu_kernel = previous_gpu_kernel
             self.current_function_is_stage_entry = previous_stage_entry
             self.current_function_name = previous_function_name
+            self.generic_type_names = previous_generic_types
+            self.non_negative_locals = previous_non_negative
             self.force_typed_declarations = previous_force_typed_declarations
 
         code += f"{indent_str}}}\n\n"
@@ -1069,14 +1125,24 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
                     self.add_scoped_value_name(stmt.name)
                     continue
 
+                library_statements = self.library_statements(stmt)
+                if library_statements is not None:
+                    for line in library_statements:
+                        code += f"{indent_str}{line};\n"
+                    continue
+
                 code += indent_str
                 if isinstance(stmt, VariableDeclarationNode):
                     code += self.generate_variable_declaration(stmt) + ";\n"
                     self.add_scoped_declaration_names(stmt.name)
+                    self.remember_declared_type(stmt)
                 elif isinstance(stmt, VariableNode):
                     name = self.map_identifier_name(stmt.name)
                     if hasattr(stmt, "vtype") and stmt.vtype:
                         code += f"{self.map_type(stmt.vtype)} {name};\n"
+                        self.remember_value_type(
+                            stmt.name, self.value_type_of(stmt.vtype)
+                        )
                     else:
                         code += f"{name};\n"
                     self.add_scoped_value_name(stmt.name)
@@ -1086,6 +1152,9 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
                             self.generate_implicit_assignment_declaration(stmt) + ";\n"
                         )
                         self.add_scoped_value_name(stmt.left.name)
+                        self.remember_value_type(
+                            stmt.left.name, self.declared_value_type(stmt.right)
+                        )
                     else:
                         code += self.generate_assignment(stmt) + ";\n"
                 elif isinstance(stmt, ReturnNode):
@@ -1308,6 +1377,9 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
         self.add_scoped_value_name(name)
 
     def generate_assignment(self, node):
+        divided = floor_division_assignment(self, node)
+        if divided is not None:
+            return divided
         left = self.generate_expression(node.left)
         right = self.generate_expression(node.right)
         op = self.map_operator(node.operator if hasattr(node, "operator") else "=")
@@ -1404,10 +1476,14 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
             code = self.generate_loop_else_guard_declaration(loop_else_guard, indent)
             code += f"for {target} in {iterable} {{\n"
 
+        self.push_value_scope([node.name] if isinstance(node.name, str) else None)
+        if isinstance(node.name, str) and self.is_range_call(node.iterable):
+            self.remember_value_type(node.name, "int")
         try:
             if hasattr(node, "body") and node.body:
                 code += self.generate_function_body(node.body, indent + 1)
         finally:
+            self.pop_value_scope()
             self.end_loop_else_guard(loop_else_guard)
         code += indent_str + "}\n"
         code += self.generate_loop_else_block(loop_else_guard, else_body, indent)
@@ -1614,6 +1690,9 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
         elif isinstance(expr, (int, float, bool)):
             return str(expr)
         elif isinstance(expr, VariableNode):
+            library = self.library_value(expr)
+            if library is not None:
+                return library[0]
             name = self.map_mojo_gpu_builtin_name(expr.name)
             if hasattr(expr, "vtype") and expr.vtype:
                 return f"{self.map_type(expr.vtype)} {name}"
@@ -1648,6 +1727,12 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
         elif isinstance(expr, AssignmentNode):
             return self.generate_assignment(expr)
         elif isinstance(expr, BinaryOpNode):
+            divided = floor_division(self, expr)
+            if divided is not None:
+                return divided
+            comparison = whole_vector_comparison(self, expr)
+            if comparison is not None:
+                return comparison
             left = self.generate_nested_expression(expr.left)
             right = self.generate_nested_expression(expr.right)
             op = expr.op if hasattr(expr, "op") else "+"
@@ -1658,6 +1743,9 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
             op = self.map_operator(op)
             return f"({left} {op} {right})"
         elif isinstance(expr, UnaryOpNode):
+            inverted = bool_vector_not(self, expr)
+            if inverted is not None:
+                return inverted
             operand = self.generate_nested_expression(expr.operand)
             op = expr.op if hasattr(expr, "op") else "+"
             if op == "await":
@@ -1667,6 +1755,8 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
             target_type = self.map_type(expr.target_type)
             value = self.generate_expression(expr.expression)
             return f"{target_type}({value})"
+        elif (library := self.library_call_text(expr)) is not None:
+            return library
         elif isinstance(expr, FunctionCallNode):
             args = []
             if hasattr(expr, "args") and expr.args:
@@ -1719,6 +1809,9 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
                 return refuse_parametric_call(self, callee)
             return f"{callee}({args_str})"
         elif isinstance(expr, MemberAccessNode):
+            library = self.library_value(expr)
+            if library is not None:
+                return library[0]
             obj = self.generate_member_receiver_expression(expr.object)
             return f"{obj}.{self.map_member_name(expr.member)}"
         elif isinstance(expr, TernaryOpNode):
@@ -1737,9 +1830,15 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
                 return refuse_parametric_call(self, type_name)
             return f"{type_name}({args_str})"
         elif isinstance(expr, ArrayAccessNode):
+            chosen = self.library_tuple_element(expr)
+            if chosen is not None:
+                return chosen
             if self.should_elide_empty_postfix_access(expr):
                 return self.generate_expression(expr.array)
             if self.is_empty_array_access(expr):
+                memory = pointed_memory(self, expr.array)
+                if memory is not None:
+                    return memory[0]
                 # ``p[]`` calls ``__getitem__()`` with no index: a pointer dereference, or another type's own
                 # operation. The importer does not know which, and writing ``p`` would copy the pointer.
                 return self.refuse_import(
@@ -1950,10 +2049,19 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
             return f"{start}:{stop}:{step}"
         return f"{start}:{stop}"
 
+    def map_parameter_type(self, parameter):
+        """The CrossGL type of a function's ``parameter``, whose unbound ``SIMD`` type is its own type parameter."""
+        generic = self.generic_type_names.get(f"type_of({parameter.name})")
+        if generic is not None:
+            return generic
+        return self.map_type(parameter.vtype)
+
     def map_type(self, mojo_type):
         """Map a Mojo type name to the closest CrossGL type name."""
         if mojo_type is None:
             return "void"
+        if isinstance(mojo_type, str) and mojo_type.strip() in self.generic_type_names:
+            return self.generic_type_names[mojo_type.strip()]
         if isinstance(mojo_type, str) and self.has_malformed_type_dots(mojo_type):
             return self.refuse_import(
                 f"malformed Mojo type '{mojo_type}': '..' is not a valid Mojo type argument",
@@ -1969,6 +2077,9 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
         mapped_type = self.type_map.get(mojo_type)
         if mapped_type:
             return mapped_type
+        pointer = pointer_type(self, mojo_type) if self.pointer_kernel_program else None
+        if pointer:
+            return pointer
         array_type = mojo_array_type(self, mojo_type)
         if array_type:
             return array_type

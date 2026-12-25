@@ -68,6 +68,7 @@ from .generic_struct_utils import (
     generic_struct_specialized_fields,
     generic_struct_specialized_type_name,
 )
+from .glsl_buffer_references import buffer_reference_forward_declarations
 from .glsl_builtin_functions import called_builtin_spellings, reset_builtin_spellings
 from .glsl_call_helpers import reset_glsl_call_helpers
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
@@ -975,7 +976,7 @@ class OpenGLProgramStructureMixin:
                 }
             )
 
-        code = ""
+        code = buffer_reference_forward_declarations(self, data_struct_nodes)
         for entry in self.order_struct_declaration_entries(entries):
             code += entry["code"]
         return code
@@ -1285,6 +1286,7 @@ class OpenGLProgramStructureMixin:
             fixed_sampler_records(ast),
             getattr(self, "combined_sampler_pairs", ()),
             ast,
+            self.stage_function_names(ast, target_stage),
         )
         return with_dispatch_region_header(code, region)
 
@@ -1340,7 +1342,9 @@ class OpenGLProgramStructureMixin:
                 continue
             unwrapped = self.glsl_vulkan_resources.unwrapped(code)
             if not unwrapped:
-                return code
+                return self.unbounded_resource_arrays.finish(
+                    self, ast, target_stage, code
+                )
             self.glsl_vulkan_resource_exclusions = (
                 self.glsl_vulkan_resource_exclusions | unwrapped
             )
@@ -1398,7 +1402,10 @@ class OpenGLProgramStructureMixin:
         if normalize_stage_name(qualifier):
             return False
 
-        return self.function_signature_has_unresolved_type(func)
+        # A CUDA kernel is a stage by its attribute, and its image parameters are resources.
+        return self.function_signature_has_unresolved_type(func) or bool(
+            not function_stage_name(func) and self.glsl_es_image_parameters(func)
+        )
 
     def function_signature_has_unresolved_type(self, func):
         if self.type_name_is_unresolved_glsl_placeholder(

@@ -13,7 +13,7 @@ matrix order on a matrix only:
   no matrix.
 
 Buffer blocks, which HLSL and Slang read through byte-address buffers, read every nested matrix column-major on all
-four targets.
+four targets, and WGSL, CUDA, HIP, Rust and Mojo, which have no matrix order either, did so in both kinds of block.
 
 All of them already lay out a structure member declared ``@row_major``: HLSL and Slang ``row_major`` in constant
 blocks, a transposed declaration read through ``transpose`` in buffer blocks (:mod:`.row_major_members`), MSL a
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .constant_buffers import constant_buffer_element
 from .stage_varyings import slots
 from .stage_varyings import stages as _stages
 
@@ -53,6 +54,11 @@ TARGETS = frozenset(
         "vulkan",
         "spirv",
     }
+)
+# Targets without a matrix order of their own: every row-major member is stored transposed, constant blocks included,
+# so both kinds of block get their copies before :mod:`.row_major_members` runs.
+_TRANSPOSING_TARGETS = frozenset(
+    {"wgsl", "webgpu", "cuda", "hip", "opencl", "rust", "mojo"}
 )
 _ORIENTATIONS = ("row_major", "column_major")
 
@@ -106,6 +112,13 @@ def _retyped(type_node, name):
     if isinstance(type_node, A.ArrayType):
         return A.ArrayType(_retyped(type_node.element_type, name), type_node.size)
     return A.NamedType(name, list(getattr(type_node, "generic_args", None) or []))
+
+
+def _instance_name(node):
+    """The variable that ``node`` names, or whose element it selects, else ``None``."""
+    while isinstance(node, A.ArrayAccessNode):
+        node = node.array
+    return node.name if isinstance(node, A.IdentifierNode) else None
 
 
 class _Orientation:
@@ -200,8 +213,7 @@ class _Orientation:
                 through_instance = (
                     isinstance(node, A.MemberAccessNode)
                     and node.member == member_name
-                    and isinstance(node.object, A.IdentifierNode)
-                    and node.object.name in instances
+                    and _instance_name(node.object) in instances
                 )
                 if not (direct or through_instance):
                     continue
@@ -220,16 +232,19 @@ class _Orientation:
                     f"'{block_name}'",
                 )
 
-    def buffer_blocks(self):
-        """The structs that GLSL buffer blocks (``@ glsl_buffer_block``) are declared with, and their names."""
+    def struct_blocks(self):
+        """The structs of GLSL buffer blocks (``@ glsl_buffer_block``) and of ``ConstantBuffer<T>`` declarations,
+        such as an array of uniform blocks."""
         declarations = list(getattr(self.program, "global_variables", None) or [])
         for stage in _stages(self.program):
             declarations.extend(getattr(stage, "local_variables", None) or [])
         blocks = []
         for declaration in declarations:
-            if "glsl_buffer_block" not in _names(declaration):
+            var_type = _innermost(getattr(declaration, "var_type", None))
+            element = constant_buffer_element(var_type)
+            if element is None and "glsl_buffer_block" not in _names(declaration):
                 continue
-            name = _struct_name(getattr(declaration, "var_type", None), self.structs)
+            name = _struct_name(element or var_type, self.structs)
             if name is None:
                 continue
             if self.structs[name] not in blocks:
@@ -239,7 +254,7 @@ class _Orientation:
 
     def run(self, buffers=False):
         if buffers:
-            blocks = self.buffer_blocks()
+            blocks = self.struct_blocks()
         else:
             blocks = list(getattr(self.program, "cbuffers", None) or [])
             for stage in _stages(self.program):
@@ -281,12 +296,19 @@ def orient_row_major_struct_members(program, target) -> int:
 
 
 def orient_row_major_buffer_struct_members(program, target) -> int:
-    """The same for GLSL buffer blocks, before :mod:`.row_major_members` stores the copies' matrices transposed.
+    """The same for GLSL buffer blocks and ``ConstantBuffer<T>`` structs, before :mod:`.row_major_members` stores
+    the copies' matrices transposed.
 
     HLSL, Slang and Metal read a buffer block's bytes through their own lowerings and SPIR-V transposes a row-major
-    struct member, so a copy's ``@ row_major`` matrices reach each of them through that pass.
+    struct member, so a copy's ``@ row_major`` matrices reach each of them through that pass. It stores the matrices
+    of constant blocks transposed for ``_TRANSPOSING_TARGETS`` too, so those blocks' copies are made here as well.
     """
     target = str(target or "").lower()
-    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+    if not isinstance(program, A.ShaderNode):
+        return 0
+    if target in _TRANSPOSING_TARGETS:
+        orientation = _Orientation(program, target)
+        return orientation.run(buffers=True) + orientation.run()
+    if target not in TARGETS:
         return 0
     return _Orientation(program, target).run(buffers=True)

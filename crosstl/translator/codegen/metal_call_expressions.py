@@ -11,6 +11,7 @@ from .generic_function_utils import (
     reject_unresolved_generic_function_call,
 )
 from .metal_builtin_call_forms import MetalBuiltinCallFormMixin
+from .metal_imageblocks import metal_imageblock_method_call
 
 
 class MetalCallExpressionMixin(MetalBuiltinCallFormMixin):
@@ -35,6 +36,10 @@ class MetalCallExpressionMixin(MetalBuiltinCallFormMixin):
         )
         if numeric_trait_call is not None:
             return numeric_trait_call
+
+        imageblock_call = metal_imageblock_method_call(self, func_expr, expr.args)
+        if imageblock_call is not None:
+            return imageblock_call
 
         func_name = None
         if hasattr(func_expr, "name") and isinstance(func_expr.name, str):
@@ -169,9 +174,12 @@ class MetalCallExpressionMixin(MetalBuiltinCallFormMixin):
         """Whether skipping ``value``'s evaluation leaves the program's effects unchanged."""
         if self.metal_expression_is_side_effect_free(value):
             return True
-        # A built-in call that only reads its arguments, unless a user function shadows its name.
-        return is_pure(value) and not any(
+        # A built-in call that only reads its arguments, unless a user function shadows its name,
+        # or a call to a user function with no side effects.
+        pure_user_functions = getattr(self, "pure_user_function_names", frozenset())
+        return is_pure(value, pure_user_functions) and not any(
             isinstance(node, FunctionCallNode)
             and call_name(node) in self.user_function_names
+            and call_name(node) not in pure_user_functions
             for node in self.iter_ast_nodes(value)
         )

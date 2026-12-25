@@ -72,10 +72,13 @@ def glsl_implicit_literal_conversion(codegen, actual_family, expected_family):
     """Whether the output converts a non-negative integer literal of ``actual_family`` implicitly.
 
     Only desktop GLSL converts implicitly: an int literal to a float at every version this generator writes, to a
-    uint from GLSL 4.00. Below that version, and in GLSL ES, the literal is written in the expected type.
+    uint from GLSL 4.00. Below that version, and in GLSL ES, the literal is written in the expected type. No version
+    converts a uint literal to an int (GLSL 4.60 section 4.1.10).
     """
     if actual_family == expected_family:
         return True
+    if expected_family == "int":
+        return False
     if not codegen.GLSL_IMPLICIT_LITERAL_CONVERSIONS:
         return False
     version_line = getattr(codegen, "current_glsl_version_line", None)

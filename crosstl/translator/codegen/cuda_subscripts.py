@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import re
 
+from ..ast import AssignmentNode, BinaryOpNode
 from ..matrix_shape import crossgl_matrix_shape
+from ..semantics.rewrite import is_pure
 from .c_reference_parameters import is_output_parameter
 
 _COMPONENTS = ("x", "y", "z", "w")
@@ -97,14 +99,13 @@ def _column_view_lines(scalar, rows):
     return lines
 
 
-def matrix_column_view_helpers():
-    """C++ column views for every matrix column type, emitted before the matrix structures that return them."""
+def matrix_column_view_helpers(columns):
+    """C++ views of the ``(scalar, rows)`` matrix columns, emitted before the matrix structures that return them."""
     lines = [
         "// CrossGL matrix columns: m[i] is column i of a column-major matrix and m[i][j] its element j.",
     ]
-    for scalar in ("float", "double"):
-        for rows in range(2, 5):
-            lines.extend(_column_view_lines(scalar, rows))
+    for scalar, rows in columns:
+        lines.extend(_column_view_lines(scalar, rows))
     return lines
 
 
@@ -252,3 +253,16 @@ def matrix_column_output_arguments(generator, params, raw_args):
         if matrix_column_type(base_type) is not None:
             positions.append(position)
     return positions
+
+
+def matrix_product_assignment(generator, target, value, operator):
+    """``target = target * value`` for ``target *= value`` with a matrix ``value``, or ``None``.
+
+    The matrix structures define the product of a matrix or a vector and a matrix, not the compound assignment.
+    """
+    value_type = _type_name(generator, generator.expression_result_type(value))
+    if operator != "*=" or matrix_column_type(value_type) is None:
+        return None
+    if not is_pure(target):
+        return None
+    return AssignmentNode(target, BinaryOpNode(target, "*", value))

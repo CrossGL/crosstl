@@ -6,7 +6,7 @@ expression looks up only the few names it reads. A translation unit with many ``
 names therefore spent most of its preprocessing time building views it barely read.
 
 A :class:`LazyTypeView` is a ``dict`` equal to the view built eagerly. ``view[key]``, ``view.get(key)`` and
-``key in view`` resolve only ``key``. Every other operation (iteration, length, equality, copies, updates) first
+``key in view`` resolve only ``key``, and ``bool(view)`` stops at the first name with a type. Every other operation (iteration, length, equality, copies, updates) first
 resolves every name in declaration order, so it sees the same keys, values and key order as the eager view.
 """
 
@@ -39,7 +39,14 @@ class LazyTypeView(dict):
     have ``key``. ``names`` supports ``in`` and keeps its order and contents while the view is in use.
     """
 
-    __slots__ = ("_names", "_entry", "_name_of", "_absent", "_resolved")
+    __slots__ = (
+        "_names",
+        "_entry",
+        "_name_of",
+        "_absent",
+        "_resolved",
+        "_any_entry",
+    )
 
     def __init__(
         self,
@@ -53,6 +60,7 @@ class LazyTypeView(dict):
         self._name_of = name_of
         self._absent = set()
         self._resolved = False
+        self._any_entry: bool | None = None
 
     def _resolve(self, key) -> None:
         if self._resolved or dict.__contains__(self, key) or key in self._absent:
@@ -88,6 +96,13 @@ class LazyTypeView(dict):
     def __contains__(self, key) -> bool:
         self._resolve(key)
         return dict.__contains__(self, key)
+
+    def __bool__(self) -> bool:
+        if self._resolved or dict.__len__(self):
+            return dict.__len__(self) > 0
+        if self._any_entry is None:
+            self._any_entry = any(self._entry(name) is not None for name in self._names)
+        return self._any_entry
 
     def copy(self) -> dict:
         self._complete()

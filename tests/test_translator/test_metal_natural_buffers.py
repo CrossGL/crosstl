@@ -3,7 +3,8 @@
 MSL sizes and aligns ``float3`` like ``float4``, so ``device float3*`` has a 16-byte stride where an HLSL structured
 buffer of ``float3`` has 12, and ``struct { float3 a; float b; }`` takes 32 bytes where HLSL structured buffers and
 std430 take 16. The Metal importer marks such buffers ``@buffer_layout(metal)``; the Metal generator keeps the
-natural layout and the other targets address the buffer in 32-bit words where their rules differ. Execution is
+natural layout, HLSL declares its padding, and the other targets address the buffer in 32-bit words where their rules
+differ. Execution is
 covered by the ``m_float3_stride``, ``m_float3_struct`` and ``m_float3x3_stride`` conformance cases.
 """
 
@@ -105,22 +106,22 @@ def test_metal_keeps_the_natural_layout(tmp_path):
     assert "buffer_layout" not in code and "packed_" not in code
 
 
-def test_hlsl_addresses_natural_buffers_in_words(tmp_path):
+def test_hlsl_declares_the_padding_of_natural_buffers(tmp_path):
     code = _flat(_translate(tmp_path, "directx", NATURAL))
+    # float3: 16 bytes per element; T: a at 0, b at 16, c at 24, 32 bytes; I: m 0-63, c 64-75, n 80-103, 112 bytes.
     for declaration in (
-        "StructuredBuffer<uint> v",
-        "RWStructuredBuffer<uint> t",
-        "RWStructuredBuffer<uint> s",
+        "struct vec3_stride16 { float3 value; uint padding0; };",
+        "struct T_layout { float3 a; uint padding0; float b; uint padding1; float2 c; };",
+        "struct I_layout { float4x4 m; float3 c; uint padding0; float2x3 n; uint padding1[2]; };",
+        "StructuredBuffer<vec3_stride16> v",
+        "RWStructuredBuffer<T_layout> t",
+        "RWStructuredBuffer<I_layout> s",
     ):
         assert declaration in code
-    # float3: 4 words per element; T: a at 0, b at 4, c at 6, 8 words; I: m 0-15, c 16-18, n 20-25, 28 words.
-    assert "asfloat(v[((uint(i) * 4u) + 1u)])" in code
-    assert "asfloat(t[((uint(i) * 8u) + 6u)])" in code
-    assert "asfloat(s[((uint(i) * 28u) + 11u)])" in code
-    assert "asfloat(s[((uint(i) * 28u) + 25u)])" in code
-    assert "uint __cgl_base = ((uint(i) * 28u) + 4u);" in code
-    # Padding words are never written.
-    assert not re.search(r"t\[\(__cgl_base \+ [35]u\)\]", code)
+    assert "v[i].value.y" in code
+    assert "t[i].a = v[i].value;" in code
+    # Padding is never written.
+    assert "{ t[i].a = u.a; t[i].b = u.b; t[i].c = u.c; }" in code
 
 
 def test_opengl_keeps_layouts_std430_shares_and_lowers_the_others(tmp_path):
@@ -158,9 +159,9 @@ def test_spirv_lays_out_matrix_buffers_and_lowers_the_others(tmp_path):
 @pytest.mark.parametrize(
     ("source", "reason"),
     (
-        # half3: 8 bytes in MSL, 6 in an HLSL structured buffer, and 16-bit words cannot be split into 32-bit ones.
-        (_kernel("half3"), "cannot be split into 32-bit words"),
-        # The buffer escapes into a local pointer, which the word rewrite cannot follow.
+        # Three 8-byte columns of 16-bit values, against HLSL's 18 bytes: a matrix with gaps between its columns.
+        (_kernel("half3x3"), "holds a half or double matrix"),
+        # The buffer escapes into a local pointer, which the rewrite cannot follow.
         (
             PRELUDE
             + "kernel void k(device const float3* v [[buffer(0)]], device float* o [[buffer(1)]], "
@@ -191,12 +192,16 @@ shader main {
 
 
 @pytest.mark.parametrize("backend", ("directx", "opengl", "vulkan"))
-def test_global_natural_buffers_use_word_helpers(tmp_path, backend):
+def test_global_natural_buffers_use_helpers(tmp_path, backend):
     code = _flat(
         _translate(tmp_path, backend, GLOBAL, suffix="cgl", format_output=True)
     )
     if backend == "vulkan":
         assert "OpTypeRuntimeArray %uint" in code
+        return
+    if backend == "directx":
+        assert "T u = __cgl_load_T_layout(t[(id + 1u)]);" in code
+        assert "t[id].a = u.a; t[id].b = u.b;" in code
         return
     # GLSL reserves the double underscore, so the OpenGL generator renames the helpers.
     assert re.search(r"cgl_t_load_T\(\(?uint\(\(?id \+ 1u\)?\) \* 8u\)?\)", code)

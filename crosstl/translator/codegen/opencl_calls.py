@@ -1,0 +1,156 @@
+"""Calls of program functions in the OpenCL C emitter: how each argument reaches its parameter.
+
+An ``out`` or ``inout`` parameter is a pointer (OpenCL C 3.0 section 6.8). A value without an address of its type
+(a lane or swizzle of a vector, a packed structure member) is copied into a variable of the kernel or function before
+the call and back after it, the order GLSL 4.60 section 6.1.1 gives such arguments.
+"""
+
+from __future__ import annotations
+
+from .. import ast as A
+from ..semantics.rewrite import is_pure
+from .opencl_layouts import unpack
+from .opencl_names import cl_name
+from .opencl_pointer_writes import written_pointer_parameters
+from .opencl_refusals import refuse
+from .opencl_types import declaration
+
+__all__ = ["OpenCLCallMixin"]
+
+
+class OpenCLCallMixin:
+    """Renders calls of program functions and the variables they need."""
+
+    def temporary(self, node, role, t):
+        """A variable of the function being written that serves ``node`` alone."""
+        key = (id(node), role)
+        if key not in self.temporaries:
+            # The node is kept so that no later one has its identity.
+            name = f"cgl_{role}{len(self.temporaries)}"
+            self.temporaries[key] = (name, t, node)
+        return self.temporaries[key][0]
+
+    def temporary_lines(self, indent):
+        return [
+            f"{indent}{declaration(t, name)};"
+            for name, t, _node in self.temporaries.values()
+        ]
+
+    def user_call(self, name, arguments, node=None):
+        """The text and type of a call of the program function ``name``."""
+        return_type = self.signatures[name][0]
+        if return_type.kind == "array":
+            result = self.temporary(node, "array", return_type)
+            text = self.call_text(name, arguments, result=result)
+            return f"({text}, {result})", return_type
+        return self.call_text(name, arguments, node=node), return_type
+
+    def call_text(self, name, arguments, result=None, node=None):
+        """The call of the function ``name``, which writes an array it returns to ``result``."""
+        return_type, parameters = self.signatures[name]
+        if len(arguments) != len(parameters):
+            refuse(
+                f"function: '{name}' takes {len(parameters)} arguments, not {len(arguments)}"
+            )
+        texts, before, after = [], [], []
+        for index, (argument, parameter) in enumerate(zip(arguments, parameters)):
+            source_name, _, t, mode = parameter
+            if t.kind in ("image", "sampler"):
+                texts.append(self.image_argument(name, argument, t))
+            elif t.kind == "pointer":
+                what = f"the pointer argument of '{name}'"
+                if self.pointer_writes is None:
+                    self.pointer_writes = written_pointer_parameters(self.functions)
+                reads = (name, index) not in self.pointer_writes
+                texts.append(self.pointer_as(argument, t, what, reads))
+            elif mode in ("in", "copy"):
+                texts.append(self._value_argument(name, argument, t))
+            else:
+                space = self.reference_spaces.get((name, source_name), "")
+                texts.append(
+                    self._reference_argument(
+                        name, argument, t, mode, space, before, after
+                    )
+                )
+        for resource in self.captures[name]:
+            texts.append(self._captured_argument(name, resource))
+        if result is not None:
+            texts.append(result)
+        text = f"{cl_name(name)}({', '.join(texts)})"
+        if not before and not after:
+            return text
+        if return_type.kind in ("void", "array"):
+            return f"({', '.join([*before, text, *after])})"
+        returned = self.temporary(node, "result", return_type)
+        steps = [*before, f"{returned} = {text}", *after, returned]
+        return f"({', '.join(steps)})"
+
+    def _value_argument(self, name, argument, t):
+        if t.kind != "array":
+            return self.typed(argument, t)
+        text, source = self.expression(argument)
+        if source != t:
+            refuse(f"function: an argument of '{name}' is not its array type")
+        return text
+
+    def _reference_argument(self, name, argument, t, mode, space, before, after):
+        """The address passed to an ``out`` or ``inout`` parameter of type ``t``."""
+        text, source, own_space = self.lvalue(argument)
+        if own_space == "__constant":
+            refuse(f"function: a constant passed to the {mode} parameter of '{name}'")
+        lane = self._is_vector_lane(argument)
+        if source.packed or lane:
+            if space:
+                refuse(
+                    f"function: '{name}' takes a reference to device memory, and its argument has no address"
+                )
+            if not is_pure(argument):
+                refuse(
+                    f"function: the {mode} argument of '{name}' has side effects and is read twice"
+                )
+            plain = unpack(text, source)[1]
+            if plain != t or t.kind == "array":
+                refuse(
+                    f"function: the {mode} argument of '{name}' does not have the parameter's type"
+                )
+            copy = self.temporary(argument, "argument", t)
+            if mode != "out":
+                before.append(f"{copy} = {self.expression(argument)[0]}")
+            after.append(self.stored(argument, copy, t))
+            return f"&{copy}"
+        if source != t:
+            refuse(
+                f"function: the {mode} argument of '{name}' does not have the parameter's type"
+            )
+        if space and own_space != space:
+            refuse(
+                f"function: the {mode} argument of '{name}' is not in the memory its parameter refers to"
+            )
+        return text if t.kind == "array" else f"&{text}"
+
+    def stored(self, target, text, t):
+        """The assignment of the plain value ``text`` of type ``t`` to the assignable ``target``."""
+        self.push_scope()
+        self.declare_symbol("cgl_stored", text, t, "")
+        value, _t = self.assignment(
+            A.AssignmentNode(target, A.IdentifierNode("cgl_stored"))
+        )
+        self.pop_scope()
+        return value
+
+    def _captured_argument(self, name, resource):
+        for source in sorted(self.resources[resource].names):
+            symbol = self.lookup(source)
+            if symbol is None or symbol.kind not in (
+                "buffer",
+                "uniform",
+                "shared",
+                "private",
+                "image",
+            ):
+                refuse(
+                    f"function: '{name}' reads the resource '{source}', which is hidden here"
+                )
+        return self.resources[resource].capture_argument(
+            self.current_function is not None
+        )

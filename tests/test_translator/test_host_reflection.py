@@ -86,6 +86,7 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
                 "memberName": "exposure",
                 "blockSizeBytes": 16,
             },
+            "metadata": {"entryPoints": [], "entryPointScope": "unused"},
         },
         {
             "name": "sourceTexture",
@@ -94,6 +95,10 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
             "set": 3,
             "binding": 1,
             "access": "read",
+            "metadata": {
+                "entryPoint": "GeneratedKernel",
+                "entryPointScope": "entry-point",
+            },
         },
         {
             "name": "outputValues",
@@ -112,6 +117,10 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
                 "storageLayout": "hlsl-structured-buffer",
                 "runtimeSized": True,
             },
+            "metadata": {
+                "entryPoint": "GeneratedKernel",
+                "entryPointScope": "entry-point",
+            },
         },
         {
             "name": "linearSampler",
@@ -120,6 +129,7 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
             "set": 0,
             "binding": 5,
             "access": None,
+            "metadata": {"entryPoints": [], "entryPointScope": "unused"},
         },
     ]
     assert reflection["constants"] == [
@@ -130,6 +140,7 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
             "value": 16,
             "required": False,
             "source": "hlsl.const",
+            "metadata": {"entryPoints": [], "entryPointScope": "unused"},
         }
     ]
 
@@ -195,6 +206,7 @@ def test_metal_reflection_records_entries_resources_and_function_constants(tmp_p
             "overrideStatus": "not-overridden",
             "status": "required",
             "source": "metal.function_constant",
+            "metadata": {"entryPoint": "first", "entryPointScope": "entry-point"},
         }
     ]
     assert reflection["diagnostics"] == []
@@ -588,7 +600,11 @@ def test_source_reflection_does_not_guess_aggregate_or_implicit_layouts(tmp_path
         [numthreads(1, 1, 1)] void CSMain() {}
         """,
     )
-    assert all("scalarLayout" not in resource for resource in hlsl["resources"])
+    layouts = {r["name"]: r.get("scalarLayout") for r in hlsl["resources"]}
+    # A structured buffer has no implicit layout: vectors are aligned to their component.
+    pairs = layouts.pop("pairs")
+    assert (pairs["elementStrideBytes"], pairs["alignmentBytes"]) == (20, 4)
+    assert not any(layouts.values()), layouts
 
     artifact = tmp_path / "unsupported.comp"
     artifact.write_text(

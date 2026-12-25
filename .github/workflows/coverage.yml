@@ -40,6 +40,7 @@ env:
   PYTHONHASHSEED: "0"
   NAGA_VERSION: "30.0.1"
   SLANG_VERSION: "2026.20"
+  SLANG_SHA256: "b831477e994dee2fb36a3e83c54ad89cbfeefd47b4d973b2d8bed65b64780996"
   # tools/coverage/upstream.py reads spirv_std from the same release.
   RUST_GPU_VERSION: "0.11.0"
   RUST_GPU_COMMIT: "62401280ab4b512c734ad1aceee7553385e17418"
@@ -138,21 +139,10 @@ jobs:
           packages: libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libvulkan-dev mesa-vulkan-drivers
           recommends: "false"
 
-      - name: Restore naga
-        id: naga
-        uses: actions/cache@v6
+      - name: Install naga
+        uses: ./.github/actions/install-naga
         with:
-          path: ${{ runner.temp }}/naga
-          key: naga-cli-${{ env.NAGA_VERSION }}-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Build naga
-        if: steps.naga.outputs.cache-hit != 'true'
-        run: cargo install naga-cli --version "$NAGA_VERSION" --locked --root "$RUNNER_TEMP/naga"
-
-      - name: Activate naga
-        run: |
-          echo "$RUNNER_TEMP/naga/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/naga/bin/naga" --version
+          version: ${{ env.NAGA_VERSION }}
 
       # Tint, Dawn's WGSL compiler, checks WGSL after naga (tools/coverage/tint.py). It runs through Dawn's Node.js
       # bindings, npm webgpu, on Dawn's null backend. npm ci installs the versions tools/coverage/webgpu pins and checks
@@ -183,18 +173,12 @@ jobs:
           printf '@compute @workgroup_size(1)\nfn main() {}\n' > "$RUNNER_TEMP/tint-check.wgsl"
           node tools/coverage/webgpu/tint.mjs "$RUNNER_TEMP/webgpu/node_modules/webgpu" "$RUNNER_TEMP/tint-check.wgsl"
 
-      # The release tools/coverage/upstream.py reads Slang's standard library from; the archive digest is pinned.
+      # The release tools/coverage/upstream.py reads Slang's standard library from.
       - name: Install slangc ${{ env.SLANG_VERSION }}
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/slang.tar.gz"
-          curl -fsSLo "$archive" --retry 5 --retry-all-errors --connect-timeout 30 \
-            "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-x86_64-glibc-2.27.tar.gz"
-          echo "b831477e994dee2fb36a3e83c54ad89cbfeefd47b4d973b2d8bed65b64780996  $archive" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/slang"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/slang"
-          echo "$RUNNER_TEMP/slang/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/slang/bin/slangc" -version
+        uses: ./.github/actions/install-slangc
+        with:
+          version: ${{ env.SLANG_VERSION }}
+          sha256: ${{ env.SLANG_SHA256 }}
 
       # slangc writes CUDA source for the Slang functions only CUDA has, and nvcc compiles it.
       - name: Install nvcc 13.0
@@ -203,11 +187,7 @@ jobs:
       # tools/coverage/upstream.py stores each source under its pinned commit and checks its SHA-256 on every read,
       # so an older cache can seed a new key, and a changed pin downloads only the sources it changes.
       - name: Restore upstream feature sources
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/coverage-cache
-          key: coverage-upstream-linux-${{ hashFiles('tools/coverage/upstream.py') }}
-          restore-keys: coverage-upstream-linux-
+        uses: ./.github/actions/coverage-sources
 
       # The verdicts of the last run on main, so that only sources CrossTL now writes differently are checked again
       # (tools/coverage/runner.py) and run again (tools/coverage/executed.py). The key changes with the pinned tools and
@@ -237,6 +217,15 @@ jobs:
           python -m tools.coverage run --strict --execute --jobs 4 \
             --backend glsl --backend gles --backend webgl --backend hlsl --backend spirv --backend wgsl \
             --backend slang --backend opencl --output coverage-linux.json
+
+      # Rust's cells run the native Rust probe beside each translation, both as SPIR-V.
+      - name: Install rust-gpu ${{ env.RUST_GPU_VERSION }} for the matrix
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/install-rust-gpu
+        with:
+          version: ${{ env.RUST_GPU_VERSION }}
+          commit: ${{ env.RUST_GPU_COMMIT }}
+          targets: ${{ env.RUST_GPU_TARGETS }}
 
       # The nightly run also measures the translation matrix into this leg's languages (tools/coverage/pairs.py). The
       # rows of the published report define its cells, and the report job reconciles them with this run's rows.
@@ -344,11 +333,7 @@ jobs:
           "$RUNNER_TEMP/mojo/bin/mojo" --version
 
       - name: Restore upstream feature sources
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/coverage-cache
-          key: coverage-upstream-${{ matrix.backend }}-${{ hashFiles('tools/coverage/upstream.py') }}
-          restore-keys: coverage-upstream-${{ matrix.backend }}-
+        uses: ./.github/actions/coverage-sources
 
       - name: Restore verdicts
         id: verdicts
@@ -423,7 +408,7 @@ jobs:
     if: needs.plan.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     # The nightly run also measures the translation matrix; the rows alone have a step timeout below.
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
@@ -452,49 +437,20 @@ jobs:
           packages: libvulkan-dev mesa-vulkan-drivers
           recommends: "false"
 
-      # rust-gpu is a rustc backend built from source. The cache keeps the backend and the core and spirv-std
-      # libraries rust-gpu's compile tests build for the SPIR-V target; tools/coverage/rustgpu.py compiles each probe
-      # against them.
-      - name: Restore rust-gpu
-        id: rust-gpu
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/rust-gpu
-          key: rust-gpu-${{ env.RUST_GPU_COMMIT }}-${{ env.RUST_GPU_TARGETS }}-${{ runner.os }}
-
       - name: Install rust-gpu ${{ env.RUST_GPU_VERSION }}
-        run: |
-          set -euo pipefail
-          root="$RUNNER_TEMP/rust-gpu"
-          if [ ! -d "$root/.git" ]; then
-            git clone --quiet --depth 1 --branch "v$RUST_GPU_VERSION" https://github.com/Rust-GPU/rust-gpu "$root"
-          fi
-          test "$(git -C "$root" rev-parse HEAD)" = "$RUST_GPU_COMMIT"
-          cd "$root"
-          toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
-          rustup toolchain install "$toolchain" --profile minimal --component rust-src,rustc-dev,llvm-tools
-          if [ ! -f target/release/librustc_codegen_spirv.so ]; then
-            cargo build --release -p rustc_codegen_spirv
-            cargo run --release -p compiletests -- --target-env "${RUST_GPU_TARGETS// /,}" lang/core/intrinsics/log10
-            # Keep only what a probe compiles against.
-            find target/release -mindepth 1 -maxdepth 1 ! -name librustc_codegen_spirv.so -exec rm -rf {} +
-            find target/compiletest-deps -type d -name incremental -prune -exec rm -rf {} +
-            rm -rf target/compiletest-results
-          fi
-          du -sh "$root"
+        uses: ./.github/actions/install-rust-gpu
+        with:
+          version: ${{ env.RUST_GPU_VERSION }}
+          commit: ${{ env.RUST_GPU_COMMIT }}
+          targets: ${{ env.RUST_GPU_TARGETS }}
 
       - name: Restore upstream feature sources
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/coverage-cache
-          key: coverage-upstream-rust-${{ hashFiles('tools/coverage/upstream.py') }}
-          restore-keys: coverage-upstream-rust-
+        uses: ./.github/actions/coverage-sources
 
       # A native sine probe has to run and match itself, and a translation that computes the cosine has to come out
       # wrong, so the leg shows it can execute Rust probes even when no Rust translation is executable yet.
       - name: Check Rust execution on lavapipe
         env:
-          CROSSTL_COVERAGE_RUST_GPU: ${{ runner.temp }}/rust-gpu
           CROSSTL_CONFORMANCE_MESA: host
         run: |
           set -euo pipefail
@@ -506,9 +462,29 @@ jobs:
         timeout-minutes: 30
         env:
           CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
-          CROSSTL_COVERAGE_RUST_GPU: ${{ runner.temp }}/rust-gpu
           CROSSTL_CONFORMANCE_MESA: host
         run: python -m tools.coverage run --strict --execute --jobs 4 --backend rust --output coverage-rust.json
+
+      # The cells into Rust run each native probe beside its translation, both as SPIR-V, so HLSL, Slang and WGSL
+      # probes need their own compilers.
+      - name: Install pinned Linux DXC for the matrix
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/install-linux-dxc
+        with:
+          pinned: "true"
+
+      - name: Install slangc ${{ env.SLANG_VERSION }} for the matrix
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/install-slangc
+        with:
+          version: ${{ env.SLANG_VERSION }}
+          sha256: ${{ env.SLANG_SHA256 }}
+
+      - name: Install naga for the matrix
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/install-naga
+        with:
+          version: ${{ env.NAGA_VERSION }}
 
       # The nightly run also measures the translation matrix into this leg's languages (tools/coverage/pairs.py). The
       # rows of the published report define its cells, and the report job reconciles them with this run's rows.
@@ -516,7 +492,6 @@ jobs:
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
-          CROSSTL_COVERAGE_RUST_GPU: ${{ runner.temp }}/rust-gpu
           CROSSTL_CONFORMANCE_MESA: host
         run: |
           set -euo pipefail
@@ -566,8 +541,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e . numpy==2.5.4 pyobjc-framework-Metal==12.2.2
 
+      - name: Restore upstream feature sources
+        uses: ./.github/actions/coverage-sources
+
       - name: Measure coverage
         timeout-minutes: 30
+        env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
         run: python -m tools.coverage run --strict --execute --jobs 3 --backend metal --output coverage-metal.json
 
       # A spirv-to-metal probe is compiled from a GLSL probe and disassembled (tools/coverage/spirv_input.py). macOS has
@@ -580,6 +560,8 @@ jobs:
       # rows of the published report define its cells, and the report job reconciles them with this run's rows.
       - name: Measure the translation matrix
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
         run: |
           set -euo pipefail
           published="$RUNNER_TEMP/published"
@@ -629,11 +611,7 @@ jobs:
         uses: ./.github/actions/install-windows-d3d12
 
       - name: Restore upstream feature sources
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/coverage-cache
-          key: coverage-upstream-d3d12-${{ hashFiles('tools/coverage/upstream.py') }}
-          restore-keys: coverage-upstream-d3d12-
+        uses: ./.github/actions/coverage-sources
 
       # The report holds only execution verdicts (--execution-only): the Linux job's HLSL rows keep their static
       # verdicts, and the merge adds which probes ran on WARP and which of them diverged there.

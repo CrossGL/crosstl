@@ -1714,8 +1714,11 @@ def test_stage_local_resources_are_visible_to_mojo_stage_helpers():
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
     assert "# CrossGL resource metadata: name=shadowMap kind=texture" in generated_code
-    assert generated_code.count("var shadowMap: Texture2D = Texture2D()") == 1
-    assert "def sampleShadow(uv: SIMD[DType.float32, 2])" in generated_code
+    assert generated_code.count("shadowMap: Texture2D) -> None:") == 1
+    assert (
+        "def sampleShadow(uv: SIMD[DType.float32, 2], shadowMap: Texture2D)"
+        in generated_code
+    )
     assert "return sample(shadowMap, uv)" in generated_code
     assert "def sample(tex: Texture2D, coord: SIMD[DType.float32, 2])" in generated_code
 
@@ -2855,7 +2858,7 @@ def test_sampler3d_type_maps_to_texture3d():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "var volumeMap: Texture3D" in generated_code
+    assert "volumeMap: Texture3D" in generated_code
     assert "def sampleVolume(tex: Texture3D, uvw:" in generated_code
     assert "return sample(tex, uvw)" in generated_code
     assert "sampler3D" not in generated_code
@@ -2908,22 +2911,22 @@ def test_resource_placeholders_emit_for_sampler_types():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Texture1D:" in generated_code
-    assert "struct Texture1DArray:" in generated_code
-    assert "struct Texture2D:" in generated_code
-    assert "struct Texture2DArray:" in generated_code
-    assert "struct Texture3D:" in generated_code
-    assert "struct TextureCube:" in generated_code
-    assert "struct TextureCubeArray:" in generated_code
-    assert "struct Sampler:" in generated_code
-    assert "var ramp: Texture1D = Texture1D()" in generated_code
-    assert "var lineArray: Texture1DArray = Texture1DArray()" in generated_code
-    assert "var colorMap: Texture2D = Texture2D(0, 2)" in generated_code
-    assert "var layerMap: Texture2DArray = Texture2DArray()" in generated_code
-    assert "var volumeMap: Texture3D = Texture3D()" in generated_code
-    assert "var cubeMap: TextureCube = TextureCube()" in generated_code
-    assert "var probeArray: TextureCubeArray = TextureCubeArray()" in generated_code
-    assert "var linearSampler: Sampler = Sampler(0, 0)" in generated_code
+    assert "comptime Texture1D = CrossGLTexture[" in generated_code
+    assert "comptime Texture1DArray = CrossGLTexture[" in generated_code
+    assert "comptime Texture2D = CrossGLTexture[" in generated_code
+    assert "comptime Texture2DArray = CrossGLTexture[" in generated_code
+    assert "comptime Texture3D = CrossGLTexture[" in generated_code
+    assert "comptime TextureCube = CrossGLTexture[" in generated_code
+    assert "comptime TextureCubeArray = CrossGLTexture[" in generated_code
+    assert "struct Sampler(TrivialRegisterPassable):" in generated_code
+    assert "name=ramp kind=texture " in generated_code
+    assert "name=lineArray kind=texture " in generated_code
+    assert "name=colorMap kind=texture set=0 binding=2 " in generated_code
+    assert "name=layerMap kind=texture " in generated_code
+    assert "name=volumeMap kind=texture " in generated_code
+    assert "name=cubeMap kind=texture " in generated_code
+    assert "name=probeArray kind=texture " in generated_code
+    assert "name=linearSampler kind=sampler set=0 binding=0 " in generated_code
     assert "def sample(tex: Texture1D, coord: Float32)" in generated_code
     assert (
         "def sample(tex: Texture1DArray, coord: SIMD[DType.float32, 2])"
@@ -2999,8 +3002,8 @@ def test_hlsl_texture2d_sampler_uses_concrete_mojo_resource_bindings(tmp_path):
 
     assert "# CrossGL resource bindings" in generated_code
     assert "# CrossGL resource placeholders" not in generated_code
-    assert "struct Texture2D:" in generated_code
-    assert "struct Sampler:" in generated_code
+    assert "comptime Texture2D = CrossGLTexture[" in generated_code
+    assert "struct Sampler(TrivialRegisterPassable):" in generated_code
     assert "var set: Int32" in generated_code
     assert "var binding: Int32" in generated_code
     assert "var texels: List[SIMD[DType.float32, 4]]" in generated_code
@@ -3059,12 +3062,10 @@ def test_mojo_integer_texture_lod_uses_integer_vector_result_types():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Texture2DInt:" in generated_code
-    assert "struct Texture2DArrayUInt:" in generated_code
-    assert "var signedMap: Texture2DInt = Texture2DInt()" in generated_code
-    assert (
-        "var counterLayers: Texture2DArrayUInt = Texture2DArrayUInt()" in generated_code
-    )
+    assert "comptime Texture2DInt = CrossGLTexture[" in generated_code
+    assert "comptime Texture2DArrayUInt = CrossGLTexture[" in generated_code
+    assert "name=signedMap kind=texture " in generated_code
+    assert "name=counterLayers kind=texture " in generated_code
     assert (
         "def sample_lod_sampler(tex: Texture2DInt, sampler: Sampler, "
         "coord: SIMD[DType.float32, 2], lod: Float32) -> SIMD[DType.int32, 4]:"
@@ -3185,11 +3186,11 @@ def test_hlsl_sampled_texture_aliases_compile_with_mojo(tmp_path):
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Sampler:" in generated_code
-    assert "struct Texture2D:" in generated_code
-    assert "struct Texture2DMS:" in generated_code
+    assert "struct Sampler(TrivialRegisterPassable):" in generated_code
+    assert "comptime Texture2D = CrossGLTexture[" in generated_code
+    assert "comptime Texture2DMS = CrossGLTexture[" in generated_code
     assert "var colorMap: Texture2D = Texture2D(1, 0)" in generated_code
-    assert "var samples: Texture2DMS = Texture2DMS()" in generated_code
+    assert "samples: Texture2DMS" in generated_code
     assert "var linearSampler: Sampler = Sampler(0, 0)" in generated_code
     assert "var compareSampler: Sampler = Sampler(0, 1)" in generated_code
     assert (
@@ -3369,9 +3370,9 @@ def test_mojo_vulkan_explicit_format_image_descriptor_arrays_remap_target_bindin
     assert "image_load(colorImages[0], pixel)" in generated_code
     assert "image_load(labelImages[1], pixel)" in generated_code
     assert "image_store(labelImages[1], pixel, label)" in generated_code
-    assert "struct IImage2DInt4:" in generated_code
+    assert "comptime IImage2D = CrossGLTexture[" in generated_code
     assert (
-        "def image_load(image: IImage2DInt4, coord: SIMD[DType.int32, 2]) -> "
+        "def image_load(image: IImage2D, coord: SIMD[DType.int32, 2]) -> "
         "SIMD[DType.int32, 4]:" in generated_code
     )
 
@@ -3406,12 +3407,12 @@ def test_hlsl_rw_texture_aliases_emit_mojo_image_helpers():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Image2DFloat4:" in generated_code
-    assert "struct IImage2D:" in generated_code
-    assert "struct UImage2D:" in generated_code
-    assert "var outColor: Image2DFloat4 = Image2DFloat4()" in generated_code
-    assert "var signedImage: IImage2D = IImage2D()" in generated_code
-    assert "var counters: UImage2D = UImage2D()" in generated_code
+    assert "comptime Image2DFloat4 = CrossGLTexture[" in generated_code
+    assert "comptime IImage2DInt = CrossGLTexture[" in generated_code
+    assert "comptime UImage2DUInt = CrossGLTexture[" in generated_code
+    assert "outColor: Image2DFloat4" in generated_code
+    assert "signedImage: IImage2DInt" in generated_code
+    assert "counters: UImage2DUInt" in generated_code
     assert (
         "# CrossGL resource metadata: name=outColor kind=image set=2 "
         "binding=0 binding_source=explicit register=u0" in generated_code
@@ -3520,16 +3521,16 @@ def test_hlsl_rasterizer_ordered_texture_aliases_emit_mojo_image_helpers():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Image1DFloat:" in generated_code
-    assert "struct IImage1DArray:" in generated_code
-    assert "struct UImage2D:" in generated_code
-    assert "struct Image2DArrayFloat4:" in generated_code
-    assert "struct IImage3D:" in generated_code
-    assert "var row: Image1DFloat = Image1DFloat()" in generated_code
-    assert "var signedRows: IImage1DArray = IImage1DArray()" in generated_code
-    assert "var counters: UImage2D = UImage2D()" in generated_code
-    assert "var layers: Image2DArrayFloat4 = Image2DArrayFloat4()" in generated_code
-    assert "var volume: IImage3D = IImage3D()" in generated_code
+    assert "comptime Image1DFloat = CrossGLTexture[" in generated_code
+    assert "comptime IImage1DArrayInt = CrossGLTexture[" in generated_code
+    assert "comptime UImage2DUInt = CrossGLTexture[" in generated_code
+    assert "comptime Image2DArrayFloat4 = CrossGLTexture[" in generated_code
+    assert "comptime IImage3DInt = CrossGLTexture[" in generated_code
+    assert "row: Image1DFloat" in generated_code
+    assert "signedRows: IImage1DArrayInt" in generated_code
+    assert "counters: UImage2DUInt" in generated_code
+    assert "layers: Image2DArrayFloat4" in generated_code
+    assert "volume: IImage3DInt" in generated_code
     assert (
         "# CrossGL resource metadata: name=counters kind=image set=3 "
         "binding=0 binding_source=explicit register=u0" in generated_code
@@ -3585,14 +3586,14 @@ def test_hlsl_typed_float_image_aliases_preserve_mojo_value_signatures():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Image1DFloat:" in generated_code
-    assert "struct Image2DFloat2:" in generated_code
-    assert "struct Image2DFloat3:" in generated_code
-    assert "struct Image2DArrayFloat4:" in generated_code
-    assert "var scalarImage: Image1DFloat = Image1DFloat()" in generated_code
-    assert "var rgImage: Image2DFloat2 = Image2DFloat2()" in generated_code
-    assert "var normalImage: Image2DFloat3 = Image2DFloat3()" in generated_code
-    assert "var layers: Image2DArrayFloat4 = Image2DArrayFloat4()" in generated_code
+    assert "comptime Image1DFloat = CrossGLTexture[" in generated_code
+    assert "comptime Image2DFloat2 = CrossGLTexture[" in generated_code
+    assert "comptime Image2DFloat3 = CrossGLTexture[" in generated_code
+    assert "comptime Image2DArrayFloat4 = CrossGLTexture[" in generated_code
+    assert "scalarImage: Image1DFloat" in generated_code
+    assert "rgImage: Image2DFloat2" in generated_code
+    assert "normalImage: Image2DFloat3" in generated_code
+    assert "layers: Image2DArrayFloat4" in generated_code
     assert "struct Image1D:\n" not in generated_code
     assert "struct Image2D:\n" not in generated_code
     assert (
@@ -3658,10 +3659,10 @@ def test_hlsl_typed_integer_image_aliases_preserve_vector_value_signatures():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct IImage2DInt2:" in generated_code
-    assert "struct UImage2DUInt4:" in generated_code
-    assert "var signedPairs: IImage2DInt2 = IImage2DInt2()" in generated_code
-    assert "var counters: UImage2DUInt4 = UImage2DUInt4()" in generated_code
+    assert "comptime IImage2DInt2 = CrossGLTexture[" in generated_code
+    assert "comptime UImage2DUInt4 = CrossGLTexture[" in generated_code
+    assert "signedPairs: IImage2DInt2" in generated_code
+    assert "counters: UImage2DUInt4" in generated_code
     assert (
         "def image_load(image: IImage2DInt2, coord: SIMD[DType.int32, 2]) -> "
         "SIMD[DType.int32, 2]:" in generated_code
@@ -3714,14 +3715,14 @@ def test_hlsl_16bit_typed_image_aliases_preserve_mojo_value_signatures():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Image2DHalf2:" in generated_code
-    assert "struct Image2DHalf3:" in generated_code
-    assert "struct IImage2DInt16:" in generated_code
-    assert "struct UImage3DUInt164:" in generated_code
-    assert "var halfPairs: Image2DHalf2 = Image2DHalf2()" in generated_code
-    assert "var minNormals: Image2DHalf3 = Image2DHalf3()" in generated_code
-    assert "var smallSigned: IImage2DInt16 = IImage2DInt16()" in generated_code
-    assert "var smallCounters: UImage3DUInt164 = UImage3DUInt164()" in generated_code
+    assert "comptime Image2DHalf2 = CrossGLTexture[" in generated_code
+    assert "comptime Image2DHalf3 = CrossGLTexture[" in generated_code
+    assert "comptime IImage2DInt16 = CrossGLTexture[" in generated_code
+    assert "comptime UImage3DUInt164 = CrossGLTexture[" in generated_code
+    assert "halfPairs: Image2DHalf2" in generated_code
+    assert "minNormals: Image2DHalf3" in generated_code
+    assert "smallSigned: IImage2DInt16" in generated_code
+    assert "smallCounters: UImage3DUInt164" in generated_code
     assert (
         "def image_store(image: Image2DHalf2, coord: SIMD[DType.int32, 2], "
         "value: SIMD[DType.float16, 2]):" in generated_code
@@ -3776,10 +3777,10 @@ def test_hlsl_typed_writable_image_arrays_preserve_mojo_element_placeholders():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Image2DFloat2:" in generated_code
-    assert "struct UImage2DArrayUInt4:" in generated_code
-    assert "var rgImages = StaticTuple[Image2DFloat2, 2]" in generated_code
-    assert "var counters = StaticTuple[UImage2DArrayUInt4, 3]" in generated_code
+    assert "comptime Image2DFloat2 = CrossGLTexture[" in generated_code
+    assert "comptime UImage2DArrayUInt4 = CrossGLTexture[" in generated_code
+    assert "rgImages: StaticTuple[Image2DFloat2, 2]" in generated_code
+    assert "counters: StaticTuple[UImage2DArrayUInt4, 3]" in generated_code
     assert (
         "def image_load(image: Image2DFloat2, coord: SIMD[DType.int32, 2]) -> "
         "SIMD[DType.float32, 2]:" in generated_code
@@ -4094,15 +4095,15 @@ def test_typed_image_array_branch_contexts_preserve_mojo_placeholders():
         parse_code(tokenize_code(_typed_image_array_branch_context_source()))
     )
 
-    atomic_add = "_crossgl_image_atomic_add_UImage2DArray_SIMD_DType_int32_4_UInt32"
-    atomic_max = "_crossgl_image_atomic_max_UImage2DArray_SIMD_DType_int32_4_UInt32"
+    atomic_add = "_crossgl_image_atomic_add_UImage2DArrayUInt_SIMD_DType_int32_4_UInt32"
+    atomic_max = "_crossgl_image_atomic_max_UImage2DArrayUInt_SIMD_DType_int32_4_UInt32"
     atomic_exchange = (
-        "_crossgl_image_atomic_exchange_UImage2DArray_SIMD_DType_int32_4_UInt32"
+        "_crossgl_image_atomic_exchange_UImage2DArrayUInt_SIMD_DType_int32_4_UInt32"
     )
 
     assert "struct ResourceGroup(TrivialRegisterPassable):" in generated_code
     assert "var rgImages: StaticTuple[Image2DFloat2, 2]" in generated_code
-    assert "var counters: StaticTuple[UImage2DArray, 2]" in generated_code
+    assert "var counters: StaticTuple[UImage2DArrayUInt, 2]" in generated_code
     assert (
         "def image_load(image: Image2DFloat2, coord: SIMD[DType.int32, 2]) -> "
         "SIMD[DType.float32, 2]:" in generated_code
@@ -4387,7 +4388,7 @@ def test_image_atomic_explicit_scalar_cast_remains_allowed_for_mojo_codegen():
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
     assert (
-        "return Float32(_crossgl_image_atomic_add_UImage2D_SIMD_DType_int32_2_UInt32"
+        "return Float32(_crossgl_image_atomic_add_UImage2DUInt_SIMD_DType_int32_2_UInt32"
         in generated_code
     )
 
@@ -4406,7 +4407,7 @@ def test_image_atomic_explicit_scalar_cast_remains_allowed_for_mojo_codegen():
             "RWTexture2DMSArray<uint>",
             "uint",
             "int3",
-            "UImage2DMSArray",
+            "UImage2DMSArrayUInt",
             "SIMD[DType.int32, 4]",
         ),
         (
@@ -4420,7 +4421,7 @@ def test_image_atomic_explicit_scalar_cast_remains_allowed_for_mojo_codegen():
             "RasterizerOrderedTexture2DMSArray<int>",
             "int",
             "int3",
-            "IImage2DMSArray",
+            "IImage2DMSArrayInt",
             "SIMD[DType.int32, 4]",
         ),
     ],
@@ -4440,8 +4441,8 @@ def test_hlsl_multisample_writable_texture_aliases_emit_mojo_image_helpers(
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert f"struct {image_type}:" in generated_code
-    assert f"var msImage: {image_type} = {image_type}()" in generated_code
+    assert f"comptime {image_type} = CrossGLTexture[" in generated_code
+    assert f"msImage: {image_type}" in generated_code
     assert "return image_load(msImage, pixel, sampleIndex)" in generated_code
     assert "image_store(msImage, pixel, sampleIndex, value)" in generated_code
     assert f"def image_load(image: {image_type}, coord: {coord_mojo_type}" in (
@@ -4498,7 +4499,7 @@ def test_hlsl_multisample_writable_texture_aliases_emit_mojo_image_helpers(
                 return Result::Ok(msImages);
             }
             """,
-            "var Ok_0: StaticTuple[UImage2DMSArray, 2]",
+            "var Ok_0: StaticTuple[UImage2DMSArrayUInt, 2]",
             "RWTexture2DMSArray",
         ),
         (
@@ -4832,21 +4833,21 @@ def test_resource_query_and_image_placeholders_emit_mojo_helpers():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Image2D:" in generated_code
-    assert "struct IImage2D:" in generated_code
-    assert "struct Texture2DMS:" in generated_code
-    assert "struct UImage2D:" in generated_code
-    assert "struct UImage2DMS:" in generated_code
+    assert "comptime Image2D = CrossGLTexture[" in generated_code
+    assert "comptime IImage2D = CrossGLTexture[" in generated_code
+    assert "comptime Texture2DMS = CrossGLTexture[" in generated_code
+    assert "comptime UImage2D = CrossGLTexture[" in generated_code
+    assert "comptime UImage2DMS = CrossGLTexture[" in generated_code
     assert "var width: Int32" in generated_code
     assert "var height: Int32" in generated_code
     assert "var depth_or_layers: Int32" in generated_code
     assert "var levels: Int32" in generated_code
     assert "var samples: Int32" in generated_code
-    assert "var colorImage: Image2D = Image2D()" in generated_code
-    assert "var msTex: Texture2DMS = Texture2DMS()" in generated_code
-    assert "var msCounterImage: UImage2DMS = UImage2DMS()" in generated_code
-    assert "var signedImage: IImage2D = IImage2D()" in generated_code
-    assert "var counterImage: UImage2D = UImage2D()" in generated_code
+    assert "name=colorImage kind=image " in generated_code
+    assert "name=msTex kind=texture " in generated_code
+    assert "name=msCounterImage kind=image " in generated_code
+    assert "name=signedImage kind=image " in generated_code
+    assert "name=counterImage kind=image " in generated_code
     assert (
         "def texture_size(tex: Texture2D, lod: Int32) -> SIMD[DType.int32, 2]:"
         in generated_code
@@ -4872,11 +4873,11 @@ def test_resource_query_and_image_placeholders_emit_mojo_helpers():
         "SIMD[DType.float32, 4]:" in generated_code
     )
     assert (
-        "def image_load(image: IImage2D, coord: SIMD[DType.int32, 2]) -> Int32:"
+        "def image_load(image: IImage2D, coord: SIMD[DType.int32, 2]) -> SIMD[DType.int32, 4]:"
         in generated_code
     )
     assert (
-        "def image_load(image: UImage2D, coord: SIMD[DType.int32, 2]) -> UInt32:"
+        "def image_load(image: UImage2D, coord: SIMD[DType.int32, 2]) -> SIMD[DType.uint32, 4]:"
         in generated_code
     )
     assert "return texture_size(tex, 0)" in generated_code
@@ -4925,7 +4926,7 @@ def test_resource_query_helpers_use_mojo_metadata_fields(tmp_path):
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Texture2D:" in generated_code
+    assert "comptime Texture2D = CrossGLTexture[" in generated_code
     assert "def __init__(out self, set: Int32 = 0, binding: Int32 = 0" in (
         generated_code
     )
@@ -9370,10 +9371,10 @@ def test_multisample_resource_placeholders_compile_with_mojo(tmp_path):
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Texture2DMS:" in generated_code
-    assert "struct Texture2DMSArray:" in generated_code
-    assert "struct Image2DMS:" in generated_code
-    assert "struct UImage2DMSArray:" in generated_code
+    assert "comptime Texture2DMS = CrossGLTexture[" in generated_code
+    assert "comptime Texture2DMSArray = CrossGLTexture[" in generated_code
+    assert "comptime Image2DMS = CrossGLTexture[" in generated_code
+    assert "comptime UImage2DMSArray = CrossGLTexture[" in generated_code
     assert (
         "def texture_size(tex: Texture2DMS) -> SIMD[DType.int32, 2]:" in generated_code
     )
@@ -13857,8 +13858,10 @@ def test_nested_sampled_image_resource_array_containers_preserve_mojo_placeholde
     assert "var outputs: StaticTuple[Image2D, 2]" in generated_code
     assert "struct SampleBundle(TrivialRegisterPassable):" in generated_code
     assert "var resources: SampleSet" in generated_code
-    assert "var bundle = SampleBundle(SampleSet(" in generated_code
-    assert "var bundles = StaticTuple[SampleBundle, 2]" in generated_code
+    assert "value: SIMD[DType.float32, 4], bundle: SampleBundle) -> None:" in (
+        generated_code
+    )
+    assert "bundles: StaticTuple[SampleBundle, 2]) ->" in generated_code
     assert (
         "def sampleSetParam(resources: SampleSet, slot: Int32, "
         "uv: SIMD[DType.float32, 2]) -> SIMD[DType.float32, 4]:" in generated_code
@@ -14108,7 +14111,7 @@ def test_nested_sampled_image_query_resource_array_containers_for_mojo_codegen()
     assert "var images: StaticTuple[Image2D, 2]" in generated_code
     assert "var msImages: StaticTuple[Image2DMS, 2]" in generated_code
     assert "var msOutputs: StaticTuple[Image2DMS, 2]" in generated_code
-    assert "var bundles = StaticTuple[QueryBundle, 2]" in generated_code
+    assert "slot: Int32, bundles: StaticTuple[QueryBundle, 2]) ->" in generated_code
     assert (
         "def paramImageSamples(bundles: StaticTuple[QueryBundle, 2], "
         "outer: UInt32, slot: Int32) -> Int32:" in generated_code
@@ -14498,7 +14501,7 @@ def test_nested_hlsl_member_resource_query_containers_for_mojo_codegen():
     assert "var textures: StaticTuple[Texture2D, 2]" in generated_code
     assert "var multisampled: StaticTuple[Texture2DMS, 2]" in generated_code
     assert "var images: StaticTuple[Image2DFloat2, 2]" in generated_code
-    assert "var bundles = StaticTuple[MemberBundle, 2]" in generated_code
+    assert "slot: Int32, bundles: StaticTuple[MemberBundle, 2]) ->" in generated_code
     assert "def texture_size(tex: Texture2D) -> SIMD[DType.int32, 2]:" in generated_code
     assert (
         "def texel_fetch(tex: Texture2DMS, coord: SIMD[DType.int32, 2], "
@@ -14740,7 +14743,9 @@ def test_hlsl_get_dimensions_out_parameter_statements_for_mojo_codegen():
     assert (
         "def texture_size(tex: Texture2DMS) -> SIMD[DType.int32, 2]:" in generated_code
     )
-    assert "def image_size(image: UImage2D) -> SIMD[DType.int32, 2]:" in generated_code
+    assert (
+        "def image_size(image: UImage2DUInt) -> SIMD[DType.int32, 2]:" in generated_code
+    )
     assert (
         "def image_size(image: Image3DFloat4) -> SIMD[DType.int32, 4]:"
         in generated_code
@@ -14832,20 +14837,21 @@ def test_hlsl_get_dimensions_out_parameter_edge_variants_for_mojo_codegen():
         in generated_code
     )
     assert "def texture_samples(tex: Texture2DMSArray) -> Int32:" in generated_code
-    assert "def image_size(image: UImage1D) -> Int32:" in generated_code
-    assert "def image_size(image: UImage1DArray) -> SIMD[DType.int32, 2]:" in (
+    assert "def image_size(image: UImage1DUInt) -> Int32:" in generated_code
+    assert "def image_size(image: UImage1DArrayUInt) -> SIMD[DType.int32, 2]:" in (
         generated_code
     )
-    assert "def image_size(image: UImage2DArray) -> SIMD[DType.int32, 4]:" in (
+    assert "def image_size(image: UImage2DArrayUInt) -> SIMD[DType.int32, 4]:" in (
         generated_code
     )
 
     assert (
         "def queryEdges(lod: UInt32, var width: UInt32, "
         "var height: UInt32, var elements: UInt32, "
-        "var levels: UInt32, var samples: UInt32) -> None:"
+        "var levels: UInt32, var samples: UInt32, strip: Texture1D, "
+        "stripArray: Texture1DArray, sky: TextureCube, "
     ) in generated_code
-    assert "var lod" not in generated_code
+    assert "var lod:" not in generated_code
     assert "var __cgl_dimensions_0 = texture_size(strip, Int32(lod))" in (
         generated_code
     )
@@ -16069,9 +16075,9 @@ def test_advanced_texture_placeholder_builtins_compile_with_mojo(tmp_path):
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Texture2DShadow:" in generated_code
-    assert "struct Texture2DArray:" in generated_code
-    assert "struct Texture2DArrayShadow:" in generated_code
+    assert "comptime Texture2DShadow = CrossGLTexture[" in generated_code
+    assert "comptime Texture2DArray = CrossGLTexture[" in generated_code
+    assert "comptime Texture2DArrayShadow = CrossGLTexture[" in generated_code
     assert "_crossgl_sample_offset_sampler_Texture2D_Sampler" in generated_code
     assert "_crossgl_texture_gather_sampler_Texture2D_Sampler" in generated_code
     assert "_crossgl_sample_proj_sampler_Texture2D_Sampler" in generated_code
@@ -16222,12 +16228,14 @@ def test_texture_coordinate_and_argument_diagnostics_for_mojo_codegen():
     shadow_texel_fetch = """
     sampler2DShadow shadowMap;
 
-    vec4 invalidFetch(sampler2DShadow shadow, ivec2 pixel) {
+    vec4 fetchDepth(sampler2DShadow shadow, ivec2 pixel) {
         return texelFetch(shadow, pixel, 0);
     }
     """
-    with pytest.raises(ValueError, match="texel_fetch.*non-shadow texture required"):
-        generate_code(parse_code(tokenize_code(shadow_texel_fetch)))
+    # A fetch compares nothing: it reads the stored depth, as Metal's depth2d.read does.
+    assert "return texel_fetch(shadow, pixel, 0)" in generate_code(
+        parse_code(tokenize_code(shadow_texel_fetch))
+    )
 
     missing_texel_offset = """
     sampler2D colorMap;
@@ -16292,7 +16300,7 @@ def test_advanced_texture_placeholder_argument_diagnostics_for_mojo_codegen():
         return textureProj(tex);
     }
     """
-    with pytest.raises(ValueError, match="sample_proj.*expected 1 argument"):
+    with pytest.raises(ValueError, match="sample_proj.*expected 1 or 2 argument"):
         generate_code(parse_code(tokenize_code(missing_proj_coord)))
 
     scalar_proj_coord = """
@@ -16313,7 +16321,7 @@ def test_advanced_texture_placeholder_argument_diagnostics_for_mojo_codegen():
     }
     """
     with pytest.raises(
-        ValueError, match="texture_gather_offsets.*expected 5 or 6 argument"
+        ValueError, match="texture_gather_offsets.*expected 2 or 3 or 5 or 6 argument"
     ):
         generate_code(parse_code(tokenize_code(missing_gather_offset)))
 
@@ -16334,7 +16342,9 @@ def test_advanced_texture_placeholder_argument_diagnostics_for_mojo_codegen():
         return textureCompareOffset(shadow, uv, depth);
     }
     """
-    with pytest.raises(ValueError, match="texture_compare_offset.*expected 3 argument"):
+    with pytest.raises(
+        ValueError, match="texture_compare_offset.*expected 3 or 4 argument"
+    ):
         generate_code(parse_code(tokenize_code(missing_compare_offset)))
 
     bad_compare_grad = """
@@ -16470,7 +16480,7 @@ def test_image_load_store_argument_diagnostics_for_mojo_codegen():
         ),
         (
             """
-            uint invalidAtomicValue(uimage2D image, ivec2 pixel, int value) {
+            uint invalidAtomicValue(uimage2D image, ivec2 pixel, float value) {
                 return image.Add(pixel, value);
             }
             """,
@@ -16570,8 +16580,8 @@ def test_integer_image_atomic_placeholders_compile_with_mojo(tmp_path):
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct UImage2D:" in generated_code
-    assert "struct IImage2D:" in generated_code
+    assert "comptime UImage2D = CrossGLTexture[" in generated_code
+    assert "comptime IImage2D = CrossGLTexture[" in generated_code
     assert "_crossgl_image_atomic_add_UImage2D" in generated_code
     assert "_crossgl_image_atomic_min_UImage2D" in generated_code
     assert "_crossgl_image_atomic_max_UImage2D" in generated_code
@@ -16628,24 +16638,24 @@ def test_multisample_image_atomic_placeholders_preserve_sample_indices_for_mojo(
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct UImage2DMS:" in generated_code
-    assert "struct IImage2DMSArray:" in generated_code
+    assert "comptime UImage2DMS = CrossGLTexture[" in generated_code
+    assert "comptime IImage2DMSArray = CrossGLTexture[" in generated_code
     assert (
         "def _crossgl_image_atomic_add_UImage2DMS_SIMD_DType_int32_2_Int32_UInt32"
-        "(arg0: UImage2DMS, arg1: SIMD[DType.int32, 2], arg2: Int32, "
-        "arg3: UInt32) -> UInt32:" in generated_code
+        "(image: UImage2DMS, coord: SIMD[DType.int32, 2], sample: Int32, "
+        "value: UInt32) -> UInt32:" in generated_code
     )
     assert (
         "def _crossgl_image_atomic_comp_swap_UImage2DMS_SIMD_DType_int32_2_"
         "Int32_UInt32_UInt32"
-        "(arg0: UImage2DMS, arg1: SIMD[DType.int32, 2], arg2: Int32, "
-        "arg3: UInt32, arg4: UInt32) -> UInt32:" in generated_code
+        "(image: UImage2DMS, coord: SIMD[DType.int32, 2], sample: Int32, "
+        "compare: UInt32, value: UInt32) -> UInt32:" in generated_code
     )
     assert (
         "def _crossgl_image_atomic_add_IImage2DMSArray_SIMD_DType_int32_4_"
         "Int32_Int32"
-        "(arg0: IImage2DMSArray, arg1: SIMD[DType.int32, 4], arg2: Int32, "
-        "arg3: Int32) -> Int32:" in generated_code
+        "(image: IImage2DMSArray, coord: SIMD[DType.int32, 4], sample: Int32, "
+        "value: Int32) -> Int32:" in generated_code
     )
     assert (
         "_crossgl_image_atomic_add_UImage2DMS_SIMD_DType_int32_2_Int32_UInt32"
@@ -18099,7 +18109,7 @@ def test_direct_texture_nodes_emit_mojo_sample_helpers_without_ast_repr():
     )
     assert "TextureNode(" not in codegen.generate_expression(sample_expr)
     assert codegen.expression_result_type(sample_expr) == "vec4"
-    assert codegen.expression_result_type(shadow_expr) == "float"
+    assert codegen.expression_result_type(shadow_expr) == "vec4"
     assert "Texture2D" in codegen.required_resource_sample_types
     assert "Texture2D" in codegen.required_resource_sample_sampler_types
     assert "Texture2D" in codegen.required_resource_lod_sampler_types
@@ -18355,7 +18365,7 @@ def test_direct_texture_op_nodes_emit_advanced_mojo_resource_helpers_without_ast
         TextureOpNode(
             "textureCompareProjGradOffset",
             shadow,
-            [uv, depth, ddx, ddy, offset],
+            [wide_uv, depth, ddx, ddy, offset],
             sampler_expr=state,
         )
     )
@@ -18382,7 +18392,7 @@ def test_direct_texture_op_nodes_emit_advanced_mojo_resource_helpers_without_ast
     )
     gather_cmp_alpha_offset_call = codegen.generate_expression(
         TextureOpNode(
-            "GatherCmpAlpha",
+            "GatherCmpRed",
             array_shadow,
             [uv_layer, depth, offset],
             sampler_expr=state,
@@ -18420,10 +18430,10 @@ def test_direct_texture_op_nodes_emit_advanced_mojo_resource_helpers_without_ast
         "(tex, state, uv, offset, offset, offset, offset)"
     )
     assert compare_proj_grad_offset_call.startswith(
-        "_crossgl_texture_compare_proj_grad_offset_sampler_Texture2DShadow_Sampler"
+        "_crossgl_texture_compare_proj_grad_offset_sampler3_depth_Texture2DShadow_Sampler"
     )
     assert compare_proj_grad_offset_call.endswith(
-        "(shadow, state, uv, depth, ddx, ddy, offset)"
+        "(shadow, state, wideUv, depth, ddx, ddy, offset)"
     )
     assert query_lod_call.startswith(
         "_crossgl_texture_query_lod_sampler_Texture2DArray_Sampler"
@@ -18528,7 +18538,7 @@ def test_direct_texture_op_nodes_emit_advanced_mojo_resource_helpers_without_ast
     )
     assert any(
         name.startswith(
-            "_crossgl_texture_compare_proj_grad_offset_sampler_Texture2DShadow_Sampler"
+            "_crossgl_texture_compare_proj_grad_offset_sampler3_depth_Texture2DShadow_Sampler"
         )
         for name in helper_names
     )
@@ -22061,7 +22071,7 @@ def test_duplicate_sensitive_image_constructors_emit_single_evaluation_helpers()
     vector_helper = "_crossgl_construct_f32_4_vf324_01_vf322_01"
     matrix_helper = "_crossgl_construct_matrix_f32_c2_r2_2_vf324_01_vf322_01"
     diagonal_helper = "_crossgl_matrix_diagonal_f32_c2_r2"
-    atomic_helper = "_crossgl_image_atomic_add_UImage2D_SIMD_DType_int32_2_UInt32"
+    atomic_helper = "_crossgl_image_atomic_add_UImage2DUInt_SIMD_DType_int32_2_UInt32"
     atomic_one = f"{atomic_helper}(counters, coord(), 1)"
     atomic_two = f"{atomic_helper}(counters, coord(), 2)"
 
@@ -22091,10 +22101,10 @@ def test_duplicate_sensitive_image_constructors_compile_with_mojo(tmp_path):
     )
     generated_code += """
 def main():
-    print(packImageVec())
-    print(packImageMatrix().c0)
-    print(splatAtomic())
-    print(diagonalAtomic().c0)
+    print(packImageVec(Image2DFloat4()))
+    print(packImageMatrix(Image2DFloat4()).c0)
+    print(splatAtomic(UImage2DUInt()))
+    print(diagonalAtomic(UImage2DUInt()).c0)
 """
 
     source_path = tmp_path / "duplicate_sensitive_image_constructors.mojo"
@@ -22600,7 +22610,8 @@ def test_function_style_struct_constructors_preserve_assignment_target_contexts(
     pair_pointer = "UnsafePointer[SIMD[DType.float32, 2], MutAnyOrigin]"
     assert (
         f"def useBoxes(mode: Int32, choose: Bool, pairs: {pair_pointer}, "
-        f"consumed: {pair_pointer}, raw: UnsafePointer[UInt32, MutAnyOrigin]) -> None:"
+        f"consumed: {pair_pointer}, raw: UnsafePointer[UInt32, MutAnyOrigin], "
+        "image: Image2DFloat2) -> None:"
     ) in generated_code
     assert "var __cgl_match_value_0: SIMD[DType.float32, 2]" in generated_code
     assert (
@@ -22646,7 +22657,7 @@ def test_function_style_struct_assignment_contexts_compile_with_mojo(tmp_path):
 def main():
     var pairs = alloc[SIMD[DType.float32, 2]](2).unsafe_origin_cast[MutAnyOrigin]()
     var raw = alloc[UInt32](4).unsafe_origin_cast[MutAnyOrigin]()
-    useBoxes(0, True, pairs, pairs, raw)
+    useBoxes(0, True, pairs, pairs, raw, Image2DFloat2())
 """
 
     source_path = tmp_path / "function_style_struct_assignment_contexts.mojo"
@@ -22837,7 +22848,8 @@ def test_braced_struct_constructors_preserve_assignment_target_contexts():
     pair_pointer = "UnsafePointer[SIMD[DType.float32, 2], MutAnyOrigin]"
     assert (
         f"def useBracedBoxes(mode: Int32, choose: Bool, pairs: {pair_pointer}, "
-        f"consumed: {pair_pointer}, raw: UnsafePointer[UInt32, MutAnyOrigin]) -> None:"
+        f"consumed: {pair_pointer}, raw: UnsafePointer[UInt32, MutAnyOrigin], "
+        "image: Image2DFloat2) -> None:"
     ) in generated_code
     assert "var __cgl_match_value_0: SIMD[DType.float32, 2]" in generated_code
     assert (
@@ -22887,7 +22899,7 @@ def test_braced_struct_assignment_contexts_compile_with_mojo(tmp_path):
 def main():
     var pairs = alloc[SIMD[DType.float32, 2]](2).unsafe_origin_cast[MutAnyOrigin]()
     var raw = alloc[UInt32](4).unsafe_origin_cast[MutAnyOrigin]()
-    useBracedBoxes(0, True, pairs, pairs, raw)
+    useBracedBoxes(0, True, pairs, pairs, raw, Image2DFloat2())
 """
 
     source_path = tmp_path / "braced_struct_assignment_contexts.mojo"
@@ -25458,6 +25470,257 @@ def test_switch_statement_lowers_to_mojo_condition_chain():
     assert "break" not in generated_code
 
 
+def _switch_chain(generated_code, first_line, length):
+    lines = [line.strip() for line in generated_code.splitlines() if line.strip()]
+    start = lines.index(first_line)
+    return lines[start : start + length]
+
+
+def test_switch_shares_grouped_labels_and_falls_through_in_mojo():
+    code = """
+    shader TestShader {
+        compute {
+            void main() {
+                int x = 1;
+                int y = 0;
+                switch (x) {
+                    case 0:
+                    case 1:
+                        y = 1;
+                        break;
+                    case 2:
+                        y = 2;
+                    case 3:
+                        y += 3;
+                        break;
+                    default:
+                        y = 4;
+                }
+            }
+        }
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    assert _switch_chain(generated_code, "if x == 0 or x == 1:", 9) == [
+        "if x == 0 or x == 1:",
+        "y = 1",
+        "elif x == 2:",
+        "y = 2",
+        "y += 3",
+        "elif x == 3:",
+        "y += 3",
+        "else:",
+        "y = 4",
+    ]
+
+
+def test_switch_default_label_before_a_case_falls_through_in_mojo():
+    code = """
+    shader TestShader {
+        compute {
+            void main() {
+                int x = 1;
+                int y = 0;
+                switch (x) {
+                    case 1:
+                        y = 1;
+                    default:
+                        y += 10;
+                    case 2:
+                        y += 100;
+                        break;
+                }
+            }
+        }
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    assert _switch_chain(generated_code, "if x == 1:", 9) == [
+        "if x == 1:",
+        "y = 1",
+        "y += 10",
+        "y += 100",
+        "elif x == 2:",
+        "y += 100",
+        "else:",
+        "y += 10",
+        "y += 100",
+    ]
+
+
+def test_switch_with_only_a_default_label_runs_its_body_in_mojo():
+    code = """
+    shader TestShader {
+        compute {
+            void main() {
+                int x = 1;
+                int y = 0;
+                switch (x) {
+                    default:
+                        y = 4;
+                }
+            }
+        }
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    assert _switch_chain(generated_code, "if True:", 2) == ["if True:", "y = 4"]
+    assert "else:" not in generated_code
+
+
+def _run_mojo_function(source, name, *arguments):
+    """Translate ``source`` and call its function ``name``.
+
+    A function of scalars, branches and loops is valid Python once ``var`` is dropped, and ``break`` and
+    ``continue`` mean the same there, so no Mojo compiler is needed.
+    """
+    generated_code = generate_code(parse_code(tokenize_code(source)))
+    functions = generated_code[generated_code.index("def ") :].replace("var ", "")
+    namespace = {"Int32": int, "Bool": bool}
+    exec(functions, namespace)
+    return namespace[name](*arguments)
+
+
+def test_break_nested_in_a_switch_case_leaves_the_switch_in_mojo():
+    code = """
+    int f(int x, int c) {
+        int y = 0;
+        for (int i = 0; i < 3; i++) {
+            switch (x) {
+                case 0:
+                    if (c > i) { break; }
+                    y += 1;
+                case 1:
+                    { if (c == 5) { y += 10; break; } }
+                    y += 100;
+                    break;
+                default:
+                    y += 1000;
+            }
+            y += 10000;
+        }
+        return y;
+    }
+    """
+    assert _run_mojo_function(code, "f", 0, 1) == 30202
+    assert _run_mojo_function(code, "f", 0, 5) == 30000
+    assert _run_mojo_function(code, "f", 1, 5) == 30030
+    assert _run_mojo_function(code, "f", 1, 0) == 30300
+    assert _run_mojo_function(code, "f", 2, 0) == 33000
+
+
+def test_break_nested_in_a_switch_case_without_a_loop_in_mojo():
+    code = """
+    int f(int x, int c) {
+        int y = 0;
+        switch (x) {
+            case 0:
+                if (c > 0) { break; }
+                y = 5;
+                break;
+            default:
+                y = 7;
+        }
+        return y;
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    assert _switch_chain(generated_code, "while True:", 8) == [
+        "while True:",
+        "if x == 0:",
+        "if (c > 0):",
+        "break",
+        "y = 5",
+        "else:",
+        "y = 7",
+        "break",
+    ]
+
+
+def test_break_that_ends_a_braced_switch_case_needs_no_loop_in_mojo():
+    code = """
+    int f(int x) {
+        int y = 0;
+        switch (x) {
+            case 0: { y = 1; break; }
+            case 1: y = 2; break; y = 3;
+            default: { y = 4; { break; } }
+        }
+        return y;
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    assert "break" not in generated_code
+    assert "while" not in generated_code
+    assert [_run_mojo_function(code, "f", x) for x in range(3)] == [1, 2, 4]
+
+
+def test_loops_and_switches_in_a_switch_case_keep_their_breaks_in_mojo():
+    code = """
+    int f(int x, int c) {
+        int y = 0;
+        switch (x) {
+            case 0:
+                for (int i = 0; i < 5; i++) {
+                    if (i == c) { break; }
+                    y += 1;
+                }
+                switch (c) {
+                    case 2: { if (y == 2) { break; } y += 10; break; }
+                    default: y += 100;
+                }
+                if (c == 3) { break; }
+                y += 1000;
+                break;
+            default:
+                y = 7;
+        }
+        return y;
+    }
+    """
+    assert _run_mojo_function(code, "f", 0, 2) == 1002
+    assert _run_mojo_function(code, "f", 0, 3) == 103
+    assert _run_mojo_function(code, "f", 0, 4) == 1104
+    assert _run_mojo_function(code, "f", 1, 0) == 7
+
+
+@pytest.mark.parametrize(
+    "loop",
+    [
+        "for (int i = 0; i < 4; i++) { %s }",
+        "int i = -1; while (i < 3) { i++; %s }",
+        "int i = -1; do { i++; %s } while (i < 3);",
+    ],
+    ids=["for", "while", "do-while"],
+)
+def test_continue_in_a_switch_with_a_nested_break_reaches_the_loop_in_mojo(loop):
+    body = """
+    switch (x) {
+        case 0:
+            if (i == 0) { break; }
+            switch (i) {
+                case 1: { if (y > 0) { continue; } break; }
+                default: if (i == 3) { break; } y += 1;
+            }
+            y += 10;
+            break;
+        default:
+            continue;
+    }
+    y += 100;
+    """
+    code = "int f(int x) { int y = 0; " + loop % body + " return y; }"
+
+    # i == 0 adds 100, i == 1 continues, i == 2 adds 111 and i == 3 adds 110.
+    assert _run_mojo_function(code, "f", 0) == 321
+    assert _run_mojo_function(code, "f", 1) == 0
+
+
 def test_match_statement_lowers_to_mojo_condition_chain():
     code = """
     shader main {
@@ -25635,16 +25898,19 @@ def test_mojo_multisample_storage_image_load_store_in_compute():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Image2DMS:" in generated_code
-    assert "struct UImage2DMS:" in generated_code
-    assert "struct IImage2DMSArray:" in generated_code
+    assert "comptime Image2DMS = CrossGLTexture[" in generated_code
+    assert "comptime UImage2DMS = CrossGLTexture[" in generated_code
+    assert "comptime IImage2DMSArray = CrossGLTexture[" in generated_code
     assert "image_load(msColor, pixel, sampleIdx)" in generated_code
     assert "image_store(msColor, pixel, sampleIdx, color)" in generated_code
     assert "image_load(msCounter, pixel, sampleIdx)" in generated_code
-    assert "image_store(msCounter, pixel, sampleIdx, count)" in generated_code
+    assert (
+        "image_store(msCounter, pixel, sampleIdx, SIMD[DType.uint32, 4](count))"
+        in generated_code
+    )
     assert "image_load(msSignedLayers, layerPixel, sampleIdx)" in generated_code
     assert (
-        "image_store(msSignedLayers, layerPixel, sampleIdx, signedVal)"
+        "image_store(msSignedLayers, layerPixel, sampleIdx, SIMD[DType.int32, 4](signedVal))"
         in generated_code
     )
     assert (
@@ -25679,7 +25945,7 @@ def test_mojo_image_atomics_in_compute_shader():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct UImage2D:" in generated_code
+    assert "comptime UImage2D = CrossGLTexture[" in generated_code
     assert "_crossgl_image_atomic_add_UImage2D" in generated_code
     assert "_crossgl_image_atomic_max_UImage2D" in generated_code
     assert "_crossgl_image_atomic_min_UImage2D" in generated_code
@@ -25712,10 +25978,10 @@ def test_mojo_image_atomic_uint_constructor_value_infers_unsigned_type():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct UImage2D:" in generated_code
+    assert "comptime UImage2D = CrossGLTexture[" in generated_code
     assert (
         "def _crossgl_image_atomic_add_UImage2D_SIMD_DType_int32_2_UInt32"
-        "(arg0: UImage2D, arg1: SIMD[DType.int32, 2], arg2: UInt32)"
+        "(image: UImage2D, coord: SIMD[DType.int32, 2], value: UInt32)"
         " -> UInt32:" in generated_code
     )
     assert (
@@ -25758,25 +26024,23 @@ def test_mojo_explicit_scalar_image_format_atomics_remain_scalar():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct IImage2DInt4:" in generated_code
-    assert "struct UImage2DUInt4:" in generated_code
+    assert "comptime IImage2D = CrossGLTexture[" in generated_code
+    assert "comptime UImage2D = CrossGLTexture[" in generated_code
     assert (
-        "def _crossgl_image_atomic_add_IImage2DInt4_SIMD_DType_int32_2_Int32"
-        "(arg0: IImage2DInt4, arg1: SIMD[DType.int32, 2], arg2: Int32)"
+        "def _crossgl_image_atomic_add_IImage2D_SIMD_DType_int32_2_Int32"
+        "(image: IImage2D, coord: SIMD[DType.int32, 2], value: Int32)"
         " -> Int32:" in generated_code
     )
     assert (
-        "def _crossgl_image_atomic_add_UImage2DUInt4_SIMD_DType_int32_2_UInt32"
-        "(arg0: UImage2DUInt4, arg1: SIMD[DType.int32, 2], arg2: UInt32)"
+        "def _crossgl_image_atomic_add_UImage2D_SIMD_DType_int32_2_UInt32"
+        "(image: UImage2D, coord: SIMD[DType.int32, 2], value: UInt32)"
         " -> UInt32:" in generated_code
     )
-    assert "var signedOld: Int32 = _crossgl_image_atomic_add_IImage2DInt4" in (
+    assert "var signedOld: Int32 = _crossgl_image_atomic_add_IImage2D" in (
         generated_code
     )
-    assert (
-        "var unsignedOld: UInt32 = UInt32(_crossgl_image_atomic_add_UImage2DUInt4" in (
-            generated_code
-        )
+    assert "var unsignedOld: UInt32 = _crossgl_image_atomic_add_UImage2D" in (
+        generated_code
     )
     assert "imageAtomicAdd" not in generated_code
     assert "imageAtomicExchange" not in generated_code
@@ -25808,16 +26072,22 @@ def test_mojo_storage_image_load_store_operations():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Image2D:" in generated_code
-    assert "struct IImage2D:" in generated_code
-    assert "struct UImage2D:" in generated_code
-    assert "struct Image3D:" in generated_code
+    assert "comptime Image2D = CrossGLTexture[" in generated_code
+    assert "comptime IImage2D = CrossGLTexture[" in generated_code
+    assert "comptime UImage2D = CrossGLTexture[" in generated_code
+    assert "comptime Image3D = CrossGLTexture[" in generated_code
     assert "image_load(colorImage, pixel)" in generated_code
     assert "image_store(colorImage, pixel, color)" in generated_code
     assert "image_load(signedImage, pixel)" in generated_code
-    assert "image_store(signedImage, pixel, signedVal)" in generated_code
+    assert (
+        "image_store(signedImage, pixel, SIMD[DType.int32, 4](signedVal))"
+        in generated_code
+    )
     assert "image_load(counterImage, pixel)" in generated_code
-    assert "image_store(counterImage, pixel, counterVal)" in generated_code
+    assert (
+        "image_store(counterImage, pixel, SIMD[DType.uint32, 4](counterVal))"
+        in generated_code
+    )
     assert "image_load(volumeImage, voxel)" in generated_code
     assert "image_store(volumeImage, voxel, volumeColor)" in generated_code
     assert (
@@ -25825,11 +26095,11 @@ def test_mojo_storage_image_load_store_operations():
         in generated_code
     )
     assert (
-        "def image_load(image: IImage2D, coord: SIMD[DType.int32, 2]) -> Int32:"
+        "def image_load(image: IImage2D, coord: SIMD[DType.int32, 2]) -> SIMD[DType.int32, 4]:"
         in generated_code
     )
     assert (
-        "def image_load(image: UImage2D, coord: SIMD[DType.int32, 2]) -> UInt32:"
+        "def image_load(image: UImage2D, coord: SIMD[DType.int32, 2]) -> SIMD[DType.uint32, 4]:"
         in generated_code
     )
     assert (
@@ -25866,9 +26136,9 @@ def test_mojo_advanced_texture_gather_operations():
     assert "_crossgl_texture_gather_TextureCubeArray" in generated_code
     assert "_crossgl_texture_gather_offset_Texture2D" in generated_code
     assert "_crossgl_texture_gather_compare_Texture2DShadow" in generated_code
-    assert "struct Texture2D:" in generated_code
-    assert "struct TextureCubeArray:" in generated_code
-    assert "struct Texture2DShadow:" in generated_code
+    assert "comptime Texture2D = CrossGLTexture[" in generated_code
+    assert "comptime TextureCubeArray = CrossGLTexture[" in generated_code
+    assert "comptime Texture2DShadow = CrossGLTexture[" in generated_code
     assert "textureGather(" not in generated_code
     assert "textureGatherOffset(" not in generated_code
     assert "textureGatherCompare(" not in generated_code
@@ -25894,8 +26164,8 @@ def test_mojo_multisample_texture_operations():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Texture2DMS:" in generated_code
-    assert "struct Texture2DMSArray:" in generated_code
+    assert "comptime Texture2DMS = CrossGLTexture[" in generated_code
+    assert "comptime Texture2DMSArray = CrossGLTexture[" in generated_code
     assert "texel_fetch(tex, pixel, sampleIdx)" in generated_code
     assert "texel_fetch(tex, pixelLayer, sampleIdx)" in generated_code
     assert "texture_samples(tex)" in generated_code
@@ -25965,9 +26235,9 @@ def test_mojo_texel_fetch_operations():
         "def texel_fetch_offset(tex: Texture2DArray, coord: SIMD[DType.int32, 4], "
         "lod: Int32, offset: SIMD[DType.int32, 2])" in generated_code
     )
-    assert "struct Texture2D:" in generated_code
-    assert "struct Texture1D:" in generated_code
-    assert "struct Texture2DArray:" in generated_code
+    assert "comptime Texture2D = CrossGLTexture[" in generated_code
+    assert "comptime Texture1D = CrossGLTexture[" in generated_code
+    assert "comptime Texture2DArray = CrossGLTexture[" in generated_code
     assert "texelFetch" not in generated_code
     assert "texelFetchOffset" not in generated_code
 
@@ -26134,17 +26404,24 @@ def test_mojo_texture_and_image_query_helpers_compile_with_mojo(tmp_path):
     generated_code = generate_code(parse_code(tokenize_code(code)))
     generated_code += """
 def main():
+    # A texture made without arguments has no texels, mip levels or samples.
+    var levels = Texture2D()
+    levels.levels = 3
+    var counters = UImage2DMS()
+    counters.samples = 4
+    var colors = Image2DMS()
+    colors.samples = 8
     print(getStripWidth(Texture1D(), 0))
     print(getMapSize(Texture2D(), 0))
     print(getLayerSize(Texture2DArray(), 0))
     print(getVolumeSize(Texture3D(), 0))
     print(getCubeSize(TextureCube(), 0))
-    print(getLevelCount(Texture2D()))
+    print(getLevelCount(levels))
     print(getImgSize(Image2D()))
     print(getSignedVolumeSize(IImage3D()))
     print(getCounterLayerSize(UImage2DArray()))
-    print(getCounterSamples(UImage2DMS()))
-    print(getColorSamples(Image2DMS()))
+    print(getCounterSamples(counters))
+    print(getColorSamples(colors))
 """
 
     source_path = tmp_path / "texture_and_image_query_helpers.mojo"
@@ -26159,7 +26436,9 @@ def main():
     assert result.returncode == 0, result.stderr
     assert "[0, 0]" in result.stdout
     assert "[0, 0, 0, 0]" in result.stdout
-    assert result.stdout.count("1\n") >= 3
+    lines = result.stdout.splitlines()
+    assert lines[5] == "3"
+    assert lines[-2:] == ["4", "8"]
 
 
 def test_mojo_imports():
@@ -26303,9 +26582,9 @@ def test_mojo_storage_image_load_on_1d_and_array_types():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Image1D:" in generated_code
-    assert "struct IImage1DArray:" in generated_code
-    assert "struct UImage2DArray:" in generated_code
+    assert "comptime Image1D = CrossGLTexture[" in generated_code
+    assert "comptime IImage1DArray = CrossGLTexture[" in generated_code
+    assert "comptime UImage2DArray = CrossGLTexture[" in generated_code
     assert "image_load(rowImage, coord1d)" in generated_code
     assert "image_load(signedRows, coord1dArr)" in generated_code
     assert "image_load(counterLayers, coordArr)" in generated_code
@@ -26314,11 +26593,11 @@ def test_mojo_storage_image_load_on_1d_and_array_types():
         in generated_code
     )
     assert (
-        "def image_load(image: IImage1DArray, coord: SIMD[DType.int32, 2]) -> Int32:"
+        "def image_load(image: IImage1DArray, coord: SIMD[DType.int32, 2]) -> SIMD[DType.int32, 4]:"
         in generated_code
     )
     assert (
-        "def image_load(image: UImage2DArray, coord: SIMD[DType.int32, 4]) -> UInt32:"
+        "def image_load(image: UImage2DArray, coord: SIMD[DType.int32, 4]) -> SIMD[DType.uint32, 4]:"
         in generated_code
     )
     assert "imageLoad" not in generated_code
@@ -26348,22 +26627,28 @@ def test_mojo_storage_image_store_on_various_formats():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Image1D:" in generated_code
-    assert "struct IImage2D:" in generated_code
-    assert "struct UImage3D:" in generated_code
+    assert "comptime Image1D = CrossGLTexture[" in generated_code
+    assert "comptime IImage2D = CrossGLTexture[" in generated_code
+    assert "comptime UImage3D = CrossGLTexture[" in generated_code
     assert "image_store(rowImage, x, color)" in generated_code
-    assert "image_store(signedImage, pixel, signedVal)" in generated_code
-    assert "image_store(volumeCounters, voxel, counter)" in generated_code
+    assert (
+        "image_store(signedImage, pixel, SIMD[DType.int32, 4](signedVal))"
+        in generated_code
+    )
+    assert (
+        "image_store(volumeCounters, voxel, SIMD[DType.uint32, 4](counter))"
+        in generated_code
+    )
     assert (
         "def image_store(image: Image1D, coord: Int32, value: SIMD[DType.float32, 4]):"
         in generated_code
     )
     assert (
-        "def image_store(image: IImage2D, coord: SIMD[DType.int32, 2], value: Int32):"
+        "def image_store(image: IImage2D, coord: SIMD[DType.int32, 2], value: SIMD[DType.int32, 4]):"
         in generated_code
     )
     assert (
-        "def image_store(image: UImage3D, coord: SIMD[DType.int32, 4], value: UInt32):"
+        "def image_store(image: UImage3D, coord: SIMD[DType.int32, 4], value: SIMD[DType.uint32, 4]):"
         in generated_code
     )
     assert "imageStore" not in generated_code
@@ -26388,24 +26673,24 @@ def test_mojo_explicit_scalar_storage_image_formats_use_vector_contexts():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct IImage2DInt4:" in generated_code
-    assert "struct UImage2DUInt4:" in generated_code
-    assert "var labels: IImage2DInt4 = IImage2DInt4()" in generated_code
-    assert "var counters: UImage2DUInt4 = UImage2DUInt4()" in generated_code
+    assert "comptime IImage2D = CrossGLTexture[" in generated_code
+    assert "comptime UImage2D = CrossGLTexture[" in generated_code
+    assert "labels: IImage2D" in generated_code
+    assert "counters: UImage2D" in generated_code
     assert (
-        "def image_load(image: IImage2DInt4, coord: SIMD[DType.int32, 2]) -> "
+        "def image_load(image: IImage2D, coord: SIMD[DType.int32, 2]) -> "
         "SIMD[DType.int32, 4]:" in generated_code
     )
     assert (
-        "def image_store(image: IImage2DInt4, coord: SIMD[DType.int32, 2], "
+        "def image_store(image: IImage2D, coord: SIMD[DType.int32, 2], "
         "value: SIMD[DType.int32, 4]):" in generated_code
     )
     assert (
-        "def image_load(image: UImage2DUInt4, coord: SIMD[DType.int32, 2]) -> "
+        "def image_load(image: UImage2D, coord: SIMD[DType.int32, 2]) -> "
         "SIMD[DType.uint32, 4]:" in generated_code
     )
     assert (
-        "def image_store(image: UImage2DUInt4, coord: SIMD[DType.int32, 2], "
+        "def image_store(image: UImage2D, coord: SIMD[DType.int32, 2], "
         "value: SIMD[DType.uint32, 4]):" in generated_code
     )
     assert "var label: SIMD[DType.int32, 4] = image_load(labels, pixel)" in (
@@ -26443,8 +26728,8 @@ def test_mojo_image_atomic_add_min_max_emit_helpers():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct UImage2D:" in generated_code
-    assert "struct IImage2D:" in generated_code
+    assert "comptime UImage2D = CrossGLTexture[" in generated_code
+    assert "comptime IImage2D = CrossGLTexture[" in generated_code
     assert "_crossgl_image_atomic_add_UImage2D" in generated_code
     assert "_crossgl_image_atomic_min_UImage2D" in generated_code
     assert "_crossgl_image_atomic_max_UImage2D" in generated_code
@@ -26478,8 +26763,8 @@ def test_mojo_image_atomic_exchange_and_comp_swap_emit_helpers():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct UImage2D:" in generated_code
-    assert "struct IImage2D:" in generated_code
+    assert "comptime UImage2D = CrossGLTexture[" in generated_code
+    assert "comptime IImage2D = CrossGLTexture[" in generated_code
     assert "_crossgl_image_atomic_exchange_UImage2D" in generated_code
     assert "_crossgl_image_atomic_comp_swap_UImage2D" in generated_code
     assert "_crossgl_image_atomic_exchange_IImage2D" in generated_code
@@ -26508,18 +26793,21 @@ def test_mojo_storage_image_combined_load_store_and_atomics():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct UImage2D:" in generated_code
+    assert "comptime UImage2D = CrossGLTexture[" in generated_code
     assert "image_load(counterImage, pixel)" in generated_code
-    assert "image_store(counterImage, pixel, exchanged)" in generated_code
+    assert (
+        "image_store(counterImage, pixel, SIMD[DType.uint32, 4](exchanged))"
+        in generated_code
+    )
     assert "_crossgl_image_atomic_add_UImage2D" in generated_code
     assert "_crossgl_image_atomic_max_UImage2D" in generated_code
     assert "_crossgl_image_atomic_exchange_UImage2D" in generated_code
     assert (
-        "def image_load(image: UImage2D, coord: SIMD[DType.int32, 2]) -> UInt32:"
+        "def image_load(image: UImage2D, coord: SIMD[DType.int32, 2]) -> SIMD[DType.uint32, 4]:"
         in generated_code
     )
     assert (
-        "def image_store(image: UImage2D, coord: SIMD[DType.int32, 2], value: UInt32):"
+        "def image_store(image: UImage2D, coord: SIMD[DType.int32, 2], value: SIMD[DType.uint32, 4]):"
         in generated_code
     )
     assert "imageLoad" not in generated_code
@@ -26625,7 +26913,7 @@ def test_multisample_texture_fetch_with_sample_index_for_mojo_codegen():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Texture2DMS:" in generated_code
+    assert "comptime Texture2DMS = CrossGLTexture[" in generated_code
     assert "texel_fetch(msTexture, pixel, sampleIdx)" in generated_code
     assert (
         "def texel_fetch(tex: Texture2DMS, coord: SIMD[DType.int32, 2], "
@@ -26740,13 +27028,10 @@ def test_mojo_cube_array_texture_operations():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct TextureCubeArray:" in generated_code
-    assert "struct TextureCubeArrayShadow:" in generated_code
-    assert "var cubeArrayMap: TextureCubeArray = TextureCubeArray()" in generated_code
-    assert (
-        "var cubeArrayShadow: TextureCubeArrayShadow = TextureCubeArrayShadow()"
-        in generated_code
-    )
+    assert "comptime TextureCubeArray = CrossGLTexture[" in generated_code
+    assert "comptime TextureCubeArrayShadow = CrossGLTexture[" in generated_code
+    assert "name=cubeArrayMap kind=texture " in generated_code
+    assert "name=cubeArrayShadow kind=texture " in generated_code
     assert "_crossgl_texture_gather_TextureCubeArray" in generated_code
     assert "_crossgl_texture_compare_TextureCubeArrayShadow" in generated_code
     assert "texture_size(tex, lod)" in generated_code
@@ -26928,11 +27213,11 @@ def test_texture2d_sampler2d_resource_declarations_produce_mojo_types():
     """
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct Texture2D:" in generated_code
-    assert "struct TextureCube:" in generated_code
-    assert "var diffuseMap: Texture2D" in generated_code
-    assert "var normalMap: Texture2D" in generated_code
-    assert "var envMap: TextureCube" in generated_code
+    assert "comptime Texture2D = CrossGLTexture[" in generated_code
+    assert "comptime TextureCube = CrossGLTexture[" in generated_code
+    assert "name=diffuseMap kind=texture " in generated_code
+    assert "name=normalMap kind=texture " in generated_code
+    assert "name=envMap kind=texture " in generated_code
     assert "sample(diffuseMap, uv)" in generated_code
     assert "def sample(tex: Texture2D" in generated_code
 

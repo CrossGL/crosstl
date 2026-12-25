@@ -4,12 +4,16 @@ A CrossGL value type is a :class:`~..semantics.hub_types.HubType` (a scalar or v
 floating-point or boolean kind); aggregates are structures, fixed-size arrays and the pointers that buffers, out
 parameters and workgroup arrays become. :class:`CLType` holds either. OpenCL C 3.0 (section 6.3) has every CrossGL
 scalar (``bool``, ``char``/``uchar``, ``short``/``ushort``, ``int``/``uint``, ``long``/``ulong``, ``half``,
-``float``, ``double``) and vectors of 2, 3 and 4 numeric lanes, but no vectors of ``bool`` (a vector comparison
-gives ``-1`` or ``0`` integer lanes, section 6.5.6) and no matrices, so those are refused.
+``float``, ``double``) and vectors of 2, 3 and 4 numeric lanes, but no vectors of ``bool`` and no matrices. A
+``bvec`` is an ``int`` vector whose lanes are ``-1`` for true and ``0`` for false, which is what OpenCL C's own vector
+comparisons give (section 6.5.6) and what ``any``, ``all`` and ``select`` read (section 6.15.6); :func:`lane` and
+``opencl_builtins.convert`` turn its lanes into ``bool`` values and back. A matrix is refused.
 """
 
 from __future__ import annotations
 
+import operator
+import re
 from dataclasses import dataclass, replace
 
 from .. import ast as A
@@ -26,6 +30,7 @@ __all__ = [
     "value",
     "scalar_name",
     "spell",
+    "lane",
     "declaration",
     "convert_type",
     "literal_int",
@@ -47,6 +52,21 @@ _SCALAR_NAMES = {
 }
 
 
+# Integer constant expressions of array lengths, enumerators and case labels. C division truncates.
+_FOLDED = {
+    "+": operator.add,
+    "-": operator.sub,
+    "*": operator.mul,
+    "/": lambda a, b: abs(a) // b * (1 if a >= 0 else -1),
+    "%": lambda a, b: abs(a) % b * (1 if a >= 0 else -1),
+    "<<": operator.lshift,
+    ">>": operator.rshift,
+    "&": operator.and_,
+    "|": operator.or_,
+    "^": operator.xor,
+}
+
+
 @dataclass(frozen=True)
 class CLType:
     """An OpenCL C type: ``kind`` is ``void``, ``value``, ``struct``, ``array`` or ``pointer``.
@@ -54,7 +74,11 @@ class CLType:
     ``value`` is the scalar or vector of a ``value`` type; ``name`` is a structure's name; ``element`` is the element
     of an array or the pointee of a pointer; ``size`` is an array's length (``None`` when it is runtime-sized); and
     ``space`` is a pointer's address space (``__global``, ``__local``, ``__constant`` or ``""``, the generic space
-    of a pointer to a private variable). ``const`` marks a pointer to read-only data.
+    of a pointer to a private variable). ``const`` marks a pointer to read-only data. An ``image`` has its dimensions
+    as ``name``, what a read gives as ``value`` and its access as ``space``, and is ``combined`` with a sampler when it is a
+    GLSL ``sampler2D``. A ``matrix`` has ``size`` columns
+    of the vector type ``element``. A structure member may be ``packed`` or ``stored`` as another type, and an array's
+    elements 16 bytes apart (``slots``, or ``flat`` as one array of scalars): see :mod:`.opencl_layouts`.
     """
 
     kind: str
@@ -64,6 +88,11 @@ class CLType:
     size: int | None = None
     space: str | None = None
     const: bool = False
+    packed: bool = False
+    slots: bool = False
+    flat: bool = False
+    stored: CLType | None = None
+    combined: bool = False
 
     @property
     def is_value(self) -> bool:
@@ -110,6 +139,41 @@ def value(kind: str, bits: int, lanes: int = 1) -> CLType:
 BOOL = value("b", 1)
 INT = value("i", 32)
 UINT = value("u", 32)
+SAMPLER = CLType("sampler")
+# CrossGL's texture and image types: the kind of the lanes a read gives, the declaration and the dimensions.
+_IMAGE_NAME = re.compile(
+    r"([iu]?)(texture|sampler|image)(1D|2D|3D|1DArray|2DArray|Buffer)"
+)
+_IMAGE_DIMENSIONS = {
+    "1D": "1d",
+    "2D": "2d",
+    "3D": "3d",
+    "1DArray": "1d_array",
+    "2DArray": "2d_array",
+    "Buffer": "1d_buffer",
+}
+
+
+def image_type(name: str):
+    """The type a texture, storage image or sampler name such as ``utexture2D`` or ``sampler2D`` denotes, or None.
+
+    A storage image has no access until the program's uses give it one.
+    """
+    if name in ("sampler", "SamplerState"):
+        return SAMPLER
+    match = _IMAGE_NAME.fullmatch(name)
+    if match is None:
+        return None
+    kind, form, dimensions = match.groups()
+    return CLType(
+        "image",
+        value=HubType(kind or "f", 32, 4),
+        name=_IMAGE_DIMENSIONS[dimensions],
+        space=None if form == "image" else "__read_only",
+        combined=form == "sampler" and dimensions != "Buffer",
+    )
+
+
 FLOAT = value("f", 32)
 
 
@@ -127,19 +191,24 @@ def spell(t: CLType) -> str:
         return "void"
     if t.kind == "struct":
         return t.name
+    if t.kind == "matrix":
+        return f"cgl_{scalar_name(t.element)}{t.size}x{t.element.lanes}"
+    if t.kind == "value" and t.packed:
+        return f"cgl_packed_{scalar_name(t)}{t.value.lanes}"
     if t.kind == "value":
-        name = scalar_name(t)
         if t.value.lanes == 1:
-            return name
-        if t.value.kind == "b":
-            refuse(
-                f"type: bvec{t.value.lanes}: OpenCL C has no vectors of bool (a vector comparison gives integer "
-                "lanes, OpenCL C 3.0 section 6.5.6)"
-            )
-        return f"{name}{t.value.lanes}"
+            return scalar_name(t)
+        return f"{'int' if t.is_bool else scalar_name(t)}{t.value.lanes}"
     if t.kind == "pointer":
         return _pointer_prefix(t) + "*"
     refuse("type: an array type has no OpenCL C spelling outside a declaration")
+
+
+def lane(text: str, component: str, t: CLType):
+    """The text and type of one lane of the vector ``text``; ``component`` is ``x`` or ``s0``."""
+    if t.is_bool:
+        return f"({text}.{component} != 0)", BOOL
+    return f"{text}.{component}", t.scalar()
 
 
 def _pointer_prefix(t: CLType) -> str:
@@ -157,6 +226,15 @@ def _pointer_prefix(t: CLType) -> str:
 
 def declaration(t: CLType, name: str) -> str:
     """The declarator of ``name`` with type ``t``: ``float a[3]``, ``__global float* p`` or ``float4 v``."""
+    if t.kind == "array" and t.element.kind in ("image", "sampler"):
+        if t.size is None:
+            refuse(f"image: the array of textures '{name}' has no length")
+        return ", ".join(declaration(t.element, f"{name}_{k}") for k in range(t.size))
+    if t.kind == "sampler":
+        return f"sampler_t {name}"
+    if t.kind == "image":
+        text = f"{t.space} image{t.name}_t {name}"
+        return f"{text}, sampler_t {name}_sampler" if t.combined else text
     suffix = ""
     while t.kind == "array":
         if t.size is None:
@@ -184,6 +262,18 @@ def literal_int(node, constants) -> int | None:
             return None
     if isinstance(node, A.IdentifierNode) and node.name in constants:
         return literal_int(constants[node.name], constants)
+    if isinstance(node, A.UnaryOpNode) and node.operator in ("-", "+"):
+        operand = literal_int(node.operand, constants)
+        if operand is not None:
+            return -operand if node.operator == "-" else operand
+    if isinstance(node, A.BinaryOpNode) and node.operator in _FOLDED:
+        left = literal_int(node.left, constants)
+        right = literal_int(node.right, constants)
+        if left is None or right is None:
+            return None
+        if node.operator in ("/", "%", "<<", ">>") and right <= 0:
+            return None
+        return _FOLDED[node.operator](left, right)
     return None
 
 
@@ -206,13 +296,26 @@ def convert_type(node, structs, constants) -> CLType:
     if isinstance(node, A.PointerType):
         element = convert_type(node.pointee_type, structs, constants)
         return CLType("pointer", element=element, space="", const=not node.is_mutable)
+    if isinstance(node, A.NamedType) and node.name == "ptr" and node.generic_args:
+        element = convert_type(node.generic_args[-1], structs, constants)
+        return CLType("pointer", element=element, space="")
     if isinstance(node, A.MatrixType):
-        refuse(f"type: {_type_text(node)}: OpenCL C has no matrix types")
+        element = convert_type(node.element_type, structs, constants)
+        if not (element.is_scalar and element.is_float):
+            refuse(f"type: {_type_text(node)} is not a floating-point matrix")
+        return CLType(
+            "matrix", element=element.with_lanes(int(node.rows)), size=int(node.cols)
+        )
     name = getattr(node, "name", None)
     if isinstance(node, (A.NamedType, A.PrimitiveType)) and name in structs:
+        if isinstance(structs[name], CLType):
+            return structs[name]  # an enumeration's underlying type
         if getattr(node, "generic_args", None):
             refuse(f"type: the generic structure {name} has no OpenCL C spelling")
         return CLType("struct", name=name)
+    image = image_type(str(name)) if name else None
+    if image is not None:
+        return image
     hub = type_from_node(node)
     if hub is not None:
         if hub.lanes not in (1, 2, 3, 4):

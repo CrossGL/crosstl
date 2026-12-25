@@ -93,6 +93,10 @@ or repository. Frontends must prove that a source fragment uses this mapping;
 the ``metal_thread_elements`` identity and a 32-by-2 element count alone do not
 select it.
 
+A matrix whose fragment fields are all ``unspecified`` and whose elements are
+only reached through whole-matrix operations needs no mapping. Targets without
+subgroup matrices get it as a structure of its elements.
+
 Declaration nodes
 -----------------
 
@@ -100,6 +104,17 @@ Structs, enum variants, functions, parameters, variables, constants, generic
 parameters, and attributes each have dedicated node classes. Code generators
 use these nodes to preserve semantics such as bindings, qualifiers, generic
 arguments, and stage annotations.
+
+A ``StructMemberNode`` with a ``bit_width`` is a bit-field, written as in C++:
+``uint low : 5;``, or ``uint : 3;`` for bits without a name. A width that is
+not a number needs parentheses, ``uint low : (WIDTH);``. Bit-fields fill a
+word of their type from its lowest bit, a field that does not fit starts the
+next word, and ``uint : 0;`` ends a word early. The ``bit_fields`` rule pass
+replaces them with the words and rewrites each access as shifts and masks, so
+every target stores the bytes and computes the values that DXC and slangc do.
+It refuses runs that compilers lay out differently and uses that have no such
+form, for example the value of ``p.low++``, with
+``project.translate.bit-field-unsupported``.
 
 A ``StructNode`` keeps the member functions a CrossGL structure declares in
 ``methods``. An instance method names its receiver's members and the

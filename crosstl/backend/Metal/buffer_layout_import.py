@@ -27,10 +27,14 @@ source spelling and compares it with the HLSL structured, std430 and natural MSL
 * any other packed element (an array of packed vectors that is not a struct member) is refused, because no
   CrossGL buffer layout reproduces it.
 
-A ``constant T&`` stage-entry parameter whose ``T`` holds packed vector members that move the members after them
-is marked ``metal`` by :meth:`MetalBufferLayoutImport.metal_constant_reference_layout`: std140 and HLSL constant
-packing have no packed vector, so the other targets bind it as a constant buffer in MSL's layout. Other constant
-references keep the target's constant-buffer layout, which the project reflection reports to the host.
+A ``constant T&`` stage-entry parameter whose ``T`` has a member at another byte under std140 or HLSL constant
+packing than under MSL is marked ``metal`` by :meth:`MetalBufferLayoutImport.metal_constant_reference_layout`, so the
+other targets bind it as a constant buffer in MSL's layout. A ``float`` after a ``float3`` is at byte 16 in MSL and at
+12 in both of them, and neither has a packed vector. Other constant references are laid out alike everywhere. A
+project translation marks only the packed ones, since its reflection reports the target's own layout to the host.
+Where only a structure of CUDA or HIP places a member elsewhere, such as a ``float3`` after a ``float2`` or a
+``float3x3``, the parameter is marked ``@host_layout(metal)`` instead, which the other targets drop
+(:mod:`crosstl.translator.semantics.constant_reference_buffers`).
 
 A struct member stored as a packed vector keeps that storage: :meth:`MetalBufferLayoutImport.metal_packed_member`
 finds the members CrossGL spells ``@ packed vec3`` (see :mod:`crosstl.translator.codegen.buffer_member_layout`), so
@@ -58,7 +62,10 @@ _VECTOR = re.compile(rf"^{_NAMESPACE}([a-z_]+?)([234])$")
 _GENERIC_VECTOR = re.compile(
     r"^(?:metal::)?vec\s*<\s*([A-Za-z_:][A-Za-z0-9_:]*)\s*,\s*([234])\s*>$"
 )
-_ARRAY = re.compile(r"^(?:metal::)?array\s*<\s*(.+)\s*,\s*([^,<>]+?)\s*>$")
+_POINTEE_QUALIFIER = re.compile(r"\b(?:device|constant|const|volatile)\b\s*")
+_ARRAY = re.compile(
+    r"^(?:(?:::\s*)?metal\s*::\s*)?array\s*<\s*(.+)\s*,\s*([^,<>]+?)\s*>$"
+)
 
 
 class _Unknown(Exception):
@@ -91,9 +98,11 @@ def _round(value, alignment):
 
 def _vector(size, lanes, packed, rules):
     offsets = tuple(size * lane for lane in range(lanes))
-    if rules == "hlsl" or lanes == 1 or packed and rules == "metal":
+    if rules in ("hlsl", "cbuffer") or lanes == 1 or packed and rules == "metal":
         return size * lanes, size, offsets
-    if rules == "metal":
+    if rules == "cuda" and lanes == 3:
+        return size * lanes, size, offsets
+    if rules in ("metal", "cuda"):
         extent = size * (4 if lanes == 3 else lanes)
         return extent, extent, offsets
     return size * lanes, size * (2 if lanes == 2 else 4), offsets
@@ -102,8 +111,11 @@ def _vector(size, lanes, packed, rules):
 def _place(node, rules):
     """``(size, alignment, offsets)`` of ``node`` under ``rules``; ``offsets`` lists every scalar component.
 
-    Matrices are columns of ``lanes`` rows, the column-major storage CrossGL gives every target.
+    Matrices are columns of ``lanes`` rows, the column-major storage CrossGL gives every target. ``std140`` and
+    ``cbuffer`` (HLSL constant packing) start every matrix, array element and struct at a multiple of 16 bytes. The
+    size of such a value under ``cbuffer`` leaves out the padding at its end, which the next member may use.
     """
+    registers = 16 if rules in ("std140", "cbuffer") else 1
     size = 4 if node.scalar == "bool" and rules != "metal" else node.size
     if node.form == "scalar":
         return size, size, (0,)
@@ -111,9 +123,10 @@ def _place(node, rules):
         return _vector(size, node.lanes, node.packed, rules)
     if node.form == "matrix":
         column, alignment, offsets = _vector(size, node.lanes, False, rules)
+        alignment = _round(alignment, registers)
         stride = _round(column, alignment)
         return (
-            stride * node.columns,
+            stride * node.columns - (stride - column if rules == "cbuffer" else 0),
             alignment,
             tuple(
                 index * stride + offset
@@ -123,24 +136,30 @@ def _place(node, rules):
         )
     if node.form == "array":
         element_size, alignment, element_offsets = _place(node.element, rules)
+        alignment = _round(alignment, registers)
         stride = _round(element_size, alignment)
         offsets = tuple(
             index * stride + offset
             for index in range(node.count)
             for offset in element_offsets
         )
-        return stride * node.count, alignment, offsets
+        padding = stride - element_size if rules == "cbuffer" else 0
+        return stride * node.count - padding, alignment, offsets
     if node.form == "struct":
         offset, alignment, offsets = 0, 1, []
         for member in node.members:
             member_size, member_alignment, member_offsets = _place(member, rules)
             offset = _round(offset, member_alignment)
+            if rules == "cbuffer" and offset % 16 + member_size > 16:
+                offset = _round(offset, 16)  # a vector does not straddle a register
             offsets.extend(offset + inner for inner in member_offsets)
             offset += member_size
             alignment = max(alignment, member_alignment)
         if rules == "metal":
             alignment = max(alignment, node.alignment)
-        return _round(offset, alignment), alignment, tuple(offsets)
+        alignment = _round(alignment, registers)
+        size = offset if rules == "cbuffer" else _round(offset, alignment)
+        return size, alignment, tuple(offsets)
     raise _Unknown(node.form)
 
 
@@ -191,20 +210,21 @@ def _walk(node):
 class MetalBufferLayoutImport:
     """Mixin for :class:`MetalToCrossGLConverter`: the ``@buffer_layout`` a Metal buffer element needs."""
 
-    def metal_buffer_element_layout(self, element_type, context):
+    def metal_buffer_element_layout(self, element_type, context, refuse=None):
         """``"hlsl_structured"``, ``"metal"`` or ``None`` for ``element_type``; records a refusal when no layout
         fits."""
+        refuse = refuse or self.refuse_import
         try:
             node = self.metal_layout_type(str(element_type), ())
         except _UnfoldedAlignment as error:
-            self.refuse_import(
+            refuse(
                 f"{context}: the alignas alignment of struct {error} in element type {element_type} is not a "
                 "constant power of two, so its Metal layout cannot be determined"
             )
             return None
         except _Unknown:
             if "packed_" in str(element_type):
-                self.refuse_import(
+                refuse(
                     f"{context}: the layout of the packed element type {element_type} cannot be determined"
                 )
             return None
@@ -225,19 +245,20 @@ class MetalBufferLayoutImport:
             return HLSL_STRUCTURED
         if metal == _layout(_crossgl(node), "metal"):
             return METAL
-        self.refuse_import(
+        refuse(
             f"{context}: the Metal layout of {element_type} matches neither the HLSL structured-buffer layout nor "
             "the natural MSL layout of its CrossGL type, whose packed vectors are struct members"
         )
         return None
 
     def metal_constant_reference_layout(self, parameter, context):
-        """``"metal"`` for a ``constant T&`` stage-entry parameter whose ``T`` holds packed vector members that move
-        other members, else ``None``.
+        """``"metal"`` for a ``constant T&`` stage-entry parameter whose struct ``T`` has a member that std140 or HLSL
+        constant packing puts at another byte than MSL, else ``None``.
 
-        The other targets bind a constant reference as a std140 block or an HLSL constant buffer and report that
-        layout to the host, which then writes the members where the target reads them. Neither rule set has a
-        packed vector, so a ``T`` whose packed members move the members after them keeps its MSL layout instead.
+        The other targets bind a constant reference as a std140 block or an HLSL constant buffer. The host wrote one
+        ``T`` in MSL's layout, so only the member offsets count, not the padding after the last member. A project
+        reports the target's layout to the host instead (``keep_target_constant_layouts``), and there only packed
+        members need the mark.
         """
         qualifiers = set(self.effective_declaration_qualifiers(parameter))
         if "constant" not in qualifiers:
@@ -254,10 +275,14 @@ class MetalBufferLayoutImport:
                     f"{context}: the layout of the packed constant type {raw[:-1].strip()} cannot be determined"
                 )
             return None
-        if node.form != "struct" or not any(part.packed for part in _walk(node)):
+        if node.form != "struct":
             return None
         metal = _layout(node, "metal")
-        if metal == _layout(_plain(node), "metal"):
+        # Neither rule set has a packed vector, so packed members that move other members always need the mark.
+        if metal == _layout(_plain(node), "metal") and (
+            self.keep_target_constant_layouts
+            or metal[1] == _layout(node, "std140")[1] == _layout(node, "cbuffer")[1]
+        ):
             return None
         if metal == _layout(_crossgl(node), "metal"):
             return METAL
@@ -266,6 +291,49 @@ class MetalBufferLayoutImport:
             "or arrays of them, which CrossGL cannot mark packed"
         )
         return None
+
+    def metal_reference_moves_in_cuda(self, parameter):
+        """Whether CUDA places a member of the ``T`` of a ``constant T&`` stage-entry parameter elsewhere than MSL.
+
+        Three-component vectors and the columns of such matrices are aligned to their component there. A project
+        reports that layout to the host.
+        """
+        qualifiers = set(self.effective_declaration_qualifiers(parameter))
+        if "constant" not in qualifiers or self.keep_target_constant_layouts:
+            return False
+        raw = str(self.resolve_type_alias(getattr(parameter, "vtype", None)) or "")
+        raw = raw.strip()
+        if raw.count("&") != 1 or not raw.endswith("&") or "*" in raw:
+            return False
+        try:
+            node = self.metal_layout_type(raw[:-1].strip(), ())
+        except _Unknown:
+            return False
+        return (
+            node.form == "struct"
+            and _layout(node, "metal")[1] != _layout(node, "cuda")[1]
+        )
+
+    def metal_device_reference_layout(self, parameter, context):
+        """The layout of a ``device T&`` stage-entry parameter, the one ``T`` of a buffer, or ``None``.
+
+        It is the layout of the buffer ``device T*`` (:meth:`metal_buffer_element_layout`). A scalar or a vector is at
+        byte 0 in every layout and needs no mark.
+        """
+        if "device" not in self.effective_declaration_qualifiers(parameter):
+            return None
+        raw = str(self.resolve_type_alias(getattr(parameter, "vtype", None)) or "")
+        raw = raw.strip()
+        if raw.count("&") != 1 or not raw.endswith("&") or "*" in raw:
+            return None
+        element = str(self.resolve_type_alias(raw[:-1].strip()))
+        try:
+            form = self.metal_layout_type(element, ()).form
+        except (_Unknown, _UnfoldedAlignment):
+            form = None
+        if form in ("scalar", "vector"):
+            return None
+        return self.metal_buffer_element_layout(element, context)
 
     def metal_packed_member(self, member):
         """Whether a struct member is stored as an MSL packed vector (``packed_float3``) or a one-dimensional array
@@ -300,6 +368,50 @@ class MetalBufferLayoutImport:
             return None
         element = self.pointer_element_type(raw)
         return self.resolve_type_alias(element) if element else None
+
+    def metal_pointer_member_layout(self, member):
+        """The ``@buffer_layout`` of the buffer that a ``device`` or ``constant`` pointer or reference member names.
+
+        Such a member makes its struct an argument buffer. Targets that hold no pointer in a buffer bind what it
+        points to as a buffer of its own, whose elements are where the Metal host wrote them. An element that no
+        layout describes has no mark, since Metal output needs none. A reference names the first element, so only
+        a structure or an array needs the mark.
+        """
+        text = str(self.resolve_type_alias(getattr(member, "vtype", None)) or "")
+        if text.count("&") == 1 and "*" not in text:
+            return self.metal_reference_member_layout(member, text)
+        if "*" not in text:
+            return None
+        array = _ARRAY.match(text.strip())
+        while array is not None:
+            text = str(self.resolve_type_alias(array.group(1).strip()) or "")
+            array = _ARRAY.match(text.strip())
+        qualifiers = {*self.effective_declaration_qualifiers(member), *text.split()}
+        if not qualifiers & {"device", "constant"} or text.count("*") != 1:
+            return None
+        element = self.pointer_element_type(_POINTEE_QUALIFIER.sub("", text))
+        if not element:
+            return None
+        return self.metal_buffer_element_layout(
+            self.resolve_type_alias(element),
+            f"pointer member {member.name}",
+            refuse=lambda reason: None,
+        )
+
+    def metal_reference_member_layout(self, member, text):
+        qualifiers = {*self.effective_declaration_qualifiers(member), *text.split()}
+        element = _POINTEE_QUALIFIER.sub("", text.replace("&", "")).strip()
+        element = str(self.resolve_type_alias(element) or "")
+        if not element or not qualifiers & {"device", "constant"}:
+            return None
+        try:
+            if self.metal_layout_type(element, ()).form in ("scalar", "vector"):
+                return None
+        except (_Unknown, _UnfoldedAlignment):
+            return None
+        return self.metal_buffer_element_layout(
+            element, f"reference member {member.name}", refuse=lambda reason: None
+        )
 
     def metal_layout_type(self, type_text, resolving):
         text = self.resolve_type_alias(type_text.strip())
@@ -367,7 +479,6 @@ class MetalBufferLayoutImport:
             struct is None
             or name in resolving
             or name in self.ambiguous_struct_names
-            or getattr(struct, "aggregate_kind", None) == "union"
             or any(
                 getattr(struct, attribute, None)
                 for attribute in (
@@ -381,6 +492,8 @@ class MetalBufferLayoutImport:
             )
         ):
             raise _Unknown(text)
+        if getattr(struct, "aggregate_kind", None) == "union":
+            return self.metal_layout_union(name)
         alignment = self.metal_alignment_specifier_value(
             getattr(struct, "alignas", None)
         )
@@ -404,7 +517,10 @@ class MetalBufferLayoutImport:
                 or any(mark in member_type + suffix for mark in "*&")
             ):
                 raise _Unknown(member_type)
-            node = self.metal_layout_type(member_type, (*resolving, name))
+            node = self.metal_layout_type(
+                str(self.metal_nested_member_type(name, member_type)),
+                (*resolving, name),
+            )
             for extent in reversed(getattr(member, "array_sizes", None) or []):
                 node = _Type(
                     "array", element=node, count=self.metal_layout_extent(extent)
@@ -413,3 +529,16 @@ class MetalBufferLayoutImport:
         if not members:
             raise _Unknown(text)
         return _Type("struct", members=tuple(members), alignment=alignment)
+
+    def metal_layout_union(self, name):
+        """A union as the 32-bit words the other targets store it in: one word, or a vector of two or four.
+
+        MSL sizes and aligns such a vector to its bytes, as it does a union whose size is its alignment. No other
+        union has a word form (:mod:`crosstl.translator.codegen.union_layout`).
+        """
+        layout = self.metal_concrete_type_layout(name)
+        if layout is None or layout[0] not in (4, 8, 16) or layout[0] != layout[1]:
+            raise _Unknown(name)
+        if layout[0] == 4:
+            return _Type("scalar", scalar="uint", size=4)
+        return _Type("vector", scalar="uint", size=4, lanes=layout[0] // 4)

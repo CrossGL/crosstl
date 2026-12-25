@@ -13,6 +13,7 @@ from ..array_designators import (
 )
 from ..comparison_samplers import collect_comparison_sampler_ids
 from ..constant_constructor_folding import constant_initialization
+from ..imageblocks import pixel_format_annotation, refuse_pixel_data_value
 from ..MetalAst import (
     AssignmentNode,
     AttributeNode,
@@ -27,6 +28,7 @@ from ..MetalAst import (
 from ..MetalLexer import MetalLexer
 from ..MetalParser import MetalParser
 from ..preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+from ..scoped_enumerators import scoped_enumerator_values
 from ..scoped_member_types import refuse_undeclared_scoped_member_type
 from .support import (
     MetalScalarAliasResolutionError,
@@ -92,6 +94,9 @@ class MetalDeclarationMixin:
         self.global_sampler_names = set()
         self.user_function_names = set()
         self.user_function_overloads_by_name = {}
+        self.runtime_names_by_function = {}
+        self.converts_classes = False
+        self.deduced_conversion_text = {}
         self.out_of_line_call_operator_replacements = {}
         self.suppressed_out_of_line_call_operator_ids = set()
         self.identifier_maps = [{}]
@@ -121,6 +126,7 @@ class MetalDeclarationMixin:
         self.local_struct_type_aliases = {}
         self.local_integral_constant_bindings = {}
         self.global_integral_constant_bindings = {}
+        self.scoped_enumerator_constants = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
         self.local_aggregate_reserved_names = set()
@@ -218,6 +224,9 @@ class MetalDeclarationMixin:
             for identity in dict.fromkeys(identities):
                 values[identity] = value
         self.global_integral_constant_bindings = values
+        self.scoped_enumerator_constants = scoped_enumerator_values(
+            getattr(ast, "enums", None), values
+        )
 
     def visible_global_integral_constant_bindings(self):
         """Return global constexpr values not hidden by a lexical declaration."""
@@ -241,7 +250,11 @@ class MetalDeclarationMixin:
             return None
         return evaluate_literal_int_expression(
             node,
-            self.visible_global_integral_constant_bindings(),
+            {
+                **self.visible_global_integral_constant_bindings(),
+                "true": 1,
+                "false": 0,
+            },
         )
 
     def effective_metal_variable_type(self, var):
@@ -290,7 +303,11 @@ class MetalDeclarationMixin:
         extent = self.substitute_template_value_text(size).strip()
         if self.is_scoped_identifier(extent.lstrip(":")):
             extent = extent.lstrip(":")
-            return self.sanitize_identifier(extent)
+            # CrossGL has no namespaces, so the value of a constant stands for its qualified name.
+            value = (
+                self.evaluate_concrete_array_extent(extent) if "::" in extent else None
+            )
+            return self.sanitize_identifier(extent) if value is None else str(value)
         return extent
 
     def use_name_array_suffix(self, mapped_type, var):
@@ -772,6 +789,10 @@ class MetalDeclarationMixin:
         declaration = self.format_decl(
             member, include_semantic=True, semantic_context=semantic_context
         )
+        declaration += pixel_format_annotation(self, member)
+        layout = self.metal_pointer_member_layout(member)
+        if layout is not None:
+            declaration = f"@buffer_layout({layout}) {declaration}"
         qualifiers = {
             str(qualifier).lower()
             for qualifier in getattr(member, "qualifiers", []) or []
@@ -879,6 +900,7 @@ class MetalDeclarationMixin:
         )
 
     def format_parameter_decl(self, var, index, semantic_context=None):
+        refuse_pixel_data_value(self, var, "parameter")
         # An empty declaration drops the parameter, so only None falls through.
         for stage_parameter_declaration in (
             self.metal_mesh_parameter_declaration,

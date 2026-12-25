@@ -14,7 +14,6 @@ import pytest
 import crosstl
 from crosstl.translator import ast as A
 from crosstl.translator import parse
-from crosstl.translator.codegen.GLSL_codegen import OpenGLStructConstructionError
 from crosstl.translator.semantics.hub_types import call_name
 from crosstl.translator.semantics.struct_scalar_splats import (
     expand_struct_scalar_splats,
@@ -243,7 +242,7 @@ def test_non_zero_cast_sets_every_hlsl_member(tmp_path):
 
     assert "output.Pos = float4(1, 1, 1, 1);" in hlsl
     assert "output.Normal = float3(1, 1, 1);" in hlsl
-    assert "output.Id = int(1);" in hlsl
+    assert "output.Id = 1;" in hlsl
     _validate_hlsl(tmp_path, hlsl, "vs_6_0", "VSMain")
 
 
@@ -287,26 +286,23 @@ def test_flattened_output_declaration_and_assignment_store_each_member(tmp_path)
 
 
 @pytest.mark.parametrize(
-    "body, reason",
+    "body",
     [
-        (
-            "VSOutput o = VSOutput(vec4(p, 1.0), p.xy);"
-            " o = VSOutput(vec4(o.UV, 0.0, 1.0), o.Pos.xy); return o;",
-            "flattened-stage-output-self-reference",
-        ),
-        (
-            "VSOutput o = make(p); return o;",
-            "flattened-stage-output-value",
-        ),
+        "VSOutput o = VSOutput(vec4(p, 1.0), p.xy);"
+        " o = VSOutput(vec4(o.UV, 0.0, 1.0), o.Pos.xy); return o;",
+        "VSOutput o = make(p); return o;",
+        "VSOutput a = VSOutput(vec4(p, 1.0), p.xy); VSOutput b; b.Pos = a.Pos;"
+        " b.UV = p.yz; return a;",
     ],
+    ids=["reads-itself", "call", "two-locals"],
 )
-def test_flattened_output_values_that_cannot_be_split_are_refused(
-    tmp_path, body, reason
-):
+def test_output_values_that_cannot_be_split_stay_structures(tmp_path, body):
     source = _stage_output_cgl(body).replace(
         "    vertex {",
         "    VSOutput make(vec3 q) { return VSOutput(vec4(q, 1.0), q.xy); }\n    vertex {",
     )
-    with pytest.raises(OpenGLStructConstructionError) as refused:
-        _cgl_to_glsl(tmp_path, source)
-    assert refused.value.reason == reason
+    code = _cgl_to_glsl(tmp_path, source)
+    main = _main_body(code)
+    assert re.search(r"VSOutput \w+ = (VSOutput|make)\(", main)
+    assert re.search(r"gl_Position = \w+\.Pos;", main)
+    _validate_glsl(code, "vert")

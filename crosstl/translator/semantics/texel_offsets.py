@@ -14,15 +14,22 @@ already determines them:
 
 - a local integer scalar or vector declared with a constant-expression initializer and never written afterwards
   (assigned, incremented, passed to a callee that may write it, or its address taken), or declared ``const``, holds
-  that constant: its reads in a texel lookup's offset are replaced by the constant;
+  that constant: its reads in a texel lookup's offset are replaced by the constant. So does an element at a constant
+  index of a local array declared and used that way;
 - a ``for`` loop whose induction variable reaches a non-constant offset of a lookup other than a gather is unrolled
   when the loop runs a constant number of times, at most :data:`MAX_TRIP_COUNT`: an integer induction variable with
   a constant start, compared with a constant bound (``<``, ``<=``, ``>``, ``>=``, ``!=``), stepped by ``++``, ``--``,
   ``+=`` or ``-=`` a constant, and neither written by the body nor left by a ``break`` or ``continue`` of the loop.
   Each iteration becomes a block declaring the induction variable ``const`` with that iteration's value, which is
-  what the loop computes. At most :data:`MAX_UNROLLED_ITERATIONS` iterations are unrolled per function.
+  what the loop computes. At most :data:`MAX_UNROLLED_ITERATIONS` iterations are unrolled per function;
+- a helper that makes an offset from a parameter is copied for each constant that its calls pass
+  (:mod:`.immediate_parameters`).
 
-Offsets that stay non-constant are left to the generators, which refuse them.
+WGSL also takes the offsets and components of gathers as const-expressions (WGSL section 17.7.6), so its gathers are
+treated like the other lookups.
+
+A texel fetch needs no constant: ``texelFetchOffset(t, p, lod, o)`` is ``texelFetch(t, p + o, lod)``. Other offsets
+that stay non-constant are refused, for WGSL here and for the other targets by their generators.
 """
 
 from __future__ import annotations
@@ -30,11 +37,13 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
+from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..validation import (
     OFFSET_DIMENSION_INTRINSIC_NAMES,
     texture_offset_argument_indices,
 )
 from .hub_types import call_name, is_pure_callee, type_from_name, type_from_node
+from .immediate_parameters import ImmediateHelpers
 from .rewrite import child_slots, clone, get_child, set_child
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
@@ -42,6 +51,7 @@ __all__ = [
     "MAX_TRIP_COUNT",
     "MAX_UNROLLED_ITERATIONS",
     "TARGETS",
+    "WGSLTextureOffsetUnsupportedError",
     "legalize_texel_offsets",
 ]
 
@@ -126,6 +136,19 @@ _TYPE_CONSTRUCTOR = re.compile(
 )
 
 
+class WGSLTextureOffsetUnsupportedError(TranslationDiagnostic):
+    """A texture lookup with an offset that only a running program knows, which no WGSL built-in performs."""
+
+    def __init__(self, call, function):
+        self.missing_capabilities = ("wgsl.variable-texture-offset",)
+        super().__init__(
+            f"WGSL target cannot lower {call}() in {function}: WGSL texture lookups take the offset as a "
+            "const-expression, and this one is not a constant",
+            target="wgsl",
+            code=f"{CODE_PREFIX}wgsl-texture-offset-unsupported",
+        )
+
+
 def legalize_texel_offsets(program, target) -> int:
     """Forward constant locals into texel offsets and unroll the loops that compute them; returns the rewrites."""
     if str(target or "").lower() not in TARGETS or not isinstance(
@@ -133,30 +156,92 @@ def legalize_texel_offsets(program, target) -> int:
     ):
         return 0
     writers = _writing_parameters(program)
-    rewrites = 0
-    for function, stage in _functions(program):
-        if getattr(function, "body", None) is None or not _has_offset_call(
-            function.body
+    operands = _ConstantOperands(target)
+    helpers = ImmediateHelpers(
+        program,
+        operands.positions,
+        lambda body: _written_names(body, writers),
+        _identifier_names,
+    )
+    relevant = operands.calls | helpers.names
+    rewrites, calls, varying = 0, set(), {}
+    # A helper that is only called with constants is dropped, so the functions that call it come first.
+    pending = list(_functions(program))
+    pending.sort(key=lambda entry: entry[0].name in helpers.names)
+    while pending:
+        function, stage = pending.pop(0)
+        if getattr(function, "body", None) is None or not _calls_one_of(
+            function.body, relevant
         ):
             continue
-        budget = MAX_UNROLLED_ITERATIONS
-        rejected = set()
-        while True:
-            finder = _OffsetWalker(program, writers, function, rejected)
-            finder.run(function, stage)
-            if finder.found is None:
-                break
-            entry, values = finder.found
-            if max(len(values), 1) > budget:
-                rejected.add(id(entry.loop))
-                continue
-            budget -= max(len(values), 1)
-            _unroll(entry, values)
-            rewrites += 1
-        forwarder = _OffsetWalker(program, writers, function, rejected, forward=True)
-        forwarder.run(function, stage)
-        rewrites += forwarder.forwarded
+        changed, walker = _legalize(
+            program, writers, helpers, operands, function, stage
+        )
+        rewrites += changed
+        calls |= {(id(function), callee) for callee in walker.kept_calls}
+        if walker.varying is not None:
+            varying[id(function)] = walker.varying, function.name
+        helpers.drop_unread_constants(function, _identifier_names)
+        pending[:0] = helpers.place_copies()
+    dropped = helpers.drop_replaced(calls)
+    helpers.record()
+    if operands.wgsl:
+        for function, (call, name) in varying.items():
+            if function not in dropped:
+                raise WGSLTextureOffsetUnsupportedError(call, name)
     return rewrites
+
+
+def _legalize(program, writers, helpers, operands, function, stage):
+    """Unroll the loops of ``function`` that compute offsets and forward the constants.
+
+    Returns the number of rewrites and the walker that forwarded them.
+    """
+    budget, rewrites = MAX_UNROLLED_ITERATIONS, 0
+    rejected = set()
+    while True:
+        finder = _OffsetWalker(program, writers, function, rejected, helpers, operands)
+        finder.run(function, stage)
+        if finder.found is None:
+            break
+        entry, values = finder.found
+        if max(len(values), 1) > budget:
+            rejected.add(id(entry.loop))
+            continue
+        budget -= max(len(values), 1)
+        _unroll(entry, values)
+        rewrites += 1
+    forwarder = _OffsetWalker(
+        program, writers, function, rejected, helpers, operands, forward=True
+    )
+    forwarder.run(function, stage)
+    return rewrites + forwarder.forwarded, forwarder
+
+
+class _ConstantOperands:
+    """The operands of texture lookups that a target takes as constants only."""
+
+    def __init__(self, target):
+        self.wgsl = str(target).lower() == "wgsl"
+        self.calls = OFFSET_CALLS | {"textureGather"} if self.wgsl else OFFSET_CALLS
+        # WGSL takes const-expressions for the offsets and components of gathers as well.
+        self.may_vary = frozenset() if self.wgsl else VARIABLE_OFFSET_CALLS
+
+    def positions(self, node):
+        """The arguments of the built-in call ``node`` that must be constants, by position alone."""
+        name, count = call_name(node), len(node.arguments or [])
+        if name == "textureGather" and self.wgsl:
+            return {count - 1} if count in (3, 4) else set()
+        if (
+            name not in OFFSET_CALLS
+            or name in self.may_vary
+            or name == "texelFetchOffset"
+        ):
+            return set()
+        return {
+            *texture_offset_argument_indices(name, False, count),
+            *texture_offset_argument_indices(name, True, count),
+        }
 
 
 def _functions(program):
@@ -172,15 +257,15 @@ def _functions(program):
             yield entry, stage
 
 
-def _has_offset_call(node):
+def _calls_one_of(node, names):
     if isinstance(node, list):
-        return any(_has_offset_call(item) for item in node)
+        return any(_calls_one_of(item, names) for item in node)
     if not isinstance(node, A.ASTNode):
         return False
-    if isinstance(node, A.FunctionCallNode) and call_name(node) in OFFSET_CALLS:
+    if isinstance(node, A.FunctionCallNode) and call_name(node) in names:
         return True
     return any(
-        _has_offset_call(get_child(node, field, key))
+        _calls_one_of(get_child(node, field, key), names)
         for field, key in child_slots(node)
     )
 
@@ -203,13 +288,14 @@ def _writing_parameters(program):
 
 
 class _Local:
-    """A local declaration in scope; ``value`` is the constant it holds, or ``None``."""
+    """A local declaration in scope; ``value`` is the constant it holds, or ``None``, and ``elements`` those of an array."""
 
-    __slots__ = ("declaration", "value")
+    __slots__ = ("declaration", "value", "elements")
 
-    def __init__(self, declaration, value):
+    def __init__(self, declaration, value, elements=()):
         self.declaration = declaration
         self.value = value
+        self.elements = elements
 
 
 class _Loop:
@@ -232,13 +318,20 @@ class _Found(Exception):
 class _OffsetWalker(ScopedWalker):
     """Walks one function with its declarations in scope, to find a loop to unroll or to forward constants."""
 
-    def __init__(self, program, writers, function, rejected, forward=False):
+    def __init__(
+        self, program, writers, function, rejected, helpers, operands, forward=False
+    ):
         super().__init__(program)
         self.writers = writers
+        self.helpers = helpers
+        self.operands = operands
         self.rejected = rejected
         self.forward = forward
         self.found = None
         self.forwarded = 0
+        self.function = function
+        self.kept_calls = set()
+        self.varying = None
         self.written = _written_names(function.body, writers)
         self.module = {}
         self.frames = [{}]
@@ -412,14 +505,30 @@ class _OffsetWalker(ScopedWalker):
             resolved, _ = self._resolve(node.initial_value)
             if _constant(resolved, self._is_module_constant):
                 value = resolved
-        self._bind(node.name, _Local(node, value))
+        self._bind(node.name, _Local(node, value, self._constant_elements(node)))
 
-    def _holds_constant(self, node):
+    def _constant_elements(self, node):
+        """The elements of a local array of constants, or an empty list."""
+        array = node.var_type
+        if not isinstance(array, A.ArrayType) or not self._holds_constant(
+            node, array.element_type
+        ):
+            return []
+        elements = []
+        for element in _array_elements(node.initial_value):
+            resolved, _ = self._resolve(element)
+            if not _constant(resolved, self._is_module_constant):
+                return []
+            elements.append(resolved)
+        return elements
+
+    def _holds_constant(self, node, declared=None):
+        declared = node.var_type if declared is None else declared
         if node.initial_value is None or isinstance(
-            node.var_type, (A.ArrayType, A.PointerType, A.ReferenceType)
+            declared, (A.ArrayType, A.PointerType, A.ReferenceType)
         ):
             return False
-        value_type = type_from_node(node.var_type)
+        value_type = type_from_node(declared)
         if value_type is None or value_type.kind not in ("i", "u"):
             return False
         qualifiers = {str(q).lower() for q in getattr(node, "qualifiers", None) or []}
@@ -434,25 +543,90 @@ class _OffsetWalker(ScopedWalker):
     # Calls ----------------------------------------------------------------------------------------------------
     def _call(self, node):
         name = call_name(node)
-        if name not in OFFSET_CALLS:
+        callee = None
+        if name in self.operands.calls:
+            indices = self._offset_indices(name, node.arguments or [])
+        elif name in self.helpers.names:
+            callee = self.helpers.callee(node, self.scope)
+            if callee is None:
+                self.kept_calls |= {
+                    id(function) for function, _owner in self.helpers.functions[name]
+                }
+                return
+            indices = sorted(self.helpers.positions[id(callee[0])])
+        else:
             return
-        arguments = node.arguments or []
-        for index in self._offset_indices(name, arguments):
-            resolved, changed = self._resolve(arguments[index])
+        constants = {}
+        for index in indices:
+            argument = node.arguments[index]
+            resolved, changed = self._resolve(argument)
             constant = _constant(resolved, self._is_module_constant)
-            if self.forward:
-                if changed and constant:
-                    folded = self._fold(resolved, self.scope.infer(arguments[index]))
-                    set_child(node, "arguments", index, folded or resolved)
-                    self.forwarded += 1
-            elif not constant and name not in VARIABLE_OFFSET_CALLS:
-                self._choose_loop(_identifier_names(resolved))
+            if not self.forward:
+                if not constant and name not in self.operands.may_vary:
+                    self._choose_loop(_identifier_names(resolved))
+            elif callee is not None:
+                if constant:
+                    self._keep_constant(constants, callee[0], index, resolved)
+            elif changed and constant:
+                folded = self._fold(resolved, self.scope.infer(argument))
+                set_child(node, "arguments", index, folded or resolved)
+                self.forwarded += 1
+            elif not constant and name == "texelFetchOffset":
+                self._move_coordinate(node)
+            elif not constant and self._is_vector(argument):
+                self.varying = name
+        if callee is not None:
+            called = callee[0]
+            if constants:
+                called = self.helpers.call_copy(node, callee, constants, self.function)
+            if called is callee[0]:
+                self.kept_calls.add(id(called))
+            else:
+                self.scope.functions[called.name] = called.return_type
+                self.forwarded += 1
+
+    def _is_vector(self, argument):
+        inferred = self.scope.infer(argument)
+        return inferred is not None and inferred.lanes > 1
+
+    def _keep_constant(self, constants, function, index, value):
+        """Add the constant ``value`` for the parameter ``index`` of the helper ``function`` to ``constants``."""
+        declared = type_from_node(parameter_type(function.parameters[index]))
+        lanes = _lanes(value, self._module_expression, declared.kind)
+        folded = self._fold(value, declared)
+        if folded is not None:
+            constants[index] = tuple(lanes), folded
+
+    def _move_coordinate(self, node):
+        """Write ``texelFetchOffset(t, p, lod, o)`` as ``texelFetch(t, p + o, lod)``."""
+        *others, coordinate, lod, offset = node.arguments
+        place, moved = self.scope.infer(coordinate), self.scope.infer(offset)
+        if place is None or moved is None or place.kind != "i" or moved.kind != "i":
+            return
+        if place.lanes == moved.lanes + 1:
+            # The layer of an array texture stays.
+            zero = A.LiteralNode(0, A.PrimitiveType("int"))
+            offset = A.FunctionCallNode(
+                A.IdentifierNode(f"ivec{place.lanes}"), [offset, zero]
+            )
+        elif place.lanes != moved.lanes:
+            return
+        node.function = A.IdentifierNode("texelFetch")
+        node.name = node.function
+        node.arguments = node.args = [
+            *others,
+            A.BinaryOpNode(coordinate, "+", offset),
+            lod,
+        ]
+        self.forwarded += 1
 
     def _offset_indices(self, name, arguments):
         count = len(arguments)
-        if name == "texelFetchOffset":
-            # ``texelFetchOffset(t, P, lod, offset)``, or ``(t, s, P, lod, offset)`` with a separate sampler.
-            indices = {count - 1} if count in (4, 5) else set()
+        if name in ("texelFetchOffset", "textureGather"):
+            # ``texelFetchOffset(t, P, lod, offset)``, or ``(t, s, P, lod, offset)`` with a separate sampler, and
+            # ``textureGather(t, P, component)``.
+            least = 4 if name == "texelFetchOffset" else 3
+            indices = {count - 1} if count in (least, least + 1) else set()
         else:
             indices = set(texture_offset_argument_indices(name, False, count))
             indices |= set(texture_offset_argument_indices(name, True, count))
@@ -487,6 +661,9 @@ class _OffsetWalker(ScopedWalker):
             return clone(expr), False
         if not isinstance(expr, A.ASTNode):
             return expr, False
+        element = self._element(expr)
+        if element is not None:
+            return clone(element), True
         duplicate = clone(expr)
         return duplicate, self._substitute(duplicate)
 
@@ -502,8 +679,27 @@ class _OffsetWalker(ScopedWalker):
                     set_child(node, field, key, clone(local.value))
                     changed = True
             elif isinstance(child, A.ASTNode):
-                changed = self._substitute(child) or changed
+                element = self._element(child)
+                if element is not None:
+                    set_child(node, field, key, clone(element))
+                    changed = True
+                else:
+                    changed = self._substitute(child) or changed
         return changed
+
+    def _element(self, expr):
+        """The constant that ``expr`` reads from a local array of constants, or ``None``."""
+        if not isinstance(expr, A.ArrayAccessNode) or not isinstance(
+            expr.array_expr, A.IdentifierNode
+        ):
+            return None
+        local = self._local(expr.array_expr.name)
+        if local is None or not local.elements:
+            return None
+        index = self._int_value(expr.index_expr)
+        if index is None or not 0 <= index < len(local.elements):
+            return None
+        return local.elements[index]
 
     def _fold(self, expr, value_type):
         """``expr`` as one ``ivecN``/``uvecN`` constructor of literals (or a literal), or ``None``.
@@ -593,6 +789,15 @@ class _OffsetWalker(ScopedWalker):
         ):
             return None
         return operator, bound
+
+
+def _array_elements(value):
+    """The elements an array initializer lists: ``{a, b}`` or ``ivec2[2](a, b)``."""
+    if isinstance(value, A.ArrayLiteralNode):
+        return value.elements
+    if isinstance(value, A.FunctionCallNode) and str(call_name(value)).endswith("]"):
+        return value.arguments or []
+    return []
 
 
 def _default_cases(node):

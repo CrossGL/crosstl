@@ -25,7 +25,6 @@ from ..dispatch_region_contract import (
     codegen_dispatch_region,
     with_dispatch_region_header,
 )
-from ..explicit_specializations import functions_by_called_name
 from ..immutable_storage import (
     checked_immutable_storage,
     codegen_immutable_storage_names,
@@ -36,10 +35,7 @@ from ..metadata_preconditions import (
     validate_codegen_metadata_preconditions,
     with_metadata_precondition_header,
 )
-from ..refusals import (
-    DirectXRefusal,
-    TranslatorArgumentError,
-)
+from ..refusals import DirectXRefusal, TranslatorArgumentError
 from ..semantics.declared_types import declared_type_names
 from ..semantics.narrowing_constructors import select_narrowing_constructor_components
 from .array_utils import evaluate_literal_int_expression
@@ -49,11 +45,9 @@ from .directx_values import (
     DirectXResourcePointerParameterError,
     DirectXSoftwareSubgroupError,
 )
+from .entry_selection import entry_function_names
 from .enum_utils import generic_type_parts
-from .fixed_sampler_contracts import (
-    fixed_sampler_records,
-    with_hlsl_fixed_samplers,
-)
+from .fixed_sampler_contracts import fixed_sampler_records, with_hlsl_fixed_samplers
 from .generic_pointer_spaces import (
     assign_generic_pointer_spaces,
     refuse_written_generic_pointers,
@@ -66,16 +60,10 @@ from .hlsl_entry_arguments import (
 from .hlsl_fragment_interlock import lower_hlsl_fragment_interlocks
 from .hlsl_intrinsic_functions import rename_hlsl_intrinsic_functions
 from .hlsl_keyword_names import legalize_hlsl_keyword_names
+from .hlsl_specialized_workgroup_size import name_specialized_workgroup_sizes
 from .hlsl_work_graph_nodes import pin_hlsl_node_names
-from .lane_symmetry import (
-    UNIFORM,
-    LaneSymmetryAnalysis,
-    SymmetryRules,
-)
-from .loop_induction import (
-    fixed_stride_loop_terminates,
-    geometric_loop_terminates,
-)
+from .lane_symmetry import UNIFORM, LaneSymmetryAnalysis, SymmetryRules
+from .loop_induction import fixed_stride_loop_terminates, geometric_loop_terminates
 from .pointer_reinterpret import scalar_storage_layout
 from .relational_builtins import lower_relational_builtins
 from .stage_utils import (
@@ -85,7 +73,10 @@ from .stage_utils import (
 )
 from .subgroup_control_flow import has_subgroup_early_exits
 from .workgroup_access_contracts import parse_workgroup_access_assertions
-from .workgroup_size_extents import fold_workgroup_size_extents
+from .workgroup_size_extents import (
+    fold_workgroup_size_constants,
+    fold_workgroup_size_extents,
+)
 from .written_function_names import (
     HLSL_CALLABLE_FUNCTION_NAMES,
     HLSL_PAYLOAD_ACCESS_QUALIFIER,
@@ -457,34 +448,12 @@ class DirectXProgramOptionMixin:
         return names
 
     def entry_reachable_function_names(self, ast, entry_function):
-        functions = list(getattr(ast, "functions", []) or [])
-        for _stage_type, stage in getattr(ast, "stages", {}).items():
-            functions.extend(getattr(stage, "local_functions", []) or [])
-        functions_by_name = functions_by_called_name(functions)
+        return entry_function_names(
+            ast, [entry_function], self.function_call_name, self.entry_code_nodes
+        )
 
-        reachable_names = set()
-        pending = [entry_function]
-        visited = set()
-        while pending:
-            function = pending.pop()
-            if id(function) in visited:
-                continue
-            visited.add(id(function))
-            for node in self.walk_ast(getattr(function, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
-                name = self.function_call_name(node)
-                if not name or name in reachable_names:
-                    continue
-                candidates = functions_by_name.get(name, ())
-                if not candidates:
-                    continue
-                reachable_names.add(name)
-                reachable_names.update(
-                    candidate.name for candidate in candidates if candidate.name
-                )
-                pending.extend(candidates)
-        return reachable_names
+    def entry_code_nodes(self, root):
+        return self.walk_ast(getattr(root, "body", root))
 
     def generate_stage(self, ast, shader_type):
         """Generate HLSL source for a single requested shader stage."""
@@ -635,6 +604,14 @@ class DirectXProgramOptionMixin:
         )
 
     def render_program(self, ast, target_stage=None):
+        ast = name_specialized_workgroup_sizes(
+            ast,
+            {
+                record["id"]: (record["name"], record["mapped_type"])
+                for record in self.collect_directx_specialization_constants(ast)
+            },
+        )
+        ast = fold_workgroup_size_constants(ast, "HLSL")
         ast = fold_workgroup_size_extents(ast, "HLSL", self.refuse_lowering)
         ast = assign_generic_pointer_spaces(ast, self.refuse_lowering)
         self.program_type_names = declared_type_names(ast)

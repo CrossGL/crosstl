@@ -22,6 +22,7 @@ from crosstl.translator.codegen.scalar_wrapper_views import (
 )
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
+from tests.test_translator.test_memory_views import _results
 from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_software_subgroup_product import _package
 
@@ -241,7 +242,9 @@ _RECORD_VIEWS = {
 
 @pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize("case", sorted(_RECORD_VIEWS))
-def test_non_wrapper_record_views_stay_refused(tmp_path, target, case):
+def test_record_views_are_native_metal_and_word_exchanges_elsewhere(
+    tmp_path, target, case
+):
     declaration, body = _RECORD_VIEWS[case]
     source = f"""#include <metal_stdlib>
 using namespace metal;
@@ -251,21 +254,22 @@ kernel void views(device uint* out [[buffer(0)]],
   {body}
 }}
 """
-    if target == "metal" and case == "whole_record":
-        # A one-scalar record view is native Metal, read whole or by member.
+    if target == "metal":
+        # Metal casts a pointer to any record it declares with the source's layout.
         generated = _translate(tmp_path, source, target)
-        assert "reinterpret_cast<device Plain*>(out_)" in generated
+        record = declaration.split()[1]
+        assert f"reinterpret_cast<device {record}*>(out_)" in generated
         if shutil.which(TOOLS[target]):
             _compile(generated, target, tmp_path)
         return
-    with pytest.raises(PointerReinterpretationError) as error:
-        _translate(tmp_path, source, target)
-    expected = (
-        "target-lowering-unavailable"
-        if target == "metal"
-        else "unsupported-scalar-layout"
-    )
-    assert error.value.reason == expected
+    words = [0x3F800000, 0x40000000, 0x40400000]
+    (after,) = _results(tmp_path, target, source, ".metal", [words])
+    expected = {
+        "two_members": [0x40000000, 0x40000000, 0x40400000],
+        "narrow_member": [0x3F803C00, 0x40000000, 0x40400000],
+        "whole_record": [0x3F800000, 0x3F800000, 0x40400000],
+    }
+    assert after == expected[case]
 
 
 def test_wrapper_view_used_as_whole_record_is_not_rewritten():
@@ -409,16 +413,12 @@ def test_wrapper_views_forwarded_to_helpers_translate(tmp_path, target):
         _compile(generated, target, tmp_path)
 
 
-def test_directx_refuses_word_views_passed_to_helpers(tmp_path):
-    # Helper resource parameters take their element type from the declaration
-    # until call sites solve the physical layout (#4025).
-    from crosstl.translator.codegen.directx_codegen import (
-        DirectXResourcePointerParameterError,
-    )
-
-    with pytest.raises(DirectXResourcePointerParameterError) as error:
-        _translate(tmp_path, _HELPER_SOURCE, "directx")
-    assert error.value.reason == "element-type-mismatch"
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+def test_helpers_add_floats_and_words_to_one_buffer(tmp_path, target):
+    words = [0] * 8
+    updates = struct.unpack("<2I", struct.pack("<2f", 1.5, -2.0))
+    after = _results(tmp_path, target, _HELPER_SOURCE, ".metal", [words, updates])
+    assert after[0] == [*updates, 0, 0, 0, 0, 1, 3]
 
 
 def _source_file(source):

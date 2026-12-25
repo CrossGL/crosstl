@@ -660,7 +660,9 @@ def test_wide_integer_switch_cases_share_a_lexical_scope():
             return a / v;
         }
     """)
-    assert "return uint64(a) / uint64(v);" in output
+    # The `uint v` of the first case hides the parameter in the second one too.
+    assert output.index("uint v_1;") < output.index("switch")
+    assert "return uint64(a) / uint64(v_1);" in output
     assert "return a / v;" in output
     parse_crossgl(output)
 
@@ -1246,7 +1248,7 @@ def test_codegen_skips_struct_member_using_declarations_from_dxc_cpp_style():
     """)
 
     assert "using Base::value" not in crossgl
-    assert "struct Derived {\n        float other;" in crossgl
+    assert "struct Derived {\n        float value;\n        float other;" in crossgl
     parse_crossgl(crossgl)
 
 
@@ -1749,7 +1751,7 @@ def test_metal_unifies_mixed_numeric_builtin_arguments():
     assert "__crossgl_integer_dot(int3(1, 2, 3), int3(4, 5, 6))" in metal
     assert "static inline T __crossgl_integer_dot(vec<T, N> a, vec<T, N> b)" in metal
     assert "((180.0) * 0.017453292519943295)" in metal
-    assert "((float(1)) * 57.29577951308232)" in metal
+    assert "((1.0) * 57.29577951308232)" in metal
     assert "radians(" not in metal
     assert "degrees(" not in metal
 
@@ -1870,9 +1872,9 @@ def test_codegen_bit_scan_intrinsics_from_microsoft_docs_reparse():
         }
     """)
 
-    assert "uint low = findLSB(value);" in crossgl
-    assert "uint high = findMSB(value);" in crossgl
-    assert "uint count = bitCount(value);" in crossgl
+    assert "uint low = uint(findLSB(value));" in crossgl
+    assert "uint high = uint(findMSB(value));" in crossgl
+    assert "uint count = uint(bitCount(value));" in crossgl
     assert "uint reversed = bitfieldReverse(value);" in crossgl
     assert "firstbitlow" not in crossgl
     assert "firstbithigh" not in crossgl
@@ -2489,7 +2491,7 @@ def test_codegen_dependent_scoped_template_call_from_dxc_udt_validation():
     output = generate_crossgl(hlsl)
 
     assert "Animal_LegType getLegs(Animal A)" in output
-    assert "return A.Legs + Leg<typename Animal::LegType>::zero();" in output
+    assert "return A.Legs + Leg<Animal::LegType>::zero();" in output
 
 
 def test_codegen_hitobject_array_byval_parameter_modifier_macro_from_dxc():
@@ -3503,6 +3505,57 @@ def test_codegen_block_scope_type_aliases_stay_typedefs():
     assert "real x = real(outp[id.x]);" in output
     assert "pair p = pair(x, 2.0);" in output
     parse_crossgl(output)
+
+
+def test_codegen_typedef_element_in_template_vector_and_matrix():
+    hlsl = textwrap.dedent("""
+        typedef float real;
+        typedef real real2;
+        RWStructuredBuffer<float> outp : register(u0);
+
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID) {
+            vector<real, 2> d = vector<real, 2>(outp[1], 2.0);
+            vector<real2, 3> v3 = vector<real2, 3>(outp[1], 2.0, 3.0);
+            matrix<real, 2, 2> m = matrix<real, 2, 2>(outp[1], 0.0, 0.0, 1.0);
+            real r = outp[2];
+            outp[0] = d.x + d.y + v3.z + r + m[0][0];
+        }
+    """)
+
+    output = generate_crossgl(hlsl)
+
+    assert "typedef float real;" in output
+    assert "typedef real real2;" in output
+    assert "vec2 d = vec2(outp[1], 2.0);" in output
+    assert "vec3 v3 = vec3(outp[1], 2.0, 3.0);" in output
+    assert "mat2 m = mat2(outp[1], 0.0, 0.0, 1.0);" in output
+    assert "None(" not in output
+    parse_crossgl(output)
+
+
+def test_codegen_unresolvable_template_vector_and_matrix_element_refused():
+    vector_hlsl = textwrap.dedent("""
+        void main() {
+            vector<UnknownScalar, 2> v = vector<UnknownScalar, 2>(1.0, 2.0);
+        }
+    """)
+    with pytest.raises(
+        DirectXImportRefused,
+        match=r"vector<UnknownScalar, 2> has no CrossGL vector type",
+    ):
+        generate_crossgl(vector_hlsl)
+
+    matrix_hlsl = textwrap.dedent("""
+        void main() {
+            matrix<UnknownScalar, 2, 2> m = matrix<UnknownScalar, 2, 2>(1.0, 0.0, 0.0, 1.0);
+        }
+    """)
+    with pytest.raises(
+        DirectXImportRefused,
+        match=r"matrix<UnknownScalar, 2, 2> has no CrossGL matrix type",
+    ):
+        generate_crossgl(matrix_hlsl)
 
 
 def test_codegen_block_scope_class_declarations_from_dxc_spec_reparse():
@@ -4689,7 +4742,7 @@ def test_codegen_texture_method_descriptors():
     ] == ["status output"]
     gather_cmp_red_offsets = converter.texture_method_descriptor("GatherCmpRed", 7)
     assert gather_cmp_red_offsets["fallback_expression"] == "vec4(0.0)"
-    assert "four-offset overload" in gather_cmp_red_offsets["diagnostic_reason"]
+    assert "2D textures only" in gather_cmp_red_offsets["diagnostic_reason"]
     # GatherCmpGreen is CrossGL's compare gather of component 1, its last operand.
     gather_cmp_green = converter.texture_method_descriptor("GatherCmpGreen", 4)
     assert gather_cmp_green["function"] == "textureGatherCompareOffset"
@@ -4708,13 +4761,9 @@ def test_codegen_texture_method_descriptors():
         converter.texture_method_descriptor("GatherBlue", 3)["function"]
         == "textureGatherOffset"
     )
-    assert (
-        converter.texture_method_descriptor("GatherBlue", 6)["function"]
-        == "textureGatherOffsets"
-    )
-    assert converter.texture_method_descriptor("GatherBlue", 7)[
-        "dropped_parameters"
-    ] == ["status output"]
+    gather_blue_offsets = converter.texture_method_descriptor("GatherBlue", 6)
+    assert gather_blue_offsets["fallback_expression"] == "vec4(0.0)"
+    assert "2D textures only" in gather_blue_offsets["diagnostic_reason"]
     assert converter.texture_method_descriptor("Sample", 3, "TextureCube") == {
         "member": "Sample",
         "function": "textureClamp",
@@ -5104,7 +5153,7 @@ def test_codegen_texture_gather_compare_red_imports_to_helpers():
         }
     """).strip()
 
-    crossgl, message = hlsl_import_partial_output(generate_crossgl, code)
+    crossgl = generate_crossgl(code)
 
     assert "texture2DShadow shadowMap;" in crossgl
     assert "texture2DArrayShadow shadowArray;" in crossgl
@@ -5113,17 +5162,15 @@ def test_codegen_texture_gather_compare_red_imports_to_helpers():
         "textureGatherCompareOffset(shadowArray, compareSampler, uvLayer, depth, "
         "offset0)"
     ) in crossgl
-    # The one-offset Status overload is a residency query; the four-offset one imports as four gathers, which no
-    # single residency code covers.
+    # A Status overload is a residency query. With four offsets it is that of the first gather, as in DXC's output.
     assert (
         "vec4 redStatus = (status = uint(textureResidency(textureGatherCompareOffset(shadowArray, "
         "compareSampler, uvLayer, depth, offset0), crosstl_status_texel_0)), crosstl_status_texel_0);"
     ) in crossgl
     assert (
-        "DirectX tiled-resource status for Texture2DArray.GatherCmpRed: the read imports as 'vec4("
-        in message
-    )
-    assert "not as one CrossGL texture read that textureResidency can wrap" in message
+        "vec4(crosstl_status_texel_1.x, textureGatherCompareOffset(shadowArray, "
+        "compareSampler, uvLayer, depth, "
+    ) in crossgl
     assert (
         "textureGatherCompareOffset(shadowArray, compareSampler, uvLayer, depth, "
         "offset0).x"
@@ -5145,8 +5192,7 @@ def test_codegen_texture_gather_compare_red_imports_to_helpers():
         "textureGatherCompareOffset(shadowArray, compareSampler, uvLayer, depth, "
         "offset0, 1)"
     ) in crossgl
-    assert "GatherCmpGreen" not in message
-    assert "GatherCmpRed four-offset overload" not in crossgl
+    assert "takes four offsets" not in crossgl
     assert ".GatherCmpRed(" not in crossgl
     assert ".GatherCmpGreen(" not in crossgl
 
@@ -5401,9 +5447,9 @@ def test_codegen_texture_status_and_clamp_overloads_import_as_valid_crossgl():
     assert "textureGatherOffset(colorMap, linearSampler, uv, offset)" in crossgl
     assert "textureGatherOffset(colorMap, linearSampler, uv, offset, 0)" in crossgl
     assert (
-        "textureGatherOffsets(colorMap, linearSampler, uv, offset, offset, "
-        "offset, offset, 0)"
-    ) in crossgl
+        "vec4(crosstl_status_texel_8.x, textureGatherOffset(colorMap, linearSampler, uv, offset, 0).y, "
+        in crossgl
+    )
     assert (
         "textureGatherCompareOffset(shadowMap, compareSampler, uv, depth, offset)"
         in crossgl
@@ -5541,7 +5587,7 @@ def test_codegen_tiled_resource_status_loads_import_as_residency_queries(tmp_pat
         "crosstl_status_texel_1)), crosstl_status_texel_1);"
     ) in crossgl
     assert (
-        "vec4 ms = (status = uint(textureResidency(texelFetchOffset(msMap, pixel, sampleIndex, offset), "
+        "vec4 ms = (status = uint(textureResidency(texelFetch(msMap, ((pixel) + offset), sampleIndex), "
         "crosstl_status_texel_2)), crosstl_status_texel_2);"
     ) in crossgl
     assert "bool mapped = textureResident(int(status));" in crossgl
@@ -5638,9 +5684,10 @@ def test_codegen_sampled_texture_load_reads_a_uint_operand_as_its_offset():
     assert "texelFetchOffset(colorMap, pixel, lod, ivec2(status))" in crossgl
     assert "texelFetchOffset(layers, pixelLayer, lod, ivec2(status))" in crossgl
     assert "texelFetchOffset(volume, voxel, lod, ivec3(status))" in crossgl
-    assert "texelFetchOffset(msMap, pixel, sampleIndex, ivec2(status))" in crossgl
+    assert "texelFetch(msMap, ((pixel) + ivec2(status)), sampleIndex)" in crossgl
     assert (
-        "texelFetchOffset(msLayers, pixelLayer, sampleIndex, ivec2(status))" in crossgl
+        "texelFetch(msLayers, ((pixelLayer) + ivec3(ivec2(status), 0)), sampleIndex)"
+        in crossgl
     )
     assert "textureResidency" not in crossgl
     assert ".Load(" not in crossgl
@@ -7769,7 +7816,7 @@ def test_codegen_elaborated_template_struct_variable_from_dxc_reparse():
     parse_crossgl(output)
 
 
-def test_codegen_dependent_typename_scoped_template_traits_are_refused():
+def test_codegen_dependent_typename_scoped_template_traits_are_evaluated():
     # Source: microsoft/DirectXShaderCompiler@8ed708842c1ccb24bd914eff03125c837a01be71
     # tools/clang/test/SemaHLSL/template-implicit-this-sfinae.hlsl
     code = textwrap.dedent("""
@@ -7806,13 +7853,12 @@ def test_codegen_dependent_typename_scoped_template_traits_are_refused():
         }
     """).strip()
 
-    # ``enable_if`` and ``is_arithmetic`` are type traits computed through partial and explicit specializations,
-    # which CrossGL cannot express; the importer used to emit ``Wrapper wf;`` with an undeclared ``T`` member.
-    with pytest.raises(
-        DirectXImportRefused,
-        match=r"HLSL struct 'hlsl::enable_if' is a partial specialization",
-    ):
-        generate_crossgl(code)
+    # ``enable_if`` and ``is_arithmetic`` are type traits computed through partial and explicit specializations, so
+    # the member function template returns ``float``.
+    output = generate_crossgl(code)
+
+    assert "float Wrapper_float_Get_float(in Wrapper_float __this)" in output
+    assert "float f = Wrapper_float_Get_float(wf);" in output
 
 
 def test_codegen_upstream_declarations_defaults_and_for_update_sequences():

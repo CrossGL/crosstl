@@ -17,6 +17,7 @@ from .array_utils import (
 from .generic_function_utils import (
     generic_function_call_name,
     generic_function_definition_name,
+    generic_function_parameters,
 )
 from .image_access_contracts import (
     image_format_channel_count,
@@ -29,6 +30,7 @@ from .image_access_contracts import (
     is_texture_compare_offset_operation,
     is_texture_compare_operation,
     is_texture_gather_compare_operation,
+    is_texture_gather_operation,
     is_texture_query_lod_operation,
     is_texture_sample_offset_operation,
     is_texture_sample_operation,
@@ -97,6 +99,8 @@ class MetalFunctionDependencyMixin:
         if metal_buffer_resource_is_readonly(node, raw_type, address_space):
             address_space = f"const {address_space}"
         if str(mapped_type).endswith("*"):
+            pointee_type = self.metal_buffer_pointee_type(str(mapped_type)[:-1].strip())
+            mapped_type = f"{pointee_type}*"
             if array_size is not None:
                 array_size = array_size or "1"
                 return (
@@ -104,6 +108,7 @@ class MetalFunctionDependencyMixin:
                 )
             restrict = metal_restrict_suffix(node, raw_type)
             return f"{memory}{address_space} {mapped_type}{restrict} {name}"
+        mapped_type = self.metal_buffer_pointee_type(mapped_type)
         if array_size is not None:
             restrict = metal_restrict_suffix(node, raw_type)
             return f"{memory}{address_space} {mapped_type}*{restrict} {name}"
@@ -234,14 +239,21 @@ class MetalFunctionDependencyMixin:
 
     def called_user_function_names(self, func):
         called_names = set()
+        # The body of a generic function is not emitted, only its specializations are. Its locals have no concrete
+        # types here, so naming the specialization of a call in it would instantiate one no caller asked for.
+        generic = bool(generic_function_parameters(func))
         for node in self.metal_render_walks.body_nodes_of_type(func, FunctionCallNode):
             func_name = self.function_call_name(node)
             if not func_name:
                 continue
-            specialized_name = generic_function_call_name(
-                self,
-                func_name,
-                getattr(node, "arguments", getattr(node, "args", [])),
+            specialized_name = (
+                None
+                if generic
+                else generic_function_call_name(
+                    self,
+                    func_name,
+                    getattr(node, "arguments", getattr(node, "args", [])),
+                )
             )
             if specialized_name:
                 candidates = (specialized_name,)
@@ -769,12 +781,13 @@ class MetalFunctionDependencyMixin:
             dependencies.add(buffer_name)
 
     def texture_sampling_uses_implicit_sampler(self, func_name):
-        # A depth comparison of a combined sampler samples through its sampler too.
+        # A depth comparison and a gather of a combined sampler sample through its sampler too.
         return (
             is_texture_sampling_operation(func_name)
             or is_texture_query_lod_operation(func_name)
             or is_texture_compare_operation(func_name)
             or is_texture_gather_compare_operation(func_name)
+            or is_texture_gather_operation(func_name)
             or is_projected_texture_compare_operation(func_name)
         )
 
@@ -802,6 +815,14 @@ class MetalFunctionDependencyMixin:
                 # Offsets the texture cannot take are refused, and need no sampler.
                 return self.texture_sample_supports_offset(texture_type)
             return True
+
+        if is_texture_gather_operation(func_name):
+            if self.is_multisample_texture_resource(texture_type):
+                return False
+            # Offsets the texture cannot take are refused, and need no sampler.
+            return "Offset" not in str(
+                func_name
+            ) or self.texture_sample_supports_offset(texture_type)
 
         if is_texture_query_lod_operation(func_name):
             return not (

@@ -1,6 +1,10 @@
 """Functions and call statements in the HLSL to CrossGL converter: function declarations and bodies, stage struct parameters, local structs, clip, sincos and GetDimensions statements, sizeof and long binary expressions."""
 
+import math
 import re
+import struct
+
+from crosstl.translator.loop_controls import source_loop_attribute
 
 from ...common_ast import (
     ArrayAccessNode,
@@ -47,6 +51,13 @@ from ..vk_locations import VK_LOCATION_ATTRIBUTE, check_function_return_vk_locat
 from ..work_graph_import import NODE_STAGE, crossgl_node_entry_attributes
 
 
+def _binary32(value):
+    try:
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
+
+
 class FunctionStatementMixin:
     """Function statement members of ``HLSLToCrossGLConverter``."""
 
@@ -89,6 +100,7 @@ class FunctionStatementMixin:
         self.current_template_type_names = template_type_parameter_names(func)
         code += "    " * indent + template_function_generic_prefix(self, func)
         previous_variable_types = self.current_variable_types
+        previous_aliases = self.source_type_aliases, self.type_alias_array_sizes
         previous_resource_array_dims = self.current_resource_array_dims
         previous_identifier_renames = self.current_identifier_renames
         previous_stage_struct_parameter_member_aliases = (
@@ -100,6 +112,7 @@ class FunctionStatementMixin:
         emitted_params, member_aliases = self.flatten_stage_struct_parameters(
             func.params, qualifier
         )
+        whole_structs = self.split_whole_stage_structs(func, member_aliases)
         previous_struct_method = getattr(self, "current_struct_method", None)
         previous_struct_method_locals = getattr(
             self, "current_struct_method_locals", set()
@@ -149,12 +162,15 @@ class FunctionStatementMixin:
         self.current_function_return_type = func.return_type
         self.current_source_function = func
         previous_texels = begin_status_texel_function(self)
+        code += self.begin_stage_struct_locals(whole_structs, indent + 1)
         code += self.generate_function_body(func.body, indent=indent + 1)
+        code += self.end_stage_struct_locals(func.body, indent + 1)
         end_status_texel_function(self, previous_texels)
         self.current_function_return_type = previous_return_type
         self.current_source_function = previous_source_function
         code += "    " * indent + "}\n\n"
         self.current_variable_types = previous_variable_types
+        self.source_type_aliases, self.type_alias_array_sizes = previous_aliases
         self.current_resource_array_dims = previous_resource_array_dims
         self.current_identifier_renames = previous_identifier_renames
         self.current_template_type_names = previous_template_type_names
@@ -214,12 +230,20 @@ class FunctionStatementMixin:
                     semantic=getattr(member, "semantic", None),
                 )
                 flattened.array_sizes = list(getattr(member, "array_sizes", []) or [])
+                flattened.interface_location = self.overlapping_semantic_location(
+                    member
+                )
                 member_aliases[(param_name, member.name)] = alias_name
                 flattened_params.append(flattened)
 
         return flattened_params, member_aliases
 
     def has_stage_struct_output_parameter(self, params):
+        """Whether an entry point writes a structure parameter that can become one parameter per member.
+
+        A structure that contains another one stays: its members have no semantic to take along.
+        """
+        found = False
         for param in params or []:
             type_name = self.raw_type_base(getattr(param, "vtype", None))
             if type_name not in self.structs_by_name:
@@ -228,9 +252,14 @@ class FunctionStatementMixin:
                 str(qualifier).lower()
                 for qualifier in getattr(param, "qualifiers", []) or []
             }
-            if qualifiers & {"out", "inout"}:
-                return True
-        return False
+            if any(
+                self.raw_type_base(getattr(member, "vtype", None))
+                in self.structs_by_name
+                for member in self.structs_by_name[type_name].members or []
+            ):
+                return False
+            found = found or bool(qualifiers & {"out", "inout"})
+        return found
 
     def unique_flattened_stage_parameter_name(
         self, param_name, member_name, used_names
@@ -300,8 +329,11 @@ class FunctionStatementMixin:
             texel_update = self.generate_storage_image_component_update(
                 stmt, indent, is_main
             )
+            matrix_write = self.matrix_component_statement(stmt, indent, is_main)
             if texel_update is not None:
                 code += texel_update
+            elif matrix_write is not None:
+                code += matrix_write
             else:
                 code += self.generate_assignment(stmt, is_main) + ";\n"
 
@@ -311,19 +343,22 @@ class FunctionStatementMixin:
             code += f"{self.generate_expression(stmt, is_main)};\n"
         elif isinstance(stmt, ReturnNode):
             if stmt.value is None:
-                code += "return;\n"
+                code += f"{self.stage_struct_return(None, indent)}\n"
             elif not is_main:
                 value = self.generate_expression(
                     stmt.value,
                     is_main,
                     expected_type=self.current_function_return_type,
                 )
-                code += f"return {value};\n"
+                code += f"{self.stage_struct_return(value, indent)}\n"
         elif isinstance(stmt, ForNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_for_loop(stmt, indent, is_main)
         elif isinstance(stmt, WhileNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_while_loop(stmt, indent, is_main)
         elif isinstance(stmt, DoWhileNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_do_while_loop(stmt, indent, is_main)
         elif isinstance(stmt, IfNode):
             code += self.generate_if_statement(stmt, indent, is_main)
@@ -340,6 +375,7 @@ class FunctionStatementMixin:
         elif isinstance(stmt, str):
             code += f"{stmt};\n"
         elif isinstance(stmt, TypeAliasNode):
+            self.declare_local_type_alias(stmt)
             code += f"{self.generate_type_alias_declaration(stmt)}\n"
         elif isinstance(stmt, StructNode):
             code += self.generate_local_struct(stmt, indent, is_main)
@@ -841,12 +877,25 @@ class FunctionStatementMixin:
         return scalar_sizes.get(self.canonical_composite_type(str(type_name).strip()))
 
     def format_float(self, value: float) -> str:
-        text = format(value, ".10f")
-        text = text.rstrip("0").rstrip(".")
-        if text in ("", "-0"):
-            text = "0"
-        if "." not in text and "e" not in text.lower():
-            text += ".0"
+        """The CrossGL literal of ``value``, with the digits that give the same ``double`` back.
+
+        ``0.1L`` is ``double(0.1)``, which is exact in CrossGL. In a program with doubles ``0.1f`` keeps its suffix,
+        because the binary32 value nearest 0.1 is another ``double`` than 0.1.
+        """
+        suffix = getattr(value, "suffix", "")
+        if math.isinf(value) or suffix == "f" and math.isinf(_binary32(value)):
+            return "INFINITY" if value > 0 else "(-INFINITY)"
+        if math.isnan(value):
+            return "NAN"
+        text = repr(float(value))
+        if "e" in text:
+            digits, exponent = text.split("e")
+            digits = digits if "." in digits else f"{digits}.0"
+            text = f"{digits}e{int(exponent)}"
+        if suffix == "l":
+            return f"double({text})"
+        if suffix == "f" and self.program_has_doubles and _binary32(value) != value:
+            return f"{text}f"
         return text
 
     def maybe_parenthesize(self, expr, rendered: str) -> str:

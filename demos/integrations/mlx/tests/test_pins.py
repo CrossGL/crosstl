@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -176,6 +177,48 @@ def test_report_mode_still_requires_a_consistent_materialization_record(
         )
 
 
+ACCOUNTING = {
+    "reachableSpecializationCount": 5,
+    "dependencyDiscoveryWorkCount": 10,
+    "prunedCandidateCount": 131,
+}
+
+
+def _accounted(**changes):
+    return {
+        "path": "out/k.metal",
+        "templateMaterialization": {"accounting": {**ACCOUNTING, **changes}},
+    }
+
+
+def test_template_accounting_is_pinned(monkeypatch, tmp_path):
+    more_work = _accounted(dependencyDiscoveryWorkCount=12)
+    assert pins.check_template_accounting(_accounted(), ACCOUNTING)
+    with pytest.raises(AssertionError, match="dependencyDiscoveryWorkCount changed"):
+        pins.check_template_accounting(more_work, ACCOUNTING)
+
+    monkeypatch.setenv(pins.PIN_MODE_ENV, pins.REPORT_PIN_MODE)
+    monkeypatch.setenv(pins.PIN_DRIFT_DIR_ENV, str(tmp_path))
+    with pytest.warns(pins.PinDriftWarning) as recorded:
+        assert not pins.check_template_accounting(more_work, ACCOUNTING)
+    assert len(recorded) == 1
+    [record] = pins.drift_records(tmp_path)
+    assert (record["field"], record["expected"], record["actual"]) == (
+        "dependencyDiscoveryWorkCount",
+        10,
+        12,
+    )
+
+
+@pytest.mark.parametrize("changes", [{"other": 1}, {"prunedCandidateCount": -1}])
+def test_report_mode_still_requires_consistent_template_accounting(
+    monkeypatch, changes
+):
+    monkeypatch.setenv(pins.PIN_MODE_ENV, pins.REPORT_PIN_MODE)
+    with pytest.raises(AssertionError):
+        pins.check_template_accounting(_accounted(**changes), ACCOUNTING)
+
+
 def test_drift_records_merge_worker_files_once_in_a_stable_order(tmp_path):
     first = {"subject": "b", "field": "generatedHash", "expected": "1", "actual": "2"}
     second = {"subject": "a", "field": "generatedHash", "expected": "3", "actual": "4"}
@@ -254,3 +297,16 @@ def test_report_mode_lists_every_drifted_pin_after_the_session(tmp_path, workers
     assert {record["actual"] for record in lines} == {"a" * 64}
     assert "4 passed" in completed.stdout
     assert "MLX generated-artifact pin drift: 4 pins" in summary.read_text()
+
+
+def test_generated_digests_are_only_pinned_through_the_pin_checks():
+    """A bare ``assert digest == X_GENERATED_SHA256`` fails in report mode too."""
+    bare = []
+    for path in sorted(Path(__file__).parent.rglob("test_*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Assert):
+                continue
+            names = (n.id for n in ast.walk(node.test) if isinstance(n, ast.Name))
+            if any(name.endswith("_GENERATED_SHA256") for name in names):
+                bare.append(f"{path.name}:{node.lineno}")
+    assert bare == [], "use check_generated_artifact or check_pin"

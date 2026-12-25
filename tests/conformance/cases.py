@@ -18,9 +18,14 @@ import numpy as np
 from . import (
     array_argument_cases,
     bfloat16_cases,
+    bit_field_cases,
+    bool_number_cases,
+    brace_list_cases,
+    builtin_definition_cases,
     constants_cases,
     control_flow_cases,
     conversion_cases,
+    fixed_width_cases,
     half_cases,
     integer_cases,
     libm_cases,
@@ -28,6 +33,7 @@ from . import (
     portable_math_cases,
     power_cases,
     rounding_cases,
+    special_function_cases,
     warp_cases,
     workgroup_cases,
 )
@@ -914,6 +920,37 @@ def o_row_major_members(inp):
         out_w.extend(w.reshape(-1))
         out_o.extend([w[0, 0], w[1, 0], w[0, 1], w[1, 1]])
     return np.array(out_w + out_o, dtype=np.float32)
+
+
+def o_row_major_writes(inp):
+    """The row-major mat4x2 after the column writes, row by row, then its first column and two scalars."""
+    out_w, out_o = [], []
+    for i, m in enumerate(inp.reshape(64, 2, 4)[:, :, :3].astype(np.float64)):
+        w = m[:, [0, 1, 2, 0]]  # w[r][c]: row r, column c
+        w[:, 1] = m[:, 2] + [1.0, 2.0]
+        w[:, i % 4] += m[:, 1]
+        w[1, 2] = 9.0
+        w[:, 0] = w[::-1, 0].copy()
+        w[:, 3] += 1.0
+        w[:, 2] = w[::-1, 2] * 3.0
+        w[:, 0] += w[:, 3]
+        returned = w[0, 1]
+        w[:, i & 1] *= 2.0
+        out_w.extend(w.reshape(-1))
+        out_o.extend([w[0, 0], w[1, 0], returned, (i & 1) + 1])
+    return np.array(out_w + out_o, dtype=np.float32)
+
+
+def o_block_steps(inp):
+    """The std430 ``Item`` of each invocation as 16 words: n, words, f, padding, v, padding and the columns of m."""
+    out = np.zeros((len(inp), 16), dtype=np.uint32)
+    for item, x in zip(out, inp.tolist()):
+        n = x % 5
+        item[:4] = [n + 1, n + 1, 12 if n + 2 > 4 else 2, 4]
+        # f: 0.5 - 1.0 + 2 * 0.25; v: (1, 2, 3) stepped to (2, 2, 4), then four updates; m: columns (2, 3), (3, 4).
+        floats = [0.0, 0.0, 0.0, 0.0, 6.0, 10.0, 6.0, 0.0, 2.0, 3.0, 3.0, 4.0]
+        item[4:] = np.array(floats, dtype=np.float32).view(np.uint32)
+    return out.reshape(-1)
 
 
 def row_major_struct_inputs():
@@ -1892,6 +1929,29 @@ CASES = [
     ),
     # ---- layout and memory -----------------------------------------------------------------------------
     Case(
+        "h_brace_lists",
+        "H16",
+        "initializer lists: scalars fill structures, arrays, vectors and matrices in order, whatever the inner braces",
+        "HLSL initializer lists (HLSL specification, decl.init.agg)",
+        brace_list_cases.brace_list_inputs(),
+        np.float32,
+        brace_list_cases.o_hlsl_brace_lists,
+        out_count=brace_list_cases.OUTPUTS,
+        compare="ulp:0",
+        readings=BOTH,
+    ),
+    Case(
+        "m_brace_lists",
+        "H16",
+        "initializer lists without inner braces and with fewer values than members",
+        "C++17 [dcl.init.aggr]: brace elision and members without an initializer",
+        brace_list_cases.brace_list_inputs(),
+        np.float32,
+        brace_list_cases.o_metal_brace_lists,
+        out_count=brace_list_cases.OUTPUTS,
+        compare="ulp:0",
+    ),
+    Case(
         "m_packed_float3",
         "H16",
         "packed_float3: 12-byte stride",
@@ -1999,6 +2059,26 @@ CASES = [
         np.float32,
         o_struct_stride,
         compare="ulp:0",
+        readings=BOTH,
+    ),
+    Case(
+        "h_bool_numbers",
+        "H18",
+        "numbers as conditions and bools as numbers: operands, indices, arguments, stores and results",
+        "HLSL implicit conversions, C++ [conv.bool] and [conv.prom]",
+        bool_number_cases.bool_number_inputs(),
+        np.uint32,
+        bool_number_cases.o_bool_numbers,
+        readings=BOTH,
+    ),
+    Case(
+        "h_bit_fields",
+        "H16",
+        "bit-fields of a structured buffer element, a function's result and an inout parameter: 32-bit units",
+        "HLSL 2021 bit-fields",
+        bit_field_cases.bit_field_inputs(),
+        np.uint32,
+        bit_field_cases.o_bit_fields,
         readings=BOTH,
     ),
     Case(
@@ -2498,6 +2578,44 @@ CASES = [
         integer_cases.narrow_bit_function_reference,
     ),
     Case(
+        "m_fixed_width_functions",
+        "integer",
+        "absdiff, addsat, hadd, madhi, madsat, mulhi, rhadd, rotate and subsat of 8-, 16- and 32-bit scalars, "
+        "some of vectors, and mul24 and mad24",
+        "MSL 3.2 §6.13: exact sums, differences and products, clamped, halved or cut to the operands' type",
+        integer_cases.integer_pair_inputs(),
+        np.uint32,
+        fixed_width_cases.narrow_and_int_reference,
+    ),
+    Case(
+        "m_fixed_width_functions_64",
+        "integer",
+        "absdiff, addsat, hadd, madhi, madsat, mulhi, rhadd, rotate and subsat of long and ulong",
+        "MSL 3.2 §6.13: exact sums, differences and products, clamped, halved or cut to the operands' type",
+        integer_cases.integer_pair_inputs(),
+        np.uint32,
+        fixed_width_cases.wide_reference,
+    ),
+    Case(
+        "g_builtin_definitions",
+        "integer",
+        "bit fields, extended arithmetic, packing, frexp, ldexp, modf and roundEven, which not every target has",
+        "GLSL 4.60 §8.3, §8.4 and §8.8, on operands that leave no rounding to the implementation",
+        integer_cases.integer_pair_inputs(),
+        np.uint32,
+        builtin_definition_cases.builtin_definition_reference,
+    ),
+    Case(
+        "c_special_functions",
+        "math",
+        "cbrt, expm1, log1p, erf, erfc, lgamma, tgamma, hypot, remainder, tanpi and the inverse functions over pi",
+        "OpenCL C §7.4, table 64: 16 ulp for the gamma and error functions, fewer for the others",
+        special_function_cases.special_function_inputs(),
+        np.float32,
+        special_function_cases.special_function_reference,
+        compare="ulp:16",
+    ),
+    Case(
         "g_bit_scans",
         "integer",
         "findMSB and findLSB of uint, int and vector components",
@@ -2625,6 +2743,29 @@ CASES = [
         row_major_inputs(),
         np.float32,
         o_row_major_members,
+    ),
+    Case(
+        "g_row_major_writes",
+        "S20",
+        "layout(row_major) mat4x2 block member: writes to a constant and a dynamic column, to components of one, "
+        "compound writes, an increment, and a column and the matrix as inout arguments",
+        "GLSL 4.60 sections 5.5, 5.6 and 6.1.1: a column or its swizzle is an l-value, and inout copies back",
+        row_major_inputs(),
+        np.float32,
+        o_row_major_writes,
+    ),
+    Case(
+        "g_block_steps",
+        "S20",
+        "++ and -- of scalar, vector, component, column and matrix members of a buffer block, as statements and "
+        "inside expressions, and a loop whose update writes a vector member",
+        "GLSL 4.60 sections 5.9 and 6.3: ++ and -- store the stepped value and yield the old or the new one, and "
+        "continue runs the update",
+        np.arange(64, dtype=np.uint32) * 7,
+        np.uint32,
+        o_block_steps,
+        # The padding words of each Item keep what the buffer held.
+        out_init=np.zeros(64 * 16, np.uint32),
     ),
     Case(
         "g_row_major_struct_members",

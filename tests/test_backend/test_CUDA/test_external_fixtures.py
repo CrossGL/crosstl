@@ -279,14 +279,12 @@ shader MatrixConstructorComputeShader {
 
 
 def assert_cuda_fixture_reverse_codegen_prunes_generated_matrix_helpers(source):
-    return assert_cuda_reverse_codegen_prunes_generated_matrix_helpers(
-        crossgl_to_cuda(source)
-    )
+    cuda_code = crossgl_to_cuda(source)
+    assert "struct float2x2" in cuda_code
+    return assert_cuda_reverse_codegen_prunes_generated_matrix_helpers(cuda_code)
 
 
 def assert_cuda_reverse_codegen_prunes_generated_matrix_helpers(cuda_code):
-    assert "struct float2x2" in cuda_code
-
     crossgl = cuda_to_crossgl(cuda_code)
 
     assert "struct float2x2" not in crossgl
@@ -313,6 +311,8 @@ def test_compiler_manual_sampler_fixture_refuses_cuda_depth_compare_and_prunes_h
     ).parse()
     cuda_code, refusal = cuda_partial_output(CudaCodeGen().generate, program)
     assert "CUDA shadow resource call: textureCompare on sampler2DShadow" in refusal
+    # The program has no matrices, so the output defines none.
+    assert "struct float2x2" not in cuda_code
 
     crossgl = assert_cuda_reverse_codegen_prunes_generated_matrix_helpers(cuda_code)
 
@@ -918,7 +918,7 @@ def test_cuda_samples_helper_multiprocess_elaborated_struct_cast_codegen_reparse
     assert isinstance(bind_call, FunctionCallNode)
     assert isinstance(sockaddr_arg, CastNode)
     assert sockaddr_arg.target_type == "struct sockaddr *"
-    assert "ptr<sockaddr>((&servaddr))" in crossgl
+    assert "((sockaddr*)(&servaddr))" in crossgl
     assert "struct sockaddr" not in crossgl
     assert_crossgl_reparse(crossgl)
 
@@ -1168,10 +1168,9 @@ def test_cutlass_empty_initializer_list_return_codegen_reparse():
     crossgl = cuda_to_crossgl(source)
 
     assert "C_t operator_add(C<t> _unused_param_0)" in crossgl
-    assert "return 0 /* CUDA initializer list return */;" in crossgl
+    assert "return {};" in crossgl
     assert "i32 zero()" in crossgl
-    assert "return {};" not in crossgl
-    assert "return {0};" not in crossgl
+    assert "return {0};" in crossgl
     assert_crossgl_reparse(crossgl)
 
 
@@ -1783,7 +1782,7 @@ def test_cuda_programming_guide_scoped_atomics_codegen_reparse():
     assert "/*" not in crossgl
     assert "atomicAdd_system(g_odata[0], 10)" in crossgl
     assert "atomicMax(g_odata[gl_LocalInvocationID.x], old)" in crossgl
-    assert "atomicCAS_system(flags, 0u, 1u)" in crossgl
+    assert "atomicCAS_system(flags[0], 0u, 1u)" in crossgl
     assert "atomicMax_block(" not in crossgl
     assert_crossgl_reparse(crossgl)
 
@@ -2242,7 +2241,7 @@ def test_cccl_kernel_transform_trailing_return_type_codegen_reparse():
         "aligned_base_ptr<T> make_aligned_base_ptr(ptr<T> ptr, i32 alignment)"
         in crossgl
     )
-    assert "var raw_ptr: auto = ptr<i8>(ptr);" in crossgl
+    assert "var raw_ptr: auto = ((i8*)ptr);" in crossgl
     assert "return aligned_base_ptr<T>(base_ptr, i32((raw_ptr - base_ptr)));" in crossgl
     assert_crossgl_reparse(crossgl)
 

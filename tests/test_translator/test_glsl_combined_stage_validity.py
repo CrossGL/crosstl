@@ -4,6 +4,7 @@ The GLSL emitters put all stages in one file under ``#ifdef GL_<STAGE>_SHADER`` 
 once per stage. These cases each produced a file that glslang rejected for one of the stages.
 """
 
+import re
 import shutil
 import subprocess
 
@@ -54,7 +55,9 @@ fragment float4 fmain(ColorInOut in [[stage_in]]) {
 """,
     )
     fragment = glsl.split("GL_FRAGMENT_SHADER")[-1]
-    assert "in_copy.tangent = normalize(in_copy.tangent);" in fragment
+    assert re.search(
+        r"in_copy\.tangent = \w*round\w*\(normalize\(in_copy\.tangent\)\);", fragment
+    )
     assert "out_tangent = normalize" not in fragment
     compile_stages(tmp_path, glsl)
 

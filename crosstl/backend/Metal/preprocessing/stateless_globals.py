@@ -13,6 +13,9 @@ from typing import (
 
 from crosstl.translator.codegen.metal_library_functions import MSL_LIBRARY_FUNCTIONS
 
+from ..explicit_specialization_aliases import (
+    resolve_explicit_specialization_aliases,
+)
 from ..function_specialization import _metal_function_parameter_declarations
 from ..library_fallback_lookup import (
     library_fallback_obstacle,
@@ -254,6 +257,7 @@ class MetalStatelessGlobalMixin:
         max_iterations = self.max_template_specializations + 1
         for _ in range(max_iterations):
             working = self._canonicalize_struct_static_alias_owners(working)
+            working = resolve_explicit_specialization_aliases(self, working)
             templates = self._find_template_structs(
                 working, include_forward_declarations=True
             )
@@ -446,8 +450,15 @@ class MetalStatelessGlobalMixin:
                             length=max(first_span[1] - first_span[0], 0),
                             context=context,
                         )
+                # `Params<>`, or a list that repeats every default, has no argument to be named after; the bare name is
+                # the primary template's.
                 specialized_name = self._unique_struct_specialization_identifier(
-                    struct_name, key
+                    struct_name,
+                    key,
+                    template_arguments
+                    or self._template_arguments_with_resolved_defaults(
+                        primary_template, []
+                    ),
                 )
                 if partial_selection is None:
                     materialized = self._materialize_template_struct_with_name(

@@ -5,12 +5,15 @@ most one update, an updating statement or a function call; WGSL has no comma ope
 statement (WGSL "for Statement", "loop Statement"). C-family sources write ``for (int i = 0, n = 8; i < n;
 i++, n--)``, ``for (k = 0, m = 3; ...)``, ``for (...; ...; data[i++] = v)`` and ``do { ... } while (c);``.
 
-- Several initializers become statements of a block that encloses the loop, run in source order, so their
+- Several initializers, or one that assigns to several components, become statements of a block that encloses the loop, run in source order, so their
   names still go out of scope with the loop.
-- Several updates, or one whose operands have side effects, become statements of the ``continuing`` block of
-  a ``loop`` (WGSL "continuing Statement"). The loop starts with ``if (!(c)) { break; }`` for the condition.
+- Several updates, one whose operands have side effects, or one that assigns to several components of a vector,
+  which WGSL writes as several statements, become statements of the ``continuing`` block of a ``loop`` (WGSL
+  "continuing Statement"). The loop starts with ``if (!(c)) { break; }`` for the condition.
   A ``continue`` in the body jumps to the ``continuing`` block, as it jumps to the update in C, GLSL, HLSL
   and MSL.
+- An update that assigns a matrix or array member that a stage structure holds as several fields is moved to the
+  ``continuing`` block too.
 - ``do body while (c);`` becomes ``loop { body continuing { break if !(c); } }`` (WGSL "break if
   Statement"). ``continue`` again reaches the test, and side effects of ``c`` run in the ``continuing``
   block before it.
@@ -22,6 +25,7 @@ which WGSL forbids when a ``continue`` can skip it.
 from __future__ import annotations
 
 from ..ast import (
+    AssignmentNode,
     BlockNode,
     CommaExpressionNode,
     ExpressionStatementNode,
@@ -29,6 +33,8 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .wgsl_stage_member_writes import writes_stage_member_element
+from .wgsl_swizzle_assignments import assigns_several_components
 from .wgsl_value_side_effects import statement_operand_side_effects
 
 
@@ -83,18 +89,33 @@ class WGSLLoopContinuingMixin:
     """
 
     def for_initializer_statements(self, init):
-        """The statements that run a for-loop initializer of several items, or None when it has one."""
+        """The statements that run a for-loop initializer the header cannot hold, or None when it can."""
         inner = init.expression if isinstance(init, ExpressionStatementNode) else init
-        if not isinstance(inner, (list, tuple, CommaExpressionNode)):
+        if not isinstance(
+            inner, (list, tuple, CommaExpressionNode)
+        ) and not assigns_several_components(inner):
             return None
         return [as_statement(item) for item in for_header_items(init)]
 
     def for_update_needs_continuing(self, update):
-        """True when a for-loop update is several items, or one whose operands have side effects."""
+        """True when a for-loop update is several items, or one item that takes several statements."""
         items = for_header_items(update)
         return len(items) > 1 or any(
-            statement_operand_side_effects(item) for item in items
+            statement_operand_side_effects(item)
+            or assigns_several_components(item)
+            or self.assigns_split_stage_member(item)
+            or self.needs_branching(item)
+            for item in items
         )
+
+    def assigns_split_stage_member(self, item):
+        """Whether ``item`` assigns a matrix or array member that a stage structure holds as several fields."""
+        inner = getattr(item, "expression", item)
+        if not isinstance(inner, AssignmentNode):
+            return False
+        return self.stage_interface_matrix_access(
+            inner.target
+        ) is not None or writes_stage_member_element(self, inner.target)
 
     def lower_for_to_continuing_loop(self, stmt):
         """``for (init; c; u1, u2) body`` as ``{ init; loop { if (!(c)) { break; } body continuing { u1; u2; } } }``."""
@@ -115,7 +136,8 @@ class WGSLLoopContinuingMixin:
     def lower_do_while_statement(self, stmt):
         """``do body while (c);`` as ``loop { body continuing { break if !(c); } }``."""
         continuing = []
-        condition = self.hoist_value_side_effects(stmt.condition, continuing)
+        condition = self.hoist_branching(stmt.condition, continuing)
+        condition = self.hoist_value_side_effects(condition, continuing)
         body = [] if stmt.body is None else [stmt.body]
         return [
             WGSLContinuingLoopNode(

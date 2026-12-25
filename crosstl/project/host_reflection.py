@@ -14,6 +14,12 @@ from crosstl.project.buffer_requirements import (
     MAX_BINDING_SIZE,
     source_buffer_minimum_elements,
 )
+from crosstl.project.entry_ownership import (
+    source_users,
+    spirv_users,
+    with_entry_points,
+)
+from crosstl.project.hlsl_record_layout import hlsl_record_layout
 from crosstl.project.integral_literals import (
     CFamilyIntegralLiteralError,
     parse_c_family_integral_literal,
@@ -32,6 +38,10 @@ from crosstl.project.workgroup_size_reflection import (
     hlsl_host_chosen_execution_config,
     spirv_entry_execution_config,
     spirv_workgroup_size_builtin,
+)
+from crosstl.translator.buffer_sizes import (
+    apply_buffer_sizes,
+    parse_buffer_size_header,
 )
 from crosstl.translator.codegen.glsl_vulkan_descriptor_sets import (
     DESCRIPTOR_BINDING_MACRO,
@@ -310,6 +320,11 @@ def _reflect_resource_identities(artifact_path, record):
             for other in live
         ):
             raise ValueError("A frozen specialization remains runtime-specializable.")
+        if frozen:
+            names = [entry["name"] for entry in record["entryPoints"]]
+            frozen = with_entry_points(
+                frozen, source_users(_strip_comments(source), names)
+            )
         record["specializationConstants"] = [*live, *frozen]
         record["specializationConstantCount"] = len(live) + len(frozen)
     except ValueError as exc:
@@ -358,6 +373,22 @@ def _reflect_resource_identities(artifact_path, record):
                     f"Immutable storage reflection failed: {exc}",
                     severity="error",
                     details={"contract": "immutable-storage"},
+                ),
+            ),
+        )
+    try:
+        apply_buffer_sizes(record["resources"], parse_buffer_size_header(source))
+    except ValueError as exc:
+        return empty_host_interface_record(
+            "failed",
+            parser=record["parser"],
+            artifact_format=record["artifactFormat"],
+            diagnostics=(
+                ReflectionDiagnostic(
+                    REFLECTION_PARSE_FAILED,
+                    f"Buffer size reflection failed: {exc}",
+                    severity="error",
+                    details={"contract": "buffer-sizes"},
                 ),
             ),
         )
@@ -450,7 +481,12 @@ def _finalize_reflection(
     constants: Sequence[Mapping[str, Any]],
     specialization_constants: Sequence[Mapping[str, Any]] = (),
     diagnostics: Sequence[ReflectionDiagnostic] = (),
+    users: Mapping[str, frozenset[str]] | None = None,
 ) -> dict[str, Any]:
+    """The reflection of an artifact, in which ``users`` has the names that each entry point reaches."""
+    resources = with_entry_points(resources, users)
+    constants = with_entry_points(constants, users)
+    specialization_constants = with_entry_points(specialization_constants, users)
     current_diagnostics = list(diagnostics)
     if (
         not entry_points
@@ -829,6 +865,7 @@ def _reflect_metal_source(
         constants=[],
         specialization_constants=specialization_constants,
         diagnostics=[],
+        users=source_users(source, [entry["name"] for entry in entry_points]),
     )
 
 
@@ -838,17 +875,29 @@ def _metal_buffer_layout(
 ) -> dict[str, Any] | None:
     if resource["kind"] not in {"buffer", "constant-buffer"}:
         return None
+    # ``volatile`` and MSL 3.2's ``coherent(device|system)`` change how
+    # accesses are ordered and made visible, not the bytes they address.
     match = re.fullmatch(
-        r"(?P<qualifiers>(?:(?:const|device|constant)\s+)+)"
+        r"(?P<qualifiers>(?:(?:const|device|constant|volatile|"
+        r"coherent\s*\(\s*(?:device|system)\s*\))\s+)+)"
         r"(?P<type>[A-Za-z_]\w*)\s*(?P<reference>[*&])",
         resource["type"],
     )
     if match is None:
         return None
-    qualifiers = match.group("qualifiers").split()
+    qualifiers = [
+        re.sub(r"\s+", "", item)
+        for item in re.findall(
+            r"coherent\s*\(\s*\w+\s*\)|\w+", match.group("qualifiers")
+        )
+    ]
+    coherence = [item for item in qualifiers if item.startswith("coherent")]
     if (
         len(qualifiers) != len(set(qualifiers))
         or len(set(qualifiers) & {"device", "constant"}) != 1
+        or len(coherence) > 1
+        # Coherence qualifies device memory only.
+        or (coherence and "device" not in qualifiers)
     ):
         return None
     pointer = match.group("reference") == "*"
@@ -924,7 +973,7 @@ HLSL_RESOURCE_RE = re.compile(
 )
 HLSL_CONSTANT_RE = re.compile(
     r"\b(?:static\s+)?const\s+"
-    r"(?P<type>bool|int|uint|float|double|half)\s+"
+    r"(?P<type>bool|int|uint|float|double|half|(?:float|int|uint)16_t|u?int64_t)\s+"
     r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>[^;]+);",
     re.IGNORECASE,
 )
@@ -1301,6 +1350,8 @@ def _reflect_hlsl_source(
                     struct_declarations,
                     storage_layout="hlsl-structured-buffer",
                 )
+                if scalar_layout is None:
+                    scalar_layout = hlsl_record_layout(struct_match.group(1), source)
         if scalar_layout is None:
             constant_match = re.fullmatch(
                 r"ConstantBuffer\s*<\s*([A-Za-z_]\w*)\s*>", type_name
@@ -1374,6 +1425,15 @@ def _reflect_hlsl_source(
         for match in HLSL_CONSTANT_RE.finditer(source)
         if not any(start <= match.start() < end for start, end in specialization_spans)
     ]
+    # A thread-group dimension can name a constant, as one that a specialization constant sets does.
+    values = {constant["name"]: constant["value"] for constant in constants}
+    for entry in entry_points:
+        operands = entry["executionConfig"].get("numthreads")
+        if operands:
+            entry["executionConfig"]["numthreads"] = [
+                values.get(operand, operand) if isinstance(operand, str) else operand
+                for operand in operands
+            ]
     return _finalize_reflection(
         parser="directx-reflection",
         artifact_format=artifact_format,
@@ -1382,6 +1442,7 @@ def _reflect_hlsl_source(
         constants=constants,
         specialization_constants=specialization_constants,
         diagnostics=[],
+        users=source_users(source, [entry["name"] for entry in entry_points]),
     )
 
 
@@ -1579,6 +1640,7 @@ def _struct_array_extent(text: str) -> int | None:
     return value
 
 
+MAX_RECORD_FIELDS = 1024
 STRUCT_DATA_MEMBER_RE = re.compile(
     r"\s*([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*(?:\[([^\[\]{};]*)\])?\s*;"
 )
@@ -1621,7 +1683,7 @@ def _scalar_struct_declarations(
     *,
     member_functions: bool = False,
 ) -> dict[str, list[tuple[str, str, int | None]]]:
-    """Structs whose bodies are plain scalar data members.
+    """Structs whose bodies are plain data members, scalar or of a struct declared before them.
 
     With ``member_functions`` (Metal), member function definitions between the
     data members are skipped: they do not change the layout.
@@ -1662,12 +1724,33 @@ def _scalar_struct_declarations(
             continue
         types = {member[0] for member in members}
         names = {member[1] for member in members}
-        if not types <= SCALAR_PHYSICAL_TYPES.keys() | {"bool"}:
+        if not types <= SCALAR_PHYSICAL_TYPES.keys() | {"bool"} | declarations.keys():
             continue
         if len(names) != len(members):
             continue
         declarations[name] = members
     return declarations
+
+
+def _record_field_declarations(
+    members: Sequence[tuple[str, str, int | None]],
+    declarations: Mapping[str, list[tuple[str, str, int | None]]],
+    remaining: list[int] | None = None,
+) -> list[tuple]:
+    """``members`` with the fields of each nested struct spelled out, at most ``MAX_RECORD_FIELDS`` in all."""
+    remaining = [MAX_RECORD_FIELDS] if remaining is None else remaining
+    remaining[0] -= len(members)
+    if remaining[0] < 0:
+        raise ValueError("Storage record has too many nested fields.")
+    fields = []
+    for base, name, extent in members:
+        nested = declarations.get(base)
+        if nested is None:
+            fields.append((base, name, extent))
+        else:
+            nested = _record_field_declarations(nested, declarations, remaining)
+            fields.append((base, name, extent, nested))
+    return fields
 
 
 def _struct_buffer_layout(
@@ -1681,11 +1764,14 @@ def _struct_buffer_layout(
     if members is None:
         return None
     if len({base for base, _, _ in members}) != 1 or any(
-        base == "bool" or extent is not None for base, _, extent in members
+        base == "bool" or base in declarations or extent is not None
+        for base, _, extent in members
     ):
         try:
             layout = storage_record_layout(
-                type_name, members, storage_layout=storage_layout
+                type_name,
+                _record_field_declarations(members, declarations),
+                storage_layout=storage_layout,
             )
         except ValueError:
             return None
@@ -2493,7 +2579,9 @@ def _reflect_spirv_assembly(source: str, *, artifact_format: str) -> dict[str, A
                 },
             }
         )
-    resources = _annotate_spirv_resource_entry_points(resources, entry_points)
+    users = spirv_users(source)
+    if users is None:
+        resources = _annotate_spirv_resource_entry_points(resources, entry_points)
 
     constants = []
     specialization_constants = []
@@ -2540,6 +2628,7 @@ def _reflect_spirv_assembly(source: str, *, artifact_format: str) -> dict[str, A
         constants=constants,
         specialization_constants=specialization_constants,
         diagnostics=diagnostics,
+        users=users,
     )
 
 

@@ -1,0 +1,1 @@
+OpenCL C's `async_work_group_copy`, `async_work_group_strided_copy`, `wait_group_events`, `lgamma_r`, `get_fence`, `to_global`, `to_local` and bitwise sub-group reductions now translate, and `remquo` and CUDA's `remquof` and `sincospif` have definitions on the targets without them.

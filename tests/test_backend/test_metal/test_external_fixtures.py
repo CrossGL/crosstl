@@ -198,7 +198,9 @@ EXTERNAL_FIXTURES = [
                 struct ray shadowRay;
                 shadowRay.origin = ray.origin;
                 unsigned int keyframe0Index = min((unsigned int)1.0, 2u);
-                return query.get_committed_intersection();
+                IntersectionResult result;
+                result.distance = query.get_committed_distance();
+                return result;
             }
 
             [[intersection(triangle, triangle_data, curve_data, instancing)]]
@@ -353,7 +355,7 @@ EXTERNAL_FIXTURES = [
         ),
         "roundtrip": True,
         "contains": [
-            "f16vec4[kNumLayers] colors @raster_order_group(0);",
+            "f16vec4[kNumLayers] colors @raster_order_group(0) @pixel_format(rgba8unorm);",
             "f16vec4 layerColor = fragmentValues.colors[0];",
         ],
         "not_contains": ["rgba8unorm<half4>"],
@@ -1479,7 +1481,7 @@ EXTERNAL_FIXTURES = [
         "source_path": "aten/src/ATen/native/mps/kernels/Embedding.h",
         "roundtrip": True,
         "contains": [
-            "idx_type_t[c10_u3a_u3ametal_u3a_u3amax_ndim] outer_sizes;",
+            "idx_type_t[16] outer_sizes;",
             "int64 padding_idx;",
         ],
         "not_contains": ["c10::metal::array", "::c10::metal::max_ndim"],
@@ -1516,11 +1518,10 @@ EXTERNAL_FIXTURES = [
         "source_path": "c10/metal/atomic.h",
         "roundtrip": True,
         "contains": [
-            "void atomic_binary_op_helper(device AT* data",
-            "T* op)",
-            "val = op(value, value);",
+            "(device float* data, int64 offset, float value)",
+            "val = add_values(value, value);",
         ],
-        "not_contains": ["(*op)", "atomic<"],
+        "not_contains": ["(*op)", "atomic<", "* op"],
         "source": (
             """
             #include <metal_atomic>
@@ -1533,6 +1534,16 @@ EXTERNAL_FIXTURES = [
                 T (*op)(T, T)) {
                 T val;
                 val = op(value, value);
+            }
+
+            float add_values(float a, float b) {
+                return a + b;
+            }
+
+            kernel void accumulate(
+                device ::metal::atomic<float>* data [[buffer(0)]],
+                uint index [[thread_position_in_grid]]) {
+                atomic_binary_op_helper<float, float>(data, index, 1.0f, add_values);
             }
         """
         ),

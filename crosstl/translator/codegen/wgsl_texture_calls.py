@@ -88,6 +88,8 @@ class WGSLTextureCallMixin:
             return ""
         helpers = []
         for info in self._sampled_texture_array_dispatch_helpers.values():
+            for binding in info["array_info"]["bindings"]:
+                self.use_companion_sampler(binding["sampler_name"])
             if info.get("kind") == "texture_sample":
                 helpers.append(self.generate_sampled_texture_array_sample_helper(info))
             else:
@@ -249,10 +251,25 @@ class WGSLTextureCallMixin:
         if not args:
             return []
         coords, *rest = args
+        if function_name == "textureLodOffset" and rest:
+            level, *rest = rest
+            return [
+                self.sampled_texture_coordinates(texture, coords, function_name),
+                self.sample_level_argument(texture, level),
+                *(self.generate_expression(arg) for arg in rest),
+            ]
         return [
             self.sampled_texture_coordinates(texture, coords, function_name),
             *(self.generate_expression(arg) for arg in rest),
         ]
+
+    def sample_level_argument(self, texture, level):
+        """The level of ``textureSampleLevel``: an ``f32``, except that a depth texture takes an integer."""
+        if isinstance(level, LiteralNode) or self.is_depth_texture_type(
+            self.expression_type(texture)
+        ):
+            return self.generate_expression(level)
+        return self.generate_expression_for_target(level, "float")
 
     def generate_texture_builtin_call(
         self, builtin_name, function_name, args, *, implicit, explicit
@@ -350,7 +367,7 @@ class WGSLTextureCallMixin:
         )
 
     def generate_texture_sample_bias_call(
-        self, function_name, texture, coords, bias, sampler=None
+        self, function_name, texture, coords, bias, sampler=None, offset=None
     ):
         """A biased ``texture()`` as ``textureSampleBias`` (see :mod:`.wgsl_texture_bias`).
 
@@ -403,7 +420,8 @@ class WGSLTextureCallMixin:
             "i32",
             "u32",
         }:
-            bias_position = "third" if sampler is None else "fourth"
+            position = 2 + (sampler is not None) + (offset is not None)
+            bias_position = ("third", "fourth", "fifth")[position - 2]
             raise WGSLTextureBiasUnsupportedError(
                 function_name,
                 texture_name,
@@ -413,7 +431,8 @@ class WGSLTextureCallMixin:
         return (
             f"textureSampleBias({texture_name}, {sampler_name}, "
             f"{self.sampled_texture_coordinates(texture, coords, function_name)}, "
-            f"{self.generate_expression_for_target(bias, 'float')})"
+            f"{self.generate_expression_for_target(bias, 'float')}"
+            + (f", {self.generate_expression(offset)})" if offset is not None else ")")
         )
 
     def generate_sampled_texture_array_sample_call(self, texture, coords, array_info):
@@ -427,7 +446,7 @@ class WGSLTextureCallMixin:
         }
         return (
             f"{helper_name}(i32({self.generate_expression(texture.index_expr)}), "
-            f"{self.generate_expression(coords)})"
+            f"{self.filtered_texture_coordinate(coords)})"
         )
 
     def sampled_texture_array_sample_helper_name(self, array_name):
@@ -440,7 +459,7 @@ class WGSLTextureCallMixin:
                 f"textureSampleLevel({self.generate_expression(texture)}, "
                 f"{self.texture_sampler_expression(texture)}, "
                 f"{self.sampled_texture_coordinates(texture, coords, function_name)}, "
-                f"{self.generate_expression(level)})"
+                f"{self.sample_level_argument(texture, level)})"
             )
         if len(args) == 4:
             texture, sampler, coords, level = args
@@ -456,7 +475,7 @@ class WGSLTextureCallMixin:
                 f"textureSampleLevel({self.generate_expression(texture)}, "
                 f"{self.generate_expression(sampler)}, "
                 f"{self.sampled_texture_coordinates(texture, coords, function_name)}, "
-                f"{self.generate_expression(level)})"
+                f"{self.sample_level_argument(texture, level)})"
             )
         raise WGSLRefusal(
             "WGSL target supports textureLod() calls with texture/coords/lod or "
@@ -521,24 +540,13 @@ class WGSLTextureCallMixin:
                     "textureSample", function_name, args, implicit=3, explicit=4
                 )
             texture, coords, offset, bias = args
-            return (
-                "textureSampleBias("
-                f"{self.generate_expression(texture)}, "
-                f"{self.texture_sampler_expression(texture)}, "
-                f"{self.sampled_texture_coordinates(texture, coords, function_name)}, "
-                f"{self.generate_expression(bias)}, {self.generate_expression(offset)})"
+            return self.generate_texture_sample_bias_call(
+                function_name, texture, coords, bias, offset=offset
             )
         if len(args) == 5:
-            self.refuse_comparison_sampler(
-                args[1], function_name, args[0], "textureSampleBias", bias=True
-            )
-            call_args = self.generate_texture_call_args(
-                args, function_name=function_name, implicit=4, explicit=5
-            )
-            texture, sampler, coords, offset, bias = call_args
-            return (
-                "textureSampleBias("
-                f"{texture}, {sampler}, {coords}, {bias}, {offset})"
+            texture, sampler, coords, offset, bias = args
+            return self.generate_texture_sample_bias_call(
+                function_name, texture, coords, bias, sampler=sampler, offset=offset
             )
         raise WGSLRefusal(
             "WGSL target supports textureOffset() calls with texture/coords/offset, "
@@ -828,7 +836,7 @@ class WGSLTextureCallMixin:
         return (
             f"textureStore({self.generate_expression(image)}, "
             f"{', '.join(call_args)}, "
-            f"{self.generate_expression(value)})"
+            f"{self.storage_image_store_value(image, value)})"
         )
 
     # Array textures whose GLSL coordinate carries the layer in its last
@@ -848,11 +856,30 @@ class WGSLTextureCallMixin:
             re.sub(r"<[^>]*>$", "", texture_type)
         )
 
-    def split_array_texture_coordinates(self, texture_expr, coords_expr, function_name):
+    def filtered_texture_coordinate(self, coords_expr):
+        """The coordinate of a filtered lookup, converted to ``f32`` if it is an integer.
+
+        HLSL and CrossGL convert an integer coordinate implicitly. WGSL has no such
+        conversion, and its ``textureSample*`` and ``textureGather*`` built-ins take
+        only ``f32`` coordinates (WGSL section 17.7).
+        """
+        rendered = self.generate_expression(coords_expr)
+        coords_type = self.expression_type(coords_expr)
+        shape = self.vector_shape(coords_type)
+        if shape is not None and shape[0] in {"i32", "u32"}:
+            return f"vec{shape[1]}<f32>({rendered})"
+        if self.scalar_type_name(coords_type) in {"i32", "u32"}:
+            return f"f32({rendered})"
+        return rendered
+
+    def split_array_texture_coordinates(
+        self, texture_expr, coords_expr, function_name, *, filtered=False
+    ):
         """``(coordinate, layer)`` for a lookup on an array texture, else None.
 
         GLSL and HLSL put the layer in the last coordinate component, WGSL
-        takes it as its own ``array_index`` argument.
+        takes it as its own ``array_index`` argument. The coordinate of a
+        ``filtered`` lookup is converted to ``f32`` first.
         """
         size = self.array_texture_coordinate_size(texture_expr)
         if size is None:
@@ -863,7 +890,11 @@ class WGSLTextureCallMixin:
                 "coordinate of an array texture, which reads the coordinate twice; "
                 "assign the coordinate to a local variable first"
             )
-        rendered = self.generate_expression(coords_expr)
+        rendered = (
+            self.filtered_texture_coordinate(coords_expr)
+            if filtered
+            else self.generate_expression(coords_expr)
+        )
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", rendered):
             rendered = f"({rendered})"
         components = "xyzw"
@@ -880,14 +911,18 @@ class WGSLTextureCallMixin:
         section 8.9), so the float layer is rounded before the conversion.
         """
         split = self.split_array_texture_coordinates(
-            texture_expr, coords_expr, function_name
+            texture_expr, coords_expr, function_name, filtered=True
         )
         if split is None:
-            return self.generate_expression(coords_expr)
+            return self.filtered_texture_coordinate(coords_expr)
         coordinate, layer = split
         return f"{coordinate}, i32(floor({layer} + 0.5))"
 
-    def texture_sampler_expression(self, texture_expr):
+    def use_companion_sampler(self, sampler_name):
+        self._used_companion_samplers.add(sampler_name)
+        return sampler_name
+
+    def companion_sampler_name(self, texture_expr):
         array_binding = self.sampled_texture_array_element_binding(texture_expr)
         if array_binding is not None:
             return array_binding["sampler_name"]
@@ -896,6 +931,12 @@ class WGSLTextureCallMixin:
             return self.texture_sampler_name(resource_binding["binding_name"])
         if isinstance(texture_expr, IdentifierNode):
             return self.texture_sampler_name(self.identifier_name(texture_expr.name))
+        return None
+
+    def texture_sampler_expression(self, texture_expr):
+        sampler_name = self.companion_sampler_name(texture_expr)
+        if sampler_name is not None:
+            return self.use_companion_sampler(sampler_name)
         raise WGSLRefusal(
             "WGSL target cannot infer a companion sampler for texture expression "
             f"{self.generate_expression(texture_expr)}; pass an explicit sampler"

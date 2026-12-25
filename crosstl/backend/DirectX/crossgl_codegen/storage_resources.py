@@ -247,36 +247,43 @@ class StorageResourceMixin:
             "Texture3D",
         }
 
+    def texel_selector_access(self, expr):
+        """``(texture, selected)`` of ``texture.mips[level][p]`` or ``texture.sample[index][p]``, else ``None``."""
+        if not isinstance(expr, ArrayAccessNode) or not isinstance(
+            expr.array, ArrayAccessNode
+        ):
+            return None
+        selector = expr.array.array
+        if not isinstance(selector, MemberAccessNode):
+            return None
+        selects = {
+            "mips": self.is_sampled_texture_operator_type,
+            "sample": self.is_sampled_multisample_texture_type,
+        }.get(str(selector.member))
+        if selects is None or not selects(self.expression_raw_type(selector.object)):
+            return None
+        return selector.object, expr.array.index
+
+    def generate_selected_texel_fetch(self, expr, is_main=False, narrow=True):
+        """Lower ``texture.mips[level][position]`` and ``texture.sample[index][position]``."""
+        access = self.texel_selector_access(expr)
+        if access is None:
+            return None
+        resource, selected = access
+        texture = self.generate_expression(resource, is_main)
+        position = self.integer_texel_operand(expr.index, is_main=is_main)
+        selected = self.integer_texel_operand(selected, is_main=is_main)
+        suffix = (
+            self.texel_narrowing_suffix(self.expression_raw_type(resource))
+            if narrow
+            else ""
+        )
+        return f"texelFetch({texture}, {position}, {selected}){suffix}"
+
     def generate_multisample_texture_operator_fetch(
         self, expr, is_main=False, narrow=True
     ):
         if not isinstance(expr, ArrayAccessNode):
-            return None
-
-        if (
-            isinstance(expr.array, ArrayAccessNode)
-            and isinstance(expr.array.array, MemberAccessNode)
-            and str(expr.array.array.member).lower() == "sample"
-            and self.is_sampled_multisample_texture_type(
-                self.expression_raw_type(expr.array.array.object)
-            )
-        ):
-            texture = self.generate_expression(expr.array.array.object, is_main)
-            sample_index = self.integer_texel_operand(expr.array.index, is_main=is_main)
-            coord = self.integer_texel_operand(expr.index, is_main=is_main)
-            suffix = (
-                self.texel_narrowing_suffix(
-                    self.expression_raw_type(expr.array.array.object)
-                )
-                if narrow
-                else ""
-            )
-            return f"texelFetch({texture}, {coord}, {sample_index}){suffix}"
-
-        if (
-            isinstance(expr.array, MemberAccessNode)
-            and str(expr.array.member).lower() == "sample"
-        ):
             return None
 
         if not self.is_sampled_multisample_texture_type(

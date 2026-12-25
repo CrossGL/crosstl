@@ -65,6 +65,12 @@ class WGSLBufferResourceMixin:
     def glsl_buffer_block_struct_name(self, vtype):
         return self.struct_type_name(self.array_element_type(vtype))
 
+    def buffer_pointer_access(self, node):
+        names = self.resource_qualifier_attribute_names(node)
+        if "readonly" in names:
+            return "read"
+        return "read_write"
+
     def glsl_buffer_block_access(self, node):
         qualifiers = {
             self.semantic_key(str(qualifier))
@@ -152,6 +158,12 @@ class WGSLBufferResourceMixin:
             if self.is_glsl_buffer_block_variable(variable):
                 modes[variable.name] = self.glsl_buffer_block_access(variable)
                 continue
+            if self.is_buffer_pointer_type(
+                getattr(variable, "var_type", None),
+                getattr(variable, "qualifiers", ()),
+            ):
+                modes[variable.name] = self.buffer_pointer_access(variable)
+                continue
             access = self.structured_buffer_access(getattr(variable, "var_type", None))
             if access:
                 modes[variable.name] = access
@@ -186,6 +198,10 @@ class WGSLBufferResourceMixin:
             if (
                 not self.structured_buffer_access(getattr(variable, "var_type", None))
                 and not self.is_glsl_buffer_block_variable(variable)
+                and not self.is_buffer_pointer_type(
+                    getattr(variable, "var_type", None),
+                    getattr(variable, "qualifiers", ()),
+                )
                 and ("buffer" in qualifier_names or "storage" in qualifier_names)
             ):
                 modes.add("read_write")
@@ -233,7 +249,7 @@ class WGSLBufferResourceMixin:
         if not storage_texture_names:
             return {}
 
-        modes = {}
+        modes, passed_on = {}, set()
         for function in functions:
             body = getattr(function, "body", None)
             if body is None or not hasattr(body, "walk"):
@@ -241,6 +257,8 @@ class WGSLBufferResourceMixin:
             for node in body.walk():
                 if not isinstance(node, FunctionCallNode):
                     continue
+                if self.is_user_function_name(self.expression_name(node.function)):
+                    passed_on.update(self.expression_name(a) for a in node.arguments)
                 access = self.storage_image_operation_access_requirement(
                     self.expression_name(node.function)
                 )
@@ -255,6 +273,10 @@ class WGSLBufferResourceMixin:
                 modes[root_name] = merge_image_access_requirement(
                     modes.get(root_name), access
                 )
+        # An image that no function reads or writes keeps its binding. WebGPU lets every storage format be written,
+        # and only some be read, so ``write`` is the access that asks nothing of the host's format.
+        for name in storage_texture_names - modes.keys() - passed_on:
+            modes[name] = "write"
         return modes
 
     def storage_image_operation_access_requirement(self, function_name):

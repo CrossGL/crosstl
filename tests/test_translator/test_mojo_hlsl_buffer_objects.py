@@ -12,7 +12,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.mojo_refusals import MojoLoweringRefused
 from crosstl.translator.refusals import MojoRefusal
 from tests.test_translator.test_codegen.test_mojo_codegen import find_mojo_compiler
 
@@ -172,26 +171,6 @@ def test_buffer_object_kernels_compile_with_mojo(tmp_path, source):
             """,
             "only as a kernel argument declared outside a function",
         ),
-        (
-            # HLSL packs float3 elements 12 bytes apart; a Mojo SIMD[float32, 3] takes 16.
-            """
-            StructuredBuffer<float3> items : register(t0);
-            RWStructuredBuffer<float> outv : register(u0);
-            [numthreads(1, 1, 1)]
-            void main() { outv[0] = items[1].y; }
-            """,
-            "places its elements or members at other offsets",
-        ),
-        (
-            """
-            struct M { float4x4 m; };
-            StructuredBuffer<M> items : register(t0);
-            RWStructuredBuffer<float> outv : register(u0);
-            [numthreads(1, 1, 1)]
-            void main() { outv[0] = items[0].m[0][0]; }
-            """,
-            "holding a matrix",
-        ),
     ],
 )
 def test_buffer_objects_mojo_cannot_hold_are_refused(tmp_path, source, message):
@@ -199,18 +178,17 @@ def test_buffer_objects_mojo_cannot_hold_are_refused(tmp_path, source, message):
         _translate(tmp_path, source)
 
 
-def test_hlsl_typed_buffer_is_refused(tmp_path):
+def test_hlsl_typed_buffer_is_a_texel_buffer_argument(tmp_path):
     # HLSL Buffer<T> imports as a texel buffer, which reads through the format of its view.
     source = """
     Buffer<float> items : register(t0);
     RWStructuredBuffer<float> outv : register(u0);
     [numthreads(1, 1, 1)]
-    void main() { outv[0] = items[0]; }
+    void main() { outv[0] = items[3]; }
     """
-    with pytest.raises(
-        MojoLoweringRefused, match="samplerBuffer' has no Mojo spelling"
-    ):
-        _translate(tmp_path, source)
+    code = _translate(tmp_path, source)
+    assert "items: Texture1DBuffer" in code
+    assert "outv[0] = texel_fetch(items, 3, 0)[0]" in code
 
 
 METAL_BUFFER_PARAMETERS = """
@@ -266,3 +244,25 @@ shader main {
 """)
     with pytest.raises(MojoRefusal, match="queries the size of this"):
         crosstl.translate(str(path), backend="mojo", format_output=False)
+
+
+METAL_VECTOR3_BUFFERS = """
+#include <metal_stdlib>
+using namespace metal;
+struct Body { float3 position; float mass; int id; };
+kernel void run(device float3* forces [[buffer(0)]], device Body* bodies [[buffer(1)]],
+                uint3 id [[thread_position_in_grid]]) {
+    forces[id.x] = bodies[id.x].position * bodies[id.x].mass;
+}
+"""
+
+
+def test_metal_buffers_of_three_component_vectors_keep_their_layout(tmp_path):
+    # MSL places float3 elements 16 bytes apart and Body.mass at byte 16, where Mojo's SIMD[float32, 4] members put them.
+    path = tmp_path / "kernel.metal"
+    path.write_text(METAL_VECTOR3_BUFFERS)
+    code = crosstl.translate(str(path), backend="mojo", format_output=False)
+    assert (
+        "def run(forces: UnsafePointer[SIMD[DType.float32, 4], MutAnyOrigin], "
+        "bodies: UnsafePointer[Body, MutAnyOrigin]) -> None:"
+    ) in code

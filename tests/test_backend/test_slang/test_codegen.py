@@ -517,7 +517,8 @@ def test_name_first_property_codegen_from_generated_interface_sample():
 
     assert "struct IntProperty" in generated_code
     assert "int _val;" in generated_code
-    assert "int prop;" in generated_code
+    assert "int get_prop()" in generated_code
+    assert "int prop;" not in generated_code
     cgl_translator.parse(generated_code)
 
 
@@ -564,7 +565,7 @@ def test_generic_typealias_codegen_from_slang_neural_modules():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "typedef Array<uint32_t, Dim> uvec<int Dim>;" in generated_code
+    assert "typedef Array<uint, Dim> uvec<int Dim>;" in generated_code
 
 
 def test_typealias_logical_not_generic_argument_codegen_reparse():
@@ -597,10 +598,10 @@ def test_typealias_logical_not_generic_argument_codegen_reparse():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "typedef ValueHolder<not_FALSE_VAL> TestNotFalse;" in generated_code
-    assert "typedef ValueHolder<TRUE_VAL&&not_FALSE_VAL> TestAnd;" in generated_code
-    assert "typedef ValueHolder<FALSE_VAL||not_FALSE_VAL> TestOr;" in generated_code
-    assert "ValueHolder<!FALSE_VAL>" not in generated_code
+    for alias in ("TestNotFalse", "TestAnd", "TestOr"):
+        assert f"typedef ValueHolder_true {alias};" in generated_code
+    assert "static const int ValueHolder_true_value = (true ? 1 : 0);" in generated_code
+    assert "ValueHolder<" not in generated_code
     cgl_translator.parse(generated_code)
 
 
@@ -631,10 +632,10 @@ def test_generic_value_expression_argument_codegen_reparse_from_slang_bug_fixtur
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "BoolG<true> gt;" in generated_code
-    assert "BoolG<value_bool_1> gt2;" in generated_code
-    assert "BoolG<1!=2> gt3;" in generated_code
-    assert "Test<uv> v;" in generated_code
+    for name in ("gt", "gt2", "gt3"):
+        assert f"BoolG_true {name};" in generated_code
+    assert "Test_uv v;" in generated_code
+    assert "int arr[uv];" in generated_code
     assert "BoolG<bool(1)>" not in generated_code
     cgl_translator.parse(generated_code)
 
@@ -663,11 +664,11 @@ def test_invalid_value_expression_type_specialization_codegen_reparse_timeout_gu
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    generated_code = generate_code(ast)
 
-    assert "Check<value_2_plus_2> v;" in generated_code
-    assert "Check<2+2>" not in generated_code
-    cgl_translator.parse(generated_code)
+    with pytest.raises(
+        SlangImportRefused, match=re.escape("the value '2+2' for the type parameter")
+    ):
+        generate_code(ast)
 
 
 def test_generic_static_member_scope_codegen_reparse_from_upstream_diagnostic():
@@ -684,13 +685,10 @@ def test_generic_static_member_scope_codegen_reparse_from_upstream_diagnostic():
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    generated_code = generate_code(ast)
 
-    assert "static const int value = Loop<x+1>.value;" in generated_code
-    assert "int useValue = Loop<0>.value;" in generated_code
-    assert "Loop<x+1>::value" not in generated_code
-    assert "Loop<0>::value" not in generated_code
-    cgl_translator.parse(generated_code)
+    # The value never ends, which slangc refuses too.
+    with pytest.raises(SlangImportRefused, match="copies of generic structures"):
+        generate_code(ast)
 
 
 def test_visibility_qualified_struct_codegen_from_mlp_training_adam_sample():
@@ -728,8 +726,8 @@ def test_static_const_struct_field_initializer_codegen_from_mlp_training_adam_sa
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "static const NFloat beta1 = 0.9;" in generated_code
-    assert "static const NFloat epsilon = 0.0000001;" in generated_code
+    assert "static const NFloat AdamOptimizer_beta1 = 0.9;" in generated_code
+    assert "static const NFloat AdamOptimizer_epsilon = 0.0000001;" in generated_code
     assert "public" not in generated_code
     cgl_translator.parse(generated_code)
 
@@ -763,11 +761,9 @@ def test_reserved_crossgl_names_are_sanitized_from_reflection_api_sample():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler sampler_;" in generated_code
+    assert "sampler material_sampler @vk_binding(1, 0);" in generated_code
     assert "RasterVertex vertex_ @ R" in generated_code
-    assert (
-        "texture(material.albedoMap, material.sampler_, vertex_.uv)" in generated_code
-    )
+    assert "texture(material_albedoMap, material_sampler, vertex_.uv)" in generated_code
     assert " material.sampler," not in generated_code
     assert " vertex.uv" not in generated_code
     cgl_translator.parse(generated_code)
@@ -801,15 +797,17 @@ def test_reserved_function_name_and_register_space_from_parameter_block_sample()
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "ParameterBlock<A> a @set(2) @binding(0);" in generated_code
+    assert "ConstantBuffer<A> a @vk_binding(0, 2);" in generated_code
+    assert "texture2D a_at1 @vk_binding(1, 2);" in generated_code
+    assert "sampler a_as @vk_binding(2, 2);" in generated_code
     assert "@register(space2)" not in generated_code
     assert "vec4 use_(vec4 val)" in generated_code
     assert "vec4 use_(texture2D t, sampler s)" in generated_code
-    assert "return use_(a.au) + use_(a.at1, a.as_);" in generated_code
+    assert "return use_(a.au) + use_(a_at1, a_as);" in generated_code
     cgl_translator.parse(generated_code)
 
 
-def test_entry_point_parameter_block_parameter_unwraps_to_struct_codegen():
+def test_entry_point_parameter_block_becomes_module_parameters_codegen():
     # Source: shader-slang/slang tests/bindings/entrypoint-parameter-block.slang
     # at 564ac9f050d6569efd773e2f74e7d067a4e54baa.
     code = """
@@ -827,9 +825,10 @@ def test_entry_point_parameter_block_parameter_unwraps_to_struct_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "vec4 main(vec2 uv, Params params)" in generated_code
+    assert "vec4 main(vec2 uv)" in generated_code
+    assert "sampler2D params_tex @vk_binding(0, 0);" in generated_code
     assert "ParameterBlock<Params> params" not in generated_code
-    assert "return texture(params.tex, uv);" in generated_code
+    assert "return texture(params_tex, uv);" in generated_code
     cgl_translator.parse(generated_code)
 
 
@@ -1464,7 +1463,7 @@ def test_for_initializer_custom_generic_and_qualified_declaration_codegen():
         in generated_code
     )
     assert (
-        "for (Buffer<float> view = source; view.count < 4; view.count += 1) {"
+        "for (samplerBuffer view = source; view.count < 4; view.count += 1) {"
         in generated_code
     )
 
@@ -1752,7 +1751,7 @@ def test_reverse_codegen_rejects_extension_conformance_constructs():
         int value;
     };
 
-    extension MyType : IBar {
+    extension<T : IFoo> T : IBar {
         int bar();
     }
     """
@@ -1770,12 +1769,12 @@ def test_reverse_codegen_rejects_extension_conformance_constructs():
     message = str(diagnostic)
     assert isinstance(diagnostic, ValueError)
     assert not isinstance(diagnostic, NotImplementedError)
-    assert "extension MyType : IBar" in message
+    assert "extension T : IBar" in message
     assert diagnostic.project_diagnostic_code == (
         "project.translate.unsupported-feature"
     )
     assert diagnostic.missing_capabilities == ("slang.interface-conformance-lowering",)
-    assert diagnostic.constructs == ("extension MyType : IBar",)
+    assert diagnostic.constructs == ("extension T : IBar",)
     assert diagnostic.suggested_action in message
 
 
@@ -1981,14 +1980,11 @@ def test_attributed_subscript_set_accessor_from_upstream_bug_sample_codegen():
 
     ast = parse_code(tokenize_code(code))
 
-    # The __subscript was dropped, so ``test[0, 0] = 1`` indexed a structure; the import is refused instead.
-    with pytest.raises(
-        SlangImportRefused,
-        match=re.escape(
-            "the __subscript of Slang structure 'Test' has no CrossGL form"
-        ),
-    ):
-        generate_code(ast)
+    generated_code = generate_code(ast)
+
+    assert "void test_set_at2(int x, int y, int newValue)" in generated_code
+    assert "test_set_at2(0, 0, 1);" in generated_code
+    cgl_translator.parse(generated_code)
 
 
 def test_logical_not_codegen():
@@ -2333,7 +2329,8 @@ def test_nested_parameter_block_generic_parameter_codegen_reparse():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "void computeMain(Impl<Elem, Elem> gFoo" in generated_code
+    assert "void computeMain(Impl_Elem_Elem gFoo" in generated_code
+    assert "RWStructuredBuffer<Elem> buffer1;" in generated_code
     assert "Impl<Elem gFoo" not in generated_code
     cgl_translator.parse(generated_code)
 
@@ -3203,15 +3200,11 @@ def test_gradient_texture_lod_clamp_overloads_keep_the_clamp():
     "call, dropped",
     [
         (
-            "colorMap.SampleGrad(linearSampler, uv, dx, dy, offset, lodClamp, status)",
-            "SampleGrad: CrossGL has no operand for status output",
-        ),
-        (
             "skyMap.SampleGrad(linearSampler, direction, cubeDx, cubeDy, lodClamp, status)",
             "SampleGrad: CrossGL has no operand for status output",
         ),
         (
-            "float4(shadowMap.SampleCmpGrad(cmpSampler, uv, depth, dx, dy, offset, status))",
+            "float4(shadowMap.SampleCmpGrad(cmpSampler, uv, depth, dx, dy, offset, 0.5, status))",
             "SampleCmpGrad: CrossGL has no operand for status output",
         ),
     ],
@@ -3350,18 +3343,18 @@ def test_texture_gather_cmp_four_offsets_codegen_from_upstream_texturegather_tes
     assert "texture2D t;" in generated_code
     assert "sampler sc;" in generated_code
     assert "sampler2DShadow combinedShadow;" in generated_code
-    assert (
-        "vec4 explicitOffsets = textureGatherCompareOffsets("
-        "t, sc, loc, cmp, off0, off1, off2, off3);" in generated_code
-    )
-    assert (
-        "vec4 redOffsets = textureGatherCompareOffsets("
-        "t, sc, loc, cmp, off0, off1, off2, off3);" in generated_code
-    )
-    assert (
-        "vec4 combinedOffsets = textureGatherCompareOffsets("
-        "combinedShadow, loc, cmp, off0, off1, off2, off3);" in generated_code
-    )
+    # Slang takes component i of the gather at offset i. CrossGL's textureGatherCompareOffsets, like GLSL's, takes
+    # the last texel at every offset, so the call is written as four gathers.
+    for name, operands in (
+        ("explicitOffsets", "t, sc, loc, cmp"),
+        ("redOffsets", "t, sc, loc, cmp"),
+        ("combinedOffsets", "combinedShadow, loc, cmp"),
+    ):
+        texels = ", ".join(
+            f"textureGatherCompareOffset({operands}, off{index}).{component}"
+            for index, component in enumerate("xyzw")
+        )
+        assert f"vec4 {name} = vec4({texels});" in generated_code
     assert ".GatherCmp" not in generated_code
     cgl_translator.parse(generated_code)
 
@@ -3654,6 +3647,82 @@ def test_generic_vector_and_matrix_type_codegen_from_language_reference():
     assert "vector<" not in generated_code
     assert "matrix<" not in generated_code
     cgl_translator.parse(generated_code)
+
+
+def test_typedef_and_typealias_element_in_generic_vector_and_matrix():
+    code = """
+    typedef float real;
+    typealias real2 = real;
+    RWStructuredBuffer<float> outp : register(u0);
+
+    [numthreads(1, 1, 1)]
+    void main(uint3 id : SV_DispatchThreadID) {
+        vector<real, 2> d = vector<real, 2>(outp[1], 2.0);
+        vector<real2, 3> v3 = vector<real2, 3>(outp[1], 2.0, 3.0);
+        matrix<real, 2, 2> m = matrix<real, 2, 2>(outp[1], 0.0, 0.0, 1.0);
+        real r = outp[2];
+        outp[0] = d.x + d.y + v3.z + r + m[0][0];
+    }
+    """
+    tokens = tokenize_code(code)
+    ast = parse_code(tokens)
+    generated_code = generate_code(ast)
+
+    assert "typedef float real;" in generated_code
+    assert "typedef real real2;" in generated_code
+    assert "vec2 d = vec2(outp[1], 2.0);" in generated_code
+    assert "vec3 v3 = vec3(outp[1], 2.0, 3.0);" in generated_code
+    assert "mat2 m = mat2(outp[1], 0.0, 0.0, 1.0);" in generated_code
+    assert "vector<" not in generated_code
+    assert "matrix<" not in generated_code
+    cgl_translator.parse(generated_code)
+
+
+def test_unresolvable_generic_vector_and_matrix_element_refused():
+    vector_code = """
+    void main() {
+        vector<UnknownScalar, 2> v = vector<UnknownScalar, 2>(1.0, 2.0);
+    }
+    """
+    with pytest.raises(
+        SlangImportRefused,
+        match=r"vector<UnknownScalar, 2> has no CrossGL vector type",
+    ):
+        generate_code(parse_code(tokenize_code(vector_code)))
+
+    matrix_code = """
+    void main() {
+        matrix<UnknownScalar, 2, 2> m = matrix<UnknownScalar, 2, 2>(1.0, 0.0, 0.0, 1.0);
+    }
+    """
+    with pytest.raises(
+        SlangImportRefused,
+        match=r"matrix<UnknownScalar, 2, 2> has no CrossGL matrix type",
+    ):
+        generate_code(parse_code(tokenize_code(matrix_code)))
+
+
+def test_generic_vector_type_and_dimension_parameters_not_refused():
+    code = """
+    vector<T, N> copyVec<T, let N : int>(vector<T, N> v) {
+        vector<T, N> out = v;
+        return out;
+    }
+
+    __generic<T>
+    vector<T, 2> pairOf(T x, T y) {
+        vector<T, 2> v;
+        v.x = x;
+        v.y = y;
+        return v;
+    }
+    """
+    tokens = tokenize_code(code)
+    ast = parse_code(tokens)
+    generated_code = generate_code(ast)
+
+    assert "vector<T, N>" in generated_code
+    assert "vector<T, 2>" in generated_code
 
 
 def test_else_codegen():
@@ -4417,7 +4486,7 @@ def test_generic_struct_member_and_uniform_parameter_codegen_from_official_sampl
         "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;"
         in generated_code
     )
-    assert "StructuredBuffer<float4> lookupTable;" in generated_code
+    assert "StructuredBuffer<float4> options_lookupTable;" in generated_code
     assert "uvec3 threadID @ gl_GlobalInvocationID" in generated_code
     assert "texture2D inputImage" in generated_code
     assert "image2D outputImage" in generated_code
@@ -4699,7 +4768,7 @@ def test_pointer_declarator_codegen_from_mlp_training_samples():
 
     assert "NFloat* weights;" in generated_code
     assert "MyNetwork* network" in generated_code
-    assert "Atomic<uint32_t>* lossBuffer" in generated_code
+    assert "uint* lossBuffer" in generated_code
     assert "vec2* inputs" in generated_code
 
 
@@ -4748,10 +4817,8 @@ def test_generic_prefix_struct_and_bitfield_codegen_from_official_tests_reparse(
     generated_code = generate_code(ast)
 
     assert "struct GenStruct<T>" in generated_code
-    assert "int foo;" in generated_code
-    assert "uint bar;" in generated_code
-    assert "foo : 8" not in generated_code
-    assert "bar : 24" not in generated_code
+    assert "int foo : 8;" in generated_code
+    assert "uint bar : 24;" in generated_code
     cgl_translator.parse(generated_code)
 
 

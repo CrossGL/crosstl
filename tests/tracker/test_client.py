@@ -100,7 +100,11 @@ def test_each_action_becomes_the_calls_it_names():
 
 @pytest.mark.parametrize(
     "message",
-    ["gh: Server Error (HTTP 502)", "stream error: stream ID 1; CANCEL; received"],
+    [
+        "gh: Server Error (HTTP 502)",
+        "gh: Too Many Requests (HTTP 429)",
+        "stream error: stream ID 1; CANCEL; received",
+    ],
 )
 def test_a_read_is_tried_again_after_a_server_error_and_a_write_is_not(
     monkeypatch, message

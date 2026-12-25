@@ -1,7 +1,7 @@
 """Function names that need no declaration in a CrossGL program.
 
-CrossGL's own intrinsic functions, and the built-in functions of the languages the importers read (GLSL, HLSL, MSL,
-CUDA and HIP), which an importer may carry into the IR as a plain call for the generators to map, and identifiers
+CrossGL's own intrinsic functions, and the built-in functions of the languages the importers read (GLSL, HLSL, Slang,
+MSL, CUDA and HIP), which an importer may carry into the IR as a plain call for the generators to map, and identifiers
 reserved to the implementation (:data:`RESERVED_NAME_PREFIX`). :mod:`.declared_functions` refuses a call to any other
 plain name a program does not declare. Whether a target can express a built-in is left to its generator.
 
@@ -36,6 +36,7 @@ __all__ = [
     "METAL_FUNCTION_NAMES",
     "METAL_LIBRARY_FUNCTION_NAMES",
     "METAL_OTHER_FUNCTION_NAMES",
+    "SLANG_FUNCTION_NAMES",
     "TYPE_TEMPLATE_NAMES",
 ]
 
@@ -164,6 +165,13 @@ tex2Dbias tex2Dgrad tex2Dlod tex2Dproj tex3D tex3Dbias tex3Dgrad tex3Dlod tex3Dp
 texCUBElod texCUBEproj transpose trunc unpack_s8s16 unpack_s8s32 unpack_u8u16 unpack_u8u32
 """) | HLSL_PREVIEW_FUNCTION_NAMES
 
+# Free functions only Slang's core module declares (hlsl.meta.slang, Slang v2026.20): motion blur, NVIDIA's spheres and
+# linear swept spheres, OptiX's hit report, the conversion to half and the debugger's break point.
+SLANG_FUNCTION_NAMES = _names("""
+GetClusterID GetLssPositionsAndRadii GetSpherePositionAndRadius HitTriangleVertexPosition IsLssHit IsSphereHit
+RayCurrentTime ReportHitOptix TraceMotionRay debugBreak f32tof16_
+""")
+
 # Metal Shading Language 4.1 chapter 6 standard library functions, unqualified
 # (tests/conformance/inventory/data/metal.json, category builtin-function).
 METAL_FUNCTION_NAMES = _names("""
@@ -285,6 +293,8 @@ unpack_unorm4x8_to_half unpack_unorm565_to_float unpack_unorm565_to_half
 # GL_EXT_ray_tracing_position_fetch, GL_EXT_mesh_shader, GL_ARB_sparse_texture2, GL_ARB_sparse_texture_clamp,
 # GL_ARB_fragment_shader_interlock, GL_ARB_shader_clock and GL_EXT_shader_realtime_clock.
 GLSL_EXTENSION_FUNCTION_NAMES = _names("""
+doubleBitsToInt64 doubleBitsToUint64 int64BitsToDouble packInt2x32 packUint2x32 uint64BitsToDouble
+unpackInt2x32 unpackUint2x32
 subgroupBarrier subgroupMemoryBarrier subgroupMemoryBarrierBuffer subgroupMemoryBarrierShared
 subgroupMemoryBarrierImage subgroupElect nonuniformEXT debugPrintfEXT traceRayEXT reportIntersectionEXT
 executeCallableEXT ignoreIntersectionEXT terminateRayEXT rayQueryInitializeEXT rayQueryProceedEXT
@@ -374,6 +384,7 @@ BUILTIN_FUNCTION_NAMES = (
     GLSL_FUNCTION_NAMES
     | GLSL_EXTENSION_FUNCTION_NAMES
     | HLSL_FUNCTION_NAMES
+    | SLANG_FUNCTION_NAMES
     | METAL_FUNCTION_NAMES
     | METAL_OTHER_FUNCTION_NAMES
     | CUDA_FUNCTION_NAMES

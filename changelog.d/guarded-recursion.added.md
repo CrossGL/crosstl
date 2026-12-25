@@ -1,0 +1,1 @@
+Metal, SPIR-V, WGSL and Slang output now translate two functions that call each other when a guard ends the recursion after a known number of calls, as in a `gamma` and `log_gamma` pair: the inner calls run a specialized copy. Recursion without such a bound is still refused.

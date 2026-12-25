@@ -13,6 +13,7 @@ Each lowering computes what GLSL 4.60 section 8.3 ("Common Functions") or the HL
 - a scalar operand of ``min``, ``max`` and ``clamp`` beside a vector is splatted, as GLSL's ``genType, float``
   overloads define, and ``mix`` with a scalar or ``bool`` weight follows GLSL (``select`` picks ``y`` where the weight
   is true);
+- ``bitCount`` and ``bitfieldReverse`` are core's ``count_ones`` and ``reverse_bits``;
 - the bit reinterpretations ``floatBitsToInt``/``floatBitsToUint``/``intBitsToFloat``/``uintBitsToFloat`` and HLSL's
   ``asint``/``asuint``/``asfloat`` are ``to_bits`` and ``from_bits`` per component, which rust-gpu writes as
   ``OpBitcast``.
@@ -22,8 +23,11 @@ Anything else returns ``None``, so the caller refuses the call.
 
 from __future__ import annotations
 
+import re
+
 _FLOATS = frozenset({"f32", "f64"})
 _INTEGERS = frozenset({"i32", "u32"})
+_ORDERED_INTEGERS = frozenset({"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"})
 _GLAM_PREFIX = {
     "f32": "Vec",
     "f64": "DVec",
@@ -61,14 +65,21 @@ COMMON_FUNCTION_NAMES = frozenset(
         "asint",
         "asuint",
         "asfloat",
+        "doubleBitsToLong",
+        "longBitsToDouble",
+        "bitCount",
+        "bitfieldReverse",
     }
 )
+_LITERAL_ARITHMETIC = re.compile(r"[-+*/%() \d.eE]+")
 # Bit reinterpretations: CrossGL name -> (source scalar, result scalar). HLSL's as* accept any 32-bit source.
 _BITCASTS = {
     "floatBitsToInt": ({"f32"}, "i32"),
     "floatBitsToUint": ({"f32"}, "u32"),
     "intBitsToFloat": ({"i32"}, "f32"),
     "uintBitsToFloat": ({"u32"}, "f32"),
+    "doubleBitsToLong": ({"f64"}, "i64"),
+    "longBitsToDouble": ({"i64"}, "f64"),
     "asint": ({"f32", "i32", "u32"}, "i32"),
     "asuint": ({"f32", "i32", "u32"}, "u32"),
     "asfloat": ({"f32", "i32", "u32"}, "f32"),
@@ -82,8 +93,14 @@ def _glam(scalar, size):
 def _bitcast_scalar(value, source, result):
     if source == result:
         return value
+    if source == "f64":
+        return f"(f64::to_bits({value}) as i64)"
+    if result == "f64":
+        return f"f64::from_bits({value} as u64)"
     if source == "f32":
-        bits = f"{value}.to_bits()"
+        # A float literal, or arithmetic on literals, has no type yet that could name the method.
+        untyped = _LITERAL_ARITHMETIC.fullmatch(value) is not None
+        bits = f"f32::to_bits({value})" if untyped else f"{value}.to_bits()"
         return bits if result == "u32" else f"({bits} as i32)"
     if result == "f32":
         return (
@@ -128,6 +145,15 @@ def generate_common_function_call(name, shapes, values, operand_types=()):
         return None
     (scalar,) = scalars
     size = next(iter(sizes), 0)
+    if (
+        name == "clamp"
+        and scalar in _ORDERED_INTEGERS
+        and not size
+        and len(values) == 3
+    ):
+        # GLSL's definition: ``Ord::clamp`` panics where the bounds are in the wrong order.
+        x, low, high = values
+        return f"{scalar}::min({scalar}::max({x}, {low}), {high})"
     if scalar in _INTEGERS:
         return _integer_call(name, shapes, values, scalar, size)
     if scalar not in _FLOATS:
@@ -144,7 +170,21 @@ def _boolean_mix(shapes, values):
     return f"{_glam(x_shape[0], x_shape[1])}::select({a}, {y}, {x})"
 
 
+def _bit_function(name, value, scalar, size):
+    """``bitCount``, an ``i32`` per component, and ``bitfieldReverse``, which rust-gpu has as core's methods."""
+    method, result = (
+        ("count_ones", "i32") if name == "bitCount" else ("reverse_bits", scalar)
+    )
+    cast = " as i32" if name == "bitCount" else ""
+    if not size:
+        return f"({scalar}::{method}({value}){cast})"
+    lanes = ", ".join(f"{scalar}::{method}(__v.{lane}){cast}" for lane in _LANES[:size])
+    return f"{{ let __v = {value}; {_glam(result, size)}::new({lanes}) }}"
+
+
 def _integer_call(name, shapes, values, scalar, size):
+    if name in {"bitCount", "bitfieldReverse"} and len(values) == 1:
+        return _bit_function(name, values[0], scalar, size)
     if name == "sign" and len(values) == 1 and scalar == "i32":
         return f"({values[0]}).signum()"
     if name == "mad" and len(values) == 3:

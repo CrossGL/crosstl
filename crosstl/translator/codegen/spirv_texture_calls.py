@@ -8,6 +8,7 @@ from typing import (
 )
 
 from .spirv_atomic_load_store import SPIRV_ATOMIC_LOAD_STORE_FUNCTIONS
+from .spirv_float_atomics import float_atomic_instruction
 from .spirv_values import (
     SpirvId,
     SpirvType,
@@ -380,8 +381,9 @@ class SpirvTextureCallMixin:
         component_type = self.register_primitive_type(
             metadata.get("component_type", "float")
         )
+        # Component i is texel i0 j0 of the footprint at offset i, as with ConstOffsets; a gather returns it last.
         gathered_components = []
-        for index, offset_id in enumerate(offsets):
+        for offset_id in offsets:
             gathered = self.emit_image_gather(
                 sampled_image_id,
                 coord_id,
@@ -390,7 +392,7 @@ class SpirvTextureCallMixin:
                 offset_id,
             )
             gathered_components.append(
-                self.composite_extract(gathered, component_type, index)
+                self.composite_extract(gathered, component_type, 3)
             )
 
         id_value = self.get_id()
@@ -786,6 +788,9 @@ class SpirvTextureCallMixin:
                 f"{function_name} bias is not valid for explicit-lod " "SPIR-V sampling"
             )
             return None
+        bias_id = self.convert_value_to_type(
+            bias_id, self.register_primitive_type("float")
+        )
         return f"Bias %{bias_id.id}"
 
     def sampled_texture_axis_component_count(self, metadata) -> int:
@@ -1226,13 +1231,22 @@ class SpirvTextureCallMixin:
             return self.default_value_for_buffer_atomic_failure(
                 function_name, args, target_type
             )
-        if type_name not in {"int", "uint"}:
+        # OpAtomicUMax and OpAtomicUMin on a 64-bit integer take the
+        # Int64Atomics capability; the other 64-bit atomics stay refused.
+        wide_atomic = type_name == "u64" and function_name in {
+            "atomicMax",
+            "atomicMin",
+        }
+        float_atomic = float_atomic_instruction(self, function_name, type_name)
+        if type_name not in {"int", "uint"} and not wide_atomic and not float_atomic:
             self.refuse_lowering(
-                f"{function_name} currently supports only int or uint " "buffer members"
+                f"{function_name} does not support {type_name} buffer members"
             )
             return self.default_value_for_buffer_atomic_failure(
                 function_name, args, target_type
             )
+        if wide_atomic:
+            self.require_capability("Int64Atomics")
 
         if function_name == "atomicCompSwap":
             if len(args) < 3:
@@ -1248,7 +1262,7 @@ class SpirvTextureCallMixin:
             comparator_id = None
             value_id = self.convert_value_to_type(args[1], target_type)
 
-        atomic_operation = {
+        atomic_operation = float_atomic or {
             "atomicAdd": "OpAtomicIAdd",
             "atomicAnd": "OpAtomicAnd",
             "atomicOr": "OpAtomicOr",

@@ -12,6 +12,7 @@ from ..ast import (
 )
 from ..refusals import RustRefusal
 from .assignment_values import is_reevaluable_place
+from .rust_narrow_integers import promoted_operand_type
 
 
 class RustOperatorMixin:
@@ -36,6 +37,11 @@ class RustOperatorMixin:
             right = self.generate_condition_expression(right_expr)
             return f"({left} {mapped_op} {right})"
 
+        if mapped_op in {"<<", ">>"}:
+            return self.generate_shift_expression(
+                left_expr, right_expr, left_type, mapped_op
+            )
+
         vector_comparison = self.generate_vector_comparison_expression(
             left_expr, right_expr, left_type, right_type, mapped_op
         )
@@ -53,6 +59,12 @@ class RustOperatorMixin:
         )
         if matrix_multiply is not None:
             return matrix_multiply
+
+        componentwise_matrix = self.generate_componentwise_matrix_expression(
+            left_expr, right_expr, left_type, right_type, mapped_op
+        )
+        if componentwise_matrix is not None:
+            return componentwise_matrix
 
         matrix_vector_plan = self.binary_matrix_vector_plan(
             left_type, right_type, mapped_op, target_type
@@ -115,6 +127,20 @@ class RustOperatorMixin:
             )
 
         return f"({left} {mapped_op} {right})"
+
+    def generate_shift_expression(self, left_expr, right_expr, left_type, operator):
+        """``left`` shifted by ``right``, in the type of ``left``.
+
+        The count does not convert the value (GLSL 4.60 section 5.9, C11 6.5.7): ``int >> uint`` keeps the sign.
+        Rust and glam take a count of any integer type.
+        """
+        left = self.generate_expression(left_expr)
+        scalar = self.normalize_scalar_type(left_type)
+        if scalar is not None:
+            left = self.normalize_binary_scalar_operand(
+                left_expr, left, left_type, promoted_operand_type(scalar, operator)
+            )
+        return f"({left} {operator} {self.generate_expression(right_expr)})"
 
     def generate_scalar_mul_add_call(self, func_name, args):
         if func_name != "fma" or len(args or []) != 3:
@@ -211,14 +237,12 @@ class RustOperatorMixin:
     def generate_glam_matrix_vector_product(
         self, left_expr, right_expr, left_type, right_type, plan
     ):
-        """``M * v`` and ``v * M`` with glam's square matrices: ``v * M`` is ``transpose(M) * v``."""
+        """``M * v`` and ``v * M`` in glam's spelling: ``v * M`` is ``transpose(M) * v``."""
         matrix_type = left_type if plan["matrix_on_left"] else right_type
         vector_type = right_type if plan["matrix_on_left"] else left_type
         matrix_info = self.matrix_type_info(matrix_type)
         vector_info = self.vector_type_info(vector_type)
         if matrix_info is None or vector_info is None:
-            return None
-        if matrix_info["columns"] != matrix_info["rows"]:
             return None
         matrix_scalar = self.normalize_scalar_type(matrix_info["component_type"])
         if matrix_scalar != self.normalize_scalar_type(vector_info["component_type"]):
@@ -237,8 +261,8 @@ class RustOperatorMixin:
             return None
         left_info = self.matrix_type_info(left_type)
         right_info = self.matrix_type_info(right_type)
-        if left_info == right_info and left_info["columns"] == left_info["rows"]:
-            # glam multiplies two square matrices of one type (OpMatrixTimesMatrix).
+        if left_info["component_type"] == right_info["component_type"]:
+            # glam multiplies square matrices, and rust_rectangular_matrices defines the other products.
             return (
                 f"({self.generate_expression(left_expr)} * "
                 f"{self.generate_expression(right_expr)})"
@@ -673,6 +697,16 @@ class RustOperatorMixin:
         )
         return element_type, sizes[0]
 
+    def is_empty_brace_struct_target(self, target_type):
+        """True when ``target_type`` names a generated struct, so ``{}`` zero-initializes it."""
+        if target_type is None or self.is_array_type_name(target_type):
+            return False
+        type_name = self.type_name_string(target_type)
+        if not type_name:
+            return False
+        base_name = type_name.split("<", 1)[0].strip()
+        return base_name in getattr(self, "struct_member_types", {})
+
     def generate_array_literal_expression(
         self, expr, target_type=None, static_context=False
     ):
@@ -680,6 +714,8 @@ class RustOperatorMixin:
             enum_initializer = self.rust_empty_brace_enum_initializer(target_type)
             if enum_initializer is not None:
                 return enum_initializer
+            if self.is_empty_brace_struct_target(target_type):
+                return "Default::default()"
 
         element_target_type = None
         target_size = None
@@ -840,6 +876,12 @@ class RustOperatorMixin:
         )
         if vector_compound_assignment is not None:
             return vector_compound_assignment
+
+        matrix_compound_assignment = self.generate_matrix_compound_assignment(
+            target_expr, value_expr, op
+        )
+        if matrix_compound_assignment is not None:
+            return matrix_compound_assignment
 
         if hasattr(node, "target") and hasattr(node, "value"):
             # New AST structure

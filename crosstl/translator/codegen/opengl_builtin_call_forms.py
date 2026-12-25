@@ -18,6 +18,7 @@ from .generic_function_utils import (
     generate_static_generic_numeric_call,
 )
 from .glsl_double_literals import binary64_constructor_argument
+from .glsl_invocation_reorder import generate_invocation_reorder_call
 from .glsl_tessellation_input_arrays import (
     tessellation_input_length,
 )
@@ -50,6 +51,9 @@ class OpenGLBuiltinCallFormMixin:
         operand_form_call = glsl_operand_form_call(self, expr, original_func_name)
         if operand_form_call is not UNHANDLED:
             return operand_form_call
+        reorder_call = generate_invocation_reorder_call(self, expr, original_func_name)
+        if reorder_call is not UNHANDLED:
+            return reorder_call
         emulated_matrix_call = self.generate_glsl_emulated_matrix_call(
             expr, original_func_name, list(expr.args or [])
         )

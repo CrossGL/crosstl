@@ -17,12 +17,14 @@ from ..integral_constant_locals import (
     is_folded_integral_constant_operator,
 )
 from ..static_assertion_sources import concrete_static_assertion_conditions
+from ..text_scanners import next_template_head
 from ..value_traits import (
     complete_template_arguments,
     enable_if_parts,
     struct_value_trait_definitions,
 )
 from .support import (
+    IDENTIFIER_RE,
     _MetalBooleanVariableTemplate,
     _MetalConstexprAggregateValue,
     _MetalConstexprBinaryOperator,
@@ -36,6 +38,9 @@ from .support import (
 )
 
 _TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
+_BOOLEAN_VARIABLE_RE = re.compile(
+    r"\s*(?:static\s+)?constexpr\s+(?:constant\s+)?bool\s+(?P<name>[A-Za-z_]\w*)"
+)
 _FREE_OPERATOR_NAME_RE = re.compile(
     r"\boperator\s*(?P<operator>==|!=|<=|>=|[+\-*/%]=|[+\-*/%<>])\s*\("
 )
@@ -546,10 +551,9 @@ class MetalStaticAggregateMixin:
         )
         cursor = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[cursor:])
-            if match is None:
+            template_start = next_template_head(code, cursor)
+            if template_start is None:
                 break
-            template_start = cursor + match.start()
             cursor = template_start + len("template")
             if self._containing_span(template_start, ignored) is not None:
                 continue
@@ -559,16 +563,12 @@ class MetalStaticAggregateMixin:
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
                 continue
-            header = re.match(
-                r"\s*(?:static\s+)?constexpr\s+(?:constant\s+)?bool\s+"
-                r"(?P<name>[A-Za-z_]\w*)",
-                code[angle_end + 1 :],
-            )
+            header = _BOOLEAN_VARIABLE_RE.match(code, angle_end + 1)
             if header is None:
                 cursor = angle_end + 1
                 continue
             name = header.group("name")
-            name_end = angle_end + 1 + header.end()
+            name_end = header.end()
             position = name_end
             while position < len(code) and code[position].isspace():
                 position += 1
@@ -1177,30 +1177,35 @@ class MetalStaticAggregateMixin:
             skip_spans=template_spans,
         )
 
+        aliases_by_target: Dict[str, List[str]] = {}
+        for alias, bindings in source_aliases.items():
+            targets = {
+                self._normalize_inferred_type(binding.target)
+                for binding in bindings
+                if binding.target
+            }
+            if len(targets) == 1:
+                aliases_by_target.setdefault(targets.pop(), []).append(alias)
+        reachable_names = set(IDENTIFIER_RE.findall(reachable_source or ""))
+
         def is_reachable_materialized_type(name: str) -> bool:
             if reachable_source is None:
                 return True
-            spellings = {name}
-            for alias, bindings in source_aliases.items():
-                targets = {
-                    self._normalize_inferred_type(binding.target)
-                    for binding in bindings
-                    if binding.target
-                }
-                if targets == {name}:
-                    spellings.add(alias)
             return any(
-                re.search(rf"\b{re.escape(spelling)}\b", reachable_source)
-                for spelling in spellings
+                spelling in reachable_names or (
+                    # An alias of a namespace is spelled ``space::name``.
+                    "::" in spelling
+                    and re.search(rf"\b{re.escape(spelling)}\b", reachable_source)
+                ) for spelling in (name, *aliases_by_target.get(name, ()))
             )
 
+        declared_structs = set(re.findall(r"\b(?:struct|class)\s+([A-Za-z_]\w*)", code))
         retained_structs = {
             name: specialization
             for name, specialization in (
                 self._materialized_struct_specializations.items()
             )
-            if re.search(rf"\b(?:struct|class)\s+{re.escape(name)}\b", code)
-            and is_reachable_materialized_type(name)
+            if name in declared_structs and is_reachable_materialized_type(name)
         }
         for definition in operators:
             if is_folded_integral_constant_operator(self, definition):

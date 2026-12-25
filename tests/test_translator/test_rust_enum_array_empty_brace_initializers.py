@@ -14,6 +14,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.rust_refusals import RustEnumEmptyBraceError
+from crosstl.translator.semantics import EnumInitializerError
 
 SHADER = textwrap.dedent("""
     shader P {
@@ -64,7 +65,7 @@ def test_static_enum_array_elements_are_the_zero_variant(tmp_path):
         "    M table[2] = {};\n    int probe() {\n        M arr[2] = table;",
     )
     output = translate(tmp_path, source)
-    assert "static TABLE: [M; 2] = [M::B, M::B];" in output
+    assert "const TABLE: [M; 2] = [M::B, M::B];" in output
     assert "Default::default()" not in output
 
 
@@ -85,7 +86,7 @@ def test_array_of_an_enum_with_data_is_refused(tmp_path):
         .replace("return int(arr[1]);", "return 1;")
         .replace("INITIALIZER", "{}")
     )
-    with pytest.raises(RustEnumEmptyBraceError, match="variants carry data"):
+    with pytest.raises(EnumInitializerError, match="variants carry data"):
         translate(tmp_path, source)
 
 

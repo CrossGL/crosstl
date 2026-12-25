@@ -7,7 +7,7 @@ from crosstl.translator.codegen.stage_distance_layout import distance_semantic_s
 from crosstl.translator.ray_query_vocabulary import canonical_ray_query_type
 
 from ..hlsl_matrix_import import crossgl_matrix_type_name
-from ..import_tables import CONSERVATIVE_DEPTH_LAYOUTS
+from ..import_tables import CONSERVATIVE_DEPTH_LAYOUTS, CROSSGL_ATTRIBUTE_SEMANTICS
 
 
 class TypeMappingMixin:
@@ -300,7 +300,7 @@ class TypeMappingMixin:
     def map_template_vector_type(self, scalar_type, components):
         if components is None or components < 1 or components > 4:
             return None
-        scalar = self.canonical_composite_type(scalar_type)
+        scalar = self.resolve_type_alias(scalar_type)
         if components == 1:
             return self.map_type(scalar)
         if scalar in {"int64_t", "uint64_t"}:
@@ -339,7 +339,7 @@ class TypeMappingMixin:
             return self.map_template_vector_type(scalar_type, cols)
         if cols == 1:
             return self.map_template_vector_type(scalar_type, rows)
-        scalar_type = self.canonical_composite_type(scalar_type)
+        scalar_type = self.resolve_type_alias(scalar_type)
         prefixes = {
             "float": "mat",
             "half": "f16mat",
@@ -529,5 +529,8 @@ class TypeMappingMixin:
                             crossgl_semantic, int(suffix or 0)
                         )
                         break
-        mapped = mapped or semantic
+        if mapped is None:
+            mapped = semantic
+            if str(semantic).upper() in CROSSGL_ATTRIBUTE_SEMANTICS:
+                mapped = f"{semantic}0"
         return f"@ {mapped}"

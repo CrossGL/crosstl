@@ -16,7 +16,8 @@ The other attributes in :data:`SLANG_DECLARATION_METADATA_ATTRIBUTES` never name
 
 - GLSL precision qualifiers set a minimum precision (GLSL ES 3.00 section 4.5.2) that Slang's 32-bit types meet.
 - GLSL ``invariant`` has no HLSL or Slang spelling; the DirectX generator drops it in the same way.
-- ``buffer_layout`` is the layout contract the buffer planners read.
+- ``buffer_layout`` is the layout contract the buffer planners read, and ``scalar_buffer_elements`` what they decided
+  for a Slang structured buffer (:mod:`.slang_scalar_buffers`).
 - ``hlsl_program_constant`` and ``source_resource`` record where a declaration came from.
 - ``rasterizer_ordered`` selects a resource's ``RasterizerOrdered*`` type (``slang_rasterizer_order.py``).
 """
@@ -52,6 +53,7 @@ SLANG_DECLARATION_METADATA_ATTRIBUTES = frozenset(
         "hlsl_program_constant",
         "source_resource",
         "rasterizer_ordered",
+        "scalar_buffer_elements",
     }
 )
 

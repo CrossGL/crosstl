@@ -125,10 +125,20 @@ BARRIERS = {
     "groupMemoryBarrier": "spirv_std::arch::workgroup_memory_barrier()",
     "allMemoryBarrier": "spirv_std::arch::all_memory_barrier()",
     "deviceMemoryBarrier": "spirv_std::arch::device_memory_barrier()",
-    # An execution barrier that orders no memory: OpControlBarrier(Workgroup, Workgroup, None).
+    # spirv-std has no named function for these two, so they are its OpControlBarrier and OpMemoryBarrier with the
+    # operands the SPIR-V output gives them: a workgroup control barrier without memory semantics, and a device-scope
+    # acquire-release fence over image memory (GLSL 4.60 section 8.16).
     "workgroupExecutionBarrier": (
-        "spirv_std::arch::control_barrier::<{ spirv_std::memory::Scope::Workgroup as u32 }, "
-        "{ spirv_std::memory::Scope::Workgroup as u32 }, { spirv_std::memory::Semantics::NONE.bits() }>()"
+        "spirv_std::arch::control_barrier::<"
+        "{ spirv_std::memory::Scope::Workgroup as u32 }, "
+        "{ spirv_std::memory::Scope::Workgroup as u32 }, "
+        "{ spirv_std::memory::Semantics::NONE.bits() }>()"
+    ),
+    "memoryBarrierImage": (
+        "spirv_std::arch::memory_barrier::<"
+        "{ spirv_std::memory::Scope::Device as u32 }, "
+        "{ spirv_std::memory::Semantics::ACQUIRE_RELEASE.bits() "
+        "| spirv_std::memory::Semantics::IMAGE_MEMORY.bits() }>()"
     ),
 }
 
@@ -254,17 +264,21 @@ def _vector_call(name, shapes, values):
     floating = scalars <= _FLOATS and len(scalars) == 1
     integral = len(scalars) == 1 and scalars <= _SIGNED | _UNSIGNED
     boolean = scalars == {"bool"}
+    every_vector = all(size for _scalar, size in shapes)
     if boolean:
         if name in {"any", "all"} and len(values) == 1:
             return _method(values[0], name)
         if name == "not" and len(values) == 1:
             return f"(!({values[0]}))"
+        if name in {"equal", "notEqual"} and len(values) == 2 and every_vector:
+            # glam compares numeric vectors lane by lane, and boolean ones only as a whole.
+            different = f"(({values[0]}) ^ ({values[1]}))"
+            return different if name == "notEqual" else f"(!{different})"
         return None
     if integral and name not in _INTEGER_VECTOR_METHODS:
         return None
     if not (floating or integral):
         return None
-    every_vector = all(size for _scalar, size in shapes)
     if len(values) == 1 and name in _GLAM_UNARY:
         return _method(values[0], _GLAM_UNARY[name])
     if len(values) == 2 and name in _GLAM_BINARY and every_vector:

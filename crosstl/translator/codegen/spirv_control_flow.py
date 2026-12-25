@@ -4,6 +4,7 @@ from typing import Optional
 
 from ..ast import (
     ArrayLiteralNode,
+    AssignmentNode,
     BreakNode,
     ConstructorPatternNode,
     ContinueNode,
@@ -14,9 +15,12 @@ from ..ast import (
     IdentifierNode,
     IdentifierPatternNode,
     IfNode,
+    LiteralNode,
     LiteralPatternNode,
     LoopNode,
     MatchNode,
+    MemberAccessNode,
+    PrimitiveType,
     RangeNode,
     ReturnNode,
     StructPatternNode,
@@ -26,7 +30,9 @@ from ..ast import (
     WhileNode,
     WildcardPatternNode,
 )
+from ..loop_controls import spirv_loop_control
 from ..refusals import VulkanRefusal
+from ..semantics.rewrite import is_pure
 from .array_utils import evaluate_literal_int_expression
 from .pointer_reinterpret import PointerReinterpretationError
 from .spirv_extension_builtins import extension_any_stage_builtin_info
@@ -229,7 +235,12 @@ class SpirvControlFlowMixin:
         self.current_label = header_label.id
 
         condition = evaluate_loop_condition(
-            self, node.condition, header_label, merge_label, continue_label
+            self,
+            node.condition,
+            header_label,
+            merge_label,
+            continue_label,
+            spirv_loop_control(node),
         )
         self.create_conditional_branch(condition, body_label, merge_label)
 
@@ -339,7 +350,7 @@ class SpirvControlFlowMixin:
         loop_value = self.get_variable_value(loop_index)
         condition = self.binary_operation("<", int_type, loop_value, end_value)
 
-        self.create_loop_merge(merge_label, continue_label)
+        self.create_loop_merge(merge_label, continue_label, spirv_loop_control(node))
         self.create_conditional_branch(condition, body_label, merge_label)
 
         self.emit(f"%{body_label.id} = OpLabel")
@@ -443,7 +454,7 @@ class SpirvControlFlowMixin:
             end_value = self.register_constant(0, int_type)
         condition = self.binary_operation(comparator, int_type, loop_value, end_value)
 
-        self.create_loop_merge(merge_label, continue_label)
+        self.create_loop_merge(merge_label, continue_label, spirv_loop_control(node))
         self.create_conditional_branch(condition, body_label, merge_label)
 
         self.emit(f"%{body_label.id} = OpLabel")
@@ -976,7 +987,12 @@ class SpirvControlFlowMixin:
         self.current_label = header_label.id
 
         condition = evaluate_loop_condition(
-            self, node.condition, header_label, merge_label, continue_label
+            self,
+            node.condition,
+            header_label,
+            merge_label,
+            continue_label,
+            spirv_loop_control(node),
         )
         self.create_conditional_branch(condition, body_label, merge_label)
 
@@ -1011,7 +1027,7 @@ class SpirvControlFlowMixin:
 
         self.emit(f"%{header_label.id} = OpLabel")
         self.current_label = header_label.id
-        self.create_loop_merge(merge_label, continue_label)
+        self.create_loop_merge(merge_label, continue_label, spirv_loop_control(node))
         self.create_branch(body_label)
 
         self.emit(f"%{body_label.id} = OpLabel")
@@ -1051,7 +1067,7 @@ class SpirvControlFlowMixin:
 
         self.emit(f"%{header_label.id} = OpLabel")
         self.current_label = header_label.id
-        self.create_loop_merge(merge_label, continue_label)
+        self.create_loop_merge(merge_label, continue_label, spirv_loop_control(node))
         self.create_branch(body_label)
 
         self.emit(f"%{body_label.id} = OpLabel")
@@ -1107,9 +1123,7 @@ class SpirvControlFlowMixin:
                 # Function variable here, the same way an assignment makes it one.
                 variable_id = self.assignable_pointer_from_expression(node.operand)
         if variable_id is None:
-            self.refuse_lowering("increment target is not assignable")
-            int_type = self.register_primitive_type("int")
-            return self.register_constant(0, int_type)
+            return self.increment_swizzle(node)
 
         if self.is_storage_buffer_pointer_arithmetic_base(variable_id):
             is_postfix = getattr(
@@ -1148,11 +1162,7 @@ class SpirvControlFlowMixin:
             value_type = self.register_primitive_type("int")
 
         old_value = self.load_from_variable(variable_id, value_type)
-        step_value = (
-            self.register_constant(1.0, value_type)
-            if value_type.type.base_type == "float"
-            else self.register_constant(1, value_type)
-        )
+        step_value = self.increment_step(value_type)
         operator = "+" if node.op == "++" else "-"
         new_value = self.binary_operation(operator, value_type, old_value, step_value)
         self.store_to_variable(variable_id, new_value)
@@ -1160,6 +1170,34 @@ class SpirvControlFlowMixin:
         if getattr(node, "is_postfix", getattr(node, "postfix", False)):
             return old_value
         return new_value
+
+    def increment_swizzle(self, node: UnaryOpNode) -> SpirvId:
+        """``v.xz++``: SPIR-V has no pointer to several components, so they are stored as ``v.xz += 1`` stores them."""
+        target = node.operand
+        base = None
+        if isinstance(target, MemberAccessNode) and is_pure(target):
+            base = self.assignable_pointer_from_expression(target.object)
+        if base is None or self.vector_swizzle_update_info(base, target.member) is None:
+            self.refuse_lowering("increment target is not assignable")
+            return self.register_constant(0, self.register_primitive_type("int"))
+        old_value = self.process_expression(target) if node.is_postfix else None
+        one = LiteralNode(1, PrimitiveType("int"))
+        self.process_assignment(
+            AssignmentNode(target, one, "+=" if node.op == "++" else "-=")
+        )
+        return old_value or self.process_expression(target)
+
+    def increment_step(self, value_type) -> SpirvId:
+        """The scalar 1 that ``++`` adds to every component of a value of ``value_type``."""
+        matrix = self.matrix_operand_info(value_type)
+        if matrix is not None:
+            component_type = matrix["component_type"]
+        else:
+            component_type = self.register_primitive_type(
+                self.scalar_or_vector_component_type(value_type.type)
+            )
+        one = 1 if self.is_integer_type(component_type.type) else 1.0
+        return self.register_constant(one, component_type)
 
     def process_non_uniform_function_call(self, function_name, args) -> SpirvId:
         if len(args) != 1:

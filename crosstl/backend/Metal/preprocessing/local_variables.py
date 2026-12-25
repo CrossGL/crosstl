@@ -184,6 +184,9 @@ class MetalLocalVariableMixin:
         name_match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", declarator)
         if name_match is None:
             return None
+        if re.search(r"(?:\.|->)\s*$", declarator[: name_match.start()]):
+            # `result.count = count` assigns a member and declares nothing.
+            return None
         return name_match.group(1)
 
     def _declared_local_type(self, statement: str, name: str) -> Optional[str]:
@@ -301,7 +304,9 @@ class MetalLocalVariableMixin:
                 if entry[1] in struct_names and entry not in method_entries
             )
             method_entries.sort(key=lambda item: item[0])
-        buffer_element_types = self._collect_buffer_element_types(code, scan_skip_spans)
+        buffer_element_types = self._collect_buffer_element_types(
+            code, scan_skip_spans, struct_type_aliases=struct_type_aliases
+        )
         local_variable_types = self._collect_local_variable_types(
             code,
             scan_skip_spans,

@@ -11,6 +11,7 @@ from crosstl.project import ProjectConfig, translate_project
 from crosstl.translator.codegen.glsl_union_storage import OpenGLUnionLayoutError
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values, _request
 from tests.test_translator.test_loop_updates import _execute
+from tests.test_translator.test_memory_views import TARGETS, _results
 from tests.test_translator.test_software_subgroup_product import _package
 
 REQUIRE_ENV = "CROSTL_REQUIRE_UNION_STORAGE"
@@ -169,6 +170,12 @@ CASES = {
             "uint(float(value.floats[0]) * 4.0f)",
         ],
         [0x3C003800, 8, 2],
+    ),
+    # Quiet NaN lanes keep their sign and payload when copied through half values.
+    "half_lane_nan_payloads": (
+        "Lanes value; value.word = 0x7E01FE55u; Lanes copy; copy.word = 0u; copy.floats[0] = value.floats[1]; copy.floats[1] = value.floats[0];",
+        ["copy.word", "uint(copy.halves[1])"],
+        [0xFE557E01, 0xFE55],
     ),
     "bfloat_lanes": (
         "BfLanes value; value.word = 0x3F80C000u; uint count = 0u; value.floats[next_index(count)] = bfloat(0.5f); uint before = uint(float(value.floats[count]) * 4.0f); value.floats[count] = value.floats[0] + bfloat(0.25f);",
@@ -337,7 +344,7 @@ def test_union_storage_executes_natively(tmp_path, case):
             "member-storage-shape-mismatch",
         ),
         (
-            "struct Pair { uint2 words; }; union Bad { uint2 words; Pair pair; };",
+            "struct Turn { float2x2 rows; }; union Bad { uint4 words; Turn turn; };",
             "member-shape-unsupported",
         ),
     ],
@@ -356,24 +363,9 @@ def test_union_storage_rejects_unrepresented_layouts(tmp_path, declaration, reas
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
-        ("value.value += 1.0f;", "interpreted-assignment-value-unsupported"),
         (
             "results[0] = uint(value.value = 1.0f);",
             "interpreted-assignment-value-unsupported",
-        ),
-        ("value.value++;", "interpreted-address-or-update-unsupported"),
-        (
-            "value.bytes.xy = uchar2(1u, 2u);",
-            "interpreted-subcomponent-write-unsupported",
-        ),
-        ("mutate(value.value);", "member-reference-unsupported"),
-        (
-            "Lanes lanes; lanes.word = 0u; lanes.bytes[0] += 1u;",
-            "lane-compound-write-unsupported",
-        ),
-        (
-            "Lanes lanes; lanes.word = 0u; lanes.bytes[1]++;",
-            "interpreted-address-or-update-unsupported",
         ),
         ("scale(&value.value);", "interpreted-member-address-unsupported"),
         (
@@ -385,8 +377,7 @@ def test_union_storage_rejects_unrepresented_layouts(tmp_path, declaration, reas
 def test_union_storage_unsupported_mutations_report_diagnostics(tmp_path, body, reason):
     source = tmp_path / "union.metal"
     source.write_text(
-        HEADER + "void mutate(thread float& arg) { arg = 2.0f; }\n"
-        "void scale(thread float* arg) { arg[0] *= 2.0f; }\n"
+        HEADER + "void scale(thread float* arg) { arg[0] *= 2.0f; }\n"
         "kernel void run(device uint* results [[buffer(0)]]) { Word value; value.word = 0u; "
         + body
         + " }"
@@ -412,16 +403,44 @@ def test_union_storage_unsupported_mutations_report_diagnostics(tmp_path, body, 
     )
 
 
-def test_union_storage_buffer_contract_is_not_silently_replaced(tmp_path):
+@pytest.mark.parametrize(
+    ("body", "word"),
+    [
+        ("value.value += 1.0f;", 0x3F800000),
+        ("value.value++;", 0x3F800000),
+        ("value.bytes.xy = uchar2(1u, 2u);", 0x201),
+        ("mutate(value.value);", 0x40000000),
+        (
+            "Lanes lanes; lanes.word = 0u; lanes.bytes[0] += 1u; value.word = lanes.word;",
+            1,
+        ),
+        (
+            "Lanes lanes; lanes.word = 0u; lanes.bytes[1]++; value.word = lanes.word;",
+            0x100,
+        ),
+    ],
+)
+@pytest.mark.parametrize("target", TARGETS)
+def test_union_members_change_the_shared_word(tmp_path, target, body, word):
+    source = (
+        f"{HEADER}void mutate(thread float& arg) {{ arg = 2.0f; }}\n"
+        "kernel void run(device uint* results [[buffer(0)]]) { Word value; value.word = 0u; "
+        f"{body} results[0] = value.word; }}"
+    )
+    assert _results(tmp_path, target, source, ".metal", [[7]]) == [[word]]
+
+
+def test_union_storage_in_a_buffer_is_its_words(tmp_path):
     source = tmp_path / "union.metal"
     source.write_text(
         HEADER
         + "kernel void run(device Holder* output [[buffer(0)]]) { output[0].values[0].words = uint2(0u); }"
     )
-    with pytest.raises(OpenGLUnionLayoutError, match="buffer reflection"):
-        translate(
-            str(source), backend="opengl", source_backend="metal", format_output=False
-        )
+    generated = translate(
+        str(source), backend="opengl", source_backend="metal", format_output=False
+    )
+    assert "uvec2 CrossGLUnionStorage;" in generated
+    assert "output_[0].values[0].CrossGLUnionStorage = uvec2(0u);" in generated
 
 
 def test_union_storage_overlapping_reference_arguments_fail_closed(tmp_path):

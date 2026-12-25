@@ -54,14 +54,28 @@ The initial WGSL target surface covers common portable shader output:
 * direct compute builtin references such as ``gl_GlobalInvocationID`` injected
   as WGSL entry point parameters
 * compute ``barrier()`` calls lowered to ``workgroupBarrier()``
+* storage buffers marked ``@buffer_layout(metal)`` or
+  ``@buffer_layout(hlsl_structured)`` whose element WGSL lays out differently,
+  such as a Metal ``float3`` followed by a ``float`` (16-byte offset, 48-byte
+  stride) or an HLSL ``{ float a; float3 b; }`` (``b`` at byte 4, 16-byte
+  stride), declared as ``array<u32>`` and read and written through ``bitcast``
+  words at the marked offsets, as the GLSL and SPIR-V outputs do; an element or
+  access the words cannot carry (an HLSL-layout matrix, a Metal ``bool``, a
+  16- or 64-bit value) is refused with ``project.translate.structured-layout-unsupported``. Uniform
+  buffers, unmarked buffers and marked buffers whose layout WGSL already gives
+  are declared as before
 * deterministic diagnostics for non-WebGPU stages and pointer types that do not
   have a safe WGSL lowering yet
 * deterministic diagnostics for CrossGL combined texture/sampler resources,
   and texture sampling calls that need explicit WebGPU binding lowering before
   they can emit valid WGSL
 * typed diagnostics (``project.translate.wgsl-numeric-type-unsupported``) for
-  64-bit floating-point, 64-bit integer and bfloat16 types, which WGSL cannot
-  represent; they are never narrowed to ``f32`` or ``i32``
+  64-bit floating-point and bfloat16 types and vectors of 64-bit integers, which
+  WGSL cannot represent; they are never narrowed to ``f32`` or ``i32``
+* 64-bit integers written as ``vec2<u32>``, the low word in ``x`` and the high
+  word in ``y``, with generated functions for arithmetic, shifts, comparisons and
+  conversions; buffers keep their layout. A 64-bit atomic and a use whose type is
+  not known are refused with ``project.translate.wgsl-wide-integer-unsupported``
 * ``texture(sampler, coords, bias)`` lowered to ``textureSampleBias`` with the
   texture's split sampler, and ``texture(texture, sampler, coords, bias)``,
   the form HLSL ``SampleBias`` and Metal ``bias()`` import as, with its
@@ -79,6 +93,9 @@ The initial WGSL target surface covers common portable shader output:
   for ``textureOffset``, ``textureLodOffset``, ``textureGradOffset``,
   ``textureCompareOffset`` and ``textureCompareLodOffset`` on cube array
   textures, for which WGSL has no offset lookup
+* typed diagnostics (``project.translate.wgsl-cube-texel-fetch-unsupported``)
+  for ``texelFetch`` and ``texelFetchOffset`` on cube and cube array textures,
+  for which WGSL has no ``textureLoad``
 
 Implementation Notes
 --------------------

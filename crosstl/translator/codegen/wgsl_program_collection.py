@@ -1,6 +1,8 @@
 """Identifier scopes and program collection in the WGSL generator: structs, constant buffers, globals, stage resources, helpers, stages and deduplication."""
 
 from ..host_workgroup_size import function_entry_execution_config
+from ..semantics.opaque_structs import _is_opaque
+from .entry_resources import separate_entry_resources
 from .global_specialization_constants import split_global_specialization_constants
 from .stage_utils import (
     STAGE_QUALIFIER_NAMES,
@@ -18,6 +20,7 @@ class WGSLProgramCollectionMixin:
         self._value_type_scopes.append({})
         self._resource_alias_scopes.append({})
         self._local_mutability_scopes.append({})
+        self._local_constant_scopes.append({})
 
     def pop_identifier_scope(self):
         self._identifier_scopes.pop()
@@ -25,6 +28,7 @@ class WGSLProgramCollectionMixin:
         self._value_type_scopes.pop()
         self._resource_alias_scopes.pop()
         self._local_mutability_scopes.pop()
+        self._local_constant_scopes.pop()
 
     def register_local_identifier(self, name):
         if not self._identifier_scopes:
@@ -36,6 +40,22 @@ class WGSLProgramCollectionMixin:
         """Record whether the local ``name`` of the innermost scope is a WGSL ``var`` (``True``) or ``let``."""
         if self._local_mutability_scopes and name:
             self._local_mutability_scopes[-1][name] = bool(mutable)
+
+    def register_local_constant(self, name, value):
+        """Record the integer ``value`` of the WGSL ``const`` local ``name`` of the innermost scope."""
+        if self._local_constant_scopes and name:
+            self._local_constant_scopes[-1][name] = value
+
+    def named_integer_value(self, name, constant_values):
+        """The integer a constant ``name`` has here: a local hides a module constant of the same name."""
+        for scope, constants in zip(
+            reversed(self._identifier_scopes), reversed(self._local_constant_scopes)
+        ):
+            if name in constants:
+                return constants[name]
+            if name in scope:
+                return None
+        return constant_values.get(name)
 
     def local_mutability(self, name):
         """Whether the innermost declaration of ``name`` is a ``var`` local; ``None`` when it is no declared local."""
@@ -50,6 +70,16 @@ class WGSLProgramCollectionMixin:
 
     def is_local_identifier(self, name):
         return any(name in scope for scope in reversed(self._identifier_scopes))
+
+    def hides_module_resource(self, name):
+        """Whether a local or a parameter hides the module resource ``name``, as another entry's buffer has it.
+
+        The buffer parameters of the current entry point are module resources themselves.
+        """
+        parameters, *blocks = self._identifier_scopes or [()]
+        return any(name in scope for scope in blocks) or (
+            name in parameters and name not in self._entry_resource_names
+        )
 
     def push_pointer_identifier_scope(self, names=()):
         self._pointer_identifier_scopes.append({name for name in names if name})
@@ -85,6 +115,28 @@ class WGSLProgramCollectionMixin:
                 if getattr(variable, "name", None) != lowered_output_name
             )
         return self._dedupe_by_name(variables)
+
+    def separate_stage_resources(self, ast, target_stage):
+        """Name the resources of every entry point apart and record which of them a pipeline binds together."""
+        separated, _resources = separate_entry_resources(
+            ast,
+            lambda program: [
+                (normalize_stage_name(stage_node.stage), stage_node)
+                for stage_node in self._stage_nodes(program, target_stage)
+            ],
+            self.is_bound_declaration,
+        )
+        return separated
+
+    def is_bound_declaration(self, node):
+        """Whether an entry point's parameter or a stage's variable takes a binding."""
+        resource_type = self.declared_resource_type(node)
+        return (
+            self.has_binding_attribute(node)
+            or self.structured_buffer_element_type(resource_type) is not None
+            or self.constant_buffer_element_type(resource_type) is not None
+            or _is_opaque(resource_type)
+        )
 
     def _collect_stage_resource_parameters(self, ast, target_stage):
         parameters = []

@@ -134,8 +134,13 @@ def test_type_aliases_resolve_to_their_types():
         ),
         (
             {"S": [("f32", "a")], "W": [("f32", "x"), ("S", "s")]},
-            {"S": ("__attribute__((packed))",)},
+            {"S": ("__attribute__((aligned(sizeof(float))))",)},
             "layout attribute",
+        ),
+        (
+            {"S": [("f32", "a"), ("f64", "b")], "W": [("f32", "x"), ("S", "s")]},
+            {"S": ("__attribute__((packed))",)},
+            "packing of its structs",
         ),
     ],
 )
@@ -159,6 +164,14 @@ def test_declared_struct_alignment_is_kept_or_refused():
     assert planner.layout("A") is None
 
 
+def test_a_packed_struct_is_kept_where_a_layout_has_its_offsets():
+    # Packed, b follows a at byte 4 as in an HLSL structured buffer; unpacked it is 8-byte aligned.
+    members = [("f32", "a"), ("vec2<f32>", "b")]
+    planner = KernelBufferLayouts({"S": (members, ("__attribute__((packed))",))})
+    planner.plan([("buffer", "S")])
+    assert planner.layout("S") == HLSL_STRUCTURED
+
+
 def test_cuda_import_marks_buffers_and_packed_members(tmp_path):
     code = _translate(tmp_path, STRUCTS, "cgl")
     flat = _flat(code)
@@ -178,10 +191,10 @@ def test_hip_import_marks_buffers_and_packed_members(tmp_path):
     assert "struct R { @packed vec3<f32> a; vec2<f32> b; }" in flat
 
 
-def test_cuda_unions_in_buffers_are_refused(tmp_path):
+def test_cuda_unions_of_an_odd_size_in_buffers_are_refused(tmp_path):
     source = """
-union U { float a; int b; };
-__global__ void k(const U *u, float *o) { o[0] = u[0].a; }
+union U { float a[3]; int b; };
+__global__ void k(const U *u, float *o) { o[0] = u[0].a[0]; }
 """
     with pytest.raises(KernelBufferLayoutError, match="union"):
         _translate(tmp_path, source, "cgl")
@@ -205,14 +218,16 @@ def test_opengl_reads_cuda_buffers_in_words(tmp_path):
     assert "vec2<f32>" not in code
 
 
-def test_hlsl_keeps_structured_elements_and_reads_others_in_words(tmp_path):
+def test_hlsl_declares_the_padding_of_structured_elements(tmp_path):
     code = _flat(_translate(tmp_path, STRUCTS, "directx"))
     assert "StructuredBuffer<P> p : register(t0);" in code
-    assert "RWStructuredBuffer<uint> r : register(u1);" in code
-    assert "StructuredBuffer<uint> q : register(t2);" in code
+    assert "RWStructuredBuffer<R_layout> r : register(u1);" in code
+    assert "StructuredBuffer<Q_layout> q : register(t2);" in code
     assert "RWStructuredBuffer<float4> f : register(u3);" in code
     # R.b is at word 4 of six; Q.b.x at word 2 of four.
-    assert "asfloat(q[((uint(i) * 4u) + 2u)])" in code
+    assert "struct R_layout { float3 a; uint padding0; float2 b; };" in code
+    assert "struct Q_layout { float a; uint padding0; float2 b; };" in code
+    assert "q[i].b.x" in code
 
 
 @pytest.mark.parametrize("source", [FLOAT3, STRUCTS, SHARED])

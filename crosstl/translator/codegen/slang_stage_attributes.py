@@ -257,6 +257,7 @@ class SlangStageAttributesMixin:
             "outputtopology",
             "partitioning",
             "patchconstantfunc",
+            "wavesize",
         }
         if normalized in valid_names:
             return normalized
@@ -355,7 +356,7 @@ class SlangStageAttributesMixin:
     def validate_slang_stage_attribute_applicability(self, func, stage_name):
         shader_stage = self.slang_shader_stage_name(stage_name)
         allowed_by_stage = {
-            "compute": {"numthreads"},
+            "compute": {"numthreads", "wavesize"},
             # [instance(N)] runs the geometry stage N times per primitive, as GLSL's invocations = N.
             "geometry": {"maxvertexcount", "instance"},
             "hull": {

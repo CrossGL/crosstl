@@ -8,13 +8,14 @@ linear-algebra product.
 
 The importer keeps the HLSL importer's convention (:mod:`crosstl.backend.DirectX.hlsl_matrix_import`): the CrossGL
 value is the Slang matrix itself. Constructors and initializer lists are re-listed column by column, ``m[i][j]``
-becomes ``m[j][i]``, a row read becomes ``transpose(m)[i]``, a row write calls a generated setter and ``*`` of two
+becomes ``m[j][i]``, a row read becomes ``transpose(m)[i]``, a row write writes its components
+(:mod:`crosstl.backend.matrix_component_writes`) or, used as a value, calls a generated setter, and ``*`` of two
 matrices becomes ``matrixCompMult``, so ``mul(a, b)`` is the CrossGL ``a * b``. Slang's default ``column_major``
 layout stores the C columns of a ``floatRxC`` as CrossGL stores those of ``matCxR``; ``row_major`` and
 ``column_major`` declarations are carried as ``@ row_major`` and ``@ column_major``.
 
 Expressions whose matrix shape the importer cannot determine keep their spelling. Matrix constructs it cannot write
-faithfully (a conversion from a value of unknown type, a row write through a multi-component swizzle, a struct
+faithfully (a conversion from a value of unknown type, a value written through a multi-component swizzle, a struct
 initializer list with a matrix member) raise :class:`SlangImportRefused`.
 """
 
@@ -35,12 +36,19 @@ from ..common_ast import (
     VariableNode,
     VectorConstructorNode,
 )
-from ..DirectX.hlsl_matrix_import import crossgl_matrix_type_name
+from ..DirectX.hlsl_matrix_import import (
+    RAYTRACING_MATRIX_INTRINSICS,
+    crossgl_matrix_type_name,
+)
 from ..import_refusals import SlangImportRefused
+from ..matrix_component_writes import identifier_names, matrix_component_write
 
-_MATRIX_SCALARS = ("float", "double", "int", "uint", "bool")
-_MATRIX_TYPE = re.compile(r"(float|double|int|uint|bool)([1-4])x([1-4])")
-_VECTOR_TYPE = re.compile(r"(float|half|double|int|uint|bool)([1-4])")
+_MATRIX_SCALARS = ("float", "half", "float16_t", "double", "int", "uint", "bool")
+_MATRIX_TYPE = re.compile(r"(float16_t|float|half|double|int|uint|bool)([1-4])x([1-4])")
+_MATRIX_BUFFER = re.compile(
+    r"(\w*(?:Buffer|ParameterBlock)<)((?:float16_t|float|half|double|int|uint|bool)([1-4])x([1-4]))((?:\[\d+\])*>)"
+)
+_VECTOR_TYPE = re.compile(r"(float16_t|float|half|double|int|uint|bool)([1-4])")
 _ZERO_BASED_ELEMENTS = re.compile(r"(?:_m[0-3][0-3])+")
 _ONE_BASED_ELEMENTS = re.compile(r"(?:_[1-4][1-4])+")
 _BOOL_LITERALS = frozenset({"true", "false"})
@@ -48,6 +56,11 @@ _ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/", "%"})
 _COMPARISON_OPERATORS = frozenset({"==", "!=", "<", "<=", ">", ">="})
 _LOGICAL_OPERATORS = frozenset({"&&", "||"})
 _BUFFER_ELEMENT_RESOURCES = frozenset({"StructuredBuffer", "RWStructuredBuffer"})
+# The matrices a hit shader reads: HLSL's, and the two end points (rows) of a linear swept sphere with their radii.
+_HIT_MATRIX_FUNCTIONS = {
+    **RAYTRACING_MATRIX_INTRINSICS,
+    "GetLssPositionsAndRadii": "float2x4",
+}
 # Componentwise intrinsics: the result has the shape of their matrix (or widest) argument.
 _ELEMENTWISE_INTRINSICS = frozenset(
     {
@@ -120,6 +133,7 @@ class SlangMatrixImportMixin:
     def reset_matrix_import_state(self, ast, structs):
         """Collect the array ranks and return types the shape analysis needs; forget earlier setters."""
         self.matrix_row_setters = {}
+        self.matrix_source_names = identifier_names(ast)
         self.matrix_struct_member_ranks = {}
         for struct in structs:
             self._collect_matrix_member_ranks(struct)
@@ -216,14 +230,18 @@ class SlangMatrixImportMixin:
         """``(scalar, rows, cols)`` of a Slang matrix type with two to four rows and columns, else ``None``."""
         if not type_name:
             return None
-        text = str(type_name).strip()
+        text = self.resolve_type_alias(type_name)
         if text == "matrix":
             return "float", 4, 4
         if text.startswith("matrix<") and text.endswith(">"):
             args = [str(arg).strip() for arg in self.generic_type_arguments(text)]
             if len(args) != 3 or args[1] not in "1234" or args[2] not in "1234":
                 return None
-            scalar, rows, cols = args[0], int(args[1]), int(args[2])
+            scalar, rows, cols = (
+                self.resolve_type_alias(args[0]),
+                int(args[1]),
+                int(args[2]),
+            )
         else:
             match = _MATRIX_TYPE.fullmatch(text)
             if match is None:
@@ -236,6 +254,20 @@ class SlangMatrixImportMixin:
         if scalar not in _MATRIX_SCALARS or not (2 <= rows <= 4 and 2 <= cols <= 4):
             return None
         return scalar, rows, cols
+
+    def map_matrix_elements(self, type_name):
+        """``type_name`` with the matrix a buffer holds spelled as CrossGL's ``matCxR``.
+
+        ``RWStructuredBuffer<float3x4>`` holds 3 rows of 4 columns, a name CrossGL refuses because Metal reads it as
+        3 columns. Square matrices have one shape under either name; a square half matrix has CrossGL's name too.
+        """
+        match = _MATRIX_BUFFER.fullmatch(str(type_name))
+        if match is None:
+            return type_name
+        square = match.group(3) == match.group(4)
+        if square and not match.group(2).startswith(("half", "float16_t")):
+            return type_name
+        return f"{match.group(1)}{self.map_slang_matrix_type(match.group(2))}{match.group(5)}"
 
     def map_slang_matrix_type(self, type_name):
         """CrossGL spelling of a Slang matrix type, ``None`` for other types."""
@@ -339,6 +371,8 @@ class SlangMatrixImportMixin:
         if name in self.struct_member_types:
             return name, 0
         args = list(expr.args or [])
+        if not args and name in _HIT_MATRIX_FUNCTIONS:
+            return _HIT_MATRIX_FUNCTIONS[name], 0
         if name == "mul" and len(args) == 2:
             left = self.matrix_shape(args[0])
             right = self.matrix_shape(args[1])
@@ -678,9 +712,11 @@ class SlangMatrixImportMixin:
             self._refuse_struct_matrix_initializer(member_type, seen)
 
     def matrix_product_expression(self, expr, left, right):
-        """Slang ``*`` of two matrices is componentwise."""
+        """Slang ``*`` of two matrices is componentwise, unless the module imports ``glsl``."""
         if expr.op != "*":
             return None
+        if self.is_glsl_product(expr.left, expr.right):
+            return f"({right}) * ({left})"
         if (
             self.matrix_shape(expr.left) is None
             or self.matrix_shape(expr.right) is None
@@ -688,7 +724,39 @@ class SlangMatrixImportMixin:
             return None
         return f"matrixCompMult({left}, {right})"
 
+    def is_glsl_product(self, left, right):
+        """Whether ``left * right`` is the linear-algebra product that Slang's ``glsl`` module declares.
+
+        It reads a matrix's rows as GLSL's columns, so ``left * right`` is Slang's ``mul(right, left)``.
+        """
+        if not self.imports_glsl_module:
+            return False
+        matrices = [self.matrix_shape(side) is not None for side in (left, right)]
+        if all(matrices) or not any(matrices):
+            return all(matrices)
+        typed = self.matrix_value_type(right if matrices[0] else left)
+        return (
+            typed is not None
+            and not typed[1]
+            and _VECTOR_TYPE.fullmatch(str(typed[0]).strip()) is not None
+        )
+
     # ------------------------------------------------------------ assignment
+
+    def matrix_component_statement(self, node, indent, is_main):
+        """The block that writes a matrix row or several matrix elements as a statement, or ``None``."""
+        return matrix_component_write(
+            self,
+            node,
+            indent,
+            is_main,
+            shape_of=self.matrix_shape,
+            vector_type=self._crossgl_vector_type,
+            reserved=self.matrix_source_names,
+            function_names=self.user_function_names,
+            index_first=True,
+            index_text=self.generate_subscript_index,
+        )
 
     def matrix_assignment_expression(self, node, is_main):
         """Lower assignments Slang spells through rows or componentwise: ``m[i] = v``, ``m *= n``."""
@@ -704,6 +772,15 @@ class SlangMatrixImportMixin:
             if initializer is None:
                 return None
             return f"{self.generate_expression(target, is_main)} = {initializer}"
+        if operator == "*=" and self.is_glsl_product(target, node.right):
+            if not self.matrix_operand_is_pure(target):
+                _refuse("GLSL matrix *= on a target with side effects")
+            product = self.matrix_product_expression(
+                BinaryOpNode(target, "*", node.right),
+                self.generate_expression(target, is_main),
+                self.generate_expression(node.right, is_main),
+            )
+            return f"{self.generate_expression(target, is_main)} = {product}"
         if operator == "*=" and self.matrix_shape(target) is not None:
             if self.matrix_shape(node.right) is None:
                 return None

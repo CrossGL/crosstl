@@ -354,6 +354,10 @@ class HLSLValueShapeMixin:
                 return 1
             if callee == "cross":
                 return 3
+            if len(expr.args) == {"select": 3, "and": 2, "or": 2}.get(callee):
+                return _combined_component_width(
+                    [self.hlsl_component_width(arg) for arg in expr.args]
+                )
             if callee in self.HLSL_COMPONENTWISE_INTRINSICS and expr.args:
                 widths = [self.hlsl_component_width(arg) for arg in expr.args]
                 return _combined_component_width(widths)
@@ -582,6 +586,25 @@ class HLSLValueShapeMixin:
                 return f"{size} {label}"
         return None
 
+    def unresolvable_template_vector_or_matrix_element(self, base, generic_type):
+        """Return the element type when ``vector<T, N>``/``matrix<T, R, C>`` has 1..4 dims but no CrossGL type."""
+        if base not in {"vector", "matrix"}:
+            return None
+        args = self.split_generic_arguments(generic_type)
+        if base == "vector":
+            dims = [self.parse_template_dimension(args[1]) if len(args) > 1 else 4]
+        else:
+            dims = [
+                self.parse_template_dimension(args[1]) if len(args) > 1 else 4,
+                self.parse_template_dimension(args[2]) if len(args) > 2 else 4,
+            ]
+        if any(d is None or d < 1 or d > 4 for d in dims):
+            return None
+        scalar = self.resolve_type_alias(args[0]) if args else "float"
+        if scalar in getattr(self, "program_template_type_names", ()):
+            return None
+        return scalar
+
     def structured_buffer_element_type_name(self, argument):
         """The CrossGL spelling of a structured buffer's element type.
 
@@ -635,6 +658,27 @@ class HLSLValueShapeMixin:
                 return self.refuse_import(
                     f"DirectX type {type_name} has {oversized}; CrossGL vectors "
                     "and matrices hold 1 to 4 components per dimension",
+                    placeholder=self.sanitize_type_name(base),
+                )
+            if (
+                base in {"vector", "matrix"}
+                and self.unresolvable_template_vector_or_matrix_element(
+                    base, generic_type
+                )
+                is not None
+            ):
+                return self.refuse_import(
+                    f"DirectX type {type_name} has no CrossGL {base} type",
+                    placeholder=self.sanitize_type_name(base),
+                )
+            if base in {"vector", "matrix"} and any(
+                str(dimension).strip()
+                in getattr(self, "program_template_value_names", ())
+                for dimension in self.split_generic_arguments(generic_type)[1:]
+            ):
+                # The generic ``vec4``/``mat4`` fallback would invent a size.
+                return self.refuse_import(
+                    f"DirectX type {type_name} has a size that depends on a template parameter",
                     placeholder=self.sanitize_type_name(base),
                 )
             texel_buffer_type = self.map_texel_buffer_type(base, generic_type)

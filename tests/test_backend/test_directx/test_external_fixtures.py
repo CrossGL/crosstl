@@ -915,9 +915,9 @@ EXTERNAL_FIXTURES = [
             }
         """).strip(),
         contains=(
-            "uint v0;",
-            "uint v1;",
-            "uint v2;",
+            "uint v0 : 5;",
+            "uint v1 : 15;",
+            "uint v2 : 12;",
             "ConstantBuffer<MyStruct> myConstBuff;",
             "StructuredBuffer<MyStruct> myStructBuff;",
             "vec4 temp1 = vec4(myStructBuff[0].v2);",
@@ -956,12 +956,13 @@ EXTERNAL_FIXTURES = [
         """).strip(),
         contains=(
             "struct foo {",
-            "int x;",
-            "int y;",
-            "uint k_Packed;",
-            "uint i_Packed;",
-            "uint j_Packed;",
-            "buffer_store(BufferOut, p.x, asuint(p.y));",
+            "int x : 8;",
+            "int : 8;",
+            "int y : 16;",
+            "uint k_Packed : 6;",
+            "uint i_Packed : 15;",
+            "uint j_Packed : 11;",
+            "buffer_store(BufferOut, p.x, uint(p.y));",
         ),
     ),
     ExternalFixture(
@@ -1744,10 +1745,10 @@ EXTERNAL_FIXTURES = [
             }
         """).strip(),
         contains=(
-            "void S_operator_call()",
+            "void S_operator_call(in S __this)",
             "@ numthreads(8, 8, 1)",
             "void main(uvec3 gl_GlobalInvocationID @ gl_GlobalInvocationID)",
-            "s();",
+            "S_operator_call(s);",
         ),
     ),
     ExternalFixture(

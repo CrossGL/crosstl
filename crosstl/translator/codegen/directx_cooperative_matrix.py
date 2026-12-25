@@ -1005,17 +1005,19 @@ class DirectXCooperativeMatrixMixin:
         if not func_name or func_name in getattr(self, "function_return_types", {}):
             return None
 
-        if func_name in self.HLSL_SOFTWARE_SUBGROUP_BARRIERS:
-            if args:
-                raise self.hlsl_software_subgroup_error(
-                    "DirectX subgroup execution barriers require zero arguments",
-                    operation=func_name,
-                    reason="invalid-argument-count",
-                    source_location=source_location,
-                )
+        if func_name in self.HLSL_SOFTWARE_SUBGROUP_BARRIERS and args:
+            raise self.hlsl_software_subgroup_error(
+                "DirectX subgroup execution barriers require zero arguments",
+                operation=func_name,
+                reason="invalid-argument-count",
+                source_location=source_location,
+            )
+        if (
+            func_name in self.HLSL_SOFTWARE_SUBGROUP_BARRIERS
+            and self.software_subgroup_width is not None
+        ):
             if (
-                self.software_subgroup_width is None
-                or self.hlsl_software_subgroup_workgroup_size is None
+                self.hlsl_software_subgroup_workgroup_size is None
                 or self.current_function_name
                 not in self.hlsl_software_subgroup_function_names
             ):
@@ -1302,6 +1304,8 @@ class DirectXCooperativeMatrixMixin:
             if self.is_hlsl_bfloat16_type(argument_type):
                 rendered = self.hlsl_bfloat16_to_float_expression(rendered)
             rendered_args.append(rendered)
+        if func_name == "fma":
+            self.require_hlsl_bfloat16_helper("fma")
         call = f"{contract[0]}({', '.join(rendered_args)})"
         if self.is_hlsl_bfloat16_type(result_type):
             return self.hlsl_float_to_bfloat16_expression(call)
