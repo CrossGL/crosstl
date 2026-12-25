@@ -1,0 +1,1 @@
+Metal output answers `length()` of a storage block's runtime array from a buffer that holds the block's size, `constant uint* <block>Size`. A `crosstl-buffer-sizes` record at the top of the file and the project's reflection name these buffers, and the `<buffer>Length` buffers of `GetDimensions`, for the host that fills them. (#5736)
