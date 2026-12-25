@@ -33,6 +33,7 @@ from ..MetalAst import (
     VectorConstructorNode,
 )
 from ..narrow_float_constants import narrow_float_constant
+from ..portable_builtins import packing_result_type
 from ..texture_method_results import (
     is_depth_texture_name,
     texture_method_result_shape,
@@ -1094,6 +1095,9 @@ class MetalExpressionTypeMixin:
             builtin_result_type = self.metal_math_builtin_result_type(expr)
             if builtin_result_type is not None:
                 return builtin_result_type
+            packing_type = packing_result_type(self, expr.name)
+            if packing_type is not None:
+                return packing_type
             atomic_name = str(expr.name).lstrip(":")
             if atomic_name.startswith("metal::"):
                 atomic_name = atomic_name[len("metal::") :]

@@ -1,6 +1,7 @@
 """Metal renderings of the CrossGL expression forms that ``MetalCodeGen.generate_expression`` dispatches on: source strings, identifiers, variables, operators, array literals, subscripts, constructors, member accesses, conditional expressions and literal nodes."""
 
 from ..ast import (
+    ArrayAccessNode,
     ArrayLiteralNode,
     AssignmentNode,
     BinaryOpNode,
@@ -258,6 +259,11 @@ class MetalExpressionFormMixin:
             return f"int({operator}{storage})"
         if operator in {"++", "--"}:
             metal_buffer_block_increment(self, expr.operand)
+        if operator == "&" and isinstance(expr.operand, ArrayAccessNode):
+            element = self.metal_hlsl_layout_element_access(expr.operand)
+            if element is not None and element[1]:
+                # The address is the storage's, not that of a converted copy.
+                return f"&{element[0]}"
         operand = self.generate_unary_operand(expr.operand)
         if operator in {"++", "--"}:
             byte_update = self.metal_narrow_integer_update_expression(

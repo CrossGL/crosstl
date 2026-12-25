@@ -674,6 +674,7 @@ class MetalCodeGen(
         self.metal_hlsl_cbuffer_plans = {}
         self.metal_hlsl_struct_plans = {}
         self.metal_hlsl_structured_buffers = {}
+        self.metal_packed_pointer_locals = {}
         self.metal_hlsl_cbuffer_array_members = {}
         self.metal_runtime_initialized_constants = set()
         self.metal_emulated_matrix_shapes = set()
