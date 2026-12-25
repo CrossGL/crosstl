@@ -18803,7 +18803,7 @@ def test_builtin_function_call_names_are_mapped():
 
     assert "lerp(Float32(0.0), Float32(1.0), Float32(0.25))" in generated_code
     assert "dot_product(" in generated_code
-    assert "power(2.0, 3.0)" in generated_code
+    assert "power(Float32(2.0), Float32(3.0))" in generated_code
     assert "var sat: Float32 = _crossgl_saturate_f32(1.25)" in generated_code
     assert (
         "var satNested: Float32 = "
