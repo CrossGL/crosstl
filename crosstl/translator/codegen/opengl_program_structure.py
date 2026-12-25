@@ -76,6 +76,10 @@ from .glsl_call_helpers import reset_glsl_call_helpers
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
 from .glsl_float_atomic_storage import FloatAtomicStorage
 from .glsl_framebuffer_fetch import write_framebuffer_fetch
+from .glsl_nonuniform_extension import (
+    guard_nonuniform_extension,
+    write_nonuniform_branches,
+)
 from .glsl_refusals import stageless_entry_refusal_reason
 from .glsl_string_literals import string_literal_reasons
 from .glsl_target_builtins import unavailable_builtin_reasons
@@ -1335,7 +1339,8 @@ class OpenGLProgramStructureMixin:
                 )
             except OpenGLSoftwareSubgroupError:
                 raise error from None
-        return with_distinct_vulkan_bindings(code, self.glsl_source_written_bindings())
+        code = with_distinct_vulkan_bindings(code, self.glsl_source_written_bindings())
+        return guard_nonuniform_extension(write_nonuniform_branches(code))
 
     def _generate_program_with_vulkan_forms(self, ast, target_stage, early_exits):
         """Render the program, again without each Vulkan resource form that a use outside it would break.
