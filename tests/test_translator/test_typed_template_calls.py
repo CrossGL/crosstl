@@ -170,7 +170,46 @@ extern "C" __global__ void k(const int* in, const float* x, float* out) {
 """)
     code = crosstl.translate(str(path), backend=target, format_output=False)
     if target == "vulkan":
-        assert "%int_7" in code
+        assert re.search(r"OpConstant %\w+ 7\n", code)
     else:
         assert re.search(r"pick_plain\(in_?\w*\[", code), code
         assert re.search(r"\* 7", code), code
+
+
+NARROW = """
+__device__ uint8_t larger(uint8_t a, uint8_t b) { return max(a, b); }
+__device__ int larger(int a, int b) { return max(a, b) + 1; }
+__device__ int16_t larger(int16_t a, int16_t b) { return a > b ? a : b; }
+template <typename T> __device__ T floored(T x) { T low = 3; return larger(x, low); }
+extern "C" __global__ void k(const int* in, int* out) {
+  int i = threadIdx.x + blockIdx.x * blockDim.x;
+  uint8_t x = in[i];
+  int16_t y = in[i];
+  out[6 * i] = larger(x, (uint8_t)2);
+  out[6 * i + 1] = larger(x + x, 2);
+  out[6 * i + 2] = floored(x);
+  out[6 * i + 3] = floored(y);
+  out[6 * i + 4] = floored(in[i]);
+  out[6 * i + 5] = floored((int16_t)(in[i] * 2));
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "directx", "opengl", "wgsl", "slang"])
+def test_overloads_for_narrow_integers_are_told_apart(tmp_path, target):
+    values = [0, 1, 200, 300, -5, 40000, -70000]
+    out = kernel_values(
+        tmp_path,
+        NARROW,
+        target,
+        [("i", values), ("i", [0] * (6 * len(values)))],
+        len(values),
+        suffix=".cu",
+    )[1]
+    expected = []
+    for value in values:
+        x, y = value & 255, (value + 32768) % 65536 - 32768
+        doubled = (2 * value + 32768) % 65536 - 32768
+        expected += [max(x, 2), max(2 * x, 2) + 1, max(x, 3), max(y, 3)]
+        expected += [max(value, 3) + 1, max(doubled, 3)]
+    assert list(out) == expected

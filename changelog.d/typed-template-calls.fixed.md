@@ -1,2 +1,2 @@
-- Generic functions compute `half` values with the rounding of 16 bits in SPIR-V and WGSL output, and call the 64-bit functions of `double` values in HLSL, GLSL, SPIR-V and Slang output. A function that is not generic is preferred to a template when its parameters fit exactly.
+- Generic functions compute `half` values with the rounding of 16 bits in SPIR-V and WGSL output, and call the 64-bit functions of `double` values in HLSL, GLSL, SPIR-V and Slang output. A function that is not generic is preferred to a template when its parameters fit exactly, and overloads for integers of 8 and 16 bits are told apart in SPIR-V, WGSL and HLSL output, also in templates.
 - A literal converted to `double`, as in `(double)0.1`, keeps its digits in Slang, CUDA, HIP and OpenCL output.

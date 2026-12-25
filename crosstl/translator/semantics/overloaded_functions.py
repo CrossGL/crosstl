@@ -1,7 +1,9 @@
 """Overloaded functions given names of their own, for Rust and OpenCL C, which have no overloading.
 
 SPIR-V and WGSL output hold ``half`` values in ``float`` registers (:mod:`.half`), so ``f(half)`` and ``f(float)`` would
-become one function. :func:`rename_half_overloads` names the overloads with ``half`` parameters apart for them.
+become one function, and so would ``f(uint8)`` and ``f(int)``, whose values are ``int`` registers (:mod:`.narrow`).
+HLSL output holds 8-bit integers in 32 bits too, where ``x + x`` is a ``uint`` and not the ``int`` it is in C.
+:func:`rename_small_overloads` names the overloads with such parameters apart for them.
 
 CrossGL, like GLSL, HLSL, MSL and C++, lets several functions share a name and chooses among them by the types of a
 call's arguments. Rust allows one function of a name in a scope, and C one in a program (C17 6.9 paragraph 5).
@@ -23,8 +25,9 @@ from .scoped_walk import ScopedWalker, parameter_type, program_stages
 __all__ = [
     "OverloadedCallAmbiguousError",
     "fitting_overloads",
-    "rename_half_overloads",
     "rename_overloaded_functions",
+    "rename_small_overloads",
+    "widens_overloads",
 ]
 
 TARGETS = frozenset({"rust", "opencl"})
@@ -55,16 +58,25 @@ def rename_overloaded_functions(program, target) -> int:
     return _rename_overloads(program, target)
 
 
-def rename_half_overloads(program, target) -> int:
-    """Give overloads their own names where one of them takes a ``half`` value; returns how many were renamed."""
-    return _rename_overloads(program, target, wanted=_takes_half)
+def rename_small_overloads(program, target) -> int:
+    """Give overloads their own names where one takes a value ``target`` holds in 32 bits; returns how many."""
+    if target not in _WIDENED:
+        return 0
+    return _rename_overloads(program, target, wanted=_WIDENED[target])
 
 
-def _takes_half(group):
-    """Whether a parameter is a binary16 number, vector or matrix."""
+def widens_overloads(functions, target) -> bool:
+    """Whether :func:`rename_small_overloads` tells some of ``functions`` apart."""
+    return target in _WIDENED and any(
+        _WIDENED[target](group) for group in _overloads(functions).values()
+    )
+
+
+def _takes_small_values(group):
+    """Whether a parameter is a binary16 number, vector or matrix, or an integer of 8 or 16 bits."""
     return any(
         (
-            (type_.kind, type_.bits) == ("f", 16)
+            type_.kind in "fiu" and type_.bits < 32
             if isinstance(type_, HubType)
             else re.match(r"half|f16mat|HubType\(kind='f', bits=16", type_)
         )
@@ -73,32 +85,47 @@ def _takes_half(group):
     )
 
 
+def _takes_bytes(group):
+    return any(
+        isinstance(type_, HubType) and type_.kind in "iu" and type_.bits == 8
+        for function in group
+        for type_ in _signature(function)
+    )
+
+
+_WIDENED = {
+    "vulkan": _takes_small_values,
+    "wgsl": _takes_small_values,
+    "directx": _takes_bytes,
+}
+
+
+def _overloads(functions):
+    """The groups of functions of one name with several signatures, none of them generic."""
+    groups = {}
+    for function in functions:
+        if isinstance(function, A.FunctionNode):
+            groups.setdefault(function.name, []).append(function)
+    # Definitions with one signature are one function (a prototype and its body), not overloads.
+    return {
+        name: group
+        for name, group in groups.items()
+        if len(group) > 1
+        and not any(getattr(f, "generic_params", None) for f in group)
+        and len({_signature(function) for function in group}) > 1
+    }
+
+
 def _rename_overloads(program, target, wanted=None):
     renames = 0
     names = None
     for stage in [None, *program_stages(program)]:
-        functions = [
-            function
-            for function in (
-                getattr(
-                    program if stage is None else stage,
-                    "functions" if stage is None else "local_functions",
-                    None,
-                )
-                or []
-            )
-            if isinstance(function, A.FunctionNode)
-        ]
-        groups = {}
-        for function in functions:
-            groups.setdefault(function.name, []).append(function)
-        # Definitions with one signature are one function (a prototype and its body), not overloads.
+        owner = program if stage is None else stage
+        field = "functions" if stage is None else "local_functions"
         groups = {
             name: group
-            for name, group in groups.items()
-            if len({_signature(function) for function in group}) > 1
-            and not any(getattr(f, "generic_params", None) for f in group)
-            and (wanted is None or wanted(group))
+            for name, group in _overloads(getattr(owner, field, None) or []).items()
+            if wanted is None or wanted(group)
         }
         if not groups:
             continue

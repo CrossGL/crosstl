@@ -8,7 +8,8 @@ says that ``x`` is a ``half``, whose results SPIR-V and WGSL output round with :
 :func:`instantiate_typed_calls` therefore gives every call whose type arguments include such a type its instance as a
 function of its own, and does the same for the calls in that function. The type arguments are the ones the call names
 or its arguments deduce (C++ [temp.deduct.call]); an explicit specialization for them is called where the program has
-one. Of several generic functions that accept a call, the one with the most specific parameters is taken. Calls whose
+one. The overloads that a target's passes tell apart (:func:`.overloaded_functions.rename_small_overloads`) need every
+generic function instantiated that calls them. Of several generic functions that accept a call, the one with the most specific parameters is taken. Calls whose
 type arguments are not known here are left to the generators. A literal argument without a suffix is a ``double`` in
 the C family's sources, and says nothing about a type argument in others.
 
@@ -32,7 +33,13 @@ from .narrow_generic_calls import (
     _is_narrow,
     explicit_call_parts,
 )
-from .overloaded_functions import _EXACT, _argument_type, _rank, _signature
+from .overloaded_functions import (
+    _EXACT,
+    _argument_type,
+    _rank,
+    _signature,
+    widens_overloads,
+)
 from .rewrite import call, clone, set_child
 from .scoped_walk import ScopedWalker, program_stages
 
@@ -41,15 +48,15 @@ __all__ = ["instantiate_typed_calls"]
 _HALF, _DOUBLE = ("f", 16), ("f", 64)
 # What the passes of each target write out for a type they must see.
 _TYPES = {
-    "vulkan": {_HALF, _DOUBLE},
-    "wgsl": {_HALF},
-    "directx": {_DOUBLE},
-    "opengl": {_DOUBLE},
-    "slang": {_DOUBLE},
+    "vulkan": frozenset({_HALF, _DOUBLE}),
+    "wgsl": frozenset({_HALF}),
+    "directx": frozenset({_DOUBLE}),
+    "opengl": frozenset({_DOUBLE}),
+    "slang": frozenset({_DOUBLE}),
     # These write a literal beside a ``double`` as one, and a ``float`` with its suffix.
-    "cuda": {_DOUBLE},
-    "hip": {_DOUBLE},
-    "opencl": {_DOUBLE},
+    "cuda": frozenset({_DOUBLE}),
+    "hip": frozenset({_DOUBLE}),
+    "opencl": frozenset({_DOUBLE}),
 }
 
 
@@ -66,7 +73,13 @@ def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
         for function in functions:
             if isinstance(function, A.FunctionNode):
                 (generic if function.generic_params else plain).add(function.name)
-    if not generic or not (types or generic & plain):
+    if not generic:
+        return 0
+    if any(
+        widens_overloads(functions, target) for functions, _ in _function_lists(program)
+    ):
+        types = None
+    elif not (types or generic & plain):
         return 0
     calls = _TypedCalls(program, source, target, types)
     calls.run_program()
@@ -135,7 +148,11 @@ class _TypedCalls(ScopedWalker):
             self.calls.resolve(node)
 
     # What NarrowGenericCalls asks of the pass it serves.
-    def narrow_value(self, _argument):
+    def narrow_value(self, argument):
+        """The narrow type of a conversion or a call; arithmetic promotes."""
+        if isinstance(argument, (A.FunctionCallNode, A.CastNode, A.ConstructorNode)):
+            value = self.scope.infer(argument)
+            return value if _is_narrow(value) else None
         return None
 
     def refuse(self, what, _reason, _node):
@@ -231,7 +248,7 @@ class _Instances(NarrowGenericCalls):
         return super()._bindings(primary, node, named)
 
     def _wanted(self, bindings):
-        return any(
+        return self.types is None or any(
             isinstance(bound.value, HubType)
             and (bound.value.kind, bound.value.bits) in self.types
             for bound in bindings.values()

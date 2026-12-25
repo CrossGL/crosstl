@@ -17,14 +17,14 @@ from ..converted_reference_arguments import convert_reference_arguments
 from ..double_literals import round_suffixed_double_literals, type_double_literals
 from ..double_narrowing import narrow_double_arithmetic
 from ..glsl_es_stage_arrays import flatten_stage_arrays
-from ..half import HALF_TARGETS, legalize_half_floats
+from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..lower import Lowerer
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
-from ..overloaded_functions import rename_half_overloads
+from ..overloaded_functions import rename_small_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
@@ -57,8 +57,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("half", "f16", "float16"):
         write_small_float_conversions(program, report.target)
     legalize_bfloat16(program, report.source, report.target)
-    if report.target in HALF_TARGETS:
-        rename_half_overloads(program, report.target)
+    rename_small_overloads(program, report.target)
     legalize_half_floats(program, report.source, report.target)
     if report.may_use_part(*MATRIX_TYPE_WORDS):
         round_half_matrices(program, report.target)
