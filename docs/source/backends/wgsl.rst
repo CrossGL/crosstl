@@ -96,6 +96,8 @@ The initial WGSL target surface covers common portable shader output:
 * typed diagnostics (``project.translate.wgsl-cube-texel-fetch-unsupported``)
   for ``texelFetch`` and ``texelFetchOffset`` on cube and cube array textures,
   for which WGSL has no ``textureLoad``
+* storage buffers whose 8- and 16-bit values take 32 bits, or keep the source's bytes
+  with ``narrow_buffer_layout="source"`` (see :doc:`glsl`)
 
 Implementation Notes
 --------------------

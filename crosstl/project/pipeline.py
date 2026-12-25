@@ -260,6 +260,8 @@ from crosstl.translator.semantics.immediate_parameters import (
 )
 from crosstl.translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
+    kept_source_bytes,
+    recording_kept_source_bytes,
     request_narrow_buffer_layout,
 )
 from crosstl.translator.semantics.word_view_fallback import (
@@ -28881,6 +28883,7 @@ def _finalize_project_generated_artifact(
     report_output_path: Path | None = None,
     undeclared_identifier_refusal: Exception | None = None,
     helper_specializations: Sequence[Mapping[str, Any]] = (),
+    keeps_source_bytes: bool = False,
 ) -> tuple[list[dict[str, Any]], list[ProjectDiagnostic]]:
     report_output_path = report_output_path or output_path
     header = frozen_specialization_header(artifact.get("specializationConstants", []))
@@ -28908,6 +28911,8 @@ def _finalize_project_generated_artifact(
         # Generation succeeded on a name the program never declares; no scan above named a construct instead.
         raise undeclared_identifier_refusal
 
+    if keeps_source_bytes:
+        artifact["provenance"]["narrowBufferLayout"] = "source"
     if helper_specializations:
         artifact["helperSpecializations"] = [
             copy.deepcopy(dict(record)) for record in helper_specializations
@@ -30274,6 +30279,9 @@ def _translate_project_impl(
                                                     crossgl_ast
                                                 )
                                             ),
+                                            keeps_source_bytes=kept_source_bytes(
+                                                crossgl_ast
+                                            ),
                                         )
                                     )
                                     artifact_records.extend(records)
@@ -30418,13 +30426,16 @@ def _translate_project_impl(
                         helper_specializations = recorded_helper_specializations(
                             crossgl_ast
                         )
+                        keeps_source_bytes = kept_source_bytes(crossgl_ast)
                     else:
                         with recording_helper_specializations() as copies:
-                            with deferring_undeclared_identifier_refusals() as deferred:
-                                generated_source = translate(
-                                    str(translation_input_path), **translate_kwargs
-                                )
+                            with recording_kept_source_bytes() as kept:
+                                with deferring_undeclared_identifier_refusals() as deferred:
+                                    generated_source = translate(
+                                        str(translation_input_path), **translate_kwargs
+                                    )
                         helper_specializations = copies
+                        keeps_source_bytes = bool(kept)
                         undeclared_identifier_refusal = next(iter(deferred), None)
                     if not generated_records_finalized:
                         artifact_records, generated_diagnostics = (
@@ -30441,6 +30452,7 @@ def _translate_project_impl(
                                     undeclared_identifier_refusal
                                 ),
                                 helper_specializations=helper_specializations,
+                                keeps_source_bytes=keeps_source_bytes,
                             )
                         )
                         staged_artifact_paths.update(
