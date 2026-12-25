@@ -1406,6 +1406,23 @@ metadata, or establish that a resource remains immutable during execution.
 Those checks require separate runtime contracts. Existing layout and native
 runtime limitations still apply.
 
+**Buffer sizes for Metal.**
+
+A Metal buffer argument has no size a shader can read. When a program reads one,
+through ``length()`` of a storage block's runtime array or ``GetDimensions`` of a
+structured buffer, the Metal output takes it from one more buffer:
+
+.. code-block:: cpp
+
+   // crosstl-buffer-sizes: {"resources":{"lightsSize":{"buffer":"lights","unit":"bytes"}},"schemaVersion":1}
+   kernel void kernel_main(const device uchar* lights [[buffer(0)]],
+                           constant uint* lightsSize [[buffer(1)]])
+
+The host stores one ``uint`` there for the named buffer: the number of bytes it
+binds from the bound offset on, or the number of whole elements when ``unit`` is
+``elements``. For an array of buffers it stores one value per buffer. Reflected
+resources expose the record at ``metadata.bufferSize``.
+
 **Checked integer metadata.**
 
 Project translation can attach integer bounds to an original constant-reference

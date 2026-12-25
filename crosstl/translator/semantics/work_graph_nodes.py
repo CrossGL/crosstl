@@ -193,6 +193,9 @@ def _attribute_names(node):
     ]
 
 
+_CONSTRUCT_NODES = (A.NamedType, A.FunctionCallNode, A.IdentifierNode, A.AttributeNode)
+
+
 def _construct(node) -> str:
     """The work-graph construct ``node`` names, or an empty string."""
     if isinstance(node, A.NamedType) and node.name in WORK_GRAPH_TYPES:
@@ -220,7 +223,7 @@ def _walk_with_attributes(root):
 def _first_construct(roots):
     for root in roots:
         for node in _walk_with_attributes(root):
-            found = _construct(node)
+            found = _construct(node) if isinstance(node, _CONSTRUCT_NODES) else ""
             if found:
                 return found, node
     return "", None

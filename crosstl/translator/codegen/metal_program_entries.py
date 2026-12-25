@@ -44,6 +44,7 @@ from .metal_argument_tables import (
     assign_metal_argument_tables,
     drop_other_entry_arguments,
 )
+from .metal_buffer_sizes import declare_metal_buffer_sizes
 from .metal_combined_samplers import bind_combined_samplers
 from .metal_const_views import widen_const_views
 from .metal_double_refusal import refuse_metal_double_values
@@ -410,6 +411,7 @@ class MetalProgramEntryMixin:
         ast = lower_byte_address_buffers(ast, self.refuse_lowering)
         ast = lower_metal_typed_buffers(ast, self.refuse_lowering)
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
+        ast = declare_metal_buffer_sizes(ast)
         ast = lower_runtime_texture_arrays(ast)
         ast = lower_unbounded_resource_arrays(ast, self.unbounded_resource_arrays)
         ast = canonicalize_separate_textures(ast, "Metal", depth_for_compares=True)

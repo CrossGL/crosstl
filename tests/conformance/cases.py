@@ -922,6 +922,37 @@ def o_row_major_members(inp):
     return np.array(out_w + out_o, dtype=np.float32)
 
 
+def o_row_major_writes(inp):
+    """The row-major mat4x2 after the column writes, row by row, then its first column and two scalars."""
+    out_w, out_o = [], []
+    for i, m in enumerate(inp.reshape(64, 2, 4)[:, :, :3].astype(np.float64)):
+        w = m[:, [0, 1, 2, 0]]  # w[r][c]: row r, column c
+        w[:, 1] = m[:, 2] + [1.0, 2.0]
+        w[:, i % 4] += m[:, 1]
+        w[1, 2] = 9.0
+        w[:, 0] = w[::-1, 0].copy()
+        w[:, 3] += 1.0
+        w[:, 2] = w[::-1, 2] * 3.0
+        w[:, 0] += w[:, 3]
+        returned = w[0, 1]
+        w[:, i & 1] *= 2.0
+        out_w.extend(w.reshape(-1))
+        out_o.extend([w[0, 0], w[1, 0], returned, (i & 1) + 1])
+    return np.array(out_w + out_o, dtype=np.float32)
+
+
+def o_block_steps(inp):
+    """The std430 ``Item`` of each invocation as 16 words: n, words, f, padding, v, padding and the columns of m."""
+    out = np.zeros((len(inp), 16), dtype=np.uint32)
+    for item, x in zip(out, inp.tolist()):
+        n = x % 5
+        item[:4] = [n + 1, n + 1, 12 if n + 2 > 4 else 2, 4]
+        # f: 0.5 - 1.0 + 2 * 0.25; v: (1, 2, 3) stepped to (2, 2, 4), then four updates; m: columns (2, 3), (3, 4).
+        floats = [0.0, 0.0, 0.0, 0.0, 6.0, 10.0, 6.0, 0.0, 2.0, 3.0, 3.0, 4.0]
+        item[4:] = np.array(floats, dtype=np.float32).view(np.uint32)
+    return out.reshape(-1)
+
+
 def row_major_struct_inputs():
     """64 std430 row-major ``L`` structures of 20 distinct small integers each, padding words included."""
     return ((np.arange(64 * 20, dtype=np.int64) * 37 % 1283) - 641).astype(np.float32)
@@ -2760,6 +2791,29 @@ CASES = [
         row_major_inputs(),
         np.float32,
         o_row_major_members,
+    ),
+    Case(
+        "g_row_major_writes",
+        "S20",
+        "layout(row_major) mat4x2 block member: writes to a constant and a dynamic column, to components of one, "
+        "compound writes, an increment, and a column and the matrix as inout arguments",
+        "GLSL 4.60 sections 5.5, 5.6 and 6.1.1: a column or its swizzle is an l-value, and inout copies back",
+        row_major_inputs(),
+        np.float32,
+        o_row_major_writes,
+    ),
+    Case(
+        "g_block_steps",
+        "S20",
+        "++ and -- of scalar, vector, component, column and matrix members of a buffer block, as statements and "
+        "inside expressions, and a loop whose update writes a vector member",
+        "GLSL 4.60 sections 5.9 and 6.3: ++ and -- store the stepped value and yield the old or the new one, and "
+        "continue runs the update",
+        np.arange(64, dtype=np.uint32) * 7,
+        np.uint32,
+        o_block_steps,
+        # The padding words of each Item keep what the buffer held.
+        out_init=np.zeros(64 * 16, np.uint32),
     ),
     Case(
         "g_row_major_struct_members",
