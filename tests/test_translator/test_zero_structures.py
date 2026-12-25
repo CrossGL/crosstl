@@ -95,6 +95,15 @@ def test_structures_hold_their_initial_values(tmp_path, name, target):
     assert list(values) == expected
 
 
+def test_metal_writes_the_zero_of_an_array_member_as_a_list(tmp_path):
+    path = tmp_path / "shader.metal"
+    path.write_text(METAL)
+    code = crosstl.translate(str(path), backend="metal")
+    # ``Inner[2](0)`` is no expression of C++.
+    assert "Whole{float(0), int2(0), {}, float2x2(0), false}" in code
+    assert "[2](0)" not in code
+
+
 @pytest.mark.parametrize("target", ["metal", "cuda", "rust"])
 @pytest.mark.parametrize("name", PROGRAMS)
 def test_other_languages_accept_the_values(tmp_path, name, target):
