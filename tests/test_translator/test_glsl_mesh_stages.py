@@ -414,7 +414,8 @@ def test_a_payload_store_before_the_dispatch_is_kept(tmp_path):
 
 def test_a_helper_that_returns_early_is_written_out(tmp_path):
     source = _mesh(
-        "paint(0u); paint(2u);",
+        "for (int i = 0; i < 3; i++) gl_MeshVerticesEXT[i].gl_Position = vec4(1.0);"
+        " gl_PrimitiveTriangleIndicesEXT[0] = uvec3(0, 1, 2); paint(0u); paint(2u);",
         declarations="void paint(uint k) { if (k > 1u) return; color[k] = vec3(1.0); }",
     )
     hlsl = _translate(tmp_path, source, "shader.mesh", "directx")
