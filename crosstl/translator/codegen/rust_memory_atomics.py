@@ -16,6 +16,7 @@ and relaxed (``None``) semantics, which GLSL's atomic functions have:
 CrossGL                            spirv_std::arch
 =================================  ============================================================
 ``atomicAdd(m, v)``                ``atomic_i_add``; ``atomic_f_add`` for ``float``
+``atomicSub(m, v)``                ``atomic_i_sub``
 ``atomicMin(m, v)``, ``atomicMax``  ``atomic_s_min``/``atomic_u_min``/``atomic_f_min`` by the location's type
 ``atomicAnd``, ``atomicOr``,        ``atomic_and``, ``atomic_or``, ``atomic_xor``
 ``atomicXor``
@@ -57,6 +58,7 @@ __all__ = [
 # CrossGL name -> (operation, number of operands).
 RUST_MEMORY_ATOMICS = {
     "atomicAdd": ("add", 2),
+    "atomicSub": ("sub", 2),
     "atomicMin": ("min", 2),
     "atomicMax": ("max", 2),
     "atomicAnd": ("and", 2),
@@ -108,8 +110,8 @@ def _function(operation, scalar):
         return None
     if operation in {"min", "max"}:
         return f"atomic_{'s' if scalar.startswith('i') else 'u'}_{operation}"
-    if operation == "add":
-        return "atomic_i_add"
+    if operation in {"add", "sub"}:
+        return f"atomic_i_{operation}"
     return f"atomic_{operation}"
 
 
