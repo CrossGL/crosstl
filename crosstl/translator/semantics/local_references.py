@@ -165,8 +165,9 @@ class _Binder:
         loop = isinstance(node, A.ForNode)
         if loop:
             self.scope.push()
-            if isinstance(node.init, A.VariableNode):
-                self.scope.declare(node.init.name, node.init.var_type)
+            for first in node.init if isinstance(node.init, list) else [node.init]:
+                if isinstance(first, A.VariableNode):
+                    self.scope.declare(first.name, first.var_type)
         for field, value in list(vars(node).items()):
             if isinstance(value, list) and any(
                 isinstance(item, A.VariableNode) for item in value

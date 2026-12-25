@@ -38,6 +38,7 @@ from .. import ast as A
 from ..codegen.generic_pointer_spaces import program_function_nodes
 from .hub_types import call_name, is_pure_callee, iter_functions, iter_structs
 from .memory_places import literal_int, pointee_type
+from .memory_pointer_arrays import is_pointer_array
 from .memory_pointers import WORD_VIEWS
 from .narrow import _is_union_layout
 from .rewrite import (
@@ -222,9 +223,19 @@ def _struct_name(type_node, structs):
     return None
 
 
+def _held_pointer(member):
+    """The type of the pointers that ``member`` is, or is an array of, or ``None``."""
+    declared = member.member_type
+    if is_pointer_array(declared):
+        while isinstance(declared, A.ArrayType):
+            declared = declared.element_type
+        return declared
+    return declared if pointee_type(member, "member_type") is not None else None
+
+
 def _reads_only(member):
     """Whether the pointer ``member`` points at constant data."""
-    declared = member.member_type
+    declared = _held_pointer(member)
     names = _names(getattr(member, "qualifiers", None)) | _names(member.attributes)
     names.add(getattr(declared, "address_space", None))
     return not getattr(declared, "is_mutable", True) or bool(
@@ -261,7 +272,7 @@ class _Splitter:
             return {}
         found = {}
         for member in self.members[name]:
-            if pointee_type(member, "member_type") is not None:
+            if _held_pointer(member) is not None:
                 found[(member.name,)] = member
                 continue
             inner = _struct_name(member.member_type, self.structs)
@@ -270,11 +281,14 @@ class _Splitter:
                     found[(member.name, *path)] = pointer
         return found
 
+    def _held(self, name):
+        return self.pointers[name].values()
+
     def _kept(self, name):
         """The members that ``name`` keeps, which are none when it holds nothing but pointers."""
         kept = []
         for member in self.members[name]:
-            if pointee_type(member, "member_type") is not None:
+            if _held_pointer(member) is not None:
                 continue
             inner = _struct_name(member.member_type, self.pointers)
             if inner is None or self._kept(inner):
@@ -293,6 +307,10 @@ class _Splitter:
         if isinstance(type_node, A.ArrayType):
             name = _struct_name(type_node.element_type, self.pointers)
             if name is not None and literal_int(type_node.size) is not None:
+                if any(is_pointer_array(p.member_type) for p in self._held(name)):
+                    raise _Unsplit(
+                        "an array of structures that hold arrays of pointers"
+                    )
                 return name, "array"
         pointee = pointee_type(_Holder(type_node), "declared")
         name = _struct_name(pointee, self.pointers)
@@ -384,6 +402,9 @@ class _Splitter:
 
     def pointer_member(self, node):
         """The declaration of the pointer that ``node`` reads from a split structure, or ``None``."""
+        if isinstance(node, A.ArrayAccessNode):
+            array = self.pointer_member(node.array_expr)
+            return array if array and is_pointer_array(array.member_type) else None
         if not isinstance(node, (A.MemberAccessNode, A.PointerAccessNode)):
             return None
         return self.pointers.get(self.owner(node), {}).get((node.member,))
@@ -485,7 +506,9 @@ class _Splitter:
         rest, rest_named, pointers = [], {}, {}
         for member in members:
             value = given.get(member.name)
-            if pointee_type(member, "member_type") is not None:
+            if _held_pointer(member) is not None:
+                if value is None and is_pointer_array(member.member_type):
+                    raise _Unsplit("an array of pointers without initial values")
                 value = self.expression(value) if value else A.IdentifierNode("nullptr")
                 pointers[(member.name,)] = value
                 continue
@@ -860,11 +883,11 @@ def _taken(program):
 def _held_pointers(program):
     """The types of the pointers that structures of ``program`` hold."""
     return [
-        member.member_type
+        _held_pointer(member)
         for struct in iter_structs(program)
         if isinstance(struct, A.StructNode)
         for member in struct.members or []
-        if pointee_type(member, "member_type") is not None
+        if hasattr(member, "member_type") and _held_pointer(member) is not None
     ]
 
 

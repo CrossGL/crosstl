@@ -151,3 +151,63 @@ kernel void k(device const float* a [[buffer(0)]], device const float* b [[buffe
     values = kernel_values(tmp_path, source, target, buffers, 4)
 
     assert values[2] == [1.0, 30.0, 3.0, 50.0]
+
+
+SAVED = """
+#include <metal_stdlib>
+using namespace metal;
+long source_offset(constant long& offset) { return offset; }
+uint first(const device uint* row, uint at) { return row[at]; }
+uint consume(const device uint* rows[2], uint selector) {
+  const device uint* saved = rows[0];
+  const device uint* chosen = rows[selector];
+  rows[0] += 1;
+  uint inner = 0;
+  { const device uint* saved = rows[1] + 1; inner = saved[0]; }
+  return saved[0] + 10 * rows[0][0] + 100 * rows[1][0] + 1000 * first(chosen, 0) + 10000 * inner;
+}
+kernel void k(const device uint* values [[buffer(0)]], constant long& offset [[buffer(1)]],
+              constant uint& index [[buffer(2)]], device uint* result [[buffer(3)]]) {
+  long base = source_offset(offset);
+  const device uint* rows[2];
+  for (int i = 0; i < 2; ++i) { rows[i] = values + base + i * 2; }
+  result[0] = consume(rows, index);
+  for (int i = 0; i < 2; ++i) { rows[i] = values + base + 4 + i * 2; }
+  result[1] = consume(rows, index);
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize("offset, index", [(0, 0), (3, 1)])
+def test_a_saved_element_keeps_its_place(tmp_path, target, offset, index):
+    values = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8]
+    buffers = [("I", values), ("i", [offset, 0]), ("I", [index]), ("I", [0, 0])]
+    *_inputs, result = kernel_values(tmp_path, SAVED, target, buffers, 1)
+    expected = []
+    for first in (offset, offset + 4):
+        row = values[first:]
+        chosen = row[2] if index else row[0]
+        expected.append(
+            row[0] + 10 * row[1] + 100 * row[2] + 1000 * chosen + 10000 * row[3]
+        )
+    assert result == expected
+
+
+BYTES = """
+#include <metal_stdlib>
+using namespace metal;
+void read_rows(const device uint8_t* rows[2], device uint* out) { out[0] = rows[0][0] + 256 * uint(rows[1][0]); }
+kernel void k(const device uint* words [[buffer(0)]], device uint* out [[buffer(1)]]) {
+  const device uint8_t* bytes = (const device uint8_t*)words;
+  const device uint8_t* rows[2];
+  for (int i = 0; i < 2; ++i) { rows[i] = bytes + 3 + i; }
+  read_rows(rows, out);
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_the_elements_may_read_the_bytes_of_words(tmp_path, target):
+    buffers = [("I", [0x44332211, 0x88776655]), ("I", [0])]
+    assert kernel_values(tmp_path, BYTES, target, buffers, 1)[1] == [0x5544]
