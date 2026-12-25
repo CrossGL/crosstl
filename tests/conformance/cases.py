@@ -2764,6 +2764,8 @@ CASES = [
         np.arange(64, dtype=np.uint32) * 7,
         np.uint32,
         o_block_steps,
+        # The padding words of each Item keep what the buffer held.
+        out_init=np.zeros(64 * 16, np.uint32),
     ),
     Case(
         "g_row_major_struct_members",
