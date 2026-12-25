@@ -115,6 +115,7 @@ from .value_array_parameters import (
 from .vector_arithmetic import VectorArithmeticMixin
 from .written_function_names import (
     CUDA_CALLABLE_FUNCTION_NAMES,
+    CUDA_TEMPLATED_CALLABLE_FUNCTION_NAMES,
     refuse_written_foreign_calls,
 )
 from .written_type_names import (
@@ -366,7 +367,12 @@ class CudaCodeGen(
             refuse_written_foreign_types(
                 output, self.written_foreign_type_names, "CUDA"
             )
-            refuse_written_foreign_calls(output, CUDA_CALLABLE_FUNCTION_NAMES, "CUDA")
+            refuse_written_foreign_calls(
+                output,
+                CUDA_CALLABLE_FUNCTION_NAMES,
+                "CUDA",
+                templated_callable_names=CUDA_TEMPLATED_CALLABLE_FUNCTION_NAMES,
+            )
         finally:
             self.written_foreign_type_names = None
         return output

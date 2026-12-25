@@ -1,0 +1,1 @@
+Slang output translates CrossGL calls to Slang's `InterlockedAddF16Emulated`, `InterlockedAddF16x2`, `coopVec*` cooperative-vector functions, `nonuniform`, `usesNativeSpirvDescriptorHandle`, and `getDescriptorFrom*` / `defaultGetDescriptorFromHandle` descriptor-handle helpers (#5433).
