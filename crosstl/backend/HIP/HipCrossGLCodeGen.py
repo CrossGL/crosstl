@@ -30,6 +30,7 @@ from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.lambda_functions import lower_lambdas
 from ..CUDA.library_functions import define_library_functions
+from ..CUDA.memory_calls import lower_memory_calls
 from ..CUDA.minifloats import lower_minifloats
 from ..CUDA.numeric_limits import resolve_numeric_limits
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
@@ -701,6 +702,7 @@ class HipToCrossGLConverter(
         lower_lambdas(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
+        lower_memory_calls(ast_node, TypeReader(ast_node), self.SOURCE_LANGUAGE_NAME)
         fold_record_sizes(ast_node, TypeReader(ast_node), self.SOURCE_LANGUAGE_NAME)
         lower_structured_bindings(
             ast_node, TypeReader(ast_node), self.refuse_import, "HIP"

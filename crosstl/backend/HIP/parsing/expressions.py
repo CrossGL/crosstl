@@ -234,6 +234,16 @@ class HipExpressionMixin:
             operand = self.parse_unary_expression()
             return UnaryOpNode(op, operand)
 
+        if (
+            self.match("IDENTIFIER")
+            and self.current_token.value == "sizeof"
+            and self.peek()
+            and self.peek().type not in {"LPAREN", "ELLIPSIS", "DOT"}
+        ):
+            # ``sizeof x``: an expression may stand without parentheses, and a type may not.
+            self.advance()
+            return FunctionCallNode("sizeof", [self.parse_unary_expression()])
+
         return self.parse_postfix_expression()
 
     def parse_postfix_expression(self):

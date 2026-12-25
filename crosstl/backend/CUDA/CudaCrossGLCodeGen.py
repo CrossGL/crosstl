@@ -61,6 +61,7 @@ from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
 from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
+from .memory_calls import lower_memory_calls
 from .minifloats import lower_minifloats
 from .numeric_limits import resolve_numeric_limits
 from .parameter_defaults import parameter_default_suffix
@@ -350,6 +351,7 @@ class CudaToCrossGLConverter(
         lower_lambdas(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
+        lower_memory_calls(ast_node, TypeReader(ast_node))
         fold_record_sizes(ast_node, TypeReader(ast_node))
         lower_structured_bindings(ast_node, TypeReader(ast_node), self.refuse_import)
         drop_unreferenced_functions(ast_node)

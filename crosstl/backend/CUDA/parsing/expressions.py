@@ -178,6 +178,14 @@ class CudaExpressionMixin:
             self.eat(self.current_token[0])
             operand = self.parse_postfix_expression()
             return UnaryOpNode(op, operand)
+        elif (
+            self.current_token == ("IDENTIFIER", "sizeof")
+            and self.current_index + 1 < len(self.tokens)
+            and self.tokens[self.current_index + 1][0] not in {"LPAREN", "DOT"}
+        ):
+            # ``sizeof x``: an expression may stand without parentheses, and a type may not.
+            self.eat("IDENTIFIER")
+            return FunctionCallNode("sizeof", [self.parse_unary_expression()])
         else:
             return self.parse_postfix_expression()
 

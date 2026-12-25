@@ -30,7 +30,7 @@ from .buffer_layout_import import RecordAttributes, declared_placement
 from .function_templates import template_parameters
 from .record_types import base_names, walk
 
-__all__ = ["Layouts", "fold_record_sizes"]
+__all__ = ["Layouts", "fold_record_sizes", "operand_type"]
 
 _LISTS = ("structs", "typedefs", "global_variables", "statements")
 _SIZE_CALLS = {"sizeof": 0, "alignof": 1, "__alignof": 1, "__alignof__": 1}
@@ -300,7 +300,7 @@ class Layouts:
         )
 
 
-def _operand_type(operand, layouts, types, function):
+def operand_type(operand, layouts, types, function):
     """The type that ``sizeof(operand)`` measures: the operand itself, or the type of the expression."""
     if not isinstance(operand, str):
         return types.type_of(operand, function)
@@ -355,7 +355,7 @@ def _folded(call, layouts, types, function):
     index = _SIZE_CALLS.get(call.name)
     if index is None or len(arguments) != 1:
         return call
-    text = _operand_type(arguments[0], layouts, types, function)
+    text = operand_type(arguments[0], layouts, types, function)
     if text is None or (index == 0 and layouts.is_common(text)):
         return call
     placed = layouts.layout(text)
