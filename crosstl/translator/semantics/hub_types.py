@@ -561,6 +561,8 @@ class TypeScope:
                 return BOOL.with_lanes(operand.lanes) if operand else BOOL
             if expr.op == "*":
                 return type_from_node(self.node_type(expr))
+            if expr.op == "&":
+                return None  # an address, not a value of the operand's type
             return self.infer(expr.operand)
         if isinstance(expr, A.TernaryOpNode):
             return self._infer_selection(

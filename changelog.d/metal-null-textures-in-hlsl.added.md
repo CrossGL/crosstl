@@ -1,0 +1,1 @@
+- Metal's `is_null_texture` translates to HLSL as a check for a size of 0, which Direct3D returns for a register with nothing bound to it.

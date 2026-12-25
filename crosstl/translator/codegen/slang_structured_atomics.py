@@ -12,14 +12,20 @@ from __future__ import annotations
 
 from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode, VariableNode
 
-__all__ = ["FLOAT_ATOMICS", "INTEGER_ATOMICS", "structured_buffer_atomic_location"]
+__all__ = [
+    "FLOAT_ATOMICS",
+    "INTEGER_ATOMICS",
+    "inner_place",
+    "structured_buffer_atomic_location",
+]
 
 # The atomics slangc also declares for float memory (OpAtomicFAddEXT, OpAtomicFMinEXT, OpAtomicFMaxEXT).
 INTEGER_ATOMICS = frozenset({"int", "uint", "int64_t", "uint64_t"})
 FLOAT_ATOMICS = frozenset({"atomicAdd", "atomicExchange", "atomicMin", "atomicMax"})
 
 
-def _inner(node):
+def inner_place(node):
+    """The place that the subscript or the member access ``node`` is a part of."""
     if isinstance(node, ArrayAccessNode):
         return getattr(node, "array", getattr(node, "array_expr", None))
     if isinstance(node, MemberAccessNode):
@@ -38,7 +44,7 @@ def structured_buffer_atomic_location(gen, target, buffer_type):
     node = target
     while isinstance(node, (ArrayAccessNode, MemberAccessNode)):
         through_member = through_member or isinstance(node, MemberAccessNode)
-        node = _inner(node)
+        node = inner_place(node)
     name = node.name if isinstance(node, (IdentifierNode, VariableNode)) else None
     if not through_member:
         return name, gen.structured_buffer_element_type(buffer_type)

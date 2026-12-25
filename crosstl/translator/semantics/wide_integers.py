@@ -54,6 +54,7 @@ from .wide_integer_vectors import LANES, STRUCTURE
 __all__ = ["WideIntegerUnsupportedError", "legalize_wide_integers"]
 
 WIDE_TARGETS = {
+    "gles": "GLSL ES 3.20 has no 64-bit integer type (section 4.1)",
     "webgl": "GLSL ES 3.00 has no 64-bit integer type (section 4.1)",
     "wgsl": "WGSL has no 64-bit integer type (WGSL section 6.2.3)",
 }
@@ -534,6 +535,12 @@ class WideLegalizer:
                 expected = type_from_node(self.return_type)
                 set_child(node, "value", None, self.take(node.value, expected))
             return node
+        if isinstance(node, A.SwitchNode):
+            # A reader gives a label past the range of an int 64 bits, though the selector is a uint.
+            selected = self.scope.infer(node.expression)
+            for case in node.cases if selected is not None else ():
+                if case.value is not None:
+                    case.value = self.take(case.value, selected)
         rewrite = {
             A.LiteralNode: self.literal,
             A.UnaryOpNode: self.unary,
@@ -871,10 +878,31 @@ class WideLegalizer:
         if name in _BACK_TO_BITS and len(arguments) == 1:
             value = self.visit(arguments[0])
             return value if name == "unpackUint2x32" else call("ivec2", [value])
+        if name.startswith("as_type<") and len(arguments) == 1:
+            result = type_from_name(name[len("as_type<") : -1])
+            if (value := self.same_bytes(result, types[0], arguments[0])) is not None:
+                return value
         if any(map(_is_wide, types)):
             return self.builtin(node, name, arguments, types)
         self.children(node)
         return node
+
+    def same_bytes(self, result, known, argument):
+        """``as_type`` between a 64-bit integer and two 32-bit ones, or two 64-bit integers; else ``None``."""
+        if result is None or known is None:
+            return None
+        if _is_wide(result) and _is_wide(known) and result.lanes == known.lanes:
+            return self.visit(argument)
+        wide, words = (known, result) if _is_wide(known) else (result, known)
+        if not (_is_wide(wide) and wide.lanes == 1):
+            return None
+        if words.kind not in "iu" or words.bits != 32 or words.lanes != 2:
+            return None
+        # The pair is a ``uvec2``.
+        value = self.visit(argument)
+        if words.kind == "u":
+            return value
+        return call("ivec2" if words is result else "uvec2", [value])
 
     @staticmethod
     def with_arguments(node, arguments):

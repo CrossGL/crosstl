@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import kernel_values
 from tests.test_translator.test_compound_conversions import (
     TARGETS,
     _translate,
@@ -90,3 +91,36 @@ void main() { uint8_t t = uint8_t(o[1]); o[0] = (t - 5) / 2; }
 """)
     code = crosstl.translate(str(path), backend="metal", format_output=False)
     assert "int(t)" in code and "uint(t)" not in code
+
+
+ADDRESSES = """#include <metal_stdlib>
+using namespace metal;
+struct Block { uchar head[4]; uchar bits[12]; };
+uint picked(device const Block* block, short row, thread uchar* own) {
+    const short column = 1;
+    device const uchar* from = block->bits + 2 * column + row;
+    thread uchar* kept = own + 1 + row;
+    return from[0] * 100 + kept[0];
+}
+kernel void run(device const Block* blocks [[buffer(0)]], device int* o [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+    uchar own[4] = {5, 6, 7, 8};
+    o[i] = picked(blocks + 1, short(i), own);
+}
+"""
+
+
+def test_the_address_of_a_byte_is_not_promoted(tmp_path):
+    path = tmp_path / "kernel.metal"
+    path.write_text(ADDRESSES)
+    code = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert "int(&" not in code
+    assert "bits[0] + 2 * column + row" in code
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_values_behind_an_address_of_bytes(tmp_path, target):
+    # The targets hold each byte of a buffer in 32 bits.
+    buffers = [("i", list(range(32))), ("i", [0] * 2)]
+    values = kernel_values(tmp_path, ADDRESSES, target, buffers, 2)
+    assert values[1] == [2206, 2307]

@@ -137,6 +137,12 @@ ES_EXTENSIONS_ENABLED_BY_USE = frozenset(
     }
 )
 
+# Extensions whose types GLSL ES output writes in another way: a 64-bit integer is a pair of words
+# (:mod:`crosstl.translator.semantics.wide_integers`).
+_REPLACED_IN_ES = frozenset(
+    {"GL_ARB_gpu_shader_int64", "GL_EXT_shader_explicit_arithmetic_types_int64"}
+)
+
 # The desktop version a GLSL ES ``#version`` maps to in desktop output (:func:`_profile_version_line`).
 DESKTOP_VERSIONS_OF_ES = {100: 330, 300: 330, 310: 450, 320: 450}
 
@@ -178,7 +184,7 @@ def _foreign_extension(name, is_es):
     Both are ``None`` for an extension of the output's own profile.
     """
     if is_es:
-        if name in ES_EXTENSIONS_ENABLED_BY_USE:
+        if name in ES_EXTENSIONS_ENABLED_BY_USE or name in _REPLACED_IN_ES:
             return 0, None
         if not name.startswith("GL_ARB_"):
             return None, None

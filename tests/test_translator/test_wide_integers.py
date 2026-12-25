@@ -1,4 +1,4 @@
-"""64-bit integers as pairs of 32-bit words in WGSL output, which has no 64-bit integer type."""
+"""64-bit integers as pairs of 32-bit words in WGSL and GLSL ES output, which have no 64-bit integer type."""
 
 from __future__ import annotations
 
@@ -85,13 +85,39 @@ def _vulkan():
     return None
 
 
-def _translate(tmp_path, source, suffix=".metal"):
+def _translate(tmp_path, source, suffix=".metal", target="wgsl"):
     path = tmp_path / f"in{suffix}"
     path.write_text(source, encoding="utf-8")
-    return crosstl.translate(str(path), "wgsl", format_output=False)
+    return crosstl.translate(str(path), target, format_output=False)
+
+
+def _run_es(code, *buffers):
+    """Run GLSL ES on an OpenGL driver, which accepts it with GL_ARB_ES3_1_compatibility."""
+    moderngl = pytest.importorskip("moderngl")
+    try:
+        context = moderngl.create_standalone_context(backend="egl")
+    except Exception as error:  # noqa: BLE001
+        pytest.skip(f"no OpenGL context: {error}")
+    try:
+        if "GL_ARB_ES3_1_compatibility" not in context.extensions:
+            pytest.skip("the driver compiles no GLSL ES compute shader")
+        program = context.compute_shader(code)
+        bound = []
+        for binding, (kind, data) in enumerate(buffers):
+            bound.append(context.buffer(data))
+            if kind == "uniform":
+                bound[-1].bind_to_uniform_block(binding)
+            else:
+                bound[-1].bind_to_storage_buffer(binding)
+        program.run()
+        return bound[0].read()
+    finally:
+        context.release()
 
 
 def _run(tmp_path, code, *buffers):
+    if code.startswith("#version"):
+        return _run_es(code, *buffers)
     if not shutil.which("spirv-as") or not lowering.can_lower("wgsl"):
         pytest.skip("naga or spirv-as is not installed")
     env = _vulkan()
@@ -114,7 +140,8 @@ def _run(tmp_path, code, *buffers):
     return files[0].read_bytes()
 
 
-def test_the_operations_compute_the_64_bit_values(tmp_path):
+@pytest.mark.parametrize("target", ("wgsl", "gles"))
+def test_the_operations_compute_the_64_bit_values(tmp_path, target):
     count = len(EXPRESSIONS)
     body = "".join(
         f"        out[i * {count} + {index}] = ulong({text});\n"
@@ -132,6 +159,7 @@ kernel void k(device ulong* out [[buffer(0)]], device const ulong* in [[buffer(1
 {body}    }}
 }}
 """,
+        target=target,
     )
     data = b"".join(struct.pack("<2Q", *pair) for pair in VALUES)
     out = _run(
@@ -152,7 +180,8 @@ kernel void k(device ulong* out [[buffer(0)]], device const ulong* in [[buffer(1
     assert not wrong, "\n".join(wrong)
 
 
-def test_structures_functions_and_constants_hold_them(tmp_path):
+@pytest.mark.parametrize("target", ("wgsl", "gles"))
+def test_structures_functions_and_constants_hold_them(tmp_path, target):
     code = _translate(
         tmp_path,
         """#include <metal_stdlib>
@@ -176,12 +205,37 @@ kernel void k(device ulong* out [[buffer(0)]], constant Args& args [[buffer(1)]]
     out[4] = table[0] + table[args.n - 2];
 }
 """,
+        target=target,
     )
     step, back = 0x1_2345_6789, -5
     block = struct.pack("<i4xQq", 3, step, back)
     out = _run(tmp_path, code, ("inout", bytes(40)), ("uniform", block))
     expected = [step * 3, step * 3 + 0x3_0000_0002, back & MASK, back & 0xFFFFFFFF]
     assert list(struct.unpack("<5Q", out)) == [*expected, (7 << 33) + step]
+
+
+@pytest.mark.parametrize("target", ("wgsl", "gles"))
+def test_the_words_of_an_integer_are_its_bytes(tmp_path, target):
+    code = _translate(
+        tmp_path,
+        """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device ulong* out [[buffer(0)]], device const ulong* in [[buffer(1)]]) {
+    uint2 words = as_type<uint2>(in[0]);
+    int2 back = as_type<int2>(in[0]);
+    out[0] = as_type<ulong>(words.yx);
+    out[1] = as_type<ulong>(back) + 1;
+    out[2] = as_type<ulong>(as_type<long>(in[0]) >> 4);
+}
+""",
+        target=target,
+    )
+    value = 0xFEDCBA9876543210
+    out = _run(
+        tmp_path, code, ("inout", bytes(24)), ("inout", struct.pack("<Q", value))
+    )
+    expected = [0x76543210FEDCBA98, value + 1, 0xFFEDCBA987654321]
+    assert list(struct.unpack("<3Q", out)) == expected
 
 
 CUDA = """__global__ void k(long long* out, unsigned long long* in) {
@@ -196,11 +250,12 @@ CUDA = """__global__ void k(long long* out, unsigned long long* in) {
 """
 
 
-def test_the_library_functions_that_take_them(tmp_path):
+@pytest.mark.parametrize("target", ("wgsl", "gles"))
+def test_the_library_functions_that_take_them(tmp_path, target):
     a, b, c = 0xFFFFFFFF00000003, 0x123456789ABCDEF0, 1 << 40
     out = _run(
         tmp_path,
-        _translate(tmp_path, CUDA, ".cu"),
+        _translate(tmp_path, CUDA, ".cu", target),
         ("inout", bytes(56)),
         ("inout", struct.pack("<3Q", a, b, c)),
     )

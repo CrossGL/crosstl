@@ -28,7 +28,8 @@ _EXPLICIT_SPECIALIZATION_RE = re.compile(r"template\s*<\s*>")
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 _QUALIFIED_MEMBER_RE = re.compile(r"\b(?P<owner>[A-Za-z_]\w*)\s*::\s*(?P<member>\w+)")
 _ENTRY_RE = re.compile(
-    r"\b(?:kernel|vertex|fragment)\s+[A-Za-z_]|\[\[\s*(?:kernel|vertex|fragment|mesh|object)\s*\]\]"
+    r"\b(?:kernel|vertex|fragment)\s+[A-Za-z_]"
+    r"|\[\[(?:[^\[\]]*,)?\s*(?:kernel|vertex|fragment|mesh|object)\s*(?:,|\]\])"
 )
 
 

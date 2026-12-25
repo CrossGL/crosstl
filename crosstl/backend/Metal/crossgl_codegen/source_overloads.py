@@ -881,7 +881,8 @@ class MetalSourceOverloadMixin:
         """
 
         value_type = self.metal_source_overload_value_type(metal_type)
-        if value_type is None:
+        if value_type is None or value_type.endswith("*"):
+            # A pointer to the structure has no conversion: `p + 1` is an address.
             return []
         resolved_type = self.normalized_metal_type(value_type)
         if resolved_type not in self.struct_member_types:
