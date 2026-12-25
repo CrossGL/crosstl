@@ -241,3 +241,72 @@ def test_whole_distance_arrays_get_their_size_in_glsl(tmp_path):
     assert "out float gl_ClipDistance[2];" in code
     assert "} gl_in[];" in code
     _check(tmp_path, "glslangValidator", ["-S", "tese", None], "shader.tese", code)
+
+
+COMPARE = """
+OpCapability Shader
+%glsl = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %place %color
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %place Location 0
+OpDecorate %color Location 0
+OpDecorate %shadow DescriptorSet 0
+OpDecorate %shadow Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%image = OpTypeImage %float 2D 1 1 0 1 Unknown
+%sampled = OpTypeSampledImage %image
+%pSampled = OpTypePointer UniformConstant %sampled
+%iFloat4 = OpTypePointer Input %float4
+%oFloat = OpTypePointer Output %float
+%f1 = OpConstant %float 1
+%shadow = OpVariable %pSampled UniformConstant
+%place = OpVariable %iFloat4 Input
+%color = OpVariable %oFloat Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%p = OpLoad %float4 %place
+%x = OpCompositeExtract %float %p 0
+%y = OpCompositeExtract %float %p 1
+%z = OpCompositeExtract %float %p 2
+%all = OpCompositeConstruct %float4 %x %y %f1 %z
+%depth = OpCompositeExtract %float %all 3
+%map = OpLoad %sampled %shadow
+%lit = OpImageSampleDrefImplicitLod %float %map %all %depth
+OpStore %color %lit
+OpReturn
+OpFunctionEnd
+"""
+
+
+@pytest.mark.parametrize("target", ["slang", "directx", "opengl", "metal", "wgsl"])
+def test_a_depth_that_glslang_packs_into_the_coordinate(tmp_path, target):
+    code = _translate(tmp_path, COMPARE, target)
+
+    assert "place" in code
+
+
+def test_an_element_of_a_vector_put_together_is_that_element(tmp_path):
+    code = _translate(tmp_path, COMPARE, "cgl")
+
+    assert "1.0, place.z).xyz, place.z)" in code.replace("place[2]", "place.z")
+
+
+def test_an_element_of_a_vector_is_a_depth_in_slang(tmp_path):
+    path = tmp_path / "shader.hlsl"
+    path.write_text(
+        """
+        Texture2DArray<float> shadow; SamplerComparisonState compare; RWStructuredBuffer<float> lit;
+        [numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+            float2 p = id.xy;
+            lit[0] = shadow.SampleCmpLevelZero(compare, float3(p, 1), float4(p.x, p.y, 1, 0.5)[3]);
+        }
+        """,
+        encoding="utf-8",
+    )
+    code = translate(str(path), backend="slang", format_output=False)
+
+    assert "SampleCmpLevel(compare" in code

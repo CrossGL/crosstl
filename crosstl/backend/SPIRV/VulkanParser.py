@@ -49,6 +49,7 @@ from .ray_tracing_import import (
 )
 from .sampled_images import sampled_image_arguments  # noqa: F401
 from .struct_result_import import (
+    constructed_element,
     spirv_struct_result_member,
 )
 from .VulkanAst import *
@@ -1493,13 +1494,13 @@ class VulkanParser(
                         current_type_id = member_types[member_index]
                         continue
 
-            element = self.spirv_integer_constant_operand(index_operand, {})
-            if (
-                isinstance(expression, InitializerListNode)
-                and element is not None
-                and element < len(expression.elements)
-            ):
-                expression = expression.elements[element]
+            element = constructed_element(
+                expression,
+                type_info,
+                self.spirv_integer_constant_operand(index_operand, {}),
+            )
+            if element is not None:
+                expression = element
             else:
                 expression = ArrayAccessNode(expression, index_operand)
             current_type_id = self.spirv_composite_index_type_id(

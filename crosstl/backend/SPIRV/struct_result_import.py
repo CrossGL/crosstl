@@ -26,6 +26,7 @@ from crosstl.translator.codegen.texture_residency import (
     TEXTURE_RESIDENCY_READS,
 )
 
+from ..common_ast import InitializerListNode
 from .integer_signedness_import import spirv_integer_type_name
 from .ray_tracing_import import SpirvInstructionUnsupportedError
 from .VulkanAst import AssignmentNode, FunctionCallNode, VariableNode
@@ -184,6 +185,24 @@ def spirv_struct_result_member(expression, member_index):
     if members is None or not 0 <= member_index < len(members):
         return None
     return members[member_index]
+
+
+def constructed_element(expression, type_info, index):
+    """Element ``index`` of an array or vector that ``expression`` puts together from its elements, else ``None``."""
+    if index is None:
+        return None
+    if isinstance(expression, InitializerListNode):
+        elements = expression.elements
+    elif (
+        isinstance(expression, FunctionCallNode)
+        and type_info.get("kind") == "vector"
+        and expression.name == type_info.get("name")
+        and str(len(expression.args)) == str(type_info.get("component_count"))
+    ):
+        elements = expression.args
+    else:
+        return None
+    return elements[index] if index < len(elements) else None
 
 
 def _reinterpreted(expression, type_name, wanted_name):

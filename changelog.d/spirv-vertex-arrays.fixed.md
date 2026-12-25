@@ -1,2 +1,3 @@
 - SPIR-V geometry and tessellation shaders that DXC or slangc compiled now translate: positions and clip distances of the input vertices that a module declares as separate arrays become `gl_in` and `gl_out`.
 - GLSL output declares `gl_ClipDistance` and `gl_CullDistance` with their size where a stage uses the whole array.
+- An element of a vector or array that a SPIR-V module just put together is read as that element, so depth comparisons from glslang translate to Slang.

@@ -240,6 +240,24 @@ def _compare_exchange(codegen, raw_args, args, refusal, atomic_kind):
     return f"{helper}({address}, {args[1]}, {args[2]})"
 
 
+def _signed_wide_atomic(codegen, intrinsic):
+    name = f"cgl_{intrinsic}_int64"
+    if name not in codegen.helper_functions:
+        names = ["compare", "value"] if intrinsic.startswith("atomicCAS") else ["value"]
+        parameters = ", ".join(f"long long {value}" for value in names)
+        values = ", ".join(
+            f"static_cast<unsigned long long>({value})" for value in names
+        )
+        codegen.helper_functions[name] = (
+            f"__device__ inline long long {name}(long long* object, {parameters})\n"
+            "{\n"
+            f"    return static_cast<long long>({intrinsic}("
+            f"reinterpret_cast<unsigned long long*>(object), {values}));\n"
+            "}"
+        )
+    return name
+
+
 def float_compare_swap(codegen, intrinsic, kind):
     """The function a ``kind`` atomic ``intrinsic`` call goes through: a bitwise helper for a ``float`` ``atomicCAS``.
 
@@ -247,7 +265,12 @@ def float_compare_swap(codegen, intrinsic, kind):
     ``InterlockedCompareExchangeFloatBitwise`` does, and CUDA and HIP declare ``atomicCAS`` (with its ``_block`` and
     ``_system`` forms) for integers only, so the helper runs it on the ``int`` overload. Any other call keeps
     ``intrinsic``.
+
+    The atomics that do the same to the bits of a signed and an unsigned integer take 64 bits as ``unsigned long
+    long`` only, so an ``int64`` one goes through a helper that converts.
     """
+    if kind == "int64" and not str(intrinsic).startswith(("atomicMin", "atomicMax")):
+        return _signed_wide_atomic(codegen, intrinsic)
     if kind != "float" or not str(intrinsic).startswith("atomicCAS"):
         return intrinsic
     name = f"cgl_{intrinsic}_float"
