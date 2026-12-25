@@ -83,3 +83,22 @@ def test_each_variable_keeps_its_own_type(tmp_path, target):
         other = 3 * a[i] + 4 * a[i + 1] + 100 * sum(a[:3])
         expected.append(same + 1000 * other)
     assert out == expected
+
+
+TO_THE_END = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void sums(const device float* in [[buffer(0)]], device float* out [[buffer(1)]]) {
+    float first = 0, second = 0;
+    for (const device float *p = in, *q = in + 3; p != q; ++p) { first += *p; }
+    for (const device float* p = in; p[0] > 0; ++p) { second += *p; }
+    out[0] = first;
+    out[1] = second;
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_the_variables_may_be_pointers(tmp_path, target):
+    buffers = [("f", [1.0, 2.0, 4.0, 8.0, 0.0, 16.0]), ("f", [0.0] * 2)]
+    assert kernel_values(tmp_path, TO_THE_END, target, buffers, 1)[1] == [7.0, 15.0]
