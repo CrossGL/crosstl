@@ -59,6 +59,7 @@ from ..object_pointers import resolve_object_pointers
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..pointer_members import split_pointer_members
 from ..private_views import lower_private_views
+from ..program_words import WAVE_WORDS
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
@@ -106,12 +107,13 @@ def run(program, report, entry_point=None) -> None:
     return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target)
-    lower_metal_lane_functions(program, report.target)
-    lower_missing_wave_operations(program, report.target)
-    if report.target == "wgsl":
-        # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
-        lower_partitioned_wave_operations(program, report.target)
-        lower_wave_rotations(program, report.target)
+    if report.may_use_part(*WAVE_WORDS):
+        lower_metal_lane_functions(program, report.target)
+        lower_missing_wave_operations(program, report.target)
+        if report.target == "wgsl":
+            # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
+            lower_partitioned_wave_operations(program, report.target)
+            lower_wave_rotations(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
@@ -165,7 +167,8 @@ def run(program, report, entry_point=None) -> None:
     declare_task_payload_storage(program, report.target)
     lower_wgsl_mesh_stages(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
-    read_triangle_corners(program, report.target)
+    if report.may_use_part("triangle"):
+        read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
     lower_wgsl_ray_stages(program, report.target)
