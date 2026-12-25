@@ -302,6 +302,19 @@ class SlangStatementsMixin:
         # Slang's floating % and %= are the truncated remainder, as CrossGL's.
         return f"{left} {node.operator} {right}"
 
+    def block_store_with_prelude(self, node):
+        """The store to a member of a GLSL buffer block and the statements before it, or ``([], None)``."""
+        self.expression_prelude_stack.append([])
+        self.expression_prelude_result_stack.append(set())
+        try:
+            store = self.generate_glsl_buffer_block_store(
+                node.left, node.right, node.operator
+            )
+            return self.expression_prelude_stack[-1], store
+        finally:
+            self.expression_prelude_stack.pop()
+            self.expression_prelude_result_stack.pop()
+
     def generate_assignment_statement(self, node):
         node = self.slang_promoted_compound_assignment(
             slang_constant_reference_operand(self, node)
@@ -309,12 +322,10 @@ class SlangStatementsMixin:
         matrix_product = self.slang_matrix_product_assignment(node)
         if matrix_product is not None:
             return self.generate_assignment_statement(matrix_product)
-        block_store = self.generate_glsl_buffer_block_store(
-            node.left, node.right, node.operator
-        )
+        prelude, block_store = self.block_store_with_prelude(node)
         if block_store is not None:
             self.slang_precise_lowered_store(node)
-            return block_store
+            return self.statement_with_prelude(prelude, block_store)
         column_assignment = self.hlsl_matrix_orientation.column_assignment(
             node.left, node.right, node.operator, statement_context=True
         )

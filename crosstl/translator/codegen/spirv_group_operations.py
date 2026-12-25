@@ -1309,8 +1309,30 @@ class SpirvGroupOperationMixin:
         if result_vector is not None:
             selector_type = self.register_vector_type(bool_type, result_vector[1])
             in_range = self.splat_scalar_to_vector(in_range, selector_type)
+        filling = self.shuffled_filling(fill, invocation_id, delta)
+        return self.select_operation(result_type, in_range, shuffled, filling)
 
-        return self.select_operation(result_type, in_range, shuffled, fill)
+    def shuffled_filling(self, fill, lane, delta):
+        """The filling value of lane ``lane + size - delta``, which the lanes below ``delta`` take."""
+        uint_type = self.register_primitive_type("uint")
+        size = self.get_variable_value(self.ensure_compute_builtin("gl_SubgroupSize"))
+        distance = self.binary_operation("-", uint_type, size, delta)
+        source = self.binary_operation("+", uint_type, lane, distance)
+        # The size is a power of two. The mask keeps the lanes that take no filling inside the subgroup.
+        one = self.register_constant(1, uint_type)
+        last = self.binary_operation("-", uint_type, size, one)
+        source = self.binary_operation("&", uint_type, source, last)
+        self.require_group_non_uniform("GroupNonUniformShuffle")
+        fill_type = self.registered_value_type(fill) or self.ensure_registered_type(
+            fill.type
+        )
+        filling_id = self.get_id()
+        self.emit(
+            f"%{filling_id} = OpGroupNonUniformShuffle %{fill_type.id} "
+            f"%{self.subgroup_scope_id().id} %{fill.id} %{source.id}"
+        )
+        self.value_types[filling_id] = fill_type
+        return SpirvId(filling_id, fill_type.type)
 
     def call_group_non_uniform_partition(self, args: List[SpirvId]) -> SpirvId:
         if len(args) != 1:

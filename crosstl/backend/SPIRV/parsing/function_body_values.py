@@ -150,6 +150,11 @@ class VulkanFunctionBodyValueMixin:
                 decorations,
                 constants,
             )
+            if (
+                operands[1] in constants
+                and types.get(operands[0], {}).get("kind") == "device_reference"
+            ):
+                operand = FunctionCallNode("u64", [operand])  # a literal has no width
             expressions[result_id] = spirv_integer_conversion_expression(
                 opcode[2:],
                 operands[0],

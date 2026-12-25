@@ -7,6 +7,7 @@ from .generic_function_utils import (
     generic_function_value_arguments,
 )
 from .spirv_call_lowering import SpirvCallLoweringMixin
+from .spirv_device_memory import call_spirv_device_memory, is_device_memory_call
 from .spirv_values import (
     INDIRECT_CALL_DETAIL,
     SPIRVBuiltinLoweringError,
@@ -111,6 +112,9 @@ class SpirvCallExpressionMixin(SpirvCallLoweringMixin):
             constructed_resource = self.call_resource_constructor(callee_name, args)
             if constructed_resource is not None:
                 return constructed_resource
+
+        if is_device_memory_call(callee_name):
+            return call_spirv_device_memory(self, callee_name, args)
 
         if (
             callee_name in self.resource_function_names()

@@ -32,7 +32,8 @@ module writes the calls whose arguments differ:
   compute for every delta.
 
 ``quad_shuffle_and_fill_*``, the prefix scans, ``quad_broadcast_first``, ``quad_elect`` and ``quad_is_first`` have no
-CrossGL operation yet; they keep their Metal names, which Metal output writes back and the other generators refuse.
+CrossGL operation; they keep their Metal names, which Metal output writes back and
+:mod:`crosstl.translator.semantics.metal_lane_functions` computes for the other targets.
 """
 
 from __future__ import annotations

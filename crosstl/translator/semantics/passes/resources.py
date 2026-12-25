@@ -16,6 +16,7 @@ from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
 from ..image_parameter_formats import format_image_parameters
 from ..imageblocks import refuse_imageblocks
 from ..implicit_lod import legalize_implicit_lod
+from ..multisample_offsets import add_multisample_offsets
 from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
 from ..runtime_array_lengths import declare_runtime_array_lengths
@@ -45,6 +46,7 @@ def run(program, report, entry_point=None) -> None:
     refuse_debug_printf_values(program, report.source, report.target)
     convert_texture_operands(program, report.target)
     check_texture_operands(program, report.target)
+    add_multisample_offsets(program, report.target)
     refuse_texture_lod_clamp(program, report.target)
     refuse_texture_residency(program, report.target)
     refuse_feedback_textures(program, report.target)

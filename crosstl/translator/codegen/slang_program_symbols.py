@@ -24,6 +24,10 @@ from .generic_function_utils import (
 from .slang_projected_compare import SLANG_PROJECTED_COMPARE_FORMS
 from .slang_texture_arguments import link_texture_arguments
 from .stage_utils import normalize_stage_name
+from .texture_lod_clamp import (
+    TEXTURE_COMPARE_LOD_CLAMP_INTRINSIC_NAMES,
+    TEXTURE_SAMPLE_LOD_CLAMP_INTRINSIC_NAMES,
+)
 
 
 def _names_type(name, code):
@@ -732,8 +736,10 @@ class SlangProgramSymbolsMixin:
             "textureGatherOffset",
             "textureGatherOffsets",
             "textureQueryLod",
+            *TEXTURE_SAMPLE_LOD_CLAMP_INTRINSIC_NAMES,
         }
         compare_calls = {
+            *TEXTURE_COMPARE_LOD_CLAMP_INTRINSIC_NAMES,
             "textureCompare",
             "textureCompareLod",
             "textureCompareLodOffset",

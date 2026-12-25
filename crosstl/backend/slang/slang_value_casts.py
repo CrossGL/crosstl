@@ -172,15 +172,34 @@ def crossgl_slang_cast_call(codegen, function_name, args, rendered_args):
     pair = (source[0], target[0])
     if pair in _BIT_CASTS:
         return f"{_BIT_CASTS[pair]}({value})"
+    if source[1] == 1 and pair in _WIDE_AND_NARROW_BIT_CASTS:
+        return _WIDE_AND_NARROW_BIT_CASTS[pair].format(value)
     if set(pair) == {"int", "uint"}:
         # A conversion between int and uint keeps the two's-complement bits, as the bit cast does.
         return f"{codegen.map_type(target_text)}({value})"
     raise SlangImportRefused(
         [
-            f"{construct}: CrossTL writes a bit cast only between 32-bit int, uint and float values, "
-            f"not from {source[0]}"
+            f"{construct}: CrossTL writes a bit cast only between int, uint and float values, and between one "
+            f"half or double and an integer of its size, not from {source[0]}"
         ]
     )
+
+
+# The bit casts of one 16- or 64-bit value, by (source scalar, target scalar).
+_WIDE_AND_NARROW_BIT_CASTS = {
+    ("double", "int64_t"): "doubleBitsToInt64({})",
+    ("double", "uint64_t"): "doubleBitsToUint64({})",
+    ("int64_t", "double"): "int64BitsToDouble({})",
+    ("uint64_t", "double"): "uint64BitsToDouble({})",
+    ("half", "int16_t"): "int16_t(packHalf2x16(vec2({}, 0.0)))",
+    ("half", "uint16_t"): "uint16_t(packHalf2x16(vec2({}, 0.0)))",
+    ("int16_t", "half"): "half(unpackHalf2x16(uint({})).x)",
+    ("uint16_t", "half"): "half(unpackHalf2x16(uint({})).x)",
+    ("int64_t", "uint64_t"): "uint64_t({})",
+    ("uint64_t", "int64_t"): "int64_t({})",
+    ("int16_t", "uint16_t"): "uint16_t({})",
+    ("uint16_t", "int16_t"): "int16_t({})",
+}
 
 
 def _has_effects(expr):
@@ -209,6 +228,9 @@ def is_slang_marker_statement(stmt, user_function_names):
     if not isinstance(stmt, FunctionCallNode):
         return False
     name = str(stmt.name).strip()
+    if name == "__requireCapability":
+        # A statement about the targets the function may be compiled for, which computes nothing.
+        return True
     if name not in SLANG_MARKER_FUNCTIONS or name in user_function_names:
         return False
     if len(stmt.args) != 1 or _has_effects(stmt.args[0]):
