@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+import crosstl
 import crosstl.translator
 from crosstl.translator.codegen.rust_codegen import RustCodeGen
 from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
@@ -131,17 +132,14 @@ def test_output_parameters_are_mutable_references_with_copy_back():
     assert "let mut q: i32 = 20;" in code
 
 
-def test_output_parameters_match_crossgl_semantics(tmp_path):
+def _run_calc(tmp_path, functions):
+    """What ``calc(1)`` returns when rustc compiles the generated ``functions``."""
     rustc = shutil.which("rustc")
     if rustc is None:
         pytest.skip("rustc is not installed")
-    code = _generate(PROBE)
-    start = code.index("#[derive")
-    end = code.index("// Compute Shader")
     program = tmp_path / "probe.rs"
     program.write_text(
-        code[start:end] + '\nfn main() { println!("{}", calc(1)); }\n',
-        encoding="utf-8",
+        functions + '\nfn main() { println!("{}", calc(1)); }\n', encoding="utf-8"
     )
     binary = tmp_path / "probe"
     compiled = subprocess.run(
@@ -152,7 +150,82 @@ def test_output_parameters_match_crossgl_semantics(tmp_path):
     )
     assert compiled.returncode == 0, compiled.stderr
     ran = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
-    assert int(ran.stdout) == EXPECTED
+    return int(ran.stdout)
+
+
+def test_output_parameters_match_crossgl_semantics(tmp_path):
+    code = _generate(PROBE)
+    functions = code[code.index("#[derive") : code.index("// Compute Shader")]
+    assert _run_calc(tmp_path, functions) == EXPECTED
+
+
+SHARED_VARIABLES = """
+shader SharedVariables {
+    var<private> count: i32;
+    const int LIMIT = 3;
+
+    int two(inout int a, inout int b, int c) {
+        a = a + 1;
+        b = b * (2 + c);
+        return a * b;
+    }
+
+    int next(int step) {
+        count = count + step;
+        return count;
+    }
+
+    int calc(int seed) {
+        int q = 2;
+        int both = two(q, q, q);
+        int a[2];
+        a[0] = 1;
+        a[1] = 4;
+        int elements = two(a[0], a[1], a[0] + a[1]);
+        count = seed;
+        int nested = next(next(count + LIMIT));
+        return both + q * 100 + elements * 1000 + a[0] * 100000 + a[1] * 1000000
+            + nested * 100000000;
+    }
+
+    compute {
+        layout(local_size_x = 1) in;
+        void main() {
+            int v = calc(1);
+        }
+    }
+}
+"""
+
+
+def test_arguments_that_share_a_variable_keep_copy_in_copy_out(tmp_path):
+    """Both copies of ``q`` start at 2, the last one stored wins, and ``count`` is one variable for every function."""
+    source = tmp_path / "shared.cgl"
+    source.write_text(SHARED_VARIABLES, encoding="utf-8")
+    program = crosstl.translate(str(source), backend="rust", format_output=False)
+    assert "calc(count_ref: &mut i32, seed: i32)" in _compact(program)
+    start = program.index("pub fn two")
+    functions = (
+        "const LIMIT: i32 = 3;\n"
+        + program[start:]
+        .replace("calc(", "calc_with(")
+        .replace("fn main(", "fn kernel(")
+        .replace("#[spirv(compute(threads(1, 1, 1)))]", "")
+        + "\nfn calc(seed: i32) -> i32 { let mut count = 0; calc_with(&mut count, seed) }"
+    )
+    # two(q, q, q) = 3 * 8, then q = 8; two(a[0], a[1], 5) = 2 * 28; next(1 + 3) = 5, next(5) = 10.
+    assert _run_calc(tmp_path, functions) == (
+        24 + 800 + 56 * 1000 + 2 * 100000 + 28 * 1000000 + 10 * 100000000
+    )
+
+
+def test_a_swizzle_is_copied_to_an_output_parameter_and_back():
+    code = _compact(_generate(_call_source("vec4 v;", "setPair(v.yx);")))
+    assert re.search(
+        r"let mut (\w+) = Vec2::new\(v\.y, v\.x\); let (\w+) = setPair\(&mut \1\); "
+        r"\{ let (\w+) = \1; v\.y = \3\.x; v\.x = \3\.y; \}; \2",
+        code,
+    )
 
 
 def test_reference_names_avoid_existing_identifiers():
@@ -203,21 +276,13 @@ def _call_source(declarations, call):
 @pytest.mark.parametrize(
     "declarations, call, reason",
     [
-        ("vec4 v;", "setPair(v.xy);", r"swizzle \.xy"),
-        ("int t = 1;", "addTo(t, t);", "reads it in argument 2"),
-        ("int t = 1;", "both(t, t);", "reads it in argument 2"),
+        ("vec4 v;", "setPair(v.xx);", r"swizzle \.xx"),
         ("int t = 1;", "addTo(t + 1, 2);", "not a local variable"),
     ],
 )
 def test_unborrowable_output_arguments_are_refused(declarations, call, reason):
     with pytest.raises(RustLoweringRefused, match=reason):
         _generate(_call_source(declarations, call))
-
-
-def test_distinct_elements_of_one_array_are_refused():
-    source = _call_source("int a[2];", "both(a[0], a[1]);")
-    with pytest.raises(RustLoweringRefused, match="reads it in argument 2"):
-        _generate(source)
 
 
 def test_shader_scope_output_arguments_are_refused():
