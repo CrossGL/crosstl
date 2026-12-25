@@ -9,6 +9,7 @@ from ..ast import (
     ReturnNode,
     VariableNode,
 )
+from ..integer_literals import WIDE_INTEGER_SUFFIXES
 from ..loop_controls import emit_loop_hint
 from ..refusals import HipRefusal
 from .assignment_values import assignment_value_expression
@@ -358,6 +359,8 @@ class HipStatementMixin:
             and not isinstance(value, bool)
         ):
             return f"{value}u"
+        if literal_type in WIDE_INTEGER_SUFFIXES and isinstance(value, int):
+            return f"{value}{WIDE_INTEGER_SUFFIXES[literal_type]}"
         if literal_type == "float":
             float_text = c_float_literal_text(value)
             if float_text is not None:

@@ -48,7 +48,7 @@ def test_spirv_multiplies_32_bit_values(tmp_path, source, suffix):
 def test_a_literal_with_a_64_bit_suffix_keeps_its_type(tmp_path):
     code = _translate(tmp_path, HLSL.replace("WIDE", "2654435761ll"), ".hlsl", "slang")
     assert "n * 2654435761u" in code
-    assert "int64_t(2654435761)" in code
+    assert "int64_t(2654435761ll)" in code
 
 
 def test_a_crossgl_literal_that_needs_64_bits_is_one(tmp_path):
