@@ -12,7 +12,10 @@ from __future__ import annotations
 
 from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode, VariableNode
 
-__all__ = ["structured_buffer_atomic_location"]
+__all__ = ["FLOAT_ATOMICS", "structured_buffer_atomic_location"]
+
+# The atomics slangc also declares for float memory (OpAtomicFAddEXT, OpAtomicFMinEXT, OpAtomicFMaxEXT).
+FLOAT_ATOMICS = frozenset({"atomicAdd", "atomicExchange", "atomicMin", "atomicMax"})
 
 
 def _inner(node):

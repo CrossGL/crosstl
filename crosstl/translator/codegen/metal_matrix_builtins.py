@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import re
 
+from ..ast import AssignmentNode, LiteralNode, PrimitiveType, UnaryOpNode
+
 __all__ = ["MetalMatrixBuiltins"]
 
 MATRIX_BUILTINS = frozenset({"matrixCompMult", "outerProduct"})
@@ -180,6 +182,21 @@ class MetalMatrixBuiltins:
                 "}\n"
             )
         return name
+
+    def step(self, expr):
+        """``m++`` or ``m--`` of a matrix as the statement ``m += 1.0``, or ``None``: MSL steps no matrix."""
+        generator = self.generator
+        if not isinstance(expr, UnaryOpNode) or expr.op not in ("++", "--"):
+            return None
+        if (
+            generator.metal_matrix_dimensions(
+                generator.map_type(generator.expression_result_type(expr.operand) or "")
+            )
+            is None
+        ):
+            return None
+        one = LiteralNode(1.0, PrimitiveType("float"))
+        return AssignmentNode(expr.operand, one, f"{expr.op[0]}=")
 
     def componentwise(self, operator, left_expr, right_expr, left, right):
         """MSL for a componentwise matrix ``+``, ``-`` or ``/`` that MSL has no operator for, or ``None``.

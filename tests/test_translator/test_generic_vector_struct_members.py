@@ -107,7 +107,7 @@ def _validate(tmp_path, backend, output):
 def test_specialized_vector_struct_members_are_concrete(
     tmp_path, backend, declarations
 ):
-    output = translate(tmp_path, backend)
+    output = translate(tmp_path, backend).replace("\n{\n", " {\n")
 
     for declaration in declarations:
         assert declaration in output, declaration

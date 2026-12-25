@@ -23,6 +23,7 @@ a struct never reaches CrossGL with its members because a call to a template sta
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from contextlib import contextmanager
 from typing import Any, Iterator, Sequence
 
@@ -33,9 +34,14 @@ _DEFERRED_ATTRIBUTE = "_deferred_receiver_structs"
 _MEMBER_CALL_RE = re.compile(
     r"(?:\.|->)\s*(?:template\s+)?[A-Za-z_]\w*\s*(?:<[^;{}()]*>\s*)?\("
 )
-# `Op op;` or `apply_helper<T, Op> helper;`: a local whose call `op(a, b)` is a call of its operator().
+_MEMBER_TEMPLATE_CALL_RE = re.compile(
+    r"(?:\.|->|::)\s*(?:template\s+)?[A-Za-z_]\w*\s*<([^;{}()]*)>\s*\("
+)
+# `Op op;`, `apply_helper<T, Op> helper;` or `Indexer<T> next {dims};`: a local whose call `op(a, b)` is a call of its
+# operator().
 _LOCAL_DECLARATION_RE = re.compile(
-    r"(?:^|[;{}])\s*(?:thread\s+)?[A-Za-z_][\w:]*\s*(?:<[^;{}()]*>)?\s+([A-Za-z_]\w*)\s*;"
+    r"(?:^|[;{}])\s*(?:const\s+)?(?:thread\s+)?(?!(?:struct|class|union|enum|return|else)\b)"
+    r"[A-Za-z_][\w:]*\s*(?:<[^;{}()]*>)?\s+([A-Za-z_]\w*)\s*(?=[;{=])"
 )
 # `Dequantize<4, float>{}(w)`, `Op()(a, b)`: a call of a temporary's operator().
 _TEMPORARY_CALL_RE = re.compile(
@@ -70,6 +76,134 @@ def _makes_receiver_call(masked: str, start: int, end: int) -> bool:
     return False
 
 
+def _calls_member_of_parameter(masked: str, template: Any) -> bool:
+    """Whether ``template`` calls a member of, or calls, a parameter whose type is its own type parameter (``Op op``)."""
+
+    types = [name for name in template.template_parameters if name]
+    if not types:
+        return False
+    header = masked[template.span[0] : template.body_start]
+    body = masked[template.body_start : template.span[1]]
+    declared = re.compile(
+        r"(?<![\w:])(?:"
+        + "|".join(re.escape(name) for name in types)
+        + r")\s*(?:const\b\s*)?[&*]?\s*([A-Za-z_]\w*)\s*(?=[,)])"
+    )
+    return any(
+        re.search(
+            rf"(?<![\w.:]){re.escape(match.group(1))}\s*(?:\)\s*|(?:\.|->)\s*[A-Za-z_]\w*\s*)?\(",
+            body,
+        )
+        for match in declared.finditer(header)
+    )
+
+
+def _calls_static_member_of_parameter(masked: str, template: Any) -> bool:
+    """Whether ``template`` calls ``Op::reduce(x)`` for a type parameter ``Op`` or ``using Op = OpFn<T>;`` of one."""
+
+    types = [
+        re.escape(name)
+        for name in template.template_parameters
+        if name and name not in template.template_parameter_types
+    ]
+    if not types:
+        return False
+    body = masked[template.body_start : template.span[1]]
+    named = "|".join(types)
+    types += re.findall(
+        rf"\busing\s+([A-Za-z_]\w*)\s*=\s*(?:typename\s+)?(?:{named})\b[^;]*;", body
+    )
+    return bool(
+        re.search(
+            rf"(?<![\w:.])(?:{'|'.join(types)})\s*(?:<[^;{{}}()]*>\s*)?::\s*[A-Za-z_]\w*\s*(?:<[^;{{}}()]*>\s*)?\(",
+            body,
+        )
+    )
+
+
+def parameter_receiver_template_names(
+    preprocessor: Any, code: str, templates: Sequence[Any]
+) -> set[str]:
+    """Names of the ``templates`` that call members of a parameter, while a struct keeps its members for them.
+
+    ``scan(op, x)`` deduces ``Op``, so ``op.get(x)`` in its body names a member only in the instantiation.
+    """
+
+    if not deferred_receiver_structs(preprocessor):
+        return set()
+    masked = preprocessor._mask_comments_and_literals(code)
+    return {
+        template.name
+        for template in templates
+        if _calls_member_of_parameter(masked, template)
+    }
+
+
+_OBJECT_DECLARATION_RE = re.compile(
+    r"(?<![\w.])([A-Za-z_]\w*)\s*(?:<[^;{}()]*>)?\s*&?\s+([A-Za-z_]\w*)(?=\s*[;={(,)])"
+)
+_TYPE_ALIAS_RE = re.compile(
+    r"\busing\s+([A-Za-z_]\w*)\s*=\s*(?:typename\s+)?(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*([A-Za-z_]\w*)"
+)
+
+
+def _object_declarations(masked: str) -> dict[str, list[tuple[int, str]]]:
+    """Where each variable and type alias is declared, in source order, and the name of the type it stands for."""
+
+    found: dict[str, list[tuple[int, str]]] = {}
+    for match in _TYPE_ALIAS_RE.finditer(masked):
+        found.setdefault(match.group(1), []).append((match.end(), match.group(2)))
+    for match in _OBJECT_DECLARATION_RE.finditer(masked):
+        found.setdefault(match.group(2), []).append((match.end(), match.group(1)))
+    for declarations in found.values():
+        declarations.sort()
+    return found
+
+
+def _declared_type(
+    declarations: dict[str, list[tuple[int, str]]], name: str, position: int
+) -> str | None:
+    """The type name of the nearest declaration of ``name`` before ``position``."""
+
+    declared = declarations.get(name, [])
+    index = bisect_left(declared, (position, ""))
+    return declared[index - 1][1] if index else None
+
+
+def _passed_struct_names(
+    preprocessor: Any,
+    masked: str,
+    open_paren: int,
+    names: set[str],
+    declarations: dict[str, list[tuple[int, str]]],
+) -> set[str]:
+    """Those of ``names`` that the arguments of the call at ``open_paren`` are objects of.
+
+    An argument is a temporary (``Add{}``) or a variable, whose nearest declaration before the call gives its type.
+    """
+
+    close = preprocessor._find_matching_delimiter(masked, open_paren, "(", ")")
+    if close is None:
+        return set()
+    found = set()
+    for identifier in set(
+        re.findall(
+            r"(?<![\w.:>])([A-Za-z_]\w*)(?=\s*(?:<[^;{}()]*>\s*)?(?:\{\s*\}|\(\s*\))|\s*(?:,|$))",
+            masked[open_paren + 1 : close],
+        )
+    ):
+        if identifier in names:
+            found.add(identifier)
+            continue
+        declared = _declared_type(declarations, identifier, open_paren)
+        if declared is not None and declared not in names:
+            # `using loader_t = Loader_float_4; loader_t loader(x);`
+            declared = _declared_type(declarations, declared, open_paren)
+        if declared in names:
+            found.add(declared)
+    return found
+
+
 def _template_argument_names(masked: str, open_angle: int) -> set[str]:
     """Identifiers in the template argument list that starts at ``masked[open_angle] == '<'``."""
 
@@ -85,6 +219,13 @@ def _template_argument_names(masked: str, open_angle: int) -> set[str]:
         elif character in ";{}":
             break
     return set()
+
+
+def _argument_list_start(masked: str, position: int) -> int | None:
+    """Where the arguments of the call whose name ends at ``position`` open, behind any template arguments."""
+
+    match = re.compile(r"\s*(?:<[^;{}()]*>\s*)?\(").match(masked, position)
+    return None if match is None else match.end() - 1
 
 
 def pending_receiver_struct_names(
@@ -133,7 +274,10 @@ def pending_receiver_struct_names(
                 masked, template.body_start, template.span[1]
             )
         } & functor_names
-        if _makes_receiver_call(masked, template.body_start, template.span[1]):
+        calls_receiver = _makes_receiver_call(
+            masked, template.body_start, template.span[1]
+        )
+        if calls_receiver:
             named.update(primaries.get(template.name, ()))
             named.update(
                 match.group(1)
@@ -141,7 +285,13 @@ def pending_receiver_struct_names(
                     masked, template.span[0], template.span[1]
                 )
             )
-        if named:
+        # `Op op; op(a, b)` of a type parameter names no structure here, but the arguments of a call do.
+        if (
+            named
+            or calls_receiver
+            or _calls_member_of_parameter(masked, template)
+            or _calls_static_member_of_parameter(masked, template)
+        ):
             uses.setdefault(template.name, set()).update(named)
     if not uses:
         return set()
@@ -158,6 +308,7 @@ def pending_receiver_struct_names(
     )
     pending: set[str] = set()
     call_arguments: dict[str, set[str]] = {}
+    declarations = _object_declarations(masked)
     for position, name in _called_names(masked, call_re, 0, len(masked)):
         if (
             preprocessor._containing_span(position, list(template_spans)) is None
@@ -165,6 +316,14 @@ def pending_receiver_struct_names(
         ):
             pending.add(name)
             # `combine<T, Add<T>>(a, b)`: the instantiation calls members of the structs its arguments name.
+            open_paren = _argument_list_start(masked, position + len(name))
+            if open_paren is not None:
+                # `scan(op, x)`: it calls members of the structs its arguments are objects of.
+                call_arguments.setdefault(name, set()).update(
+                    _passed_struct_names(
+                        preprocessor, masked, open_paren, functor_names, declarations
+                    )
+                )
             open_angle = masked.find("<", position + len(name))
             if (
                 open_angle != -1
@@ -207,6 +366,14 @@ def pending_receiver_struct_names(
     # A kept struct's member bodies are lowered in the later pass, so the structs they name (`Op op; op(a, b)` with
     # `Op = Add<uint>`) keep their members for that pass too.
     by_name = {struct.name: struct for struct in method_structs}
+    if deferred:
+        # So do the structs that a call of a member template names: `tile.template row_reduce<MaxOp>(row)`.
+        for match in _MEMBER_TEMPLATE_CALL_RE.finditer(masked):
+            deferred.update(
+                name
+                for name in re.findall(r"[A-Za-z_]\w*", match.group(1))
+                if name in by_name
+            )
     worklist = sorted(deferred)
     while worklist:
         start, end = by_name[worklist.pop()].span
@@ -264,6 +431,34 @@ def keeps_members_for_a_later_pass(preprocessor: Any, struct_name: str) -> bool:
     )
 
 
+def receiver_keeps_members(preprocessor: Any, declaration: Any) -> bool:
+    """Whether ``declaration`` declares an object of a struct whose members a later pass lowers."""
+
+    return declaration is not None and keeps_members_for_a_later_pass(
+        preprocessor, declaration.raw_type_text.strip().rsplit(maxsplit=1)[-1]
+    )
+
+
+def functor_member_keeps_members(
+    preprocessor: Any,
+    declaration: Any,
+    member: str,
+    structs_by_name: dict[str, Any],
+) -> bool:
+    """Whether ``member`` of the declared object is itself an object of a struct whose members a later pass lowers.
+
+    ``value = operate(value, x)`` in a member of ``struct Loader { Operation operate; ... }`` is
+    ``self.operate(value, x)`` once ``Loader`` is lowered, while ``Operation`` may still wait for a template call.
+    """
+
+    owner = (
+        None if declaration is None else structs_by_name.get(declaration.declared_type)
+    )
+    return owner is not None and keeps_members_for_a_later_pass(
+        preprocessor, owner.data_member_types.get(member, "")
+    )
+
+
 def reset_deferred_receiver_structs(preprocessor: Any) -> None:
     setattr(preprocessor, _DEFERRAL_ATTRIBUTE, True)
     setattr(preprocessor, _DEFERRED_ATTRIBUTE, set())
@@ -279,3 +474,23 @@ def final_member_lowering(preprocessor: Any) -> Iterator[None]:
         yield
     finally:
         setattr(preprocessor, _DEFERRAL_ATTRIBUTE, previous)
+
+
+@contextmanager
+def restarted_member_deferral(preprocessor: Any) -> Iterator[None]:
+    """Decide anew which structs member lowering keeps whole; afterwards the earlier ones count as deferred again.
+
+    ``tile_add(P, Q)`` in a member of ``Block`` is instantiated only once ``Block`` is lowered. When a pending call kept
+    both ``Block`` and ``Tile`` whole until now, ``Tile`` has to stay so for one pass longer.
+    """
+
+    earlier = deferred_receiver_structs(preprocessor)
+    setattr(preprocessor, _DEFERRED_ATTRIBUTE, set())
+    try:
+        yield
+    finally:
+        setattr(
+            preprocessor,
+            _DEFERRED_ATTRIBUTE,
+            earlier | deferred_receiver_structs(preprocessor),
+        )

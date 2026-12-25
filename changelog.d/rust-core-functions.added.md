@@ -1,0 +1,1 @@
+Rust shaders can use `cbrt`, `exp_m1`, `ln_1p`, `log10`, `powi`, `hypot`, `abs_sub`, `classify`, `is_normal` and `is_subnormal` of an `f32`, `spirv_std::float`'s packing functions, and `wrapping_neg`. The `wrapping_` methods also apply to the result of another expression.

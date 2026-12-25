@@ -14,8 +14,10 @@ from ..array_element_receivers import (
     array_extents_at,
     array_subscript_element_type,
 )
-from ..auto_placeholders import deduced_auto_type
+from ..atomic_handle_parameters import is_library_atomic_type
+from ..auto_placeholders import deduced_auto_type, record_deduced_pointer
 from ..declarator_lists import plain_declarators_after
+from ..library_arrays import library_array_declarations
 from ..text_scanners import declares_function, find_named_type_declarations
 from .support import (
     IDENTIFIER_RE,
@@ -854,8 +856,17 @@ class MetalDeclaredTypeMixin:
         return declarations
 
     def _collect_buffer_element_types(
-        self, code: str, struct_spans: List[Tuple[int, int]]
+        self,
+        code: str,
+        struct_spans: List[Tuple[int, int]],
+        type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
+        struct_type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
+        structs: Sequence[_MetalStructDefinition] = (),
     ) -> _MetalPositionedBufferTypes:
+        # ``type_aliases`` are the aliases of ``code`` itself; without them those of
+        # the struct-lowering pass are used, whose positions only fit its own text.
+        # ``struct_type_aliases`` also resolve a name through a struct's member alias
+        # (`using pair_t = typename Op::pair_t;`), and ``structs`` declare them.
         # Map each subscriptable name to the POSITION-ORDERED list of declarations
         # that give it an ELEMENT type, so `name[expr]` can be element-typed. Three
         # declaration shapes contribute:
@@ -868,6 +879,25 @@ class MetalDeclaredTypeMixin:
         # Struct bodies are excluded so member declarations do not pollute the map
         # (struct fields are typed separately via `data_member_types`).
         element_types: _MetalPositionedBufferTypes = {}
+        aliases = (
+            getattr(self, "_source_type_alias_bindings", {})
+            if type_aliases is None
+            else type_aliases
+        )
+
+        def aliased_element(name: str, position: int) -> str:
+            resolved = self._canonicalize_type_aliases_at(name, aliases, position)
+            if structs and "::" in (resolved or ""):
+                resolved = self._canonicalize_qualified_struct_type_aliases(
+                    resolved, list(structs)
+                )
+            resolved = (
+                self._resolve_struct_type_alias_at(
+                    struct_type_aliases or {}, name, position
+                )
+                or resolved
+            )
+            return self._normalize_inferred_type(resolved or "")
 
         def record(
             name: str,
@@ -922,8 +952,9 @@ class MetalDeclaredTypeMixin:
             r"(?:(?<=[;{}(,])|^)\s*"
             r"(?P<type>(?:const\s+|constexpr\s+|volatile\s+|thread\s+|"
             r"threadgroup\s+|device\s+|constant\s+)*"
-            r"[A-Za-z_][A-Za-z0-9_]*)\s+"
-            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\[(?!\[)",
+            # A reference to an array, `thread T (&row)[N] = m[i];`, subscripts the same.
+            r"[A-Za-z_][A-Za-z0-9_]*)(?:\s+|\s*(?P<reference>\(\s*&\s*))"
+            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?(reference)\)\s*)\[(?!\[)",
             re.MULTILINE,
         )
         for match in array_pattern.finditer(code):
@@ -940,12 +971,7 @@ class MetalDeclaredTypeMixin:
                 # cycle-detecting alias contract used for overload matching. A
                 # forward, shadowed, cyclic, or still-unrecognized target stays
                 # untyped rather than being guessed from the call site.
-                resolved = self._canonicalize_type_aliases_at(
-                    normalized,
-                    getattr(self, "_source_type_alias_bindings", {}),
-                    match.start(),
-                )
-                normalized = self._normalize_inferred_type(resolved or "")
+                normalized = aliased_element(normalized, match.start())
                 if (
                     normalized not in self._METAL_SCALAR_VECTOR_TYPES
                     and normalized not in recognized_aggregates
@@ -965,6 +991,12 @@ class MetalDeclaredTypeMixin:
                 match.start(),
                 pointer_type,
             )
+
+        for name, element, position in library_array_declarations(
+            self, code, recognized_aggregates, aliased_element
+        ):
+            if self._containing_span(position, struct_spans) is None:
+                record(name, element, position)
 
         for entries in element_types.values():
             entries.sort(key=lambda item: item[0])
@@ -1046,6 +1078,7 @@ class MetalDeclaredTypeMixin:
             if (
                 not self._is_metal_scalar_or_vector_type(normalized)
                 and normalized not in recognized_aggregates
+                and not is_library_atomic_type(normalized)
             ):
                 continue
             pointer_type = None
@@ -1081,7 +1114,9 @@ class MetalDeclaredTypeMixin:
         # `bool4_or_uint update;` typed local is recognized.
         names: Set[str] = set()
         for match in re.finditer(
-            r"\b(?:struct|class|union)\s+([A-Za-z_][A-Za-z0-9_]*)", code
+            # `struct alignas(4) Name`, with one level of parentheses in the operand.
+            r"\b(?:struct|class|union)\s+(?:alignas\s*\((?:[^()]|\([^()]*\))*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)",
+            code,
         ):
             names.add(match.group(1))
         return names
@@ -1154,6 +1189,7 @@ class MetalDeclaredTypeMixin:
         local_integral_constants: Optional[
             Dict[str, List[_MetalIntegralConstantBinding]]
         ] = None,
+        receiver_variable_types: Optional[Dict[str, List[Tuple[int, str]]]] = None,
     ) -> None:
         # Type `auto name = <initializer>;` locals from the inferred type of their
         # initializer, so a later call argument that uses such a local resolves.
@@ -1168,7 +1204,7 @@ class MetalDeclaredTypeMixin:
         lexical_scopes = self._find_lexical_brace_scopes(code)
         pattern = re.compile(
             r"(?:(?<=[;{}()])|^)\s*(?P<specifier>(?:(?:static|constexpr|const)\s+)*auto(?=\s)"
-            r"|(?:const\s+)?auto\s*\*)"
+            r"|(?:(?:const|constant|device|thread|threadgroup)\s+)*auto\s*\*)"
             r"\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)",
             re.MULTILINE,
         )
@@ -1191,13 +1227,8 @@ class MetalDeclaredTypeMixin:
             struct_field_types = self._lazy_struct_field_types_at(
                 local_variable_types, structs_by_name, position
             )
-            inferred = self._infer_argument_type(
-                initializer,
-                buffer_view,
-                local_view,
-                struct_field_types,
-                structs_by_name,
-            )
+            inference = (buffer_view, local_view, struct_field_types, structs_by_name)
+            inferred = self._infer_argument_type(initializer, *inference)
             if inferred is None and type_aliases:
                 inferred = self._aliased_constructor_type_at(
                     initializer,
@@ -1209,6 +1240,15 @@ class MetalDeclaredTypeMixin:
                     self._is_metal_scalar_or_vector_type(inferred or "")
                 ):
                     inferred = None
+                if inferred is None:
+                    # `ready ? static_cast<Wide>(a) : b` with `using Wide = float;` in the body.
+                    resolved = self._resolve_type_aliases_at(
+                        self._strip_template_argument_comments(initializer),
+                        type_aliases,
+                        position,
+                    )
+                    if resolved != initializer:
+                        inferred = self._infer_argument_type(resolved, *inference)
             if inferred and type_aliases:
                 inferred = self._concrete_type_alias_at(
                     inferred, position, type_aliases, local_integral_constants or {}
@@ -1226,6 +1266,15 @@ class MetalDeclaredTypeMixin:
                 (position, _MetalAddressableValueType(normalized or "", scope=scope))
             )
             entries.sort(key=lambda item: item[0])
+            if normalized and normalized.endswith("*"):
+                record_deduced_pointer(
+                    self,
+                    match.group("name"),
+                    (position, match.start("name")),
+                    normalized,
+                    buffer_element_types,
+                    receiver_variable_types,
+                )
 
     def _pointer_or_array_parameter_element_type(self, parameter: str) -> Optional[str]:
         # Element type of a pointer (`device T* p`) or array (`T p[N]`) parameter,
@@ -1266,7 +1315,11 @@ class MetalDeclaredTypeMixin:
                 return None
             return _MetalSubscriptableType(
                 array_subscript_element_type(element_type, extents),
-                self._normalize_known_address_space_pointer_type(f"{type_text}*"),
+                self._normalize_known_address_space_pointer_type(f"{type_text}*")
+                # Without a written address space, the Metal compiler puts it in `thread`.
+                or self._normalize_known_address_space_pointer_type(
+                    f"thread {type_text}*"
+                ),
             )
         star = text.rfind("*")
         if star != -1:

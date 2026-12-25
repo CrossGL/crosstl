@@ -9,6 +9,7 @@ from ..ast import (
     BufferOpNode,
     CastNode,
     FunctionCallNode,
+    FunctionNode,
     MemberAccessNode,
     TernaryOpNode,
     TextureOpNode,
@@ -25,10 +26,12 @@ from .mojo_exact_lookups import (
 from .mojo_shared_memory import pointee_type_text
 from .mojo_tables import (
     MOJO_DTYPE_INFO,
+    MOJO_MATH_HELPERS,
     MOJO_MATRIX_TYPES,
     MOJO_RESOURCE_TYPE_MAPPING,
     MOJO_VECTOR_ARITHMETIC_OPS,
 )
+from .specialization_constants import walk_nodes
 from .written_type_names import sized_float_spelling, sized_vector_parts
 
 # Sized scalar names (HLSL ``float16_t``, ``int32_t2``; CrossGL ``float16``) and HLSL one-lane vectors, spelled by the
@@ -130,6 +133,8 @@ class MojoValueMixin:
         )
 
     def is_literal_expression(self, expr):
+        if isinstance(expr, UnaryOpNode) and expr.op == "-":
+            expr = expr.operand
         return hasattr(expr, "__class__") and "Literal" in str(expr.__class__)
 
     def bool_cast_text(self, expr_text, target_dtype):
@@ -304,10 +309,30 @@ class MojoValueMixin:
             return f"{name}_"
         return name
 
+    def math_helpers_called_by(self, program):
+        """The math helpers that calls of built-in functions and ``%`` in ``program`` need."""
+        declared, called = set(), set()
+        for node in walk_nodes(program):
+            if isinstance(node, FunctionNode):
+                declared.add(node.name)
+            elif isinstance(node, FunctionCallNode):
+                called.add(getattr(node.function, "name", node.function))
+            elif isinstance(node, BinaryOpNode) and node.operator == "%":
+                called.add("fmod")
+        called = {name for name in called - declared if isinstance(name, str)}
+        named = called | {
+            self.function_map[name] for name in called if name in self.function_map
+        }
+        if "mod" in called:
+            named.add("fmod")
+        # A program function named like a helper is another overload of it.
+        return self.expanded_math_helpers((named & MOJO_MATH_HELPERS) - declared)
+
     def mojo_reserved_identifiers(self):
         # A lone '_' is Mojo's discard pattern, so it cannot name an argument or a value, and an argument convention
         # (read, mut, out, ref, var, deinit) cannot name an argument.
-        return {
+        # A local variable would hide a helper function of the same name that the program calls.
+        return self.called_math_helpers | {
             "_",
             "False",
             "None",

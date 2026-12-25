@@ -12,7 +12,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.refusals import RustRefusal
 from tests.test_translator.test_codegen.test_rust_codegen import (
     generate_code,
     parse_code,
@@ -93,11 +92,15 @@ def test_narrow_integer_arithmetic_runs_with_integer_promotion(tmp_path):
         ),
     ],
 )
-def test_imported_byte_kernels_are_refused(tmp_path, source, name):
+def test_imported_byte_kernels_define_their_vector(tmp_path, source, name):
     path = tmp_path / name
     path.write_text(source, encoding="utf-8")
 
-    # The kernel's buffers bind as storage slices and its plain value ``n`` in a uniform block. Its byte vector has no
-    # rust-gpu form, so it is refused by name.
-    with pytest.raises(RustRefusal, match=r"spirv-std's glam has no vector of u8"):
-        crosstl.translate(str(path), backend="rust", format_output=False)
+    # The kernel's buffers bind as storage slices and its plain value ``n`` in a uniform block. glam has no vector of
+    # bytes, so the program defines one.
+    code = crosstl.translate(str(path), backend="rust", format_output=False)
+    assert (
+        "let mut v: U8Vec4 = U8Vec4::new(" in code
+        or "let v: U8Vec4 = U8Vec4::new(" in code
+    )
+    assert "pub struct U8Vec4 {" in code

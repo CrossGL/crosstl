@@ -272,7 +272,7 @@ def test_ray_state_outside_its_stages_is_refused():
         pytest.param(
             "ray_closest_hit",
             "Payload payload @ payload, BuiltInTriangleIntersectionAttributes attributes @ hit_attribute",
-            "uint j = PrimitiveIndex();",
+            "mat4x3 j = ObjectToWorld4x3();",
             "reads ray state",
             id="ray-state-intrinsic",
         ),

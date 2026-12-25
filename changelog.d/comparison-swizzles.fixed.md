@@ -1,1 +1,0 @@
-The result of a depth comparison is repeated where a vector is expected, as in `shadowMap.SampleCmp(s, uv, depth).xxx` or `return shadow.sample_compare(s, uv, ref);` from a `float4` function. Metal, WGSL, GLSL, GLSL ES and Rust output wrote a scalar there, which their compilers reject. SPIR-V output accepts a scalar stored in several components, `colour.xyz = 1.0`.

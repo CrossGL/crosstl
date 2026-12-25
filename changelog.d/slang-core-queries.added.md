@@ -1,0 +1,2 @@
+- Slang's `__isInt<T>`, `__type_equals`, `alignof`, `sizeof` with a data layout, `__naturalStrideOf`, `countof` and `getStringHash` are replaced by their values.
+- Slang's `__stage_switch`, memory orders of `Atomic<T>`, `...WithWaveSync` barriers, `unorm` elements, `float1` and `float2x2 m = {}` translate.

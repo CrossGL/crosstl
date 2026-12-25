@@ -11,11 +11,13 @@
 - ``mulwide(a, b)`` is the 64-bit product of two 32-bit integers.
 - ``recip(x)`` is ``1 / x``, of which the GPU instructions MAX uses are approximations.
 
-CrossGL has no gamma function, and ``scalb`` takes a floating-point exponent that may be fractional or infinite, which
-no CrossGL function does, so both are refused.
+``gamma(x)`` is C's ``tgamma``. ``scalb`` takes a floating-point exponent that may be fractional or infinite, which
+no CrossGL function does, so it is refused.
 """
 
 from __future__ import annotations
+
+import re
 
 from .mojo_value_types import (
     FLOAT_SCALARS,
@@ -32,14 +34,24 @@ _TWICE = (
 )
 
 
+def _corrected_lanes(text, divisor, scalar):
+    """-1 in each lane whose remainder is not zero and has the sign the divisor has not, else 0."""
+    signed = f"({text} % {divisor})"
+    if re.fullmatch(r"\w+\(\d+\)", divisor) is None:
+        signed = f"({signed} * sign({divisor}))"
+    return f"({signed} >> {SIGNED_SCALARS[scalar] - 1})"
+
+
 def floor_quotient(text, divisor, scalar, width):
-    """``text // divisor`` of two scalars or vectors, or ``None`` when CrossGL has no single expression for it."""
+    """``text // divisor`` of two scalars or vectors."""
     if scalar in UNSIGNED_SCALARS:
         return f"({text} / {divisor})"
     if scalar in FLOAT_SCALARS:
         return f"floor({text} / {divisor})"
     if width != 1:
-        return None
+        return f"(({text} / {divisor}) + {_corrected_lanes(text, divisor, scalar)})"
+    if divisor.isdigit():
+        return f"(({text} / {divisor}) - ((({text} % {divisor}) < 0) ? 1 : 0))"
     return (
         f"(({text} / {divisor}) - (((({text} % {divisor}) != 0) && "
         f"(({text} < 0) != ({divisor} < 0))) ? 1 : 0))"
@@ -47,15 +59,18 @@ def floor_quotient(text, divisor, scalar, width):
 
 
 def floor_remainder(text, divisor, scalar, width):
-    """``text % divisor``, whose sign is the divisor's, or ``None`` when CrossGL has no single expression for it."""
+    """``text % divisor``, whose sign is the divisor's."""
     if scalar in UNSIGNED_SCALARS:
         return f"({text} % {divisor})"
     if scalar in FLOAT_SCALARS:
         # Mojo corrects the exact remainder of the truncated quotient, as this does.
         return f"({text} - ({divisor} * floor({text} / {divisor})))"
     if width != 1:
-        return None
+        corrected = _corrected_lanes(text, divisor, scalar)
+        return f"(({text} % {divisor}) + ({divisor} & {corrected}))"
     remainder = f"({text} % {divisor})"
+    if divisor.isdigit():
+        return f"({remainder} + (({remainder} < 0) ? {divisor} : 0))"
     return (
         f"({remainder} + ((({remainder} != 0) && "
         f"(({text} < 0) != ({divisor} < 0))) ? {divisor} : 0))"
@@ -253,7 +268,12 @@ MATH_RULES = {
     "align_up": _rule(("value", "alignment"), _align_up, _INTEGERS),
     "ceildiv": _rule(("numerator", "denominator"), _ceiling_quotient, _NUMBERS),
     "divmod": _divmod,
-    "gamma": _no_form("CrossGL has no gamma function"),
+    "gamma": _rule(
+        ("x",),
+        lambda texts, scalar, width: f"tgamma({texts[0]})",
+        {"float"},
+        repeats=False,
+    ),
     "inf": _constant("0x7F800000u", "an infinity"),
     "iota": _iota,
     "isclose": _is_close,

@@ -337,13 +337,24 @@ def test_atomic_compare_exchange_unsupported_contract_fails_closed(
 
 
 @pytest.mark.parametrize("target", ("directx", "opengl"))
-def test_compare_helper_rejects_side_effecting_private_pointer_view(tmp_path, target):
+def test_compare_helper_moves_the_index_of_the_expected_value_once(tmp_path, target):
     source = _source("int", "helper").replace(
         "&expected[0], desired++", "&expected[slot++], desired++"
     )
     report = _report(tmp_path, source, target)
-    assert report["summary"]["translatedCount"] == 0
-    assert any(
-        item["code"] == f"project.translate.{target}-private-pointer-unsupported"
-        for item in report["diagnostics"]
+    assert report["summary"]["translatedCount"] == 1
+    (artifact,) = (
+        path
+        for path in (tmp_path / "out").rglob("*")
+        if path.suffix in (".hlsl", ".glsl")
     )
+    text = artifact.read_text()
+    assert text.count("slot++") == 1
+    held = {
+        "directx": (
+            "__crossgl_integer_index = slot++, exchange(position++, "
+            "expected[__crossgl_integer_index], desired++)"
+        ),
+        "opengl": "exchange((position++), expected[(slot++)], (desired++))",
+    }[target]
+    assert held in text

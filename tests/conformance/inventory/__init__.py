@@ -136,7 +136,9 @@ class Inventory:
         return sum(counts.get("unknown", 0) for counts in self.counts().values())
 
 
-DOWNLOAD_ATTEMPTS = 3
+# GitHub's file server answers "503 Backend.max_conn reached" for longer than a few seconds, so the waits add up to a
+# minute.
+DOWNLOAD_ATTEMPTS = 6
 DOWNLOAD_BACKOFF_SECONDS = 2.0
 
 
@@ -150,7 +152,7 @@ def _transient(error):
 def download(url):
     """GET a pinned upstream input; GitHub API calls use GITHUB_TOKEN when set, to avoid anonymous rate limits.
 
-    Transient failures (5xx, 429, lost connections, timeouts) are retried ``DOWNLOAD_ATTEMPTS`` times with
+    Transient failures (5xx, 429, lost connections, timeouts) get ``DOWNLOAD_ATTEMPTS`` attempts with
     exponential backoff; any other HTTP error, and the last transient one, propagate unchanged.
     """
     request = urllib.request.Request(

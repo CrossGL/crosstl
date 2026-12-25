@@ -1,4 +1,4 @@
-"""Program-scope values with names C++ reserves, renamed for CUDA and HIP output.
+"""Program-scope values with names C++ reserves or the C library has, renamed for CUDA and HIP output.
 
 CUDA and HIP output declare a CrossGL program's program-scope values in the global namespace of a C++ translation
 unit: its resources, constants, constant-buffer members and stage variables. C++ reserves every name that begins with
@@ -32,9 +32,36 @@ __all__ = ["is_reserved_global_name", "rename_reserved_program_names"]
 _UNDERSCORE_RUN = re.compile(r"_+")
 
 
+# Functions and variables that the headers cuda_runtime.h and hip_runtime.h include declare in the global namespace.
+# <math.h> declares each function of the first group for ``float`` too, with the suffix ``f``.
+_MATH_FUNCTIONS = frozenset("""
+    acos acosh asin asinh atan atan2 atanh cbrt ceil copysign cos cosh cospi drem erf erfc erfcinv erfcx erfinv exp
+    exp10 exp2 expm1 fabs fdim finite floor fma fmax fmin fmod frexp gamma hypot ilogb j0 j1 jn ldexp lgamma llrint
+    llround log log10 log1p log2 logb lrint lround modf nan nearbyint nextafter normcdf normcdfinv pow rcbrt remainder
+    remquo rhypot rint round rsqrt scalb scalbln scalbn signbit significand sin sincos sincospi sinh sinpi sqrt tan
+    tanh tgamma trunc y0 y1 yn
+    """.split())
+_LIBRARY_NAMES = (
+    _MATH_FUNCTIONS | {f"{name}f" for name in _MATH_FUNCTIONS} | frozenset("""
+        abort abs alloca atexit atof atoi atol basename bcmp bcopy bsearch bzero calloc clock clock64 ctime daylight
+        difftime div dysize exit ffs free getc getchar getdate getenv getline gets getw gmtime index labs ldiv
+        localtime malloc max memchr memcmp memcpy memmove memset min mktime perror pipe popen printf putc putchar
+        puts putw qsort rand random realloc remove rename rewind rindex scanf select setenv signgam sprintf srand
+        srandom sscanf stderr stdin stdout strcat strchr strcmp strcpy strlen strncpy strstr strtok strtod strtol
+        system time timezone tmpfile tmpnam tzset ungetc
+        """.split())
+)
+
+
 def is_reserved_global_name(name) -> bool:
-    """Whether C++ reserves ``name`` in the global namespace: it begins with ``_`` or contains ``__``."""
-    return isinstance(name, str) and (name.startswith("_") or "__" in name)
+    """Whether a declaration of ``name`` in the global namespace is reserved or clashes with one of the C library.
+
+    C++ reserves the names that begin with ``_`` or contain ``__``, and the CUDA and HIP headers declare the functions
+    of <math.h>, <stdlib.h>, <string.h>, <stdio.h> and <time.h>, so ``__constant__ float time;`` does not compile.
+    """
+    return isinstance(name, str) and (
+        name.startswith("_") or "__" in name or name in _LIBRARY_NAMES
+    )
 
 
 def _stages(program):

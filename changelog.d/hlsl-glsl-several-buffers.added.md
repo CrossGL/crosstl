@@ -1,0 +1,1 @@
+HLSL and GLSL output translates pointers into one of several buffers, null pointers passed for unused arguments, pointers to structures whose members are declared with a `typedef`, and writes to part of a union member such as `value.f += 1.0` or `value.bytes.xy = v`. HLSL output also passes a union member to an `inout` parameter, which DXC rejected.

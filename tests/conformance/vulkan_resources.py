@@ -14,8 +14,13 @@ as its samplers and storage images and storage texel buffers as its images, unif
 each family in (set, binding) order and counting array elements, so a native probe and its translation read the same
 texels when they declare the same resources in the same order, whatever bindings they use. A sampled image has the
 four-component 32-bit format of its sampled type, and a storage image the format its ``Format`` operand names, or that
-of its sampled type when the operand is ``Unknown``. Every sampler filters to the nearest texel and repeats its
-coordinates. A shader that writes an image or a texel buffer is not read back, as in :mod:`.glsl_resources`.
+of its sampled type when the operand is ``Unknown``. Every sampler filters to the nearest texel of the nearest level and
+repeats its coordinates. A shader that writes an image or a texel buffer is not read back, as in
+:mod:`.glsl_resources`.
+
+An image a ``Dref`` instruction samples, and one whose ``Depth`` operand is 1, holds 32-bit float depths, and the
+sampler such an instruction reads through passes when the reference is at most the texel. Vulkan has no buffer copy to
+a multisampled image, so its samples are all zero.
 
 lavapipe is llvmpipe's Vulkan driver, so a module that takes a texel pointer for an image atomic runs ``ordered``,
 with ``LP_NUM_THREADS=0``, which runs its workgroups one after another in index order.
@@ -101,6 +106,7 @@ _VULKAN_FORMATS = {
     "rgba8ui": (41, "B", None),
     "rg32ui": (101, "I", None),
     "r32ui": (98, "I", None),
+    glsl_resources.DEPTH: (126, "f", None),
 }
 # Dimension -> (VkImageType, VkImageViewType, extent, array layers), with the extents of :mod:`.glsl_resources`.
 _WIDE, _SIDE, _LAYERS, _FACES = 64, 4, 2, 6
@@ -113,6 +119,8 @@ _SHAPES = {
     "Cube": (1, 3, (_SIDE, _SIDE, 1), _FACES),
     "CubeArray": (1, 6, (_SIDE, _SIDE, 1), _FACES * _LAYERS),
     "Buffer": (0, 0, (_WIDE, 1, 1), 1),
+    "2DMS": (1, 1, (_SIDE, _SIDE, 1), 1),
+    "2DMSArray": (1, 5, (_SIDE, _SIDE, 1), _LAYERS),
 }
 _ELEMENTS = {
     "OpTypeFloat 32": "float",
@@ -155,17 +163,22 @@ def _image(name, operands, defined):
         )
     if dim not in {"1D", "2D", "3D", "Cube", "Buffer"}:
         raise InterfaceChanged(f"The Vulkan harness creates no {dim} image ({name})")
-    if depth == "1" or multisampled != "0":
-        what = "depth-comparison" if depth == "1" else "multisampled"
-        raise InterfaceChanged(f"The Vulkan harness creates no {what} image ({name})")
     if sampled not in {"1", "2"}:
         raise InterfaceChanged(
             f"The SPIR-V image {name} is neither sampled nor storage"
         )
-    dimension = dim + ("Array" if arrayed == "1" else "")
+    dimension = (
+        dim
+        + ("MS" if multisampled == "1" else "")
+        + ("Array" if arrayed == "1" else "")
+    )
     if dimension not in _SHAPES:
         raise InterfaceChanged(
             f"The Vulkan harness creates no {dimension} image ({name})"
+        )
+    if multisampled == "1" and sampled == "2":
+        raise InterfaceChanged(
+            f"The Vulkan harness creates no multisampled storage image ({name})"
         )
     if image_format == "Unknown":
         format_name = glsl_resources._SAMPLED[element]
@@ -184,12 +197,45 @@ def _image(name, operands, defined):
         kind = UNIFORM_TEXEL if sampled == "1" else STORAGE_TEXEL
     else:
         kind = SAMPLED if sampled == "1" else STORAGE_IMAGE
+    if depth == "1" and element == "float" and kind == SAMPLED:
+        format_name = _depth(dimension, format_name)
     return {
         "type": kind,
         "dimension": dimension,
         "element": element,
         "format": format_name,
     }
+
+
+def _depth(dimension, format_name):
+    """The format of a sampled image of ``dimension`` that holds depths. A multisampled one is only fetched from."""
+    return format_name if "MS" in dimension else glsl_resources.DEPTH
+
+
+def _compared(defined):
+    """The variables of the images and samplers that the ``Dref`` instructions of a module compare through."""
+    found, reached = set(), [
+        operands[1] for opcode, operands in defined.values() if "Dref" in opcode
+    ]
+    while reached:
+        name = reached.pop()
+        opcode, operands = defined.get(name, ("", []))
+        if opcode == "OpVariable":
+            found.add(name)
+        elif opcode == "OpSampledImage":
+            reached += operands[1:3]
+        elif opcode in {
+            "OpLoad",
+            "OpAccessChain",
+            "OpInBoundsAccessChain",
+            "OpCopyObject",
+        }:
+            reached.append(operands[1])
+        else:
+            raise InterfaceChanged(
+                f"The Vulkan harness cannot tell which sampler {name} compares through"
+            )
+    return found
 
 
 def _descriptor(name, pointee, defined):
@@ -213,11 +259,11 @@ def _descriptor(name, pointee, defined):
         if image_opcode != "OpTypeImage":
             raise InterfaceChanged(f"The SPIR-V sampled image {name} has no image type")
         record = _image(name, image_operands, defined)
-        if record["type"] != SAMPLED:
-            raise InterfaceChanged(
-                f"The Vulkan harness creates no combined {record['dimension']} image ({name})"
-            )
-        return dict(record, type=COMBINED, count=count)
+        if record["type"] == STORAGE_IMAGE or record["type"] == STORAGE_TEXEL:
+            raise InterfaceChanged(f"The SPIR-V sampled image {name} is a storage one")
+        # glslang writes GLSL's samplerBuffer, which has no sampler, as a sampled image of a texel buffer.
+        kind = COMBINED if record["type"] == SAMPLED else UNIFORM_TEXEL
+        return dict(record, type=kind, count=count)
     if opcode == "OpTypeImage":
         return dict(_image(name, operands, defined), count=count)
     raise InterfaceChanged(f"The Vulkan harness binds no {opcode or pointee} ({name})")
@@ -228,10 +274,10 @@ def declarations(text: str) -> list[dict]:
 
     Each has ``name``, ``set``, ``binding``, ``type`` (a VkDescriptorType), ``count`` and, but for a sampler,
     ``dimension``, ``element``, ``format`` and ``ordinal``: the descriptors of its family before it in (set, binding)
-    order. Raises :class:`InterfaceChanged` for one the harness cannot create or that has no set or binding.
+    order. One that a ``Dref`` instruction reads through ``compares``. Raises :class:`InterfaceChanged` for one the harness cannot create or that has no set or binding.
     """
     defined, decorated = _definitions(text), _decorations(text)
-    records = []
+    compared, records = _compared(defined), []
     for name, (opcode, operands) in defined.items():
         if opcode != "OpVariable" or operands[1:2] != ["UniformConstant"]:
             continue
@@ -244,6 +290,10 @@ def declarations(text: str) -> list[dict]:
                 f"The SPIR-V resource {name} has no descriptor set and binding"
             )
         record = _descriptor(name, pointer[1][1], defined)
+        if name in compared:
+            record["compares"] = True
+            if "format" in record:
+                record["format"] = _depth(record["dimension"], record["format"])
         records.append(
             dict(
                 record,
@@ -268,44 +318,59 @@ def ordered(text: str) -> bool:
 
 
 def element_bytes(record: dict, ordinal: int) -> bytes:
-    """The bytes ``vkrun`` copies into the image or texel buffer of ``record`` for the resource of ``ordinal``."""
+    """The bytes ``vkrun`` copies into the image or texel buffer of ``record`` for the resource of ``ordinal``, one
+    level after another."""
     if record["type"] in {UNIFORM_TEXEL, STORAGE_TEXEL}:
         try:
             return glsl_resources.buffer_texels(record, ordinal)
         except RuntimeError as error:
             raise InterfaceChanged(str(error).replace("GLSL", "Vulkan")) from None
-    data = glsl_resources.texels(record, ordinal)
     _, components, kind = glsl_resources._FORMATS[record["format"]]
     source = {"int": "i", "uint": "I"}.get(kind, "f")
-    values = struct.unpack(f"<{len(data) // 4}{source}", data)
     _, code, scale = _VULKAN_FORMATS[record["format"]]
-    kept = [value for index, value in enumerate(values) if index % 4 < components]
-    if scale is not None:
-        kept = [round(value * scale) for value in kept]
-    return struct.pack(f"<{len(kept)}{code}", *kept)
+    stored = b""
+    for level in range(_levels(record)):
+        data = glsl_resources.texels(record, ordinal, level)
+        values = struct.unpack(f"<{len(data) // 4}{source}", data)
+        if kind != "depth":
+            values = [v for index, v in enumerate(values) if index % 4 < components]
+        if scale is not None:
+            values = [round(value * scale) for value in values]
+        stored += struct.pack(f"<{len(values)}{code}", *values)
+    return stored
+
+
+def _levels(record: dict) -> int:
+    return glsl_resources.levels(record["dimension"], record["type"] == STORAGE_IMAGE)
 
 
 def manifest(records: list[dict], directory: Path) -> Path:
     """Write the data of every record and the manifest ``vkrun`` reads them from; return the manifest's path.
 
     One line per record: set, binding, descriptor type, descriptor count, VkFormat, VkImageType, VkImageViewType,
-    width, height, depth, array layers and the name, in ``directory``, of the file holding every descriptor's data,
-    one after another (``-`` for a sampler, which has none).
+    width, height, depth, array layers, levels, samples, whether its sampler compares, and the name, in
+    ``directory``, of the file holding every descriptor's data, one after another (``-`` for a sampler and a
+    multisampled image, which have none).
     """
     lines = []
     for index, record in enumerate(records):
         fields = [record["set"], record["binding"], record["type"], record["count"]]
+        compares = int(record.get("compares", False))
         if record["type"] == SAMPLER:
-            lines.append(" ".join(map(str, [*fields, 0, 0, 0, 1, 1, 1, 1, "-"])))
+            lines.append(
+                " ".join(map(str, [*fields, 0, 0, 0, 1, 1, 1, 1, 1, 1, compares, "-"]))
+            )
             continue
         image_type, view_type, extent, layers = _SHAPES[record["dimension"]]
+        multisampled = "MS" in record["dimension"]
         path = directory / f"resource{index}.bin"
-        path.write_bytes(
-            b"".join(
-                element_bytes(record, record["ordinal"] + element)
-                for element in range(record["count"])
+        if not multisampled:
+            path.write_bytes(
+                b"".join(
+                    element_bytes(record, record["ordinal"] + element)
+                    for element in range(record["count"])
+                )
             )
-        )
         vk_format = _VULKAN_FORMATS[record["format"]][0]
         lines.append(
             " ".join(
@@ -318,7 +383,10 @@ def manifest(records: list[dict], directory: Path) -> Path:
                         view_type,
                         *extent,
                         layers,
-                        path.name,
+                        _levels(record),
+                        glsl_resources._SAMPLES if multisampled else 1,
+                        compares,
+                        "-" if multisampled else path.name,
                     ],
                 )
             )

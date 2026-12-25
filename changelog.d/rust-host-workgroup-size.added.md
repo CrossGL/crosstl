@@ -1,1 +1,0 @@
-Rust output takes compute kernels whose host chooses the workgroup size, such as CUDA, HIP, Metal, Mojo and OpenCL C kernels. Such an entry is a macro that the host sizes with `crossgl_workgroup_size!`, and every compute, mesh and task entry can read `gl_WorkGroupSize`.

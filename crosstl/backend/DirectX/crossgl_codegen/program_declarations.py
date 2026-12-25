@@ -19,6 +19,7 @@ from ..shader_record_import import (
     is_hlsl_shader_record,
     shader_record_layout,
 )
+from ..stage_struct_parameters import whole_value_names
 from ..subpass_inputs import SUBPASS_INPUT_TYPES
 from ..vk_constant_ids import (
     VK_CONSTANT_ID_ATTRIBUTE,
@@ -68,11 +69,12 @@ class ProgramDeclarationMixin:
                 "vertex",
                 "fragment",
             } and self.has_stage_struct_output_parameter(params)
+            whole = whole_value_names(getattr(func, "body", None))
             for param in params:
                 type_name = self.raw_type_base(getattr(param, "vtype", None))
                 if type_name not in self.struct_type_names:
                     continue
-                if flattens_entry_structs:
+                if flattens_entry_structs and param.name not in whole:
                     flattened.add(type_name)
                 else:
                     used_elsewhere.add(type_name)
@@ -415,6 +417,10 @@ class ProgramDeclarationMixin:
         precise_prefix = self.format_precise_qualifier_prefix(node)
         array_suffix = self.format_array_suffixes(node)
         variable_type = self.map_variable_type(node)
+        if id(node) in self.hlsl_program_constant_global_ids:
+            spread = self.spread_constant_declaration(node, self.global_variable_types)
+            if spread is not None:
+                variable_type, array_suffix = spread
         if self.is_vk_push_constant_global(node) and str(
             getattr(node, "vtype", "")
         ) in getattr(self, "struct_type_names", set()):

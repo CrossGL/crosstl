@@ -112,7 +112,7 @@ WEBGL = {
 }
 
 _HLSL_TEXTURE = (
-    "Texture2D<float4> tex{} : register(t1);\nSamplerState smp : register(s0);"
+    "Texture2D<float4> tex{} : register(t4);\nSamplerState smp : register(s0);"
 )
 _HLSL_SAMPLE = "{}.SampleLevel({}, float2({}, 0.5), 0.0)"
 _HLSL_HELPER = "float lookup({}float x) {{\n    return {}.x;\n}}"

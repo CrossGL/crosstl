@@ -1,1 +1,0 @@
-`static_assert(sizeof(Block) == N)` in Metal sources is now checked for structures that only a `typedef` names and for structures and unions with unnamed members. It used to stop translation as an assertion that could not be evaluated.

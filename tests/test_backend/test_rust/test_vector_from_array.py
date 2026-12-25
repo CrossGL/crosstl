@@ -1,7 +1,7 @@
-"""glam's ``From<[f32; 4]> for Vec4`` and its variants.
+"""glam's vectors from arrays: ``From<[f32; 4]> for Vec4``, ``from_array`` and ``from_slice``.
 
-``Vec4::from(a)`` kept its Rust spelling for every array but a literal, and each target then refused the unknown call
-(#5430 has it as ``Vec4::from(m.to_cols_array_2d()[0])``). The cases translate to CUDA, which runs here as C++.
+An array taken from a vector, ``v.to_array()``, or from a matrix column, as in #5430's
+``Vec4::from(m.to_cols_array_2d()[0])``, is read as that vector. The cases translate to CUDA, which runs here as C++.
 """
 
 import pytest
@@ -53,6 +53,11 @@ CASES = {
         "Vec4::from_array(m.to_cols_array_2d()[2])",
         [6, 6, 6, 6],
     ),
+    "from_slice of a column": (
+        "Vec4::from_slice(&m.to_cols_array_2d()[0])",
+        [1, 2, 3, 4],
+    ),
+    "row": ("Vec4::from(m.to_rows_array_2d()[1])", [2, 5, 6, 7]),
     "named array": ("Vec4::from(a)", [1, 2, 3, 4]),
     "array in an array": ("Vec4::from(nested[0])", [5, 6, 7, 8]),
     "array behind a reference": ("vector(&a)", [1, 2, 3, 4]),
@@ -95,6 +100,16 @@ def test_column_is_read_as_a_vector(tmp_path):
 )
 def test_other_sources_keep_their_translation(tmp_path, expression, vector):
     assert f"r = {vector};" in translate(tmp_path, expression, "crossgl")
+
+
+def test_slice_of_a_longer_array_is_refused(tmp_path):
+    # ``from_slice`` reads the first two of the four elements.
+    with pytest.raises(RustImportRefused, match="'from_slice' with an operand"):
+        translate(
+            tmp_path,
+            "Vec2::from_slice(&v.to_array()).extend(0.0).extend(0.0)",
+            "crossgl",
+        )
 
 
 def test_array_that_would_be_read_repeatedly_is_refused(tmp_path):

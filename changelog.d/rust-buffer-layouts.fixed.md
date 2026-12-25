@@ -1,0 +1,1 @@
+Structures in Rust storage buffers, uniforms and push constants are read at rust-gpu's byte offsets on every target. Members after a `Vec3` were read at the offsets of std430 or std140 before. A storage buffer that holds one structure and buffers of arrays (`&[[Vec2; 2]]`) translate too.

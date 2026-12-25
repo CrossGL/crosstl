@@ -1,1 +1,0 @@
-GLSL output reads the booleans of a Metal constant buffer from their bytes, where it refused the buffer. A struct such as `struct Params { bool forward; int size; };` keeps the layout the host writes for Metal.

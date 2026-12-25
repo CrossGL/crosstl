@@ -9,22 +9,19 @@ from __future__ import annotations
 import json
 import math
 import re
-import shutil
 import struct
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from crosstl.backend.import_refusals import RustImportRefused
 from crosstl.backend.Rust.glam_functions import euler_function, glam_functions
-from tests.conformance.runtimes import provision
 from tests.test_backend.test_rust.test_rust_input_exact_semantics import float_kernel
 from tests.test_backend.test_rust.test_rust_input_round_trip import (
     round_trip,
     translate,
 )
-from tools.coverage import execution, lowering
+from tests.test_backend.test_rust.vulkan_values import computed_words
 
 VALUES = json.loads(Path(__file__).with_name("glam_values.json").read_text())
 INPUTS = (0.7, -1.3, 0.45, 2.1, -0.6, 0.9, 1.7, -0.25, 0.33, -2.2, 0.8)
@@ -87,31 +84,6 @@ pub fn main_cs(
     )
 
 
-def _vulkan_runtime():
-    for runtime in ("vulkan-lavapipe", "vulkan-moltenvk"):
-        provisioned = provision(runtime)
-        if provisioned.available and provisioned.mode == "host":
-            env = dict(provisioned.env)
-            if env.get("CROSSTL_CONFORMANCE_VKRUN"):
-                return env
-    return None
-
-
-def _run(tmp_path, env, assembly, count):
-    source, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
-    source.write_text(assembly)
-    subprocess.run(["spirv-as", str(source), "-o", str(binary)], check=True)
-    given, computed = tmp_path / "in.bin", tmp_path / "out.bin"
-    given.write_bytes(struct.pack(f"<{len(INPUTS)}f", *INPUTS))
-    computed.write_bytes(bytes(4 * count))
-    entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly).group(1)
-    command = [env["CROSSTL_CONFORMANCE_VKRUN"], str(binary), entry, "1", "1", "1"]
-    command += [f"0:inout:{given}", f"1:inout:{computed}"]
-    ran = subprocess.run(command, capture_output=True, text=True, env=env)
-    assert ran.returncode == 0, ran.stderr
-    return struct.unpack(f"<{count}I", computed.read_bytes())
-
-
 def _agrees(kind, words, expected):
     if kind in _INTEGERS:
         return list(words) == expected
@@ -128,13 +100,7 @@ def _agrees(kind, words, expected):
 def test_a_translation_computes_what_glam_computes(tmp_path, start):
     rows = VALUES[start : start + BATCH]
     program, count = _program(rows)
-    glsl = translate(program, "opengl")
-    if not shutil.which("spirv-as") or not lowering.can_lower("glsl"):
-        pytest.skip("glslang or spirv-as is not installed")
-    env = _vulkan_runtime()
-    if env is None:
-        pytest.skip("no host Vulkan runtime with vkrun")
-    words = _run(tmp_path, env, execution.as_spirv("glsl", glsl), count)
+    words = computed_words(tmp_path, program, INPUTS, count)
     different, position = [], 0
     for kind, expression, expected in rows:
         part = words[position : position + len(expected)]
@@ -199,7 +165,7 @@ def test_arrays_and_slices_are_read_element_by_element(tmp_path):
     let e = m.to_cols_array();
     outp[i] = v.z + w.y + e[2] + m.to_cols_array_2d()[1][0];""")
     crossgl, _ = round_trip(source, tmp_path)
-    assert "let v = vec3(fin[i], fin[(i + 1)], fin[(i + 2)]);" in crossgl
+    assert "vec3 v = vec3(fin[i], fin[(i + 1)], fin[(i + 2)]);" in crossgl
     assert "vec2(fin[i], 2.0)" in crossgl
     assert "mat2(1.0, 2.0, 3.0, fin[i])" in crossgl
     assert "{m[0][0], m[0][1], m[1][0], m[1][1]}" in crossgl

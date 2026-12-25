@@ -12,7 +12,9 @@ from crosstl.translator.parsing.vocabulary import WAVE_INTRINSICS
 from crosstl.translator.refusals import OpenGLSourceRefusal
 from crosstl.translator.wave_operations import GLSL_SUBGROUP_FUNCTIONS
 
+from ...translator.ray_query_vocabulary import GLSL_HIT_METHODS, GLSL_QUERY_METHODS
 from ..switch_clauses import ordered_switch_clauses
+from ..switch_scope_declarations import share_switch_declarations
 from . import atomic_counter_offsets
 from .aggregate_equality import lower_aggregate_equality
 from .block_member_names import (
@@ -20,6 +22,7 @@ from .block_member_names import (
     instance_block_member_names,
 )
 from .buffer_reference_blocks import buffer_reference_attributes
+from .hit_objects import import_hit_object_call
 from .import_exact_lookups import crossgl_operator, declared_name, folded_operator
 from .import_tables import (
     GLSL_FUNCTION_MAP,
@@ -63,7 +66,7 @@ from .shader_sections import GLSLShaderSectionMixin
 from .shadow_textures import retype_shadow_textures
 from .sparse_textures import import_sparse_texture_call
 from .std140_element_strides import std140_stride_is_std430_stride
-from .subgroup_import import import_subgroup_call
+from .subgroup_import import ARB_BALLOT_VARIABLES, import_subgroup_call
 from .unsupported_types import refuse_unsupported_glsl_types
 from .view_index_import import import_view_index
 
@@ -105,6 +108,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         "raypayloadext": "rayPayloadEXT",
         "raypayloadinext": "rayPayloadInEXT",
         "hitattributeext": "hitAttributeEXT",
+        "hitobjectattributeext": "hitObjectAttributeEXT",
         "callabledataext": "callableDataEXT",
         "callabledatainext": "callableDataInEXT",
     }
@@ -208,73 +212,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         "ray_miss",
         "ray_callable",
     }
-    RAY_QUERY_SIMPLE_METHODS = {
-        # TraceRayInline with the seven rayQueryInitializeEXT operands in place
-        # of DXR's RayDesc.
-        "rayQueryInitializeEXT": "TraceRayInline",
-        "rayQueryProceedEXT": "Proceed",
-        "rayQueryTerminateEXT": "Abort",
-        "rayQueryGenerateIntersectionEXT": "CommitProceduralPrimitiveHit",
-        "rayQueryConfirmIntersectionEXT": "CommitNonOpaqueTriangleHit",
-        "rayQueryGetRayTMinEXT": "RayTMin",
-        "rayQueryGetRayFlagsEXT": "RayFlags",
-        "rayQueryGetWorldRayOriginEXT": "WorldRayOrigin",
-        "rayQueryGetWorldRayDirectionEXT": "WorldRayDirection",
-    }
-    RAY_QUERY_COMMITTED_METHODS = {
-        "rayQueryGetIntersectionTypeEXT": ("CandidateType", "CommittedStatus"),
-        "rayQueryGetIntersectionPrimitiveIndexEXT": (
-            "CandidatePrimitiveIndex",
-            "CommittedPrimitiveIndex",
-        ),
-        # CrossGL follows HLSL: InstanceIndex is the instance's position in the
-        # top-level structure, InstanceID its application-defined custom index.
-        "rayQueryGetIntersectionInstanceIdEXT": (
-            "CandidateInstanceIndex",
-            "CommittedInstanceIndex",
-        ),
-        "rayQueryGetIntersectionGeometryIndexEXT": (
-            "CandidateGeometryIndex",
-            "CommittedGeometryIndex",
-        ),
-        "rayQueryGetIntersectionInstanceCustomIndexEXT": (
-            "CandidateInstanceID",
-            "CommittedInstanceID",
-        ),
-        "rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT": (
-            "CandidateInstanceContributionToHitGroupIndex",
-            "CommittedInstanceContributionToHitGroupIndex",
-        ),
-        "rayQueryGetIntersectionObjectRayOriginEXT": (
-            "CandidateObjectRayOrigin",
-            "CommittedObjectRayOrigin",
-        ),
-        "rayQueryGetIntersectionObjectRayDirectionEXT": (
-            "CandidateObjectRayDirection",
-            "CommittedObjectRayDirection",
-        ),
-        "rayQueryGetIntersectionTEXT": ("CandidateTriangleRayT", "CommittedRayT"),
-        "rayQueryGetIntersectionBarycentricsEXT": (
-            "CandidateTriangleBarycentrics",
-            "CommittedTriangleBarycentrics",
-        ),
-        "rayQueryGetIntersectionFrontFaceEXT": (
-            "CandidateTriangleFrontFace",
-            "CommittedTriangleFrontFace",
-        ),
-        "rayQueryGetIntersectionTriangleVertexPositionsEXT": (
-            "CandidateTriangleVertexPositions",
-            "CommittedTriangleVertexPositions",
-        ),
-        "rayQueryGetIntersectionObjectToWorldEXT": (
-            "CandidateObjectToWorld",
-            "CommittedObjectToWorld",
-        ),
-        "rayQueryGetIntersectionWorldToObjectEXT": (
-            "CandidateWorldToObject",
-            "CommittedWorldToObject",
-        ),
-    }
+    RAY_QUERY_SIMPLE_METHODS = GLSL_QUERY_METHODS
+    RAY_QUERY_COMMITTED_METHODS = GLSL_HIT_METHODS
     SHADOW_TEXTURE_COMPARE_FUNCTIONS = {
         "texture": "textureCompare",
         "textureLod": "textureCompareLod",
@@ -306,7 +245,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     LEGACY_SHADOW_TEXTURE_COMPARE_FUNCTIONS = {
         "shadow2D": "textureCompare",
         "shadow2DLod": "textureCompareLod",
+        "shadow2DRect": "textureCompare",
     }
+    TWO_DIMENSIONAL_SHADOW_SAMPLERS = {"sampler2DShadow", "sampler2DRectShadow"}
     SHADOW_PROJECTED_TEXTURE_COMPARE_FUNCTIONS = {
         "textureProj": "textureCompareProj",
         "textureProjOffset": "textureCompareProjOffset",
@@ -351,6 +292,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             "texture1D": ("texture", "sample"),
             "texture2D": ("texture", "sample"),
             "texture3D": ("texture", "sample"),
+            "texture2DRect": ("texture", "sample"),
+            "texture2DRectProj": ("textureProj", "sample_projected"),
             "textureCube": ("texture", "sample"),
             "texture1DProj": ("textureProj", "sample_projected"),
             "texture2DProj": ("textureProj", "sample_projected"),
@@ -763,7 +706,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return None
 
         sampler_type = self.expression_shadow_sampler_type(args[0])
-        if sampler_type != "sampler2DShadow":
+        if sampler_type not in self.TWO_DIMENSIONAL_SHADOW_SAMPLERS:
             return None
 
         expected_arg_count = 3 if name.endswith("Lod") else 2
@@ -787,7 +730,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         if compare_name is None or not args:
             return None
 
-        if self.expression_shadow_sampler_type(args[0]) != "sampler2DShadow":
+        sampler_type = self.expression_shadow_sampler_type(args[0])
+        if sampler_type not in self.TWO_DIMENSIONAL_SHADOW_SAMPLERS:
             return None
         if len(args) != self.SHADOW_PROJECTED_TEXTURE_NATIVE_ARG_COUNTS[name]:
             return None
@@ -969,9 +913,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         return str(type_name).startswith(("image", "iimage", "uimage"))
 
     def supports_image_format_metadata(self, type_name):
-        if not self._is_image_resource_type(type_name):
-            return False
-        return str(type_name) not in {"image2DRect", "iimage2DRect", "uimage2DRect"}
+        return self._is_image_resource_type(type_name)
 
     def _is_buffer_qualified(self, var):
         return "buffer" in self._qualifier_set(var)
@@ -1143,6 +1085,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
     def collect_anonymous_ssbo_blocks(self, node):
         used_names = self.declared_crossgl_names(node)
+        # The members of a uniform block with an instance name become global names.
+        used_names.update(instance_block_member_names(node))
         for struct in getattr(node, "structs", []) or []:
             if not self.is_anonymous_ssbo_struct(struct):
                 continue
@@ -2355,6 +2299,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
         if not isinstance(ast, ShaderNode):
             return f"// Unexpected AST node type: {type(ast)}"
+        share_switch_declarations(ast)
 
         previous_shader_type = self.shader_type
         ast_shader_type = getattr(ast, "shader_type", None)
@@ -2645,11 +2590,11 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         elif isinstance(node, IfNode):
             return self.generate_if(node)
         elif isinstance(node, ForNode):
-            return self.generate_for(node)
+            return node.loop_attribute + self.generate_for(node)
         elif isinstance(node, WhileNode):
-            return self.generate_while(node)
+            return node.loop_attribute + self.generate_while(node)
         elif isinstance(node, DoWhileNode):
-            return self.generate_do_while(node)
+            return node.loop_attribute + self.generate_do_while(node)
         elif isinstance(node, ReturnNode):
             return self.generate_return(node) + ";"
         elif isinstance(node, VariableNode):
@@ -2992,7 +2937,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             view_index = import_view_index(node.name)
             if view_index is not None:
                 return view_index
-            return node.name
+            return ARB_BALLOT_VARIABLES.get(node.name) or node.name
         elif isinstance(node, BinaryOpNode):
             operator = crossgl_operator(node.op)
             if operator == ",":
@@ -3044,7 +2989,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         text = str(value)
         double_float_match = DOUBLE_FLOAT_LITERAL_SUFFIX_RE.match(text)
         if double_float_match:
-            return double_float_match.group("body")
+            return f"double({double_float_match.group('body')})"
         half_float_match = HALF_FLOAT_LITERAL_SUFFIX_RE.match(text)
         if half_float_match:
             # A float16_t literal keeps its type: `h * 0.5hf` is binary16 arithmetic, `h * 0.5` binary32.
@@ -3066,22 +3011,32 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     def generate_function_call(self, node):
         structured_length = self.structured_buffer_length_call(node)
         if structured_length is not None:
-            return f"buffer_dimensions({structured_length})"
+            # length() is an int (GLSL 4.60 section 4.1.9), a buffer's element count a uint.
+            return f"int(buffer_dimensions({structured_length}))"
 
         name = node.name
         if isinstance(name, MemberAccessNode):
             name = self.generate_member_access(name)
         elif isinstance(name, VariableNode):
             name = name.name
+        elif isinstance(name, ArrayAccessNode):
+            name = self.generate_expression(name)
         self.mark_structured_reference_arguments(name, node.args)
 
         ray_query_call = self.generate_ray_query_method_call(name, node.args)
         if ray_query_call is not None:
             return ray_query_call
 
+        if name == "helperInvocationEXT" and not node.args:
+            return "gl_HelperInvocation"
+
         subgroup_call = import_subgroup_call(self, name, node.args)
         if subgroup_call is not None:
             return subgroup_call
+
+        hit_object_call = import_hit_object_call(self, name, node.args)
+        if hit_object_call is not None:
+            return hit_object_call
 
         sparse_call = import_sparse_texture_call(self, name, node.args)
         if sparse_call is not None:

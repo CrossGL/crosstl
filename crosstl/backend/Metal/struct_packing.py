@@ -1,6 +1,11 @@
-"""Packed structures: ``__attribute__((packed))`` and ``#pragma pack``.
+"""Packed structures, ``__attribute__((packed))`` and ``#pragma pack``, and members with an alignment of their own.
 
-Both lower the alignment of a structure's members: ``packed`` to 1 byte and ``#pragma pack(N)`` to at most ``N``. The
+``alignas(16) float a;`` and ``__attribute__((aligned(16)))`` raise the alignment of one member, and with it that of
+the structure (C++14 [dcl.align]). CrossGL has only a structure's alignment, ``@metal_alignas(N)``. When the raised
+alignments leave every member at the offset it has without them, the structure takes the strictest one; any other
+structure that the program uses is refused.
+
+Packing lowers the alignment of a structure's members: ``packed`` to 1 byte and ``#pragma pack(N)`` to at most ``N``. The
 importer dropped them, so a buffer of ``struct __attribute__((packed)) V { float weight; float2 position; }`` was read
 with a 16-byte stride where Metal uses 12.
 
@@ -18,6 +23,7 @@ from __future__ import annotations
 import re
 
 from ...translator.semantics.compiler_hints import is_compiler_hint
+from .alignment_specifiers import MetalAlignedMemberError
 from .MetalAst import StructNode, VariableNode
 
 __all__ = [
@@ -131,6 +137,42 @@ def _layout(struct_node, placements):
     return offsets, -(-end // strictest) * strictest
 
 
+def _lower_aligned_members(converter, struct_node, members):
+    """Move the alignments of ``members`` to the structure, or raise :class:`MetalAlignedMemberError`."""
+    alignments = [
+        converter.metal_alignment_specifier_value(member.alignas) for member in members
+    ]
+    if None in alignments:
+        raise MetalAlignedMemberError(
+            struct_node.name, "an alignment does not fold to a power of two"
+        )
+    for member in members:
+        member.alignas = []
+    placements = [
+        converter.metal_struct_member_layout(member, set(), struct_node.name)
+        for member in members
+    ]
+    if None not in placements:
+        raised = [
+            (size, max(natural, alignment))
+            for (size, natural), alignment in zip(placements, alignments)
+        ]
+        offsets, _size = _layout(struct_node, raised)
+        if offsets != _layout(struct_node, placements)[0]:
+            raise MetalAlignedMemberError(
+                struct_node.name,
+                "an alignment moves a member to an offset that CrossGL cannot declare",
+            )
+    elif any(alignments[1:]):
+        raise MetalAlignedMemberError(
+            struct_node.name, "the size of a member is not known here"
+        )
+    struct_node.alignas = [
+        *(getattr(struct_node, "alignas", None) or ()),
+        str(max(alignments)),
+    ]
+
+
 def _member_layout(converter, struct_node, member):
     layout = converter.metal_struct_member_layout(member, set(), struct_node.name)
     if layout is None:
@@ -190,7 +232,10 @@ def _is_used(ast, struct_node):
 
 
 def lower_struct_packing(converter, ast, structs):
-    """Spell the vectors of each packed structure as packed vectors, or raise :class:`MetalPackedStructError`."""
+    """Spell the vectors of each packed structure as packed vectors and move member alignments to their structure.
+
+    Raises :class:`MetalPackedStructError` or :class:`MetalAlignedMemberError` for a layout CrossGL cannot declare.
+    """
     for struct_node in structs:
         if not isinstance(struct_node, StructNode):
             continue
@@ -206,7 +251,17 @@ def lower_struct_packing(converter, ast, structs):
             _pack_limit(getattr(member, "attributes", None) or ()) or limit
             for member in members
         ]
-        if not any(limits) or not _is_used(ast, struct_node):
+        aligned = any(getattr(member, "alignas", None) for member in members)
+        if not (aligned or any(limits)):
+            continue
+        if not _is_used(ast, struct_node):
+            for member in members:
+                member.alignas = []
+            continue
+        if aligned:
+            if any(limits):
+                raise MetalAlignedMemberError(struct_node.name, "it is also packed")
+            _lower_aligned_members(converter, struct_node, members)
             continue
         if getattr(struct_node, "base_types", None):
             raise MetalPackedStructError(struct_node.name, "it has a base structure")

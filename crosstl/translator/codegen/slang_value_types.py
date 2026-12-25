@@ -16,6 +16,10 @@ from ..semantics.hub_types import type_from_name as hub_type_from_name
 from .image_access_contracts import numeric_expression_component_count
 from .operator_spellings import c_family_operator_spelling
 
+_SCALAR_TYPES = frozenset(
+    {"float", "double", "half", "float16_t", "int", "uint", "bool"}
+)
+
 
 class SlangValueTypesMixin:
     """Value-type members of ``SlangCodeGen``."""
@@ -74,7 +78,7 @@ class SlangValueTypesMixin:
             if dims is not None:
                 return dims[1] * dims[2]
         mapped = self.type_name_string(self.map_type(vtype))
-        if mapped in {"float", "double", "half", "int", "uint", "bool"}:
+        if mapped in _SCALAR_TYPES:
             return 1
         return None
 
@@ -85,14 +89,7 @@ class SlangValueTypesMixin:
             self.type_name_string,
             self.map_type,
             self.vector_component_type,
-            scalar_types={
-                "float",
-                "double",
-                "half",
-                "int",
-                "uint",
-                "bool",
-            },
+            scalar_types=_SCALAR_TYPES,
             excluded_type_markers=("x",),
         )
 
@@ -173,23 +170,7 @@ class SlangValueTypesMixin:
         return component_type, int(rows), int(columns)
 
     def is_matrix_value_type(self, type_name):
-        type_name = self.type_name_string(type_name)
-        if not type_name:
-            return False
-        type_name = self.convert_type(type_name)
-        if not isinstance(type_name, str):
-            return False
-        for prefix in ("float", "double", "half"):
-            if not type_name.startswith(prefix):
-                continue
-            suffix = type_name[len(prefix) :]
-            return (
-                len(suffix) == 3
-                and suffix[0] in "234"
-                and suffix[1] == "x"
-                and suffix[2] in "234"
-            )
-        return False
+        return self.matrix_value_info(type_name) is not None
 
     def matrix_value_info(self, type_name):
         type_name = self.type_name_string(type_name)

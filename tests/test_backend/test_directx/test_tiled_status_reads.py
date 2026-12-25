@@ -276,7 +276,7 @@ def test_buffer_status_loads_stay_refused():
     )
 
 
-def test_four_offset_compare_gathers_with_status_stay_refused():
+def test_four_offset_compare_gathers_report_the_status_of_the_first():
     code = textwrap.dedent("""
         Texture2D<float> shadowMap : register(t0);
         SamplerComparisonState shadowSampler : register(s0);
@@ -289,13 +289,21 @@ def test_four_offset_compare_gathers_with_status_stay_refused():
         }
     """).strip()
 
-    with pytest.raises(DirectXImportRefused) as error:
-        hlsl_to_crossgl(code)
+    crossgl = hlsl_to_crossgl(code)
 
-    assert (
-        "tiled-resource status for Texture2D.GatherCmpRed: the read imports as 'vec4("
-        in (str(error.value))
+    operands = "shadowMap, shadowSampler, uv, depth"
+    texels = ", ".join(
+        f"textureGatherCompareOffset({operands}, {offset}).{component}"
+        for component, offset in (
+            ("y", "ivec2(1, 0)"),
+            ("z", "ivec2(0, 1)"),
+            ("w", "ivec2(1, 1)"),
+        )
     )
+    assert (
+        f"(status = uint(textureResidency(textureGatherCompareOffset({operands}, ivec2(0, 0)), "
+        f"crosstl_status_texel_0)), vec4(crosstl_status_texel_0.x, {texels}))"
+    ) in crossgl
 
 
 @pytest.mark.parametrize(

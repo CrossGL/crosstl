@@ -520,7 +520,7 @@ class DirectXAggregateInitializerMixin:
         arguments.extend((getattr(expr, "named_arguments", {}) or {}).values())
         if any(
             self.hlsl_expression_has_observable_side_effects(
-                arg, allow_numeric_constructors=True
+                arg, allow_numeric_constructors=True, allow_buffer_loads=True
             )
             for arg in arguments
         ):
@@ -595,7 +595,7 @@ class DirectXAggregateInitializerMixin:
                 f"{', '.join(unknown_names)}"
             )
 
-        if not fields:
+        if not positional_args and not named_args:
             return f"({self.map_type(type_name)})0"
         rendered_args = []
         for index, (field_name, field_type) in enumerate(fields):

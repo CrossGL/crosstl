@@ -1,0 +1,128 @@
+"""Textures, storage images and samplers in OpenCL C output (OpenCL C 3.0 section 6.15.15)."""
+
+import pytest
+
+from crosstl.translator.codegen.opencl_refusals import OpenCLLoweringRefused
+
+from .opencl_check import translate
+
+
+def _glsl(tmp_path, declarations, body):
+    source = f"""#version 460
+layout(local_size_x = 1) in;
+{declarations}
+layout(std430, binding = 9) buffer B {{ float o[]; }};
+void main() {{ {body} }}
+"""
+    return translate(tmp_path, source, "probe.comp")
+
+
+def _metal(tmp_path, samplers, parameters, body, program=""):
+    source = f"""#include <metal_stdlib>
+using namespace metal;
+{samplers}
+{program}
+kernel void probe({parameters}, device float4* o [[buffer(0)]], uint2 id [[thread_position_in_grid]]) {{ {body} }}
+"""
+    return translate(tmp_path, source, "probe.metal")
+
+
+def test_a_combined_sampler_is_an_image_and_a_sampler(tmp_path):
+    code = _glsl(
+        tmp_path,
+        "layout(binding = 0) uniform sampler2DArray s;",
+        "o[0] = textureLod(s, vec3(0.5), 0.0).y + texelFetch(s, ivec3(0, 0, 1), 0).x + float(textureSize(s, 0).z);",
+    )
+    assert "__read_only image2d_array_t s, sampler_t s_sampler" in code
+    assert "read_imagef(s, s_sampler, " in code
+    assert "get_image_array_size(s)" in code
+
+
+def test_a_written_image_is_read_after_a_fence(tmp_path):
+    code = _glsl(
+        tmp_path,
+        "layout(rgba32f, binding = 0) uniform image2D a; layout(r32ui, binding = 1) uniform writeonly uimage3D v;",
+        "imageStore(a, ivec2(0), imageLoad(a, ivec2(0)) * 2.0); o[0] = imageLoad(a, ivec2(0)).x; "
+        "imageStore(v, ivec3(0), uvec4(7));",
+    )
+    assert "__read_write image2d_t a, __write_only image3d_t v" in code
+    assert "atomic_work_item_fence(CLK_IMAGE_MEM_FENCE," in code
+    assert "write_imageui(v, " in code
+
+
+def test_an_image_parameter_has_the_access_its_callers_need(tmp_path):
+    code = _metal(
+        tmp_path,
+        "",
+        "texture2d<float> t [[texture(0)]], texture2d<float, access::write> w [[texture(1)]], sampler s [[sampler(0)]]",
+        "put(w, id, look(t, s, float2(0.5f))); o[0] = 1.0f;",
+        """float4 look(texture2d<float> a, sampler b, float2 p) { return a.sample(b, p); }
+void put(texture2d<float, access::write> a, uint2 p, float4 v) { a.write(v, p); }""",
+    )
+    assert "float4 look(__read_only image2d_t a, sampler_t b, float2 p) {" in code
+    assert "void put(__write_only image2d_t a, uint2 p, float4 v) {" in code
+    assert "look(t, s, " in code
+
+
+@pytest.mark.parametrize(
+    ("arguments", "flags"),
+    [
+        (
+            "coord::normalized, address::repeat, filter::linear",
+            "CLK_NORMALIZED_COORDS_TRUE | CLK_ADDRESS_REPEAT | CLK_FILTER_LINEAR",
+        ),
+        (
+            "coord::pixel, address::clamp_to_edge, filter::nearest",
+            "CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_NEAREST",
+        ),
+        (
+            "address::clamp_to_zero",
+            "CLK_NORMALIZED_COORDS_TRUE | CLK_ADDRESS_CLAMP | CLK_FILTER_NEAREST",
+        ),
+    ],
+)
+def test_a_fixed_sampler_is_a_program_constant(tmp_path, arguments, flags):
+    code = _metal(
+        tmp_path,
+        f"constexpr sampler s({arguments});",
+        "texture2d<float> t [[texture(0)]]",
+        "o[0] = t.sample(s, float2(0.5f));",
+    )
+    assert f"__constant sampler_t s = {flags};" in code
+    assert "read_imagef(t, s, " in code
+
+
+def test_a_sampler_with_two_addressing_modes_becomes_fetches(tmp_path):
+    code = _metal(
+        tmp_path,
+        "constexpr sampler s(s_address::repeat, t_address::clamp_to_edge, filter::nearest);",
+        "texture2d<float> t [[texture(0)]]",
+        "o[0] = t.sample(s, float2(0.5f));",
+    )
+    assert "sampler_t" not in code
+    assert "read_imagef(t, cgl_rule_sampler_" in code
+
+
+def test_an_index_picks_a_texture_of_an_array(tmp_path):
+    source = """Texture2D<float4> t[2] : register(t0); SamplerState s : register(s0);
+RWStructuredBuffer<float> o : register(u0);
+[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+  o[id.x] = t[id.x % 2].SampleLevel(s, float2(0.5, 0.5), 0).x + t[1].Load(int3(0, 0, 0)).y;
+}
+"""
+    code = translate(tmp_path, source, "probe.hlsl")
+    assert "__read_only image2d_t t_0, __read_only image2d_t t_1" in code
+    assert "read_imagef(t_0, s, " in code and ": read_imagef(t_1, s, " in code
+
+
+@pytest.mark.parametrize(
+    ("declaration", "read"),
+    [
+        ("uniform samplerCube s;", "textureLod(s, vec3(1.0), 0.0).x"),
+        ("uniform sampler2DShadow s;", "textureLod(s, vec3(0.5), 0.0)"),
+        ("uniform sampler2D s;", "textureGather(s, vec2(0.5)).x"),
+    ],
+)
+def test_reads_opencl_c_does_not_have_are_refused(tmp_path, declaration, read):
+    with pytest.raises(OpenCLLoweringRefused):
+        _glsl(tmp_path, f"layout(binding = 0) {declaration}", f"o[0] = {read};")

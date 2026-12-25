@@ -26,6 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from crosstl.translator.loop_controls import loop_attribute
 
 from .assembly_validation import check_control_flow_operands
 from .VulkanAst import (
@@ -71,6 +72,7 @@ class Block:
     index: int
     instructions: list = field(default_factory=list)
     merge: tuple | None = None
+    loop_attribute: str = ""
     terminator: tuple = ("OpUnreachable", [])
     successors: list = field(default_factory=list)
     phis: list = field(default_factory=list)
@@ -118,6 +120,7 @@ def build_function_cfg(raw_instructions):
             control.append((current.label, opcode, list(operands)))
         if opcode == "OpLoopMerge" and len(operands) >= 2:
             current.merge = ("loop", operands[0], operands[1])
+            current.loop_attribute = _loop_attribute(operands[2:])
         elif opcode == "OpSelectionMerge" and operands:
             current.merge = ("selection", operands[0])
         elif opcode == "OpPhi" and result_id and operands:
@@ -467,7 +470,9 @@ class StructuredEmitter:
         finally:
             self._active.discard(block.label)
         self._emit_region(following, inner, body)
-        out.append(_finish_loop(body))
+        loop_node = _finish_loop(body)
+        loop_node.loop_attribute = block.loop_attribute
+        out.append(loop_node)
         return self._follow(None, merge, frames, out)
 
     def _fallthrough_targets(self, block, targets, frames):
@@ -625,6 +630,17 @@ def _strip_trailing_continue(body):
             replacement = IfNode(last.condition, if_body, else_body or None)
         return [*body[:-1], replacement]
     return body
+
+
+def _loop_attribute(controls):
+    """The CrossGL hint for the Loop Control operands of ``OpLoopMerge``: a mask, then the literals of its bits."""
+    names = str(controls[0]).split("|") if controls else []
+    if "DontUnroll" in names:
+        return loop_attribute(unroll=False)
+    if "PartialCount" in names:
+        # Its literal is the last one: no later bit has an operand.
+        return loop_attribute(controls[-1])
+    return loop_attribute() if "Unroll" in names else ""
 
 
 def _finish_loop(body):

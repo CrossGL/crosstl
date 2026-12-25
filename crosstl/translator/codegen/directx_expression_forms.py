@@ -6,6 +6,7 @@ from ..ast import (
     FunctionCallNode,
     LiteralNode,
     PointerReinterpretNode,
+    TernaryOpNode,
 )
 from .directx_values import (
     DirectXCooperativeMatrixUnsupportedError,
@@ -34,6 +35,7 @@ from .hlsl_pointer_comparisons import (
 from .hlsl_wave_extended import (
     hlsl_subgroup_lane_mask_expression,
 )
+from .hlsl_word_views import refuse_hlsl_view_write
 from .storage_image_texels import (
     image_load_swizzle_extent,
 )
@@ -362,6 +364,7 @@ class DirectXExpressionFormMixin:
             )
             if block_increment is not None:
                 return block_increment
+            refuse_hlsl_view_write(self, getattr(expr, "operand", None))
         if mapped_op == "*" and not getattr(expr, "is_postfix", False):
             postincrement_load = self.hlsl_resource_pointer_postincrement_load(expr)
             if postincrement_load is not None:
@@ -456,7 +459,7 @@ class DirectXExpressionFormMixin:
         pointer_access = None
         if (
             self.hlsl_resource_pointer_alias_expression(array_expr)
-            or isinstance(array_expr, PointerReinterpretNode)
+            or isinstance(array_expr, (PointerReinterpretNode, TernaryOpNode))
             or isinstance(array_expr, BinaryOpNode)
             and array_expr.op in {"+", "-"}
         ):
@@ -588,6 +591,7 @@ class DirectXExpressionFormMixin:
                     "statement control flow"
                 ),
             )
+        self.refuse_hlsl_pointer_conditional(expr)
         half_selection = self.generate_hlsl_half_selection(expr)
         if half_selection is not None:
             return half_selection

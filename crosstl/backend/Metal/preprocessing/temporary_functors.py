@@ -10,12 +10,19 @@ from typing import (
     Tuple,
 )
 
+from ..address_space_overloads import as_void_pointer
 from ..deduction_arguments import deduction_argument_type
 from ..integral_constant_arithmetic import fold_integral_constant_parameter_arithmetic
+from ..library_alias_templates import without_library_template_qualifier
+from ..method_arity import with_every_parameter_named
 from ..overload_deduction import deduction_pattern_mismatch
 from ..scalar_type_identity import canonical_scalar_type_spelling
-from ..static_member_constants import fold_argument_static_members
+from ..static_member_constants import (
+    canonicalize_materialized_template_ids,
+    fold_argument_static_members,
+)
 from ..template_reference_accessors import _TemplateReferenceAccessor
+from ..text_scanners import call_name_start
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
@@ -209,6 +216,10 @@ class MetalTemporaryFunctorMixin:
         type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]],
         type_alias_fallback_position: Optional[int],
     ) -> str:
+        """The call arguments ``code[start:end]`` with their own member and temporary functor calls rewritten."""
+        rewritten = self._rewritten_call_arguments(code, start - 1, end)
+        if rewritten is not None:
+            return rewritten
         replacements: List[Tuple[int, int, str]] = []
         cursor = start
         while cursor < end:
@@ -372,9 +383,7 @@ class MetalTemporaryFunctorMixin:
             None,
             raw_args,
         )
-        call_start = code.rfind(struct.name, 0, arg_open)
-        if call_start < 0:
-            call_start = arg_open
+        call_start = call_name_start(code, struct.name, arg_open)
 
         # The location costs a count over the whole unit, so it is computed only for a refusal.
         def call_location() -> Dict[str, int]:
@@ -497,7 +506,7 @@ class MetalTemporaryFunctorMixin:
             return None
         if self._declared_data_member_name(parameters[0]) != "self":
             return None
-        wrapper_parameters = parameters[1:]
+        wrapper_parameters = with_every_parameter_named(parameters[1:])
         wrapper_parameter_text = ", ".join(wrapper_parameters)
         argument_names = self._parameter_identifier_names(wrapper_parameter_text)
         call_arguments = ", ".join(["self", *argument_names])
@@ -560,9 +569,7 @@ class MetalTemporaryFunctorMixin:
             for argument in self._split_top_level_commas(raw_args)
             if argument.strip()
         ]
-        call_start = code.rfind(representative.name, 0, arg_open)
-        if call_start < 0:
-            call_start = arg_open
+        call_start = call_name_start(code, representative.name, arg_open)
 
         # The location costs a count over the whole unit, so it is computed only for a refusal.
         def call_location() -> Dict[str, int]:
@@ -803,6 +810,7 @@ class MetalTemporaryFunctorMixin:
                 if argument_type_position is not None
                 else struct.span[0]
             ),
+            lookup_position=struct.span[0],
         )
         if selected_candidate is None:
             raise MetalStructMethodError(
@@ -970,9 +978,13 @@ class MetalTemporaryFunctorMixin:
         # rather than reparsing a synthesized header — a synthesized
         # `operator()` header would confuse the first-paren parameter finder.
         parameters = [
-            parameter
+            without_library_template_qualifier(parameter)
             for parameter in self._split_top_level_commas(method.parameters)
             if parameter.strip()
+        ]
+        concrete_argument_types = [
+            None if concrete is None else without_library_template_qualifier(concrete)
+            for concrete in concrete_argument_types
         ]
         if len(concrete_argument_types) > len(parameters):
             return None
@@ -998,7 +1010,7 @@ class MetalTemporaryFunctorMixin:
                     declared, owner_struct, structs_by_name
                 )
             normalized = self._normalize_inferred_type(declared)
-            if normalized and normalized != "void":
+            if normalized and (normalized != "void" or subscriptable is not None):
                 declared_parameter_types.append(normalized)
                 declared_parameter_is_indirect.append(subscriptable is not None)
                 declarator = self._strip_top_level_default_value(
@@ -1048,6 +1060,9 @@ class MetalTemporaryFunctorMixin:
             concrete_value_type = (
                 self._normalize_template_binding_type(concrete_type).rstrip("&").strip()
             )
+            if is_indirect and declared_type == "void":
+                # Every object pointer of the same address space converts to `void*` ([conv.ptr]/2).
+                concrete_value_type = as_void_pointer(concrete_value_type)
             if is_indirect and concrete_value_type.endswith("*"):
                 canonical_declared_pointer = (
                     canonicalize_declared_aliases(
@@ -1130,6 +1145,15 @@ class MetalTemporaryFunctorMixin:
         # ignored merely because another parameter supplied every binding.
         for declared_type, concrete_value_type in indirect_pointee_types:
             resolved_declared_type = self._replace_identifiers(declared_type, bindings)
+            if (
+                "<" in resolved_declared_type
+                and "<" not in concrete_value_type
+                and self._instantiated_aliases is not None
+            ):
+                # ``opmath_t<T>*`` deduces nothing ([temp.deduct.type]/5) and names a type once ``T`` is known.
+                resolved_declared_type = self._instantiated_aliases.expand(
+                    resolved_declared_type
+                )
             if owner_struct is not None:
                 resolved_declared_type = self._canonicalize_struct_scoped_type(
                     resolved_declared_type, owner_struct, structs_by_name
@@ -1198,7 +1222,28 @@ class MetalTemporaryFunctorMixin:
         instantiated_return = self._replace_identifiers(method.return_type, bindings)
         instantiated_return = re.sub(r"\s+", " ", instantiated_return).strip()
         instantiated_parameters = self._replace_identifiers(method.parameters, bindings)
-        instantiated_body = self._replace_identifiers(method.body, bindings)
+        # `return ret_type<T>(a, b);` with an alias template of the struct.
+        instantiated_body = self._canonicalize_struct_scoped_alias_templates(
+            self._replace_identifiers(method.body, bindings),
+            struct,
+            preserve_formatting=True,
+        )
+        if self._instantiated_aliases is not None:
+            expand = self._instantiated_aliases.expand
+            instantiated_return = expand(instantiated_return)
+            instantiated_parameters = expand(instantiated_parameters)
+            instantiated_body = expand(instantiated_body)
+        if rewrite_structs_by_name:
+            instantiated_return, instantiated_parameters, instantiated_body = (
+                canonicalize_materialized_template_ids(
+                    self, text, rewrite_structs_by_name
+                )
+                for text in (
+                    instantiated_return,
+                    instantiated_parameters,
+                    instantiated_body,
+                )
+            )
         source_body = instantiated_body
         instantiated_body = self._specialize_concrete_method_body(
             struct, method, instantiated_body, rewrite_structs_by_name

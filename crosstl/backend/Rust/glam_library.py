@@ -9,14 +9,20 @@ not the elementwise products. A structure the program declares under one of glam
 
 Arrays and slices are read element by element: ``Vec3::from_array(a)`` and ``Vec3::from(a)`` are
 ``vec3(a[0], a[1], a[2])``, for a named array, an array literal, or a slice of a buffer. An array taken from a vector
-or a matrix column is that vector: ``Vec4::from(m.to_cols_array_2d()[0])`` is ``vec4(m[0])``.
+or a matrix column is that vector: ``Vec4::from_array(m.to_cols_array_2d()[0])`` is ``vec4(m[0])``.
 """
 
 from __future__ import annotations
 
 import re
 
-from .glam_functions import euler_function, glam_functions
+from .glam_affine import AFFINE_TYPES
+from .glam_functions import (
+    called_function,
+    euler_function,
+    glam_functions,
+    to_euler_function,
+)
 from .RustAst import (
     ArrayAccessNode,
     ArrayNode,
@@ -58,6 +64,12 @@ _FUNCTION_PREFIX = "glam_"
 
 def _rust_type(type_name):
     """The Rust type of a library type: CrossGL's name for a vector or a matrix, and glam's for a quaternion."""
+    if type_name.startswith("TUPLE("):
+        elements = type_name.removeprefix("TUPLE(").removesuffix(")").split(",")
+        return f"({', '.join(_rust_type(element.strip()) for element in elements)},)"
+    if type_name.startswith("OPTION("):
+        element = type_name.removeprefix("OPTION(").removesuffix(")")
+        return f"Option<{_rust_type(element)}>"
     return _RUST_TYPES[type_name] if type_name in _RUST_TYPES else type_name
 
 
@@ -68,8 +80,7 @@ def _crossgl_type(type_name):
     return type_name
 
 
-def _referent(node):
-    """``node`` without the ``&`` and ``*`` before it, which CrossGL does not write for a value."""
+def _referenced(node):
     while isinstance(node, (ReferenceNode, DereferenceNode)):
         node = node.expression
     return node
@@ -121,6 +132,12 @@ class RustGlamLibraryMixin:
                 return None
             function = euler_function(type_name, order.rsplit("::", 1)[-1])
             return function and (function, args[1:])
+        if method_name == "to_euler" and len(args) == 2:
+            order = arg_nodes[1]
+            if not isinstance(order, str) or "EulerRot::" not in order:
+                return None
+            function = to_euler_function(type_name, order.rsplit("::", 1)[-1])
+            return function and (function, args[:1])
         # ``mul_vec3a`` and the like take glam's aligned types, which hold the same values.
         name = f"{type_name}_{_ALIGNED.sub('', method_name.replace('mat3a_', 'mat3_'))}"
         function = glam_functions().get(name)
@@ -131,6 +148,8 @@ class RustGlamLibraryMixin:
     def _glam_call(self, found):
         function, args = found
         self.glam_library_calls[function.name] = function
+        # The structure of a result that is a tuple or an ``Option``.
+        self.map_type(self._glam_result_type(function))
         return f"{_FUNCTION_PREFIX}{function.name}({', '.join(args)})"
 
     def _glam_result_type(self, function):
@@ -138,20 +157,13 @@ class RustGlamLibraryMixin:
 
     def generate_glam_library(self, indent=1):
         """The library functions the program calls and the ones those call, each after its callees."""
-        library = glam_functions()
         ordered = {}
 
         def add(function):
             if function.name in ordered:
                 return
             for name in sorted(function.calls):
-                called = library.get(name)
-                if called is None and "_from_euler_" in name:
-                    type_name, order = name.split("_from_euler_")
-                    static = order.endswith("ex")
-                    called = euler_function(
-                        type_name, order[:3].upper() + ("Ex" if static else "")
-                    )
+                called = called_function(name)
                 if called is not None:
                     add(called)
             ordered[function.name] = function
@@ -216,7 +228,7 @@ class RustGlamLibraryMixin:
         name = f"{type_name}_{_ALIGNED.sub('', method_name)}"
         return (
             name in glam_functions()
-            or method_name == "col_mut"
+            or method_name in {"col_mut", "to_euler"}
             or method_name in _ALIGNED_CONVERSIONS
             or (type_name in _RUST_TYPES and method_name != "clone")
             or _ARRAY_FUNCTION.match(method_name) is not None
@@ -229,6 +241,8 @@ class RustGlamLibraryMixin:
         matrix = _MATRIX.match(type_name)
         if method_name == "col_mut" and matrix:
             return f"{matrix[1]}vec{matrix[2]}"
+        if method_name == "to_euler" and to_euler_function(type_name, "XYZ"):
+            return "(float, float, float,)"
         function = glam_functions().get(f"{type_name}_{_ALIGNED.sub('', method_name)}")
         if function is not None and len(function.parameters) == len(args) + 1:
             return self._glam_result_type(function)
@@ -268,6 +282,18 @@ class RustGlamLibraryMixin:
         if resolved is None:
             return None
         type_name, name = resolved
+        if name == "from" and len(args) == 1:
+            affine = str(self.infer_value_type(arg_nodes[0])).rsplit("::", 1)[-1]
+            if affine in AFFINE_TYPES:
+                return f"{affine}_to_matrix({args[0]})"
+        if name in ("from_affine3", "from_affine3a") and len(args) == 1:
+            # The rotation of an affine transform is that of its matrix.
+            matrix = "mat3" if type_name == "quat" else "dmat3"
+            call = self._glam_function(type_name, "from_mat3", args, arg_nodes)
+            member = self.generate_expression(
+                MemberAccessNode(_referenced(arg_nodes[0]), "matrix3")
+            )
+            return call and self._glam_call((call[0], [f"{matrix}({member})"]))
         call = self._glam_function(type_name, name, args, arg_nodes)
         if call is not None:
             return self._glam_call(call)
@@ -287,21 +313,21 @@ class RustGlamLibraryMixin:
         if name == "from_rows" and _MATRIX.match(type_name):
             return f"transpose({type_name}({', '.join(args)}))"
         if name in {"from_vec4", "from"} and len(args) == 1:
-            converted = self._format_glam_conversion(type_name, args[0], arg_nodes)
-            if converted is not None or name != "from":
-                return converted
-            if _VECTOR.match(type_name) and self._is_array_value(arg_nodes[0]):
-                return self._format_glam_from_array(type_name, name, arg_nodes[0])
-            return None
+            return self._format_glam_conversion(type_name, args[0], arg_nodes)
         if name.startswith("from_") and _ARRAY_FUNCTION.match(name) and len(args) == 1:
             return self._format_glam_from_array(type_name, name, arg_nodes[0])
         return None
 
     def _format_glam_conversion(self, type_name, text, arg_nodes):
         """glam's ``Vec3A::from_vec4(v)``, and ``From`` between a type and its aligned form or its elements' vector."""
+        node = _referenced(arg_nodes[0]) if arg_nodes else None
         source = arg_nodes and self.glam_library_type(
             self.infer_value_type(arg_nodes[0])
         )
+        vector = _VECTOR.match(type_name)
+        if not source and vector and self._is_array_value(node):
+            # ``Vec4::from([x, y, z, w])``
+            return self._format_glam_from_array(type_name, "from", node)
         if not source or type_name in _SCALARS:
             return None
         source = _crossgl_type(source)
@@ -475,46 +501,23 @@ class RustGlamLibraryMixin:
             return f"{obj}[{column}][{row}]"
         return f"{obj}[{index} / {matrix[2]}u][{index} % {matrix[2]}u]"
 
-    def _is_array_value(self, node):
-        """Whether ``node`` is a Rust array, which ``Vec4::from`` reads as ``Vec4::from_array`` does."""
-        node = _referent(node)
-        if isinstance(node, ArrayNode):
-            return True
-        indices = 0
-        while isinstance(node, ArrayAccessNode):
-            node, indices = node.array, indices + 1
-        # ``[[f32; 4]; 2]``, ``float[2][4]`` and ``StructuredBuffer<float[4]>`` each take two indices to a float.
-        value_type = self.infer_value_type(node) or ""
-        return value_type.count("[") + value_type.count("StructuredBuffer<") > indices
-
-    def _glam_array_vector(self, type_name, node):
-        """The vector of type ``type_name`` whose elements the array ``node`` lists, or ``None``.
+    def _glam_array_vector(self, shape, node):
+        """The vector whose elements the array ``node`` of the shape ``shape`` lists, or ``None``.
 
         That is ``v`` for ``v.to_array()``, and the column for an element of ``m.to_cols_array_2d()``.
         """
-        node = _referent(node)
-        call = node.array if isinstance(node, ArrayAccessNode) else node
+        scalar, count, nested = shape
+        if nested or self.infer_value_type(node) != f"[{scalar}; {count}]":
+            return None
+        if isinstance(node, ArrayAccessNode):
+            return self.format_glam_array_element(node)
         if (
-            not isinstance(call, FunctionCallNode)
-            or call.args
-            or not isinstance(call.name, MemberAccessNode)
+            isinstance(node, FunctionCallNode)
+            and isinstance(node.name, MemberAccessNode)
+            and node.name.member == "to_array"
+            and self.glam_library_type(self.infer_value_type(node.name.object))
         ):
-            return None
-        source, method = call.name.object, call.name.member
-        source_type = self.glam_library_type(self.infer_value_type(source))
-        if source_type is None:
-            return None
-        if call is node:
-            if method == "to_array" and source_type == type_name:
-                return self.generate_expression(source)
-            return None
-        matrix = _MATRIX.match(source_type)
-        if (
-            matrix
-            and method in {"to_cols_array_2d", "to_rows_array_2d"}
-            and type_name == f"{matrix[1]}vec{matrix[2]}"
-        ):
-            return self.generate_expression(node)
+            return self.generate_expression(node.name.object)
         return None
 
     def _format_glam_from_array(self, type_name, name, node):
@@ -523,7 +526,8 @@ class RustGlamLibraryMixin:
         )
         if shape is None:
             return None
-        vector = self._glam_array_vector(type_name, node)
+        node = _referenced(node)
+        vector = self._glam_array_vector(shape, node)
         if vector is not None:
             return f"{_crossgl_type(type_name)}({vector})"
         _, count, nested = shape
@@ -549,7 +553,7 @@ class RustGlamLibraryMixin:
 
     def _glam_array_elements(self, node, count, texts=True):
         """The first ``count`` elements of an array or slice as CrossGL texts, or as nodes, or ``None``."""
-        node = _referent(node)
+        node = _referenced(node)
         if isinstance(node, ArrayNode):
             if node.size is not None or len(node.elements) != count:
                 return None
@@ -569,6 +573,14 @@ class RustGlamLibraryMixin:
         if not texts:
             return elements
         return [self.generate_expression(element) for element in elements]
+
+    def _is_array_value(self, node):
+        if isinstance(node, ArrayNode):
+            return True
+        value_type = self.infer_value_type(node)
+        return isinstance(value_type, str) and (
+            value_type.startswith("[") or value_type.endswith("]")
+        )
 
     def _is_glam_array(self, node):
         """Whether ``node`` names an array or a buffer, or an element of a nested one, and reading it is pure."""

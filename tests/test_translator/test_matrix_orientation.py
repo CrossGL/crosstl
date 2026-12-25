@@ -6,20 +6,25 @@ HLSL, a column in CrossGL), constructors and ``{...}`` initializers (rows in HLS
 """
 
 import shutil
+import struct
 import subprocess
 
 import pytest
 
+import crosstl
 from crosstl.translator.ast import MatrixType
 from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
+from crosstl.translator.codegen.slang_codegen import SlangCodeGen
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.matrix_shape import (
     crossgl_linear_algebra_product_type,
     crossgl_matrix_shape,
 )
 from crosstl.translator.parser import Parser
+from tests.test_translator.test_memory_views import _assembly, _run, _vulkan_runtime
+from tools.coverage import lowering
 
 SHADER = """
 shader Orientation {
@@ -177,6 +182,132 @@ def test_oriented_hlsl_compiles_with_dxc(tmp_path):
         timeout=120,
     )
     assert result.returncode == 0, result.stderr
+
+
+HALF_CONSTRUCTORS = """
+shader HalfConstructors {
+    float corner(f16mat2 m) { return float(m[0][1]); }
+    compute {
+        layout(std430, binding = 0) buffer Out { float data[]; } outBuf;
+        void main() {
+            float16_t s = float16_t(outBuf.data[0]);
+            f16vec2 a = f16vec2(s, 2.0);
+            f16vec2 b = f16vec2(3.0, 4.0);
+            f16mat2 columns = f16mat2(a, b);
+            f16mat2x3 scalars = f16mat2x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);
+            f16mat3 diagonal = f16mat3(s);
+            f16mat2 copied = f16mat2(columns);
+            outBuf.data[1] = corner(f16mat2(a, b)) + float(columns[0][1] + scalars[1][0]);
+            outBuf.data[2] = float(diagonal[0][1] + diagonal[2][2] + copied[1][0]);
+        }
+    }
+}
+"""
+
+
+def test_hlsl_half_matrix_constructors_fill_columns(tmp_path):
+    hlsl = HLSLCodeGen().generate(parse(HALF_CONSTRUCTORS))
+
+    assert "float16_t2x2 columns = transpose(float16_t2x2(a, b));" in hlsl
+    # f16mat2x3 is float16_t3x2 in HLSL: two columns of three rows.
+    assert (
+        "float16_t3x2 scalars = transpose(float16_t2x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0));"
+        in hlsl
+    )
+    assert (
+        "float16_t3x3 diagonal = float16_t3x3(s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, s);"
+        in hlsl
+    )
+    assert "float16_t2x2 copied = float16_t2x2(columns);" in hlsl
+    assert "corner(transpose(float16_t2x2(a, b)))" in hlsl
+
+    dxc = shutil.which("dxc")
+    if dxc is None:
+        pytest.skip("dxc is not installed")
+    path = tmp_path / "half.hlsl"
+    path.write_text(hlsl)
+    command = [dxc, "-T", "cs_6_2", "-enable-16bit-types", "-E", "CSMain", str(path)]
+    result = subprocess.run(
+        [*command, "-Fo", str(tmp_path / "o")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+HALF_KERNEL = """
+#include <metal_stdlib>
+using namespace metal;
+static float corner(half2x2 m) { return m[0][1]; }
+kernel void run(device const float4x4* a [[buffer(0)]], device const half2x4* h [[buffer(1)]],
+                device float* out [[buffer(2)]]) {
+  half4x4 narrowed = half4x4(a[0]);
+  half2x4 loaded = h[0];
+  half s = half(a[0][0][0]);
+  half4x4 diagonal = half4x4(s);
+  half2x2 rows = half2x2(5.0h, 6.0h, 7.0h, 8.0h);
+  half3x3 columns = half3x3(half3(1), half3(2), half3(3));
+  half2 product = rows * half2(1.0h, 2.0h);
+  float values[] = {narrowed[1][2], loaded[1][3], diagonal[0][1], diagonal[2][2], corner(rows), columns[1][2],
+                    product.x, product.y};
+  for (int i = 0; i < 8; i++) out[i] = values[i];
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("target", "language"),
+    (
+        ("directx", "hlsl"),
+        ("opengl", "glsl"),
+        ("slang", "slang"),
+        ("vulkan", "spirv"),
+        ("wgsl", "wgsl"),
+    ),
+)
+def test_half_matrices_keep_their_columns(tmp_path, target, language):
+    source = tmp_path / "half.metal"
+    source.write_text(HALF_KERNEL)
+    code = crosstl.translate(str(source), backend=target, format_output=False)
+    if target == "slang":
+        assert "half4x4 narrowed = half4x4(a.Load(0));" in code
+        assert "half2x2 rows = transpose(half2x2(" in code
+    if not shutil.which("spirv-as") or not (
+        language == "spirv" or lowering.can_lower(language)
+    ):
+        pytest.skip(f"the {target} compiler or spirv-as is not installed")
+    env = _vulkan_runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    # GLSL, SPIR-V and WGSL store a half as a 32-bit float.
+    half_words = "<8f" if target in ("opengl", "vulkan", "wgsl") else "<8e"
+    buffers = [
+        struct.pack("<16f", *range(1, 17)),
+        struct.pack(half_words, *range(20, 28)),
+    ]
+    written = _run(tmp_path, env, _assembly(language, code), [*buffers, bytes(32)])[2]
+    # a[1][2], h[1][3], off and on the diagonal, rows[0][1], columns[1][2], and the product by columns.
+    expected = [7, 27, 0, 1, 6, 2, 5 + 2 * 7, 6 + 2 * 8]
+    assert list(struct.unpack("<8f", written)) == expected
+
+
+def test_slang_half_outer_product_has_a_row_per_component_of_its_first_vector():
+    source = """
+shader Outer {
+    compute {
+        buffer float* data;
+        void main() {
+            f16vec2 h = f16vec2(half(data[0]), half(1.0));
+            f16vec3 k = f16vec3(half(data[1]), half(1.0), half(3.0));
+            data[2] = float(outerProduct(k, h)[0][2]);
+        }
+    }
+}
+"""
+    slang = SlangCodeGen().generate(parse(source))
+    assert "return half3x2(c[0] * r, c[1] * r, c[2] * r);" in slang
+    assert "float((_crossgl_outer_product_half3x2(k, h))[2][0])" in slang
 
 
 METAL_CONSTRUCTORS = """

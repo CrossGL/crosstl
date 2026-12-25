@@ -1802,7 +1802,7 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "// Kernel launch: scale<float><<<1, 32>>>()" in result
+        assert "// Kernel launch: scale_float<<<1, 32>>>()" in result
         assert "// Arguments: data, 2.0f" in result
 
     def test_computed_kernel_launch_config_conversion(self):
@@ -1867,7 +1867,7 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "// Kernel launch: k<<<grid, block, 0, NULL>>>()" in result
+        assert "// Kernel launch: k<<<grid, block, 0, nullptr>>>()" in result
         assert "// Arguments: params" in result
         assert "cudaLaunchCooperativeKernel" not in result
 
@@ -8354,7 +8354,7 @@ class TestCudaCodeGen:
         result = codegen.generate(ast)
 
         assert "var x: f32 = f32(i);" in result
-        assert "var p: ptr<f32> = ptr<f32>(input);" in result
+        assert "var p: ptr<f32> = ((f32*)input);" in result
         assert "// CUDA memory allocate: data, bytes: (n * sizeof(float))" in result
         assert "static_cast" not in result
         assert "const_cast" not in result
@@ -9791,15 +9791,14 @@ class TestCudaCodeGen:
             "vec2<i32> pixel, vec2<f32> uv)" in result
         )
         assert (
-            "var sampled: vec4<f32> = texture(ptr<ResourcePair>(raw)->tex, uv);"
-            in result
+            "var sampled: vec4<f32> = texture(((ResourcePair*)raw)->tex, uv);" in result
         )
         assert (
             "var loaded: vec4<f32> = imageLoad("
             "(*pairPtr).surf, vec2<i32>(pixel.x, pixel.y));" in result
         )
         assert (
-            "imageStore(ptr<ResourcePair>(raw)->surf, "
+            "imageStore(((ResourcePair*)raw)->surf, "
             "vec2<i32>(pixel.x, pixel.y), loaded);" in result
         )
         assert "cudaTextureObject_t" not in result
@@ -10060,10 +10059,11 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var values: array<i32, 4> = {[2] = 7, [0] = 1};" in result
-        assert "var point: Pair = {.y = 2.0f, .x = 1.0f};" in result
+        assert "var values: array<i32, 4> = i32[4](1, 0, 7, 0);" in result
+        assert "var point: Pair = Pair(1.0f, 2.0f);" in result
         assert (
-            "var points: array<Pair, 2> = " "{[0].y = 2.0f, [1].x = 3.0f};"
+            "var points: array<Pair, 2> = "
+            "Pair[2](Pair(0.0f, 2.0f), Pair(3.0f, 0.0f));"
         ) in result
 
     def test_kernel_pointer_parameters_lower_to_storage_arrays(self):

@@ -86,6 +86,7 @@ _BUILTINS = {
         "gl_position": _entry("frag_coord", ("vec4",)),
         "sv_position": _entry("frag_coord", ("vec4",)),
         "gl_frontfacing": _entry("front_facing", ("bool",)),
+        "gl_helperinvocation": _entry("helper_invocation", ("bool",)),
         "sv_isfrontface": _entry("front_facing", ("bool",)),
         "gl_pointcoord": _entry("point_coord", ("vec2",)),
         "gl_primitiveid": _entry("primitive_id", _INDEX),
@@ -599,6 +600,10 @@ class RustGpuStageIoMixin:
             return None
         return scalar, 0, 1
 
+    def rust_stage_io_is_rectangular(self, type_name):
+        info = self.matrix_type_info(type_name)
+        return info is not None and info["columns"] != info["rows"]
+
     def check_rust_stage_io_varying(self, value, shader_type, direction):
         base, size = self.rust_stage_io_array_parts(value.type_name)
         shape = self.rust_stage_io_scalar(base)
@@ -614,12 +619,26 @@ class RustGpuStageIoMixin:
                 f"stage: {what} has type {value.type_name}; rust-gpu user varyings are 32- or 64-bit scalars "
                 "and vectors, or arrays of them"
             )
+        elif shape[1] == 0 and self.rust_stage_io_is_rectangular(base):
+            self.refuse_lowering(
+                f"stage: {what} is a {base}, which Rust output holds as a structure of columns; the stage at the other "
+                "end of the interface declares a matrix, and Vulkan matches neither with the other"
+            )
         attributes = _attribute_names(value.node)
         unsupported = sorted(attributes & _UNSUPPORTED_INTERPOLATION)
         if unsupported:
             self.refuse_lowering(
                 f"stage: {what} asks for {unsupported[0]} interpolation, which rust-gpu has no attribute for"
             )
+        for name, use in (
+            ("component", "shares a location by component"),
+            ("index", "is a source of dual-source blending"),
+        ):
+            number = self.rust_stage_io_integer_attribute(value, name)
+            if number:
+                self.refuse_lowering(
+                    f"stage: {what} {use} ({name} {number}), which rust-gpu has no attribute for"
+                )
 
     def assign_rust_stage_io_locations(self, values, shader_type, direction):
         varyings = [value for value in values if value.builtin is None]
@@ -634,32 +653,42 @@ class RustGpuStageIoMixin:
         for value, location in zip(varyings, allocate_locations(entries)):
             value.location = location
 
-    def rust_stage_io_fixed_location(self, value, shader_type, direction):
+    def rust_stage_io_integer_attribute(self, value, name):
+        """The integer ``value`` declares as ``@name(integer)``, or ``None``."""
         for attr in getattr(value.node, "attributes", None) or []:
-            if str(getattr(attr, "name", "")).lower() != "location":
+            if str(getattr(attr, "name", "")).lower() != name:
                 continue
             arguments = (
                 getattr(attr, "arguments", None) or getattr(attr, "args", None) or []
             )
             if arguments:
-                location = self.literal_int_value(arguments[0])
-                if location is None:
+                number = self.literal_int_value(arguments[0])
+                if number is None:
                     try:
-                        location = int(
+                        number = int(
                             str(getattr(arguments[0], "value", arguments[0])), 0
                         )
                     except ValueError:
-                        location = None
-                if location is not None:
-                    return location
+                        number = None
+                if number is not None:
+                    return number
+        return None
+
+    def rust_stage_io_fixed_location(self, value, shader_type, direction):
+        location = self.rust_stage_io_integer_attribute(value, "location")
+        if location is not None:
+            return location
         key = _key(value.semantic)
         explicit = _LOCATION_SEMANTIC.fullmatch(str(value.semantic or "").lower())
         if explicit is not None:
             return int(explicit.group(1))
         if shader_type == "fragment" and direction == _OUT:
             target = _FRAGMENT_TARGET.fullmatch(key) or _FRAGMENT_COLOR.fullmatch(key)
+            if target is not None and target.group(1):
+                return int(target.group(1))
             if target is not None:
-                return int(target.group(1) or 0)
+                # ``gl_FragData(1)`` names its attachment in an argument.
+                return self.rust_stage_io_integer_attribute(value, key) or 0
         return semantic_location(value.semantic)
 
     # -- rendering ------------------------------------------------------------------------------------------
