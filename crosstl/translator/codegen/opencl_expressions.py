@@ -725,7 +725,7 @@ class OpenCLExpressionMixin:
     def _struct_constructor(self, name, arguments, partial=False):
         """A C99 compound literal; the members after the last value given are zero (section 6.7.8)."""
         members = self.struct_members(name)
-        if not arguments:
+        if members and not arguments:
             return f"(({self.struct_name(name)}){{0}})", CLType("struct", name=name)
         if len(arguments) > len(members) or not (
             partial or len(arguments) == len(members)

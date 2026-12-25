@@ -96,7 +96,12 @@ class OpenGLNumericConversionMixin:
                 "constructor-arguments-have-side-effects",
             )
         if not arguments:
-            return self.glsl_registered_default_struct_construction(expr, constructor)
+            registered = self.glsl_registered_default_struct_construction(
+                expr, constructor
+            )
+            return registered or self.glsl_value_initialized_expression(
+                expr, constructor
+            )
         if len(arguments) != 1:
             return None
 
