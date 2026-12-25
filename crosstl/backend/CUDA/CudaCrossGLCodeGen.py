@@ -62,6 +62,7 @@ from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
 from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
+from .local_memory_spaces import drop_block_scope_externs
 from .memory_calls import lower_memory_calls
 from .minifloats import lower_minifloats
 from .numeric_limits import resolve_numeric_limits
@@ -404,6 +405,7 @@ class CudaToCrossGLConverter(
             source_identifier_names(ast_node),
             variables=ast_node.global_variables,
         )
+        drop_block_scope_externs(ast_node, "CUDA", self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []

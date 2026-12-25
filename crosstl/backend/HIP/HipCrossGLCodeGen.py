@@ -31,6 +31,7 @@ from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.lambda_functions import lower_lambdas
 from ..CUDA.library_functions import define_library_functions
+from ..CUDA.local_memory_spaces import drop_block_scope_externs
 from ..CUDA.memory_calls import lower_memory_calls
 from ..CUDA.minifloats import lower_minifloats
 from ..CUDA.numeric_limits import resolve_numeric_limits
@@ -703,6 +704,7 @@ class HipToCrossGLConverter(
         construct_unions_of_statements(
             ast_node, source_identifier_names(ast_node), self.CONSTANT_QUALIFIERS
         )
+        drop_block_scope_externs(ast_node, "HIP", self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []
