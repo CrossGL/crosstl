@@ -14,3 +14,5 @@
 - A Metal function template can call another one that has a value parameter, `scale<T, 2>(x)`, also when it is itself called without template arguments. It was refused with "remains dependent on T".
 - Metal template arguments are deduced from structures that only a typedef names, `typedef struct { ... } Args;`.
 - `conditional_t<MODE == LOAD_NONZERO, uint, T>` with an enumerator in its condition names its type wherever Metal overloads depend on it.
+- Metal output keeps `(device T*)((device char*)buffer + offset)` over a read-only buffer when the program only reads through it, and accepts a local `const` view of a writable buffer that is cast back to a writable pointer.
+- Metal templates can take templates as arguments, `template <template <typename> class Op, typename T> struct Reduce`.

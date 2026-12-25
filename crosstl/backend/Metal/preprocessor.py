@@ -223,6 +223,10 @@ from .structure_callees import functions_called_by_structures, structures_that_c
 from .swizzle_types import infer_swizzle_type
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
+from .template_template_parameters import (
+    flatten_template_template_parameters,
+    template_argument_user_names,
+)
 from .typedef_declarators import normalize_typedef_declarators
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
@@ -459,6 +463,7 @@ class MetalPreprocessor(
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
         code = normalize_typedef_declarators(code)
+        code = flatten_template_template_parameters(self, code)
         return distinct_struct_homonyms(code)
 
     def name_function_specializations(self, code: str) -> str:
@@ -718,6 +723,7 @@ class MetalPreprocessor(
             | dependent_vector_template_names(self, code, templates)
             | per_type_template_names(self, code, templates)
             | value_argument_caller_names(self, code, templates)
+            | template_argument_user_names(self, code, templates)
             # A pack takes whatever a call passes, also the pointers no generic function carries.
             | self._expanded_pack_names.intersection(
                 template.name for template in templates

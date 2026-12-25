@@ -150,3 +150,57 @@ def test_an_enumerator_selects_the_type_of_a_member_alias(
     )
     assert "total_float(v)" in code
     assert "total_uint(v)" in code
+
+
+FUNCTORS = """
+template <typename T> struct Max {
+    static inline T identity() { return T(-1000); }
+    static inline T combine(T a, T b) { return max(a, b); }
+};
+template <typename T> struct Min {
+    static inline T identity() { return T(1000); }
+    static inline T combine(T a, T b) { return min(a, b); }
+};
+template <template <typename> class Op, typename T>
+struct Reduce {
+    using acc_t = T;
+    static inline acc_t identity() { return Op<acc_t>::identity(); }
+    static inline acc_t combine(acc_t a, acc_t b) { return Op<acc_t>::combine(a, b); }
+};
+template <typename OP, typename T>
+kernel void k(device const T* in [[buffer(0)]], device T* out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    typename OP::acc_t v = OP::identity();
+    for (uint j = 0; j < 4; j++) v = OP::combine(v, in[i * 4 + j]);
+    out[i] = v;
+}
+template [[host_name("largest")]] kernel void k<Reduce<Max, float>, float>(device const float*, device float*, uint);
+template [[host_name("smallest")]] kernel void k<Reduce<Min, int>, int>(device const int*, device int*, uint);
+"""
+
+
+@pytest.mark.parametrize("target", ["metal", "directx", "vulkan", "wgsl"])
+@pytest.mark.parametrize("keyword", ["class", "typename"])
+def test_a_template_as_a_template_argument(tmp_path, target, keyword):
+    source = FUNCTORS.replace("class Op", f"{keyword} Op")
+    code = translate(tmp_path, source, target)
+    if target == "metal":
+        assert "return Max_float__combine(a, b);" in code
+        assert "return Min_int__combine(a, b);" in code
+        assert "return max(a, b);" in code
+        assert "return int(1000);" in code
+
+
+def test_a_template_as_an_argument_of_a_function_template(tmp_path):
+    code = translate(
+        tmp_path,
+        """
+        template <typename T> struct Twice { T operator()(T x) { return x + x; } };
+        template <typename T> struct Square { T operator()(T x) { return x * x; } };
+        template <template <typename> class Op, typename T> T apply(T x) { Op<T> op; return op(x); }
+        kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+            out[i] = apply<Twice>(out[i]) + apply<Square, float>(out[i]);
+        }
+        """,
+    )
+    assert "return x + x;" in code
+    assert "return x * x;" in code

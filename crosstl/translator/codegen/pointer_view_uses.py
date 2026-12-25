@@ -144,9 +144,12 @@ def metal_pointer_view_is_read_only_use(expression, ancestors):
     parent = ancestors[index]
     if isinstance(parent, PointerReinterpretNode):
         # The enclosing view is validated on its own; a const view never
-        # writes through the pointer it reinterprets.
-        return getattr(parent, "expression", None) is node and _is_const_pointer_type(
-            getattr(parent, "target_type", None)
+        # writes through the pointer it reinterprets. The other one, as in
+        # ``const device T* p = (device T*)((device char*)bytes + n)``, writes
+        # through it only where its own pointer is written through.
+        return getattr(parent, "expression", None) is node and (
+            _is_const_pointer_type(getattr(parent, "target_type", None))
+            or metal_pointer_view_is_read_only_use(parent, ancestors[index + 1 :])
         )
     if isinstance(parent, VariableNode):
         return getattr(parent, "initial_value", None) is node and (
