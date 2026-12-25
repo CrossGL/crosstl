@@ -17,6 +17,7 @@ The use of a matrix (A, B or accumulator) only tells a driver what to prepare fo
 
 from __future__ import annotations
 
+import operator
 import re
 
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
@@ -63,7 +64,24 @@ _ELEMENTWISE = {
     "*": "cooperative_matrix_elementwise_multiply",
     "/": "cooperative_matrix_divide",
 }
-_TOKEN = re.compile(r"\s*(\d+[uU]?|\w+|<<|>>|.)")
+_TOKEN = re.compile(r"\s*(\w+|<<|>>|[<>=!]=|&&|\|\||.)")
+# The binary operators of a constant expression, the loosest first (GLSL 4.60 section 5.1).
+_CONSTANT_OPERATORS = (
+    {"||": lambda left, right: bool(left or right)},
+    {"&&": lambda left, right: bool(left and right)},
+    {"|": operator.or_},
+    {"^": operator.xor},
+    {"&": operator.and_},
+    {"==": operator.eq, "!=": operator.ne},
+    {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge},
+    {"<<": operator.lshift, ">>": operator.rshift},
+    {"+": operator.add, "-": operator.sub},
+    {
+        "*": operator.mul,
+        "/": lambda left, right: int(left / right),
+        "%": lambda left, right: left - int(left / right) * right,
+    },
+)
 
 
 class GlslCooperativeMatrixError(TranslationDiagnostic):
@@ -180,12 +198,12 @@ class _Import:
 
     def integer(self, text, owner):
         """The value of the constant expression ``text``, one of the arguments of the type ``owner``."""
-        tokens = [token for token in _TOKEN.findall(text.strip()) if token.strip()]
-        node, rest = self.additive(tokens, owner)
-        value = self.importer.evaluate_integer_layout_constant(node)
-        if rest or value is None:
-            self.refuse_size(text, owner)
-        return value
+        tokens = [token for token in _TOKEN.findall(text) if token.strip()]
+        try:
+            value, rest = self.conditional(tokens)
+        except (LookupError, ValueError, ArithmeticError):
+            return self.refuse_size(text, owner)
+        return self.refuse_size(text, owner) if rest else int(value)
 
     def refuse_size(self, text, owner):
         raise GlslCooperativeMatrixError(
@@ -193,30 +211,42 @@ class _Import:
             "matrix needs a size that no specialization constant changes"
         )
 
-    def additive(self, tokens, owner):
-        left, tokens = self.multiplicative(tokens, owner)
-        while tokens and tokens[0] in "+-":
-            right, rest = self.multiplicative(tokens[1:], owner)
-            left, tokens = BinaryOpNode(left, tokens[0], right), rest
+    # A type's arguments are text, so their constant expressions are evaluated from their tokens. Each method returns
+    # the value at the start of ``tokens`` and the tokens after it, and raises where there is none.
+
+    def conditional(self, tokens):
+        value, tokens = self.constant_operation(tokens, 0)
+        if tokens[:1] != ["?"]:
+            return value, tokens
+        first, tokens = self.conditional(tokens[1:])
+        if tokens[0] != ":":
+            raise ValueError(tokens[0])
+        second, tokens = self.conditional(tokens[1:])
+        return (first if value else second), tokens
+
+    def constant_operation(self, tokens, level):
+        if level == len(_CONSTANT_OPERATORS):
+            return self.primary(tokens)
+        left, tokens = self.constant_operation(tokens, level + 1)
+        while tokens and tokens[0] in _CONSTANT_OPERATORS[level]:
+            operation = _CONSTANT_OPERATORS[level][tokens[0]]
+            right, tokens = self.constant_operation(tokens[1:], level + 1)
+            left = operation(left, right)
         return left, tokens
 
-    def multiplicative(self, tokens, owner):
-        left, tokens = self.primary(tokens, owner)
-        while tokens and tokens[0] in "*/%":
-            right, rest = self.primary(tokens[1:], owner)
-            left, tokens = BinaryOpNode(left, tokens[0], right), rest
-        return left, tokens
-
-    def primary(self, tokens, owner):
-        if tokens and tokens[0] == "(":
-            node, rest = self.additive(tokens[1:], owner)
-            if rest and rest[0] == ")":
-                return node, rest[1:]
-        elif tokens and tokens[0] in self.constants:
-            return NumberNode(str(self.constants[tokens[0]])), tokens[1:]
-        elif tokens and tokens[0][0].isdigit():
-            return NumberNode(tokens[0]), tokens[1:]
-        return self.refuse_size("".join(tokens), owner)
+    def primary(self, tokens):
+        token, rest = tokens[0], tokens[1:]
+        if token == "(":
+            value, rest = self.conditional(rest)
+            if rest[0] != ")":
+                raise ValueError(rest[0])
+            return value, rest[1:]
+        if token in ("-", "+", "~", "!"):
+            value, rest = self.primary(rest)
+            return {"-": -value, "+": value, "~": ~value, "!": not value}[token], rest
+        if token in self.constants:
+            return self.constants[token], rest
+        return int(token.rstrip("uU"), 0), rest
 
     # Expressions
 
