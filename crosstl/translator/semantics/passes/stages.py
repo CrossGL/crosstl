@@ -12,6 +12,7 @@ from ..builtin_output_writes import (
     declare_builtin_outputs,
 )
 from ..builtin_values import canonicalize_builtin_values
+from ..byte_address_wide_atomics import lower_byte_address_wide_atomics
 from ..compute_entry_resources import (
     hoist_compute_entry_resources,
     separate_compute_entry_resources,
@@ -111,6 +112,7 @@ def run(program, report, entry_point=None) -> None:
     lower_atomic_counters(program, report.target)
     lower_buffer_objects(program, report.target)
     share_aliased_buffers(program, report.target, report.source)
+    lower_byte_address_wide_atomics(program, report.target)
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
     split_pointer_members(program, report.target, report.source)

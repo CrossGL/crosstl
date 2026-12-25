@@ -20,7 +20,7 @@ and a WGSL binding hold one resource, and the other targets receive one argument
 The pointer passes and generators write those pointers for each target. GLSL output does the same with a group that has
 8- or 16-bit elements, which it would otherwise store in 32 bits each.
 
-Only buffers that one entry point uses together are changed. A group that has another form than a runtime array of
+Only buffers that one entry point uses together are changed; one that no function reads is left out. A group that has another form than a runtime array of
 elements is refused where the target cannot declare it: two registers would be two memories.
 """
 
@@ -31,10 +31,17 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .block_buffers import declare_array_blocks
 from .device_private_globals import _make_names_unique
 from .hub_types import _stages as program_stages
-from .hub_types import buffer_value_type, call_name, element_type_node, iter_functions
+from .hub_types import (
+    buffer_value_type,
+    call_name,
+    element_type_node,
+    iter_functions,
+    iter_structs,
+)
 from .memory_pointers import WORD_VIEWS
 from .rewrite import clone
 from .storage_blocks import (
+    StorageBlockNormalizer,
     _literal_int,
     _parents,
     _replace,
@@ -72,13 +79,13 @@ class AliasedBuffersUnsupportedError(TranslationDiagnostic):
 
 
 def share_aliased_buffers(program, target, source=None) -> int:
-    """Make the storage buffers of ``program`` at one binding one memory for ``target``; returns the group count."""
+    """Make the storage buffers of ``program`` at one binding one memory for ``target``; returns how many changed."""
     if not isinstance(program, A.ShaderNode):
         return 0
     if not _groups(program):
         return 0
     normalize_spirv_storage_blocks(program, source, target)
-    changed = 0
+    changed = _drop_unused(program, _groups(program).values())
     for slot, group in _groups(program).items():
         together = _used_together(program, group)
         if len(together) < 2:
@@ -132,6 +139,31 @@ def _groups(program):
             slot = (_attribute_integer(variable, "set") or 0, binding)
             slots.setdefault(slot, []).append(variable)
     return {slot: group for slot, group in slots.items() if len(group) > 1}
+
+
+def _drop_unused(program, groups):
+    """Leave out the buffers of ``groups`` that no function reads: another one describes the binding."""
+    read = {
+        node.name
+        for function in iter_functions(program)
+        for node in _walk(function.body)
+        if isinstance(node, A.IdentifierNode)
+    }
+    dropped = set()
+    for group in groups:
+        unused = [variable for variable in group if variable.name not in read]
+        if len(unused) == len(group):
+            del unused[0]
+        dropped.update(id(variable) for variable in unused)
+    program.global_variables = [
+        variable for variable in program.global_variables if id(variable) not in dropped
+    ]
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    for variable in [variable for group in groups for variable in group]:
+        struct = structs.get(variable.var_type.name)
+        if id(variable) in dropped and struct is not None:
+            StorageBlockNormalizer(program, "").drop_unused_struct(struct)
+    return len(dropped)
 
 
 def _used_together(program, group):

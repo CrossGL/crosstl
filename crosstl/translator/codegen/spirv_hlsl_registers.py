@@ -279,7 +279,7 @@ def reserve_hlsl_descriptor_slots(
             slots[id(node)] = exact
         elif register is not None:
             deferred.append((register, order, node, name))
-    claimed = {}
+    claimed, aliased = {}, {}
     for register, _order, node, name in sorted(
         deferred,
         key=lambda entry: (
@@ -289,11 +289,19 @@ def reserve_hlsl_descriptor_slots(
             entry[1],
         ),
     ):
+        if is_aliased_buffer(node):
+            # Buffers that share one memory (semantics/aliased_buffers.py) all take the slot of the first.
+            codegen.aliased_buffer_names.add(name)
+            if register in aliased:
+                slots[id(node)] = aliased[register]
+                continue
         _claim_registers(claimed, register, _register_count(codegen, node), name)
         descriptor_set = register[2]
         binding = _next_free_binding(codegen, descriptor_set, register[1])
         codegen.reserved_resource_bindings.add((descriptor_set, binding))
         slots[id(node)] = (descriptor_set, binding)
+        if is_aliased_buffer(node):
+            aliased[register] = slots[id(node)]
     slots.update(
         place_argument_table_slots(
             codegen,
