@@ -603,8 +603,14 @@ class MetalCodeGen(
             "WaveMultiPrefixBitXor",
         }
     )
-    METAL_WAVE_NUMERIC_COMPONENT_TYPES = {"float", "half", "int", "uint"}
-    METAL_WAVE_INTEGER_COMPONENT_TYPES = {"int", "uint"}
+    # The element types that ``metal_simdgroup`` and ``metal_quadgroup`` enable their functions for.
+    METAL_WAVE_INTEGER_COMPONENT_TYPES = frozenset(
+        {"int", "uint", "short", "ushort", "char", "uchar"}
+    )
+    METAL_WAVE_NUMERIC_COMPONENT_TYPES = METAL_WAVE_INTEGER_COMPONENT_TYPES | {
+        "float",
+        "half",
+    }
     METAL_GLSL_SUBGROUP_LANE_BUILTINS = {
         "gl_SubgroupInvocationID": (
             "thread_index_in_simdgroup",

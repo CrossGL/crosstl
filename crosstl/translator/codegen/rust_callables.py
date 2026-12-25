@@ -12,6 +12,7 @@ from ..ast import (
 from .rust_exact_lookups import RUST_PRIMITIVE_SOURCE_TYPES
 from .rust_gpu_images import rust_gpu_image_parameter_type
 from .rust_gpu_spelling import GLAM_AXES
+from .rust_integer_casts import integer_cast
 from .rust_refusals import RustEnumEmptyBraceError
 
 # A matrix as the generator spells it before glam names it (``Mat2<f64>``), or glam's own name (``DMat2``).
@@ -808,7 +809,11 @@ class RustCallableMixin:
         ):
             # Rust casts bool only to integers (E0606), and true becomes 1.
             return f"(({arg_expr} as u32) as {rust_type})"
-        return f"({arg_expr} as {rust_type})"
+        return integer_cast(
+            arg_expr,
+            self.normalize_scalar_type(self.expression_result_type(arg)),
+            rust_type,
+        )
 
     def generate_vector_constructor_call(self, func_name, vector_info, args):
         rust_type = self.map_type(func_name)

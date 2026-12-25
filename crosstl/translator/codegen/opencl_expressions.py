@@ -16,6 +16,7 @@ from ..float_limit_constants import FLOAT_LIMIT_CONSTANTS
 from ..semantics.hub_types import type_from_name
 from ..semantics.rewrite import is_pure
 from ..standard_constants import standard_math_constant
+from .generic_pointer_spaces import is_null_pointer
 from .opencl_builtins import (
     WORK_ITEM_VALUES,
     common_type,
@@ -27,7 +28,7 @@ from .opencl_builtins import (
 from .opencl_layouts import flat_element, pack, slot_element, unpack
 from .opencl_matrices import matrix_from_name
 from .opencl_refusals import refuse
-from .opencl_types import BOOL, FLOAT, CLType, convert_type, lane, spell
+from .opencl_types import BOOL, FLOAT, NULL, CLType, convert_type, lane, spell
 
 __all__ = ["Symbol", "OpenCLExpressionMixin"]
 
@@ -226,6 +227,8 @@ class OpenCLExpressionMixin:
         constant = standard_math_constant(name)
         if constant is not None and constant.scalar_type == "float":
             return f"{constant.decimal}f", FLOAT
+        if is_null_pointer(node):
+            return "NULL", NULL
         refuse(f"identifier: '{node.name}' is not declared for OpenCL C")
 
     def work_item_builtin(self, name):
@@ -254,7 +257,7 @@ class OpenCLExpressionMixin:
             )
         if "matrix" in (lt.kind, rt.kind):
             return self.matrix_binary(op, left, lt, right, rt)
-        if "pointer" in (lt.kind, rt.kind):
+        if {"pointer", "null"} & {lt.kind, rt.kind}:
             return self.pointer_arithmetic(op, left, lt, right, rt)
         if not (lt.is_value and rt.is_value):
             refuse(f"operator: {op} on {lt.kind} and {rt.kind} operands")
@@ -313,6 +316,8 @@ class OpenCLExpressionMixin:
             return text
         if t.is_scalar:
             return f"({text} != 0)"
+        if t.kind in ("pointer", "null"):
+            return f"({text} != NULL)"
         refuse("operator: a vector used as a truth value")
 
     def _expr_UnaryOpNode(self, node):
@@ -349,8 +354,8 @@ class OpenCLExpressionMixin:
         condition = self.truth(node.condition)
         true_text, tt = self.expression(node.true_expr)
         false_text, ft = self.expression(node.false_expr)
-        if "pointer" in (tt.kind, ft.kind):
-            return self.chosen_pointer(condition, node)
+        if {"pointer", "null"} & {tt.kind, ft.kind}:
+            return self.either_pointer(condition, node)
         composite = ("struct", "array", "matrix")
         if tt.kind in composite or ft.kind in composite:
             if tt != ft:

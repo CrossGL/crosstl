@@ -53,7 +53,7 @@ def test_pointers_into_different_memory_are_refused(tmp_path):
     }"""
     path = tmp_path / "s.cgl"
     path.write_text(source, encoding="utf-8")
-    with pytest.raises(ValueError, match="address spaces"):
+    with pytest.raises(ValueError, match="pointers to different memory"):
         crosstl.translate(str(path), backend="opencl", format_output=False)
 
 

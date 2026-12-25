@@ -55,12 +55,12 @@ def run(program, report, entry_point=None) -> None:
     Annotator(program, report.source, report, report.declared_families).run()
     Lowerer(program, report.target, report).run()
     lower_binary64_math(program, report.target)
-    lower_webgl_bit_functions(program, report.target)
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
     lower_wide_switches(program, report.target)
     legalize_wide_integers(program, report.target)
+    lower_webgl_bit_functions(program, report.target)
     legalize_bool_storage(program, report.source, report.target)
     round_suffixed_double_literals(program, report.target)
     wrap_nested_arrays(program, report.target)

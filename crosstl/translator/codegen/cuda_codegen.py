@@ -944,6 +944,9 @@ class CudaCodeGen(
                 ),
                 node,
             )
+            if "const" in qualifiers:
+                # The type of a pointer to constant memory already says so.
+                declarator = declarator.removeprefix("const ")
             declaration = f"{qualifier_str}{declarator}"
             declaration = self.apply_restrict_qualifier_to_declaration(
                 declaration, node.name, node
