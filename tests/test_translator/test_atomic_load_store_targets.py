@@ -163,6 +163,11 @@ def test_spirv_atomic_store_of_a_float_writes_its_word(tmp_path):
             "atomicLoad requires an addressable target",
         ),
         (
+            "atomicStore(gb, true);",
+            "shared bool gb;",
+            "atomicStore currently supports only int, uint or float",
+        ),
+        (
             "atomicStore(r.ro, 1u);",
             "",
             "atomicStore requires a writable storage buffer",
@@ -173,6 +178,7 @@ def test_spirv_atomic_store_of_a_float_writes_its_word(tmp_path):
         "private",
         "shadowing-local",
         "shadowing-parameter",
+        "bool",
         "readonly",
         "arity",
     ],

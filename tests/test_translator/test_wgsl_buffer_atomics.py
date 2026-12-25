@@ -278,6 +278,7 @@ def test_shared_floats_with_atomics_are_words_that_a_loop_exchanges(tmp_path):
 @pytest.mark.parametrize(
     "body, helpers, reason",
     [
+        ("atomicOr(gf, 1.0);", "", "no meaning on the float"),
         ("atomicAdd(r.ro, 1u);", "", "read address space"),
         ("atomicAdd(h[0], 1); int c[4] = h;", "", "a value of h holds atomic memory"),
         ("uint x = 0u; atomicAdd(x, 1u); b.head = x;", "", "first argument"),

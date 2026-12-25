@@ -8,9 +8,11 @@ from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
 from ..comma_statements import split_comma_statements
+from ..composed_functions import lower_composed_functions
 from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
+from ..float_bit_atomics import lower_float_bit_atomics
 from ..float_relations import lower_float_relations
 from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
@@ -23,6 +25,7 @@ from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..numeric_traits import lower_numeric_traits
+from ..output_argument_copies import copy_output_arguments
 from ..packed_functions import lower_packed_functions
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
@@ -38,6 +41,7 @@ from ..union_word_views import split_union_word_views
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
+from ..weak_compare_exchange import lower_weak_compare_exchange
 
 __all__ = ["run"]
 
@@ -51,6 +55,7 @@ def run(program, report, entry_point=None) -> None:
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
+    lower_composed_functions(program, report.target)
     # The helpers these calls become have declared result types, which the conversions read.
     lower_hlsl_intrinsics(program, report.target)
     write_vector_conversions(program, report.source, report.target)
@@ -80,5 +85,8 @@ def run(program, report, entry_point=None) -> None:
     convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
+    lower_float_bit_atomics(program, report.target)
     canonicalize_atomic_calls(program, report.target)
+    lower_weak_compare_exchange(program, report.target)
     hlsl_out_argument_atomics(program, report.target)
+    copy_output_arguments(program, report.target)

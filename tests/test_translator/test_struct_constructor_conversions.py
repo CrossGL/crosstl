@@ -13,6 +13,7 @@ from crosstl.translator.parser import Parser
 from crosstl.translator.semantics.struct_constructor_conversions import (
     convert_struct_constructor_arguments,
 )
+from tools.coverage import validators
 
 ALL_TARGETS = [
     "metal",
@@ -297,3 +298,34 @@ def test_hip_output_compiles_with_hipcc(tmp_path):
             str(tmp_path / "s.o"),
         ]
     )
+
+
+NAMED = """
+shader NamedMembers {
+    struct Item { int64_t wide; uint bits; float weight; vec2 at; };
+    compute {
+        layout(local_size_x = 1) in;
+        buffer uint* o;
+        void main() {
+            int n = int(o[1]);
+            Item a = Item { wide: n, bits: 1 << n, weight: n, at: vec2(1.0) };
+            Item b = Item { at: ivec2(n, 2), weight: 1.0, bits: n, wide: n };
+            o[0] = a.bits + b.bits + uint(a.weight) + uint(b.at.x) + uint(int(b.wide));
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "target", ["cuda", "hip", "opencl", "rust", "mojo", "directx", "opengl", "slang"]
+)
+def test_the_values_of_named_members_take_the_member_types(tmp_path, target):
+    path = tmp_path / "named.cgl"
+    path.write_text(NAMED, encoding="utf-8")
+    generated = crosstl.translate(str(path), backend=target, format_output=False)
+    name = {"directx": "hlsl", "opengl": "glsl"}.get(target, target)
+    if validators.missing(name):
+        pytest.skip(f"no {name} compiler")
+    verdict = validators.validate(name, generated, "compute")
+    assert verdict.accepted, verdict.log
