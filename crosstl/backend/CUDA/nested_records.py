@@ -181,6 +181,44 @@ def _declaration_start(source, tokens, index, value):
     return at
 
 
+def name_anonymous_records(tokens, value, lexed):
+    """``tokens`` with a name for each structure without one that declares a member: ``struct { int n; } size;``.
+
+    A structure without a name and without a member keeps its form, since its members belong to the outer structure.
+    """
+    source = Tokens(tokens, value)
+    text, names = source.text, {}
+    for record in _records(source, 0, len(text)):
+        for index in range(record.opened + 1, record.closed):
+            if text[index] not in _KEYWORDS or text[index - 1] in ("typedef", "enum"):
+                continue
+            at = index + 1
+            while at < record.closed and text[at] != "{":
+                at = source.closing(at) if text[at] in ("(", "[") else at + 1
+                if at is None or text[at - 1] in (";", "=", ":"):
+                    break
+            if at is None or at >= record.closed or text[at] != "{":
+                continue
+            closed = source.closing(at)
+            if (
+                closed is None
+                or _record_at(source, index) is not None
+                or not _WORD.fullmatch(text[closed])
+            ):
+                continue
+            name = f"{text[closed]}_type"
+            while name in text:
+                name += "_"
+            names[source.at[at]] = lexed(name)
+    if not names:
+        return tokens
+    return [
+        item
+        for index, token in enumerate(tokens)
+        for item in (*names.get(index, ()), token)
+    ]
+
+
 def place_nested_records(tokens, value, renamed_token, lexed, chosen=lambda text: True):
     """``tokens`` with each structure inside another one declared before it.
 

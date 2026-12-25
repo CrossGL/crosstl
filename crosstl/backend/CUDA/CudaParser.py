@@ -24,7 +24,7 @@ from .namespace_qualifiers import (
     refuse_namespace_member_collisions,
     strip_namespace_qualifiers,
 )
-from .nested_records import place_records
+from .nested_records import name_anonymous_records, place_records
 from .parsing.aliases import CudaAliasMixin
 from .parsing.control_flow import CudaControlFlowMixin
 from .parsing.expressions import CudaExpressionMixin
@@ -384,6 +384,11 @@ class CudaParser(
         # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens, kind=lambda token: token[0], value=lambda token: token[1]
+        )
+        tokens = name_anonymous_records(
+            tokens,
+            lambda token: token[1],
+            lambda text: CudaLexer(text).tokenize()[:-1],
         )
         tokens = place_records(
             tokens,

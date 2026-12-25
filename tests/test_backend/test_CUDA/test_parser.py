@@ -3212,15 +3212,16 @@ class TestCudaParser:
         parser = CudaParser(tokens)
         ast = parser.parse()
 
-        packet = ast.structs[0]
+        payload, packet = ast.structs[:2]
         assert packet.name == "Packet"
         assert [(member.vtype, member.name) for member in packet.members] == [
             ("int", "header"),
-            ("struct", "payload"),
+            ("Packet_payload_type", "payload"),
             ("int", "i"),
             ("float", "f"),
         ]
-        assert packet.members[1].attributes == ["__align__(16)"]
+        assert payload.name == "Packet_payload_type"
+        assert payload.attributes == ["__align__(16)"]
 
     def test_cuda_struct_conversion_operator_methods_are_skipped(self):
         code = """

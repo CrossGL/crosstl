@@ -84,3 +84,19 @@ def test_a_name_that_the_program_has_is_not_taken(tmp_path, suffix):
     output = crossgl(tmp_path, source, suffix)
     assert "struct A_B {" in output
     assert "struct A_B_ {" in output
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("target", ["opengl", "vulkan", "directx", "wgsl"])
+def test_a_member_of_a_structure_without_a_name(tmp_path, target, suffix):
+    source = """
+struct S { struct { float4 value; int n; } payload; struct { float a, b; }; };
+__global__ void k(float* o) {
+  S s; s.payload.value = make_float4(1, 2, 3, 4); s.payload.n = 5; s.a = 6; s.b = 7;
+  o[0] = s.payload.value.y + s.payload.n; o[1] = s.a * s.b;
+}
+"""
+    values = kernel_values(
+        tmp_path, source, target, [("f", [0.0] * 2)], 1, suffix=suffix
+    )
+    assert list(values[0]) == [7, 42]
