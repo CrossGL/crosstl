@@ -1,0 +1,1 @@
+CUDA, HIP and OpenCL C brace lists that name the member of a union or the elements they initialize, `{.f = x}`, now translate, and constant tables of unions keep the bytes of the named member. OpenCL C unions share their storage in every target, as CUDA's and HIP's do.

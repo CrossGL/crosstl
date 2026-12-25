@@ -1513,9 +1513,9 @@ def test_opencl_function_local_anonymous_records_materialize_named_types():
     assert crossgl == generate_crossgl(source)
 
     definitions = {
-        line.split()[1]: line
+        line.partition("struct ")[2].split()[0]: line
         for line in crossgl.splitlines()
-        if line.startswith("struct CrossGLFunctionLocal_probe_")
+        if "struct CrossGLFunctionLocal_probe_" in line
     }
     struct_name = next(name for name in definitions if "_left_struct_" in name)
     union_name = next(name for name in definitions if "_payloads_union_" in name)

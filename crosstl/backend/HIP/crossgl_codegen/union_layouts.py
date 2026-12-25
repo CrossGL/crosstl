@@ -21,9 +21,9 @@ tracking which member is active for it. A union is refused instead when the impo
 An anonymous union has no CrossGL struct of its own: its members are written into the enclosing record one after
 another, so the importer keeps tracking its active member and refuses a read of any other member.
 
-The OpenCL C importer is built on the HIP converter but lays out vectors by other rules (a three-component OpenCL C
-vector is as wide as a four-component one, OpenCL C 3.0 section 6.3.5), so it writes no contract and keeps tracking
-the active member of every union until it describes its own layout.
+The OpenCL C importer is built on the HIP converter and marks its unions the same way, with ``opencl`` as the ABI. It
+lays out vectors by other rules: each is aligned to its size, and one of three components is as wide as one of four
+(OpenCL C 3.0 section 6.3.5).
 """
 
 from __future__ import annotations
@@ -38,8 +38,8 @@ __all__ = ["HIP_UNION_ABI", "HipUnionLayoutMixin"]
 # The ABI name the HIP importer records in ``@union_layout``.
 HIP_UNION_ABI = "hip"
 
-# The importers built on the HIP converter that write the contract, by ``SOURCE_LANGUAGE_NAME``, and their ABI name.
-UNION_LAYOUT_ABIS = {"HIP": HIP_UNION_ABI}
+# ``SOURCE_LANGUAGE_NAME`` of the importers built on the HIP converter -> (ABI name, layout rules).
+UNION_LAYOUT_ABIS = {"HIP": (HIP_UNION_ABI, "cuda"), "OpenCL": ("opencl", "opencl")}
 
 _LAYOUT_ATTRIBUTE = re.compile(r"align|packed", re.IGNORECASE)
 
@@ -51,7 +51,7 @@ class HipUnionLayoutMixin:
         language = self.SOURCE_LANGUAGE_NAME
         abi = UNION_LAYOUT_ABIS.get(language)
         self.union_layout_contracts = (
-            UnionLayoutContracts(language, abi) if abi else None
+            UnionLayoutContracts(language, *abi) if abi else None
         )
 
     def apply_union_layout_contracts(self):

@@ -127,7 +127,8 @@ def resolve_address_space_functions(program) -> int:
         elif hasattr(value, "__dict__"):
             is_call = node_kind(value) == "FunctionCallNode"
             name = value.name if is_call and isinstance(value.name, str) else ""
-            inside = in_fence or bool(_FENCE_CALL.fullmatch(name))
+            is_fence = node_kind(value) == "SyncNode" or _FENCE_CALL.fullmatch(name)
+            inside = in_fence or bool(is_fence)
             for field, held in list(vars(value).items()):
                 if isinstance(held, (str, list, tuple)) or hasattr(held, "__dict__"):
                     setattr(value, field, resolved(held, spaces, inside))

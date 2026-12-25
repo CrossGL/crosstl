@@ -205,6 +205,7 @@ class OpenCLToCrossGLConverter(
     """Serialize OpenCL backend AST nodes into CrossGL source."""
 
     SOURCE_LANGUAGE_NAME = "OpenCL"
+    CONSTANT_QUALIFIERS = ("const", "__constant__")
     IMPORT_REFUSAL_TYPE = OpenCLImportRefused
     ERASE_CONCRETE_TYPE_ALIASES = False
     # An OpenCL C vector is one value, not a structure: a scalar in a brace list initializes all of it.
