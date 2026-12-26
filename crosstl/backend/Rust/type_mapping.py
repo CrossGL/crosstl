@@ -82,6 +82,11 @@ class RustTypeMappingMixin:
                 f"{self.normalize_array_suffix_for_crossgl(array_suffix)}"
             )
 
+        image_type = self.entry_alias_target(rust_type)
+        if image_type != rust_type and str(image_type).startswith("Image!("):
+            # What reads the image needs its element type, which an alias would hide.
+            return self.map_type(image_type)
+
         resolved_alias = self.resolve_type_alias(rust_type)
         if resolved_alias is not None:
             return resolved_alias
@@ -579,6 +584,7 @@ class RustTypeMappingMixin:
         return self.map_type(element_type)
 
     def map_sampled_image_generic_type(self, image_type):
+        image_type = self.entry_alias_target(image_type)
         image_config = self.parse_image_macro_type(image_type)
         if image_config is not None:
             suffix = self.image_macro_dimension_suffix(image_config)

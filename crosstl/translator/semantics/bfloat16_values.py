@@ -50,6 +50,7 @@ from .rewrite import (
     set_child,
 )
 from .scoped_walk import parameter_type, program_stages
+from .warp import SHUFFLES
 
 __all__ = [
     "BFLOAT16_WORD_TARGETS",
@@ -878,6 +879,10 @@ class _Lowering:
             return node
         if _TO_WORD.fullmatch(name) and len(arguments) == 1:
             return call("uint16", arguments)
+        if name in SHUFFLES and given[1:2] == [1] and not any(given[2:]):
+            # A warp shuffle moves the bits from one lane to another.
+            set_child(node, "arguments", 1, call("uint", [arguments[1]]))
+            return _marked(call("uint16", [node]), 1)
         if name == "select" and len(arguments) == 3 and given[0] and given[1]:
             return _marked(node, max(given))
         if (

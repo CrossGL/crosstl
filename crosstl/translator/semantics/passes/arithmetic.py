@@ -11,6 +11,7 @@ from __future__ import annotations
 from ..annotate import Annotator
 from ..atomic_volatile_memory import drop_atomic_volatile
 from ..atomics_ahead import run_atomics_ahead
+from ..barriers_in_branches import share_barriers_in_branches
 from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
 from ..bool_storage import legalize_bool_storage
@@ -19,6 +20,7 @@ from ..compound_conversions import write_compound_conversions
 from ..converted_reference_arguments import convert_reference_arguments
 from ..double_literals import round_suffixed_double_literals, type_double_literals
 from ..double_narrowing import narrow_double_arithmetic
+from ..exits_before_barriers import keep_barriers_in_step
 from ..glsl_es_stage_arrays import flatten_stage_arrays
 from ..half import HALF_TARGETS, legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
@@ -35,8 +37,10 @@ from ..resource_shadows import rename_resource_shadows
 from ..rule_table import source_families
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
+from ..threadgroup_memory import place_threadgroup_memory
 from ..unsigned_promotion import promote_unsigned_operands
 from ..warp import WARP_INTRINSICS, legalize_cuda_warp_intrinsics
+from ..warp_barrier_checks import check_warp_barriers
 from ..webgl_bit_functions import lower_webgl_bit_functions
 from ..webgl_nested_arrays import wrap_nested_arrays
 from ..wide_integers import legalize_wide_integers
@@ -50,6 +54,12 @@ def run(program, report, entry_point=None) -> None:
     convert_reference_arguments(program, report.target)
     if report.may_use(WARP_INTRINSICS):
         legalize_cuda_warp_intrinsics(program, report.target, entry_point)
+        share_barriers_in_branches(program, report.target, everywhere=True)
+        keep_barriers_in_step(program, report.target)
+        check_warp_barriers(program, report.target, entry_point)
+        if report.target == "rust":
+            # The emulation's arrays are workgroup memory, which rust-gpu takes as arguments of the entry point.
+            place_threadgroup_memory(program, report.target)
     if report.may_use_part(*WAVE_WORDS):
         lower_partitioned_wave_operations(program, report.target)
         lower_wave_rotations(program, report.target)
