@@ -15,8 +15,8 @@ through the elements with a loop, whose index is uniform, and a statement that w
         }
     #endif
 
-:mod:`.opengl_nonuniform_elements` does the same for textures and images. An array without a size, and an element that
-is used as a whole, keep their marked indices.
+:mod:`.opengl_nonuniform_elements` does the same for textures and images. The loop over an array of structured buffers
+that has no size ends at ``buffers.length()``. An element that is used as a whole keeps its marked index.
 """
 
 from __future__ import annotations
@@ -63,9 +63,16 @@ class _MarkedBlockArrays(_BlockArrays):
         size = getattr(getattr(declared, "size", None), "value", None)
         if size is None:
             size = getattr(declared, "size", None)
-        if not isinstance(size, int) or isinstance(size, bool) or size < 2:
+        if not isinstance(size, int) or isinstance(size, bool):
+            # GLSL has unsized arrays of blocks in Vulkan programs only.
+            if access.array_expr.name in self.buffer_blocks:
+                return None
+        elif size < 2:
             return None
         return super().element(access)
+
+    def unsized(self, array):
+        return array
 
     def replace_read(self, node, field, key, child):
         try:
@@ -131,7 +138,7 @@ def _branches(index, native, candidate, size, chosen):
         ),
         A.ForNode(
             A.VariableNode(candidate, A.PrimitiveType("int"), _literal(0)),
-            compared(candidate, "<", _literal(size)),
+            compared(candidate, "<", _count(size)),
             A.UnaryOpNode("++", A.IdentifierNode(candidate), is_postfix=True),
             A.BlockNode(
                 [
@@ -143,6 +150,13 @@ def _branches(index, native, candidate, size, chosen):
             ),
         ),
     ]
+
+
+def _count(size):
+    """The number of elements, ``size`` or the length of the array with this name."""
+    if isinstance(size, int):
+        return _literal(size)
+    return A.FunctionCallNode(A.MemberAccessNode(A.IdentifierNode(size), "length"), [])
 
 
 def _converted(node):

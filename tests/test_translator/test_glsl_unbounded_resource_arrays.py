@@ -126,9 +126,9 @@ def test_a_bounded_index_still_sizes_the_array(tmp_path):
             "declare the array with a size (",
         ),
         (
-            "StructuredBuffer<vec4> tex[] @binding(0);",
-            "tex[i][0]",
-            "declare the array with a size (",
+            "StructuredBuffer<vec4> tex[] @binding(0); StructuredBuffer<vec4> base @binding(1);",
+            "tex[i][0] + base[0]",
+            "higher binding than base",
         ),
     ],
     ids=["texture-above", "two-arrays", "buffers"],

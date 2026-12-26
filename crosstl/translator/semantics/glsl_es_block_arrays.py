@@ -179,10 +179,14 @@ class _BlockArrays(ConstantIndexWalker):
             return None
         size = getattr(declared.size, "value", declared.size)
         if not isinstance(size, int) or isinstance(size, bool):
-            self.refuse(array, "is an array of blocks without a size")
+            size = self.unsized(array)
         if self.is_constant_index(access.index_expr):
             return None
         return array, size, uniform or held, storage
+
+    def unsized(self, array):
+        """The number of elements of the ``array`` that the program declares without one."""
+        self.refuse(array, "is an array of blocks without a size")
 
     def base(self, expr):
         """The nodes from the innermost access in ``expr``, a run-time element of a block array, out to ``expr``."""
