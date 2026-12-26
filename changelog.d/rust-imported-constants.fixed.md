@@ -1,0 +1,1 @@
+Rust input reads `use core::f32::consts;`, alone and in a group, so `consts::PI` is its value. A `const` in a function hides an imported constant with its name to the end of its block; the imported value was written before. `i32::MIN` is an `int` in every target, where GLSL output wrote a 64-bit literal that needs `GL_ARB_gpu_shader_int64`.

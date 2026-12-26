@@ -111,8 +111,8 @@ class RustDeclarationMixin:
             self.register_grouped_use_aliases(path, items)
             return
 
-        self.register_imported_constants(path)
         alias = getattr(use_stmt, "alias", None)
+        self.register_imported_constants(path, alias)
         if not alias or not path or "*" in path or "{" in path:
             return
 
@@ -129,11 +129,13 @@ class RustDeclarationMixin:
         for item in items:
             alias = item.get("alias")
             item_path = item.get("path")
-            self.register_imported_constants(f"{base_path}::{item_path}")
+            # ``a::b::{self}`` names ``a::b``.
+            path = f"{base_path}::{item_path}".removesuffix("::self")
+            self.register_imported_constants(path, alias)
             if not alias or not item_path or "*" in item_path or "{" in item_path:
                 continue
 
-            self.register_import_alias(alias, f"{base_path}::{item_path}")
+            self.register_import_alias(alias, path)
 
     def register_import_alias(self, alias, path):
         if self.is_imported_type_path(path):
@@ -578,6 +580,9 @@ class RustDeclarationMixin:
         declarator = self.format_typed_declarator(node.vtype, node.name)
         self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
+        if self.local_aliasing_enabled():
+            # To the end of its block it hides an imported constant with its name.
+            self.current_name_alias_scope()[node.name] = node.name
         return f"{indent_str}const {declarator} = {value};\n"
 
     def generate_static_statement(self, node, indent):

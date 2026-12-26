@@ -2,7 +2,7 @@
 
 ``f32::MAX`` is an associated constant of the type, ``core::f32::MAX`` the older constant of the module with its name,
 and ``core::f32::consts::PI`` a constant of its ``consts`` module; ``std`` spells the same paths. A ``use`` may name a
-constant (``use core::f32::consts::PI;``), rename it, name the module, or import all of it
+constant (``use core::f32::consts::PI;``), rename it, name the module (``use core::f32::consts;``), or import all of it
 (``use core::f32::consts::*;``), where a constant of the program with that name is the one meant (The Rust Reference,
 "Name resolution").
 
@@ -22,6 +22,7 @@ _PATH = re.compile(
     r"^(?:(?:core|std|libm|spirv_std::num_traits)::)?(?:primitive::)?"
     r"(?P<type>[iuf](?:8|16|32|64|size))::(?P<consts>consts::)?(?P<name>[A-Z][A-Z0-9_]*)$"
 )
+_MODULE = re.compile(r"^(?:core|std)::f(?:32|64)::consts$")
 _GLOB = re.compile(r"^(?:core|std)::(?P<type>f32|f64)::consts::\*$")
 _CONSTS = {
     "PI": math.pi,
@@ -101,6 +102,9 @@ def _integer(type_name, name):
     if width == 64:
         # The magnitude alone does not fit.
         return "(-9223372036854775807l - 1l)"
+    if width == 32:
+        # Nor does this one: ``2147483648`` is a 64-bit literal.
+        return "(-2147483647 - 1)"
     return f"(-{2 ** (width - 1)})"
 
 
@@ -125,9 +129,12 @@ def _constant(path):
 class RustCoreConstantMixin:
     """Members of ``RustToCrossGLConverter`` for the constants of ``core`` (module docstring)."""
 
-    def register_imported_constants(self, path):
-        """Remember the constants that ``use core::f32::consts::PI`` or ``::*`` brings into scope."""
+    def register_imported_constants(self, path, alias=None):
+        """Remember what ``use core::f32::consts::PI``, ``::*`` or the module itself brings into scope."""
         path = str(path)
+        if _MODULE.match(path):
+            self.imported_module_aliases[alias or "consts"] = path
+            return
         match = _GLOB.match(path)
         if match is None:
             if _constant(path) is not None:
@@ -155,5 +162,7 @@ class RustCoreConstantMixin:
             value
         )
         if path is None or self.lookup_direct_value_type(value) is not None:
+            return None
+        if any(value in scope for scope in self.name_alias_scopes):
             return None
         return _constant(path)
