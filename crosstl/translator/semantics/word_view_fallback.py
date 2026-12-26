@@ -11,12 +11,15 @@ some of them as the number of a buffer and an offset in the structure and refuse
 The two forms bind a buffer of 8- or 16-bit elements differently. The generators' own form holds each element in a
 32-bit slot, as in programs without such pointers. In the second form the buffer holds the bytes of the source
 program's buffer, since a pointer to another type reads them together.
+
+:func:`needs_word_views` finds the programs whose first form is always refused, to write only the second.
 """
 
 from __future__ import annotations
 
 import re
 
+from .. import ast as A
 from ..codegen.ast_text_leaks import GeneratedAstTextError
 from ..codegen.directx_pointer_alias_errors import DirectXResourcePointerAliasError
 from ..codegen.directx_values import (
@@ -43,12 +46,16 @@ from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.resource_aggregates import ResourceAggregateError
 from ..codegen.spirv_refusals import SpirvLoweringRefused
 from ..codegen.spirv_values import UnsupportedSPIRVFeatureError
+from .builtin_input_reads import stage_entries
+from .hub_types import call_name, element_type_node
 from .memory_pointers import WORD_VIEWS
+from .scoped_walk import ScopedWalker, parameter_type, program_stages
 from .structured_layouts import StructuredLayoutUnsupportedError
 
 __all__ = [
     "generate_or_view_words",
     "import_or_view_words",
+    "needs_word_views",
     "request_word_views",
 ]
 
@@ -83,6 +90,7 @@ _SPIRV_POINTER_FEATURES = frozenset(
 )
 _SPIRV_POINTER_REFUSAL = re.compile(
     r"requires a storage buffer argument for parameter|^Unknown variable nullptr$"
+    r"|requires void\* storage buffer type for argument"
     r"|^Unknown type [^,]*\*, using|^Unsupported LHS type in assignment: PointerAccessNode"
     r"|^cannot point SPIR-V pointer \S+ into another resource"
     r"|^Pointer-bearing aggregate member|^runtime-array aggregate values cannot be loaded"
@@ -93,6 +101,77 @@ _POINTER_CONSTRUCTS = ("generic pointer:", "comparison of buffer pointer")
 def request_word_views(program):
     """Ask :func:`.memory_pointers.lower_memory_pointers` to write the reinterpreted pointers of ``program``."""
     program.annotations[WORD_VIEWS] = True
+
+
+class _UntypedArguments(ScopedWalker):
+    """Finds the calls that pass a pointer to a value of some type where the function takes a ``void*``."""
+
+    def __init__(self, program):
+        super().__init__(program)
+        self.untyped = {}
+        for function in _functions(program):
+            places = {
+                index
+                for index, parameter in enumerate(function.parameters or [])
+                if _points_to_void(parameter_type(parameter))
+            }
+            if places and function.body is not None:
+                self.untyped.setdefault(function.name, set()).update(places)
+        self.callers = {}
+        self.current = None
+
+    def run(self, function, stage):
+        self.current = function.name
+        super().run(function, stage)
+
+    def visit(self, node):
+        if not isinstance(node, A.FunctionCallNode):
+            return
+        name = call_name(node)
+        callers = self.callers.setdefault(name, [set(), False])
+        callers[0].add(self.current)
+        for index, argument in enumerate(node.arguments or []):
+            if index in self.untyped.get(name, ()):
+                passed = self.scope.node_type(argument)
+                if passed is not None and element_type_node(passed) is not None:
+                    callers[1] |= not _points_to_void(passed)
+
+
+def _functions(program):
+    for function in getattr(program, "functions", None) or []:
+        if isinstance(function, A.FunctionNode):
+            yield function
+    for stage in program_stages(program):
+        for function in getattr(stage, "local_functions", None) or []:
+            if isinstance(function, A.FunctionNode):
+                yield function
+
+
+def _points_to_void(type_node):
+    pointee = element_type_node(type_node)
+    return getattr(pointee, "name", None) == "void"
+
+
+def needs_word_views(program, target) -> bool:
+    """Whether the HLSL or GLSL generator is sure to refuse ``program``: an entry point's call loses a pointer's type."""
+    if target not in ("directx", "opengl") or not isinstance(program, A.ShaderNode):
+        return False
+    calls = _UntypedArguments(program)
+    if not calls.untyped:
+        return False
+    calls.run_program()
+    entries = {entry[1].name for entry in stage_entries(program) if entry[1]}
+    pending = [name for name, (_, untyped) in calls.callers.items() if untyped]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in entries:
+            return True
+        pending.extend(calls.callers.get(name, (set(),))[0])
+    return False
 
 
 def _refuses_a_pointer(error):

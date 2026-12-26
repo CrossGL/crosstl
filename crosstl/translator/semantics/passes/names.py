@@ -53,12 +53,17 @@ from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
 from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
-from ..subgroup_matrices import SUBGROUP_MATRIX_NODES, lower_subgroup_matrices
+from ..subgroup_matrices import (
+    SUBGROUP_MATRIX_NODES,
+    follow_matrix_pointers,
+    lower_subgroup_matrices,
+)
 from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..template_assertions import resolve_template_assertions
 from ..text_literals import write_character_literals, write_text_arguments
 from ..tuple_fields import refuse_tuple_fields
+from ..typed_template_calls import instantiate_typed_calls
 from ..unread_pointer_members import keep_places_of_unread_pointers
 from ..unsized_parameters import resolve_unsized_parameters
 from ..untyped_declarations import type_untyped_declarations
@@ -127,6 +132,8 @@ def run(program, report, entry_point=None) -> None:
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
     assign_matrix_lists(program)
+    if report.may_use(SUBGROUP_MATRIX_NODES):
+        follow_matrix_pointers(program, report.target)
     lower_lane_matrices(program, report.target)
     if report.may_use(SUBGROUP_MATRIX_NODES):
         lower_subgroup_matrices(program, report.target)
@@ -160,6 +167,12 @@ def run(program, report, entry_point=None) -> None:
         resolve_external_functions(program, report.target, entry_point)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
+    instantiate_typed_calls(
+        program,
+        report.source,
+        report.target,
+        uses_types=report.may_use_part("half", "f16", "float16", "double", "f64"),
+    )
     resolve_unsized_parameters(program, report.target)
     rename_overloaded_functions(program, report.target)
     lower_void_casts(program, report.target)

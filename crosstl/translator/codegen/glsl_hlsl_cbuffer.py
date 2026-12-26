@@ -833,7 +833,9 @@ class GLSLHlslConstantBuffers:
             ]
             if width == 1:
                 return parts[0]
-            prefix = {"float16": "", "int8": "i", "int16": "i"}.get(scalar, "u")
+            prefix = {"float16": "", "bfloat16": "", "int8": "i", "int16": "i"}.get(
+                scalar, "u"
+            )
             return f"{prefix}vec{width}({', '.join(parts)})"
         component = (location.byte % CBUFFER_REGISTER_SIZE) // WORD_SIZE
         if (
@@ -917,6 +919,9 @@ def glsl_value_from_word_part(scalar, word, shift):
     """The 8- or 16-bit value that starts at bit ``shift`` of ``word``, as the 32-bit type GLSL output gives it."""
     if scalar == "float16":
         return f"unpackHalf2x16({word}).{'y' if shift else 'x'}"
+    if scalar == "bfloat16":
+        bits = f"{word} & 0xffff0000u" if shift else f"{word} << 16u"
+        return f"uintBitsToFloat({bits})"
     if scalar.startswith("int"):
         word = f"int({word})"
     return f"bitfieldExtract({word}, {shift}, {scalar.lstrip('uint')})"

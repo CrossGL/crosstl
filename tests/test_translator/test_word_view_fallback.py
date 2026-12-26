@@ -5,15 +5,11 @@ import importlib
 import pytest
 
 import crosstl
+from crosstl.translator.ast import ShaderNode
+from crosstl.translator.codegen.directx_values import DirectXContextualConversionError
+from crosstl.translator.semantics.memory_pointers import WORD_VIEWS
 from crosstl.translator.semantics.word_view_fallback import generate_or_view_words
 
-NARROWED = """#include <cuda_fp16.h>
-__global__ void narrow(double *in, __half *out, int *words) {
-    out[0] = __half(in[0]);
-    float *floats = reinterpret_cast<float *>(words);
-    floats[1] = 2.0f;
-}
-"""
 CHOSEN = """
 kernel void walk(global float *a, global float *b, global float *out, int n) {
     global float *p = n > 3 ? a : b;
@@ -51,7 +47,37 @@ def test_a_refused_pointer_is_translated_again(translations, tmp_path):
     assert len(translations) == 2
 
 
-def test_a_refused_half_is_not_translated_again(translations, tmp_path):
-    with pytest.raises(ValueError, match="double-to-half conversion"):
-        _translate(tmp_path, NARROWED, ".cu")
-    assert len(translations) == 1
+def test_a_refused_half_is_not_translated_again():
+    def generate(_program):
+        raise DirectXContextualConversionError(
+            "no form", source_type="double", target_type="half", reason="half-shadowed"
+        )
+
+    program = ShaderNode("k", None)
+    program.annotations[WORD_VIEWS] = False
+    with pytest.raises(DirectXContextualConversionError):
+        generate_or_view_words(program, generate, lambda: pytest.fail("imported"))
+
+
+UNTYPED = """
+__device__ bool aligned(const void* p) { return (reinterpret_cast<uintptr_t>(p) & 15) == 0; }
+__device__ bool both(const float* a, const void* b) { return aligned(a) && aligned(b); }
+extern "C" __global__ void k(const float* in, float* out) {
+  int i = threadIdx.x;
+  if (CONDITION) out[i] = in[i];
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+@pytest.mark.parametrize(
+    "condition, words",
+    [("aligned(in)", True), ("both(in, out)", True), ("i > 2", False)],
+)
+def test_a_pointer_passed_without_its_type_takes_words_at_once(
+    translations, tmp_path, target, condition, words
+):
+    path = tmp_path / "k.cu"
+    path.write_text(UNTYPED.replace("CONDITION", condition))
+    crosstl.translate(str(path), backend=target, format_output=False)
+    assert [tree.annotations.get(WORD_VIEWS) for tree in translations] == [words]
