@@ -43,6 +43,13 @@ from .support import (
     MetalWideVectorLoweringError,
 )
 
+_SCALAR_ZEROS = {
+    "bool": "false",
+    **dict.fromkeys(("float", "float16", "bfloat16"), "0.0"),
+    **dict.fromkeys(("int8", "int16", "int", "int64"), "0"),
+    **dict.fromkeys(("uint8", "uint16", "uint", "uint64"), "0u"),
+}
+
 
 class MetalStatementMixin:
     """Members of ``MetalToCrossGLConverter``: loops, conditionals, switch, assignments, compound assignments, initializers and lambda expressions."""
@@ -217,6 +224,7 @@ class MetalStatementMixin:
                 value = self.evaluate_value_template_constant_expression(
                     self.substitute_local_integral_constant_text(rendered),
                     constants={
+                        **self.visible_global_integral_constant_bindings(),
                         **self.scoped_enumerator_constants,
                         "true": 1,
                         "false": 0,
@@ -998,6 +1006,9 @@ class MetalStatementMixin:
             return f"{mapped_type}{{{', '.join(elements)}}}"
         if mapped_type and positional_elements and not named_elements:
             return f"{mapped_type}({', '.join(elements)})"
+        if mapped_type in _SCALAR_ZEROS and not elements:
+            # `T{}` keeps its type where nothing else gives it, as in `max(T{}, x)`.
+            return f"{mapped_type}({_SCALAR_ZEROS[mapped_type]})"
         return "{" + ", ".join(elements) + "}"
 
     def generate_designated_initializer(

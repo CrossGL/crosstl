@@ -29,7 +29,11 @@ from ..MetalLexer import MetalLexer
 from ..MetalParser import MetalParser
 from ..node_table import NodeTable
 from ..preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
-from ..scoped_enumerators import scoped_enumerator_values
+from ..scoped_enumerators import (
+    all_enumerator_values,
+    scoped_enumerator_values,
+    unscoped_enumerator_values,
+)
 from ..scoped_member_types import refuse_undeclared_scoped_member_type
 from .support import (
     MetalScalarAliasResolutionError,
@@ -172,8 +176,12 @@ class MetalDeclarationMixin:
         ``static constant constexpr const uint8_t simd_size = 32``), so retain
         those exact values.  A program-scope ``constant uint n = 4;`` cannot
         change either, and an integral constant initialized with a constant
-        expression is one itself (C++14 [expr.const]/2.7.1).
+        expression is one itself (C++14 [expr.const]/2.7.1). So is one of an
+        enumeration type, once the values of the enumerators are known.
         """
+        enumerations = {
+            getattr(enum, "name", None) for enum in getattr(ast, "enums", None) or ()
+        }
         self.global_integral_constant_bindings = {}
         candidates = []
         for entry in getattr(ast, "global_variables", []) or getattr(
@@ -194,8 +202,9 @@ class MetalDeclarationMixin:
             if (
                 not name
                 or not qualifiers & {"constexpr", "constant"}
-                or not self.is_integral_constexpr_type(
-                    getattr(declaration, "vtype", None)
+                or not (
+                    self.is_integral_constexpr_type(getattr(declaration, "vtype", None))
+                    or getattr(declaration, "vtype", None) in enumerations
                 )
             ):
                 continue
@@ -215,8 +224,17 @@ class MetalDeclarationMixin:
             )
 
         values = {}
-        for _declaration, initializer, name, qualified_name in candidates:
-            value = evaluate_literal_int_expression(initializer, values)
+        truth = {"true": 1, "false": 0}
+        enumerators = None
+        for declaration, initializer, name, qualified_name in sorted(
+            candidates, key=lambda item: item[0].vtype in enumerations
+        ):
+            if enumerators is None or declaration.vtype in enumerations:
+                # An enumerator may be given by an integral constant, and the other way around.
+                enumerators = all_enumerator_values(ast, values)
+            value = evaluate_literal_int_expression(
+                initializer, {**enumerators, **values, **truth}
+            )
             if not isinstance(value, int) or isinstance(value, bool):
                 continue
             identities = []
@@ -226,7 +244,10 @@ class MetalDeclarationMixin:
                 identities.append(name)
             for identity in dict.fromkeys(identities):
                 values[identity] = value
-        self.global_integral_constant_bindings = values
+        self.global_integral_constant_bindings = {
+            **unscoped_enumerator_values(getattr(ast, "enums", None), values),
+            **values,
+        }
         self.scoped_enumerator_constants = scoped_enumerator_values(
             getattr(ast, "enums", None), values
         )
