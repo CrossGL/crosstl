@@ -1,0 +1,1 @@
+- GLSL: a program whose unsized array of buffers has no known length is refused for that reason, no longer for a pointer in another function.

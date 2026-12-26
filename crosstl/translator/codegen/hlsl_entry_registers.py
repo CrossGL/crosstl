@@ -121,7 +121,11 @@ class HlslEntryResources:
         _read_names(getattr(function, "body", None), set(), names)
         parameters = {parameter.name for parameter in function.parameters or []}
         if function in self.entries:
-            declared = self.codegen.hlsl_promoted_entry_resource_parameter_names
+            # A value the host passes, ``constant uint4& sizes``, is a member of a constant buffer of its own.
+            declared = {
+                **self.codegen.hlsl_promoted_entry_constant_members,
+                **self.codegen.hlsl_promoted_entry_resource_parameter_names,
+            }
             return (names - parameters) | {
                 declared.get(id(parameter), parameter.name)
                 for parameter in function.parameters or []

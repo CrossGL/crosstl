@@ -1,0 +1,1 @@
+- HLSL: threadgroup arrays of bytes take 16 bits per element, not 32, in kernels that would exceed the 32 KiB of groupshared memory that Direct3D allows (PyTorch's radix sort).
