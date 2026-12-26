@@ -50,6 +50,7 @@ from .translator.semantics.subgroup_matrices import keep_native_matrices
 from .translator.semantics.word_view_fallback import (
     generate_or_view_words,
     import_or_view_words,
+    needs_word_views,
     request_word_views,
 )
 from .translator.semantics.written_stage_inputs import copy_written_uniform_arguments
@@ -480,7 +481,7 @@ def _target_program(
             imported_only=True,
         ).program,
     )
-    if word_views:
+    if word_views or needs_word_views(program, normalized_backend):
         request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
     keep_native_matrices(program, requested_backend)

@@ -4,6 +4,7 @@ The host passes them at their C offsets: a ``float3`` takes 12 bytes at an align
 its members, and a ``bool`` is one byte. std140, the default of a constant block, moves all three.
 """
 
+import re
 import struct
 
 import pytest
@@ -66,6 +67,23 @@ def translate(tmp_path, source, target, suffix=".cu"):
     path = tmp_path / f"k{suffix}"
     path.write_text(source)
     return crosstl.translate(str(path), backend=target, format_output=False)
+
+
+def test_small_floats_share_a_word(tmp_path):
+    source = """__global__ void k(float* o, int n, __nv_bfloat16 v, __half h, float s) {
+    o[0] = __bfloat162float(v) * s + __half2float(h) + n;
+}"""
+    raw = struct.pack(
+        "<iHHfI", 5, 0x4040, 0x3800, 2.0, 0
+    )  # 3.0 as bfloat16, 0.5 as binary16
+    words = list(struct.unpack("<4I", raw))
+    for target in VALUE_TARGETS:
+        stored = kernel_values(
+            tmp_path, source, target, [("f", [0]), ("I", words)], 1, suffix=".cu"
+        )
+        assert list(stored[0]) == [11.5]
+    code = re.sub(r"\s+", " ", translate(tmp_path, source, "metal"))
+    assert "{ int n; bfloat v; half h; float s; };" in code
 
 
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])

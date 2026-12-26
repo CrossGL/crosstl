@@ -20222,6 +20222,7 @@ def test_hlsl_resolves_call_after_bfloat_payload_types_remain_distinct():
 def test_hlsl_distinct_bfloat_payload_overload_reaches_project_artifact(tmp_path):
     from crosstl.project import translate_project
 
+    # Nothing says which overload an integer takes, so ``select(1)`` is refused.
     source = """
     shader AmbiguousMappedOverloads {
         float16 select(float16 value) {
@@ -20242,16 +20243,25 @@ def test_hlsl_distinct_bfloat_payload_overload_reaches_project_artifact(tmp_path
 
     payload = translate_project(tmp_path, targets=["directx"]).to_json()
 
+    assert payload["summary"]["diagnosticsByCode"] == {
+        "project.translate.overloaded-call-ambiguous": 1
+    }
+
+    source_path.write_text(
+        source.replace("select(1)", "select(bfloat16_t(1))"), encoding="utf-8"
+    )
+    payload = translate_project(tmp_path, targets=["directx"]).to_json()
+
     assert payload["summary"]["translatedCount"] == 1
     assert payload["summary"]["failedCount"] == 0
     assert payload["diagnostics"] == []
     artifact = payload["artifacts"][0]
     generated = (tmp_path / artifact["path"]).read_text(encoding="utf-8")
     assert "float16_t select_fn(float16_t value)" in generated
-    assert "uint select_fn(uint value)" in generated
+    assert "uint select_2(uint value)" in generated
     assert (
-        "return __crossgl_round_half1(__crossgl_bfloat16_to_float(uint(select_fn(1))));"
-        in generated
+        "return __crossgl_round_half1(__crossgl_bfloat16_to_float("
+        "uint(select_2(__crossgl_bfloat16_from_int(int(1))))));" in generated
     )
 
 

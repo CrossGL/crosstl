@@ -36,6 +36,11 @@ from .array_utils import (
 )
 from .directx_values import DirectXMappedOverloadError
 from .enum_utils import sanitize_type_name
+from .generic_call_results import (
+    generic_call_result_type_name,
+    generic_calls_read_by,
+)
+from .generic_function_utils import generic_function_call_key
 from .hlsl_expression_type_scope import expression_scoped_type_query
 from .hlsl_host_workgroup_size import hlsl_entry_local_size
 from .hlsl_program_functions import HlslProgramFunctions
@@ -763,6 +768,13 @@ class DirectXEntryFunctionMixin:
                 expression.arguments,
                 call_node=expression,
             )
+            if generic_calls_read_by(self, expression):
+                # ``T f<T>(T x)`` returns what the instance the call selects returns.
+                result = generic_call_result_type_name(
+                    self, expression, generic_function_call_key
+                )
+                if result is not None:
+                    return result
             if resolved is not None:
                 return self.type_name_string(getattr(resolved, "return_type", None))
         return self.expression_result_type(expression)

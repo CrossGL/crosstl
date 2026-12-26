@@ -14,7 +14,6 @@ import crosstl
 from crosstl.translator.codegen.wgsl_vector_initializers import (
     WGSLVectorInitializerError,
 )
-from crosstl.translator.semantics.half import HalfFloatUnsupportedError
 
 PROGRAM = textwrap.dedent("""
     shader Probe {
@@ -92,9 +91,7 @@ def test_too_many_values_are_refused_as_for_a_float_vector(tmp_path):
         translate(tmp_path, "half2 v = {x, 1.0, 2.0}; values[i] = v.x;", "wgsl")
 
 
-def test_a_double_value_is_refused(tmp_path):
-    # Rounding to float first can give another half than rounding once.
-    with pytest.raises(HalfFloatUnsupportedError, match="a double converted to half"):
-        translate(
-            tmp_path, "half2 v = {double(x), 1.0}; values[i] = float(v.x);", "vulkan"
-        )
+def test_a_double_value_is_rounded_once(tmp_path):
+    # Rounding to float first can give another half than rounding once: test_double_narrowing.py checks the values.
+    body = "half2 v = {double(x) * double(x), 1.0}; values[i] = float(v.x);"
+    assert "significand" in translate(tmp_path, body, "vulkan")

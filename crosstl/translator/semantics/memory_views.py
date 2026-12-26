@@ -24,7 +24,7 @@ from typing import NamedTuple
 
 from .. import ast as A
 from ..codegen.union_layout import union_alignment, union_size
-from .bfloat16 import _type_of as bfloat16_type
+from .bfloat16 import bfloat16_type
 from .half_matrices import matrix_shape
 from .hub_types import type_from_node
 from .memory_places import INDEX, MEMBER, VIEW, Buffer, Scaled, literal_int
