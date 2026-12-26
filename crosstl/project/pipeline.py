@@ -22750,15 +22750,15 @@ def _project_template_materialization_for_artifact(
     all_source_instantiations = preprocessor._find_project_template_instantiations(
         preprocessed
     )
-    source_instantiations = (
-        all_source_instantiations
-        if entry_point is None
-        else [
-            instantiation
-            for instantiation in all_source_instantiations
-            if instantiation.host_name == entry_point
-        ]
-    )
+    source_instantiations = [
+        instantiation
+        for instantiation in all_source_instantiations
+        if instantiation.host_name == entry_point
+    ]
+    if not source_instantiations:
+        # The whole source, or an entry that is not an instantiation: every one of them stays.
+        entry_point = None
+        source_instantiations = all_source_instantiations
     # A concrete functor is materialized below or, in a source without function templates, when the unit is parsed.
     # Diagnose any residue after specialization, not before it has run.
     unsupported_type_records = unresolved_type_records
@@ -23880,8 +23880,12 @@ def materialize_metal_source_for_target(
     include_paths: Sequence[str] = (),
     defines: Mapping[str, str] | None = None,
     source_options: Mapping[str, Any] | None = None,
+    entry_point: str | None = None,
 ) -> ProjectTemplateMaterializedSource | None:
-    """Materialize reachable Metal specializations for a direct translation."""
+    """Materialize reachable Metal specializations for a direct translation.
+
+    ``entry_point`` leaves out what only other kernels need, which a file of hundreds of instantiations is mostly.
+    """
 
     normalized_target = normalize_backend_name(target) or target.strip().lower()
     if normalized_target in {"cgl", "crossgl", "metal"}:
@@ -23913,6 +23917,7 @@ def materialize_metal_source_for_target(
         include_paths=tuple(include_paths),
         source_options=options,
         source=source,
+        entry_point=entry_point,
         fail_closed=True,
     )
     if materialized is not None and materialized.blocked:

@@ -12,6 +12,7 @@ from ..bfloat16_values import lower_bfloat16_values
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
+from ..buffer_identity import ask_host_about_buffers
 from ..comma_statements import split_comma_statements
 from ..composed_functions import lower_composed_functions
 from ..declaration_scopes import separate_local_names
@@ -97,6 +98,7 @@ def run(program, report, entry_point=None) -> None:
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
     repeat_scalar_stores(program, report.target)
+    ask_host_about_buffers(program, report.target)
     lower_aggregate_equality(program, report.target)
     lower_vector_logic(program, report.target)
     lower_vector_selections(program, report.target, report.source)

@@ -113,6 +113,7 @@ from .external_functions import declare_external_functions
 from .free_operator_names import OPERATOR_HELPER_PREFIX
 from .function_arguments import bind_function_arguments
 from .function_constants import import_function_constant_defaults
+from .helper_bindings import drop_helper_buffer_indices
 from .intersection_import import MetalIntersectionImport
 from .library_structs import declare_referenced_library_structs
 from .mesh_import import MetalMeshImport
@@ -492,6 +493,7 @@ class MetalToCrossGLConverter(
         declare_referenced_library_structs(ast, parse_metal_structs)
         pass_longer_arrays(ast)
         lower_array_pointers(ast)
+        drop_helper_buffer_indices(ast)
         mark_const_cast_written_buffers(ast)
         import_function_constant_defaults(ast)
         self.read_textures_are_sampled = reads_texture_levels(ast)
