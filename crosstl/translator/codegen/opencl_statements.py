@@ -12,6 +12,7 @@ from dataclasses import replace
 
 from .. import ast as A
 from ..semantics.hub_types import type_from_name
+from ..semantics.rewrite import is_pure
 from .opencl_aggregates import RESULT
 from .opencl_expressions import Symbol, call_name
 from .opencl_memory import ADDRESS_SPACES, WORKGROUP_QUALIFIERS
@@ -22,6 +23,8 @@ from .opencl_types import convert_type, declaration, spell
 __all__ = ["OpenCLStatementMixin", "strip_parentheses"]
 
 _INDENT = "    "
+# The longest array that an initializer copies element by element.
+_COPIED_ELEMENTS = 256
 
 
 def strip_parentheses(text: str) -> str:
@@ -174,6 +177,12 @@ class OpenCLStatementMixin:
             elements = list(node.elements or [])
         elif isinstance(node, A.FunctionCallNode) and call_name(node).endswith("]"):
             elements = list(node.arguments or [])
+        elif isinstance(t.size, int) and t.size <= _COPIED_ELEMENTS and is_pure(node):
+            # C copies an array by its elements only.
+            elements = [
+                A.ArrayAccessNode(node, A.LiteralNode(index, A.PrimitiveType("int")))
+                for index in range(t.size)
+            ]
         else:
             refuse(
                 "declaration: an array is initialized from an array value, which C cannot copy"

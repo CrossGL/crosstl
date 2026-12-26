@@ -26,7 +26,7 @@ from .rewrite import child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker
 from .structured_layouts import declared_layout
 
-__all__ = ["TARGETS", "index_memory_dereferences"]
+__all__ = ["TARGETS", "index_buffer_dereferences", "index_memory_dereferences"]
 
 TARGETS = frozenset(
     {"directx", "hlsl", "opengl", "glsl", "rust", "slang", "spirv", "vulkan", "wgsl"}
@@ -170,6 +170,27 @@ class _Dereferences(ScopedWalker):
         if _is_memory(self.scope.node_type(pointer)):
             return pointer, None
         return None
+
+
+class _BufferDereferences(_Dereferences):
+    """The dereferences of the buffers in ``names`` alone."""
+
+    def __init__(self, program, names):
+        super().__init__(program)
+        self.names = names
+
+    def _place(self, pointer):
+        place = super()._place(pointer)
+        if place is None or getattr(place[0], "name", None) not in self.names:
+            return None
+        return place
+
+
+def index_buffer_dereferences(program, names) -> int:
+    """Write the dereferences of the buffers in ``names`` as indexing, on any target; returns how many there were."""
+    walker = _BufferDereferences(program, names)
+    walker.run_program()
+    return walker.count
 
 
 def index_memory_dereferences(program, target) -> int:

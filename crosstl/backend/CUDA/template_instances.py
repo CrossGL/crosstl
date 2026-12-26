@@ -670,19 +670,24 @@ class _Instances:
         """The templates ``name`` with a parameter pack, written for as many elements as a call gives."""
         made = []
         for item in filter(_has_pack, self.templates[name]):
-            count = pack_length(item, given, arguments)
-            if count is None or self.parsed is None:
-                continue
-            key = id(item), count
-            if key not in self.expanded:
-                self.expanded[key] = expanded(item, count, self.parsed)
-                if self.expanded[key] is not None:
-                    self.instances[id(self.expanded[key])] = self.instances.setdefault(
-                        id(item), []
-                    )
-            if self.expanded[key] is not None:
-                made.append(self.expanded[key])
+            for written in self.written_out(item, given, arguments):
+                self.instances.setdefault(
+                    id(written), self.instances.setdefault(id(item), [])
+                )
+                made.append(written)
         return made
+
+    def written_out(self, item, given, arguments):
+        """The template ``item`` alone, or where it has a parameter pack what stands for it in a call, if anything."""
+        if not _has_pack(item):
+            return [item]
+        count = pack_length(item, given, arguments)
+        if count is None or self.parsed is None:
+            return []
+        key = id(item), count
+        if key not in self.expanded:
+            self.expanded[key] = expanded(item, count, self.parsed)
+        return [self.expanded[key]] if self.expanded[key] is not None else []
 
     def specialization(self, name, bound):
         wanted = list(map(self.canonical, bound))

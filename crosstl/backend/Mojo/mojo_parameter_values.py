@@ -39,7 +39,11 @@ from .MojoLexer import MojoLexer
 from .MojoParser import MojoParser
 from .pointer_kernels import split_type_arguments
 
-__all__ = ["instantiate_parameter_values"]
+__all__ = [
+    "bound_parameters",
+    "instantiate_launched_kernels",
+    "instantiate_parameter_values",
+]
 
 _MOST_INSTANCES = 512
 _CALLED = re.compile(r"^([A-Za-z_]\w*)\[(.*)\]$", re.S)
@@ -96,6 +100,23 @@ def _simplified(text):
     return re.sub(r"\s+", " ", text.strip()) if value is None else str(value)
 
 
+def bound_parameters(parameters, arguments):
+    """``{name: text}`` for the compile-time ``arguments`` of a call, defaults included, or ``None``."""
+    values, positional = {}, [item for item in parameters if not item.is_inferred]
+    for argument in arguments:
+        keyword = re.match(r"^([A-Za-z_]\w*)\s*=(?!=)\s*(.*)$", argument, re.S)
+        if keyword:
+            values[keyword[1]] = _simplified(keyword[2])
+        elif positional:
+            values[positional.pop(0).name] = _simplified(argument)
+        else:
+            return None
+    for parameter in parameters:
+        if parameter.name not in values and parameter.default is not None:
+            values[parameter.name] = _simplified(parameter.default)
+    return values
+
+
 class _Instances:
     def __init__(self, program, refuse):
         self.refuse = refuse
@@ -107,26 +128,10 @@ class _Instances:
         self.names = {getattr(node, "name", None) for node in program.functions}
         self.made, self.pending, self.replacing = {}, [], {}
 
-    def bound(self, parameters, arguments):
-        """``{name: text}`` for the compile-time ``arguments`` of a call, defaults included, or ``None``."""
-        values, positional = {}, [item for item in parameters if not item.is_inferred]
-        for argument in arguments:
-            keyword = re.match(r"^([A-Za-z_]\w*)\s*=(?!=)\s*(.*)$", argument, re.S)
-            if keyword:
-                values[keyword[1]] = _simplified(keyword[2])
-            elif positional:
-                values[positional.pop(0).name] = _simplified(argument)
-            else:
-                return None
-        for parameter in parameters:
-            if parameter.name not in values and parameter.default is not None:
-                values[parameter.name] = _simplified(parameter.default)
-        return values
-
     def instance(self, name, arguments):
         """The name of the function ``name`` for the compile-time ``arguments``, or ``None`` to leave the call."""
         function, parameters = self.functions[name]
-        values = self.bound(parameters, arguments)
+        values = bound_parameters(parameters, arguments)
         if not values:
             return None
         key = (name, tuple(sorted(values.items())))
@@ -300,6 +305,59 @@ class _Substitution:
             return None
         left, right = (compile_time_integer(side, {}) for side in sides)
         return None if left is None or right is None else compare(left, right)
+
+
+def _nodes(root):
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend(reversed(node))
+        elif hasattr(node, "__dict__"):
+            yield node
+            pending.extend(
+                value for name, value in vars(node).items() if name != "parent"
+            )
+
+
+def instantiate_launched_kernels(program, launches, refuse) -> None:
+    """Write the kernel of ``ctx.enqueue_function[blur[3], blur[3]](...)`` as ``blur_3``, which the launch names.
+
+    ``launches`` holds the names of the methods that launch a kernel.
+    """
+    instances = _Instances(program, refuse)
+    if not instances.functions:
+        return
+    for function in list(program.functions):
+        if not isinstance(function, FunctionNode):
+            continue
+        aliases = {}
+        for node in _nodes(function.body or []):
+            if _is_compile_time(node) and isinstance(node.name, str):
+                text = _text(node.initial_value)
+                if text is not None:
+                    aliases[node.name] = f"({_replaced(text, aliases)})"
+            callee = getattr(node, "callee", None)
+            if (
+                type(callee).__name__ != "ArrayAccessNode"
+                or getattr(callee.array, "member", None) not in launches
+            ):
+                continue
+            index = callee.index
+            parts = index.elements if type(index).__name__ == "TupleNode" else [index]
+            launched = []
+            for part in parts:
+                name, arguments = instances.called(CallNode(part, []))
+                made = None
+                if name in instances.functions:
+                    texts = [_replaced(text, aliases) for text in arguments]
+                    made = instances.instance(name, texts)
+                launched.append(VariableNode("", made) if made else part)
+            if type(index).__name__ == "TupleNode":
+                index.elements = launched
+            else:
+                callee.index = launched[0]
+    program.functions.extend(instances.pending)
 
 
 def instantiate_parameter_values(program, refuse) -> None:
