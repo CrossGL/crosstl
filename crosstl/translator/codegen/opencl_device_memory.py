@@ -47,7 +47,11 @@ def opencl_device_memory_call(gen, name, arguments):
             f"(*(__global {volatile}{spell(t)}*)({address}) = {values[0]})",
             CLType("void"),
         )
-    if t.value.bits != 32:
+    if t.value.bits not in (32, 64) or (t.value.bits == 64 and t.is_float):
         refuse(f"function: {verb} of a {spell(t)} value has no OpenCL C atomic")
     pointer = f"(volatile __global {spell(t)}*)({address})"
-    return f"{_ATOMICS[verb]}({', '.join([pointer, *values])})", t
+    function = _ATOMICS[verb]
+    if t.value.bits == 64:
+        # cl_khr_int64_base_atomics and cl_khr_int64_extended_atomics
+        function = function.replace("atomic_", "atom_")
+    return f"{function}({', '.join([pointer, *values])})", t

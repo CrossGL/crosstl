@@ -94,6 +94,12 @@ class MojoMathHelperMixin:
                 "    if k < 0.0:\n"
                 "        return SIMD[DType.float32, 4](0.0, 0.0, 0.0, 0.0)\n"
                 "    return i * eta - n * (eta * ndoti + sqrt(k))\n\n"
+                "def refract(i: SIMD[DType.float32, 2], n: SIMD[DType.float32, 2], eta: Float32) -> SIMD[DType.float32, 2]:\n"
+                "    var ndoti = dot_product(n, i)\n"
+                "    var k = 1.0 - eta * eta * (1.0 - ndoti * ndoti)\n"
+                "    if k < 0.0:\n"
+                "        return SIMD[DType.float32, 2](0.0, 0.0)\n"
+                "    return i * eta - n * (eta * ndoti + sqrt(k))\n\n"
             )
         if helper_name == "step":
             return (

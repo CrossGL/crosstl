@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import re
 
+from .rust_gpu_common_functions import vector_select
 from .rust_gpu_double_words import DOUBLE_WORDS
 
 __all__ = [
@@ -288,7 +289,7 @@ def _select_call(shapes, values):
         return f"{{ {prefix} if __c {{ __t }} else {{ __f }} }}"
     if condition[1] != size or scalar not in _GLAM_PREFIX:
         return None
-    return f"{{ {prefix} {_glam(scalar, size)}::select(__c, __t, __f) }}"
+    return f"{{ {prefix} {vector_select(scalar, size, '__c', '__t', '__f')} }}"
 
 
 def _sincos_call(shapes, values):

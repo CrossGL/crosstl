@@ -11,7 +11,8 @@ from a function name alone:
 
 - the 64-bit integer overloads of the common, integer and vector relational functions, which glslang declares
   under GL_ARB_gpu_shader_int64 only from GLSL 4.50 (the 64-bit types themselves exist from GLSL 4.00);
-- ``textureOffset`` on a ``sampler2DArrayShadow``, which glslang declares from GLSL 4.30.
+- ``textureOffset`` on a ``sampler2DArrayShadow``, which glslang declares from GLSL 4.30 and GLSL ES has only
+  through GL_EXT_texture_shadow_lod.
 """
 
 from __future__ import annotations
@@ -75,7 +76,11 @@ INT64_BUILTIN_OVERLOADS = GLSLRequirement(
     "a 64-bit integer overload of a built-in function", 450, None
 )
 SHADOW_ARRAY_TEXTURE_OFFSET = GLSLRequirement(
-    "textureOffset on a sampler2DArrayShadow", 430, _ANY_ES
+    "textureOffset on a sampler2DArrayShadow",
+    430,
+    None,
+    (),
+    ("GL_EXT_texture_shadow_lod",),
 )
 
 _INT64_TYPES = r"(?:u?int64_t|[iu]64vec[234])"

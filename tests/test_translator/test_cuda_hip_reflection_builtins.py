@@ -252,20 +252,12 @@ def test_half2_operands_get_helpers(tmp_path, backend):
     ("statements", "call"),
     [
         (
-            "ivec2 a = ivec2(1, -1); ivec2 b = ivec2(0, 1); ivec2 r = reflect(a, b);",
-            "reflect(",
-        ),
-        (
             "vec3 a = vec3(1.0); vec2 b = vec2(1.0); vec3 r = reflect(a, b);",
             "reflect(",
         ),
         (
             "vec3 a = vec3(1.0); vec3 b = vec3(1.0); vec3 r = refract(a, b, vec3(0.5));",
             "refract(",
-        ),
-        (
-            "ivec3 a = ivec3(1); vec3 r = faceforward(a, a, a);",
-            "faceforward(",
         ),
         ("vec3 a = vec3(1.0); vec3 r = reflect(a);", "reflect takes 2 arguments"),
     ],
@@ -279,6 +271,19 @@ def test_uncovered_operands_are_refused(tmp_path, backend, label, statements, ca
     assert refused.value.code == f"project.translate.{backend}-lowering-unsupported"
     assert refused.value.target == backend
     assert f"{label} cannot lower 1 construct: {call}" in str(refused.value)
+
+
+@pytest.mark.parametrize(("backend", "label"), [("cuda", "CUDA"), ("hip", "HIP")])
+def test_integer_vectors_become_floats(tmp_path, backend, label):
+    """GLSL's implicit conversion of ``ivec3`` to ``vec3`` applies to the operands of these functions."""
+    statements = (
+        "ivec3 a = ivec3(1); vec3 r = faceforward(a, a, a); vec3 q = reflect(a, r);"
+    )
+    code = translate(tmp_path, backend, REFUSED_KERNEL.format(statements=statements))
+
+    converted = "make_float3(a.x, a.y, a.z)"
+    assert f"cgl_float3_faceforward({converted}, {converted}, {converted})" in code
+    assert f"cgl_float3_reflect({converted}, r)" in code
 
 
 def _compile(tmp_path, tool, args, code, suffix):

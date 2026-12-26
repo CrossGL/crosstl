@@ -14,6 +14,7 @@ from .wgsl_entry_resources import (
 )
 from .wgsl_helper_samplers import textures_without_sampler
 from .wgsl_stage_io import is_system_semantic_key
+from .wgsl_variable_initializers import becomes_constant
 
 
 class WGSLBindingMixin:
@@ -331,6 +332,8 @@ class WGSLBindingMixin:
         for node in cbuffers:
             yield node
         for node in global_variables:
+            if becomes_constant(node):
+                continue
             yield node
             for info in self.resource_paths_for_type(self.declared_resource_type(node)):
                 yield info["member"]
