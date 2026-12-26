@@ -1414,12 +1414,28 @@ static inline int32_t crosstl_directx_native_loader_compile_hlsl(
             L"-Ges",
             L"-O3",
         };
+        // A constant without a default is read from a macro of its own; the
+        // generated #error guard names it when the host sets no value.
+        std::vector<std::wstring> definition_names;
+        definition_names.reserve(artifact->specializations.size());
+        for (const CrossTLDirectXNativeLoaderSpecialization &specialization :
+             artifact->specializations) {
+            std::string marker =
+                "CrossGL DirectX specialization constant id " +
+                std::to_string(specialization.id) + " has no default;";
+            bool required =
+                compilation_source.find(marker) != std::string::npos;
+            definition_names.push_back(
+                (required ? std::wstring(L"CROSSGL_SPECIALIZE_")
+                          : std::wstring()) +
+                specialization.name);
+        }
         std::vector<DxcDefine> definitions;
         definitions.reserve(artifact->specializations.size());
         for (const CrossTLDirectXNativeLoaderSpecialization &specialization :
              artifact->specializations) {
             DxcDefine definition = {};
-            definition.Name = specialization.name.c_str();
+            definition.Name = definition_names[definitions.size()].c_str();
             definition.Value = specialization.value.c_str();
             definitions.push_back(definition);
         }

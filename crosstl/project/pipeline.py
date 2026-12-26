@@ -136,6 +136,7 @@ from crosstl.project.directx_toolchain import (
     dxc_library_command_tool,
     dxc_long_path_command,
     dxc_profile_for_source,
+    dxc_specialization_check_arguments,
     hlsl_requires_native_16bit_types,
 )
 from crosstl.project.dispatch_contracts import (
@@ -27015,27 +27016,6 @@ def _resolved_project_specialization_constants(
                     )
                 )
                 record["status"] = "invalid-default"
-        elif not deferred:
-            diagnostics.append(
-                _specialization_diagnostic(
-                    declaration,
-                    unit,
-                    target,
-                    variant,
-                    code="project.translate.specialization-value-required",
-                    message=(
-                        f"Target {target} cannot defer required specialization "
-                        f"constant '{declaration.name}' (id {declaration.constant_id}); "
-                        "configure a concrete value by source name or numeric id."
-                    ),
-                    details={
-                        "name": declaration.name,
-                        "id": declaration.constant_id,
-                        "sourceType": declaration.source_type,
-                    },
-                )
-            )
-            record["status"] = "missing-required"
         elif declaration.has_default:
             record["status"] = "defaulted"
             record["valueProvenance"] = {
@@ -27043,10 +27023,14 @@ def _resolved_project_specialization_constants(
                 "path": f"{unit.relative_path}:{declaration.location.line}",
             }
         else:
+            # Every target has a form for a value that only the host knows: a macro in HLSL, an override in WGSL,
+            # a parameter or a module variable elsewhere.
+            record["deferred"] = True
             record["status"] = "required"
             record["valueProvenance"] = {"kind": "runtime-override-required"}
         records.append(record)
 
+    deferred = deferred or any(record["deferred"] for record in records)
     status = "deferred" if deferred else "concrete"
     if any(diagnostic.severity == "error" for diagnostic in diagnostics):
         status = "failed"
@@ -27060,6 +27044,8 @@ def _resolved_project_specialization_constants(
         "concreteCount": sum("concreteValue" in record for record in records),
         "source": "shared-crossgl-specialization",
     }
+    if target not in DEFERRED_SPECIALIZATION_TARGETS and metadata["concreteCount"]:
+        metadata["mode"] = "concrete-crossgl-variant"
     if any(record.get("frozen") for record in records):
         metadata["mode"] = "concrete-crossgl-variant"
         if status != "failed" and not any(record["deferred"] for record in records):
@@ -59051,6 +59037,7 @@ def _directx_dxc_smoke_commands(
     compiler_arguments = (
         *dxc_compiler_arguments_for_source(source),
         *dxc_host_workgroup_size_check_arguments(source),
+        *dxc_specialization_check_arguments(source),
     )
     entry_profiles = _directx_dxc_entry_profiles(artifact_path, artifact=artifact)
     if entry_profiles is None:
