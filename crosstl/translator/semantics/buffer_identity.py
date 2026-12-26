@@ -32,6 +32,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..codegen.stage_utils import function_stage_name
 from .compute_entry_values import _global_names, _unique
+from .helper_null_buffers import answer_helpers, unmoved
 from .host_threadgroup_memory import _free_ids
 from .hub_types import call_name, iter_functions
 from .rewrite import child_slot_list, get_child, set_child
@@ -66,18 +67,31 @@ def ask_host_about_buffers(program, target) -> int:
         return 0
     stages = getattr(program, "stages", None) or {}
     entries = {id(getattr(stage, "entry_point", None)) for stage in stages.values()}
-    rewrites = 0
-    for function in list(iter_functions(program)):
+    functions = list(iter_functions(program))
+    kernels = {}
+    for function in functions:
         if function.body is None or not (
             id(function) in entries or function_stage_name(function) == "compute"
         ):
             continue
         buffers = _buffer_arguments(program, function)
+        kernels[id(function)] = buffers, _HostConstants(program, function)
+    rewrites = answer_helpers(functions, kernels, _asks_for_null, _answer)
+    for function in functions:
+        buffers, constants = kernels.get(id(function), (None, None))
         if buffers:
-            constants = _HostConstants(program, function)
             constants.bound = _tested_by_helpers(program, function, buffers)
             rewrites += _rewrite(function.body, buffers, constants)
     return rewrites
+
+
+def _asks_for_null(function, name):
+    return any(True for _ in _questions(function.body, {name}))
+
+
+def _answer(function, name, answer):
+    """Read the parameter ``answer`` of ``function`` where it asks whether its parameter ``name`` is null."""
+    return _rewrite(function.body, {name}, _Answered(answer))
 
 
 def _tested_by_helpers(program, function, buffers):
@@ -119,15 +133,20 @@ def _buffer_arguments(program, function):
             names.add(parameter.name)
         else:
             names.discard(parameter.name)
-    for node in function.body.walk():
-        # A pointer that moves, or another variable of the name, is not the argument.
-        if isinstance(node, A.VariableNode):
-            names.discard(node.name)
-        elif isinstance(node, A.AssignmentNode):
-            names.discard(getattr(node.target, "name", None))
-        elif isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--", "&"):
-            names.discard(getattr(node.operand, "name", None))
-    return names
+    # A pointer that moves, or another variable of the name, is not the argument.
+    return unmoved(function, names)
+
+
+class _Answered:
+    """The answer that a helper has as its parameter ``name``."""
+
+    bound = frozenset()
+
+    def __init__(self, name):
+        self.name = name
+
+    def read(self, _left, _right):
+        return A.IdentifierNode(self.name)
 
 
 class _HostConstants:

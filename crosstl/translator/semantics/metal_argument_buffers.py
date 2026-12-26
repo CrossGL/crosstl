@@ -40,6 +40,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .argument_buffer_data import ArgumentBufferData
+from .argument_buffer_offsets import index_argument_buffers
 from .argument_buffer_places import ArgumentStructs, Place, extent
 from .argument_buffer_uses import FunctionRewriter
 from .compute_entry_values import _is_compute_entry
@@ -447,6 +448,7 @@ def legalize_metal_argument_buffers(program, target) -> int:
         return 0
     count = 0
     if target in TARGETS:
+        index_argument_buffers(program)
         count = _Flattener(program, target).run()
         drop_unused_pointer_structs(program)
     _drop_member_marks(program, target)
