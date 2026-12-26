@@ -126,6 +126,34 @@ kernel void rows(device float* out [[buffer(0)]], device const float* input [[bu
 template [[host_name("rows_half2")]] kernel void rows<half2>(device float*, device const float*, uint);
 """
 
+# The type of the third argument deduces nothing: it is a member of an instance.
+MEMBER_ARGUMENTS = """
+namespace c { namespace m {
+template <typename T> struct Sums {};
+template <> struct Sums<float> {
+  using type = ::metal::atomic<float>;
+  static void add(device type* s, uint i, float v) { atomic_fetch_add_explicit(s + i, v, memory_order_relaxed); }
+};
+template <> struct Sums<int> {
+  using type = ::metal::atomic<int>;
+  static void add(device type* s, uint i, int v) { atomic_fetch_add_explicit(s + i, v, memory_order_relaxed); }
+};
+template <> struct Sums<short> {
+  using type = ::metal::atomic<int>;
+  static void add(device type* s, uint i, short v) { atomic_fetch_add_explicit(s + i, int(v), memory_order_relaxed); }
+};
+template <typename T> using sums_t = typename Sums<T>::type;
+} }
+using namespace c::m;
+template <typename T, typename I>
+void tally(device const T* input, device const I* order, device sums_t<T>* sums, uint i) { Sums<T>::add(sums, i, input[i]); }
+template <typename T, typename I>
+kernel void count(device sums_t<T>* out [[buffer(0)]],
+                  device const T* input [[buffer(1)]], device const I* order [[buffer(2)]],
+                  uint i [[thread_position_in_grid]]) { tally(input, order, out, i); Sums<T>::add(out, i, input[i]); }
+template [[host_name("count_short")]] kernel void count<short, uint>(device sums_t<short>*, device const short*, device const uint*, uint);
+"""
+
 VALUES = [4.0, 0.0, 2.0, 3.0]
 PROGRAMS = {
     "sum": (ACCUMULATORS % "Sum<float, LOAD_VALUE>", [6.0, 3.0, 6.0, 8.0]),
@@ -178,3 +206,11 @@ def test_unsigned_extents_have_a_value_unless_they_wrap(expression, value):
         if getattr(node, "name", None) == "a"
     ]
     assert [evaluate_literal_int_expression(size) for size in sizes] == [value]
+
+
+@pytest.mark.parametrize("target", (*TARGETS, "metal"))
+def test_a_member_type_deduces_nothing(tmp_path, target):
+    path = tmp_path / "kernel.metal"
+    path.write_text(HEAD + MEMBER_ARGUMENTS)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert target == "vulkan" or "tally_short_uint" in code

@@ -1039,7 +1039,7 @@ class MetalPreprocessor(
                 self, call, (buffer_view, local_view, field_types), context
             )
             undeduced_positions = undeduced_argument_positions(
-                self, potential_candidates, call
+                self, potential_candidates, call, code
             )
             if any(
                 argument_type is None and position not in undeduced_positions
