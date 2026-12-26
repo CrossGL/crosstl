@@ -48,6 +48,7 @@ __all__ = [
 _MOST_INSTANCES = 512
 _CALLED = re.compile(r"^([A-Za-z_]\w*)\[(.*)\]$", re.S)
 _WORD = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
+_STRING = re.compile(r"\"[^\"\\]*\"|'[^'\\]*'")
 _COMPARISONS = {
     "==": operator.eq,
     "!=": operator.ne,
@@ -278,6 +279,10 @@ class _Substitution:
                 return FunctionCallNode(value, arguments)
             return VectorConstructorNode(value, arguments)
         self.fields(node)
+        if type(node).__name__ == "TernaryOpNode":
+            decided = self.decided(node.condition)
+            if decided is not None:
+                return node.true_expr if decided else node.false_expr
         return node
 
     def statements(self, node):
@@ -291,18 +296,31 @@ class _Substitution:
         body = node.if_body if decided else node.else_body
         return body if isinstance(body, list) else [] if body is None else [body]
 
-    @staticmethod
-    def decided(condition):
+    @classmethod
+    def decided(cls, condition):
+        """Whether ``condition`` holds, or ``None`` where that depends on more than numbers, strings and Booleans."""
         if isinstance(condition, VariableNode) and condition.name in {"True", "False"}:
             return condition.name == "True"
-        if condition in ("True", "False"):
-            return condition == "True"
-        compare = _COMPARISONS.get(getattr(condition, "op", None))
-        if compare is None or not hasattr(condition, "left"):
+        if condition in ("True", "False", "true", "false"):
+            return condition.lower() == "true"
+        operation = getattr(condition, "op", None)
+        if operation in ("not", "!") and hasattr(condition, "operand"):
+            decided = cls.decided(condition.operand)
+            return None if decided is None else not decided
+        if not hasattr(condition, "left"):
             return None
+        if operation in ("and", "&&", "or", "||"):
+            sides = cls.decided(condition.left), cls.decided(condition.right)
+            settles = operation in ("or", "||")
+            if sides[0] is settles:
+                return settles
+            return None if None in sides else sides[1]
+        compare = _COMPARISONS.get(operation)
         sides = [_text(condition.left), _text(condition.right)]
-        if None in sides:
+        if compare is None or None in sides:
             return None
+        if all(_STRING.fullmatch(side) for side in sides):
+            return compare(sides[0][1:-1], sides[1][1:-1])
         left, right = (compile_time_integer(side, {}) for side in sides)
         return None if left is None or right is None else compare(left, right)
 

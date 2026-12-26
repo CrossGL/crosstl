@@ -95,6 +95,30 @@ fn kernel(o: UnsafePointer[Float32], p: UnsafePointer[Int32]):
     assert integers == [7, -(2**31), 65535 - 128]
 
 
+@pytest.mark.parametrize("target", TARGETS)
+def test_conditions_on_strings_and_booleans_are_decided(tmp_path, target):
+    source = """
+fn combine[op: StringLiteral, negate: Bool = False](a: Float32, b: Float32) -> Float32:
+    @parameter
+    if op == "sum" and not negate:
+        return a + b
+    elif op == "max" or op == "min":
+        return max(a, b) if op == "max" else min(a, b)
+    else:
+        return -(a + b)
+
+fn kernel(o: UnsafePointer[Float32]):
+    var a = o[0]
+    var b = o[1]
+    o[0] = combine["sum"](a, b)
+    o[1] = combine["max"](a, b)
+    o[2] = combine["min"](a, b)
+    o[3] = combine["sum", True](a, b)
+""" + LAUNCH.format(kernel="kernel")
+    (values,) = _values(tmp_path, source, target, [("f", [2, 5, 0, 0])])
+    assert values == [7, 5, 2, -7]
+
+
 def test_an_index_with_a_call_is_not_evaluated_twice(tmp_path):
     path = tmp_path / "kernel.mojo"
     path.write_text(GRID + """
