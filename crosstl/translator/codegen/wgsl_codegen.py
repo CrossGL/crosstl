@@ -150,6 +150,7 @@ from .wgsl_nan_aware_min_max import (
 )
 from .wgsl_narrow_storage import narrow_storage_word_type
 from .wgsl_parameter_lowering import WGSLParameterLoweringMixin
+from .wgsl_precise_arithmetic import lower_wgsl_precise_arithmetic
 from .wgsl_program_collection import WGSLProgramCollectionMixin
 from .wgsl_program_sections import WGSLProgramSectionMixin
 from .wgsl_projective_textures import divide_projective_coordinates
@@ -1028,6 +1029,7 @@ class WGSLCodeGen(
 
     def generate_program(self, ast, target_stage=None):
         refuse_cooperative_matrices(ast, label="WGSL", target="wgsl")
+        ast = lower_wgsl_precise_arithmetic(ast)
         refuse_precise_evaluation(ast, label="WGSL", target="wgsl")
         refuse_rasterizer_ordered_resources(ast)
         ast = lower_union_storage(ast, "wgsl")

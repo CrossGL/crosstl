@@ -1301,7 +1301,10 @@ class DirectXCompileTimeGlobalMixin:
         if is_host_sized_workgroup(execution_config):
             return hlsl_host_numthreads()
         values = compute_local_size(execution_config)
-        self.validate_hlsl_mesh_thread_group_size(shader_type, values)
+        # A size may name a constant of the program.
+        self.validate_hlsl_mesh_thread_group_size(
+            shader_type, [self.hlsl_constant_int_value(value) for value in values]
+        )
         return f"[numthreads({values[0]}, {values[1]}, {values[2]})]\n"
 
     def hlsl_alias_resolved_type_text(self, raw_type):

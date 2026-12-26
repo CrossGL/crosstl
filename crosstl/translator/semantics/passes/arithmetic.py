@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from ..annotate import Annotator
 from ..atomic_volatile_memory import drop_atomic_volatile
+from ..atomics_ahead import run_atomics_ahead
 from ..barriers_in_branches import share_barriers_in_branches
 from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
@@ -28,7 +29,7 @@ from ..lower import Lowerer
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
-from ..overloaded_functions import rename_small_overloads
+from ..overloaded_functions import rename_small_overloads, rename_wide_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
@@ -88,6 +89,7 @@ def run(program, report, entry_point=None) -> None:
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
+    rename_wide_overloads(program, report.target)
     lower_wide_switches(program, report.target)
     legalize_wide_integers(program, report.target)
     lower_webgl_bit_functions(program, report.target)
@@ -99,5 +101,7 @@ def run(program, report, entry_point=None) -> None:
     wrap_nested_arrays(program, report.target)
     if report.may_use_part("volatile"):
         drop_atomic_volatile(program, report.target)
+    if report.may_use_part("atomic"):
+        run_atomics_ahead(program, report.target)
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)

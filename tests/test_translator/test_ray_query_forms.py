@@ -122,6 +122,13 @@ def test_corners_of_the_hit_triangle(tmp_path):
     assert "OpRayQueryGetIntersectionTriangleVertexPositionsKHR" in code
     slang = _translate(tmp_path, POSITIONS, "slang")
     assert "p = q.CommittedGetIntersectionTriangleVertexPositions();" in slang
-    with pytest.raises(ValueError, match="do not return the corners") as refused:
-        _translate(tmp_path, POSITIONS, "directx")
+    hlsl = _translate(tmp_path, POSITIONS, "directx")
+    assert "p[1] = q.CommittedTriangleObjectPositions().p1;" in hlsl
+
+
+def test_corners_stored_at_an_index_with_effects_are_refused_in_hlsl(tmp_path):
+    source = POSITIONS.replace("(q, true, p);", "(q, true, all[k++]);")
+    source = source.replace("vec3 p[3];", "vec3 p[3], all[2][3]; int k = 0;")
+    with pytest.raises(ValueError, match="not as an array") as refused:
+        _translate(tmp_path, source, "directx")
     assert refused.value.code == "project.translate.directx-ray-query-unsupported"

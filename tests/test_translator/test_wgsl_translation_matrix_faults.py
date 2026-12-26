@@ -145,7 +145,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     assert "fn cgl_f32_from_bits(bits: u32) -> f32" in output
     assert "var n: f32 = cgl_f32_from_bits(bitcast<u32>(2143289344u));" in output
     assert "var inf: f32 = cgl_f32_from_bits(bitcast<u32>(2139095040u));" in output
-    assert "var one: f32 = bitcast<f32>(1065353216u);" in output
+    assert "var one: f32 = 0x1p+0f;" in output
 
 
 @pytest.mark.parametrize(

@@ -23,7 +23,7 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import HipRefusal
-from ..semantics.constant_array_arguments import constant_array_parameters
+from ..semantics.constant_table_arguments import constant_array_parameters
 from ..semantics.declared_types import declared_type_names
 from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (

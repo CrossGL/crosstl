@@ -76,6 +76,9 @@ def write_bool_number_conversions(program, target) -> int:
         if target in _INTEGER_ORDERINGS:
             walker.paired = _ARITHMETIC | _RELATIONAL
             walker.converts_mixed = True
+        if target == "slang":
+            # slangc compares two ``bool`` values with ``OpULessThan``, which SPIR-V defines for integers only.
+            walker.paired = _ARITHMETIC | _RELATIONAL
     else:
         return 0
     walker.run_program()

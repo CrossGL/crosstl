@@ -290,7 +290,11 @@ def test_shared_floats_with_atomics_are_words_that_a_loop_exchanges(tmp_path):
             "",
             "conditionally",
         ),
-        ("do { } while (atomicCompSwap(g, 0u, 1u) != 0u);", "", "do-while"),
+        (
+            "do { if (b.head == 1u) { continue; } } while (atomicCompSwap(g, 0u, 1u) != 0u);",
+            "",
+            "do-while",
+        ),
         (
             "atomicAdd(g, 1u); bump(g);",
             "void bump(inout uint v) { v = v + 1u; }",

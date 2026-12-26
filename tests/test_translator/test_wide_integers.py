@@ -10,7 +10,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.wide_integers import WideIntegerUnsupportedError
 from tests.conformance.runtimes import provision
 from tools.coverage import execution, lowering
 
@@ -264,23 +263,16 @@ def test_the_library_functions_that_take_them(tmp_path, target):
 
 
 @pytest.mark.parametrize(
-    ("body", "message"),
-    (
-        ("ulong x = 1; uint y = uint(x++);", "the value of '\\+\\+'"),
-        ("ulong x = in[0]; uint y = uint(x = 3);", None),
-    ),
+    "body",
+    ("ulong x = 1; uint y = uint(x++);", "ulong x = in[0]; uint y = uint(x = 3);"),
 )
-def test_values_of_steps_are_refused_or_written(tmp_path, body, message):
+def test_values_of_steps_are_written(tmp_path, body):
     source = (
         "#include <metal_stdlib>\nusing namespace metal;\n"
         "kernel void k(device uint* out [[buffer(0)]], device const ulong* in [[buffer(1)]]) "
         f"{{ {body} out[0] = y; }}\n"
     )
-    if message is None:
-        assert "vec2<u32>" in _translate(tmp_path, source)
-        return
-    with pytest.raises(WideIntegerUnsupportedError, match=message):
-        _translate(tmp_path, source)
+    assert "vec2<u32>" in _translate(tmp_path, source)
 
 
 @pytest.mark.parametrize("target", ("vulkan", "slang"))

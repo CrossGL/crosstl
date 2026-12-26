@@ -6,6 +6,7 @@ from .array_utils import (
     evaluate_literal_int_expression,
     split_array_type_suffix,
 )
+from .binding_ranges import BindingRanges
 from .push_constant_blocks import (
     slang_push_constant_cbuffer,
     slang_push_constant_declaration,
@@ -462,34 +463,11 @@ class SlangResourceBindingsMixin:
     def next_available_slang_resource_register(
         self, register_prefix, space, count, preferred=None
     ):
-        ranges = self.slang_used_resource_registers.get((register_prefix, space), [])
-        candidates = []
-        if preferred is not None:
-            candidates.append(preferred)
-        candidates.append(
-            self.slang_resource_register_cursors.get((register_prefix, space), 0)
-        )
-
-        for candidate in candidates:
-            binding = candidate
-            while True:
-                end = None if count is None else binding + max(count, 1) - 1
-                conflict_end = None
-                for used_start, used_end, _used_name in ranges:
-                    if not self.slang_resource_register_ranges_overlap(
-                        binding, end, used_start, used_end
-                    ):
-                        continue
-                    if used_end is None:
-                        return None
-                    conflict_end = (
-                        used_end
-                        if conflict_end is None
-                        else max(conflict_end, used_end)
-                    )
-                if conflict_end is None:
-                    return binding
-                binding = conflict_end + 1
+        namespace = (register_prefix, space)
+        if preferred is None:
+            preferred = self.slang_resource_register_cursors.get(namespace, 0)
+        ranges = self.slang_used_resource_registers.get(namespace)
+        return preferred if ranges is None else ranges.first_free(preferred, count)
 
     def assigned_slang_source_sampler_register(self, node, space_key):
         assignment = self.slang_source_sampler_register_assignments.get(id(node))
@@ -513,37 +491,10 @@ class SlangResourceBindingsMixin:
             space += 1
 
     def next_available_slang_vk_binding(self, descriptor_set, count, preferred=None):
-        count = 1
-        ranges = self.slang_used_vk_bindings.get(descriptor_set, [])
-        candidates = []
-        if preferred is not None:
-            candidates.append(preferred)
-        candidates.append(self.slang_vk_binding_cursors.get(descriptor_set, 0))
-
-        for candidate in candidates:
-            binding = candidate
-            while True:
-                end = None if count is None else binding + max(count, 1) - 1
-                conflict_end = None
-                for used_start, used_end, _used_name in ranges:
-                    if not self.slang_resource_register_ranges_overlap(
-                        binding, end, used_start, used_end
-                    ):
-                        continue
-                    if used_end is None:
-                        break
-                    conflict_end = (
-                        used_end
-                        if conflict_end is None
-                        else max(conflict_end, used_end)
-                    )
-                else:
-                    if conflict_end is None:
-                        return binding
-                    binding = conflict_end + 1
-                    continue
-                break
-        return None
+        if preferred is None:
+            preferred = self.slang_vk_binding_cursors.get(descriptor_set, 0)
+        ranges = self.slang_used_vk_bindings.get(descriptor_set)
+        return preferred if ranges is None else ranges.first_free(preferred, 1)
 
     def advance_slang_resource_register(self, register_prefix, space, start, count):
         count = 1 if count is None else max(count, 1)
@@ -564,12 +515,10 @@ class SlangResourceBindingsMixin:
     ):
         end = None if count is None else start + max(count, 1) - 1
         namespace = (register_prefix, space)
-        ranges = self.slang_used_resource_registers.setdefault(namespace, [])
-        for used_start, used_end, used_name in ranges:
-            if not self.slang_resource_register_ranges_overlap(
-                start, end, used_start, used_end
-            ):
-                continue
+        ranges = self.slang_used_resource_registers.setdefault(
+            namespace, BindingRanges()
+        )
+        for used_start, used_end, used_name in ranges.overlapping(start, end):
             if used_start == start and used_end == end and used_name == name:
                 return
             if not self.slang_entry_bindings.resources.meet(name, used_name):
@@ -585,12 +534,8 @@ class SlangResourceBindingsMixin:
     def reserve_slang_vk_binding_range(self, descriptor_set, start, count, name):
         count = 1
         end = start + count - 1
-        ranges = self.slang_used_vk_bindings.setdefault(descriptor_set, [])
-        for used_start, used_end, used_name in ranges:
-            if not self.slang_resource_register_ranges_overlap(
-                start, end, used_start, used_end
-            ):
-                continue
+        ranges = self.slang_used_vk_bindings.setdefault(descriptor_set, BindingRanges())
+        for used_start, used_end, used_name in ranges.overlapping(start, end):
             if used_start == start and used_end == end and used_name == name:
                 return
             if not self.slang_entry_bindings.resources.meet(name, used_name):
@@ -611,11 +556,6 @@ class SlangResourceBindingsMixin:
         else:
             label = f"bindings {start}-{end}"
         return f"{label}, set {descriptor_set}"
-
-    def slang_resource_register_ranges_overlap(self, start, end, used_start, used_end):
-        end_value = float("inf") if end is None else end
-        used_end_value = float("inf") if used_end is None else used_end
-        return start <= used_end_value and used_start <= end_value
 
     def slang_resource_range_label(self, register_prefix, start, end, space=0):
         if end is None:

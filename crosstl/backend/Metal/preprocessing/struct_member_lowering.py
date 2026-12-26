@@ -22,8 +22,9 @@ from ..leading_functor_temporaries import name_leading_functor_temporaries
 from ..member_operators import name_member_operators, return_nothing_when_discarded
 from ..pending_receiver_structs import pending_receiver_struct_names
 from ..qualified_member_types import resolve_qualified_struct_member_types
+from ..receiver_names import rename_receiver_homonyms
 from ..static_member_constants import resolve_retained_static_member_owners
-from ..subscript_operators import name_subscript_operators
+from ..subscript_operators import drop_lowered_operators, name_subscript_operators
 from .conversion_operator_templates import expand_conversion_operator_templates
 from .support import (
     MetalStatelessGlobalElisionError,
@@ -152,7 +153,9 @@ class MetalStructMemberLoweringMixin:
         if split_code != code:
             # Every receiver of a declarator list now has its own declaration.
             return self._lower_struct_member_functions_impl(split_code)
-        named_code = name_member_operators(self, code, structs)
+        named_code = rename_receiver_homonyms(self, code, structs)
+        if named_code == code:
+            named_code = name_member_operators(self, code, structs)
         if named_code == code:
             named_code = return_nothing_when_discarded(self, code, structs)
         if named_code != code:
@@ -406,6 +409,7 @@ class MetalStructMemberLoweringMixin:
             )
         )
         free_functions.extend(instantiated_template_functions.values())
+        free_functions = drop_lowered_operators(free_functions, code)
 
         rewritten = self._apply_text_replacements(code, replacements)
         if free_functions:
