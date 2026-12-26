@@ -56,6 +56,7 @@ __all__ = [
     "CallResultTypes",
     "collect_call_result_types",
     "infer_call_result_type",
+    "is_library_name",
     "metal_library_function_names",
 ]
 
@@ -107,7 +108,7 @@ def metal_library_function_names() -> frozenset[str]:
     return frozenset(names)
 
 
-def _is_library_name(name: str) -> bool:
+def is_library_name(name: str) -> bool:
     return name in metal_library_function_names() or name.startswith(_LIBRARY_PREFIXES)
 
 
@@ -265,7 +266,7 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         if None not in return_types
         and len(set(return_types)) == 1
         and (
-            not _is_library_name(name)
+            not is_library_name(name)
             # `simd_scan_float` instantiates a template of the source.
             or name in preprocessor._materialized_function_names
         )
@@ -280,7 +281,7 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
     sole_templates = {
         name: template
         for name, template in dependent_templates.items()
-        if len(declared[name]) == 1 and not _is_library_name(name)
+        if len(declared[name]) == 1 and not is_library_name(name)
     }
     if not (names or library_names or first_argument_names or sole_templates):
         return CallResultTypes(types={}, namespaces=_namespace_names(namespace_spans))
@@ -445,7 +446,7 @@ def _first_argument_type(
     if "<" in expr[:open_paren]:
         return None
     arguments = preprocessor._split_top_level_commas(expr[open_paren + 1 : -1])
-    if _is_library_name(name):
+    if is_library_name(name):
         # The library's overloads are candidates too, and they agree where every argument has one type.
         return library_call_result_type((), name, arguments, infer_operand)
     inferred = preprocessor._normalize_inferred_expression_type(
