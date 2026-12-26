@@ -1,0 +1,1 @@
+Mesh shaders that set their output counts on several paths and task shaders that launch mesh groups on several paths, from the first invocation alone or not at all, now translate to HLSL and Slang. Task shaders may read `gl_NumWorkGroups` in HLSL and WGSL.
