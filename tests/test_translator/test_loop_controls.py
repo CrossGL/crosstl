@@ -70,7 +70,7 @@ SPELLINGS = {
     ],
     "opengl": [None] * 6,
 }
-SPELLINGS["slang"] = [None, *SPELLINGS["directx"][1:]]
+SPELLINGS["slang"] = SPELLINGS["directx"]
 SPELLINGS["hip"] = SPELLINGS["cuda"]
 
 
