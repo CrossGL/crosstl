@@ -166,11 +166,11 @@ def test_half_operands_compute_in_float(tmp_path):
     assert f"{P.PREFIX}fdim_half_v2" in code
 
 
-def test_double_fdim_has_a_helper(tmp_path):
-    code = _translate(
-        tmp_path, "outp[i] = float(fdim(double(x), double(y)));", "directx"
-    )
-    assert f"{P.PREFIX}fdim_double" in code
+@pytest.mark.parametrize("name", ["fdim", "copysign", "nextafter"])
+def test_functions_of_doubles_have_a_helper(tmp_path, name):
+    body = f"outp[i] = float({name}(double(x), double(y)));"
+    code = _translate(tmp_path, body, "directx")
+    assert f"{P.PREFIX}{name}_double" in code
 
 
 def test_source_environment_constants_are_binary32_operands(tmp_path):
@@ -191,23 +191,10 @@ def test_a_native_function_of_any_operand_needs_no_operand_types():
         P.lower_portable_math(program, "opengl")
 
 
-def test_types_the_generator_owns_keep_its_refusal(tmp_path):
-    # The HLSL generator writes binary32 copysign and refuses the double one with its own diagnostic.
-    with pytest.raises(Exception) as raised:
-        _translate(
-            tmp_path,
-            "outp[i] = float(copysign(double(x), double(y)));",
-            "directx",
-        )
-    assert not isinstance(raised.value, P.PortableMathError)
-    assert "copysign" in str(raised.value)
-
-
 @pytest.mark.parametrize(
     "body, message",
     [
         ("outp[i] = float(nextafter(half(x), half(y)));", "nextafter of 16-bit"),
-        ("iout[i] = ilogb(double(x));", "ilogb of 64-bit"),
         ("outp[i] = sinpi(i);", "floating-point operands"),
     ],
 )

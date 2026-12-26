@@ -811,7 +811,15 @@ class RustDeclarationMixin:
                 stmt.else_body, indent + 1, loop_contexts
             )
             code += f"{indent_str}}}\n"
-        return code + self.generate_match_pattern_bindings(subject, stmt.name, indent)
+        return code + self.generate_let_pattern_bindings(subject, stmt.name, indent)
+
+    def generate_let_pattern_bindings(self, subject, pattern, indent):
+        """The bindings of a ``let``, which may hide locals of the same block that have their names."""
+        self.binding_declares_local = True
+        try:
+            return self.generate_match_pattern_bindings(subject, pattern, indent)
+        finally:
+            self.binding_declares_local = False
 
     def binds_alternatives(self, pattern):
         """Whether ``pattern`` has an or-pattern that binds names, which each alternative reads from its own place."""
@@ -950,9 +958,7 @@ class RustDeclarationMixin:
             loop_contexts,
         )
         if not self.binds_alternatives(stmt.name):
-            return code + self.generate_match_pattern_bindings(
-                subject, stmt.name, indent
-            )
+            return code + self.generate_let_pattern_bindings(subject, stmt.name, indent)
         binding_names = self.collect_pattern_binding_names(stmt.name)
         match_code = self.generate_nested_pattern_match(
             subject,
@@ -1125,7 +1131,10 @@ class RustDeclarationMixin:
             )
             + BLOCK_EXPRESSION_NODE_TYPES,
         ) or self.expression_contains_try(value):
-            code = f"{indent_str}auto {name};\n"
+            result_type = self.infer_value_type(value)
+            if result_type is not None:
+                self.add_value_type(name, result_type)
+            code = f"{indent_str}{self.result_declarator(result_type, name)};\n"
             code += self.generate_expression_result(
                 value,
                 indent,

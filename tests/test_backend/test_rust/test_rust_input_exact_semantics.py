@@ -103,10 +103,10 @@ def test_narrow_integer_arithmetic_wraps_in_its_type(tmp_path):
     let e = s << 3;
     outp[i] = (v * v) as f32 + a as f32 + b as f32 + c as f32 + e as f32;""")
     crossgl, rust = round_trip(source, tmp_path)
-    assert "let a = int8_t((int8_t((v * v)) + 3));" in crossgl
-    assert "let b = uint8_t((~w));" in crossgl
-    assert "let c = int8_t((-v));" in crossgl
-    assert "let e = int16_t((s << 3));" in crossgl
+    assert "int8_t a = int8_t((int8_t((v * v)) + 3));" in crossgl
+    assert "uint8_t b = uint8_t((~w));" in crossgl
+    assert "int8_t c = int8_t((-v));" in crossgl
+    assert "int16_t e = int16_t((s << 3));" in crossgl
     assert "float(int8_t((v * v)))" in crossgl
     assert " as i8)" in rust
 

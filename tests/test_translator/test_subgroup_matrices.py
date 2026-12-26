@@ -5,6 +5,7 @@ Every target but Metal refused these matrices, and so the matrix products of ggm
 
 from __future__ import annotations
 
+import itertools
 import random
 import shutil
 import struct
@@ -15,6 +16,7 @@ import crosstl
 from crosstl.translator.semantics.subgroup_matrices import (
     SubgroupMatrixUnsupportedError,
 )
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_memory_views import _run, _vulkan_runtime
 from tools.coverage import execution, lowering
 
@@ -134,3 +136,39 @@ def test_a_transposed_transfer_at_an_origin_is_refused(tmp_path, target):
     source = KERNEL.replace("ulong2(0, 0)", "ulong2(1, 0)")
     with pytest.raises(SubgroupMatrixUnsupportedError, match="origin"):
         _translate(tmp_path, source, target)
+
+
+# As in PyTorch's Cholesky factorization: the address of what a function returns by reference.
+ELEMENTS = HEADER + """
+template <bool lower>
+inline device float& at(device float* a, uint row, uint column, uint n) {
+    if (lower) { return a[row * n + column]; } else { return a[column * n + row]; }
+}
+[[max_total_threads_per_threadgroup(32)]]
+kernel void multiply(device float* a [[buffer(0)]], constant uint& n [[buffer(1)]]) {
+    simdgroup_float8x8 left, right, product;
+    simdgroup_load(left, &at<true>(a + 1, 0, 8, n), n, 0, false);
+    simdgroup_load(right, &at<false>(a + 1, 0, 8, n), n, 0, true);
+    simdgroup_multiply(product, left, right);
+    simdgroup_store(product, &at<true>(a + 1, 8, 8, n), n);
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_pointer_to_what_a_function_returns(tmp_path, target):
+    n = 16
+    values = [float((7 * i) % 13 - 6) for i in range(n * n + 1)]
+    written, _size = kernel_values(
+        tmp_path, ELEMENTS, target, [("f", values), ("I", [n])], 1
+    )
+
+    def element(row, column):
+        return values[1 + row * n + column]
+
+    expected = list(values)
+    for row, column in itertools.product(range(8), repeat=2):
+        expected[1 + (8 + row) * n + 8 + column] = sum(
+            element(row, 8 + k) * element(8 + column, k) for k in range(8)
+        )
+    assert written == expected

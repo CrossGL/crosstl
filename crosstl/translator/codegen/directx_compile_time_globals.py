@@ -1168,12 +1168,16 @@ class DirectXCompileTimeGlobalMixin:
             member_is_packed(member),
         )
 
-    def generate_hlsl_cbuffer_member_declaration(self, member, packoffset=None):
+    def generate_hlsl_cbuffer_member_declaration(
+        self, member, packoffset=None, storage_type=None
+    ):
+        """``member``'s declaration; ``storage_type`` maps a type that may hold bfloat16, as a buffer does without it."""
+        storage_type = storage_type or self.hlsl_bfloat16_storage_type
         if isinstance(member, ArrayNode):
             element_type = getattr(
                 member, "element_type", getattr(member, "vtype", "float")
             )
-            member_type = self.hlsl_bfloat16_storage_type(
+            member_type = storage_type(
                 element_type,
                 operation=f"cbuffer member '{member.name}'",
                 source_location=getattr(member, "source_location", None),
@@ -1189,7 +1193,7 @@ class DirectXCompileTimeGlobalMixin:
             if (getattr(member, "annotations", {}) or {}).get("directx.half_storage"):
                 member_type = self.hlsl_half_storage.physical_type(source_member_type)
             else:
-                member_type = self.hlsl_bfloat16_storage_type(
+                member_type = storage_type(
                     source_member_type,
                     operation=f"cbuffer member '{member.name}'",
                     source_location=getattr(member, "source_location", None),
@@ -1287,7 +1291,10 @@ class DirectXCompileTimeGlobalMixin:
         if is_host_sized_workgroup(execution_config):
             return hlsl_host_numthreads()
         values = compute_local_size(execution_config)
-        self.validate_hlsl_mesh_thread_group_size(shader_type, values)
+        # A size may name a constant of the program.
+        self.validate_hlsl_mesh_thread_group_size(
+            shader_type, [self.hlsl_constant_int_value(value) for value in values]
+        )
         return f"[numthreads({values[0]}, {values[1]}, {values[2]})]\n"
 
     def hlsl_alias_resolved_type_text(self, raw_type):

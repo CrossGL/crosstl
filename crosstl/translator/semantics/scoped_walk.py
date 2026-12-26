@@ -19,20 +19,43 @@ def program_stages(program):
     return list(stages.values()) if isinstance(stages, dict) else list(stages)
 
 
+def _shared_argument_names(program):
+    """Entry point -> the globals and constant buffers that stand for its arguments, where another's has its name."""
+    owners, users = {}, {}
+    for declaration in [
+        *(getattr(program, "global_variables", None) or []),
+        *(getattr(program, "cbuffers", None) or []),
+    ]:
+        owner = (getattr(declaration, "annotations", None) or {}).get("entry_argument")
+        if not isinstance(owner, str):
+            continue
+        members = getattr(declaration, "members", None)
+        names = {m.name for m in members} if members else {declaration.name}
+        owners.setdefault(owner, []).append((declaration, names))
+        for name in names:
+            users.setdefault(name, set()).add(owner)
+    return {
+        owner: [d for d, names in found if any(len(users[n]) > 1 for n in names)]
+        for owner, found in owners.items()
+    }
+
+
 class ScopedWalker:
     """Visits every node of every function body after its children, tracking declarations in a :class:`TypeScope`.
 
-    Program constants, globals and constant buffers are in scope everywhere; a stage's variables and constant
+    Program constants, globals and constant buffers are in scope everywhere, and in an entry point the ones that stand
+    for its own arguments hide those of other entry points with the same names; a stage's variables and constant
     buffers within the functions of that stage; parameters and block-local declarations as they appear. Subclasses
     override :meth:`visit`. With :attr:`infers_locals` a local declared without a type (``let x = f(y)``) has the
     type its initializer is inferred to have.
     """
 
     infers_locals = False
+    scope_type = TypeScope
 
     def __init__(self, program):
         self.program = program
-        self.scope = TypeScope(program)
+        self.scope = self.scope_type(program)
         for constant in getattr(program, "constants", None) or []:
             # A constant buffer built as a structure has no type of its own here.
             if getattr(constant, "const_type", None) is not None:
@@ -41,10 +64,14 @@ class ScopedWalker:
             # Layout declarations share the list and declare no value.
             if getattr(variable, "name", None) is None:
                 continue
-            self.scope.declare(variable.name, self.declared_type(variable))
-            self.scope.declare_block_members(variable)
+            self._declare_variable(variable)
         for cbuffer in getattr(program, "cbuffers", None) or []:
             self.scope.declare_cbuffer(cbuffer)
+        self._entry_declarations = _shared_argument_names(program)
+
+    def _declare_variable(self, variable):
+        self.scope.declare(variable.name, self.declared_type(variable))
+        self.scope.declare_block_members(variable)
 
     def declared_type(self, declaration):
         """The type a parameter or a variable is declared with; a subclass may read more from the declaration."""
@@ -67,12 +94,16 @@ class ScopedWalker:
             return
         scope = self.scope
         scope.push()
+        for declaration in self._entry_declarations.get(function.name, ()):
+            if isinstance(declaration, A.VariableNode):
+                self._declare_variable(declaration)
+            else:
+                scope.declare_cbuffer(declaration)
         if stage is not None:
             for variable in getattr(stage, "local_variables", None) or []:
                 if getattr(variable, "name", None) is None:
                     continue
-                scope.declare(variable.name, self.declared_type(variable))
-                scope.declare_block_members(variable)
+                self._declare_variable(variable)
             for cbuffer in getattr(stage, "local_cbuffers", None) or []:
                 scope.declare_cbuffer(cbuffer)
         scope.push()

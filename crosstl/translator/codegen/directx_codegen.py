@@ -97,7 +97,7 @@ from .directx_pointer_arguments import DirectXPointerArgumentMixin
 from .directx_pointer_assignments import DirectXPointerAssignmentMixin
 from .directx_pointer_parameters import DirectXPointerParameterMixin
 from .directx_pointer_storage_views import DirectXPointerStorageViewMixin
-from .directx_pointer_variants import DirectXPointerVariantMixin
+from .directx_pointer_variants import TASK_STAGES, DirectXPointerVariantMixin
 from .directx_precise_helpers import DirectXPreciseHelperMixin
 from .directx_private_word_views import DirectXPrivateWordViewMixin
 from .directx_program_options import DirectXProgramOptionMixin
@@ -4752,6 +4752,8 @@ class HLSLCodeGen(
                 if name and param_type:
                     self.current_identifier_aliases[builtin_name] = name
                     self.local_variable_types[name] = param_type
+        elif effective_shader_type in TASK_STAGES:
+            self.name_hlsl_task_workgroup_count()
         elif effective_shader_type == "compute":
             params_str = self.bind_hlsl_compute_builtin_parameters(
                 func, execution_config, param_names, params_str

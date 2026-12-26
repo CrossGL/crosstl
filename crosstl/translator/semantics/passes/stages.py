@@ -7,7 +7,6 @@ from ..aliased_references import point_aliased_references
 from ..atomic_counters import lower_atomic_counters
 from ..barriers_in_branches import share_barriers_in_branches
 from ..blend_sources import place_blend_sources
-from ..buffer_identity import ask_host_for_buffer_identity
 from ..builtin_definitions import define_builtin_functions
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
@@ -38,6 +37,7 @@ from ..glsl_mesh_stages import raise_glsl_mesh_stages
 from ..group_arrays import join_group_arrays
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
 from ..hlsl_tess_factors import fit_tess_factors_to_domain
+from ..hlsl_triangle_corners import write_hlsl_triangle_corners
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
 from ..host_threadgroup_memory import declare_host_threadgroup_memory
 from ..inout_sample_masks import separate_inout_sample_masks
@@ -68,6 +68,8 @@ from ..ray_queries import adapt_ray_queries
 from ..resource_shadows import rename_workgroup_shadows
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
+from ..single_mesh_dispatch import join_mesh_dispatches
+from ..single_mesh_output_counts import join_mesh_output_counts
 from ..slang_case_labels import write_local_case_labels
 from ..slang_patch_constants import drop_unread_patch_primitive_ids
 from ..slang_point_size import drop_fragment_point_sizes
@@ -140,7 +142,6 @@ def run(program, report, entry_point=None) -> None:
         place_threadgroup_memory(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_buffer_objects(program, report.target)
-    ask_host_for_buffer_identity(program, report.target)
     join_group_arrays(program, report.target)
     share_aliased_buffers(program, report.target, report.source)
     lower_byte_address_wide_atomics(program, report.target)
@@ -177,8 +178,12 @@ def run(program, report, entry_point=None) -> None:
     raise_glsl_geometry_streams(program, report.target)
     raise_glsl_mesh_stages(program, report.target)
     set_counts_in_every_invocation(program, report.target)
+    join_mesh_output_counts(program, report.target)
+    join_mesh_dispatches(program, report.target)
     declare_task_payload_storage(program, report.target)
     lower_wgsl_mesh_stages(program, report.target)
+    if report.may_use_part("triangle"):
+        write_hlsl_triangle_corners(program, report.target)
     split_hit_object_declarations(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
     lower_hit_objects(program, report.target)

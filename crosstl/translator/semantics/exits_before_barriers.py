@@ -34,8 +34,9 @@ from contextlib import contextmanager
 from .. import ast as A
 from .builtin_input_reads import stage_entries
 from .hub_types import call_name, is_pure_callee, iter_functions
-from .rewrite import child_slot_list, clone, get_child, pure_user_function_names
+from .rewrite import child_slot_list, clone, get_child
 from .static_locals import zero_value
+from .uniform_functions import uniform_functions
 from .workgroup_uniform_load import FUNCTION as UNIFORM_LOAD
 from .workgroup_uniform_load import PREFIX as UNIFORM_LOAD_HELPER
 
@@ -247,7 +248,7 @@ class _Program:
             ):
                 self.uniform.add(block.name)
                 self.uniform.update(member.name for member in block.members)
-        self.pure = self._uniform_functions(program)
+        self.pure = uniform_functions(program, self.uniform)
         self.held = {}
         self.added = []
         self.synchronizing = set()
@@ -260,28 +261,6 @@ class _Program:
             if found == self.synchronizing:
                 break
             self.synchronizing = found
-
-    def _uniform_functions(self, program):
-        """The pure functions whose result depends on their arguments and the uniform globals only."""
-        found = set()
-        for name in pure_user_function_names(list(iter_functions(program))):
-            for function in self.functions.get(name, []):
-                own = {parameter.name for parameter in function.parameters or []}
-                own |= {
-                    node.name
-                    for node in _nodes(function.body)
-                    if isinstance(node, A.VariableNode)
-                }
-                called = {
-                    call_name(node)
-                    for node in _nodes(function.body)
-                    if isinstance(node, A.FunctionCallNode)
-                }
-                if _names(function.body) - own - called - self.uniform:
-                    break
-            else:
-                found.add(name)
-        return found
 
     def written_arguments(self, call):
         """The arguments ``call`` may write."""
@@ -1087,8 +1066,9 @@ def keep_barriers_in_step(program, target) -> int:
     return changed
 
 
-def _uniform_parameters(entry):
+def _uniform_parameters(facts, entry):
     """The parameters of a kernel that hold one value in the workgroup."""
+    unwritten = _unwritten_parameters(facts, entry)
     return {
         parameter.name
         for parameter in entry.parameters or []
@@ -1097,6 +1077,8 @@ def _uniform_parameters(entry):
             attribute.name in _UNIFORM_INPUTS
             for attribute in parameter.attributes or []
         )
+        # A number that the host passes; an input of the invocation has an attribute.
+        or (parameter.name in unwritten and not parameter.attributes)
     }
 
 
@@ -1106,20 +1088,23 @@ def workgroup_parameters(facts, kernels):
     Such a parameter of a helper gets an argument with one value in every call.
     """
     found = {
-        id(entry): (entry, _uniform_parameters(entry)) for _, entry, _, _ in kernels
+        id(entry): (entry, _uniform_parameters(facts, entry))
+        for _, entry, _, _ in kernels
     }
     for _, _, helpers, _ in kernels:
         for function in helpers:
-            # Every kernel of a program lists all of its helpers.
             if id(function) not in found:
                 known = _unwritten_parameters(facts, function)
-                found[id(function)] = (function, known)
+                found[id(function)] = function, known
+    callers = [
+        (caller, uniform)
+        for caller, uniform in found.values()
+        if caller is not None and facts.synchronizes(caller.body)
+    ]
     changed = True
     while changed:
         changed = False
-        for caller, uniform in found.values():
-            if caller is None or not facts.synchronizes(caller.body):
-                continue
+        for caller, uniform in callers:
             values = _Uniformity(facts, caller, uniform)
             for node in _nodes(caller.body):
                 if not isinstance(node, A.FunctionCallNode):

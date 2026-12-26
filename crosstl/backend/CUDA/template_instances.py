@@ -693,7 +693,7 @@ class _Instances:
                 types |= set(pairs)
                 continue
             name, value = self.deduce(declared, argument, caller)
-            if name is not None and name not in bound and value is not None:
+            if name in types and name not in bound and value is not None:
                 if self.canonical(deduced.setdefault(name, value)) != self.canonical(
                     value
                 ):
