@@ -22,6 +22,7 @@ from .glam_functions import (
     glam_functions,
     to_euler_function,
 )
+from .integer_methods import INTEGER_TYPES
 from .RustAst import (
     ArrayAccessNode,
     ArrayNode,
@@ -37,7 +38,7 @@ from .RustAst import (
 _QUATERNIONS = {"Quat": "quat", "DQuat": "dquat"}
 _QUATERNION_VECTORS = {"Quat": "vec4", "DQuat": "dvec4"}
 _RUST_TYPES = {"quat": "Quat", "dquat": "DQuat"}
-_SCALARS = frozenset({"int", "uint", "float", "double"})
+_SCALARS = frozenset({*INTEGER_TYPES, "float", "double"})
 _MATRIX = re.compile(r"^(d?)mat([234])$")
 _VECTOR = re.compile(r"^(d|i|u|b)?vec([234])$")
 _ALIGNED = re.compile(r"(?<=\d)a$")
@@ -58,6 +59,10 @@ _QUATERNION_BUILTINS = {
 # Conversions between glam's 16-byte aligned types and the plain ones, which hold the same values.
 _ALIGNED_CONVERSIONS = frozenset({"to_vec3", "to_vec3a"})
 _MUTATING_METHODS = frozenset({"set", "set_row", "col_mut"})
+# Methods of ``i32`` and ``u32`` that CrossGL has a built-in function or an operator for, or a short expression.
+_WORD_BUILTINS = frozenset(
+    "count_ones reverse_bits wrapping_add wrapping_sub wrapping_mul wrapping_neg signum div_euclid rem_euclid is_multiple_of".split()
+)
 _FUNCTION_PREFIX = "glam_"
 
 
@@ -137,6 +142,8 @@ class RustGlamLibraryMixin:
                 return None
             function = to_euler_function(type_name, order.rsplit("::", 1)[-1])
             return function and (function, args[:1])
+        if type_name in {"int", "uint"} and method_name in _WORD_BUILTINS:
+            return None
         # ``mul_vec3a`` and the like take glam's aligned types, which hold the same values.
         name = f"{type_name}_{_ALIGNED.sub('', method_name.replace('mat3a_', 'mat3_'))}"
         function = glam_functions().get(name)

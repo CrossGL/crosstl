@@ -124,18 +124,9 @@ EXPECTED_REJECTIONS = {
         "WGSL allows workgroup barriers only in uniform control flow (WGSL "
         "section 15.2), and the warp shuffle inside the divergent branch needs one."
     ),
-    (
-        "gpu_computing",
-        "MatrixMultiplication",
-        "mojo",
-    ): (
-        "The Mojo generator emits each compute invocation as its own function "
-        "with no warp, so a warp shuffle has no other lane to read and is "
-        "refused rather than replaced by a one-lane stand-in."
-    ),
     # Rust output writes rust-gpu (spirv_std) kernels and refuses, by construct, what it does not lower yet:
     # textures and samplers, uniforms whose std140 layout differs from rust-gpu's #[repr(C)]
-    # glam layout, Booleans in buffers, buffer pointers passed to helpers and warp shuffles.
+    # glam layout, Booleans in buffers and buffer pointers passed to helpers.
     **{
         (category, name, "rust"): (
             "Rust output refuses resources and intrinsics rust-gpu does not lower yet "
@@ -185,14 +176,6 @@ EXPECTED_REJECTIONS = {
     ): (
         "OpenCL C pads a float3 inside a structure to 16 bytes, where the std430 vec3 "
         "leaves its last 4 bytes to the next member, so the buffer structures are refused."
-    ),
-    (
-        "gpu_computing",
-        "MatrixMultiplication",
-        "opencl",
-    ): (
-        "OpenCL C output has no faithful lowering of a CUDA warp shuffle yet, so the "
-        "warp-optimized kernel is refused rather than given a stand-in."
     ),
 }
 

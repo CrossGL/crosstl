@@ -98,6 +98,8 @@ CROSSGL_SCALARS = {
     "uint64_t": "ulong",
     "i64": "long",
     "u64": "ulong",
+    # The bits of a brain floating-point number, which no GLSL, HLSL or SPIR-V block has a type for.
+    "bfloat16": "uint16",
     "half": "float16",
     "float16": "float16",
     "float16_t": "float16",

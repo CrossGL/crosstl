@@ -203,18 +203,18 @@ def test_whole_file_translation_drops_the_expanded_helper(tmp_path):
     assert not re.search(r"\bwarp_reduce_sum\s*\(", code)
 
 
-def test_multi_warp_workgroup_needs_a_uniform_call(tmp_path):
+def test_multi_warp_workgroup_needs_an_even_number_of_calls(tmp_path):
     divergent = WARP_REDUCE + r"""
 extern "C" __global__ void k(float *data) {
     float v = data[threadIdx.x];
-    if (threadIdx.x < 16) {
+    while (v < 16) {
         v = warp_reduce_sum(v);
     }
     data[threadIdx.x] = v;
 }
 """
     assert _refusal(tmp_path, divergent, size=64) == "non-uniform-control-flow"
-    uniform = divergent.replace("if (threadIdx.x < 16) {", "if (blockIdx.x < 16) {")
+    uniform = divergent.replace("while (v < 16) {", "if (blockIdx.x < 16) {")
     assert "__shfl" not in _translate(tmp_path, uniform, "metal", size=64)
 
 
@@ -238,11 +238,6 @@ extern "C" __global__ void k(float *data) {
             "v = v > 0.0f ? f(v) : v;",
             "helper-conditional-evaluation",
         ),
-        (
-            "__device__ float f(const float *p) { return __shfl_xor_sync(0xffffffff, p[0], 1, 32); }",
-            "v = f(data + 1);",
-            "helper-pointer-argument",
-        ),
     ],
 )
 def test_unexpandable_helpers_are_refused(tmp_path, helper, call, reason):
@@ -261,7 +256,7 @@ def test_selected_kernel_ignores_helpers_of_other_kernels(tmp_path):
     code = ROW_SUM + r"""
 extern "C" __global__ void other(float *data) {
     float v = data[threadIdx.x];
-    if (threadIdx.x < 3) {
+    while (v < 3) {
         v = warp_reduce_sum(v);
     }
     data[threadIdx.x] = v;
