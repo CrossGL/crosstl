@@ -859,7 +859,25 @@ class OpenGLNumericConversionMixin:
             return None
         return max(operand["width"] for operand in operands)
 
+    def glsl_chosen_narrow_type(self, left_type, right_type, operator):
+        """The type of a conditional whose two arms are of one 8- or 16-bit integer type, which it keeps."""
+        if operator != "?:":
+            return None
+        left = self.glsl_value_type_info(left_type)
+        right = self.glsl_value_type_info(right_type)
+        if left is None or right is None or left["narrow"] is None:
+            return None
+        if left["family"] not in {"int", "uint"}:
+            return None
+        same = self.glsl_source_type_signature(
+            left["source"]
+        ) == self.glsl_source_type_signature(right["source"])
+        return left["source"] if same else None
+
     def glsl_common_arithmetic_type(self, left_type, right_type, operator):
+        chosen = self.glsl_chosen_narrow_type(left_type, right_type, operator)
+        if chosen is not None:
+            return chosen
         plan = self.glsl_arithmetic_conversion_plan(left_type, right_type, operator)
         if plan is None:
             return None
@@ -901,6 +919,9 @@ class OpenGLNumericConversionMixin:
         source_node=None,
         fail_closed=False,
     ):
+        chosen = self.glsl_chosen_narrow_type(left_type, right_type, operator)
+        if chosen is not None:
+            return chosen, chosen
         plan = self.glsl_arithmetic_conversion_plan(
             left_type,
             right_type,
