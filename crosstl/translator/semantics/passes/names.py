@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
+from ..array_pointer_parameters import point_array_parameters
 from ..atomic_counter_buffers import lower_atomic_counters
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
@@ -51,6 +52,7 @@ from ..shared_pointer_offsets import select_shared_elements
 from ..sized_type_names import respell_sized_types
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
+from ..stepped_writes import split_stepped_writes
 from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
 from ..subgroup_matrices import (
@@ -125,8 +127,10 @@ def run(program, report, entry_point=None) -> None:
     bind_host_pointers(program, report.target)
     keep_places_of_unread_pointers(program, report.target)
     write_component_subscripts(program, report.target)
+    point_array_parameters(program, report.target)
     select_shared_elements(program, report.target)
     point_into_arrays(program)
+    split_stepped_writes(program, report.target)
     if report.may_use_part("atomicadd"):
         add_narrow_floats_in_words(program, report.target)
     write_pointers_as_references(program, report.target, report.source)

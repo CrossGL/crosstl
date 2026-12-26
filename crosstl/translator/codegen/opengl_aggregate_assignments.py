@@ -1174,6 +1174,10 @@ class OpenGLAggregateAssignmentMixin:
             isinstance(expression, UnaryOpNode)
             and self.map_operator(expression.op) == "*"
         ):
+            pointer = expression.operand
+            aliases = self.glsl_storage_pointer_aliases()
+            if self.glsl_storage_pointer_binding(pointer, aliases) is not None:
+                return is_pure(pointer, {"buffer_load"})
             return (
                 self.generate_glsl_private_pointer_view_access(
                     expression.operand,

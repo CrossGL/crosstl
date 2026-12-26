@@ -1373,9 +1373,9 @@ class DirectXPrivateWordViewMixin:
             if binding is None and expression.op == "+":
                 binding = self.hlsl_private_pointer_view_binding(expression.right)
                 delta_expression = expression.left
-            if binding is None:
-                return None
         else:
+            return None
+        if binding is None:
             return None
 
         if self.hlsl_private_pointer_expression_has_side_effects(delta_expression):

@@ -95,7 +95,11 @@ _SPIRV_POINTER_REFUSAL = re.compile(
     r"|^cannot point SPIR-V pointer \S+ into another resource"
     r"|^Pointer-bearing aggregate member|^runtime-array aggregate values cannot be loaded"
 )
-_POINTER_CONSTRUCTS = ("generic pointer:", "comparison of buffer pointer")
+_POINTER_CONSTRUCTS = (
+    "generic pointer:",
+    "comparison of buffer pointer",
+    "difference of buffer pointer",
+)
 
 
 def request_word_views(program):
