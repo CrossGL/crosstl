@@ -95,30 +95,32 @@ static void report(device Messages* msgs, constant const char* text, int line) {
   const auto idx = atomic_fetch_add_explicit(&msgs->count, 1, memory_order_relaxed);
   if (idx < 4) { msgs->line[idx] = line + text[0]; }
 }
-uint find(constant Table* tables, constant int* sizes, uint n, uint o, thread bool& error, device Messages* errors) {
+uint find(constant Table* tables, constant Table* others, constant int* sizes, uint n, uint o, thread bool& error, device Messages* errors) {
   uint rc = 0;
   for (uint i = 0; i < n; i++) {
-    auto idx = tables[i].at[o];
+    auto idx = tables[i].at[o] + others[i].at[o];
     if (idx < 0) { report(errors, "negative", i); error = true; break; }
     rc += idx * sizes[i];
   }
   return rc;
 }
-kernel void k(device int* out [[buffer(0)]], constant Table* tables [[buffer(1)]], constant int* sizes [[buffer(2)]], constant uint& n [[buffer(3)]], device Messages* errors [[buffer(4)]],
+kernel void k(device int* out [[buffer(0)]], constant Table* tables [[buffer(1)]], constant Table* others [[buffer(5)]], constant int* sizes [[buffer(2)]], constant uint& n [[buffer(3)]], device Messages* errors [[buffer(4)]],
               uint i [[thread_position_in_grid]]) {
   bool error = false;
-  auto rc = find(tables, sizes, n, i, error, errors);
+  auto rc = find(tables, others, sizes, n, i, error, errors);
   if (error) { out[i] = 0; return; }
   out[i] = rc;
 }
 """
 
 
-def test_the_missing_length_of_an_array_of_buffers_is_the_reported_refusal(
+def test_the_missing_lengths_of_arrays_of_buffers_are_the_reported_refusal(
     translations, tmp_path
 ):
     path = tmp_path / "k.metal"
     path.write_text(TABLES)
-    with pytest.raises(ResourceArrayIndexUnboundedError, match="tables_at .*in find"):
+    with pytest.raises(
+        ResourceArrayIndexUnboundedError, match="unsized resource array"
+    ):
         crosstl.translate(str(path), backend="opengl", format_output=False)
     assert len(translations) == 2
