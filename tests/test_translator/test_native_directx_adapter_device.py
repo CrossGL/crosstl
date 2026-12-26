@@ -20,6 +20,9 @@ from crosstl.project.native_loader_abi import (
     NATIVE_LOADER_ABI_KIND,
     NATIVE_LOADER_ABI_VERSION,
 )
+from crosstl.translator.codegen.hlsl_specialization_macros import (
+    render_hlsl_required_specialization_constant,
+)
 
 _RUN_DEVICE_TEST = "CROSSTL_RUN_NATIVE_DIRECTX_ADAPTER_DEVICE_TEST"
 _DXC_INCLUDE_DIR = "CROSSTL_DXC_INCLUDE_DIR"
@@ -43,7 +46,7 @@ _EXPECTED_VALUES = tuple(value * _SPECIALIZATION_VALUE for value in _INPUT_VALUE
 _DEFAULT_EXPECTED_VALUES = tuple(value * _DEFAULT_VALUE for value in _INPUT_VALUES)
 
 
-def _descriptor(artifact: bytes) -> dict:
+def _descriptor(artifact: bytes, *, required: bool = False) -> dict:
     scalar_layout = {
         "alignmentBytes": 4,
         "elementSizeBytes": 4,
@@ -123,7 +126,9 @@ def _descriptor(artifact: bytes) -> dict:
                 "id": _SPECIALIZATION_ID,
                 "name": _SPECIALIZATION_NAME,
                 "dtype": "uint32",
-                "defaultValue": _DEFAULT_VALUE,
+                **(
+                    {"required": True} if required else {"defaultValue": _DEFAULT_VALUE}
+                ),
             }
         ],
         "provenance": {},
@@ -149,19 +154,32 @@ def _unit_symbol(execution_header: str) -> str:
     return match.group(1)
 
 
-def _translate_fixture() -> bytes:
+def _translate_fixture(*, required: bool = False) -> bytes:
     generated = crosstl.translate(
         str(_FIXTURE),
         backend="directx",
         format_output=False,
         source_backend="opengl",
     )
+    if required:
+        # A constant without a default, as a Metal function constant is written.
+        generated, count = re.subn(
+            rf"/\*[^*]*fixed to its default\. \*/\nstatic const uint "
+            rf"{_SPECIALIZATION_NAME} = {_DEFAULT_VALUE}u;\n",
+            lambda _match: render_hlsl_required_specialization_constant(
+                _SPECIALIZATION_NAME, _SPECIALIZATION_ID, "uint"
+            ),
+            generated,
+        )
+        assert count == 1, generated
     return generated.encode("utf-8")
 
 
-def _write_package(tmp_path: Path) -> tuple[Path, Path, str, str, bytes]:
-    artifact = _translate_fixture()
-    descriptor = _descriptor(artifact)
+def _write_package(
+    tmp_path: Path, *, required: bool = False
+) -> tuple[Path, Path, str, str, bytes]:
+    artifact = _translate_fixture(required=required)
+    descriptor = _descriptor(artifact, required=required)
     package_root = tmp_path / "package"
     artifact_path = package_root / _ARTIFACT_PATH
     artifact_path.parent.mkdir(parents=True)
@@ -488,11 +506,26 @@ def test_directx_adapter_device_fixture_matches_generated_contract(tmp_path):
     assert f"&{unit_symbol}" in harness
 
 
-def test_generated_directx_adapter_executes_specialized_hlsl_on_device(tmp_path):
+def test_directx_adapter_fixture_can_leave_its_constant_to_the_host(tmp_path):
+    _package, _build, _execute, _unit, artifact = _write_package(
+        tmp_path, required=True
+    )
+    source = artifact.decode("utf-8")
+    assert f"specialization constant id {_SPECIALIZATION_ID} has no default;" in source
+    assert (
+        f"static const uint {_SPECIALIZATION_NAME} = "
+        f"(uint)(CROSSGL_SPECIALIZE_{_SPECIALIZATION_NAME});"
+    ) in source
+
+
+@pytest.mark.parametrize("required", (False, True), ids=("default", "required"))
+def test_generated_directx_adapter_executes_specialized_hlsl_on_device(
+    tmp_path, required
+):
     _require_device_test()
     compiler = _required_path("cl.exe")
     package_root, build_root, execute_symbol, unit_symbol, _artifact = _write_package(
-        tmp_path
+        tmp_path, required=required
     )
     include_root = _prepare_dxc_runtime(build_root)
     source_path = build_root / "directx-adapter-device.cpp"

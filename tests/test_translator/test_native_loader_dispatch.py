@@ -1730,6 +1730,37 @@ def test_rejects_unrepresentable_float_specialization_with_structured_diagnostic
     assert caught.value.code.endswith(".specialization-value-invalid")
 
 
+def test_directx_source_takes_a_required_specialization_from_the_dispatch(tmp_path):
+    constant = {
+        "id": 3,
+        "name": "vector_width",
+        "dtype": "uint32",
+        "required": True,
+    }
+    descriptor = _write_descriptor(tmp_path, "directx", constants=[constant])
+    request = _build(tmp_path, descriptor=descriptor, specialization_values={3: 8})
+    (binding,) = request.execution_plan.constant_bindings
+    assert (binding.constant.constant_id, binding.value) == (3, 8)
+
+    with pytest.raises(NativeLoaderDispatchError) as caught:
+        _build(tmp_path, descriptor=descriptor)
+    assert caught.value.code.endswith(".specialization-value-missing")
+
+    # A compiled artifact no longer reads the macro.
+    root = tmp_path / "compiled"
+    root.mkdir()
+    compiled = _write_descriptor(
+        root,
+        "directx",
+        artifact_format="DXIL binary",
+        artifact_bytes=b"DXBC" + bytes(range(32)) + b"DXIL",
+        constants=[constant],
+    )
+    with pytest.raises(NativeLoaderDispatchError) as caught:
+        _build(root, descriptor=compiled, specialization_values={3: 8})
+    assert caught.value.code.endswith(".specialization-unmaterialized")
+
+
 def test_rejects_directx_specialization_with_default_but_no_materialized_value(
     tmp_path,
 ):

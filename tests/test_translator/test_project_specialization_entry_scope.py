@@ -135,24 +135,24 @@ def test_directx_first_entry_omits_second_entry_required_constant(tmp_path):
     assert "function_constant" not in generated
 
 
-def test_directx_second_entry_requires_reachable_specialization_value(tmp_path):
-    _root, payload = _translate_dispatch_project(
+def test_directx_second_entry_leaves_its_specialization_value_to_the_host(tmp_path):
+    root, payload = _translate_dispatch_project(
         tmp_path,
         source=SECOND_ENTRY_SPECIALIZATION_SOURCE,
         entry_point="second",
         target="directx",
     )
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 1
-    assert payload["artifacts"][0]["status"] == "failed"
-    diagnostic = next(
-        diagnostic
-        for diagnostic in payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.specialization-value-required"
-    )
-    assert diagnostic["details"]["name"] == "second_only"
-    assert diagnostic["details"]["id"] == 20
+    assert payload["summary"]["translatedCount"] == 1
+    assert payload["summary"]["failedCount"] == 0
+    artifact = payload["artifacts"][0]
+    (constant,) = artifact["specializationConstants"]
+    assert (constant["name"], constant["id"]) == ("second_only", 20)
+    assert constant["status"] == "required"
+    assert constant["valueProvenance"] == {"kind": "runtime-override-required"}
+
+    generated = (root / artifact["path"]).read_text(encoding="utf-8")
+    assert "#if !defined(CROSSGL_SPECIALIZE_second_only)" in generated
 
 
 def test_directx_reachable_helper_materializes_required_specialization(tmp_path):

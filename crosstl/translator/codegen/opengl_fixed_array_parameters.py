@@ -1245,6 +1245,9 @@ class OpenGLFixedArrayParameterMixin:
                 f"{lower} through {upper}, but backing '{backing_name}' has "
                 f"extent {extent}"
             )
+        elif self.index_ranges == "assumed":
+            # The project trusts the source to stay inside its workgroup memory.
+            return
         raise OpenGLWorkgroupPointerError(
             message,
             function_name=function_name,

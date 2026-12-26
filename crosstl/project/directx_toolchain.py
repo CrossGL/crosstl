@@ -6,8 +6,13 @@ import ntpath
 import re
 import shutil
 import sys
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
+from crosstl.translator.codegen.hlsl_specialization_macros import (
+    HLSL_SPECIALIZATION_MACRO_RE,
+)
 from crosstl.translator.codegen.host_workgroup_size_ids import (
     HOST_WORKGROUP_SIZE_MACROS,
 )
@@ -258,6 +263,52 @@ def dxc_host_workgroup_size_check_arguments(source: str) -> tuple[str, ...]:
     arguments: list[str] = []
     for macro in HOST_WORKGROUP_SIZE_MACROS:
         arguments += ["-D", f"{macro}={HOST_WORKGROUP_SIZE_CHECK_VALUE}"]
+    return tuple(arguments)
+
+
+# The values a compile check gives specialization constants that only the host knows: with a step or a count of 0, DXC
+# finds loops that do not end.
+SPECIALIZATION_CHECK_FLAG = 0
+SPECIALIZATION_CHECK_NUMBER = 1
+
+
+def dxc_specialization_check_arguments(source: str) -> tuple[str, ...]:
+    """``-D`` arguments for specialization constants without a default, for a compile check only.
+
+    The host defines the macros of :mod:`crosstl.translator.codegen.hlsl_specialization_macros` with the values of the
+    variant it builds. Runtime compilation must not use these arguments: the ``#error`` guard then names the value the
+    host did not give.
+    """
+    types = {
+        match["macro"]: match["type"]
+        for match in HLSL_SPECIALIZATION_MACRO_RE.finditer(str(source or ""))
+    }
+    arguments: list[str] = []
+    for macro, declared in sorted(types.items()):
+        value = (
+            SPECIALIZATION_CHECK_FLAG
+            if declared == "bool"
+            else SPECIALIZATION_CHECK_NUMBER
+        )
+        arguments += ["-D", f"{macro}={value}"]
+    return tuple(arguments)
+
+
+def dxc_specialization_arguments(
+    source: str, values: Mapping[int | None, Any]
+) -> tuple[str, ...]:
+    """``-D`` arguments that give the constants without a default of ``source`` the host's ``values``, by constant id.
+
+    A constant the host gave no value keeps its ``#error`` guard.
+    """
+    arguments: list[str] = []
+    for match in HLSL_SPECIALIZATION_MACRO_RE.finditer(str(source or "")):
+        value = values.get(int(match["id"]))
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            value = int(value)
+        arguments += ["-D", f"{match['macro']}={value}"]
     return tuple(arguments)
 
 
