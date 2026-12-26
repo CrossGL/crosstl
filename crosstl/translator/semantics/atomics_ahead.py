@@ -274,6 +274,12 @@ class _Splitter(StatementSplitter):
         if calculates and not is_step or _is_conversion(node):
             for slot in _slots_that_run(node):
                 self.move_operands(node, *slot, before)
+        elif isinstance(node, A.FunctionCallNode) and call_name(node) == "buffer_store":
+            # The assignment of its last argument to an element.
+            *place, value = _slots_that_run(node)
+            for slot in place:
+                self.move(node, *slot, before)
+            self.move_operands(node, *value, before)
         elif id(node) not in self.types and not isinstance(node, A.TernaryOpNode):
             for slot in _slots_that_run(node):
                 self.move(node, *slot, before)
