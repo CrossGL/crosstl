@@ -50,7 +50,7 @@ from .glsl_version_requirements import (
     with_es_default_precisions,
 )
 from .glsl_vulkan_descriptor_sets import descriptor_binding_qualifier
-from .hlsl_entry_arguments import entry_argument_names
+from .hlsl_entry_arguments import drop_other_entry_arguments, entry_argument_names
 from .opengl_values import OpenGLEntryPointSelectionError
 from .stage_utils import (
     collect_stage_entry_records,
@@ -224,6 +224,7 @@ class OpenGLProgramOptionMixin:
 
     def prune_entry_scoped_declarations(self, ast, entry_function):
         """Retain only module declarations reachable from one compute entry."""
+        drop_other_entry_arguments(ast, entry_function.name)
         functions = list(getattr(ast, "functions", []) or [])
         for _stage_type, stage in getattr(ast, "stages", {}).items():
             functions.extend(getattr(stage, "local_functions", []) or [])

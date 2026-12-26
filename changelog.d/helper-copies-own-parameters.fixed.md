@@ -1,0 +1,1 @@
+A helper function that is written once per buffer it reads keeps its parameters apart in each copy. With another kernel's buffer of the same name as a parameter, HLSL, Slang, SPIR-V and GLSL output read that buffer in every copy but the first, or was refused.

@@ -131,10 +131,12 @@ class InstanceWriter(AddressWriter, ViewWriter):
         name = parameter.name
         binding = self.instance.bindings.get(name)
         if binding is None:
+            # Every instance has parameters of its own: a later pass renames them one function at a time.
+            own = copy.copy(parameter)
             if name in self.renames:
-                parameter = copy.copy(parameter)
-                parameter.name = self.renames[name]
-            return [parameter]
+                own.name = self.renames[name]
+            own.annotations = dict(parameter.annotations or {})
+            return [own]
         declared = []
         value_type = self.instance.types[name]
         if binding.kind in ("buffer", "view"):
