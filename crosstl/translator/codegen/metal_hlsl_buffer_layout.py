@@ -108,6 +108,7 @@ METAL_SCALAR_ALIASES = {
 # The layout tables' names of Metal's 8- and 16-bit scalars.
 METAL_NARROW_SCALARS = {
     "half": "float16",
+    "bfloat": "bfloat16",
     "short": "int16",
     "ushort": "uint16",
     "char": "int8",
@@ -322,7 +323,7 @@ class MetalHlslBufferLayouts:
         if metal_type in METAL_SCALAR_ALIASES:
             return scalar_type(METAL_SCALAR_ALIASES[metal_type])
         scalar_match = re.fullmatch(
-            r"(bool|int|uint|float|double|long|ulong|half|short|ushort|char|uchar)([234])?",
+            r"(bool|int|uint|float|double|long|ulong|half|bfloat|short|ushort|char|uchar)([234])?",
             metal_type,
         )
         if scalar_match is not None:
