@@ -29,6 +29,7 @@ from ..narrow_storage import (
     keep_source_bytes,
     legalize_narrow_storage,
     may_keep_source_bytes,
+    split_refused_elements,
 )
 from ..narrow_uniforms import read_narrow_uniforms
 from ..packed_members import refuse_unplaced_packed_members
@@ -117,6 +118,7 @@ def run(program, report, entry_point=None) -> None:
     mark_default_buffer_layouts(program, report.target)
     pass_member_arrays_by_value(program, report.target)
     declare_constant_references_as_buffers(program, report.target)
+    split_refused_elements(program, report.source, report.target)
     _lay_out_buffers(program, report.source, report.target)
     materialize_buffer_strides(program, report.target)
     wrap_constant_buffer_values(program, report.target)
