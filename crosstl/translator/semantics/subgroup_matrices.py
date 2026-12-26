@@ -40,6 +40,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .declaration_scopes import ScopedRenamer, _repeats, declared_names, read_names
 from .hub_types import call_name
 from .memory_places import literal_int
+from .returned_pointers import inline_pointer_functions
 from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 from .scoped_walk import parameter_type, program_stages
 
@@ -48,6 +49,7 @@ __all__ = [
     "Matrices",
     "MatrixFunction",
     "SubgroupMatrixUnsupportedError",
+    "follow_matrix_pointers",
     "is_native",
     "keep_native_matrices",
     "lower_subgroup_matrices",
@@ -925,6 +927,17 @@ def keep_native_matrices(program, backend) -> None:
 def is_native(program) -> bool:
     """Whether the generator declares the matrices of ``program`` itself."""
     return bool(program.annotations.get(_NATIVE))
+
+
+def follow_matrix_pointers(program, target) -> None:
+    """Replace the calls that return the pointer of a load or a store, as in ``simdgroup_load(m, &at(p, i), n)``."""
+    if target != "metal" and any(
+        isinstance(value, A.CooperativeMatrixOpNode)
+        and value.operation in ("load", "store")
+        and not all(is_pure(argument) for argument in value.arguments)
+        for value in walk_ast_values(program)
+    ):
+        inline_pointer_functions(program, target)
 
 
 def lower_subgroup_matrices(program, target) -> None:

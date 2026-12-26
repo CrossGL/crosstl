@@ -1,7 +1,10 @@
 """Overloaded functions given names of their own, for Rust and OpenCL C, which have no overloading.
 
 SPIR-V and WGSL output hold ``half`` values in ``float`` registers (:mod:`.half`), so ``f(half)`` and ``f(float)`` would
-become one function. :func:`rename_half_overloads` names the overloads with ``half`` parameters apart for them.
+become one function, and so would ``f(uint8)`` and ``f(int)``, whose values are ``int`` registers (:mod:`.narrow`).
+HLSL output holds 8-bit integers in 32 bits too, where ``x + x`` is a ``uint`` and not the ``int`` it is in C, and HLSL,
+GLSL and WGSL output hold ``bfloat16`` in ``float``.
+:func:`rename_small_overloads` names the overloads with such parameters apart for them.
 
 CrossGL, like GLSL, HLSL, MSL and C++, lets several functions share a name and chooses among them by the types of a
 call's arguments. Rust allows one function of a name in a scope, and C one in a program (C17 6.9 paragraph 5).
@@ -16,15 +19,18 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .bfloat16 import bfloat16_type
 from .function_name_collisions import _declared_names
 from .hub_types import FLOAT32, HubType, call_name, type_from_node
+from .match_statements import spelling
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = [
     "OverloadedCallAmbiguousError",
     "fitting_overloads",
-    "rename_half_overloads",
     "rename_overloaded_functions",
+    "rename_small_overloads",
+    "widens_overloads",
 ]
 
 TARGETS = frozenset({"rust", "opencl"})
@@ -37,14 +43,20 @@ _EXACT, _CONVERTED, _UNKNOWN = 2, 1, 0
 class OverloadedCallAmbiguousError(TranslationDiagnostic):
     """A call that several overloads accept, for a target that needs to know which one it is."""
 
-    def __init__(self, target, name, source_location=None):
+    def __init__(self, target, name, overloads=(), source_location=None):
         self.source_location = source_location
+        fits = ", ".join(_declaration(function) for function in overloads)
         super().__init__(
-            f"call to overloaded function '{name}' fits several overloads, and {target} has no overloading to "
-            "choose among them; convert the arguments to the parameter types",
+            f"call to overloaded function '{name}' fits several overloads ({fits}), and {target} output cannot "
+            "leave the choice to its compiler; convert the arguments to the parameter types",
             target=target,
             code=f"{CODE_PREFIX}overloaded-call-ambiguous",
         )
+
+
+def _declaration(function):
+    types = (spelling(parameter.param_type) for parameter in function.parameters)
+    return f"{function.name}({', '.join(types)})"
 
 
 def rename_overloaded_functions(program, target) -> int:
@@ -55,16 +67,25 @@ def rename_overloaded_functions(program, target) -> int:
     return _rename_overloads(program, target)
 
 
-def rename_half_overloads(program, target) -> int:
-    """Give overloads their own names where one of them takes a ``half`` value; returns how many were renamed."""
-    return _rename_overloads(program, target, wanted=_takes_half)
+def rename_small_overloads(program, target) -> int:
+    """Give overloads their own names where one takes a value ``target`` holds in 32 bits; returns how many."""
+    if target not in _WIDENED:
+        return 0
+    return _rename_overloads(program, target, wanted=_WIDENED[target])
 
 
-def _takes_half(group):
-    """Whether a parameter is a binary16 number, vector or matrix."""
+def widens_overloads(functions, target) -> bool:
+    """Whether :func:`rename_small_overloads` tells some of ``functions`` apart."""
+    return target in _WIDENED and any(
+        _WIDENED[target](group) for group in _overloads(functions).values()
+    )
+
+
+def _takes_small_values(group):
+    """Whether a parameter is a binary16 number, vector or matrix, or an integer of 8 or 16 bits."""
     return any(
         (
-            (type_.kind, type_.bits) == ("f", 16)
+            type_.kind in "fiu" and type_.bits < 32
             if isinstance(type_, HubType)
             else re.match(r"half|f16mat|HubType\(kind='f', bits=16", type_)
         )
@@ -73,32 +94,56 @@ def _takes_half(group):
     )
 
 
+def _takes_bytes(group):
+    return any(
+        isinstance(type_, HubType) and type_.kind in "iu" and type_.bits == 8
+        for function in group
+        for type_ in _signature(function)
+    )
+
+
+def _takes_bfloat16(group):
+    return any(
+        isinstance(type_, str) and bfloat16_type(type_) is not None
+        for function in group
+        for type_ in _signature(function)
+    )
+
+
+_WIDENED = {
+    "vulkan": _takes_small_values,
+    "wgsl": lambda group: _takes_small_values(group) or _takes_bfloat16(group),
+    "directx": lambda group: _takes_bytes(group) or _takes_bfloat16(group),
+    "opengl": _takes_bfloat16,
+}
+
+
+def _overloads(functions):
+    """The groups of functions of one name with several signatures, none of them generic."""
+    groups = {}
+    for function in functions:
+        if isinstance(function, A.FunctionNode):
+            groups.setdefault(function.name, []).append(function)
+    # Definitions with one signature are one function (a prototype and its body), not overloads.
+    return {
+        name: group
+        for name, group in groups.items()
+        if len(group) > 1
+        and not any(getattr(f, "generic_params", None) for f in group)
+        and len({_signature(function) for function in group}) > 1
+    }
+
+
 def _rename_overloads(program, target, wanted=None):
     renames = 0
     names = None
     for stage in [None, *program_stages(program)]:
-        functions = [
-            function
-            for function in (
-                getattr(
-                    program if stage is None else stage,
-                    "functions" if stage is None else "local_functions",
-                    None,
-                )
-                or []
-            )
-            if isinstance(function, A.FunctionNode)
-        ]
-        groups = {}
-        for function in functions:
-            groups.setdefault(function.name, []).append(function)
-        # Definitions with one signature are one function (a prototype and its body), not overloads.
+        owner = program if stage is None else stage
+        field = "functions" if stage is None else "local_functions"
         groups = {
             name: group
-            for name, group in groups.items()
-            if len({_signature(function) for function in group}) > 1
-            and not any(getattr(f, "generic_params", None) for f in group)
-            and (wanted is None or wanted(group))
+            for name, group in _overloads(getattr(owner, field, None) or []).items()
+            if wanted is None or wanted(group)
         }
         if not groups:
             continue
@@ -187,7 +232,7 @@ class _OverloadResolver(ScopedWalker):
             return None
         if len({self.new_names[id(function)] for function in fits}) != 1:
             raise OverloadedCallAmbiguousError(
-                self.target, name, getattr(call, "source_location", None)
+                self.target, name, fits, getattr(call, "source_location", None)
             )
         return fits[0]
 
@@ -205,17 +250,33 @@ def _argument_type(node, scope):
     known = scope.infer(node)
     if known is not None:
         return known
+    if isinstance(node, A.UnaryOpNode) and node.op in ("+", "-"):
+        return _argument_type(node.operand, scope)
+    if isinstance(node, A.BinaryOpNode) and node.op in ("+", "-", "*", "/"):
+        return _bfloat16_result(node, scope)
     if isinstance(node, A.ConstructorNode):
         return _spelled(node.constructor_type)
     declared = scope.node_type(node)
     if declared is None and isinstance(node, A.FunctionCallNode):
         name = call_name(node)
-        if name in scope.structs:
+        if name in scope.structs or bfloat16_type(name) is not None:
             return name
         if name not in scope.functions and _matrix_name(name):
             return _matrix_name(name)
         declared = scope.functions.get(name)
     return None if declared is None else _spelled(declared)
+
+
+def _bfloat16_result(node, scope):
+    """The type of arithmetic with a ``bfloat16`` operand, which :class:`.TypeScope` has no type for."""
+    types = [_argument_type(operand, scope) for operand in (node.left, node.right)]
+    narrow = [t for t in types if isinstance(t, str) and bfloat16_type(t) is not None]
+    if not narrow or None in types:
+        return None
+    wide = [
+        t for t in types if isinstance(t, HubType) and t.kind == "f" and t.bits > 16
+    ]
+    return wide[0] if wide else narrow[0]
 
 
 def fitting_overloads(functions, call, scope):
@@ -243,6 +304,16 @@ def _rank(argument, parameter):
         return _UNKNOWN
     if argument == parameter:
         return _EXACT
+    from_bfloat16, to_bfloat16 = _as_bfloat16(argument), _as_bfloat16(parameter)
+    if from_bfloat16 is not None:
+        is_float = isinstance(parameter, HubType) and parameter.kind == "f"
+        argument, parameter = from_bfloat16, parameter if is_float else None
+    elif to_bfloat16 is not None:
+        parameter = to_bfloat16
     if isinstance(argument, HubType) and isinstance(parameter, HubType):
         return _CONVERTED if argument.lanes == parameter.lanes else None
     return None
+
+
+def _as_bfloat16(type_):
+    return bfloat16_type(type_) if isinstance(type_, str) else None

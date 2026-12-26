@@ -3524,6 +3524,8 @@ class SlangToCrossGLConverter(
         }
         prefix = vector_prefixes.get(scalar_type)
         if prefix is None:
+            if scalar_type in getattr(self, "program_generic_type_names", ()):
+                return f"vec{vector_size}<{scalar_type}>"
             return None
         return f"{prefix}{vector_size}"
 

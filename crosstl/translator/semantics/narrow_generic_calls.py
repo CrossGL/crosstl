@@ -22,7 +22,14 @@ import re
 
 from .. import ast as A
 from ..explicit_specializations import explicit_specializations
-from .hub_types import HubType, call_name, promote, type_from_node
+from .hub_types import (
+    HubType,
+    _is_pointer,
+    call_name,
+    element_type_node,
+    promote,
+    type_from_node,
+)
 from .rewrite import clone, set_child
 
 __all__ = ["NarrowGenericCalls", "call_names_narrow_type_arguments"]
@@ -185,6 +192,8 @@ def instantiate(template, name, bindings):
     function.generic_params = []
     function.annotations.pop("explicit_specialization", None)
     for node in [function, *function.walk()]:
+        if isinstance(node, A.TypeNode):
+            continue  # A type is replaced where it is named: the copy shares its nodes with the template.
         for field, value in list(vars(node).items()):
             if field in ("parent", "annotations", "source_location"):
                 continue
@@ -294,6 +303,12 @@ class NarrowGenericCalls:
                 if found is not None:
                     self._bind(bindings, element, found, node)
             return
+        if _is_pointer(parameter_type):
+            pointee = self._pointee_of(argument)
+            if pointee is not None:
+                named = element_type_node(parameter_type)
+                self._deduce_node(named, pointee, parameters, bindings, node)
+            return
         if isinstance(parameter_type, A.VectorType):
             element = _type_spelling(parameter_type.element_type)
             if element not in parameters:
@@ -302,6 +317,33 @@ class NarrowGenericCalls:
             if found is None or found.value is None or found.value.lanes == 1:
                 return
             self._bind(bindings, element, _binding_from_value(found.value.scalar), node)
+
+    def _pointee_of(self, argument):
+        """The type node of what ``argument`` points to: a pointer or an array, or ``&place``."""
+        if isinstance(argument, A.UnaryOpNode) and argument.op == "&":
+            place = self.legalizer.scope.node_type(argument.operand)
+            if place is not None:
+                return place
+            value = self.legalizer.scope.infer(argument.operand)
+            return _spelled_value(value)[0] if value is not None else None
+        declared = self.legalizer.scope.node_type(argument)
+        return None if declared is None else element_type_node(declared)
+
+    def _deduce_node(self, parameter_type, type_node, parameters, bindings, node):
+        """Bind the type parameters ``parameter_type`` names from the type ``type_node`` in its place."""
+        name = _type_spelling(parameter_type)
+        if name in parameters:
+            found = self._type_binding(type_node)
+        elif isinstance(parameter_type, A.VectorType):
+            name = _type_spelling(parameter_type.element_type)
+            value = self._value_of(type_node)
+            if name not in parameters or value is None or value.lanes == 1:
+                return
+            found = _binding_from_value(value.scalar)
+        else:
+            return
+        if found is not None:
+            self._bind(bindings, name, found, node)
 
     def _bind(self, bindings, name, found, node):
         previous = bindings.get(name)
