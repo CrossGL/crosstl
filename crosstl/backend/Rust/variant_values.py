@@ -32,8 +32,12 @@ from .RustAst import (
     DereferenceNode,
     FunctionCallNode,
     IfNode,
+    LetPatternConditionNode,
     MatchArmNode,
+    MatchBindingPatternNode,
     MatchNode,
+    MatchOrPatternNode,
+    MatchStructPatternNode,
     MemberAccessNode,
     NonePath,
     ReturnNode,
@@ -451,9 +455,11 @@ class RustVariantMixin:
         """Bind the names of a pattern for ``body``: the ones it writes through stand for the matched value."""
         previous = self.referenced_bindings
         self.referenced_bindings = self.collect_referenced_bindings(body)
+        self.push_name_alias_scope()
         try:
             yield
         finally:
+            self.pop_name_alias_scope()
             self.referenced_bindings = previous
 
     def collect_referenced_bindings(self, body):
@@ -702,6 +708,17 @@ class RustVariantMixin:
                 pattern.elements, self.tuple_type_elements(type_name) or []
             ):
                 self.add_pattern_types(element, element_type)
+        elif isinstance(pattern, MatchBindingPatternNode):
+            self.add_value_type(pattern.name, type_name)
+            self.add_pattern_types(pattern.pattern, type_name)
+        elif isinstance(pattern, MatchOrPatternNode):
+            for alternative in pattern.patterns:
+                self.add_pattern_types(alternative, type_name)
+        elif isinstance(pattern, MatchStructPatternNode):
+            members = self.pattern_member_types(pattern.name, type_name)
+            for name, part in pattern.fields:
+                if name in members:
+                    self.add_pattern_types(part, members[name])
         elif isinstance(pattern, FunctionCallNode):
             info = self.variant_type(type_name)
             found = self.variant_path(pattern.name)
@@ -711,12 +728,44 @@ class RustVariantMixin:
                     if payload is not None:
                         self.add_pattern_types(argument, payload[1])
 
-    def add_match_arm_types(self, match_node):
-        """Record what the arms of ``match_node`` bind, for the types of their bodies."""
-        subject_type = self.infer_value_type(match_node.expression)
-        if subject_type:
-            for arm in match_node.arms:
-                self.add_pattern_types(arm.pattern, subject_type)
+    def pattern_member_types(self, name, type_name):
+        """The types of the members that the pattern ``name { .. }`` takes from a value of ``type_name``."""
+        info, found = self.variant_type(type_name), self.variant_path(name)
+        if info is not None and found is not None:
+            payloads = info.payloads.get(found[1], {})
+            return {member: payload[1] for member, payload in payloads.items()}
+        struct = self.resolve_struct_type(type_name)
+        return self.struct_member_types.get(struct[0], {}) if struct else {}
+
+    @contextmanager
+    def pattern_types(self, bound):
+        """The types of the names that ``bound``, pairs of a pattern and the value it takes apart, gives a body."""
+        if not bound:
+            yield
+            return
+        with self.inference_scope():
+            for pattern, value in bound:
+                value_type = self.infer_value_type(value)
+                if value_type:
+                    self.add_pattern_types(pattern, value_type)
+                known = self.value_type_scopes[-1]
+                for name in self.collect_pattern_binding_names(pattern):
+                    # A name hides the variable outside that has it, also where its type is unknown.
+                    inferred = f"{name} (inferred)"
+                    self.current_name_alias_scope()[name] = inferred
+                    self.add_value_type(
+                        inferred, known[name] if name in known else None
+                    )
+            yield
+
+    def condition_patterns(self, node):
+        """What the branches of ``if let`` bind, else ``None``."""
+        bound = [
+            (part.pattern, part.expression)
+            for part, _inside_loop in walk_nodes(node.condition)
+            if isinstance(part, LetPatternConditionNode)
+        ]
+        return [bound, ()] if bound else None
 
     def infer_variant_value_type(self, node):
         """The type of a constructor, a method call or a ``?`` on one of these types, or ``None``."""

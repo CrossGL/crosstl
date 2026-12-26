@@ -866,7 +866,7 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
     }
     planner = _Planner(ast, constants, taken)
     sentinels = {}
-    declarations = []
+    declarations, declared = [], {}
     for owner, attribute, cbuffer in blocks:
         try:
             planned = planner.block(cbuffer)
@@ -876,8 +876,15 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
                 f"resource: constant block '{cbuffer.name}': {reason}"
             )
             continue
-        struct_name = _fresh(cbuffer.name, taken)
-        variable_name = _fresh(_snake(cbuffer.name), taken)
+        # A block that two stages declare alike is one resource, so both bind the same variable.
+        bound = [(a.name, a.arguments) for a in _binding_attributes(cbuffer)]
+        shared = repr((cbuffer.name, planned, bound))
+        names = declared.get(shared)
+        is_first = names is None or owner is ast
+        if is_first:
+            names = _fresh(cbuffer.name, taken), _fresh(_snake(cbuffer.name), taken)
+            declared[shared] = names
+        struct_name, variable_name = names
         generator.rust_entry_resources.alias(cbuffer.name, variable_name)
         struct = StructNode(
             struct_name,
@@ -895,15 +902,16 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
         setattr(variable, CONSTANT_BLOCK_FLAG, struct_name)
         for member in planned:
             sentinels[(id(cbuffer), member.name)] = _Sentinel(variable_name, member)
-        declarations.append((owner, attribute, cbuffer, struct, variable))
+        declarations.append((owner, struct if is_first else None, variable))
     finder = _MemberReads(ast, sentinels)
     finder.run_program()
     rewriter = _Rewriter(finder.found, generator.refuse_lowering)
     for function in _functions(ast):
         rewriter.rewrite(function.body)
     ast.structs = [*(getattr(ast, "structs", None) or []), *planner.held.values()]
-    for owner, attribute, cbuffer, struct, variable in declarations:
-        ast.structs = list(getattr(ast, "structs", None) or []) + [struct]
+    for owner, struct, variable in declarations:
+        if struct is not None:
+            ast.structs = list(getattr(ast, "structs", None) or []) + [struct]
         target = "global_variables" if owner is ast else "local_variables"
         setattr(owner, target, [variable] + list(getattr(owner, target, None) or []))
     for owner, attribute, _cbuffer in blocks:

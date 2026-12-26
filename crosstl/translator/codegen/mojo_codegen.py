@@ -291,6 +291,7 @@ class MojoCodeGen(
         self.reset_mojo_private_globals()
         self.variable_types = {}
         self.enum_types = {}
+        self.enum_constant_types = {}
         self.enum_variant_aliases = {}
         self.enum_variant_values = {}
         self.enum_variant_constructors = {}
@@ -311,6 +312,7 @@ class MojoCodeGen(
         self.mojo_resource_binding_cursors = {}
         self.mojo_source_resource_bindings = {}
         self.mojo_used_resource_bindings = {}
+        self.mojo_resource_owners, self.mojo_resource_owner = {}, None
         self.mojo_resource_binding_initializers = {}
         self.required_resource_types = set()
         self.required_resource_sample_types = set()
@@ -618,6 +620,7 @@ class MojoCodeGen(
         self.reset_mojo_kernel_arguments(ast)
         self.reset_mojo_private_globals()
         self.enum_types = {}
+        self.enum_constant_types = {}
         self.enum_variant_aliases = {}
         self.enum_variant_values = {}
         self.enum_variant_constructors = {}
@@ -640,6 +643,7 @@ class MojoCodeGen(
         self.mojo_resource_binding_cursors = {}
         self.mojo_source_resource_bindings = {}
         self.mojo_used_resource_bindings = {}
+        self.mojo_resource_owners, self.mojo_resource_owner = {}, None
         self.mojo_resource_binding_initializers = {}
         self.required_resource_types = set()
         self.required_resource_sample_types = set()
