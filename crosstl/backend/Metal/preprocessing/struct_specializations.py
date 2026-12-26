@@ -594,10 +594,15 @@ class MetalStructSpecializationMixin:
         return (
             struct_name,
             tuple(
-                canonical_builtin_type(
-                    self._normalize_struct_specialization_argument(argument)
+                # `int8_t` is `signed char`, which C++ keeps apart from `char`: a structure may specialize both.
+                (
+                    "int8_t"
+                    if argument in ("int8_t", "signed char")
+                    else canonical_builtin_type(argument)
                 )
-                for argument in template_arguments
+                for argument in map(
+                    self._normalize_struct_specialization_argument, template_arguments
+                )
             ),
         )
 

@@ -23,7 +23,8 @@ bounded when it is
 * a sum, difference, product, quotient or shift of bounded values, a conversion of one, or ``NonUniformResourceIndex``
   of one. Products, quotients and shifts need operands that are known not to be negative.
 
-An index with neither property, into an array whose size has to be inferred, is refused with
+An index below the array's own ``length()``, as the induction variable of ``for (k = 0; k < b.length(); k++)`` is, lies
+inside the array whatever its size. An index with none of these properties, into an array whose size has to be inferred, is refused with
 :class:`ResourceArrayIndexUnboundedError`. A valid source program indexes only the resources the host bound, so a
 negative or larger index is out of bounds there too; the bound covers every index such a program can use.
 """
@@ -544,6 +545,7 @@ class _Program:
         self.cyclic = set()
         self.accesses = {}  # array key -> required size, or None when unbounded
         self.where = {}  # array key -> function that indexes it without a bound
+        self.own_loops = {}  # array key -> function that loops over its length
         self.bindings = (
             {}
         )  # ("param", function name, parameter) -> caller array keys passed to it
@@ -877,12 +879,19 @@ class _Program:
             else None
         )
         results = []
+        looped = {}  # induction variable -> array whose length ends its loop
 
         def check(node):
             key = self.array_key(function, node.array_expr.name)
             if key is None:
                 return
             index = node.index_expr
+            if (
+                isinstance(index, IdentifierNode)
+                and looped.get(index.name) == node.array_expr.name
+            ):
+                self.own_loops.setdefault(key, function.name)
+                return
             if (
                 id(node) in resolved
                 and key in (shared_keys or ())
@@ -899,15 +908,18 @@ class _Program:
             if node is None or not hasattr(node, "__dict__"):
                 return
             if isinstance(node, ForNode):
-                saved = dict(bounds.names)
+                saved, outer = dict(bounds.names), dict(looped)
                 visit(node.init)
                 loop = bounds.enter_loop(node)
+                looped.update(self.loop_over_length(node))
                 visit(node.condition)
                 visit(node.update)
                 if loop is not None:
                     bounds.names[loop[0]] = loop[1]
                 visit(node.body)
                 bounds.names = saved
+                looped.clear()
+                looped.update(outer)
                 return
             if isinstance(node, VariableNode):
                 visit(getattr(node, "initial_value", None))
@@ -936,6 +948,26 @@ class _Program:
 
         visit(function.body)
         return results
+
+    def loop_over_length(self, node):
+        """``{k: b}`` for a loop ``for (int k = 0; k < b.length(); k++)`` that changes ``k`` nowhere else."""
+        condition = node.condition
+        length = condition.right if isinstance(condition, BinaryOpNode) else None
+        method = getattr(length, "function", None)
+        array = getattr(method, "object_expr", None)
+        if (
+            not isinstance(node.init, VariableNode)
+            or not isinstance(length, FunctionCallNode)
+            or not isinstance(array, IdentifierNode)
+            or method.member != "length"
+            or condition.operator != "<"
+            or getattr(condition.left, "name", None) != node.init.name
+            or _constant(node.init.initial_value, {}) != 0
+            or not _increments(node.update, node.init.name)
+            or node.init.name in self.changed_in(node.body)
+        ):
+            return {}
+        return {node.init.name: array.name}
 
     def propagate(self, ordered):
         """Carry what a callee needs of an array parameter to the arrays its callers pass."""
@@ -1019,6 +1051,10 @@ class DynamicIndexSizes:
             for function in program.by_name[name]:
                 program.analyze(function, True, resolved, shared_keys)
         program.propagate(ordered)
+        for key, function in program.own_loops.items():
+            if key not in program.accesses:
+                program.accesses[key] = None
+                program.where[key] = function
         for key in sorted(
             (key for key in program.accesses if key[0] == "global"), key=repr
         ):

@@ -21167,7 +21167,7 @@ def test_translate_project_rust_option_helpers_lower_to_opengl_compute(tmp_path)
     assert "struct Option_uint" in opengl_output
     assert "Option_uint collatz(uint n)" in opengl_output
     assert "uint value = item.value;" in opengl_output
-    assert "&& item.is_some)" in opengl_output
+    assert "if (item.is_some)" in opengl_output
     assert "Option<" not in opengl_output
     assert "Option::" not in opengl_output
     assert re.search(r"\bSome\s*\(", opengl_output) is None
@@ -21376,7 +21376,7 @@ def test_translate_project_rust_option_helpers_lower_to_directx_compute(tmp_path
     assert ".is_some = true;" in directx_output
     assert ".value = n;" in directx_output
     assert "uint value = item.value;" in directx_output
-    assert "&& item.is_some)" in directx_output
+    assert "if (item.is_some)" in directx_output
     assert "Option<" not in directx_output
     assert "Option::" not in directx_output
     assert re.search(r"\bSome\s*\(", directx_output) is None
@@ -21441,7 +21441,7 @@ def test_translate_project_rust_option_helpers_lower_to_wgsl_compute(tmp_path):
     assert "return Option_uint(false, 0u);" in wgsl_output
     assert "return Option_uint(true, n);" in wgsl_output
     assert "var value: u32 = item.value;" in wgsl_output
-    assert "&& item.is_some)" in wgsl_output
+    assert "if (item.is_some)" in wgsl_output
     assert "return 0u;" in wgsl_output
     assert "Option<" not in wgsl_output
     assert "Option::" not in wgsl_output

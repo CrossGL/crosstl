@@ -57,12 +57,26 @@ class OpenCLEnumerationMixin:
             self.identifier_name_scopes.append({})
         scope = self.identifier_name_scopes[-1]
         qualified_enum = self.sanitize_identifier_name(enum_name)
+        self.enumeration_names = {
+            *getattr(self, "enumeration_names", ()),
+            qualified_enum,
+        }
         for member in members:
             member_name, _value = _member_parts(member)
             if not isinstance(member_name, str) or not member_name:
                 continue
             constant = self.sanitize_enum_member_name(member_name)
             scope[member_name] = f"{qualified_enum}::{constant}"
+
+    def is_enumeration_constant(self, name):
+        """Whether ``name`` is a constant of a named enumeration where it is read; C gives those the type ``int``."""
+        for scope in reversed(self.identifier_name_scopes):
+            if name in scope:
+                owner, separator, _constant = str(scope[name]).partition("::")
+                return bool(separator) and owner in getattr(
+                    self, "enumeration_names", ()
+                )
+        return False
 
     def next_anonymous_enum_value(self, value):
         try:

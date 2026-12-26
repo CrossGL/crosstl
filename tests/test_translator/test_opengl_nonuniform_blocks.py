@@ -106,8 +106,9 @@ CASES = {
 }
 
 
-def _translate(tmp_path, source, body, backend="opengl"):
-    path = tmp_path / ("kernel.comp" if "#version" in source else "kernel.hlsl")
+def _translate(tmp_path, source, body, backend="opengl", suffix=None):
+    suffix = suffix or (".comp" if "#version" in source else ".hlsl")
+    path = tmp_path / f"kernel{suffix}"
     path.write_text(source.replace("BODY", body), encoding="utf-8")
     return crosstl.translate(str(path), backend=backend, format_output=False)
 
@@ -127,7 +128,8 @@ def _compile_for_vulkan(tmp_path, code):
     assert "NonUniform" in result.stdout
 
 
-def _run(code):
+def _run(code, first=0, outs=4):
+    """``outs`` and the four buffers from the binding ``first`` on after eight invocations of ``code``."""
     moderngl = pytest.importorskip("moderngl")
     try:
         context = moderngl.create_standalone_context(backend="egl")
@@ -140,7 +142,7 @@ def _run(code):
         buffers = [
             context.buffer(struct.pack("<8I", *words)) for words in [*MANY, [0] * 8]
         ]
-        for binding, buffer in enumerate(buffers):
+        for binding, buffer in zip([*range(first, first + 4), outs], buffers):
             buffer.bind_to_storage_buffer(binding)
         program.run(1)
         context.memory_barrier()

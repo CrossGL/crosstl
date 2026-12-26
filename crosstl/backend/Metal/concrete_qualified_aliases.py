@@ -25,12 +25,17 @@ the existing diagnostics.
 :func:`resolve_instance_qualified_type_aliases` does the same while the owner is still written as an instance of its
 template, ``typename Max<float>::pair_t``. A call such as ``scan(op, x)`` of an ``x`` of that type has to see that it
 is a ``Pair<float, float>`` before it can choose the overload for pairs. Templates with specializations are left alone.
+
+:func:`resolve_member_type_names` does both, and writes the type that ``conditional_t<true, uint, T>`` selects.
 """
 
 from __future__ import annotations
 
 import re
 from typing import Any
+
+from .alias_template_types import AliasTemplateTypes
+from .conditional_types import fold_concrete_conditional_types
 
 _TYPENAME_QUALIFIED_RE = re.compile(
     r"(?<![A-Za-z0-9_:])typename\s+(?P<owner>(?:::)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)"
@@ -40,6 +45,16 @@ _TYPENAME_INSTANCE_RE = re.compile(
     r"(?<![A-Za-z0-9_:])typename\s+(?:::)?(?P<owner>[A-Za-z_]\w*)\s*<"
 )
 _MEMBER_RE = re.compile(r"\s*::\s*(?P<member>[A-Za-z_]\w*)(?![\w<]|\s*::)")
+
+
+def resolve_member_type_names(preprocessor: Any, code: str) -> str:
+    """``code`` with ``typename Owner::alias`` as the type it names, of a structure or an instance of a template."""
+    resolved = resolve_instance_qualified_type_aliases(preprocessor, code)
+    resolved = resolve_concrete_qualified_type_aliases(preprocessor, resolved)
+    if resolved == code:
+        return code
+    resolved = fold_concrete_conditional_types(preprocessor, resolved)
+    return AliasTemplateTypes(preprocessor, resolved).expand(resolved)
 
 
 def resolve_instance_qualified_type_aliases(preprocessor: Any, code: str) -> str:
