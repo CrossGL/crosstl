@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from .binding_constants import _ConstantTable, _Unresolved
-from .hub_types import call_name, iter_functions
+from .hub_types import call_name, element_type_node, iter_functions
 from .pointer_places import is_pointer_type
 from .scoped_walk import ScopedWalker
 
@@ -119,9 +119,8 @@ class _PointerArguments(ScopedWalker):
         if isinstance(value, A.UnaryOpNode) and value.operator == "&":
             return isinstance(value.operand, A.ArrayAccessNode)
         if isinstance(value, A.BinaryOpNode) and value.operator in ("+", "-"):
-            return self.is_pointer(value.left) or isinstance(
-                self.scope.node_type(value.left), A.ArrayType
-            )
+            found = self.scope.node_type(value.left)
+            return self.is_pointer(value.left) or element_type_node(found) is not None
         return is_pointer_type(self.scope.node_type(value))
 
     def is_longer(self, value, parameter):
