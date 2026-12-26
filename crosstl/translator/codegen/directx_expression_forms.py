@@ -188,7 +188,11 @@ class DirectXExpressionFormMixin:
                 if "float" in (true_type, false_type)
                 else true_type or false_type
             )
-        if "float" in (self.map_type(true_type), self.map_type(false_type)):
+        mapped = self.map_type(true_type), self.map_type(false_type)
+        if mapped[0] == mapped[1]:
+            # Operands of one type, such as the bits of two half values, are not promoted.
+            return true_type
+        if "float" in mapped:
             return "float"
         if None not in map(
             self.hlsl_integer_arithmetic_type_info, (true_type, false_type)
