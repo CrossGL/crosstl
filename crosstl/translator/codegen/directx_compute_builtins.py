@@ -668,7 +668,6 @@ class DirectXComputeBuiltinMixin:
         self.current_hlsl_compute_subgroup_id_local = local_name
         self.current_hlsl_compute_subgroup_id_group_index = group_index_name
         self.local_variable_types[local_name] = "uint"
-        self.required_hlsl_physical_subgroup_id_helper = True
         return local_name
 
     def hlsl_metal_simd_shuffle_name(self, func_name):

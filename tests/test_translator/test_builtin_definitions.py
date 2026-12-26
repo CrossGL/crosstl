@@ -136,7 +136,7 @@ def test_helpers_that_write_a_parameter_are_not_pure():
         helper, _ = builtin_definitions._component_definitions(
             name,
             builtin_definitions.HubType(
-                *{"f": ("f", 32), "b": ("b", 1), "n": ("u", 16)}.get(
+                *{"b": ("b", 1), "n": ("u", 16), "w": ("u", 64)}.get(
                     _kinds[0], (_kinds[0], 32)
                 )
             ),
@@ -182,7 +182,7 @@ def test_a_shared_helper_precedes_the_functions_that_call_it(tmp_path):
     assert order == sorted(order)
 
 
-def test_a_binary64_operand_has_no_definition(tmp_path):
-    source = program("double d = double(a.x); f[2].x = float(erfc(d));")
+def test_a_binary64_operand_of_lgamma_has_no_definition(tmp_path):
+    source = program("double d = double(a.x); f[2].x = float(lgamma(d));")
     with pytest.raises(ValueError):
         translate(tmp_path, source, "opengl")

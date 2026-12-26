@@ -137,7 +137,6 @@ def test_each_helper_is_declared_once_with_a_name_the_program_does_not_use():
 @pytest.mark.parametrize(
     "call, message",
     [
-        ("float8 w; float8 f = fract((float8)(1.0f), &w);", "no floating-point scalar"),
         ("float w; b[i] = fract(a[i], (float*)&b[i]);", "cast pointer"),
     ],
 )

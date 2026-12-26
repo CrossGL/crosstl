@@ -15,15 +15,18 @@ A call becomes, in the caller's statement list and in CUDA's evaluation order:
   pointer or array of one;
 * for a function that returns a value, a fresh local initialized with the returned value, which replaces the call.
 
-A pointer or array parameter names its argument's storage, so the argument must be a plain name (a buffer, a
-workgroup array or an array local) that the body does not assign. An ``inout`` or ``out`` parameter is copied in (for
+A pointer or array parameter names its argument's storage where the argument is a plain name (a buffer, a workgroup
+array or an array local) that the body does not assign. Another pointer initializes a pointer
+variable; another array is refused. An ``inout`` or ``out`` parameter is copied in (for
 ``inout``) and copied back to its argument, which must be a side-effect-free place. A function is inlined when it calls
 a warp intrinsic or a function that is inlined; the others stay calls. Once every entry is expanded, the inlined
 functions nothing else calls are removed, so a whole-file translation does not write their intrinsics verbatim.
 
-The forms this cannot express keep a refusal: a function that returns before its last statement, a recursive call,
+A function that returns early is first written with one ``return`` at its end (:mod:`.single_exit`).
+
+The forms this cannot express keep a refusal: a ``return`` inside a loop or a ``switch``, a recursive call,
 a call in an operand that is evaluated conditionally or repeatedly (the right side of ``&&`` or ``||``, a branch of
-``?:``, an else-if, loop or update condition), a call whose statement has other side effects, a pointer argument that
+``?:``, an else-if, loop or update condition), a call whose statement has other side effects, an array argument that
 is not a plain name, a call no overload or several overloads accept, and a generic parameter neither the call nor its
 arguments bind.
 """
@@ -36,9 +39,11 @@ from .. import ast as A
 from ..host_workgroup_size import is_compute_function_entry
 from .hub_types import TypeScope, call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
+from .single_exit import single_exit_body
 
 __all__ = [
     "HelperInliner",
+    "drop_uncalled_functions",
     "inline_warp_helpers",
     "refuse_returning_warp_helpers",
 ]
@@ -116,6 +121,12 @@ def _element_type(node):
     ):
         return node.generic_args[0]
     return None
+
+
+def _is_pointer(kind):
+    return isinstance(kind, A.PointerType) or (
+        isinstance(kind, A.NamedType) and kind.name == "ptr"
+    )
 
 
 def _is_reference(parameter):
@@ -334,7 +345,12 @@ class HelperInliner:
         if isinstance(node, (A.ForNode, A.WhileNode, A.DoWhileNode)):
             prelude = []
             self.scope.push()
-            if isinstance(node, A.ForNode) and node.init is not None:
+            if isinstance(node, A.ForNode) and isinstance(node.init, list):
+                for part in node.init:
+                    self.forbid(part, "one of several loop variables")
+                    if isinstance(part, A.VariableNode):
+                        self.scope.declare(part.name, part.var_type)
+            elif isinstance(node, A.ForNode) and node.init is not None:
                 init = self.statement(node.init, stack)
                 prelude, node.init = init[:-1], init[-1]
             for field in ("condition", "update"):
@@ -540,8 +556,12 @@ class HelperInliner:
             node.arguments[:] = arguments
             return [], node
         bound = self.bindings(node, function, explicit, arguments)
-        body = [clone(statement) for statement in _statements_of(function.body)]
-        if _returns_early(function):
+        body = single_exit_body(
+            function,
+            _statements_of(function.body),
+            self.fresh,
+        )
+        if body is None:
             _refuse_early_return(self.refuse, function)
         final = body[-1] if body and isinstance(body[-1], A.ReturnNode) else None
         return_type = self.substituted(clone(function.return_type), bound)
@@ -556,10 +576,14 @@ class HelperInliner:
             kind = self.substituted(clone(parameter.param_type), bound)
             qualifiers = set(getattr(parameter, "qualifiers", None) or [])
             if self.names_storage(parameter):
-                if (
-                    not isinstance(argument, A.IdentifierNode)
-                    or parameter.name in assigned
-                ):
+                named = isinstance(argument, A.IdentifierNode)
+                if not named or parameter.name in assigned:
+                    if _is_pointer(kind):
+                        # The parameter is a pointer variable of the function.
+                        local = self.fresh(parameter.name)
+                        renames[parameter.name] = local
+                        statements.append(A.VariableNode(local, kind, argument))
+                        continue
                     self.refuse(
                         f"pointer argument {parameter.name} of {base}, a device function that uses CUDA warp "
                         "intrinsics, which is not a plain name the function leaves unassigned",
@@ -739,14 +763,9 @@ def _called_functions(program, helpers, warp):
 
 
 def _returns_early(function):
-    """Whether ``function`` has a ``return`` that is not its last statement."""
+    """Whether ``function`` has a ``return`` that cannot be written as its last statement."""
     body = _statements_of(function.body)
-    final = body[-1] if body else None
-    return any(
-        isinstance(item, A.ReturnNode) and item is not final
-        for statement in body
-        for item in _walk(statement)
-    )
+    return single_exit_body(function, body, str) is None
 
 
 def _function_lists(program):
@@ -771,12 +790,14 @@ def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> No
         if not isinstance(function, A.FunctionNode) or function.body is None:
             continue
         if is_compute_function_entry(function):
-            entries.append(function)
+            entries.append((function, function))
             continue
         helpers.setdefault(function.name, []).append(function)
         calls.setdefault(function.name, set()).update(_called_names(function))
     entries += [
-        entry for stage in stages if (entry := _compute_entry(stage)) is not None
+        (stage, entry)
+        for stage in stages
+        if (entry := _compute_entry(stage)) is not None
     ]
     warp = {name for name, called in calls.items() if any(map(is_intrinsic, called))}
     pending = warp
@@ -788,9 +809,9 @@ def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> No
         for name in warp
         if len(helpers[name]) == 1 and _returns_early(helpers[name][0])
     }
-    if not returning:
-        return
-    for entry in filter(selected, entries):
+    for _stage, entry in entries:
+        if not selected(entry):
+            continue
         reached, pending = set(), _called_names(entry)
         while pending:
             reached |= pending
@@ -801,7 +822,8 @@ def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> No
 
 def _refuse_early_return(refuse, function):
     refuse(
-        f"{function.name}, a device function that uses CUDA warp intrinsics, returns before its last statement",
+        f"{function.name}, a device function that uses CUDA warp intrinsics, returns from "
+        "inside a loop or a switch",
         "helper-early-return",
         function,
     )
@@ -851,9 +873,16 @@ def inline_warp_helpers(program, is_intrinsic, refuse, names, selected=None) -> 
         entry = _compute_entry(stage)
         if entry is not None and selected(entry):
             inliner.entry(entry, helpers, warp, warp_names)
-    # A function some code still calls stays, and so does every function it calls; the warp emulation then refuses
-    # the intrinsics left outside compute entries. A function nothing called before the expansion was not inlined,
-    # so it stays too, and is refused rather than dropped.
+    # The warp emulation refuses the intrinsics left outside compute entries. A function nothing called before the
+    # expansion was not inlined, so it stays, and is refused rather than dropped.
+    drop_uncalled_functions(program, lists, helpers, called)
+
+
+def drop_uncalled_functions(program, lists, helpers, called):
+    """Remove the functions with the ids ``called`` that nothing calls any more.
+
+    A function some code still calls stays, and so does every function it calls.
+    """
     skipped = set(called)
     while True:
         used = _references(program, skipped)

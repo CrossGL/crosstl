@@ -494,9 +494,9 @@ def test_glsl_clang_trailing_zero_metal_proxy_validates_natively(tmp_path):
     )
 
     assert "__builtin_ctz" not in generated
-    assert "crossgl_ctz_uint(dynamic32)" in generated
+    assert "int(findLSB(uint(dynamic32)))" in generated
     assert "crossgl_ctz_uint64_t(dynamic64)" in generated
-    assert "crossgl_ctz_uint(8u)" in generated
+    assert "((index * 4u) + 3u)] = 3;" in generated
     assert_glsl_compute_validates_if_available(
         generated,
         tmp_path,
@@ -6646,10 +6646,7 @@ def _assert_glsl_mixed_compound_assignments_before_writeback(tmp_path):
     assert "signedValue = int((uint(signedValue) - (lane * 2u)));" in generated
     assert "signedValue = int((uint(signedValue) * lane));" in generated
     assert "wideSigned = (wideSigned * int64_t(lane));" in generated
-    assert (
-        "narrow = bitfieldExtract(uint((int(narrow) + "
-        "bitfieldExtract(int(2), 0, 16))), 0, 16);" in generated
-    )
+    assert "narrow = bitfieldExtract(uint((int(narrow) + 2)), 0, 16);" in generated
     assert "+=" not in generated
     assert "-=" not in generated
     assert "*=" not in generated
@@ -10625,7 +10622,7 @@ def test_glsl_private_pointer_view_rejects_unresolved_address_base():
     generated = GLSLCodeGen().generate(
         crosstl.translator.parse(code.replace("ROW", "1"))
     )
-    assert "fill(backing[1], int(0));" in generated
+    assert "fill(backing[1], 0);" in generated
     # A row outside the array has no fixed backing array to pass.
     code = code.replace("ROW", "2")
     with pytest.raises(
@@ -21697,7 +21694,7 @@ def test_glsl_narrow_integer_aliases_lower_to_standard_glsl_integer_types():
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
     assert "int signedScalar(int input_)" in generated_code
-    assert "int one = bitfieldExtract(int(1), 0, 8);" in generated_code
+    assert "int one = bitfieldExtract(1, 0, 8);" in generated_code
     assert "uint unsignedScalar(uint input_)" in generated_code
     assert "uint one = bitfieldExtract(uint(1u), 0, 8);" in generated_code
     assert "ivec2 signedPair(ivec2 input_)" in generated_code
@@ -23154,8 +23151,14 @@ def test_glsl_combined_advanced_stage_entries_use_distinct_names():
     geometry_code = GLSLCodeGen().generate_stage(ast, "geometry")
 
     assert "#ifdef GL_GEOMETRY_SHADER" in combined_code
-    assert "#ifdef GL_TESS_CONTROL_SHADER" in combined_code
-    assert "#ifdef GL_TESS_EVALUATION_SHADER" in combined_code
+    assert (
+        "#if defined(GL_TESS_CONTROL_SHADER) || defined(GL_TESSELLATION_CONTROL_SHADER)"
+        in combined_code
+    )
+    assert (
+        "#if defined(GL_TESS_EVALUATION_SHADER) || defined(GL_TESSELLATION_EVALUATION_SHADER)"
+        in combined_code
+    )
     assert "void geometry_main()" not in combined_code
     assert "void tessellation_control_main()" not in combined_code
     assert "void tessellation_evaluation_main()" not in combined_code
@@ -24716,7 +24719,10 @@ def test_glsl_ray_stage_entries_use_distinct_names():
     combined_code = GLSLCodeGen().generate(ast)
     ray_miss_code = GLSLCodeGen().generate_stage(ast, "ray_miss")
 
-    assert "#ifdef GL_RAYGEN_SHADER_EXT" in combined_code
+    assert (
+        "#if defined(GL_RAYGEN_SHADER_EXT) || defined(GL_RAY_GENERATION_SHADER_EXT)"
+        in combined_code
+    )
     assert "#ifdef GL_CLOSEST_HIT_SHADER_EXT" in combined_code
     assert "#ifdef GL_ANY_HIT_SHADER_EXT" in combined_code
     assert "#ifdef GL_MISS_SHADER_EXT" in combined_code
@@ -43861,36 +43867,31 @@ def test_opengl_explicit_as_type_scalar_vector_bitcasts_validate_with_glslang(
     assert output_path.is_file()
 
 
-@pytest.mark.parametrize(
-    ("preprocessor", "message"),
-    [
-        pytest.param(
-            "#version 320 es",
-            "does not support GL_ARB_gpu_shader_int64",
-            id="opengl-es",
-        ),
-        pytest.param(
-            "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : disable",
-            "requires GL_ARB_gpu_shader_int64",
-            id="disabled-extension",
-        ),
-    ],
-)
-def test_opengl_int64_rejects_profiles_without_required_capability(
-    preprocessor, message
-):
-    shader = f"""
+def _int64_increment(preprocessor):
+    return crosstl.translator.parse(f"""
     {preprocessor}
-    shader OpenGLInt64UnsupportedProfile {{
+    shader OpenGLInt64Profile {{
         uint64 increment(uint64 value) {{
             return value + uint64(1u);
         }}
     }}
-    """
+    """)
 
-    profile = "gles" if preprocessor.endswith(" es") else None
-    with pytest.raises(ValueError, match=message):
-        GLSLCodeGen(target_profile=profile).generate(crosstl.translator.parse(shader))
+
+def test_opengl_int64_rejects_a_disabled_extension():
+    shader = _int64_increment(
+        "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : disable"
+    )
+    with pytest.raises(ValueError, match="requires GL_ARB_gpu_shader_int64"):
+        GLSLCodeGen().generate(shader)
+
+
+def test_opengl_es_writes_int64_as_two_words():
+    generated = GLSLCodeGen(target_profile="gles").generate(
+        _int64_increment("#version 320 es")
+    )
+    assert "uvec2 increment(uvec2 value)" in generated
+    assert "int64" not in generated
 
 
 def test_opengl_int64_upgrades_legacy_desktop_profile_to_extension_minimum():
@@ -45864,10 +45865,23 @@ def test_opengl_reports_unsupported_vector_to_scalar_conversion():
     assert diagnostic.reason == "vector-to-scalar"
 
 
+@pytest.mark.parametrize(
+    "scalar, bits", [("uint16_t", 16), ("int16_t", 16), ("uint8_t", 8)]
+)
+def test_opengl_keeps_the_result_of_a_narrow_postfix_step(scalar, bits):
+    shader = f"shader S {{ {scalar} update({scalar} value) {{ return value++; }} }}"
+    code = GLSLCodeGen().generate(crosstl.translator.parse(shader))
+    assert re.search(
+        rf"\(\(value = bitfieldExtract\(.+, 0, {bits}\)\), "
+        rf"bitfieldExtract\(\(value - 1u?\), 0, {bits}\)\)",
+        code,
+    ), code
+
+
 def test_opengl_reports_narrow_postfix_result_conversion():
     shader = """
     shader NarrowPostfixResult {
-        uint16_t update(uint16_t value) {
+        half update(half value) {
             return value++;
         }
     }
@@ -45877,8 +45891,8 @@ def test_opengl_reports_narrow_postfix_result_conversion():
         GLSLCodeGen().generate(crosstl.translator.parse(shader))
 
     diagnostic = exc_info.value
-    assert diagnostic.source_type == "uint16_t"
-    assert diagnostic.target_type == "uint16_t"
+    assert diagnostic.source_type == "half"
+    assert diagnostic.target_type == "half"
     assert diagnostic.reason == "narrow-postfix-result"
 
 

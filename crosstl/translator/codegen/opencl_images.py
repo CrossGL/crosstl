@@ -24,6 +24,7 @@ from ..semantics.sampler_states import (
     is_fixed_sampler_declaration,
     is_sampler_constructor,
 )
+from .opencl_gathers import GATHERS, gather_function
 from .opencl_names import cl_name
 from .opencl_refusals import refuse
 from .opencl_types import FLOAT, INT, UINT, CLType, spell
@@ -51,6 +52,7 @@ IMAGE_FUNCTIONS = frozenset(
         "imageLoad",
         "imageStore",
         "imageSize",
+        *GATHERS,
     }
 )
 _ADDRESS = {
@@ -149,7 +151,16 @@ def image_accesses(functions, entries):
 
 
 _IMAGE_ATTRIBUTES = frozenset(
-    {"access", "coherent", "readonly", "readwrite", "restrict", "volatile", "writeonly"}
+    {
+        "access",
+        "coherent",
+        "format",
+        "readonly",
+        "readwrite",
+        "restrict",
+        "volatile",
+        "writeonly",
+    }
 )
 _TEXEL_FORMAT = re.compile(
     r"r(g(b(a)?)?)?\d+(f|i|ui|_snorm)?|r11f_g11f_b10f|rgb10_a2(ui)?"
@@ -171,8 +182,8 @@ class OpenCLImageMixin:
             return replace(t, space="__read_write")
         return replace(t, space="__read_only")
 
-    def fixed_sampler(self, name, node):
-        """The program-scope constant of the sampler that ``node``, a ``sampler(...)`` constructor, fixes."""
+    def fixed_sampler(self, name, node, qualifier="__constant"):
+        """The constant of the sampler that ``node``, a ``sampler(...)`` constructor, fixes."""
         state = SamplerState() if node is None else decode_sampler_state(node)
         if state.min_filter != state.mag_filter:
             refuse(f"sampler: '{name}' minifies and magnifies with different filters")
@@ -192,9 +203,11 @@ class OpenCLImageMixin:
             refuse(f"sampler: '{name}' is anisotropic")
         if state.coord == "pixel" and state.s_address in ("repeat", "mirrored_repeat"):
             refuse(f"sampler: '{name}' repeats pixel coordinates")
+        if state.coord == "pixel":
+            self.pixel_samplers.add(cl_name(name))
         normalized = "TRUE" if state.coord == "normalized" else "FALSE"
         flags = f"CLK_NORMALIZED_COORDS_{normalized} | {address} | {_FILTER[state.min_filter]}"
-        return f"__constant sampler_t {cl_name(name)} = {flags};"
+        return f"{qualifier} sampler_t {cl_name(name)} = {flags};"
 
     def is_fixed_sampler(self, node):
         value = getattr(node, "value", None) or getattr(node, "initial_value", None)
@@ -241,6 +254,11 @@ class OpenCLImageMixin:
         if source != t:
             refuse(f"function: an argument of '{name}' is another kind of texture")
         return names[0] + (f", {names[0]}_sampler" if t.combined else "")
+
+    def _is_sampler(self, node):
+        """Whether ``node`` names a sampler, which a texture that could bring its own is read through."""
+        symbol = self.lookup(node.name) if isinstance(node, A.IdentifierNode) else None
+        return symbol is not None and symbol.type.kind == "sampler"
 
     def _sampler(self, node):
         names, index, t = self.image_operand(node)
@@ -297,10 +315,12 @@ class OpenCLImageMixin:
         if t.name == "1d_buffer":
             refuse(f"image: {name} of a texel buffer")
         sampler = None
-        if not t.combined:
+        if not t.combined or (rest and self._is_sampler(rest[0])):
             if not rest:
                 refuse(f"image: {name} without a sampler")
             sampler = self._sampler(rest.pop(0))
+        if name in GATHERS:
+            return self._gather(name, names, index, t, sampler, rest)
         if len(rest) != (2 if name == "textureLod" else 1):
             refuse(f"image: {name} with {len(arguments)} arguments")
         coordinate = self._coordinate(rest[0], t, FLOAT)
@@ -314,6 +334,29 @@ class OpenCLImageMixin:
             return f"{read}({image}, {used}, {coordinate}{level})"
 
         return self._selected(names, index, sample), result
+
+    def _gather(self, name, names, index, t, sampler, rest):
+        """The four texels that linear filtering would read, through a generated function."""
+        given = dict(zip(GATHERS[name], rest[1:]))
+        if t.name not in ("2d", "2d_array") or not rest or len(rest) > len(given) + 1:
+            refuse(f"image: {name} of a {t.name} image with {len(rest)} arguments")
+        if sampler in self.pixel_samplers:
+            refuse(f"image: {name} at pixel coordinates")
+        lane = self.constant_int(given["component"]) if "component" in given else 0
+        if lane not in range(4):
+            refuse(f"image: {name} of a component that is no constant from 0 to 3")
+        component = _COMPONENTS[t.value.kind]
+        function = gather_function(self, t, component, lane)
+        coordinate = self._coordinate(rest[0], t, FLOAT)
+        offset = "(int2)(0, 0)"
+        if "offset" in given:
+            offset = self.typed(given["offset"], INT.with_lanes(2))
+
+        def gather(image):
+            used = sampler or f"{image}_sampler"
+            return f"{function}({image}, {used}, {coordinate}, {offset})"
+
+        return self._selected(names, index, gather), component.with_lanes(4)
 
     def _base_level(self, name, node):
         if self.constant_int(node) != 0:

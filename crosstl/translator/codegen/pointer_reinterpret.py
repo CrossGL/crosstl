@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from ..ast import IdentifierNode, MemberAccessNode, UnaryOpNode
 from .pointer_view_uses import metal_pointer_view_is_read_only_use
 
 
@@ -548,6 +549,8 @@ def _metal_storage_pointer_reinterpret_contract(
 
 # A pointer of these languages converts to one of another type, and types there are laid out as in the source.
 _C_POINTER_TARGETS = frozenset({"cuda", "hip"})
+# Their generators convert the pointers whose elements have one layout, and refuse the others.
+_CHECKED_BY_GENERATOR = frozenset({"mojo", "opencl"})
 
 
 def validate_pointer_reinterpretation_target(ast, target):
@@ -568,7 +571,7 @@ def validate_pointer_reinterpretation_target(ast, target):
         normalize_scalar_wrapper_views(ast)
         return
 
-    if target in _C_POINTER_TARGETS:
+    if target in _C_POINTER_TARGETS or target in _CHECKED_BY_GENERATOR:
         return
 
     from ..ast import FunctionNode, PointerReinterpretNode
@@ -593,6 +596,11 @@ def validate_pointer_reinterpretation_target(ast, target):
         if isinstance(value, PointerReinterpretNode):
             local_contract = None
             storage_contract = None
+            if target == "metal" and not getattr(
+                value.target_type, "address_space", None
+            ):
+                # The generator checks the cast again once it knows which memory the pointer designates.
+                return walk(value.expression, value, parent, function, ancestors)
             if target == "metal":
                 local_contract = _metal_local_single_field_read_contract(
                     value,
@@ -644,3 +652,17 @@ def validate_pointer_reinterpretation_target(ast, target):
         reason="target-lowering-unavailable",
         source_location=getattr(expression, "source_location", None),
     )
+
+
+def addresses_one_variable(node):
+    """Whether ``node`` is ``&v`` or ``&v.member``, behind which no further element of the type lies.
+
+    The components of a three-component vector lie together, so a pointer to them is right there, although a target
+    pads the vector to four in an array.
+    """
+    if not isinstance(node, UnaryOpNode) or str(node.operator) != "&":
+        return False
+    place = node.operand
+    while isinstance(place, MemberAccessNode):
+        place = place.object_expr
+    return isinstance(place, IdentifierNode)

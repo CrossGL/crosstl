@@ -35,6 +35,7 @@ from .memory_views import (
     _scalar_of,
     _ViewError,
     converted,
+    lanes_of,
     layout_rules,
     packs_vectors,
     spelling,
@@ -59,6 +60,18 @@ _DOUBLE_WORDS = frozenset(
 )
 
 
+# The operand of a node that names a part of another place.
+_PLACE_FIELDS = (
+    "array_expr",
+    "object_expr",
+    "vector_expr",
+    "pointer_expr",
+    "operand",
+    "expression",
+    "left",
+)
+
+
 class _Scalar(NamedTuple):
     kind: str
     bits: int
@@ -71,12 +84,17 @@ class _Scalar(NamedTuple):
 
 
 class _Memory(NamedTuple):
-    """The bytes of the local variable ``name`` from ``offset`` on; ``index`` is a sum of ``(factor, node)``."""
+    """The bytes of the local variable ``name`` from ``offset`` on; ``index`` is a sum of ``(factor, node)``.
+
+    ``array`` is the array whose first element the pointer was: its expression, its type, its offset and the number of
+    the terms in ``index`` that chose it.
+    """
 
     name: str
     type: object
     offset: int
     index: tuple = ()
+    array: tuple | None = None
 
     def moved(self, node, stride):
         value = _integer(node)
@@ -198,37 +216,67 @@ class _Layouts(ViewWords):
     def _merged(self, scalar, written):
         """The new value of ``scalar``, whose bytes the scalars ``written`` cover in whole or in part."""
         if scalar.bits == 64:
-            if {w.bits for w in written} != {32}:
-                raise _ViewError("a part of a 64-bit value")
             words = [
-                self._word_of([scalar, *written][::-1], scalar.offset + step)
+                self._written_word(scalar, written, scalar.offset + step)
                 for step in (0, 4)
             ]
             if scalar.kind == "f":
                 return f"packDouble2x32(uvec2({words[0]}, {words[1]}))"
             joined = f"(uint64({words[0]}) | (uint64({words[1]}) << 32))"
             return joined if scalar.kind == "u" else f"int64({joined})"
-        word = scalar.offset // 4 * 4
-        if len(written) == 1 and written[0].offset <= scalar.offset:
-            part = written[0]
-            if part.bits == 64 or part.end < scalar.end:
-                text = self._word_of(written, scalar.offset)
-                if part.bits != 64:
-                    raise _ViewError("a value across two others")
-            else:
-                text = self._word_of(written, word)
+        first = written[0]
+        if first.offset <= scalar.offset and first.end >= scalar.end:
+            word = scalar.offset // 4 * 4
+            if first.bits == 64:
+                word = scalar.offset
+            text = self._word_of(written, word)
             if scalar.bits == 32:
                 return _from_bits(scalar.kind, text)
             return _narrow(scalar, text, 8 * (scalar.offset - word))
-        if scalar.bits != 32:
+        if any(w.offset < scalar.offset or w.end > scalar.end for w in written):
             raise _ViewError("a value across two others")
+        full = (1 << scalar.bits) - 1
         mask = sum(
             ((1 << w.bits) - 1) << (8 * (w.offset - scalar.offset)) for w in written
         )
         text = self._word_of(written, scalar.offset)
-        if mask != 0xFFFFFFFF:
-            text = f"(({_bits_text(scalar)} & {0xFFFFFFFF ^ mask}u) | {text})"
-        return _from_bits(scalar.kind, text)
+        if mask != full:
+            text = f"(({_bits_text(scalar)} & {full ^ mask}u) | {text})"
+        if scalar.bits == 32:
+            return _from_bits(scalar.kind, text)
+        return _narrow(scalar, text, 0)
+
+    def _written_word(self, scalar, written, start):
+        """The ``uint`` text of the four bytes of ``scalar`` at ``start`` after the store of ``written``."""
+        parts = [w for w in written if w.end > start and w.offset < start + 4]
+        if not parts:
+            return self._word_of([scalar], start)
+        text = self._word_of(parts, start)
+        if any(w.bits == 64 for w in parts):
+            return text
+        mask = sum(((1 << w.bits) - 1) << (8 * (w.offset - start)) for w in parts)
+        if mask == 0xFFFFFFFF:
+            return text
+        kept = self._word_of([scalar], start)
+        return f"(({kept} & {0xFFFFFFFF ^ mask}u) | {text})"
+
+    def step(self, memory_shape, shape, offset, operator, postfix):
+        """The function that adds or takes one at byte ``offset`` and returns the value before or after that."""
+        if lanes_of(shape) != 1 or _scalar_of(shape)[0] == "b":
+            raise _ViewError("a step of a value that is not a number")
+        load = self.load(memory_shape, shape, offset)
+        store = self.store(memory_shape, shape, offset)
+        change = "increment" if operator == "++" else "decrement"
+        order = "post" if postfix else "pre"
+        name = self._name(f"{order}_{change}", shape, "in", memory_shape, offset)
+        value = _spelling(shape)
+        return self._declare(
+            name,
+            f"{value} {name}(inout {_declaration(memory_shape, 'memory')}) "
+            f"{{ {value} loaded = {load}(memory); "
+            f"{value} stepped = {value}(loaded {operator[0]} {value}(1)); "
+            f"{store}(memory, stepped); return {'loaded' if postfix else 'stepped'}; }}",
+        )
 
     def _name(self, action, shape, joint, memory_shape, offset):
         at = f"_at_{offset}" if offset else ""
@@ -274,6 +322,8 @@ def _bits_text(scalar):
         return {"f": "asuint({})", "i": "uint({})", "u": "{}"}[kind].format(text)
     if kind == "f":
         return f"(packHalf2x16(vec2(float({text}), 0.0)) & 65535u)"
+    if kind == "bf":
+        return f"uint(as_type<ushort>({text}))"
     return f"(uint({text}) & {(1 << bits) - 1}u)"
 
 
@@ -294,6 +344,8 @@ def _narrow(scalar, word, shift):
         return f"({part} != 0u)"
     if kind == "f":
         return f"float16(unpackHalf2x16({part}).x)"
+    if kind == "bf":
+        return f"as_type<bfloat>(uint16({part}))"
     return f"{name}({part})"
 
 
@@ -321,6 +373,7 @@ class _Views(ScopedWalker):
         if not self.locals or not _has_casts(function):
             return
         self.kept = set()
+        self.unwritten = {}
         original = copy.deepcopy(function.body)
         while True:
             super().run(function, stage)
@@ -344,7 +397,12 @@ class _Views(ScopedWalker):
             self.scope.push()
         for field, key in child_slot_list(node):
             child = get_child(node, field, key)
-            replacement = self._lowered(child)
+            if _is_step(child) and _is_statement(node, field):
+                child = self._step_statement(child)
+                set_child(node, field, key, child)
+            # An assignment that has no form keeps its target: a value read there cannot be assigned to.
+            assigned = isinstance(node, A.AssignmentNode) and field == "target"
+            replacement = None if assigned else self._lowered(child)
             if replacement is not None:
                 replacement.source_location = getattr(child, "source_location", None)
                 set_child(node, field, key, replacement)
@@ -408,7 +466,11 @@ class _Views(ScopedWalker):
             )
         place = self._place(node)
         if place is not None and isinstance(place[1], A.ArrayType):
-            return _Pointer(place[0], place[1].element_type, place[2])
+            memory, declared, cast = place
+            if not cast:
+                array = (node, declared, memory.offset, len(memory.index))
+                memory = memory._replace(array=array)
+            return _Pointer(memory, declared.element_type, cast)
         return None
 
     def _stride(self, value_type):
@@ -482,17 +544,53 @@ class _Views(ScopedWalker):
 
     def _lowered(self, node):
         """What to write for ``node``, or ``None`` to keep it."""
+        if id(node) in self.unwritten:
+            return None
         try:
             if isinstance(node, A.AssignmentNode):
                 return self._stored(node)
-            if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
-                place = self._cast_place(node.operand)
-                if place is not None:
-                    raise _ViewError("a step of a view")
+            if _is_step(node):
+                return self._stepped(node)
             place = self._cast_place(node)
             return None if place is None else self._loaded(*place)
         except _ViewError:
+            if isinstance(node, A.AssignmentNode):
+                self._keep_place(node.target)
+            elif _is_step(node):
+                self._keep_place(node.operand)
             return None
+
+    def _keep_place(self, node):
+        """Keep the lvalue ``node``, whose write has no form here: a load of it is not a place to write to."""
+        while node is not None:
+            self.unwritten[id(node)] = node
+            node = next(
+                (getattr(node, f) for f in _PLACE_FIELDS if hasattr(node, f)), None
+            )
+
+    def _step_statement(self, node):
+        """``place += 1;`` for the statement ``place++;`` when the place is a view."""
+        try:
+            place = self._cast_place(node.operand)
+        except _ViewError:
+            place = None
+        if place is None:
+            return node
+        step = A.AssignmentNode(node.operand, _int(1), f"{node.operator[0]}=")
+        step.source_location = getattr(node, "source_location", None)
+        return step
+
+    def _stepped(self, node):
+        place = self._cast_place(node.operand)
+        if place is None:
+            return None
+        memory, value_type = place
+        shape = self.layouts.shape(value_type)
+        whole = self._check(memory, shape)
+        name = self.layouts.step(
+            whole, shape, memory.offset, node.operator, bool(node.is_postfix)
+        )
+        return call(name, [A.IdentifierNode(memory.name)])
 
     def _cast_place(self, node):
         if not isinstance(
@@ -513,33 +611,57 @@ class _Views(ScopedWalker):
 
     def _scalar_at(self, memory, shape):
         """The scalar of the variable at ``memory`` as ``(kind, expression)`` when it has the size of ``shape``."""
+        if memory.index and lanes_of(shape) == 1:
+            return self._element_at(memory, shape)
         if shape.form != "scalar" or shape.kind not in "fiu":
             return None
         whole = self.layouts.shape(memory.type)
-        if memory.index:
-            return self._word_at(memory, whole)
         for scalar in self.layouts.scalars(whole, memory.name):
             if scalar.offset == memory.offset and scalar.bits == 32:
                 return scalar.kind, _expression(scalar.text)
         return None
 
-    def _word_at(self, memory, whole):
-        """The word of a vector or an array of 32-bit scalars that an index which is not constant selects."""
+    def _element_at(self, memory, wanted):
+        """The scalar of a vector, or of an array of scalars or vectors, that an index which is not constant selects."""
+        place, declared, start, chosen = (
+            A.IdentifierNode(memory.name),
+            memory.type,
+            0,
+            0,
+        )
+        if memory.array is not None:
+            place, declared, start, chosen = memory.array
+        whole = self.layouts.shape(declared)
         element = whole.element if whole.form == "array" else whole
-        kind, bits = _scalar_of(element) if element.form != "struct" else ("", 0)
-        if whole.form == "array" and element.form != "scalar":
-            raise _ViewError("an index into an array of vectors")
-        if bits != 32 or kind == "b" or element.form not in ("scalar", "vector"):
+        if not lanes_of(element):
             raise _ViewError("an index into a value of several types")
-        if memory.offset % 4 or any(f % 4 for f, _node in memory.index):
+        kind, bits = held = _scalar_of(element)
+        asked = _scalar_of(wanted)
+        if kind == "b" or held != asked and not bits == asked[1] == 32:
+            raise _ViewError("an index into a value of another width")
+        size, offset, terms = bits // 8, memory.offset - start, memory.index[chosen:]
+        if offset % size or any(factor % size for factor, _node in terms):
             raise _ViewError("an index of a part of a word")
-        terms = [_scaled(node, factor // 4) for factor, node in memory.index]
-        if memory.offset:
-            terms.append(_int(memory.offset // 4))
-        index = terms[0]
-        for term in terms[1:]:
-            index = A.BinaryOpNode(index, "+", term)
-        return kind, A.ArrayAccessNode(A.IdentifierNode(memory.name), index)
+        lanes = 1
+        if whole.form == "array" and lanes_of(element) > 1:
+            lanes = self.layouts._parts(whole)[1] // size
+        place = copy.deepcopy(place)
+        outer = [(f, n) for f, n in terms if f // size % lanes == 0]
+        inner = [(f, n) for f, n in terms if f // size % lanes]
+        if lanes == 1 or not inner:
+            place = A.ArrayAccessNode(place, _sum(outer, size * lanes, offset))
+            if lanes > 1:
+                lane = _int(offset // size % lanes)
+                place = A.ArrayAccessNode(place, lane)
+            return kind, place
+        if not all(is_pure(node) for _factor, node in inner):
+            raise _ViewError("an index with an effect")
+        count = _sum(inner, size, offset)
+        row = A.BinaryOpNode(copy.deepcopy(count), "/", _int(lanes))
+        if outer:
+            row = A.BinaryOpNode(_sum(outer, size * lanes, 0), "+", row)
+        lane = A.BinaryOpNode(count, "%", _int(lanes))
+        return kind, A.ArrayAccessNode(A.ArrayAccessNode(place, row), lane)
 
     def _check(self, memory, shape):
         whole = self.layouts.shape(memory.type)
@@ -557,7 +679,7 @@ class _Views(ScopedWalker):
         shape = self.layouts.shape(value_type)
         found = self._scalar_at(memory, shape)
         if found is not None:
-            return converted(shape.kind, *found)
+            return converted(_scalar_of(shape)[0], *found)
         whole = self._check(memory, shape)
         name = self.layouts.load(whole, shape, memory.offset)
         return call(name, [A.IdentifierNode(memory.name)])
@@ -590,14 +712,39 @@ class _Views(ScopedWalker):
         found = self._scalar_at(copy.deepcopy(memory), shape)
         if found is not None:
             kind, target = found
-            return A.AssignmentNode(target, converted(kind, shape.kind, value))
+            held = _scalar_of(shape)[0]
+            return A.AssignmentNode(target, converted(kind, held, value))
         whole = self._check(memory, shape)
         name = self.layouts.store(whole, shape, memory.offset)
         return call(name, [A.IdentifierNode(memory.name), value])
 
 
+def _is_step(node):
+    return isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--")
+
+
+def _is_statement(parent, field):
+    """Whether nothing reads the value of the expression in ``field`` of ``parent``."""
+    return (
+        isinstance(parent, (A.BlockNode, A.ExpressionStatementNode))
+        or isinstance(parent, A.ForNode)
+        and field == "update"
+    )
+
+
 def _int(value):
     return A.LiteralNode(value, A.PrimitiveType("int"))
+
+
+def _sum(terms, size, offset):
+    """The index of the elements of ``size`` bytes that ``terms`` and the constant ``offset`` add up to."""
+    parts = [_scaled(node, factor // size) for factor, node in terms]
+    if offset // size or not parts:
+        parts.append(_int(offset // size))
+    index = parts[0]
+    for part in parts[1:]:
+        index = A.BinaryOpNode(index, "+", part)
+    return index
 
 
 def _scaled(node, factor):

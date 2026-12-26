@@ -10,6 +10,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..semantics.host_threadgroup_memory import EXTENT_MACROS
 from ..validation import expression_debug_name
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -1133,23 +1134,35 @@ class OpenGLWorkgroupPointerMixin:
         qualifier = self.global_variable_qualifier(parameter)
         if qualifier.strip() != "shared":
             qualifier = "shared "
+        return (
+            self.float_atomic_storage.take_definitions()
+            + self.glsl_threadgroup_extent_guard(macro, alias)
+            + f"{qualifier}{storage_type} {alias}[{macro}];\n"
+        )
+
+    def generate_glsl_declared_threadgroup_extents(self, ast):
+        """The guards of the threadgroup arguments of the kernels in ``ast`` that :mod:`..semantics` has declared."""
+        macros = getattr(ast, "annotations", {}).get(EXTENT_MACROS)
+        if not macros:
+            return ""
+        used = {n.name for n in self.walk_ast(ast) if isinstance(n, IdentifierNode)}
+        return "".join(
+            self.glsl_threadgroup_extent_guard(macro, alias)
+            for macro, alias in macros.items()
+            if macro in used
+        )
+
+    def glsl_threadgroup_extent_guard(self, macro, alias):
+        """The lines that make the host define ``macro``, the element count of a threadgroup argument."""
         default_extent = self.GLSL_HOST_SIZED_THREADGROUP_DEFAULT_EXTENT
-        metadata = (
+        return (
             "/* CrossGL threadgroup extent metadata: "
             f"name={alias}; required_override=true; "
             f"encoding_default={default_extent}; source_macro={macro} */\n"
-        )
-        guard = (
             f"#ifndef {macro}\n"
             f'#error "the host sizes this threadgroup memory: define {macro} '
             'with its element count after #version"\n'
             "#endif\n"
-        )
-        return (
-            self.float_atomic_storage.take_definitions()
-            + metadata
-            + guard
-            + f"{qualifier}{storage_type} {alias}[{macro}];\n"
         )
 
     def collect_glsl_local_int_constants(self, functions):

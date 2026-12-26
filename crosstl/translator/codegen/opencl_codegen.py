@@ -23,12 +23,22 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from .. import ast as A
+from ..argument_block_layouts import has_argument_marks
+from ..semantics.atomic_volatile_memory import is_only_indexed
+from ..semantics.builtin_values import glsl_builtin_name
 from ..semantics.double_literals import type_double_literals
 from ..semantics.helpers import helper_resource_names, is_helper
+from .buffer_length_arguments import lower_buffer_lengths
+from .generic_pointer_spaces import assign_generic_pointer_spaces
 from .host_workgroup_size_ids import is_host_sized_workgroup
 from .opencl_aggregates import RESULT, OpenCLAggregateMixin, copy_lines
 from .opencl_builtins import WORK_ITEM_VALUES as _BUILTIN_VALUES
-from .opencl_builtins import convert, helper_definition, needs_subgroups
+from .opencl_builtins import (
+    convert,
+    helper_definition,
+    needs_subgroups,
+    wide_atomic_extensions,
+)
 from .opencl_calls import OpenCLCallMixin
 from .opencl_expressions import OpenCLExpressionMixin, Symbol
 from .opencl_images import (
@@ -133,6 +143,17 @@ class _Unit:
     double: bool
 
 
+def _with_pointer_spaces(ast):
+    """``ast`` with the address space of each pointer named, or as it is where one has none that the program fixes.
+
+    A pointer without a name is in OpenCL C 3.0's generic address space, which is optional and has no atomics of
+    OpenCL C 1.2 (``atomic_add`` takes a ``__global`` or a ``__local`` pointer).
+    """
+    unknown = []
+    placed = assign_generic_pointer_spaces(ast, unknown.append)
+    return ast if unknown else placed
+
+
 class OpenCLCodeGen(
     OpenCLExpressionMixin,
     OpenCLStatementMixin,
@@ -152,6 +173,8 @@ class OpenCLCodeGen(
         functions, which OpenCL C compiles as it is (``clCompileProgram`` needs no kernel).
         """
         type_double_literals(ast)
+        lower_buffer_lengths(ast)
+        ast = _with_pointer_spaces(ast)
         stages, entries = self._entries(ast)
         if len(stages) <= 1:
             return self._assemble(
@@ -223,12 +246,12 @@ class OpenCLCodeGen(
         self.uses_half = any(unit.half for unit in units)
         self.uses_mipmaps = any(unit.mipmaps for unit in units)
         self.uses_double = any(unit.double for unit in units)
-        parts = [self._header()]
         body = "\n".join(
             [*structs.values(), *constants.values(), *helpers.values()]
             + [text for _, text in functions.values()]
             + list(kernels.values())
         )
+        parts = [self._header(body)]
         support = [text for _, text in support_types(body)]
         if support:
             parts.append("\n".join(support))
@@ -250,6 +273,7 @@ class OpenCLCodeGen(
         self.scopes = [{}]
         self.structs = {}
         self.struct_order = []
+        self.pixel_samplers = set()
         self.struct_fields = {}
         self.constant_values = {}
         self.constants = []
@@ -394,6 +418,14 @@ class OpenCLCodeGen(
             self.collect_enumeration(node)
             self.structs[node.name] = self.enums[node.name]
         nodes = [node for node in nodes if not isinstance(node, A.EnumNode)]
+        if not all(node.members for node in nodes):
+            # C has no structure without members. One that only names functions has no values to declare.
+            used = {
+                getattr(node, "name", None)
+                for node in ast.walk()
+                if isinstance(node, (A.NamedType, A.IdentifierNode))
+            }
+            nodes = [node for node in nodes if node.members or node.name in used]
         for node in nodes:
             if node.name in self.structs:
                 refuse(f"structure: '{node.name}' is declared twice")
@@ -704,11 +736,6 @@ class OpenCLCodeGen(
                 # A kernel argument may not be a bool (section 6.11), so the host passes a uint.
                 t = replace(t, stored=value("u", 32, t.lanes))
                 return Resource(node.name, kind, t, member_declaration(t, cl))
-            if t.kind == "value" and t.value.bits == 16:
-                refuse(
-                    f"resource: the uniform '{node.name}' is a {spell(t)}, which an OpenCL C kernel argument "
-                    "may not be (section 6.11)"
-                )
             if t.kind == "struct":
                 self._place_uniform(node, t)
             elif t.kind not in ("value", "matrix"):
@@ -747,7 +774,7 @@ class OpenCLCodeGen(
                 self.note_packed_members(t.name)
             for _source, _, member_type in self.struct_fields[t.name]:
                 self._check_buffer_layout(member_type, name)
-        elif t.kind == "value" and t.is_bool:
+        elif t.kind == "value" and t.is_bool and t.stored is None:
             refuse(
                 f"resource: '{name}' holds bool values, whose size OpenCL C leaves to the implementation"
             )
@@ -829,7 +856,12 @@ class OpenCLCodeGen(
                 and q not in ADDRESS_SPACES
                 and q != "readonly"
             ]
-            attributes = {a.name for a in getattr(parameter, "attributes", None) or []}
+            # A built-in value names an argument of an entry point. A helper takes what its calls pass.
+            attributes = {
+                a.name
+                for a in getattr(parameter, "attributes", None) or []
+                if glsl_builtin_name(a) is None
+            }
             if image_kind(parameter.param_type):
                 attributes = {a for a in attributes if not is_image_attribute(a)}
             unknown.extend(sorted(attributes))
@@ -899,7 +931,7 @@ class OpenCLCodeGen(
             )
         if len(spaces) != 1:
             refuse(f"function: {where} names two address spaces")
-        if mode != "in":
+        if mode not in ("in", "inout"):
             refuse(
                 f"function: {where} is an {mode} pointer, which OpenCL C output does not lower"
             )
@@ -1031,6 +1063,13 @@ class OpenCLCodeGen(
             refuse("stage: the compute stage has no entry function")
         for parameter in entry.parameters or []:
             if entry_resource(parameter) is None:
+                texture = str(getattr(parameter.param_type, "name", ""))
+                if (
+                    texture.lower()
+                    .lstrip("u")
+                    .startswith(("texture", "sampler", "image"))
+                ):
+                    refuse(f"image: OpenCL C has no '{texture}' ('{parameter.name}')")
                 refuse(
                     f"stage: the parameter '{parameter.name}' of the compute entry is neither a resource nor a "
                     "built-in input"
@@ -1162,6 +1201,14 @@ class OpenCLCodeGen(
                     qualifiers=sorted(qualifiers),
                 )
                 self._resource(node, next(iter(kinds)), qualifiers)
+            elif not kinds and has_argument_marks(parameter):
+                # The host passes the structure as C lays it out: a three-component vector is packed, a bool a byte.
+                t = convert_type(
+                    parameter.param_type, self.structs, self.constant_values
+                )
+                if t.kind == "struct":
+                    self.note_byte_flags(t)
+                    self._check_buffer_layout(t, parameter.name)
 
     def _entry_parameter(self, entry, parameter):
         """The kernel argument and prelude line of one parameter of a function-form compute entry."""
@@ -1184,12 +1231,23 @@ class OpenCLCodeGen(
                     )
             elif attribute.name in _BUILTIN_VALUES:
                 builtin = attribute.name
-            elif attribute.name not in (
-                "group",
-                "binding",
-                "set",
-                "restrict",
-                "buffer_layout",
+            elif (
+                attribute.name not in (
+                    "group",
+                    "binding",
+                    "set",
+                    "restrict",
+                    "buffer_layout",
+                    "threadgroup",
+                )
+                and not (
+                    attribute.name == "volatile"
+                    and is_only_indexed(entry.body, parameter.name)
+                )
+                and not (
+                    image_kind(parameter.param_type)
+                    and is_image_attribute(attribute.name)
+                )
             ):
                 refuse(
                     f"stage: the parameter '{parameter.name}' of '{entry.name}' has the attribute @{attribute.name}"
@@ -1226,15 +1284,14 @@ class OpenCLCodeGen(
             )
             resource = self._resource(node, kind, qualifiers)
             self.declare(parameter.name, resource.symbol())
-            return resource.parameter, None
-        if t.kind in ("void", "pointer", "array") or (
-            t.is_value and not t.is_bool and t.value.bits == 16
-        ):
+            is_volatile = any(a.name == "volatile" for a in parameter.attributes or [])
+            return f"{'volatile ' if is_volatile else ''}{resource.parameter}", None
+        if t.kind in ("void", "pointer", "array"):
             refuse(
                 f"stage: the parameter '{parameter.name}' of '{entry.name}' has a type an OpenCL C kernel "
                 "argument may not have (section 6.11)"
             )
-        if t.kind == "struct":
+        if t.kind == "struct" and self.holds_flags(t):
             self._check_buffer_layout(t, parameter.name)
         if t.is_value and t.is_bool:
             t = replace(t, stored=value("u", 32, t.lanes))
@@ -1260,13 +1317,14 @@ class OpenCLCodeGen(
                 for _, member, t in self.struct_fields[name]
             ]
             if not members:
-                refuse(f"structure: '{name}' has no members")
+                # OpenCL C has no structure without members (section 6.3); nothing reads this one.
+                members = [f"{_INDENT}uchar cgl_empty;"]
             lines.append(
                 (cl, "\n".join([f"typedef struct {cl} {{", *members, f"}} {cl};"]))
             )
         return lines
 
-    def _header(self):
+    def _header(self, body):
         lines = ["// Generated by CrossTL: OpenCL C 3.0"]
         if self.uses_half:
             lines.append("#pragma OPENCL EXTENSION cl_khr_fp16 : enable")
@@ -1274,4 +1332,8 @@ class OpenCLCodeGen(
             lines.append("#pragma OPENCL EXTENSION cl_khr_mipmap_image : enable")
         if self.uses_double:
             lines.append("#pragma OPENCL EXTENSION cl_khr_fp64 : enable")
+        lines += [
+            f"#pragma OPENCL EXTENSION {extension} : enable"
+            for extension in wide_atomic_extensions(body)
+        ]
         return "\n".join(lines)

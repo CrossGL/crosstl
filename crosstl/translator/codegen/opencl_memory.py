@@ -15,9 +15,16 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode, TernaryOpNode
 from .opencl_names import cl_name
 from .opencl_refusals import refuse
 from .opencl_types import CLType, convert_type, declaration, value
+from .pointer_reinterpret import (
+    PointerReinterpretationError,
+    addresses_one_variable,
+)
+
+BLOCK_ADDRESS = "pointer: the address of the constant block's"
 
 __all__ = ["ADDRESS_SPACES", "OpenCLMemoryMixin", "WORKGROUP_QUALIFIERS"]
 
@@ -46,6 +53,7 @@ class OpenCLMemoryMixin:
     # Pointers -----------------------------------------------------------------------------------------------------
     def address_of(self, node):
         """The pointer ``&node`` and its type."""
+        self.refuse_block_address(node)
         outer, self.read_only_places = self.read_only_places, []
         try:
             text, t, space = self.lvalue(node)
@@ -60,6 +68,18 @@ class OpenCLMemoryMixin:
             return text[2:-1], CLType("pointer", element=t, space=space, const=const)
         return f"(&{text})", CLType("pointer", element=t, space=space, const=const)
 
+    def refuse_block_address(self, node):
+        """Refuse a pointer into a constant block, which is a private copy that pads the elements of its arrays."""
+        while isinstance(node, (ArrayAccessNode, MemberAccessNode)):
+            node = (
+                node.array_expr
+                if isinstance(node, ArrayAccessNode)
+                else node.object_expr
+            )
+        symbol = self.lookup(node.name) if isinstance(node, IdentifierNode) else None
+        if symbol is not None and symbol.kind == "uniform":
+            refuse(f"{BLOCK_ADDRESS} '{node.name}'")
+
     def reach_read_only(self, reason):
         """Refuse a place in read-only memory, except where only its address is taken."""
         if self.read_only_places is None:
@@ -73,15 +93,46 @@ class OpenCLMemoryMixin:
             refuse("pointer: a dereference of a value that is not a pointer")
         return f"(*{text})", t.element, t.space
 
+    def _expr_PointerReinterpretNode(self, node):
+        """``(T*)p``, a pointer into the memory of ``p``, where both elements are numbers or vectors of two or four.
+
+        A variable may be a vector of three, because no other follows it.
+        """
+        text, source = self.pointer_value(node.expression)
+        target = convert_type(node.target_type, self.structs, self.constant_values)
+        plain = source is not None and source.kind == "pointer"
+        single = addresses_one_variable(node.expression)
+        if not plain or not all(
+            t.kind == "value"
+            and (t.value.lanes != 3 or (t is source.element and single))
+            and not t.is_bool
+            for t in (source.element, target.element)
+        ):
+            raise PointerReinterpretationError(
+                "opencl does not implement storage-backed pointer reinterpretation",
+                target_backend="opencl",
+                reason="target-lowering-unavailable",
+                source_location=getattr(node, "source_location", None),
+            )
+        view = replace(target, space=source.space, const=source.const or target.const)
+        return f"(({declaration(view, '').strip()})({text}))", view
+
     def pointer_value(self, node):
         """``node`` as a pointer, an array as the address of its first element; the type is None for a value."""
         text, t = self.expression(node)
         if t.kind in ("pointer", "null"):
             return text, t
         if t.kind == "array":
+            if isinstance(node, TernaryOpNode):
+                return self.either_pointer(self.truth(node.condition), node)
+            self.refuse_block_address(node)
             space = self.lvalue(node)[2]
             return text, CLType("pointer", element=t.element, space=space)
         return text, None
+
+    def array_as_pointer(self, node, text, t):
+        """``node``, rendered as ``text``, as a pointer where it is an array."""
+        return self.pointer_value(node) if t.kind == "array" else (text, t)
 
     def pointer_arithmetic(self, op, left, lt, right, rt):
         """``p + i``, ``i + p``, ``p - i``, ``p - q`` and comparisons of pointers."""
@@ -106,7 +157,9 @@ class OpenCLMemoryMixin:
         second, st = self.pointer_value(node.false_expr)
         kinds = [t for t in (ft, st) if t is not None and t.kind == "pointer"]
         if ft is None or st is None or len({(t.element, t.space) for t in kinds}) != 1:
-            refuse("operator: ?: of pointers to different memory")
+            refuse(
+                "operator: ?: of pointers to different memory, which OpenCL C has no type for"
+            )
         t = replace(kinds[0], const=any(t.const for t in kinds))
         return f"({condition} ? {first} : {second})", t
 
@@ -140,13 +193,16 @@ class OpenCLMemoryMixin:
         if len(spaces) > 1:
             refuse(f"declaration: the pointer '{node.name}' names two address spaces")
         const = t.const
+        source = None
+        if node.initial_value is not None:
+            source = self.pointer_value(node.initial_value)[1]
+        if source is not None:
+            # A read-only initializer makes the pointer read-only, which CrossGL's ``ptr<T>`` does not say.
+            const = const or source.const
         if spaces:
             t = replace(t, space=spaces.pop())
-        elif t.space == "" and node.initial_value is not None:
-            source = self.pointer_value(node.initial_value)[1]
-            if source is not None and source.kind == "pointer":
-                t = replace(t, space=source.space)
-                const = const or source.const
+        elif t.space == "" and source is not None and source.kind == "pointer":
+            t = replace(t, space=source.space)
         return replace(t, const=const or t.space == "__constant")
 
     # Workgroup variables of a kernel body ---------------------------------------------------------------------------

@@ -24,6 +24,7 @@ import math
 import os
 import platform
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -301,6 +302,16 @@ def translation_job(unit, target, output):
     }
 
 
+def first_errors(log, limit=5):
+    """The first ``limit`` different errors that a checker's ``log`` names, without their places in the file."""
+    found = {}
+    for line in (log or "").splitlines():
+        match = re.search(r"\berror:\s*(.+)", line, re.IGNORECASE)
+        if match:
+            found.setdefault(match[1].strip()[:300])
+    return list(found)[:limit]
+
+
 def measure(units, targets, output, workers, timeout, progress=None, resume=False):
     """Translate, check and classify every (unit, target) cell; returns the cell records.
 
@@ -345,6 +356,7 @@ def measure(units, targets, output, workers, timeout, progress=None, resume=Fals
                 (translation.get("message") or "")[:600]
                 or (verdict["log"] or "")[-600:]
             ),
+            "errors": first_errors(verdict["log"]),
             "commands": verdict["commands"],
         }
         return record
@@ -453,8 +465,9 @@ def compare(baseline, records, manifest):
         elif recorded is None:
             failures.append(f"Unrecorded cell {record['cell']}: {record['outcome']}")
         elif RANK[actual] > RANK[recorded]:
+            errors = "".join(f"\n    {line}" for line in record.get("errors") or ())
             failures.append(
-                f"Regression {record['cell']}: {OUTCOMES[recorded]} -> {record['outcome']}"
+                f"Regression {record['cell']}: {OUTCOMES[recorded]} -> {record['outcome']}{errors}"
             )
         elif actual != recorded:
             better.append(

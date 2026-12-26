@@ -48,6 +48,7 @@ from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics.hub_types import iter_functions
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..structure_conversions import (
     StructureConversionKind,
@@ -92,6 +93,7 @@ from .metal_entry_return import (
 )
 from .metal_expression_forms import MetalExpressionFormMixin
 from .metal_feature_errors import UnsupportedMetalFeatureError
+from .metal_float_atomics import metal_float_atomic_call
 from .metal_function_dependencies import MetalFunctionDependencyMixin
 from .metal_function_parts import MetalFunctionPartsMixin
 from .metal_function_state import (
@@ -663,6 +665,7 @@ class MetalCodeGen(
         self.metal_source_binding_stage_by_id = {}
         # The argument tables of the declaration whose binding is being reserved (metal_argument_tables.py).
         self.metal_binding_tables = None
+        self.metal_parameter_bindings = {}
         self.current_metal_argument_table = None
         self.metal_program_scope_value_globals = set()
         self.metal_program_scope_constant_types = {}
@@ -818,6 +821,7 @@ class MetalCodeGen(
         self.metal_mesh_primitive_struct_names = set()
         self.metal_fragment_entry_input_struct_names = set()
         self.metal_fragment_entry_output_struct_names = set()
+        self.metal_colour_struct_names = set()
         self.metal_stage_io_struct_names = set()
         self.metal_stage_io_member_lowerings = {}
         self.metal_signed_builtin_members = {}
@@ -1441,6 +1445,7 @@ class MetalCodeGen(
             ast, all_functions, global_vars, structs
         )
 
+        self.collect_metal_parameter_bindings(iter_functions(ast))
         code = self.render_metal_program_scope_variables(code, global_vars)
 
         code, stage_entry_names = self.collect_metal_program_function_dependencies(
@@ -3331,7 +3336,7 @@ class MetalCodeGen(
         bitwise_float = (
             mapped_target_type == "float"
             and address_space == "threadgroup"
-            and operation in {"load", "store", "compare_exchange_expected"}
+            and operation in {"load", "store", "exchange", "compare_exchange_expected"}
         )
         atomic_type = f"atomic_{'uint' if bitwise_float else mapped_target_type}"
         qualifier = "const " if readonly else ""
@@ -3344,12 +3349,21 @@ class MetalCodeGen(
                 atomic_target, args, mapped_target_type, bitwise_float=bitwise_float
             )
         value = self.generate_expression_with_expected(args[1], mapped_target_type)
+        if mapped_target_type == "float":
+            call = metal_float_atomic_call(
+                self, operation, address_space, target_expr, value
+            )
+            if call is not None:
+                return call
         if bitwise_float:
             value = f"as_type<uint>({value})"
-        return (
+        call = (
             f"atomic_{operation}_explicit("
             f"{atomic_target}, {value}, memory_order_relaxed)"
         )
+        if bitwise_float and operation == "exchange":
+            return f"as_type<float>({call})"
+        return call
 
     def format_parameter_declaration(
         self, raw_param_type, mapped_type, name, node=None, shader_type=None
@@ -3566,6 +3580,8 @@ class MetalCodeGen(
                 "load",
                 "store",
                 "fetch_add",
+                "fetch_min",
+                "fetch_max",
                 "exchange",
                 "compare_exchange",
                 "compare_exchange_expected",
@@ -3668,6 +3684,15 @@ class MetalCodeGen(
                 f"{compare_value}, {replacement})"
             )
 
+        if operation in {"fetch_min", "fetch_max"} and (
+            access["component_type"] == "float"
+        ):
+            memory = f"{access.get('memory', '')}device"
+            pointer = (
+                f"reinterpret_cast<{memory} float*>({access['buffer']} + {offset})"
+            )
+            value = self.generate_expression_with_expected(args[1], access["type"])
+            return metal_float_atomic_call(self, operation, memory, pointer, value)
         atomic_type = f"atomic_{access['component_type']}"
         atomic_target = (
             f"reinterpret_cast<{access.get('memory', '')}device {atomic_type}*>"

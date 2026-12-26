@@ -10,6 +10,8 @@ from ..array_extents import (
     size_unsized_array_declaration,
 )
 from ..array_parameters import adjust_array_parameters
+from ..array_pointers import pointed_array
+from ..buffer_layout_import import declared_placement, record_attributes
 from ..CudaAst import (
     CastNode,
     DesignatedInitializerNode,
@@ -92,6 +94,9 @@ class CudaImportDeclarationMixin:
 
     def cuda_kernel_buffer_element_type(self, cuda_type):
         """The CrossGL element type of the buffer a kernel pointer parameter binds."""
+        array = pointed_array(cuda_type)
+        if array is not None:
+            return self.convert_cuda_type_to_crossgl(array)
         element_type = self.convert_cuda_pointer_element_type(cuda_type)
         return self.crossgl_safe_generic_type_argument(element_type)
 
@@ -101,7 +106,7 @@ class CudaImportDeclarationMixin:
         if layouts is not None:
             layouts.struct(
                 struct_name,
-                getattr(node, "attributes", None),
+                record_attributes(node),
                 getattr(node, "is_union", False),
             )
         union = self.cuda_union_layout_record(node, struct_name)
@@ -115,7 +120,13 @@ class CudaImportDeclarationMixin:
             member_name = self.sanitize_identifier_name(member.name)
             if layouts is not None:
                 # CUDA stores a three-component vector member at its scalar alignment; see buffer_layout_import.
-                layouts.member(struct_name, member_type, member_name, len(self.output))
+                layouts.member(
+                    struct_name,
+                    member_type,
+                    member_name,
+                    len(self.output),
+                    declared_placement(member),
+                )
             if union is not None:
                 union.member(member_type, member_name, len(self.output), member)
             self.emit(f"{member_type} {member_name};")
@@ -154,6 +165,9 @@ class CudaImportDeclarationMixin:
         suffix = (
             f" : {self.convert_cuda_type_to_crossgl(underlying)}" if underlying else ""
         )
+        layouts = getattr(self, "emitted_buffer_layouts", None)
+        if layouts is not None:
+            layouts.alias(name, suffix.removeprefix(" : ") or "i32")
         self.emit(f"enum {name}{suffix} {{")
         self.indent_level += 1
 
@@ -663,9 +677,17 @@ class CudaImportDeclarationMixin:
                 f"@group(0) @binding({binding}) var<uniform> {node.name}: {var_type} = {value};"
             )
         else:
+            self.report_constant_memory(node.name, var_type)
             self.emit(
                 f"@group(0) @binding({binding}) var<uniform> {node.name}: {var_type};"
             )
+
+    def report_constant_memory(self, name, var_type):
+        """Have ``__constant__`` memory, which the host fills with a C++ object, placed like that object."""
+        layouts = getattr(self, "emitted_buffer_layouts", None)
+        if layouts is not None:
+            context = f"CUDA constant memory '{name}'"
+            layouts.kernel_arguments(context, [(var_type, len(self.output))])
 
     def allocate_global_resource_binding(self):
         binding = self.global_resource_binding_count

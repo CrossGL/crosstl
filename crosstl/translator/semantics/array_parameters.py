@@ -10,8 +10,8 @@ own: the parameter is renamed, and a local with the parameter's name and type is
 of the body. A parameter counts as written when it is the root of an assignment target or an increment, or of an
 argument to an ``out`` or ``inout`` parameter of a user function or to a built-in that may write memory. Parameters
 the body only reads stay pointers, which reads cannot tell apart from copies. ``out`` and ``inout`` array
-parameters already have the caller's array as their storage, and arrays of pointers or resources are handles
-rather than values.
+parameters already have the caller's array as their storage, and arrays of resources are handles rather than
+values. An array of pointers is copied when the callee assigns one of its pointers.
 """
 
 from __future__ import annotations
@@ -55,7 +55,12 @@ def copy_written_array_parameters(program, target) -> int:
         written = _written_roots(statements, writers)
         copies = []
         for parameter in getattr(function, "parameters", None) or []:
-            if not _is_by_value_array(parameter) or parameter.name not in written:
+            if not _is_by_value_array(parameter):
+                continue
+            pointers = _pointer_dimensions(parameter.param_type)
+            if parameter.name not in (
+                _written_pointers(statements, pointers) if pointers else written
+            ):
                 continue
             renamed = _fresh_name(names, parameter.name)
             local = A.VariableNode(
@@ -93,14 +98,41 @@ def _is_by_value_array(parameter):
     element = parameter.param_type
     while isinstance(element, A.ArrayType):
         element = element.element_type
-    # Pointers and resources are handles, not values GLSL copies; their arrays keep the emitter's own lowering.
-    if isinstance(element, (A.PointerType, A.ReferenceType)) or _is_opaque(element):
+    # Resources are handles, not values GLSL copies; their arrays keep the emitter's own lowering.
+    if isinstance(element, A.ReferenceType) or _is_opaque(element):
         return False
     qualifiers = {
         str(qualifier).lower()
         for qualifier in getattr(parameter, "qualifiers", None) or []
     }
     return not qualifiers & _WRITING_QUALIFIERS
+
+
+def _pointer_dimensions(declared):
+    """The number of dimensions of an array of pointers, 0 for an array of other elements."""
+    dimensions = 0
+    while isinstance(declared, A.ArrayType):
+        declared, dimensions = declared.element_type, dimensions + 1
+    return dimensions if isinstance(declared, A.PointerType) else 0
+
+
+def _written_pointers(statements, dimensions):
+    """The names whose pointers, ``p[i]`` for one dimension, are assigned, not what these point at."""
+    written = set()
+    stack = list(statements)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, A.AssignmentNode):
+            target, depth = node.target, 0
+            while isinstance(target, A.ArrayAccessNode):
+                target, depth = target.array_expr, depth + 1
+            if depth <= dimensions and isinstance(target, A.IdentifierNode):
+                written.add(target.name)
+        if isinstance(node, A.ASTNode):
+            stack.extend(
+                get_child(node, field, key) for field, key in child_slots(node)
+            )
+    return written
 
 
 def _writing_positions(functions):

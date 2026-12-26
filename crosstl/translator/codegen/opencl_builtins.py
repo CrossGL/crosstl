@@ -19,6 +19,7 @@ import re
 
 from .. import ast as A
 from ..semantics.hub_types import HubType, type_from_name
+from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
 
@@ -38,7 +39,7 @@ WORK_ITEM_VALUES = {
     "gl_NumWorkGroups": ("get_num_groups", 3),
     "gl_WorkGroupSize": ("get_local_size", 3),
     "gl_LocalInvocationIndex": ("get_local_linear_id", 1),
-    "gl_SubgroupSize": ("get_sub_group_size", 1),
+    "gl_SubgroupSize": ("get_max_sub_group_size", 1),
     "gl_SubgroupInvocationID": ("get_sub_group_local_id", 1),
     "gl_NumSubgroups": ("get_num_sub_groups", 1),
     "gl_SubgroupID": ("get_sub_group_id", 1),
@@ -61,6 +62,7 @@ _FLOAT_NARY = {
     "pow": ("pow", 2),
     "atan2": ("atan2", 2),
     "atan2pi": ("atan2pi", 2),
+    "powr": ("powr", 2),
     "fmod": ("fmod", 2),
     "mix": ("mix", 3),
     "lerp": ("mix", 3),
@@ -105,6 +107,7 @@ _BITCASTS = {
 _BIT_CAST = re.compile(r"(?:as_type|bitcast)<(.+)>")
 _ATOMICS = {
     "atomicAdd": ("atomic_add", 1),
+    "atomicSub": ("atomic_sub", 1),
     "atomicMin": ("atomic_min", 1),
     "atomicMax": ("atomic_max", 1),
     "atomicAnd": ("atomic_and", 1),
@@ -113,7 +116,7 @@ _ATOMICS = {
     "atomicExchange": ("atomic_xchg", 1),
     "atomicCompSwap": ("atomic_cmpxchg", 2),
 }
-# OpenCL C exchanges ``float`` values, and no other operation takes one (section 6.15.12.7.1 of OpenCL C 1.2).
+# OpenCL C exchanges ``float`` values (section 6.15.12.7.1 of OpenCL C 1.2); :mod:`.opencl_float_atomics` has the rest.
 _FLOAT_ATOMICS = frozenset({"atomicExchange", "atomicStore"})
 _COMPARE_EXCHANGES = frozenset(
     {
@@ -199,6 +202,11 @@ def common_type(types, floating=False) -> CLType:
     )
     if kind == "b":
         bits = 1
+    elif kind == "u":
+        # ``long`` holds every ``uint`` and every ``uchar``: the wider integer decides, unsigned only on a tie.
+        widest = max(t.value.bits for t in values if t.value.kind in "iu")
+        if widest > bits:
+            kind, bits = "i", widest
     return CLType("value", HubType(kind, bits, lanes))
 
 
@@ -500,19 +508,35 @@ def _atomic(gen, name, arguments):
     if len(arguments) != operands + 1:
         refuse(f"function: {name} takes {operands + 1} arguments, not {len(arguments)}")
     target, t, values = _atomic_operands(gen, name, arguments)
-    text = f"{cl}(&{target}, {', '.join(values)})"
+    if t.is_float and name not in _FLOAT_ATOMICS:
+        cl = float_atomic(gen, name, _space_of(gen, arguments[0]))
+    text = f"{_sized(cl, t)}(&{target}, {', '.join(values)})"
     if result is None:
         return text, t
     stored, stored_type, _space = gen.lvalue(result)
     return f"({stored} = {convert(text, t, stored_type)})", CLType("void")
 
 
+def _sized(function, t):
+    """``function`` for ``t``: cl_khr_int64_base_atomics and its companion call the 64-bit ones ``atom_``."""
+    return function.replace("atomic_", "atom_") if t.value.bits == 64 else function
+
+
+def wide_atomic_extensions(code):
+    """The extensions that the 64-bit atomic functions in ``code`` need (OpenCL Extension Specification 3 and 4)."""
+    if re.search(r"\batom_(add|sub|xchg|cmpxchg)\(", code):
+        yield "cl_khr_int64_base_atomics"
+    if re.search(r"\batom_(min|max|and|or|xor)\(", code):
+        yield "cl_khr_int64_extended_atomics"
+
+
 def _atomic_operands(gen, name, arguments):
     target, t, space = gen.lvalue(arguments[0])
     if space not in ("__global", "__local"):
         refuse(f"function: {name} of a value outside a buffer or workgroup variable")
-    floating = t.is_float and name in _FLOAT_ATOMICS
-    if not (t.is_scalar and (t.is_integer or floating) and t.value.bits == 32):
+    floating = t.is_float and (name in _FLOAT_ATOMICS or name in FLOAT_WORD_ATOMICS)
+    bits = (32, 64) if t.is_integer else (32,)
+    if not (t.is_scalar and (t.is_integer or floating) and t.value.bits in bits):
         refuse(
             f"function: {name} of a {spell(t) if t.is_value else t.kind} value has no OpenCL C atomic"
         )
@@ -529,10 +553,13 @@ def _atomic_access(gen, name, arguments):
         refuse(f"function: {name} with {len(arguments)} arguments")
     target, t, values = _atomic_operands(gen, name, arguments)
     if name == "atomicStore":
-        return f"atomic_xchg(&{target}, {values[0]})", CLType("void")
+        return f"{_sized('atomic_xchg', t)}(&{target}, {values[0]})", CLType("void")
     if t.is_float:
-        refuse("function: atomicLoad of a float value has no OpenCL C atomic")
-    return f"atomic_or(&{target}, {convert('0', INT, t)})", t
+        load = float_atomic(gen, name, _space_of(gen, arguments[0]))
+        return f"{load}(&{target})", t
+    # Of the 64-bit functions, more devices have the addition.
+    function = "atomic_or" if t.value.bits == 32 else "atom_add"
+    return f"{function}(&{target}, {convert('0', INT, t)})", t
 
 
 def _compare_exchange(gen, name, arguments):
@@ -551,7 +578,7 @@ def _compare_exchange(gen, name, arguments):
         )
     helper = gen.require_built_helper(
         ("compare_exchange", spell(t), "object" + _space_of(gen, arguments[0])),
-        lambda: _compare_exchange_helper(t, _space_of(gen, arguments[0])),
+        lambda: _compare_exchange_helper(gen, t, _space_of(gen, arguments[0])),
     )
     return f"{helper}(&{target}, &{expected}, {values[0]})", BOOL
 
@@ -560,14 +587,18 @@ def _space_of(gen, node):
     return gen.lvalue(node)[2]
 
 
-def _compare_exchange_helper(t, space):
+def _compare_exchange_helper(gen, t, space):
     scalar = spell(t)
+    exchange, equal = _sized("atomic_cmpxchg", t), "old == *expected"
+    if t.is_float:
+        exchange = float_atomic(gen, "atomicCompSwap", space)
+        equal = "as_int(old) == as_int(*expected)"
     name = f"cgl_compare_exchange_{space.strip('_')}_{scalar}"
     return name, "\n".join(
         [
             f"bool {name}(volatile {space} {scalar}* object, {scalar}* expected, {scalar} desired) {{",
-            f"    {scalar} old = atomic_cmpxchg(object, *expected, desired);",
-            "    bool exchanged = old == *expected;",
+            f"    {scalar} old = {exchange}(object, *expected, desired);",
+            f"    bool exchanged = {equal};",
             "    *expected = old;",
             "    return exchanged;",
             "}",

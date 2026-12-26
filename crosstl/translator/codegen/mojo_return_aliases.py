@@ -12,6 +12,8 @@ from ..ast import (
     TernaryOpNode,
 )
 
+_FLOATS = frozenset({"Float16", "Float32", "Float64"})
+
 
 class MojoReturnAliasMixin:
     """Return-alias members of ``MojoCodeGen``."""
@@ -34,7 +36,12 @@ class MojoReturnAliasMixin:
                 self.validate_expression_target_shape(value, const_type, context)
             value_code = self.generate_expression(value, const_type, context)
             self.validate_scalar_target_conversion(value, const_type, context)
-            code += f"comptime {self.mojo_identifier(name)} = {value_code}\n"
+            declared = self.map_type(const_type) if const_type else ""
+            # An untyped 0.1 selects the Float64 overload of a function; an integer stays a size that arrays accept.
+            typed = f": {declared}" if declared in _FLOATS else ""
+            if not typed:
+                self.mojo_untyped_constants.add(name)
+            code += f"comptime {self.mojo_identifier(name)}{typed} = {value_code}\n"
         return f"{code}\n" if code else ""
 
     def collect_function_return_types(self, ast):

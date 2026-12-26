@@ -169,8 +169,8 @@ def test_program_scope_constants_are_template_arguments(tmp_path):
         "template <typename T> uint capacity(uint n) { return min(n, div_ceil<MAX_SHARED, sizeof(T)>()); }\n"
         "kernel void k(device uint* dst [[buffer(0)]], uint t [[thread_position_in_grid]]) { dst[t] = capacity<half>(t); }\n",
     )
-    assert "return min(n, div_ceil_MAX_SHARED_sizeof_half());" in code
-    assert "return MAX_SHARED / 2" in code
+    assert "return min(n, div_ceil_32767_sizeof_half());" in code
+    assert "return 32767 / 2" in code
 
 
 def test_defaulted_constructors_leave_an_aggregate(tmp_path):
@@ -641,7 +641,7 @@ def test_members_of_a_constant_parameter_are_constant(tmp_path):
         """
         + kernel("both(dst, params, t);", ", constant Params& params [[buffer(1)]]"),
     )
-    assert "put(o, params.strides, i);" in code
+    assert "put(o, &params.strides[0], i);" in code
     assert "constant uint* s" in code
 
 

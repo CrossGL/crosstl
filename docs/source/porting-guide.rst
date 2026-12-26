@@ -510,6 +510,9 @@ configuration contract is intentionally small:
    cooperative_matrix_fragment_mapping = "tile_4x4_row_pair"
    cooperative_matrix_fragment_mapping_provenance = "project_source_contract"
 
+   [project.source_options.metal.source_patterns."shaders/*.metal"]
+   linked_sources = ["shaders/*.metal"]
+
    [project.source_options.metal.target_options.opengl]
    max_template_materialization_work = 65536
 
@@ -759,6 +762,11 @@ constant, ``softmax_src1_is_src0`` for ``src1 != src0`` or ``src1 == src0`` of
 It has no default: HLSL output does not compile, and a WebGPU pipeline is not
 created, until the host gives it a value.
 
+CUDA, HIP and Metal kernels can also ask whether a buffer was passed at all, as
+``info == nullptr`` and ``inp ? inp[i] : out[i]`` do in candle. The same languages
+read that from ``fill_info_is_null``. The host binds any buffer there and sets the
+constant to true, or binds the real one and sets it to false.
+
 DirectX can package several materialized compute entries in one HLSL artifact.
 Each exported entry receives its own ``numthreads`` declaration and retains its
 source, materialized, and target entry identities. Standard OpenGL GLSL exposes
@@ -927,16 +935,16 @@ whole-source ``source instantiations x template declarations`` Cartesian
 estimate, and repeated scans of progressively expanded source text are not work
 items merely because the text was scanned again.
 
-Metal cooperative-matrix fragment mappings are opt-in. Configure
+A Metal ``simdgroup_matrix`` whose ``thread_elements()`` a program reads needs a
+mapping from lanes to elements. The default for an 8x8 matrix in subgroups of 32
+lanes is the built-in ``tile_4x4_row_pair`` profile, two adjacent row elements
+per lane, which Apple GPUs use. For a target that expands the matrix through the
+``cooperative_matrix_software_lowering`` policy, configure
 ``cooperative_matrix_fragment_mapping`` together with
-``cooperative_matrix_fragment_mapping_provenance`` only for source files whose
-lane-coordinate contract has been established independently. The built-in
-``tile_4x4_row_pair`` profile is exact for an 8x8 matrix distributed over 32
-lanes with two adjacent row elements per lane. The Metal
-``thread_elements()`` identity and matching cardinality do not select that
-profile automatically. Unknown, incomplete, or shape-incompatible profiles
-fail before target emission, and selected profile metadata is retained in
-project diagnostics.
+``cooperative_matrix_fragment_mapping_provenance`` for source files whose
+lane-coordinate contract has been established independently. Unknown, incomplete,
+or shape-incompatible profiles fail before target emission, and selected profile
+metadata is retained in project diagnostics.
 
 Direct ``translate()`` calls from Metal to template-hostile targets use the
 same reachable-specialization preparation as one-unit project translation.
@@ -1280,6 +1288,16 @@ in the shared representation. DirectX and OpenGL receive value inputs, mutable
 references remain ``inout``, and Metal round-trip generation reconstructs a
 ``const`` address-space reference. Stage-entry buffer references continue
 through the resource binding path instead of being rewritten as helper values.
+
+Metal compiles each file of a library on its own, so a file may call a function
+that it only declares and another file defines. ``linked_sources`` names the other
+files, as paths or patterns relative to the project root. Their definitions, with
+the structures, constants and functions they use, are copied into the output for
+targets that need complete programs. A name that means something else in the other
+file gets that file's name as a suffix. A function that no file defines, a function
+that two files define, and a pattern that matches no file are errors. Without a
+project, pass ``source_options={"linked_sources": [...]}`` to
+``crosstl.translate``.
 
 The default materialization work budget is derived from the active template
 specialization limit, so larger finite source-instantiated kernels can complete

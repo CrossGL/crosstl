@@ -19,6 +19,7 @@ from ..ast import (
     MemberAccessNode,
     PrimitiveType,
     RayQueryOpNode,
+    RayTracingOpNode,
     ReturnNode,
     SwitchNode,
     SwizzleNode,
@@ -131,7 +132,7 @@ class WGSLStatementMixin:
             expression = self.generate_statement_expression(stmt.expression)
             if self.is_multi_barrier_memory_lowering(stmt.expression):
                 return "\n".join(f"{pad}{call};" for call in expression.split("; "))
-            if (
+            if isinstance(stmt.expression, RayTracingOpNode) or (
                 isinstance(stmt.expression, RayQueryOpNode)
                 and self.expression_type(stmt.expression) is None
             ):
@@ -153,6 +154,14 @@ class WGSLStatementMixin:
         if isinstance(stmt, ReturnNode):
             if stmt.value is None:
                 return f"{pad}return;"
+            if isinstance(stmt.value, FunctionCallNode) and self.is_void_type(
+                self._current_function_return_type
+            ):
+                # C and HLSL let a void function return the call of another one; a WGSL return names a value.
+                call = self.generate_statement(
+                    ExpressionStatementNode(stmt.value), indent
+                )
+                return f"{call}\n{pad}return;"
             value = self.generate_expression_for_target(
                 stmt.value, self._current_function_return_type
             )
@@ -291,12 +300,24 @@ class WGSLStatementMixin:
             return f"{self.generate_expression(expr.operand)} {operator} 1"
         return self.generate_expression(expr)
 
+    def case_selector(self, value, selector_type):
+        """A case value in the type of the switch, which C converts an enumerator or literal to."""
+        text = self.generate_expression(value)
+        if selector_type not in {"i32", "u32"} or isinstance(value, LiteralNode):
+            return text
+        declared = self.scalar_type_name(self.expression_type(value))
+        if declared in {"i32", "u32"} and declared != selector_type:
+            return f"{selector_type}({text})"
+        return text
+
     def generate_switch(self, node, indent):
         pad = "    " * indent
-        lines = [f"{pad}switch ({self.generate_expression(node.expression)}) {{"]
+        selector = self.generate_expression(node.expression)
+        lines = [f"{pad}switch ({selector}) {{"]
+        selector_type = self.scalar_type_name(self.expression_type(node.expression))
         for clause in wgsl_switch_clauses(node):
             selectors = ", ".join(
-                "default" if value is None else self.generate_expression(value)
+                "default" if value is None else self.case_selector(value, selector_type)
                 for value in clause.selectors
             )
             label = "default" if selectors == "default" else f"case {selectors}"

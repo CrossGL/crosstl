@@ -10,6 +10,7 @@ type mapping, overload return types and zero values.
 import re
 
 from crosstl.translator.refusals import DirectXSourceRefusal
+from crosstl.translator.semantics.cooperative_vector_helpers import component_of
 
 from ..common_ast import (
     ArrayAccessNode,
@@ -586,6 +587,16 @@ class HLSLValueShapeMixin:
                 return f"{size} {label}"
         return None
 
+    def long_vector_type(self, base, generic_type):
+        """The CrossGL type of a vector longer than 4 (Shader Model 6.9): ``CoopVec``, which is lowered to an array."""
+        if base != "vector":
+            return None
+        element, count = self.split_generic_arguments(generic_type)
+        mapped = str(self.map_type(self.resolve_type_alias(element)))
+        if mapped != "bool" and component_of(mapped) is None:
+            return None
+        return f"CoopVec<{mapped},{self.parse_template_dimension(count)}>"
+
     def unresolvable_template_vector_or_matrix_element(self, base, generic_type):
         """Return the element type when ``vector<T, N>``/``matrix<T, R, C>`` has 1..4 dims but no CrossGL type."""
         if base not in {"vector", "matrix"}:
@@ -614,6 +625,11 @@ class HLSLValueShapeMixin:
         names too, and other element types keep their spelling.
         """
         canonical = self.canonical_composite_type(argument)
+        long_vector = re.fullmatch(r"vector\s*<(.*)>", canonical)
+        if long_vector is not None and self.oversized_template_vector_or_matrix(
+            "vector", long_vector.group(1)
+        ):
+            return self.map_type(canonical)
         orientation = re.match(r"(row_major|column_major)\s+(\S.*)", canonical)
         if orientation is not None:
             # DXC's DXIL output ignores the qualifier (the element stays column-major), while its SPIR-V output
@@ -656,8 +672,11 @@ class HLSLValueShapeMixin:
                 return vector_or_matrix_type
             oversized = self.oversized_template_vector_or_matrix(base, generic_type)
             if oversized is not None:
-                # A long vector (SM 6.9) or a matrix wider than 4 has no CrossGL
-                # type; the generic ``vec4``/``mat4`` fallback would drop lanes.
+                long_vector = self.long_vector_type(base, generic_type)
+                if long_vector is not None:
+                    return long_vector
+                # A matrix wider than 4 has no CrossGL type; the generic
+                # ``mat4`` fallback would drop lanes.
                 return self.refuse_import(
                     f"DirectX type {type_name} has {oversized}; CrossGL vectors "
                     "and matrices hold 1 to 4 components per dimension",

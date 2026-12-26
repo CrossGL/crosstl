@@ -14,6 +14,7 @@ from typing import (
 from ..atomic_handle_parameters import is_library_atomic_type
 from ..class_argument_precedence import class_identity_template_outranks
 from ..class_scope_calls import with_class_scope_spans
+from ..concrete_qualified_aliases import resolve_member_type_names
 from ..constrained_call_references import allow_written_specializations
 from ..function_specialization import (
     deducible_template_parameters,
@@ -21,6 +22,7 @@ from ..function_specialization import (
 )
 from ..function_type_parameters import FunctionTypeOverloads
 from ..local_lambdas import instantiate_lambda_templates
+from ..name_patterns import any_name
 from ..namespaced_specializations import (
     place_in_namespace,
     specialization_reference,
@@ -420,7 +422,8 @@ class MetalTemplateCallMaterializationMixin:
     ) -> str:
         return materialize_with_unreachable_callers(
             self,
-            code,
+            # `using TA = typename Sum<float>::acc_t;` has to name `float` for a call that takes a `TA`.
+            resolve_member_type_names(self, code),
             lambda source: self._materialize_constrained_template_calls_in_source(
                 source, simd_group_overloads=simd_group_overloads
             ),
@@ -628,9 +631,7 @@ class MetalTemplateCallMaterializationMixin:
         masked = self._mask_comments_and_literals(code)
         spans = sorted(template.span for template in instantiated)
         template_spans = sorted(template.span for template in templates)
-        names = "|".join(
-            re.escape(name) for name in sorted({t.name for t in instantiated})
-        )
+        names = any_name(sorted({t.name for t in instantiated}))
         # The template a name is written in, or None outside every instantiated one.
         uses: Dict[str, List[Tuple[Optional[Tuple[int, int]], bool]]] = {}
         name_re = re.compile(rf"\b(?:{names})\b")

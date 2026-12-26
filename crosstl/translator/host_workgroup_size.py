@@ -193,6 +193,12 @@ _SKIPPED_FIELDS = frozenset({"parent", "source_location", "annotations"})
 _CONTAINERS = (dict, list, tuple)
 
 
+def _callee(call: Any) -> str | None:
+    """The name of the function that a call names, without the template arguments of ``f<T>(x)``."""
+    name = _name(getattr(call, "function", None)) or _name(call)
+    return name.partition("<")[0].strip() if name else name
+
+
 def _children(node: Any) -> Iterable[Any]:
     if isinstance(node, dict):
         return list(node.values())
@@ -233,7 +239,7 @@ def _node_reason(
     if kind == "CooperativeMatrixType":
         return "uses a cooperative matrix"
     if kind == "FunctionCallNode":
-        name = _name(getattr(node, "function", None)) or _name(node)
+        name = _callee(node)
         lowered = (name or "").lower()
         if name in functions:
             return None
@@ -294,24 +300,36 @@ def _product_axis(node: Any, first: str, second: str) -> str | None:
     return left[1] if {left[0], right[0]} == {first, second} else None
 
 
-def _partition_invariant(node: Any) -> bool:
-    """Whether an expression of partition built-ins has the same value for every workgroup size.
+def _sum_terms(node: Any) -> list:
+    if type(node).__name__ == "BinaryOpNode" and getattr(node, "op", None) == "+":
+        return _sum_terms(getattr(node, "left", None)) + _sum_terms(
+            getattr(node, "right", None)
+        )
+    return [node]
 
-    ``gl_WorkGroupID.c * gl_WorkGroupSize.c + gl_LocalInvocationID.c`` is ``gl_GlobalInvocationID.c``, and
-    ``gl_NumWorkGroups.c * gl_WorkGroupSize.c`` is the number of invocations along ``c``, which the dispatch fixes.
+
+def _partition_dependent_terms(node: Any) -> list | None:
+    """The terms of ``node`` that may depend on the workgroup size, or ``None`` when it has no form known here.
+
+    ``gl_WorkGroupID.c * gl_WorkGroupSize.c + gl_LocalInvocationID.c`` is ``gl_GlobalInvocationID.c``, also with
+    other terms added, and ``gl_NumWorkGroups.c * gl_WorkGroupSize.c`` is the number of invocations along ``c``,
+    which the dispatch fixes.
     """
     if _product_axis(node, "gl_numworkgroups", "gl_workgroupsize"):
-        return True
-    if type(node).__name__ != "BinaryOpNode" or getattr(node, "op", None) != "+":
-        return False
-    operands = (getattr(node, "left", None), getattr(node, "right", None))
-    for local, product in (operands, operands[::-1]):
-        local_axis = _builtin_axis(local)
-        if local_axis and local_axis[0] == "gl_localinvocationid":
-            axis = _product_axis(product, "gl_workgroupid", "gl_workgroupsize")
-            if axis == local_axis[1]:
-                return True
-    return False
+        return []
+    terms = _sum_terms(node)
+    if len(terms) == 1:
+        return None
+    for local in terms:
+        axis = _builtin_axis(local)
+        if not axis or axis[0] != "gl_localinvocationid":
+            continue
+        for product in terms:
+            if _product_axis(product, "gl_workgroupid", "gl_workgroupsize") == axis[1]:
+                return [
+                    term for term in terms if term is not local and term is not product
+                ]
+    return None
 
 
 def _first_reason(root: Any, functions: dict, workgroup_variables: dict) -> str | None:
@@ -327,7 +345,9 @@ def _first_reason(root: Any, functions: dict, workgroup_variables: dict) -> str 
             continue
         seen.add(id(node))
         if not isinstance(node, _CONTAINERS):
-            if _partition_invariant(node):
+            terms = _partition_dependent_terms(node)
+            if terms is not None:
+                stack.extend(reversed(terms))
                 continue
             reason = _node_reason(
                 node, functions, workgroup_variables, builtin_parameters
@@ -336,8 +356,7 @@ def _first_reason(root: Any, functions: dict, workgroup_variables: dict) -> str 
                 return reason
         children = list(_children(node))
         if type(node).__name__ == "FunctionCallNode":
-            callee = _name(getattr(node, "function", None)) or _name(node)
-            children.extend(functions.get(callee, ()))
+            children.extend(functions.get(_callee(node), ()))
         stack.extend(reversed(children))
     return None
 

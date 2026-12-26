@@ -1,0 +1,1 @@
+CUDA warp shuffles, votes and reductions in a branch that only some threads take, as `if (threadIdx.x < 32)`, or in a device function that returns early translate to every target; the other threads wait and do not count. Refused before.

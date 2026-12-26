@@ -16,12 +16,15 @@ operator the pass has not named, is left in place.
 import re
 from typing import Any, List, Optional, Set, Tuple
 
-_OPERATOR_RE = re.compile(
-    r"\boperator\s*(?P<operator>==|!=|<=|>=|[+\-*/%]=|[+\-*/%<>])\s*\("
+from .free_operator_names import (
+    COMPOUND_OPERATORS,
+    OPERATOR_HELPER_PREFIX,
+    OPERATOR_TOKEN,
+    UNARY_OPERATORS,
 )
-_DIRECT_OPERATOR_CALL_RE = re.compile(
-    r"\boperator\s*(?:==|!=|<=|>=|[+\-*/%]=|[+\-*/%<>])\s*\("
-)
+
+_OPERATOR_RE = re.compile(rf"\boperator\s*(?P<operator>{OPERATOR_TOKEN})\s*\(")
+_DIRECT_OPERATOR_CALL_RE = re.compile(rf"\boperator\s*{OPERATOR_TOKEN}\s*\(")
 _DECLARATION_SPECIFIERS_RE = re.compile(
     r"\b(?:constexpr|consteval|inline|static|extern)\b"
 )
@@ -32,6 +35,20 @@ _STANDARD_ATTRIBUTE_RE = re.compile(r"\[\[.*?\]\]", re.DOTALL)
 _EXCLUDED_PREFIX_RE = re.compile(
     r"\b(?:template|friend|typedef|using|return|operator)\b|#|::\s*$|[=()]"
 )
+
+_MEMBER_CALL_RE = re.compile(r"(?:\.|->)\s*[A-Za-z_]\w*\s*\(")
+
+
+def operator_helper_calls_members(code: str, function: Any) -> bool:
+    """Whether ``function`` is an operator helper whose body calls a member function.
+
+    ``a + b`` does not name the helper it calls, so the reachability of functions cannot see it, and the member calls
+    of an unreachable function are not lowered.
+    """
+    return (
+        function.name.startswith(OPERATOR_HELPER_PREFIX)
+        and _MEMBER_CALL_RE.search(code, *function.body_span) is not None
+    )
 
 
 def _namespace_scope_matches(
@@ -105,7 +122,7 @@ def _helper_definition(
     parameter_types = tuple(preprocessor._parameter_declared_types(parameters))
     if len(parameter_types) not in {1, 2} or any(not item for item in parameter_types):
         return None
-    if len(parameter_types) == 1 and operator not in {"-", "+"}:
+    if len(parameter_types) == 1 and operator not in UNARY_OPERATORS:
         return None
     return_type = _return_type(preprocessor, code[start : match.start()])
     if not return_type:
@@ -115,7 +132,7 @@ def _helper_definition(
     )
     if _DIRECT_OPERATOR_CALL_RE.search(preprocessor._mask_comments_and_literals(body)):
         return None
-    if operator in preprocessor._COMPOUND_FREE_OPERATORS:
+    if operator in COMPOUND_OPERATORS:
         value_form = preprocessor._compound_free_operator_value_form(
             return_type, parameters, parameter_types, body
         )

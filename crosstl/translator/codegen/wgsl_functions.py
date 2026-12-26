@@ -4,11 +4,14 @@ import re
 
 from ..ast import (
     BlockNode,
+    ForNode,
     FunctionCallNode,
     IdentifierNode,
     IfNode,
+    LoopNode,
     ReturnNode,
     VariableNode,
+    WhileNode,
 )
 from ..refusals import WGSLRefusal
 from .wgsl_function_behaviors import end_is_reachable
@@ -16,6 +19,7 @@ from .wgsl_stage_io import (
     interpolation_qualifiers,
     with_interpolation,
 )
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 from .wgsl_subgroup_operations import wgsl_wave_builtin_inputs
 
 
@@ -78,7 +82,9 @@ class WGSLFunctionMixin:
             return False
         if not self.contains_generated_rust_match_flag(statements):
             # WGSL rejects a value-returning body whose end it cannot rule out, as after a loop that returns.
-            return end_is_reachable(statements)
+            # naga expects one after an endless loop too.
+            endless = isinstance(statements[-1], (ForNode, LoopNode, WhileNode))
+            return endless or end_is_reachable(statements)
         return not self.statement_definitely_returns(statements[-1])
 
     def block_statements(self, body_node):
@@ -196,6 +202,8 @@ class WGSLFunctionMixin:
             )
         sampled_texture_type = self.sampled_texture_type(node.param_type)
         if sampled_texture_type is not None:
+            if id(node) in self._bare_texture_parameters:
+                return f"{prefix}{parameter_name}: {sampled_texture_type}"
             return (
                 f"{prefix}{parameter_name}: {sampled_texture_type}, "
                 f"{self.texture_sampler_name(parameter_name)}: "
@@ -229,7 +237,7 @@ class WGSLFunctionMixin:
         if not referenced and not workgroup_size_references:
             return ()
 
-        if workgroup_size_references and stage_name != "compute":
+        if workgroup_size_references and stage_name not in WORKGROUP_STAGES:
             raise WGSLRefusal(
                 "WGSL target does not support gl_WorkGroupSize outside compute stages"
             )
@@ -303,7 +311,7 @@ class WGSLFunctionMixin:
             )
 
         barrier_calls = self.function_barrier_call_names(function)
-        if barrier_calls and self._current_stage_name != "compute":
+        if barrier_calls and self._current_stage_name not in WORKGROUP_STAGES:
             raise WGSLRefusal(
                 "WGSL target does not support barrier() inside helper function "
                 f"{function.name}, which is not reached only from compute entry "

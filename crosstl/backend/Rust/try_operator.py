@@ -307,7 +307,11 @@ class RustTryOperatorMixin:
             )
             + BLOCK_EXPRESSION_NODE_TYPES,
         ):
-            code = f"{indent_str}auto {subject_name};\n"
+            subject_type = self.infer_value_type(expression)
+            if subject_type:
+                self.add_value_type(subject_name, subject_type)
+            declarator = self.result_declarator(subject_type, subject_name)
+            code = f"{indent_str}{declarator};\n"
             code += self.generate_expression_result(
                 expression,
                 indent,

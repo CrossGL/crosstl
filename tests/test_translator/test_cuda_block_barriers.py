@@ -209,8 +209,10 @@ def test_tile_sync_after_a_divergent_loop_is_emulated(tmp_path, backend):
     assert "sync" not in generated.replace("Sync", "")
 
 
-def test_tile_sync_in_divergent_control_flow_is_refused(tmp_path):
-    # Only the lanes of the tile meet at its sync; the workgroup barrier that emulates it needs every invocation.
+@pytest.mark.parametrize("condition,refused", [("if", False), ("while", True)])
+def test_tile_sync_in_divergent_control_flow(tmp_path, condition, refused):
+    # Only the lanes of the tile meet at its sync; the workgroup barrier that emulates it needs every invocation. The
+    # others can wait outside a branch, but not in the rounds of a loop that they do not run.
     source = """
 #include <cooperative_groups.h>
 namespace cg = cooperative_groups;
@@ -219,11 +221,16 @@ __global__ void tiles(int *data) {
     cg::thread_block_tile<32> warp = cg::tiled_partition<32>(block);
     unsigned int i = threadIdx.x;
     if (data[i] > 0) {
-        data[i] = 1;
+        data[i] -= 1;
         warp.sync();
     }
 }
-"""
+""".replace("if (data", f"{condition} (data")
+    if not refused:
+        generated = translate_cuda(tmp_path, source, "opengl")
+        assert re.search(r"\n {8}barrier\(\);", generated)
+        assert generated.count("if (taken)") > 1
+        return
     with pytest.raises(CudaWarpIntrinsicUnsupportedError) as raised:
         translate_cuda(tmp_path, source, "opengl")
     assert raised.value.reason_code == "non-uniform-control-flow"

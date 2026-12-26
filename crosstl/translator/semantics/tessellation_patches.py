@@ -45,9 +45,10 @@ Locations: the hull's inputs take the locations the vertex stage gives the same 
 and domain, control-point members take their running location in the control-point structure from 0 and
 patch-constant members continue after them, in declaration order. When the program holds both stages the domain
 stage links each member by semantic, as HLSL does, to the hull's location for it; translated separately, both
-stages must declare the same members in the same order. System values other than those GLSL tessellation shaders
-read or write (clip and cull distances, viewport and layer) are refused with
-:class:`TessellationPatchUnsupportedError`, as are entry points of other shapes.
+stages must declare the same members in the same order. Clip and cull distances become elements of
+``gl_ClipDistance`` and ``gl_CullDistance`` (:mod:`.stage_distances`). GLSL links a hull input or domain output whose
+semantic has no location by name, so it keeps the member's name. Other system values than those GLSL tessellation
+shaders read or write are refused with :class:`TessellationPatchUnsupportedError`, as are entry points of other shapes.
 """
 
 from __future__ import annotations
@@ -58,6 +59,12 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name
 from .linked_varyings import release_linked_names
+from .stage_distances import (
+    distance_reads,
+    distance_writes,
+    is_distance,
+    per_vertex_element,
+)
 from .stage_varyings import (
     GLSL_TARGETS,
     INTERPOLATION,
@@ -93,6 +100,8 @@ _PATCH_TYPES = frozenset({"InputPatch", "OutputPatch"})
 _RUST_GPU_TARGETS = frozenset({"rust"})
 # Built-in members of a control point, read from gl_in[i] and written to gl_out[gl_InvocationID].
 _POINT_BUILTINS = frozenset({"gl_Position", "gl_PointSize"})
+# Built-ins of the primitive that an evaluation stage may write (GL_ARB_shader_viewport_layer_array).
+_PRIMITIVE_OUTPUTS = frozenset({"gl_Layer", "gl_ViewportIndex"})
 # Tessellation levels and the number of elements GLSL declares each with.
 _LEVELS = {"gl_TessLevelOuter": 4, "gl_TessLevelInner": 2}
 # Entry-point system values and the GLSL built-in that carries each.
@@ -111,7 +120,7 @@ _DOMAIN_OPTIONS = {
 }
 # Entry-point attributes that configure a tessellation stage rather than name the semantic of its result.
 _STAGE_ATTRIBUTES = frozenset(
-    {"domain", "outputcontrolpoints", "shader", "stage_entry"}
+    {"domain", "outputcontrolpoints", "patch_size", "shader", "stage_entry"}
     | _HULL_ONLY_ATTRIBUTES
     | set(_DOMAIN_FROM_HULL)
 )
@@ -216,20 +225,32 @@ def _spell_system_values(program, found, target):
 
 
 class _Interface:
-    """Locations of the user members a hull passes its domain, keyed by semantic."""
+    """Locations of the user members a hull passes its domain, keyed by semantic.
 
-    def __init__(self, refuse):
+    With ``around``, a member without a location of its own passes over the locations that others state.
+    """
+
+    def __init__(self, refuse, around=False):
         self.refuse = refuse
+        self.around = around
         self.points = {}
         self.patch = {}
         self.end = 0
 
     def place(self, table, struct, members, start):
-        running, used = start, []
+        running, used, stated = start, [], set()
+        for member in members if self.around else ():
+            location = explicit_location(member)
+            if location is not None:
+                span = location_span(member_type(member))
+                stated.update(range(location, location + span))
         for member in members:
             span = location_span(member_type(member))
             location = explicit_location(member)
-            location = running if location is None else location
+            if location is None:
+                while not stated.isdisjoint(range(running, running + span)):
+                    running += 1
+                location = running
             for other, other_span, other_name in used:
                 if location < other + other_span and other < location + span:
                     self.refuse(
@@ -352,13 +373,10 @@ class _TessellationLowering:
                 initial_value=control_point,
             )
         ]
-        for member_name, target in point_writes:
-            body.append(
-                A.AssignmentNode(
-                    target(invocation),
-                    A.MemberAccessNode(A.IdentifierNode(point), member_name),
-                )
-            )
+        body += [
+            _part_copy(target(invocation), member_name, part)(A.IdentifierNode(point))
+            for member_name, target, part in point_writes
+        ]
         body.append(call_statement("barrier"))
         first = [
             A.VariableNode(
@@ -438,7 +456,7 @@ class _TessellationLowering:
         return matches[0]
 
     def hull_interface(self, point_struct, patch_struct):
-        interface = _Interface(self.refuse)
+        interface = _Interface(self.refuse, self.target in GLSL_TARGETS)
         interface.place(
             interface.points, point_struct, self.user_point_members(point_struct), 0
         )
@@ -452,9 +470,15 @@ class _TessellationLowering:
 
     def point_outputs(self, struct, interface, points, declarations):
         """Writes of a returned control point, and the sources an ``OutputPatch`` of it reads."""
-        writes, reads = [], {}
+        reads = distance_reads(struct, "gl_out", self.refuse)
+        writes = [
+            (name, per_vertex_element("gl_out", target), part)
+            for name, target, part in distance_writes(struct, self.refuse)
+        ]
         for member in struct.members:
             name = builtin(member)
+            if is_distance(member):
+                continue
             if name in _POINT_BUILTINS:
                 target = per_vertex_builtin("gl_out", name)
             else:
@@ -468,7 +492,7 @@ class _TessellationLowering:
                 )
                 declarations.append(variable)
                 target = indexed(variable.name)
-            writes.append((member.name, target))
+            writes.append((member.name, target, None))
             reads[member.name] = target
         return writes, reads
 
@@ -506,9 +530,12 @@ class _TessellationLowering:
                     "control points",
                     "input-patch-type",
                 )
-            sources, allocated = {}, allocated_locations(element.members)
+            allocated = allocated_locations(element.members)
+            sources = distance_reads(element, "gl_in", self.refuse)
             for member in element.members:
                 name = builtin(member)
+                if member.name in sources:
+                    continue
                 if name in _POINT_BUILTINS:
                     sources[member.name] = per_vertex_builtin("gl_in", name)
                 else:
@@ -638,8 +665,13 @@ class _TessellationLowering:
             )
         ]
         body += [write(A.IdentifierNode(vertex)) for write in output_writes]
-        # A value's semantic moves to the stage output it is written to; the new entry point returns nothing.
-        attributes = [attr for attr in identity.attributes if attr is not result]
+        # A value's semantic moves to the stage output it is written to; the new entry point returns nothing. Only the
+        # control stage states a patch size in GLSL.
+        attributes = [
+            attr
+            for attr in identity.attributes
+            if attr is not result and _attr_name(attr) != "patch_size"
+        ]
         present = {_attr_name(attr) for attr in attributes}
         hull_attributes = list(hull.attributes or []) if hull is not None else []
         for name in _DOMAIN_FROM_HULL:
@@ -661,7 +693,7 @@ class _TessellationLowering:
     def domain_interface(self, hull, point_struct, patch_struct):
         if hull is not None:
             return hull.interface
-        interface = _Interface(self.refuse)
+        interface = _Interface(self.refuse, self.target in GLSL_TARGETS)
         if point_struct is not None:
             interface.place(
                 interface.points, point_struct, self.user_point_members(point_struct), 0
@@ -699,9 +731,11 @@ class _TessellationLowering:
         return location
 
     def point_inputs(self, struct, interface, declarations):
-        reads = {}
+        reads = distance_reads(struct, "gl_in", self.refuse)
         for member in struct.members:
             name = builtin(member)
+            if member.name in reads:
+                continue
             if name in _POINT_BUILTINS:
                 reads[member.name] = per_vertex_builtin("gl_in", name)
                 continue
@@ -766,9 +800,23 @@ class _TessellationLowering:
 
         ``whole`` marks the result as the value of ``struct``'s one member rather than a structure holding it.
         """
-        writes, allocated = [], allocated_locations(struct.members)
+        allocated = allocated_locations(struct.members)
+        distances = distance_writes(struct, self.refuse)
+        writes = [
+            _part_copy(target, None if whole else name, part)
+            for name, target, part in distances
+        ]
         for member in struct.members:
             name = builtin(member)
+            if is_distance(member):
+                continue
+            if name in _PRIMITIVE_OUTPUTS:
+                writes.append(
+                    _part_copy(
+                        A.IdentifierNode(name), None if whole else member.name, _as_int
+                    )
+                )
+                continue
             if name in _POINT_BUILTINS:
                 writes.append(_member_copy(name, None if whole else member.name))
             else:
@@ -793,7 +841,7 @@ class _TessellationLowering:
     def user_point_members(self, struct):
         members = []
         for member in struct.members:
-            if builtin(member) in _POINT_BUILTINS:
+            if builtin(member) in _POINT_BUILTINS or is_distance(member):
                 continue
             self.refuse_value_member(struct, member)
             members.append(member)
@@ -1153,5 +1201,22 @@ def _member_copy(target_name, member_name):
         if member_name is not None:
             value = A.MemberAccessNode(value, member_name)
         return A.AssignmentNode(A.IdentifierNode(target_name), value)
+
+    return statement
+
+
+def _as_int(value):
+    return A.FunctionCallNode(A.IdentifierNode("int"), [value])
+
+
+def _part_copy(target, member_name, part):
+    """``value -> target = part(value.member)``, with the whole member or the whole value for ``None``."""
+
+    def statement(value):
+        if member_name is not None:
+            value = A.MemberAccessNode(value, member_name)
+        return A.AssignmentNode(
+            copy.deepcopy(target), value if part is None else part(value)
+        )
 
     return statement

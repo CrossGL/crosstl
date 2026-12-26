@@ -92,11 +92,10 @@ def test_bfloat16_operations_round_once(tmp_path, target):
     values = [A, B, 0.0, 0.0, 0.5]
     if target == "wgsl":
         words = [struct.unpack("<I", struct.pack("<f", v))[0] for v in values]
-        uniform = [struct.unpack("<I", struct.pack("<f", K))[0], 0, 0, 0]
     else:
         halves = [_bits(v) for v in values] + [0]
         words = [halves[n] | halves[n + 1] << 16 for n in (0, 2, 4)]
-        uniform = [_bits(K), 0, 0, 0]
+    uniform = [_bits(K), 0, 0, 0]
     memory, results, _ = _results(
         tmp_path, target, KERNEL, ".metal", [words, [0] * 16, uniform]
     )
@@ -110,13 +109,118 @@ def test_bfloat16_operations_round_once(tmp_path, target):
     assert kept == stored
 
 
-def test_a_structure_with_bfloat16_members_in_slang_memory_is_refused(tmp_path):
-    path = tmp_path / "s.metal"
+STORED = """#include <metal_stdlib>
+using namespace metal;
+typedef matrix<bfloat, 4, 4> bfloat4x4;
+struct Pair { bfloat a; bfloat b; };
+template <typename M> void read(device const bfloat4x4* from, thread M& to) { to = (M)(*from); }
+kernel void run(device const bfloat4x4* m [[buffer(0)]], device float* o [[buffer(1)]],
+                device Pair* p [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  float4x4 wide;
+  bfloat4x4 same;
+  read(m, wide);
+  read(m + 1, same);
+  for (short k = 0; k < 16; k++) o[k] = wide[k / 4][k % 4] + float(same[k / 4][k % 4]);
+  p[0].a = p[1].b * same[0].y;
+  p[0].b = same[3][3];
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "slang"])
+def test_matrices_and_structures_in_memory_keep_their_layout(tmp_path, target):
+    values = [float(n) for n in range(32)]
+    words = [_bits(values[n]) | _bits(values[n + 1]) << 16 for n in range(0, 32, 2)]
+    pairs = [0, _bits(3.0) << 16]
+    _, results, pairs = _results(
+        tmp_path, target, STORED, ".metal", [words, [0] * 16, pairs]
+    )
+    read = [struct.unpack("<f", struct.pack("<I", word))[0] for word in results]
+    assert read == [values[k] + values[16 + k] for k in range(16)]
+    kept = [
+        struct.unpack("<f", struct.pack("<I", half << 16))[0]
+        for half in (pairs[0] & 0xFFFF, pairs[0] >> 16)
+    ]
+    assert kept == [51.0, 31.0]
+
+
+@pytest.mark.parametrize("target", ["cuda", "rust", "wgsl"])
+def test_bfloat16_matrices_translate(tmp_path, target):
+    path = tmp_path / "m.metal"
+    path.write_text(STORED)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert "matrix<" not in code
+
+
+@pytest.mark.parametrize("target", ["vulkan", "slang", "wgsl", "directx", "opengl"])
+def test_a_bfloat16_reference_is_a_buffer(tmp_path, target):
+    path = tmp_path / "r.metal"
     path.write_text("""#include <metal_stdlib>
 using namespace metal;
-struct Pair { bfloat a; bfloat b; };
-kernel void run(device Pair* x [[buffer(0)]]) { x[0].a = x[1].b; }
+kernel void fill(device const bfloat& value [[buffer(0)]], device bfloat* o [[buffer(1)]],
+                 uint i [[thread_position_in_grid]]) { o[i] = value; }
 """)
-    with pytest.raises(Exception) as error:
-        crosstl.translate(str(path), backend="slang", format_output=False)
-    assert error.value.project_diagnostic_code.endswith("slang-bfloat16-unsupported")
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    declaration = {
+        "vulkan": "NonWritable",
+        "slang": "[[vk::binding(0, 0)]] StructuredBuffer<uint16_t> value",
+        "wgsl": "var<storage, read> value: array<f32>;",
+        "directx": "StructuredBuffer<uint16_t> value : register(t0);",
+        "opengl": "layout(std430, binding = 0) readonly buffer",
+    }[target]
+    assert declaration in code
+    assert "OpVariable %_ptr_Input_ushort" not in code
+
+
+VIEWED = """#include <metal_stdlib>
+using namespace metal;
+typedef matrix<bfloat, 4, 4> bfloat4x4;
+template <typename M> void read(device const bfloat4x4* from, thread M& to) { to = (M)(*from); }
+kernel void run(device const uchar* bytes [[buffer(0)]], device float* o [[buffer(1)]],
+                device const uint* skipped [[buffer(2)]]) {
+  device const bfloat4x4* m = (device const bfloat4x4*)(bytes + skipped[0]);
+  for (short k = 0; k < 16; k++) o[k] = 0;
+  for (int n = 0; n < 2; n++) {
+    float4x4 wide;
+    bfloat4x4 same;
+    read(m, wide);
+    read(m, same);
+    for (short k = 0; k < 16; k++) o[k] += wide[k / 4][k % 4] + float(same[k / 4][k % 4]);
+    m += 1;
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "slang", "wgsl"])
+def test_matrices_are_read_through_a_pointer_to_bytes(tmp_path, target):
+    values = [float(n) for n in range(34)]
+    words = [_bits(values[n]) | _bits(values[n + 1]) << 16 for n in range(0, 34, 2)]
+    _, results, _ = _results(
+        tmp_path, target, VIEWED, ".metal", [words, [0] * 16, [4, 0, 0, 0]]
+    )
+    read = [struct.unpack("<f", struct.pack("<I", word))[0] for word in results]
+    assert read == [2 * (values[2 + k] + values[18 + k]) for k in range(16)]
+
+
+SELECTED = """#include <metal_stdlib>
+using namespace metal;
+template <typename T> T relu(T x) { return x < 0 ? 0 : x; }
+template <typename T> T low(T x) { return x < 0 ? x : -1; }
+kernel void run(device const bfloat* a [[buffer(0)]], device float* o [[buffer(1)]],
+                uint i [[thread_index_in_threadgroup]]) {
+  for (uint k = 0; k < 2; k++) { o[2 * k] = relu(a[k]); o[2 * k + 1] = low(a[k]); }
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "directx", "slang"])
+def test_a_selection_between_a_bfloat16_and_an_integer_literal(tmp_path, target):
+    words = [_bits(-2.5) | _bits(3.0) << 16]
+    _, results = _results(tmp_path, target, SELECTED, ".metal", [words, [0] * 4])
+    assert [struct.unpack("<f", struct.pack("<I", word))[0] for word in results] == [
+        0,
+        -2.5,
+        3,
+        -1,
+    ]

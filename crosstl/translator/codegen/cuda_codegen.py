@@ -14,11 +14,13 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import CudaRefusal
+from ..semantics.constant_table_arguments import constant_array_parameters
 from ..semantics.declared_types import declared_type_names
 from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
+from ..semantics.unsized_arrays import is_launch_sized
 from ..unhandled import UNHANDLED
 from .barrier_peephole import merge_adjacent_cuda_barriers
 from .c_narrow_integer_vectors import generic_narrow_vector_spelling
@@ -29,6 +31,7 @@ from .comma_expressions import (
     is_comma_expression,
 )
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .cpp_keyword_names import rename_cpp_keyword_names
 from .cuda_bindings import CudaBindingMixin
 from .cuda_buffer_calls import CudaBufferCallMixin
 from .cuda_componentwise_math import componentwise_math_result_type
@@ -45,7 +48,7 @@ from .cuda_gather import CudaGatherMixin
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_hip_array_returns import array_call_declaration, returned_array_type
-from .cuda_library_functions import rename_cuda_library_functions
+from .cuda_library_functions import calls_assert, rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
 from .cuda_matrix_types import matrix_expression_type
@@ -250,6 +253,7 @@ class CudaCodeGen(
         self.function_return_types = {}
         self.function_parameters_by_name = {}
         self.value_array_struct_names = frozenset()
+        self.constant_array_parameters = frozenset()
         self.helper_functions = {}
         self.volatile_memory_names = set()
         self.query_resource_names = set()
@@ -377,7 +381,7 @@ class CudaCodeGen(
         # A user function named like a device library function would redefine it or make its calls ambiguous.
         ast_node = rename_cuda_library_functions(ast_node)
         # A program-scope value is declared in the global namespace, where C++ reserves names that start with ``_``.
-        ast_node = rename_reserved_program_names(ast_node)
+        ast_node = rename_reserved_program_names(rename_cpp_keyword_names(ast_node))
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(ast_node)
         # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.
@@ -412,6 +416,7 @@ class CudaCodeGen(
             ast_node, self.type_name_string
         )
         self.value_array_struct_names = collect_struct_names(ast_node)
+        self.constant_array_parameters = constant_array_parameters(ast_node)
         self.generic_function_definitions = {}
         self.generic_function_definition_ordinals = {}
         self.generic_function_specializations = {}
@@ -540,6 +545,8 @@ class CudaCodeGen(
         # CrossGL's fixed-width integers lower to uint8_t, int64_t and friends, which none of the
         # CUDA headers above declares.
         self.emit("#include <cstdint>")
+        if calls_assert(node):
+            self.emit("#include <cassert>")
         self.emit("")
         self.emit(MATRIX_HELPERS_MARKER)
         self.emit("")
@@ -919,6 +926,8 @@ class CudaCodeGen(
                     elif qualifier == "static":
                         qualifiers.append("static")
                     elif "workgroup" in qualifier or "shared" in qualifier:
+                        if is_launch_sized(node):
+                            qualifiers.append("extern")
                         qualifiers.append("__shared__")
                     elif "uniform" in qualifier:
                         qualifiers.append("__constant__")
@@ -932,8 +941,16 @@ class CudaCodeGen(
 
             declaration_type = self.glsl_buffer_block_declaration_type(var_type, node)
             declarator = self.apply_volatile_qualifier_to_declarator(
-                self.format_typed_declarator(declaration_type, node.name), node
+                self.format_typed_declarator(
+                    declaration_type,
+                    node.name,
+                    dynamic_array_as_pointer=not is_launch_sized(node),
+                ),
+                node,
             )
+            if "const" in qualifiers:
+                # The type of a pointer to constant memory already says so.
+                declarator = declarator.removeprefix("const ")
             declaration = f"{qualifier_str}{declarator}"
             declaration = self.apply_restrict_qualifier_to_declaration(
                 declaration, node.name, node

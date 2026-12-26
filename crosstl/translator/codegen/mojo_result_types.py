@@ -1,5 +1,7 @@
 """Result types that ``MojoCodeGen.expression_result_type`` infers, by kind of expression: values and operators, function calls, and texture operations."""
 
+from functools import reduce
+
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
@@ -19,6 +21,11 @@ from .generic_function_utils import (
     generic_function_call_name,
     numeric_trait_method_result_type,
 )
+from .mojo_arithmetic_conversions import (
+    common_scalar_dtype,
+    mojo_dtype_type_name,
+    mojo_scalar_kind,
+)
 from .mojo_bit_functions import MOJO_BIT_FUNCTIONS
 from .mojo_min_max import mojo_min_max_result_type
 from .mojo_numeric_functions import mojo_numeric_function_result_type
@@ -26,6 +33,7 @@ from .mojo_tables import (
     MOJO_ATOMIC_OP_ALIASES,
     MOJO_BUILTIN_PLACEHOLDERS,
     MOJO_DTYPE_INFO,
+    MOJO_FLOAT_ATOMIC_TYPES,
     MOJO_GENERIC_TEXTURE_BUILTINS,
     MOJO_IMAGE_ATOMIC_BUILTINS,
     MOJO_MATRIX_TYPES,
@@ -43,6 +51,7 @@ _PER_LANE_SAME_TYPE_BUILTINS = frozenset(
         "asin",
         "asinh",
         "atanh",
+        "cbrt",
         "ceil",
         "cos",
         "cosh",
@@ -230,11 +239,17 @@ class MojoResultTypeMixin:
                 return self.expression_result_type(expr.args[0]) or "float"
             if func_name in {"pow", "modf", "frexp", "ldexp"} and expr.args:
                 return self.expression_result_type(expr.args[0]) or "float"
-            if func_name == "mod" and expr.args:
+            if func_name in {"mod", "fmod", "copysign", "hypot"} and expr.args:
                 for arg in expr.args:
                     arg_type = self.expression_result_type(arg)
                     if self.vector_type_info(arg_type) is not None:
                         return arg_type
+                kinds = [
+                    mojo_scalar_kind(self, self.expression_result_type(arg))
+                    for arg in expr.args
+                ]
+                if None not in kinds:
+                    return mojo_dtype_type_name(reduce(common_scalar_dtype, kinds))
                 return self.expression_result_type(expr.args[0]) or "float"
             if func_name in {"min", "max", "clamp"} and expr.args:
                 min_max_type = mojo_min_max_result_type(self, expr.args)
@@ -320,7 +335,10 @@ class MojoResultTypeMixin:
                 return "void"
             if func_name in MOJO_SCALAR_ATOMIC_OPS and expr.args:
                 target_type = self.type_name(self.expression_result_type(expr.args[0]))
-                if target_type in MOJO_SCALAR_ATOMIC_TYPES:
+                if (
+                    target_type in MOJO_SCALAR_ATOMIC_TYPES
+                    or target_type in MOJO_FLOAT_ATOMIC_TYPES
+                ):
                     return target_type
             if func_name in MOJO_IMAGE_ATOMIC_BUILTINS and expr.args:
                 resource_type = self.map_type(self.expression_result_type(expr.args[0]))

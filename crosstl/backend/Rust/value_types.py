@@ -39,7 +39,7 @@ STRUCTURED_BUFFER_ELEMENT_RE = re.compile(r"^(?:RW)?StructuredBuffer<(.+)>$")
 
 # The CrossGL scalar, vector and matrix types that a ``let`` is declared with.
 _VALUE_TYPE_RE = re.compile(
-    r"float|double|int|uint|bool|[biud]?vec[234]|d?mat[234](?:x[234])?"
+    r"u?int(?:8|16|64)_t|float|double|int|uint|bool|[biud]?vec[234]|d?mat[234](?:x[234])?"
 )
 
 _BOOLEAN_OPERATORS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
@@ -66,6 +66,9 @@ def walk_nodes(value, inside_loop=False):
 
 class RustValueTypeMixin:
     """Value, call-result and member types of ``RustToCrossGLConverter``."""
+
+    # The types of the operators in the expression whose type is asked for: ``{id(node): type}``.
+    _operator_types = None
 
     def collect_function_type_signatures(self, ast):
         signatures = {}
@@ -191,6 +194,11 @@ class RustValueTypeMixin:
         if name and normalized_type and self.value_type_scopes:
             self.value_type_scopes[-1][name] = normalized_type
 
+    def learn_receiver_type(self, text, expression):
+        """Record the type of ``text``, which is ``expression``, where no name gives it."""
+        if self.lookup_value_type(text) is None:
+            self.add_value_type(text, self.infer_value_type(expression))
+
     def lookup_value_type(self, name):
         direct_type = self.lookup_direct_value_type(name)
         if direct_type:
@@ -242,6 +250,26 @@ class RustValueTypeMixin:
         return self.normalize_receiver_type(type_name, struct_name)
 
     def infer_value_type(self, expression):
+        """The type of ``expression``, or ``None``.
+
+        An operator with implementations asks for the types of its operands several times, so the types of the
+        operators inside the expression are kept until the outermost question is answered.
+        """
+        if not isinstance(expression, BinaryOpNode):
+            return self._infer_value_type(expression)
+        outermost = self._operator_types is None
+        if outermost:
+            self._operator_types = {}
+        try:
+            known = self._operator_types
+            if id(expression) not in known:
+                known[id(expression)] = self._infer_value_type(expression)
+            return known[id(expression)]
+        finally:
+            if outermost:
+                self._operator_types = None
+
+    def _infer_value_type(self, expression):
         glam_type = self.infer_glam_value_type(expression)
         if glam_type is not None:
             return glam_type
@@ -278,25 +306,23 @@ class RustValueTypeMixin:
                 expression
             ) or self.infer_function_call_return_type(expression)
         if isinstance(expression, TernaryOpNode):
-            return self.common_inferred_value_type(
-                [
-                    self.infer_value_type(expression.true_expr),
-                    self.infer_value_type(expression.false_expr),
-                ]
+            return self.common_branch_value_type(
+                [expression.true_expr, expression.false_expr]
             )
         if isinstance(expression, IfNode):
             return self.common_branch_value_type(
-                [expression.if_body, expression.else_body]
+                [expression.if_body, expression.else_body],
+                self.condition_patterns(expression),
             )
         if isinstance(expression, MatchNode):
             known = getattr(expression, "value_type", None)
             if known is not None:
                 return known
-            with self.inference_scope():
-                self.add_match_arm_types(expression)
-                return self.common_branch_value_type(
-                    [arm.body for arm in getattr(expression, "arms", [])]
-                )
+            arms = getattr(expression, "arms", [])
+            return self.common_branch_value_type(
+                [arm.body for arm in arms],
+                [[(arm.pattern, expression.expression)] for arm in arms],
+            )
         if isinstance(expression, MatchesMacroNode):
             return "bool"
         if isinstance(expression, LoopNode):
@@ -309,6 +335,9 @@ class RustValueTypeMixin:
             literal_type = self.infer_numeric_literal_type(expression)
             if literal_type is not None:
                 return literal_type
+            constant = self.core_constant(expression)
+            if constant is not None:
+                return constant[0]
             path_type = self.infer_path_value_type(expression)
             if path_type is not None:
                 return path_type
@@ -374,7 +403,7 @@ class RustValueTypeMixin:
             return "float"
         if suffix in {"f64"}:
             return "double"
-        if suffix in {"i64", "u64"}:
+        if suffix in {"i8", "u8", "i16", "u16", "i64", "u64"}:
             return suffix
         if suffix.startswith("u"):
             return "uint"
@@ -415,7 +444,7 @@ class RustValueTypeMixin:
 
         mapped = self.map_type(type_name)
         if (
-            _VALUE_TYPE_RE.fullmatch(mapped) is not None
+            (_VALUE_TYPE_RE.fullmatch(mapped) is not None or mapped in self.unit_enums)
             and value is not None
             and not self.is_typed_by_literals(value)
         ):
@@ -483,6 +512,8 @@ class RustValueTypeMixin:
         quaternion = self.quaternion_type(type_name)
         if quaternion is not None:
             return quaternion
+        if type_name in self.unit_enums:
+            return type_name
         mapped_type = self.map_type(type_name)
         if mapped_type == type_name:
             return None
@@ -499,15 +530,16 @@ class RustValueTypeMixin:
             return self.infer_branch_body_value_type(body[-1])
         return self.infer_value_type(body)
 
-    def common_branch_value_type(self, bodies):
-        """The type the values of ``bodies`` share, else ``None``.
+    def common_branch_value_type(self, bodies, patterns=None):
+        """The type the values of ``bodies`` share, else ``None``. ``patterns``: what each body binds, and from what.
 
         A body that leaves the function or the loop has the type ``!``, which is any type, and an unsuffixed literal
         takes the type of the other bodies (The Rust Reference, "Never type" and "Literal expressions").
         """
         literal_types, value_types = [], []
-        for body in bodies:
-            value, type_name = self.infer_branch_value(body)
+        for body, bound in zip(bodies, patterns or [()] * len(bodies)):
+            with self.pattern_types(bound):
+                value, type_name = self.infer_branch_value(body)
             if isinstance(value, (ReturnNode, BreakNode, ContinueNode)):
                 continue
             if self.is_untyped_variant(value):
@@ -554,11 +586,7 @@ class RustValueTypeMixin:
                         if not statements:
                             return body, None
                         value = statements.pop()
-                for statement in statements:
-                    if isinstance(statement, LetNode) and isinstance(
-                        statement.name, str
-                    ):
-                        self.infer_let_type(statement)
+                self.infer_block_locals(statements, value)
                 body = value
 
     def loop_break_values(self, loop):
@@ -580,6 +608,8 @@ class RustValueTypeMixin:
                     if node.name == name:
                         break
                     self.infer_let_type(node)
+                elif isinstance(node, ForNode):
+                    self.infer_loop_variable_type(node)
                 if not isinstance(node, AssignmentNode) or node.left != name:
                     continue
                 value_type = self.infer_value_type(node.right)
@@ -677,15 +707,17 @@ class RustValueTypeMixin:
         element = self.indexed_element(expression)
         if element is not None:
             return self.infer_value_type(element)
-        builtin_return_type = self.infer_builtin_method_return_type(
-            method_name,
-            self.infer_value_type(member_access.object),
-            expression.args,
+        receiver_type = self.infer_value_type(member_access.object)
+        builtin_return_type = self.image_method_value_type(
+            receiver_type, method_name
+        ) or self.infer_builtin_method_return_type(
+            method_name, receiver_type, expression.args
         )
         if builtin_return_type is not None:
             return builtin_return_type
 
         obj = self.generate_expression(member_access.object)
+        self.learn_receiver_type(obj, member_access.object)
         match = self.lookup_impl_method_receiver_match(obj, method_name)
         if match is None:
             return None
@@ -742,6 +774,8 @@ class RustValueTypeMixin:
             return scalar_type
         if method_name == "extend" and len(args) == 1:
             return self.extended_vector_constructor(receiver_type)
+        if not args and self.is_swizzle_member(method_name):
+            return self.swizzled_type(receiver_type, method_name)
         if method_name == "truncate" and not args:
             return self.truncated_vector_constructor(receiver_type)
         if method_name in {"max_element", "min_element"} and not args:

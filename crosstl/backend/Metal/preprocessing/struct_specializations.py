@@ -519,6 +519,14 @@ class MetalStructSpecializationMixin:
                 replacements.append(
                     (header_span[0], header_span[1], f"{keyword} {concrete}")
                 )
+                body_end = self._find_matching_brace(
+                    code, code.index("{", header_span[1])
+                )
+                replacements.extend(
+                    self._injected_class_name_edits(
+                        code, name, concrete, header_span[1], body_end
+                    )
+                )
             replacements.append((span[0], span[1], renamed[key][0]))
         if not renamed:
             return None
@@ -586,10 +594,15 @@ class MetalStructSpecializationMixin:
         return (
             struct_name,
             tuple(
-                canonical_builtin_type(
-                    self._normalize_struct_specialization_argument(argument)
+                # `int8_t` is `signed char`, which C++ keeps apart from `char`: a structure may specialize both.
+                (
+                    "int8_t"
+                    if argument in ("int8_t", "signed char")
+                    else canonical_builtin_type(argument)
                 )
-                for argument in template_arguments
+                for argument in map(
+                    self._normalize_struct_specialization_argument, template_arguments
+                )
             ),
         )
 

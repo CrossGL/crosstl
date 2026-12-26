@@ -889,12 +889,18 @@ class OpenGLGlobalInitializerMixin:
             )
         initializer = ""
         initial_value = getattr(node, "initial_value", None)
-        if initial_value is not None and not runtime_initializer:
+        if initial_value is not None and qualifier.strip() == "shared":
+            # The null initializer of GL_EXT_null_initializer, the only one that shared memory takes.
+            initializer = " = {}"
+        elif initial_value is not None and not runtime_initializer:
             initializer_type = (
                 mapped_type_for_layout if mapped_type_for_layout is not None else vtype
             )
             if self.glsl_narrow_float_width(vtype) is not None:
-                initializer_type = vtype
+                _base_type, array_suffix = split_array_type_suffix(
+                    self.type_name_string(initializer_type)
+                )
+                initializer_type = f"{self.type_name_string(vtype)}{array_suffix}"
             self.glsl_generating_global_initializer = True
             try:
                 initializer = " = " + self.generate_expression_with_expected(
@@ -1126,6 +1132,8 @@ class OpenGLGlobalInitializerMixin:
                 add("rayPayloadInEXT")
             elif normalized in {"hitattribute", "hitattributeext"}:
                 add("hitAttributeEXT")
+            elif normalized == "hitobjectattributeext":
+                add("hitObjectAttributeEXT")
             elif normalized in {"callabledata", "callabledataext"}:
                 add("callableDataEXT")
             elif normalized in {"callabledatain", "callabledatainext"}:
@@ -1181,6 +1189,7 @@ class OpenGLGlobalInitializerMixin:
             "hitAttributeEXT": 19,
             "callableDataEXT": 20,
             "callableDataInEXT": 21,
+            "hitObjectAttributeEXT": 22,
         }
         emitted.sort(key=lambda qualifier: order.get(qualifier, len(order)))
         return " ".join(emitted)

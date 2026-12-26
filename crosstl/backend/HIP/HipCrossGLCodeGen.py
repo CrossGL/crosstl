@@ -8,28 +8,44 @@ from ..common_ast import InitializerListNode
 from ..compound_literals import CompoundLiteralMixin
 from ..CUDA.array_extents import IntegerConstants
 from ..CUDA.array_parameters import adjust_array_parameters
+from ..CUDA.array_pointers import pointed_array
+from ..CUDA.bit_fields import lower_bit_fields
 from ..CUDA.block_votes import BlockVoteLibrary, insert_block_vote_functions
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
 from ..CUDA.buffer_memory_qualifiers import buffer_memory_attributes
 from ..CUDA.callee_resource_hints import CalleeResourceHintMixin
+from ..CUDA.deduced_types import DeducedTypes
 from ..CUDA.directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
 )
+from ..CUDA.distinct_locals import separate_local_types
 from ..CUDA.function_templates import (
     collect_function_templates,
     generic_prefix,
     template_parameters,
 )
+from ..CUDA.generated_matrix_functions import drop_generated_matrix_functions
 from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
+from ..CUDA.lambda_functions import lower_lambdas
+from ..CUDA.library_functions import define_library_functions
+from ..CUDA.memory_calls import lower_memory_calls
 from ..CUDA.minifloats import lower_minifloats
+from ..CUDA.numeric_limits import resolve_numeric_limits
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
 from ..CUDA.pointer_casts import crossgl_cast, referenced_type
 from ..CUDA.pointer_math_import import sine_cosine_statements
+from ..CUDA.record_sizes import fold_record_sizes
 from ..CUDA.reference_parameters import ReferenceParameters
+from ..CUDA.single_precision_calls import narrow_single_precision_arguments
+from ..CUDA.standard_functions import name_standard_functions
+from ..CUDA.static_functions import hoist_static_functions_of_statements
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
+from ..CUDA.static_members import hoist_static_members_of_statements
+from ..CUDA.std_arrays import lower_std_arrays
+from ..CUDA.structured_bindings import lower_structured_bindings
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
 from ..CUDA.template_instances import TypeReader, instantiate_templates
 from ..CUDA.unreferenced_functions import drop_unreferenced_functions
@@ -579,37 +595,6 @@ class HipToCrossGLConverter(
             "f64",
         }
     )
-    HIP_EXTERNAL_RECORD_NARROW_INTEGER_TYPES = frozenset(
-        {
-            "char",
-            "char8_t",
-            "char16_t",
-            "signed char",
-            "unsigned char",
-            "short",
-            "short int",
-            "signed short",
-            "signed short int",
-            "unsigned short",
-            "unsigned short int",
-            "__int8",
-            "unsigned __int8",
-            "__int16",
-            "unsigned __int16",
-            "i8",
-            "u8",
-            "i16",
-            "u16",
-            "int8",
-            "uint8",
-            "int16",
-            "uint16",
-            "int8_t",
-            "uint8_t",
-            "int16_t",
-            "uint16_t",
-        }
-    )
 
     def __init__(self, threadgroup_size=None):
         # The host picks a HIP kernel's block size at launch time; this option names it.
@@ -683,12 +668,41 @@ class HipToCrossGLConverter(
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
-        instantiate_templates(ast_node)
+        self.generated_matrix_helper_types = self.collect_generated_matrix_helper_types(
+            ast_node
+        )
+        drop_generated_matrix_functions(self, ast_node.statements)
+        name_standard_functions(ast_node)
+        separate_local_types(ast_node)
+        # A lambda expression takes the types of what it captures along.
+        DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
+        lower_lambdas(ast_node, TypeReader(ast_node))
+        lower_std_arrays(ast_node, TypeReader(ast_node))
+        instantiate_templates(ast_node, self.parsed_functions)
+        lower_std_arrays(ast_node, TypeReader(ast_node))
+        DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
+        narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
+        lower_memory_calls(ast_node, TypeReader(ast_node), self.SOURCE_LANGUAGE_NAME)
+        fold_record_sizes(ast_node, TypeReader(ast_node), self.SOURCE_LANGUAGE_NAME)
+        lower_structured_bindings(
+            ast_node, TypeReader(ast_node), self.refuse_import, "HIP"
+        )
         drop_unreferenced_functions(ast_node)
+        resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
+        define_library_functions(
+            ast_node, TypeReader(ast_node).type_of, self.parsed_functions
+        )
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
-        lower_hip_struct_methods(ast_node, self.refuse_import)
+        hoist_static_members_of_statements(ast_node)
+        hoist_static_functions_of_statements(ast_node)
+        lower_hip_struct_methods(
+            ast_node,
+            self.refuse_import,
+            self.collect_generated_matrix_helper_types(ast_node),
+        )
+        lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import, "HIP")
         hoist_static_locals_of_statements(ast_node, self.refuse_import)
         construct_unions_of_statements(
             ast_node, source_identifier_names(ast_node), self.CONSTANT_QUALIFIERS
@@ -732,7 +746,7 @@ class HipToCrossGLConverter(
             ast_node, self.cooperative_group_metadata_from_type
         )
         self.variable_type_scopes = [{}]
-        self.integer_constants = IntegerConstants()
+        self.integer_constants = IntegerConstants(getattr(ast_node, "functions", None))
         self.device_property_source_scopes = [{}]
         self.device_attribute_source_scopes = [{}]
         self.device_query_source_scopes = [{}]
@@ -1507,6 +1521,7 @@ class HipToCrossGLConverter(
         )
 
         params = []
+        value_params = []  # (type, index) of the values the host passes by value
         buffer_params = (
             {}
         )  # index in params -> (context, element type) of a buffer parameter
@@ -1578,12 +1593,18 @@ class HipToCrossGLConverter(
                                 f"var<uniform> {output_name}: {param_type}"
                             )
                         else:
+                            value_params.append((param_type, len(params)))
                             params.append(f"{param_type} {output_name}")
 
             kernel_name = self.format_function_declaration_name(kernel.name)
             self.emit(f"fn {kernel_name}(")
             self.indent_level += 1
             layouts = getattr(self, "emitted_buffer_layouts", None)
+            if layouts is not None:
+                layouts.kernel_arguments(
+                    f"HIP kernel {kernel.name}'s arguments",
+                    [(kind, len(self.output) + index) for kind, index in value_params],
+                )
             for i, param in enumerate(params):
                 if layouts is not None and i in buffer_params:
                     layouts.buffer(*buffer_params[i], len(self.output))
@@ -2308,6 +2329,8 @@ class HipToCrossGLConverter(
         if resource_type is not None:
             return resource_type
 
+        if pointed_array(hip_type) is not None:
+            return self.convert_hip_pointer_type(hip_type)
         if self.has_array_suffix(hip_type):
             return self.convert_hip_array_type(hip_type, type_mapping)
 

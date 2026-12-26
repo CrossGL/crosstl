@@ -40,6 +40,7 @@ from ..texture_method_results import (
     is_depth_texture_name,
     texture_method_result_shape,
 )
+from ..value_receiver_calls import subscript_operator_node
 from ..vote_masks import vote_mask_call_metal_type
 from .support import (
     MetalAddressProvenanceError,
@@ -436,6 +437,9 @@ class MetalExpressionTypeMixin:
                 return None
             left_element = left_vector[0] if left_vector is not None else left_type
             right_element = right_vector[0] if right_vector is not None else right_type
+            if left_element == right_element == "bool" and expr.op in {"&", "|", "^"}:
+                # Only a scalar ``bool`` is promoted to ``int``.
+                return f"bool{vector[1]}"
             result_element = self.metal_scalar_binary_result_type(
                 expr.op, left_element, right_element
             )
@@ -546,7 +550,7 @@ class MetalExpressionTypeMixin:
             if "*" in resolved and pointee_qualifiers is not None:
                 qualifiers = set(pointee_qualifiers)
                 qualifiers.update(
-                    self.resolved_struct_member_qualifiers.get(id(member), ())
+                    self.resolved_struct_member_qualifiers.get(member, ())
                 )
             for token in str(resolved).split():
                 if token not in self.metal_source_overload_type_qualifiers:
@@ -955,6 +959,9 @@ class MetalExpressionTypeMixin:
                 or self.static_struct_member_type(name)
             )
         if isinstance(expr, ArrayAccessNode):
+            subscript = subscript_operator_node(self, expr)
+            if subscript is not None:
+                return self.expression_metal_type(subscript)
             matrix_element = self.metal_cooperative_matrix_element_access(expr)
             if matrix_element is not None:
                 matrix, _index = matrix_element
@@ -1060,6 +1067,9 @@ class MetalExpressionTypeMixin:
             imageblock_type = imageblock_call_metal_type(self, expr)
             if imageblock_type is not None:
                 return imageblock_type
+            call = self.value_receiver_method_call(expr)[0]
+            if call is not None:
+                return self.expression_metal_type(call)
             return self.metal_texture_method_result_type(expr.object, expr.method)
         if isinstance(expr, FunctionCallNode):
             if str(expr.name) == "sizeof" and len(expr.args) == 1:
@@ -1083,7 +1093,8 @@ class MetalExpressionTypeMixin:
                 element_type, columns, rows = filled_matrix_parts
                 return f"{element_type}{columns}x{rows}"
             constructor_type = self.metal_constructor_result_type(expr.name)
-            if constructor_type is not None:
+            # A function hides the structure of its name ([basic.scope.hiding]/2).
+            if constructor_type and not self.metal_user_function_overloads(expr.name):
                 return constructor_type
             mask_type = vote_mask_call_metal_type(self, expr)
             if mask_type is not None:

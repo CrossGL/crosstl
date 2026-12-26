@@ -23,6 +23,7 @@ from .array_utils import evaluate_literal_int_expression
 from .enum_utils import generic_type_parts
 from .generic_struct_utils import generic_struct_specialization_name
 from .spirv_generic_structs import materialize_generic_struct_instance
+from .spirv_hit_objects import is_hit_object_type_name, register_hit_object_type
 from .spirv_image_texels import atomic_storage_image_format
 from .spirv_stage_distances import store_entry_point_distance
 from .spirv_struct_varyings import store_flattened_struct_varying
@@ -278,6 +279,7 @@ class SpirvCooperativeMatrixMixin:
             self.is_resource_type_name(base_type_name)
             or self.is_acceleration_structure_type_name(base_type_name)
             or self.is_ray_query_type_name(base_type_name)
+            or is_hit_object_type_name(base_type_name)
         ):
             return f"uint{type_str[len(base_type_name):]}"
         if "[]" in type_str and not allow_runtime_array:
@@ -444,6 +446,14 @@ class SpirvCooperativeMatrixMixin:
     def storage_buffer_parameter_type_is_compatible(
         self, declared_type: str, actual_type: str
     ) -> bool:
+        # ``S[]`` is a buffer of ``S`` that an entry point takes as an array, and is passed as a pointer to them.
+        runtime_array = self.split_outer_array_type(actual_type)
+        if (
+            runtime_array is not None
+            and not runtime_array[1]
+            and self.storage_buffer_resource_type_name(actual_type) is None
+        ):
+            actual_type = f"{runtime_array[0]}*"
         declared_type = self.storage_buffer_resource_type_name(declared_type)
         actual_type = self.storage_buffer_resource_type_name(actual_type)
         declared_info = self.storage_buffer_resource_type_info(declared_type)
@@ -784,6 +794,9 @@ class SpirvCooperativeMatrixMixin:
 
         if self.is_ray_query_type_name(type_str):
             return self.register_ray_query_type(type_str)
+
+        if is_hit_object_type_name(type_str):
+            return register_hit_object_type(self)
 
         if self.is_resource_type_name(type_str):
             return self.register_resource_type(type_str)

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .declaration_scopes import ScopedRenamer, _repeats, declared_names, read_names
+from .declaration_scopes import BindingRenamer, _repeats, declared_names, read_names
 from .hub_types import (
     INT32,
     UINT32,
@@ -165,8 +165,9 @@ class _Binder:
         loop = isinstance(node, A.ForNode)
         if loop:
             self.scope.push()
-            if isinstance(node.init, A.VariableNode):
-                self.scope.declare(node.init.name, node.init.var_type)
+            for first in node.init if isinstance(node.init, list) else [node.init]:
+                if isinstance(first, A.VariableNode):
+                    self.scope.declare(first.name, first.var_type)
         for field, value in list(vars(node).items()):
             if isinstance(value, list) and any(
                 isinstance(item, A.VariableNode) for item in value
@@ -358,7 +359,9 @@ def _replace(program, target, chosen, is_replaced):
         if not any(is_replaced(node) for node in references):
             continue
         if renamer is None:
-            renamer = ScopedRenamer(read_names(program) | declared_names(program), None)
+            renamer = BindingRenamer(
+                read_names(program) | declared_names(program), None
+            )
             writable = _writable_positions(functions)
             scope = TypeScope(program)
             module = _module_variables(program)

@@ -16,6 +16,7 @@ from .slang_subgroup_builtins import (
     slang_subgroup_builtin_candidates,
 )
 from .slang_workgroup_size import SlangWorkgroupSizeConstants
+from .wgsl_function_behaviors import end_is_reachable
 
 
 class SlangStageParametersMixin:
@@ -29,6 +30,7 @@ class SlangStageParametersMixin:
         hull_output_rewrite,
         fragment_output_rewrite,
         local_alias_declarations,
+        returns_value=False,
     ):
         """The braced body of a function whose ``signature`` :meth:`generate_function` has built."""
         result = f"{signature}\n{{\n"
@@ -80,6 +82,10 @@ class SlangStageParametersMixin:
             result += (
                 f"{self.indent()}return " f"{fragment_output_rewrite['local_name']};\n"
             )
+
+        if returns_value and body_statements and end_is_reachable(body_statements):
+            # slangc wants a value where control reaches the end, which C++ leaves undefined.
+            result += f"{self.indent()}return {{}};\n"
 
         result = (
             result[:captures_offset]
@@ -697,7 +703,21 @@ class SlangStageParametersMixin:
         candidates.update(self.slang_stage_intrinsic_builtin_candidates(shader_stage))
         return candidates
 
+    def slang_intrinsic_builtin_type(self, name):
+        """The type of built-in ``name``, or of the call ``name()``, where the stage being written reads it so."""
+        shader_type = getattr(self, "current_shader_type", None)
+        stage = self.slang_shader_stage_name(shader_type) if shader_type else None
+        candidates = self.slang_stage_intrinsic_builtin_candidates(stage)
+        if name in candidates:
+            return candidates[name][0]
+        call = f"{name}()"
+        return next(
+            (declared for declared, text in candidates.values() if text == call), None
+        )
+
     def slang_stage_intrinsic_builtin_candidates(self, shader_stage):
+        if shader_stage in ("mesh", "amplification"):
+            return {"gl_NumWorkGroups": ("uvec3", "WorkgroupCount()")}
         if shader_stage in ("compute", None):
             # Slang has no SV_ system value for the dispatch size; it exposes
             # the number of workgroups through the WorkgroupCount() intrinsic.
@@ -738,6 +758,20 @@ class SlangStageParametersMixin:
         }
 
     def slang_implicit_stage_parameter_candidates(self, shader_type, stage_role=None):
+        """The built-ins that an entry point of ``shader_type`` can take as parameters, with their types and semantics."""
+        candidates = self.slang_stage_builtin_parameters(shader_type, stage_role)
+        if stage_role is None and self.slang_shader_stage_name(shader_type) in {
+            "vertex",
+            "hull",
+            "domain",
+            "geometry",
+            "fragment",
+        }:
+            # GL_EXT_multiview (slang_view_shading_rate.py).
+            return {**candidates, "gl_ViewIndex": ("int", "SV_ViewID")}
+        return candidates
+
+    def slang_stage_builtin_parameters(self, shader_type, stage_role=None):
         shader_stage = self.slang_shader_stage_name(shader_type)
         thread_parameters = {
             "gl_WorkGroupID": ("uvec3", "SV_GroupID"),

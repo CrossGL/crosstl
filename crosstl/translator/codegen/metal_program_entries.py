@@ -77,6 +77,7 @@ from .metal_stage_input_builtins import (
     lower_metal_helper_invocation_reads,
     split_metal_stage_input_builtins,
 )
+from .metal_string_literals import read_only_character_pointers
 from .metal_tessellation_control import lower_metal_tessellation_control
 from .metal_typed_buffers import lower_metal_typed_buffers
 from .metal_unbounded_arrays import lower_unbounded_resource_arrays
@@ -362,8 +363,11 @@ class MetalProgramEntryMixin:
         self.unbounded_resource_arrays = frozenset()
         while True:
             try:
-                return merge_adjacent_metal_barriers(
-                    self.refusals.run(self.render_checked_program, ast, target_stage)
+                output = self.refusals.run(
+                    self.render_checked_program, ast, target_stage
+                )
+                return read_only_character_pointers(
+                    merge_adjacent_metal_barriers(output)
                 )
             except ResourceArrayIndexUnboundedError as error:
                 # An argument buffer holds the array, whose length the host then decides, where its uses allow it.
@@ -374,7 +378,7 @@ class MetalProgramEntryMixin:
     def render_checked_program(self, ast, target_stage=None):
         """Render the program and refuse the types the Metal language does not have."""
         ast = assign_generic_pointer_spaces(
-            ast, self.refuse_lowering, pointer_arrays=True
+            ast, self.refuse_lowering, typed_pointers=True
         )
         self.program_type_names = declared_type_names(ast)
         self.written_foreign_type_names = set()

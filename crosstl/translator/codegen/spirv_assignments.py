@@ -441,6 +441,7 @@ class SpirvAssignmentMixin:
 
             mutable_id = self.create_variable(value_type, "Function", name)
             self.store_to_variable(mutable_id, var_id)
+            self.value_copies[mutable_id.id] = var_id.id
             self.local_variables[name] = mutable_id
             return mutable_id
 
@@ -1304,6 +1305,12 @@ class SpirvAssignmentMixin:
     ) -> Optional[List[SpirvId]]:
         source_vector_info = self.vector_component_type_and_count(value.type.base_type)
         if source_vector_info is None:
+            # Metal, HLSL and Slang give every named component a scalar's value.
+            scalar = self.convert_scalar_to_type(value, member_type)
+            if self.normalize_primitive_name(
+                scalar.type.base_type
+            ) == self.normalize_primitive_name(member_type.type.base_type):
+                return [scalar] * component_count
             self.refuse_lowering(
                 f"Cannot assign scalar value to vector swizzle {member_name}"
             )

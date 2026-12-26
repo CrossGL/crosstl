@@ -6109,7 +6109,7 @@ def test_glsl_pervertex_position_output_lowers_to_hlsl_sv_position(tmp_path):
         source_backend="opengl",
     )
 
-    assert "float4 gl_Position: SV_Position;" in generated_code
+    assert "float4 gl_Position: SV_POSITION;" in generated_code
     assert "float4 gl_Position: TEXCOORD" not in generated_code
     assert "float3 outColor: TEXCOORD0;" in generated_code
     assert generated_code.count(": TEXCOORD0") == 1
@@ -10834,7 +10834,7 @@ def test_hlsl_metal_device_pointer_array_offsets_run_once(
     assert "output[i] = (input[rows_at[i]] + float(counter));" in hlsl
 
 
-def test_hlsl_metal_device_pointer_array_parameter_rejects_element_escape(
+def test_hlsl_metal_device_pointer_array_parameter_gives_an_element(
     tmp_path,
 ):
     shader = """
@@ -10861,15 +10861,17 @@ def test_hlsl_metal_device_pointer_array_parameter_rejects_element_escape(
     shader_path = tmp_path / "pointer_array_parameter_escape.metal"
     shader_path.write_text(shader)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    assert excinfo.value.reason == "pointer-element-escape"
+    assert "rows_at[i] = int((i * 2));" in hlsl
+    assert "int selected = int(rows_at[1]);" in hlsl
+    assert "output[0] = input[uint(selected)];" in hlsl
+    assert_directx_warnings_clean_if_available(hlsl, tmp_path)
 
 
 def test_hlsl_metal_device_pointer_array_parameter_expands_resource_and_offsets(
@@ -11803,7 +11805,7 @@ def test_hlsl_metal_transitively_mutated_pointer_array_writes_back_on_early_retu
     ],
     ids=("direct", "typedef-alias"),
 )
-def test_hlsl_metal_multidimensional_pointer_array_parameter_fails_closed(
+def test_hlsl_metal_multidimensional_pointer_array_parameter_is_an_array_of_indices(
     tmp_path,
     alias_definition,
     row_type,
@@ -11837,18 +11839,17 @@ def test_hlsl_metal_multidimensional_pointer_array_parameter_fails_closed(
         shader_path, tmp_path / "multidimensional_pointer_array_parameter.air"
     )
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    assert excinfo.value.function_name == "read_matrix"
-    assert excinfo.value.array_name == "rows"
-    assert excinfo.value.address_space == "device"
-    assert excinfo.value.reason == "multidimensional-pointer-array-unsupported"
+    assert "void read_matrix(int rows_at[2][2])" in hlsl
+    assert "output[0] = input[rows_at[1][1]];" in hlsl
+    assert "rows_at[1][1] = int(3);" in hlsl
+    assert_directx_warnings_clean_if_available(hlsl, tmp_path)
 
 
 def test_hlsl_metal_multidimensional_pointer_array_local_fails_closed(tmp_path):
@@ -12732,9 +12733,11 @@ def test_hlsl_hip_nested_record_trailing_declarators_are_preserved(
         source_backend="hip",
     )
 
-    assert "struct Inner {\n    int value;\n};" in generated
-    assert "struct Outer {\n    Inner item;\n    Inner other;\n};" in generated
-    assert generated.index("struct Inner {") < generated.index("struct Outer {")
+    assert "struct Outer_Inner {\n    int value;\n};" in generated
+    assert (
+        "struct Outer {\n    Outer_Inner item;\n    Outer_Inner other;\n};" in generated
+    )
+    assert generated.index("struct Outer_Inner {") < generated.index("struct Outer {")
     assert "struct Outer {\n};" not in generated
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
     assert_directx_compute_validates_if_available(generated, tmp_path)
@@ -12804,8 +12807,8 @@ def test_hlsl_hip_record_local_aliases_lower_to_native_member_types(tmp_path):
         source_backend="hip",
     )
 
-    assert "struct Inner {\n    int value;\n};" in generated
-    assert "struct Outer {\n    int values[2];\n    Inner item;\n};" in generated
+    assert "struct Outer_Inner {\n    int value;\n};" in generated
+    assert "struct Outer {\n    int values[2];\n    Outer_Inner item;\n};" in generated
     assert "Scalar values" not in generated
     assert "Value values" not in generated
     assert "Item value" not in generated
@@ -12841,8 +12844,8 @@ def test_hlsl_hip_nested_final_class_with_base_preserves_object_field(tmp_path):
         source_backend="hip",
     )
 
-    assert "struct Inner {\n    int ignored;\n    int value;\n};" in generated
-    assert "struct Outer {\n    Inner item;\n};" in generated
+    assert "struct Outer_Inner {\n    int ignored;\n    int value;\n};" in generated
+    assert "struct Outer {\n    Outer_Inner item;\n};" in generated
     assert "Inner final;" not in generated
     assert "state.item.value" in generated
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
@@ -13019,7 +13022,7 @@ def test_hlsl_metal_nested_physical_storage_pointer_array_preserves_logical_type
     assert_directx_warnings_clean_if_available(generated, tmp_path)
 
 
-def test_hlsl_metal_pointer_array_rejects_explicit_narrow_reinterpret_backing(
+def test_hlsl_metal_pointer_array_reads_the_bytes_of_words(
     tmp_path,
 ):
     shader = """
@@ -13052,17 +13055,17 @@ def test_hlsl_metal_pointer_array_rejects_explicit_narrow_reinterpret_backing(
     shader_path = tmp_path / "explicit_narrow_pointer_array.metal"
     shader_path.write_text(shader)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    generated = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    assert excinfo.value.array_name == "inputs"
-    assert excinfo.value.address_space == "device"
-    assert excinfo.value.reason == "backing-contract-unproven"
+    # tests/test_translator/test_memory_pointer_arrays.py checks the values.
+    assert "StructuredBuffer<uint> words" in generated
+    assert "uint8_t*" not in generated
+    assert_directx_warnings_clean_if_available(generated, tmp_path)
 
 
 def test_hlsl_metal_pointer_array_call_rejects_same_physical_explicit_reinterpret(
@@ -14787,8 +14790,12 @@ def test_hlsl_structured_buffer_array_helpers_propagate_nested_fixed_sizes():
 
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
-    assert "RWStructuredBuffer<uint16_t> counts[] : register(u3);" in generated_code
-    assert "RWStructuredBuffer<uint16_t> afterCounts : register(u4);" in generated_code
+    # An array without a size takes every register after its first one, so it gets a space of its own.
+    assert (
+        "RWStructuredBuffer<uint16_t> counts[] : register(u3, space1);"
+        in generated_code
+    )
+    assert "RWStructuredBuffer<uint16_t> afterCounts : register(u0);" in generated_code
     assert (
         "uint16_t readLeaf(RWStructuredBuffer<uint16_t> leafCounts[3], uint index)"
         in generated_code
@@ -20215,6 +20222,7 @@ def test_hlsl_resolves_call_after_bfloat_payload_types_remain_distinct():
 def test_hlsl_distinct_bfloat_payload_overload_reaches_project_artifact(tmp_path):
     from crosstl.project import translate_project
 
+    # Nothing says which overload an integer takes, so ``select(1)`` is refused.
     source = """
     shader AmbiguousMappedOverloads {
         float16 select(float16 value) {
@@ -20235,16 +20243,25 @@ def test_hlsl_distinct_bfloat_payload_overload_reaches_project_artifact(tmp_path
 
     payload = translate_project(tmp_path, targets=["directx"]).to_json()
 
+    assert payload["summary"]["diagnosticsByCode"] == {
+        "project.translate.overloaded-call-ambiguous": 1
+    }
+
+    source_path.write_text(
+        source.replace("select(1)", "select(bfloat16_t(1))"), encoding="utf-8"
+    )
+    payload = translate_project(tmp_path, targets=["directx"]).to_json()
+
     assert payload["summary"]["translatedCount"] == 1
     assert payload["summary"]["failedCount"] == 0
     assert payload["diagnostics"] == []
     artifact = payload["artifacts"][0]
     generated = (tmp_path / artifact["path"]).read_text(encoding="utf-8")
     assert "float16_t select_fn(float16_t value)" in generated
-    assert "uint select_fn(uint value)" in generated
+    assert "uint select_2(uint value)" in generated
     assert (
-        "return __crossgl_round_half1(__crossgl_bfloat16_to_float(uint(select_fn(1))));"
-        in generated
+        "return __crossgl_round_half1(__crossgl_bfloat16_to_float("
+        "uint(select_2(__crossgl_bfloat16_from_int(int(1))))));" in generated
     )
 
 
@@ -21810,9 +21827,9 @@ def test_hlsl_clang_trailing_zero_metal_proxy_validates_natively(tmp_path):
     )
 
     assert "__builtin_ctz" not in generated_code
-    assert "__crossgl_ctz_uint(dynamic32)" in generated_code
+    assert "int(firstbitlow(uint(dynamic32)))" in generated_code
     assert "__crossgl_ctz_uint64_t(dynamic64)" in generated_code
-    assert "__crossgl_ctz_uint(8u)" in generated_code
+    assert "output[((index * 4u) + 3u)] = 3;" in generated_code
     HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
     assert_directx_compute_validates_if_available(generated_code, tmp_path)
 
@@ -52280,8 +52297,8 @@ def test_hlsl_hip_qualified_nested_record_type_and_alias_validate(tmp_path):
         source_backend="hip",
     )
 
-    assert "Inner pass_direct(Inner value)" in generated
-    assert "Inner pass_alias(Inner value)" in generated
+    assert "Outer_Inner pass_direct(Outer_Inner value)" in generated
+    assert "Outer_Inner pass_alias(Outer_Inner value)" in generated
     assert "Outer::Inner" not in generated
     assert "Qualified" not in generated
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
@@ -52333,7 +52350,7 @@ def test_hlsl_hip_inherited_fields_aliases_and_enums_validate(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("case_name", "records", "body"),
+    ("case_name", "records", "body", "expected"),
     [
         (
             "inherited-instance",
@@ -52341,6 +52358,7 @@ def test_hlsl_hip_inherited_fields_aliases_and_enums_validate(tmp_path):
             "class Derived : public Base { public: int own; };",
             "Derived state; state.value = input[0]; state.own = input[1]; "
             "output[0] = state.get() + state.own;",
+            "output[0] = (Derived_get(state) + state.own);",
         ),
         (
             "nested-instance",
@@ -52348,17 +52366,19 @@ def test_hlsl_hip_inherited_fields_aliases_and_enums_validate(tmp_path):
             "int get() { return value; } } item; };",
             "Outer state; state.item.value = input[0]; "
             "output[0] = state.item.get();",
+            "output[0] = Outer_Inner_get(state.item);",
         ),
         (
             "inherited-static",
             "class Base { public: static int twice(int value) { return value * 2; } }; "
             "class Derived : public Base {};",
             "output[0] = Derived::twice(input[0]);",
+            "output[0] = Base_twice(input[0]);",
         ),
     ],
 )
-def test_hlsl_hip_dropped_record_method_calls_fail_closed(
-    tmp_path, case_name, records, body
+def test_hlsl_hip_inherited_and_nested_member_functions_are_called(
+    tmp_path, case_name, records, body, expected
 ):
     shader = f"""
     {records}
@@ -52368,13 +52388,16 @@ def test_hlsl_hip_dropped_record_method_calls_fail_closed(
     shader_path.write_text(shader)
     assert_hip_cpp_warnings_clean_if_available(shader_path)
 
-    with pytest.raises(ValueError, match="HIP record method call"):
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="hip",
-        )
+    generated = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="hip",
+    )
+
+    assert expected in generated
+    HLSLParser(HLSLLexer(generated).tokenize()).parse()
+    assert_directx_compute_validates_if_available(generated, tmp_path)
 
 
 def test_hlsl_hip_inherited_nested_record_type_validates(tmp_path):
@@ -52401,7 +52424,7 @@ def test_hlsl_hip_inherited_nested_record_type_validates(tmp_path):
         source_backend="hip",
     )
 
-    assert "Item pass(Item value)" in generated
+    assert "Base_Item pass(Base_Item value)" in generated
     assert "Derived::Item" not in generated
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
     assert_directx_compute_validates_if_available(generated, tmp_path)
@@ -52435,7 +52458,8 @@ def test_hlsl_hip_inherited_static_constant_is_inlined(tmp_path):
 
 def test_hlsl_hip_unrepresentable_static_constant_use_fails_closed(tmp_path):
     shader = """
-    class State { public: static constexpr int Value = true ? 3 : 4; };
+    constexpr int computed(int x) { return x * 2 + 1; }
+    class State { public: static constexpr int Value = computed(3); };
     __global__ void probe(const int*, int* output) { output[0] = State::Value; }
     """
     shader_path = tmp_path / "unsupported_static_constant.hip"
@@ -52468,15 +52492,6 @@ def test_hlsl_hip_unrepresentable_static_constant_use_fails_closed(tmp_path):
             "class Diamond : public Left, public Right { public: int own; };",
             "Diamond state; state.own = input[0]; output[0] = state.own;",
             "colliding storage member names",
-        ),
-        (
-            "sibling-nested-name",
-            "class Left { public: class Inner { public: int left; } item; }; "
-            "class Right { public: class Inner { public: int right; } item; };",
-            "Left left; Right right; left.item.left = input[0]; "
-            "right.item.right = input[1]; "
-            "output[0] = left.item.left + right.item.right;",
-            "Conflicting HIP nested record output name",
         ),
     ],
 )

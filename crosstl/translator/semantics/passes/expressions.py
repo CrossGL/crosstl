@@ -6,12 +6,17 @@ from ..aggregate_equality import lower_aggregate_equality
 from ..atomic_fences import lower_atomic_fences
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from ..atomic_operand_types import convert_atomic_operands
+from ..atomic_subtraction import lower_atomic_subtraction
+from ..bfloat16_math import compute_bfloat16_math
 from ..bfloat16_values import lower_bfloat16_values
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
+from ..buffer_identity import ask_host_about_buffers
 from ..comma_statements import split_comma_statements
+from ..complex_conversions import convert_registered_structures
 from ..composed_functions import lower_composed_functions
+from ..constant_table_arguments import copy_constant_arrays
 from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
@@ -24,6 +29,7 @@ from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
 from ..initializer_shapes import refuse_initializer_shape_mismatches
 from ..integer_dots import lower_integer_dots
 from ..local_references import lower_local_references
+from ..match_chains import join_match_arms
 from ..match_statements import lower_match_statements
 from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
@@ -34,6 +40,7 @@ from ..output_argument_copies import copy_output_arguments
 from ..packed_functions import lower_packed_functions
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
+from ..program_words import ATOMIC_WORDS, MATRIX_TYPE_WORDS
 from ..runtime_global_initializers import lower_runtime_global_initializers
 from ..scalar_brace_values import zero_empty_scalar_initializers
 from ..scalar_swizzles import expand_scalar_swizzles
@@ -42,11 +49,16 @@ from ..subpass_inputs import lower_subpass_inputs
 from ..tail_values import return_tail_values
 from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
+from ..union_byte_updates import write_out_union_byte_updates
+from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_union_word_views
+from ..unused_templates import drop_unused_templates
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
 from ..weak_compare_exchange import lower_weak_compare_exchange
+from ..workgroup_initializers import settle_workgroup_initializers
+from ..wrapped_constants import fold_wrapped_constants
 from ..zero_structures import shorten_zero_structures
 
 __all__ = ["run"]
@@ -56,15 +68,20 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_numeric_traits(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
+    settle_workgroup_initializers(program, report.source, report.target)
     shorten_zero_structures(program, report.target)
     lower_match_statements(program, report.target)
+    join_match_arms(program, report.source)
+    drop_unused_templates(program, report.target)
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
     lower_composed_functions(program, report.target)
+    convert_registered_structures(program, report.target)
     lower_bfloat16_values(program, report.target)
+    compute_bfloat16_math(program, report.target)
     # The helpers these calls become have declared result types, which the conversions read.
     lower_hlsl_intrinsics(program, report.target)
     write_vector_conversions(program, report.source, report.target)
@@ -79,7 +96,9 @@ def run(program, report, entry_point=None) -> None:
     lower_float_relations(program, report.target)
     lower_enum_values(program, report.target)
     lower_local_references(program, report.target)
+    write_out_union_byte_updates(program, report.target)
     split_union_word_views(program, report.target)
+    read_union_lanes(program, report.target)
     lower_device_references(program, report.target)
     place_threadgroup_memory(program, report.target)
     split_comma_statements(program, report.target)
@@ -87,18 +106,25 @@ def run(program, report, entry_point=None) -> None:
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
     repeat_scalar_stores(program, report.target)
+    ask_host_about_buffers(program, report.target)
     lower_aggregate_equality(program, report.target)
     lower_vector_logic(program, report.target)
-    lower_vector_selections(program, report.target)
+    lower_vector_selections(program, report.target, report.source)
     lower_boolean_reductions(program, report.target)
     write_bool_number_conversions(program, report.target)
-    convert_matrix_scalar_operands(program, report.target)
+    fold_wrapped_constants(program, report.target)
+    if report.may_use_part(*MATRIX_TYPE_WORDS):
+        convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
-    lower_float_bit_atomics(program, report.target)
-    canonicalize_atomic_calls(program, report.target)
-    convert_atomic_operands(program, report.target)
-    lower_weak_compare_exchange(program, report.target)
+    if report.may_use_part(*ATOMIC_WORDS):
+        lower_float_bit_atomics(program, report.target)
+        lower_atomic_subtraction(program, report.target)
+        canonicalize_atomic_calls(program, report.target)
+        convert_atomic_operands(program, report.target)
+        lower_weak_compare_exchange(program, report.target)
     lower_atomic_fences(program, report.target)
-    hlsl_out_argument_atomics(program, report.target)
+    if report.may_use_part(*ATOMIC_WORDS):
+        hlsl_out_argument_atomics(program, report.target)
     copy_output_arguments(program, report.target)
+    copy_constant_arrays(program, report.target)

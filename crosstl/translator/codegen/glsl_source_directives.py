@@ -24,6 +24,8 @@ import re
 
 from ..ast import PreprocessorNode
 from ..refusals import OpenGLRefusal
+from .glsl_version_floor import glsl_version_may_rise
+from .glsl_version_requirements import resolve_version_line, stage_requirements
 
 __all__ = [
     "DESKTOP_EXTENSIONS_IN_ES_CORE",
@@ -43,6 +45,8 @@ GLSL_ES_TARGET_PROFILES = frozenset({"gles", "opengles", "opengl-es"})
 ES_EXTENSIONS_IN_DESKTOP_CORE = {
     # Derivatives: GLSL 1.10.
     "GL_OES_standard_derivatives": 110,
+    # Fragment outputs that are the second colour of blending: GLSL 3.30.
+    "GL_EXT_blend_func_extended": 330,
     # Texture buffers: GLSL 1.40.
     "GL_EXT_texture_buffer": 140,
     "GL_OES_texture_buffer": 140,
@@ -67,11 +71,14 @@ ES_EXTENSIONS_IN_DESKTOP_CORE = {
     "GL_OES_texture_cube_map_array": 400,
     # Separate shader objects (stage interface matching by location): GLSL 4.10.
     "GL_EXT_separate_shader_objects": 410,
+    # gl_ViewportIndex: GLSL 4.10.
+    "GL_OES_viewport_array": 410,
     # Conservative depth layouts and image atomics: GLSL 4.20.
     "GL_EXT_conservative_depth": 420,
     "GL_OES_shader_image_atomic": 420,
     # gl_CullDistance: GLSL 4.50 (gl_ClipDistance is in every desktop version this generator writes).
     "GL_EXT_clip_cull_distance": 450,
+    "GL_ANGLE_clip_cull_distance": 450,
 }
 
 # GLSL ES extensions desktop GLSL has no form of, each with what it adds.
@@ -120,8 +127,28 @@ DESKTOP_EXTENSIONS_IN_ES_CORE = frozenset(
 )
 
 # Extensions that GLSL ES output enables itself where it uses them. ``nonuniformEXT`` is left in no index of a block array
-# and in no WebGL output, so the program's own line can name an extension without a use.
-ES_EXTENSIONS_ENABLED_BY_USE = frozenset({"GL_EXT_nonuniform_qualifier"})
+# and in no WebGL output, so the program's own line can name an extension without a use. Clip and cull distances have one
+# extension in OpenGL ES and another in WebGL 2 (:mod:`.glsl_es_extensions`).
+ES_EXTENSIONS_ENABLED_BY_USE = frozenset(
+    {
+        "GL_EXT_nonuniform_qualifier",
+        "GL_ARB_blend_func_extended",
+        "GL_EXT_blend_func_extended",
+        "GL_ANGLE_clip_cull_distance",
+        "GL_EXT_clip_cull_distance",
+        "GL_ARB_cull_distance",
+        "GL_OES_viewport_array",
+        "GL_ARB_viewport_array",
+        "GL_ARB_fragment_layer_viewport",
+        "GL_ARB_shader_viewport_layer_array",
+    }
+)
+
+# Extensions whose types GLSL ES output writes in another way: a 64-bit integer is a pair of words
+# (:mod:`crosstl.translator.semantics.wide_integers`).
+_REPLACED_IN_ES = frozenset(
+    {"GL_ARB_gpu_shader_int64", "GL_EXT_shader_explicit_arithmetic_types_int64"}
+)
 
 # The desktop version a GLSL ES ``#version`` maps to in desktop output (:func:`_profile_version_line`).
 DESKTOP_VERSIONS_OF_ES = {100: 330, 300: 330, 310: 450, 320: 450}
@@ -164,7 +191,7 @@ def _foreign_extension(name, is_es):
     Both are ``None`` for an extension of the output's own profile.
     """
     if is_es:
-        if name in ES_EXTENSIONS_ENABLED_BY_USE:
+        if name in ES_EXTENSIONS_ENABLED_BY_USE or name in _REPLACED_IN_ES:
             return 0, None
         if not name.startswith("GL_ARB_"):
             return None, None
@@ -228,8 +255,8 @@ def _profile_version_line(codegen, version_line):
 def glsl_source_directives(codegen, ast, target_stage):
     """Return ``(version_line, lines)``: the ``#version`` line output starts from and the other preprocessor lines.
 
-    The version line is the program's own in the output's profile, the generator's default when it has none, or the
-    version an earlier rendering of the program had to rise to. Each profile leaves out the other's extensions and
+    The version line is the program's own in the output's profile, the lowest one with the program's stages when it has
+    none, or the version an earlier rendering of the program had to rise to. Each profile leaves out the other's extensions and
     starts from a version that has their constructs.
     """
     version_line = None
@@ -243,11 +270,22 @@ def glsl_source_directives(codegen, ast, target_stage):
         elif line and codegen.should_emit_glsl_preprocessor_line(line):
             lines.append(line)
     # Without a line of its own, the program starts from the lowest version of the profile and output chooses
-    # every version-dependent form so that the version can rise (:mod:`.glsl_version_floor`).
+    # every version-dependent form so that the version can rise (:mod:`.glsl_version_floor`). GLSL ES output of a
+    # desktop program starts there too: the program's version says nothing about the GLSL ES version it needs.
     codegen.glsl_version_line_is_default = version_line is None
     if version_line is None:
         version_line = codegen.default_glsl_version_line(ast, target_stage)
-    version_line = _profile_version_line(codegen, version_line)
+    own_version_line = version_line
+    version_line = _profile_version_line(codegen, own_version_line)
+    if codegen.glsl_es_target and version_line != own_version_line:
+        codegen.glsl_version_line_is_default = True
+    if glsl_version_may_rise(codegen):
+        # Every rendering raises the line at least this far, so starting from it saves rendering the program twice.
+        version_line, _unmet = resolve_version_line(
+            version_line,
+            stage_requirements(codegen.glsl_stage_names(ast, target_stage)),
+            codegen.glsl_preprocessor_extensions(ast),
+        )
     required_version_line = getattr(codegen, "glsl_required_version_line", None)
     if required_version_line is not None:
         version_line = required_version_line
@@ -264,4 +302,16 @@ def glsl_source_directives(codegen, ast, target_stage):
     if minimum:
         # Only desktop output raises its version for extensions (GLSL ES output raises it per construct).
         version_line = codegen.glsl_version_line_with_minimum(version_line, minimum)
-    return version_line, lines
+    return version_line, _extensions_first(lines)
+
+
+def _extensions_first(lines):
+    """``lines`` with the ``precision`` statements after them, which ``#extension`` lines must precede.
+
+    An ``#extension`` line of an included file can follow a statement, which desktop compilers let pass and GLSL ES
+    ones refuse (ESSL 3.20 section 3.4). Lines with a conditional keep their order.
+    """
+    if any(line.startswith("#if") for line in lines):
+        return lines
+    statements = [line for line in lines if line.startswith("precision ")]
+    return [line for line in lines if line not in statements] + statements

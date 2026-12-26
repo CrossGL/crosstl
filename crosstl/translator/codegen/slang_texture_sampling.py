@@ -25,6 +25,22 @@ def shadow_texture_type(resource_type):
     return f"{resource_type}Shadow" if resource_type in _COMPARABLE else resource_type
 
 
+# The scalars that slangc converts to the ``float`` level of detail or bias of a texture function.
+_CONVERTED_SCALARS = frozenset(
+    {
+        "int8_t",
+        "uint8_t",
+        "int16_t",
+        "uint16_t",
+        "int",
+        "uint",
+        "half",
+        "float",
+        "double",
+    }
+)
+
+
 class SlangTextureSamplingMixin:
     """Texture-sampling members of ``SlangCodeGen``."""
 
@@ -144,7 +160,8 @@ class SlangTextureSamplingMixin:
         ):
             return None
         result_type = self.convert_type(result_type)
-        if expected_type == result_type:
+        # Metal's texture2d<half> reads halves; Slang converts the floats of a texel to them.
+        if expected_type in {result_type, result_type.replace("float", "half")}:
             return None
         return f"returns {result_type} but target expects {expected_type}"
 
@@ -904,7 +921,7 @@ class SlangTextureSamplingMixin:
             return None
 
         mapped_type = self.convert_type(type_name)
-        if mapped_type in {"float", "double"}:
+        if mapped_type in {"half", "float", "double"}:
             return None
 
         return f"compare reference must be scalar float or double, got {mapped_type}"
@@ -985,7 +1002,7 @@ class SlangTextureSamplingMixin:
             return None
 
         mapped_type = self.convert_type(type_name)
-        if mapped_type in {"int", "uint", "float", "double"}:
+        if mapped_type in _CONVERTED_SCALARS:
             return None
 
         return f"{role} must be scalar int, uint, float, or double, got {mapped_type}"

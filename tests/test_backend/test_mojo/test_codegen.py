@@ -1810,17 +1810,11 @@ def test_gpu_fundamentals_launch_keyword_tuple_args_codegen():
     ast = parse_code(tokenize_code(code))
     generated_code = generate_code(ast)
 
-    assert (
-        "// from std.gpu import block_dim, block_idx, global_idx, thread_idx"
-        in generated_code
-    )
+    # The program is the kernel that ``main`` launches, not the host code around it.
+    assert "compute {" in generated_code
+    assert "print(gl_WorkGroupID.x, gl_WorkGroupID.y" in generated_code
     assert 'sep = "\\t"' in generated_code
-    assert "if ((!has_accelerator()))" in generated_code
-    assert (
-        "ctx.enqueue_function[print_threads, print_threads]"
-        "(grid_dim = (2, 2, 1,), block_dim = (4, 4, 2,));"
-    ) in generated_code
-    assert "ctx.synchronize();" in generated_code
+    assert "enqueue_function" not in generated_code
     assert "comptime" not in generated_code
 
 
@@ -1992,7 +1986,7 @@ def test_modular_histogram_nested_gpu_kernel_metadata_codegen():
     generated_code = generate_code(ast)
 
     assert "// from std.gpu import MAX_THREADS_PER_BLOCK_METADATA" in generated_code
-    assert "let bin_width = (int(UInt8.MAX) + 1);" in generated_code
+    assert "let bin_width = (int(uint8_t(255)) + 1);" in generated_code
     assert "void execute(DeviceContext ctx) @ staticmethod" in generated_code
     assert (
         "void kernel_(UnsafePointer[Int64, MutAnyOrigin] output, "
@@ -2323,9 +2317,9 @@ def test_type_member_expression_codegen_from_modular_testing_examples():
     ast = parse_code(tokenize_code(code))
     generated_code = generate_code(ast)
 
-    assert "if ((n == Int.MAX))" in generated_code
+    assert "if ((n == 2147483647))" in generated_code
     assert 'raise(Error("inc overflow"));' in generated_code
-    assert "return inc(Int.MAX);" in generated_code
+    assert "return inc(2147483647);" in generated_code
 
 
 def test_brace_struct_codegen_preserves_generic_members_and_attributes():

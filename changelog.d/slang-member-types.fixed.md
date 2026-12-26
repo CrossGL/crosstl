@@ -1,1 +1,0 @@
-Slang input reads types that belong to a structure: `This`, `typealias` members, `T.Element` of an interface's `associatedtype`, and structures and enumerations declared in a structure. `a.toInt()` and the other conversion methods of numbers are read as well. Each was refused.

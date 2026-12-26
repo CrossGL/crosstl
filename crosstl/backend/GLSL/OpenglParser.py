@@ -215,6 +215,7 @@ TYPE_ANNOTATION_NAMES = {"spirv_type"}
 TEMPLATE_TYPE_NAMES = {"vector"}
 TEMPLATE_DECLARATION_TYPE_NAMES = {
     "coopmat",
+    "coopvecNV",
     "fcoopmatNV",
     "icoopmatNV",
     "ucoopmatNV",

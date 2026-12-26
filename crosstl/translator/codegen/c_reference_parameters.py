@@ -24,6 +24,7 @@ from ..ast import (
     ArrayType,
     IdentifierNode,
     MemberAccessNode,
+    PointerType,
     VariableNode,
 )
 from .spirv_value_result_arguments import REFERENCE_ADDRESS_SPACES
@@ -31,6 +32,7 @@ from .spirv_value_result_arguments import REFERENCE_ADDRESS_SPACES
 __all__ = [
     "OUTPUT_QUALIFIERS",
     "is_output_parameter",
+    "is_pointer_parameter",
     "mismatched_output_arguments",
     "multi_component_swizzle_arguments",
     "output_argument_root",
@@ -49,11 +51,20 @@ def is_output_parameter(parameter) -> bool:
     )
 
 
-def reference_declarator(declarator: str, name: str) -> str:
+def is_pointer_parameter(parameter) -> bool:
+    """Whether the type of CrossGL ``parameter`` is a pointer, not a resource that C++ passes as one."""
+    parameter_type = getattr(parameter, "param_type", getattr(parameter, "vtype", None))
+    return (
+        isinstance(parameter_type, PointerType)
+        or getattr(parameter_type, "name", None) == "ptr"
+    )
+
+
+def reference_declarator(declarator: str, name: str, pointer: bool = False) -> str:
     """``declarator`` of ``name`` as an lvalue reference: ``float x`` -> ``float& x``, ``float v[2]`` -> ``float (&v)[2]``.
 
-    Returns ``declarator`` unchanged when it already declares a reference or a pointer to ``name``, or does not
-    name it.
+    Returns ``declarator`` unchanged when it already declares a reference, or a pointer that stands for a buffer, or
+    does not name it. A parameter whose CrossGL type is a ``pointer`` is a reference to the pointer, ``float*& p``.
     """
     pattern = re.compile(rf"(?<![\w&*])({re.escape(name)})(?=\s*(\[|$))")
     matches = list(pattern.finditer(declarator))
@@ -61,7 +72,7 @@ def reference_declarator(declarator: str, name: str) -> str:
         return declarator
     match = matches[-1]
     head, tail = declarator[: match.start()], declarator[match.end() :]
-    if head.rstrip().endswith(("&", "*")):
+    if head.rstrip().endswith("&" if pointer else ("&", "*")):
         return declarator
     if tail.lstrip().startswith("["):
         return f"{head.rstrip()} (&{name}){tail}"
@@ -179,6 +190,9 @@ def mismatched_output_arguments(
         expected = parameter_type(parameter)
         actual = argument_type(argument)
         if expected in generic_names:
+            continue
+        if is_pointer_parameter(parameter) and str(actual).endswith("[]"):
+            # A kernel's buffer argument is a pointer variable.
             continue
         if expected and actual and expected != actual:
             found.append((position, actual, expected))

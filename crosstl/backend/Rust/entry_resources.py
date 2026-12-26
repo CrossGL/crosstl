@@ -27,6 +27,7 @@ import re
 
 from .import_tables import BARRIER_SEQUENCES
 from .RustAst import AttributeNode, DereferenceNode, ReferenceNode, VariableNode
+from .type_mapping import NUMERIC_TYPE
 
 __all__ = ["RustEntryResourceMixin"]
 
@@ -54,6 +55,9 @@ def _integer_literal(value):
     else:
         return None
     return number if number <= 0xFFFFFFFF else None
+
+
+_ALIAS_STEPS = 16
 
 
 class RustEntryResourceMixin:
@@ -133,6 +137,15 @@ class RustEntryResourceMixin:
             return True
         if "spec_constant" in args:
             return self.declare_entry_spec_constant(args, param_type, name)
+        if {"push_constant", "uniform"} & set(args) and self.is_bare_value(param_type):
+            # A pushed vector or a uniform array is the one member of a block.
+            block = self.crossgl_identifier(f"{name}_block", self.entry_block_names)
+            self.entry_block_names.add(block)
+            place = " @push_constant" if "push_constant" in args else semantic
+            self.entry_stage_declarations.append(
+                f"cbuffer {block}{place} {{ {declarator}; }}"
+            )
+            return True
         if "push_constant" in args:
             self.entry_stage_declarations.append(
                 f"uniform {declarator} @ push_constant{self.push_constant_layout(param_type)};"
@@ -159,6 +172,11 @@ class RustEntryResourceMixin:
             f"{declarator}{format_attribute}{semantic};"
         )
         return True
+
+    def is_bare_value(self, param_type):
+        """Whether a block of CrossGL type ``param_type`` is an array, a number, a vector or a matrix, not a structure."""
+        mapped = str(self.map_type(self.entry_alias_target(param_type))).strip()
+        return "[" in mapped or NUMERIC_TYPE.fullmatch(mapped) is not None
 
     def declare_entry_spec_constant(self, args, param_type, name):
         type_name = str(self.map_type(param_type)).strip()
@@ -200,7 +218,12 @@ class RustEntryResourceMixin:
     def entry_alias_target(self, type_name):
         """``type_name`` with its ``type Name = ...;`` aliases resolved (``Image2d`` -> ``Image!(2D, ...)``)."""
         seen = set()
-        while isinstance(type_name, str) and type_name not in seen:
+        # A path may resolve to a longer type of the same last name (``type D<'a> = m::D<L<'a>>;``) without end.
+        while (
+            isinstance(type_name, str)
+            and type_name not in seen
+            and len(seen) < _ALIAS_STEPS
+        ):
             seen.add(type_name)
             target = self.resolve_type_alias_target(type_name.strip())
             if not isinstance(target, str):

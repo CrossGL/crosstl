@@ -11,12 +11,16 @@ some of them as the number of a buffer and an offset in the structure and refuse
 The two forms bind a buffer of 8- or 16-bit elements differently. The generators' own form holds each element in a
 32-bit slot, as in programs without such pointers. In the second form the buffer holds the bytes of the source
 program's buffer, since a pointer to another type reads them together.
+
+:func:`needs_word_views` finds the programs whose first form is always refused, to write only the second.
 """
 
 from __future__ import annotations
 
 import re
 
+from .. import ast as A
+from ..codegen.ast_text_leaks import GeneratedAstTextError
 from ..codegen.directx_pointer_alias_errors import DirectXResourcePointerAliasError
 from ..codegen.directx_values import (
     DirectXContextualConversionError,
@@ -30,6 +34,8 @@ from ..codegen.glsl_float_atomic_storage import OpenGLFloatAtomicStorageError
 from ..codegen.glsl_refusals import OpenGLLoweringRefused
 from ..codegen.glsl_union_storage import OpenGLUnionLayoutError
 from ..codegen.hlsl_refusals import DirectXLoweringRefused
+from ..codegen.opencl_memory import BLOCK_ADDRESS
+from ..codegen.opencl_refusals import OpenCLLoweringRefused
 from ..codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
     OpenGLScalarConversionError,
@@ -40,9 +46,18 @@ from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.resource_aggregates import ResourceAggregateError
 from ..codegen.spirv_refusals import SpirvLoweringRefused
 from ..codegen.spirv_values import UnsupportedSPIRVFeatureError
+from .builtin_input_reads import stage_entries
+from .hub_types import call_name, element_type_node
 from .memory_pointers import WORD_VIEWS
+from .scoped_walk import ScopedWalker, parameter_type, program_stages
+from .structured_layouts import StructuredLayoutUnsupportedError
 
-__all__ = ["generate_or_view_words", "request_word_views"]
+__all__ = [
+    "generate_or_view_words",
+    "import_or_view_words",
+    "needs_word_views",
+    "request_word_views",
+]
 
 # What the generators raise for a pointer, a reference to its element or a union that they cannot write.
 _POINTER_REFUSALS = (
@@ -61,20 +76,102 @@ _POINTER_REFUSALS = (
     OpenGLWorkgroupPointerError,
     ResourceAggregateError,
 )
-# The reasons that name a fault of the program itself, which another form of its pointers doesn't mend.
+# The reasons that name a fault of the program itself or a conversion to ``half``, which another form of its pointers
+# doesn't mend. A second translation of a large file takes as long as the first one.
 _PROGRAM_FAULT = re.compile(
-    r"out-of-bounds|read-?only|access-contract|conflicting-access"
+    r"out-of-bounds|read-?only|access-contract|conflicting-access|^half-"
 )
-_SPIRV_POINTER_FEATURES = frozenset({"pointer dereference", "variable-pointer-ternary"})
+_SPIRV_POINTER_FEATURES = frozenset(
+    {
+        "pointer dereference",
+        "storage-buffer-function-overload",
+        "variable-pointer-ternary",
+    }
+)
 _SPIRV_POINTER_REFUSAL = re.compile(
     r"requires a storage buffer argument for parameter|^Unknown variable nullptr$"
-    r"|^Unknown type [^,]*\*, using"
+    r"|requires void\* storage buffer type for argument"
+    r"|^Unknown type [^,]*\*, using|^Unsupported LHS type in assignment: PointerAccessNode"
+    r"|^cannot point SPIR-V pointer \S+ into another resource"
+    r"|^Pointer-bearing aggregate member|^runtime-array aggregate values cannot be loaded"
 )
+_POINTER_CONSTRUCTS = ("generic pointer:", "comparison of buffer pointer")
 
 
 def request_word_views(program):
     """Ask :func:`.memory_pointers.lower_memory_pointers` to write the reinterpreted pointers of ``program``."""
     program.annotations[WORD_VIEWS] = True
+
+
+class _UntypedArguments(ScopedWalker):
+    """Finds the calls that pass a pointer to a value of some type where the function takes a ``void*``."""
+
+    def __init__(self, program):
+        super().__init__(program)
+        self.untyped = {}
+        for function in _functions(program):
+            places = {
+                index
+                for index, parameter in enumerate(function.parameters or [])
+                if _points_to_void(parameter_type(parameter))
+            }
+            if places and function.body is not None:
+                self.untyped.setdefault(function.name, set()).update(places)
+        self.callers = {}
+        self.current = None
+
+    def run(self, function, stage):
+        self.current = function.name
+        super().run(function, stage)
+
+    def visit(self, node):
+        if not isinstance(node, A.FunctionCallNode):
+            return
+        name = call_name(node)
+        callers = self.callers.setdefault(name, [set(), False])
+        callers[0].add(self.current)
+        for index, argument in enumerate(node.arguments or []):
+            if index in self.untyped.get(name, ()):
+                passed = self.scope.node_type(argument)
+                if passed is not None and element_type_node(passed) is not None:
+                    callers[1] |= not _points_to_void(passed)
+
+
+def _functions(program):
+    for function in getattr(program, "functions", None) or []:
+        if isinstance(function, A.FunctionNode):
+            yield function
+    for stage in program_stages(program):
+        for function in getattr(stage, "local_functions", None) or []:
+            if isinstance(function, A.FunctionNode):
+                yield function
+
+
+def _points_to_void(type_node):
+    pointee = element_type_node(type_node)
+    return getattr(pointee, "name", None) == "void"
+
+
+def needs_word_views(program, target) -> bool:
+    """Whether the HLSL or GLSL generator is sure to refuse ``program``: an entry point's call loses a pointer's type."""
+    if target not in ("directx", "opengl") or not isinstance(program, A.ShaderNode):
+        return False
+    calls = _UntypedArguments(program)
+    if not calls.untyped:
+        return False
+    calls.run_program()
+    entries = {entry[1].name for entry in stage_entries(program) if entry[1]}
+    pending = [name for name, (_, untyped) in calls.callers.items() if untyped]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in entries:
+            return True
+        pending.extend(calls.callers.get(name, (set(),))[0])
+    return False
 
 
 def _refuses_a_pointer(error):
@@ -84,11 +181,31 @@ def _refuses_a_pointer(error):
         return error.feature in _SPIRV_POINTER_FEATURES
     if isinstance(error, OpenGLScalarConversionError):
         return "*" in str(error.source_type)  # The truth of a pointer.
+    if isinstance(error, OpenCLLoweringRefused):
+        return any(reason.startswith(BLOCK_ADDRESS) for reason in error.reasons)
     if isinstance(error, (DirectXLoweringRefused, OpenGLLoweringRefused)):
-        return all(reason.startswith("generic pointer:") for reason in error.reasons)
+        return all(reason.startswith(_POINTER_CONSTRUCTS) for reason in error.reasons)
+    if isinstance(error, GeneratedAstTextError):
+        return error.node_text.startswith("PointerAccessNode(")
     return isinstance(error, _POINTER_REFUSALS) and not _PROGRAM_FAULT.search(
         str(getattr(error, "reason", ""))
     )
+
+
+def import_or_view_words(import_target):
+    """``import_target()``, or ``import_target(word_views=True)`` where a pointer keeps a buffer from its layout.
+
+    A buffer whose elements the target lays out differently becomes words, of which every access names its element. A
+    pointer that the generator would write itself, as in ``set(&flags[2])``, names none until it is an index.
+    """
+    try:
+        return import_target()
+    except StructuredLayoutUnsupportedError as error:
+        refusal = error
+    try:
+        return import_target(word_views=True)
+    except ValueError:
+        raise refusal from None
 
 
 def generate_or_view_words(program, generate, reimport):

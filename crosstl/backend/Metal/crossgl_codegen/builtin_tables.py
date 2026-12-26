@@ -53,6 +53,8 @@ class MetalBuiltinTableMixin:
         "while",
     }
     storage_texture_accesses = {"access::read", "access::write", "access::read_write"}
+    # A program that reads a level of an ``access::read`` texture (texture_levels.py).
+    read_textures_are_sampled = False
     unscoped_metal_type_constructors = {
         "long2",
         "long3",
@@ -191,13 +193,17 @@ class MetalBuiltinTableMixin:
         "abs": ("same", "arithmetic", 1),
         "acos": ("same", "floating", 1),
         "acosh": ("same", "floating", 1),
+        "acospi": ("same", "floating", 1),
         "all": ("bool_reduction", "bool", 1),
         "any": ("bool_reduction", "bool", 1),
         "asin": ("same", "floating", 1),
         "asinh": ("same", "floating", 1),
+        "asinpi": ("same", "floating", 1),
         "atan": ("same", "floating", 1),
         "atan2": ("same", "floating", 2),
+        "atan2pi": ("same", "floating", 2),
         "atanh": ("same", "floating", 1),
+        "atanpi": ("same", "floating", 1),
         "ceil": ("same", "floating", 1),
         "clamp": ("same", "arithmetic", 3),
         "copysign": ("same", "floating", 2),
@@ -208,6 +214,7 @@ class MetalBuiltinTableMixin:
         "divide": ("same", "floating", 2),
         "dot": ("element", "floating_vector", 2),
         "exp": ("same", "floating", 1),
+        "exp10": ("same", "floating", 1),
         "exp2": ("same", "floating", 1),
         "fabs": ("same", "floating", 1),
         "floor": ("same", "floating", 1),
@@ -237,6 +244,7 @@ class MetalBuiltinTableMixin:
         "mix": ("same", "floating", 3),
         "normalize": ("same", "floating_vector", 1),
         "pow": ("same", "floating", 2),
+        "powr": ("same", "floating", 2),
         "reflect": ("same", "floating_vector", 2),
         "faceforward": ("same", "floating_vector", 3),
         "cross": ("same", "floating_vector", 2),
@@ -256,6 +264,7 @@ class MetalBuiltinTableMixin:
         "step": ("same", "floating", 2),
         "tan": ("same", "floating", 1),
         "tanh": ("same", "floating", 1),
+        "tanpi": ("same", "floating", 1),
         "trunc": ("same", "floating", 1),
     }
     metal_bit_intrinsics = {

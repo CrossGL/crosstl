@@ -13,6 +13,10 @@ from .RustAst import (
     TupleNode,
 )
 
+# ``<Type as Trait>::item``, where the type is a plain name.
+_NUMBERS = frozenset("u8 u16 u32 u64 i8 i16 i32 i64 f16 f32 f64 usize isize".split())
+_QUALIFIED_PATH = re.compile(r"<\s*(\w+) as .+>::(\w+)$")
+
 
 class RustCallMixin:
     """Call members of ``RustToCrossGLConverter``."""
@@ -26,6 +30,8 @@ class RustCallMixin:
         receiver_type=None,
         receiver_node=None,
     ):
+        if receiver_type is not None and self.lookup_value_type(obj) is None:
+            self.add_value_type(obj, receiver_type)
         impl_call = self.format_user_impl_method_call(method_name, obj, args)
         if impl_call is not None:
             return impl_call
@@ -69,7 +75,7 @@ class RustCallMixin:
             size = self._static_length(receiver_type)
             if size is not None and re.fullmatch(r"[\w.]+", str(obj)):
                 return size
-            return f"{obj}.length()"
+            return self.length_text(obj, receiver_type)
 
         library_call = self.format_glam_library_method(
             method_name, obj, args, arg_nodes, receiver_type, receiver_node
@@ -858,30 +864,43 @@ class RustCallMixin:
         if receiver_type is None:
             return None
 
-        for signature in self.impl_method_signatures.values():
-            method = signature["methods"].get(method_name)
-            if method is None:
-                continue
-            if not self.method_has_self_parameter(method):
-                continue
-
+        implementations = [
+            (signature, method)
+            for signature in self.impl_method_signatures.values()
+            if (method := signature["methods"].get(method_name)) is not None
+            and self.method_has_self_parameter(method)
+        ]
+        for signature, method in implementations:
             substitutions = self.match_impl_receiver_type(
                 signature["struct_name"],
                 receiver_type,
                 signature["generic_names"],
             )
-            if substitutions is None:
-                continue
+            if substitutions is not None:
+                break
+        else:
+            # The type of a number or a vector is known by its CrossGL name, which ``u32`` shares with ``usize``.
+            named = [
+                (signature, method)
+                for signature, method in implementations
+                if self.names_number_type(signature["struct_name"], receiver_type)
+            ]
+            if len(named) != 1:
+                return None
+            ((signature, method),), substitutions = named, {}
 
-            return {
-                "receiver_type": receiver_type,
-                "call_prefix": signature["call_prefix"],
-                "generic_names": signature["generic_names"],
-                "method": method,
-                "substitutions": substitutions,
-            }
+        return {
+            "receiver_type": receiver_type,
+            "call_prefix": signature["call_prefix"],
+            "generic_names": signature["generic_names"],
+            "method": method,
+            "substitutions": substitutions,
+        }
 
-        return None
+    def names_number_type(self, rust_type, crossgl_type):
+        """Whether ``rust_type`` is a number, vector or matrix type that CrossGL calls ``crossgl_type``."""
+        mapped = self.map_type(rust_type)
+        return mapped != rust_type and mapped == self.map_type(crossgl_type)
 
     def lookup_impl_associated_function_match(self, function_name):
         parsed = self.parse_associated_function_path(function_name)
@@ -924,6 +943,8 @@ class RustCallMixin:
             return None
 
         function_name = self.normalize_associated_type_path(function_name)
+        if function_name.startswith("Self::") and self.current_impl_type:
+            function_name = self.current_impl_type + function_name[4:]
         type_name, method_name = function_name.rsplit("::", 1)
         method_name, method_type_args = self.split_function_type_arguments(method_name)
         if not type_name or not method_name:
@@ -933,6 +954,9 @@ class RustCallMixin:
     def normalize_associated_type_path(self, type_name):
         if not isinstance(type_name, str):
             return type_name
+        qualified = _QUALIFIED_PATH.match(type_name)
+        if qualified is not None:
+            type_name = f"{qualified[1]}::{qualified[2]}"
         return type_name.replace("::<", "<")
 
     def match_associated_impl_type(self, pattern_type, call_type, generic_names):
@@ -1063,6 +1087,9 @@ class RustCallMixin:
             )
 
         if constructor_name == "from":
+            if len(args) == 1 and type_name in _NUMBERS:
+                # ``From`` converts a number or a ``bool`` exactly, as the cast does.
+                return f"{mapped_type}({args[0]})"
             return self.format_vector_from_constructor_call(
                 mapped_type,
                 args,
@@ -1182,6 +1209,10 @@ class RustCallMixin:
                 return None
             return [negative_one] * count
 
+        extreme = self.vector_extreme(mapped_type, constant_name)
+        if extreme is not None:
+            return [extreme] * count
+
         axis_constant_name = constant_name
         axis_value = one
         if constant_name.startswith("NEG_"):
@@ -1209,7 +1240,8 @@ class RustCallMixin:
         intersection_kind = self.intersection_kind_constant(type_path, name)
         if intersection_kind is not None:
             return intersection_kind
-        return self.SCALAR_ASSOCIATED_CONSTANTS.get(value)
+        constant = self.core_constant(value)
+        return None if constant is None else constant[1]
 
     def format_impl_associated_const(self, value):
         if not isinstance(value, str) or "::" not in value:
@@ -1218,6 +1250,8 @@ class RustCallMixin:
         value = self.normalize_associated_type_path(value)
         if "::" not in value:
             return None
+        if value.startswith("Self::") and self.current_impl_type:
+            value = self.current_impl_type + value[4:]
 
         direct = self.associated_consts.get(value)
         if direct is not None:

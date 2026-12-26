@@ -22,25 +22,29 @@ Here a return that only some invocations take clears a flag instead::
 The invocations that left run the barriers, the loops and branches that hold them, and the statements that compute
 those loops' and branches' conditions, and nothing else. That needs the conditions to have one value in the whole
 workgroup (:class:`_Uniformity`) and the loops to end by themselves. A function that does not meet this keeps its
-returns, as does one with subgroup operations: the software subgroups of the HLSL and GLSL output converge its exits
-themselves (:mod:`..codegen.subgroup_control_flow`).
+returns. One with subgroup operations does too in HLSL and GLSL, whose software subgroups converge its exits themselves
+(:mod:`..codegen.subgroup_control_flow`). The other targets have them in hardware, for the invocations still running.
 """
 
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 
 from .. import ast as A
+from .binding_constants import SPECIALIZATION_INDEX_ATTRIBUTES
 from .builtin_input_reads import stage_entries
 from .hub_types import call_name, is_pure_callee, iter_functions
-from .rewrite import child_slot_list, clone, get_child, pure_user_function_names
+from .rewrite import child_slot_list, clone, get_child
 from .static_locals import zero_value
+from .uniform_functions import uniform_functions
 from .workgroup_uniform_load import FUNCTION as UNIFORM_LOAD
 from .workgroup_uniform_load import PREFIX as UNIFORM_LOAD_HELPER
 
 __all__ = ["TARGETS", "keep_barriers_in_step"]
 
 TARGETS = frozenset({"directx", "opencl", "opengl", "rust", "slang", "vulkan", "wgsl"})
+_SOFTWARE_SUBGROUPS = frozenset({"directx", "opengl"})
 FLAG = "still_running"
 IN_STEP = "in_step"
 
@@ -53,6 +57,12 @@ _BARRIERS = frozenset(
 _FENCES = frozenset(
     "memoryBarrier memoryBarrierShared memoryBarrierBuffer memoryBarrierImage groupMemoryBarrier allMemoryBarrier "
     "deviceMemoryBarrier GroupMemoryBarrier DeviceMemoryBarrier AllMemoryBarrier".split()
+)
+# WGSL has none of these: its barriers for one kind of memory wait for the whole workgroup, and so do the ones that
+# stand in for a subgroup's.
+_WGSL_BARRIERS = _FENCES | frozenset(
+    "subgroupBarrier subgroupMemoryBarrier subgroupMemoryBarrierBuffer subgroupMemoryBarrierImage "
+    "subgroupMemoryBarrierShared".split()
 )
 _SUBGROUP_PREFIXES = (
     "wave",
@@ -133,6 +143,38 @@ def _qualifiers(declaration):
     return {str(value) for value in getattr(declaration, "qualifiers", None) or []}
 
 
+def _is_pointer(statement):
+    return isinstance(statement, A.VariableNode) and isinstance(
+        statement.var_type, A.PointerType
+    )
+
+
+def _indirect_names(function):
+    """The pointers of ``function``, except into uniform memory, and the variables whose address it takes."""
+    names = {
+        parameter.name
+        for parameter in function.parameters or []
+        if isinstance(parameter.param_type, A.PointerType)
+        and not _uniform_memory(parameter.param_type)
+    }
+    for node in _nodes(function.body):
+        if _is_pointer(node):
+            names.add(node.name)
+        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            names.add(_root(node.operand))
+    return names
+
+
+def _is_shared(declaration):
+    """Whether ``declaration`` is shared memory itself, not a pointer to it."""
+    declared = declaration.var_type
+    while isinstance(declared, A.ArrayType):
+        declared = declared.element_type
+    return bool(_qualifiers(declaration) & _SHARED) and not isinstance(
+        declared, (A.PointerType, A.ReferenceType)
+    )
+
+
 def _loop_header(loop):
     return [
         part
@@ -181,8 +223,12 @@ def _uniform_memory(declared):
 class _Program:
     """What the passes over the functions share: the uniform globals, the pure functions and the barriers inside."""
 
-    def __init__(self, program):
+    def __init__(self, program, target):
+        self.barriers = _BARRIERS | (
+            _WGSL_BARRIERS if target == "wgsl" else frozenset()
+        )
         self.functions = {}
+        self.steps = _constant_values(program)
         for function in iter_functions(program):
             self.functions.setdefault(function.name, []).append(function)
         self.uniform = {
@@ -203,7 +249,7 @@ class _Program:
             ):
                 self.uniform.add(block.name)
                 self.uniform.update(member.name for member in block.members)
-        self.pure = self._uniform_functions(program)
+        self.pure = uniform_functions(program, self.uniform)
         self.held = {}
         self.added = []
         self.synchronizing = set()
@@ -216,28 +262,6 @@ class _Program:
             if found == self.synchronizing:
                 break
             self.synchronizing = found
-
-    def _uniform_functions(self, program):
-        """The pure functions whose result depends on their arguments and the uniform globals only."""
-        found = set()
-        for name in pure_user_function_names(list(iter_functions(program))):
-            for function in self.functions.get(name, []):
-                own = {parameter.name for parameter in function.parameters or []}
-                own |= {
-                    node.name
-                    for node in _nodes(function.body)
-                    if isinstance(node, A.VariableNode)
-                }
-                called = {
-                    call_name(node)
-                    for node in _nodes(function.body)
-                    if isinstance(node, A.FunctionCallNode)
-                }
-                if _names(function.body) - own - called - self.uniform:
-                    break
-            else:
-                found.add(name)
-        return found
 
     def written_arguments(self, call):
         """The arguments ``call`` may write."""
@@ -297,7 +321,7 @@ class _Program:
             return False
         overloads = self.functions.get(call_name(call))
         if overloads is None:
-            return call_name(call) in _BARRIERS | _FENCES
+            return call_name(call) in self.barriers | _FENCES
         return all(
             function.body is not None
             and _statements(function.body)
@@ -318,7 +342,7 @@ class _Program:
                 if name in self.functions:
                     if name in self.synchronizing:
                         return True
-                elif name in _BARRIERS or self.loads_uniformly(node):
+                elif name in self.barriers or self.loads_uniformly(node):
                     return True
         return False
 
@@ -342,7 +366,8 @@ def _uniform_global(variable):
         bool(_qualifiers(variable) & {"const", "uniform"})
         and not _qualifiers(variable) & _SHARED
         or any(
-            attribute.name == "constant_id" for attribute in variable.attributes or []
+            attribute.name in SPECIALIZATION_INDEX_ATTRIBUTES
+            for attribute in variable.attributes or []
         )
         or _uniform_memory(variable.var_type)
     )
@@ -387,6 +412,8 @@ class _Uniformity:
             return self.name(node.name)
         if isinstance(node, A.FunctionCallNode):
             name = call_name(node)
+            if name.lower().startswith(_SUBGROUP_PREFIXES):
+                return False
             if name in self.program.functions:
                 known = name in self.program.pure
             else:
@@ -478,6 +505,9 @@ class _Exits:
         self.function = function
         self.values = _Uniformity(program, function, uniform)
         self.needed = set()
+        # The variables that only invocations which still run have the values of, and those that pointers may reach.
+        self.partial = set()
+        self.indirect = _indirect_names(function)
         taken = {
             getattr(node, "name", None)
             for node in _nodes(function.body)
@@ -668,21 +698,59 @@ class _Exits:
     def _flush(self, segment, rest, result):
         """Move ``segment`` to ``result`` under the flag, with what ``rest`` reads of it declared before."""
         read = _names(rest)
+        for position, statement in enumerate(segment):
+            if (
+                _is_pointer(statement)
+                and statement.name in read
+                and statement.initial_value is not None
+            ):
+                following = segment[position + 1 :]
+                self._flush(segment[:position], [*segment[position:], *rest], result)
+                if not self._is_address(statement.initial_value):
+                    raise _Unproven
+                result.append(statement)
+                self._flush(following, rest, result)
+                segment.clear()
+                return
         guarded = []
         for statement in segment:
             if not isinstance(statement, A.VariableNode):
                 guarded.append(statement)
-            elif _qualifiers(statement) & _SHARED or (
+            elif _is_shared(statement) or (
                 statement.name in read and statement.initial_value is None
             ):
                 result.append(statement)
             elif statement.name in read:
-                guarded += self._assigned_later(statement, result)
+                if self._computed_early(statement.initial_value, guarded):
+                    result.append(statement)
+                else:
+                    guarded += self._assigned_later(statement, result)
             else:
                 guarded.append(statement)
         if guarded:
+            self.partial |= self._changes(guarded)
             result.append(A.IfNode(A.IdentifierNode(self.flag), A.BlockNode(guarded)))
         segment.clear()
+
+    def _computed_early(self, value, guarded):
+        """Whether every invocation may compute ``value``, ahead of the statements ``guarded``."""
+        names = _names(value)
+        if names & (self.indirect | self.partial | self._changes(guarded)):
+            return False
+        return self._harmless(value) and not any(
+            isinstance(node, A.BinaryOpNode)
+            and node.operator in ("/", "%")
+            and not isinstance(node.right, A.LiteralNode)
+            for node in _nodes(value)
+        )
+
+    def _changes(self, statements):
+        """The variables that ``statements`` declare or may write."""
+        names = self._writes(statements)
+        for node in _nodes(statements):
+            if isinstance(node, A.FunctionCallNode):
+                names.update(map(_root, self.program.written_arguments(node)))
+        return names
 
     def _assigned_later(self, declaration, result):
         """Declare the variable of ``declaration`` in ``result``; returns the assignments of its initial value."""
@@ -794,6 +862,28 @@ class _Exits:
             return False
         return all(self._harmless(child) for child in _children(argument))
 
+    def _is_address(self, value):
+        """Whether an invocation that left may compute the pointer ``value``, which reads no memory."""
+        if isinstance(value, A.IdentifierNode):
+            return True
+        if isinstance(value, (A.CastNode, A.PointerReinterpretNode)):
+            return self._is_address(value.expression)
+        if isinstance(value, A.BinaryOpNode) and value.operator in ("+", "-"):
+            return self._is_address(value.left) and self._harmless(value.right)
+        if not isinstance(value, A.UnaryOpNode) or value.operator != "&":
+            return False
+        place = value.operand
+        while not isinstance(place, A.IdentifierNode):
+            if isinstance(place, A.ArrayAccessNode) and self._harmless(
+                place.index_expr
+            ):
+                place = place.array_expr
+            elif isinstance(place, A.MemberAccessNode):
+                place = place.object_expr
+            else:
+                return False
+        return True
+
     def _branch(self, statement):
         if statement.else_if_conditions or self.program.synchronizes(
             statement.condition
@@ -825,7 +915,8 @@ class _Exits:
         """Whether the loop ends whatever values the invocations that left have not checked.
 
         ``if (count == 0) return; for (i = 0; i < n; i += count)`` never ends for a workgroup that left as a whole,
-        so a variable of the condition has to change by a literal step.
+        so a variable of the condition has to change by a literal step or by a constant of the module. A
+        specialization constant counts by its default: with a zero, no other invocation would leave the loop either.
         """
         steered = _names(loop.condition)
         for node in _nodes(
@@ -843,6 +934,8 @@ class _Exits:
                 and _root(place) in _names(value.left)
             ):
                 value, operator = value.right, value.operator + "="
+            if isinstance(value, A.IdentifierNode):
+                value = self.program.steps.get(value.name)
             if isinstance(value, A.LiteralNode) and value.value not in (0, False, None):
                 if operator in ("+=", "-=", "<<=", ">>="):
                     return True
@@ -900,6 +993,23 @@ class _Exits:
         raise _Unproven
 
 
+def _constant_values(program):
+    """``{name: literal}`` for the constants of the module that a literal initialises."""
+    values = {
+        constant.name: getattr(constant, "value", None)
+        for constant in program.constants or []
+    }
+    for variable in program.global_variables or []:
+        names = {str(name).lower() for name in variable.qualifiers or []}
+        if "const" in names:
+            values[variable.name] = variable.initial_value
+    return {
+        name: value
+        for name, value in values.items()
+        if isinstance(value, A.LiteralNode)
+    }
+
+
 def _is_void(function):
     declared = function.return_type
     return declared is None or getattr(declared, "name", None) == "void"
@@ -929,19 +1039,14 @@ def keep_barriers_in_step(program, target) -> int:
     kernels = [entry for entry in stage_entries(program) if entry[0] == "compute"]
     if not kernels:
         return 0
-    facts = _Program(program)
+    facts = _Program(program, target)
     if not any(
         facts.synchronizes(function.body)
         for overloads in facts.functions.values()
         for function in overloads
     ):
         return 0
-    functions = {
-        id(entry): (entry, _uniform_parameters(entry)) for _, entry, _, _ in kernels
-    }
-    for _, _, helpers, _ in kernels:
-        for function in helpers:
-            functions.setdefault(id(function), (function, ()))
+    functions = workgroup_parameters(facts, kernels)
     changed = 0
     for function, uniform in functions.values():
         if (
@@ -950,7 +1055,7 @@ def keep_barriers_in_step(program, target) -> int:
             or not _is_void(function)
             or not _returns(function.body)
             or not facts.synchronizes(function.body)
-            or _uses_subgroups(facts, function)
+            or (target in _SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
         ):
             continue
         statements = _Exits(facts, function, uniform).rewrite()
@@ -963,8 +1068,9 @@ def keep_barriers_in_step(program, target) -> int:
     return changed
 
 
-def _uniform_parameters(entry):
+def _uniform_parameters(facts, entry):
     """The parameters of a kernel that hold one value in the workgroup."""
+    unwritten = _unwritten_parameters(facts, entry)
     return {
         parameter.name
         for parameter in entry.parameters or []
@@ -973,6 +1079,75 @@ def _uniform_parameters(entry):
             attribute.name in _UNIFORM_INPUTS
             for attribute in parameter.attributes or []
         )
+        # A number that the host passes; an input of the invocation has an attribute.
+        or (parameter.name in unwritten and not parameter.attributes)
+    }
+
+
+def workgroup_parameters(facts, kernels):
+    """Each function of ``kernels``, by its id, with the parameters that hold one value in the workgroup.
+
+    Such a parameter of a helper gets an argument with one value in every call.
+    """
+    found = {
+        id(entry): (entry, _uniform_parameters(facts, entry))
+        for _, entry, _, _ in kernels
+    }
+    for _, _, helpers, _ in kernels:
+        for function in helpers:
+            if id(function) not in found:
+                known = _unwritten_parameters(facts, function)
+                found[id(function)] = function, known
+    callers = [
+        (caller, uniform)
+        for caller, uniform in found.values()
+        if caller is not None and facts.synchronizes(caller.body)
+    ]
+    changed = True
+    while changed:
+        changed = False
+        for caller, uniform in callers:
+            values = _Uniformity(facts, caller, uniform)
+            for node in _nodes(caller.body):
+                if not isinstance(node, A.FunctionCallNode):
+                    continue
+                for function in facts.functions.get(call_name(node), ()):
+                    known = found.get(id(function), (None, ()))[1]
+                    for parameter, argument in zip(function.parameters, node.arguments):
+                        if parameter.name in known and not values.value(argument):
+                            known.discard(parameter.name)
+                            changed = True
+    return found
+
+
+def _is_number(declared):
+    """Whether ``declared`` is a number or a vector; the sized types, such as ``int64``, are named ones."""
+    return isinstance(declared, (A.PrimitiveType, A.VectorType)) or (
+        isinstance(declared, A.NamedType)
+        and re.fullmatch(r"(?:u?int|b?float)\d+(?:_t)?", declared.name) is not None
+    )
+
+
+def _unwritten_parameters(facts, function):
+    """The parameters of ``function`` that are plain values it never changes, where it reaches a barrier."""
+    if (
+        len(facts.functions.get(function.name, ())) != 1
+        or function.body is None
+        or not facts.synchronizes(function.body)
+    ):
+        return set()
+    changed = {_root(_written(node)) for node in _nodes(function.body)}
+    for node in _nodes(function.body):
+        if isinstance(node, A.FunctionCallNode):
+            changed.update(map(_root, facts.written_arguments(node)))
+        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            changed.add(_root(node.operand))
+    return {
+        parameter.name
+        for parameter in function.parameters or []
+        if _is_number(parameter.param_type)
+        and "out" not in "".join(_qualifiers(parameter))
+        and parameter.name not in changed
     }
 
 

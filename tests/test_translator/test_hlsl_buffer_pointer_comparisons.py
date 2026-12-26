@@ -1,8 +1,9 @@
 """HLSL output of comparisons and truth tests of CUDA, HIP and OpenCL buffer pointers.
 
 The generator keeps a pointer into a buffer as the buffer and an element offset. Two pointers into one buffer
-compare as their offsets; a truth test of a pointer, or a comparison with a null pointer, another buffer or an
-integer, has no HLSL meaning (a bound resource has no null state) and is refused with a typed diagnostic.
+compare as their offsets. A truth test of a pointer that points into a buffer, or a comparison with a null pointer,
+another buffer or an integer, has no HLSL meaning (a bound resource has no null state) and is refused with a typed
+diagnostic. Whether a kernel's argument itself is null is a question for the host: see test_null_buffers.py.
 """
 
 from __future__ import annotations
@@ -15,6 +16,9 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.hlsl_refusals import DirectXLoweringRefused
+from crosstl.translator.codegen.pointer_reinterpret import (
+    PointerReinterpretationError,
+)
 
 KERNEL = """
 __global__ void k(const float *inp, float *out, int n, bool flag)
@@ -53,12 +57,12 @@ def _dxc(tmp_path, code):
 @pytest.mark.parametrize(
     "body",
     [
-        "out[i] = inp ? inp[i] : out[i];",
-        "if (inp) { out[i] = 1.0f; }",
-        "if (!inp) { out[i] = 1.0f; }",
+        "out[i] = p ? *p : 2.0f;",
+        "if (p) { out[i] = 1.0f; }",
+        "if (!p) { out[i] = 1.0f; }",
         "while (p && flag) { *p = 1.0f; break; }",
         "out[i] = (flag || q) ? 1.0f : 0.0f;",
-        "bool has = inp; out[i] = has ? 1.0f : 0.0f;",
+        "bool has = q; out[i] = has ? 1.0f : 0.0f;",
     ],
 )
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])
@@ -70,8 +74,8 @@ def test_truth_tests_of_buffer_pointers_are_refused(tmp_path, body, suffix):
 @pytest.mark.parametrize(
     "body",
     [
-        "if (inp == nullptr) { out[i] = 1.0f; }",
-        "if (inp != 0) { out[i] = 1.0f; }",
+        "if (p == nullptr) { out[i] = 1.0f; }",
+        "if (q != 0) { out[i] = 1.0f; }",
         "if (p != NULL) { *p = 1.0f; }",
     ],
 )
@@ -82,10 +86,9 @@ def test_null_comparisons_of_buffer_pointers_are_refused(tmp_path, body):
 
 def test_pointers_into_different_buffers_are_refused(tmp_path):
     with pytest.raises(
-        DirectXLoweringRefused, match="comparison of buffer pointers"
-    ) as error:
+        PointerReinterpretationError, match="whether 'out' and 'inp' are the same"
+    ):
         _translate(tmp_path, "if (p == inp) { out[i] = 1.0f; }")
-    assert error.value.reasons and len(error.value.reasons) == 1
 
 
 @pytest.mark.parametrize(
@@ -142,11 +145,12 @@ def test_value_local_that_shadows_a_buffer_compares_as_a_value(tmp_path):
     assert result.returncode == 0, result.stderr[-2000:]
 
 
-def test_comparison_with_a_pointer_local_kept_as_a_pointer_is_refused(tmp_path):
-    # A for-loop pointer induction variable is not kept as an offset; the diagnostic names it.
-    with pytest.raises(DirectXLoweringRefused, match="with pointer local 'r'"):
-        _translate(
-            tmp_path,
-            "const float *e = inp + n; "
-            "for (const float *r = inp; r != e; ++r) { out[i] += *r; }",
-        )
+def test_the_pointer_of_a_loop_becomes_an_index(tmp_path):
+    code = _translate(
+        tmp_path,
+        "const float *e = inp + n; "
+        "for (const float *r = inp; r != e; ++r) { out[i] += *r; }",
+    )
+    assert re.search(r"for \(int r = 0; \(*r != e\)*; \(*\+\+r\)*\)", code), code
+    assert re.search(r"out_\[i\] \+= inp\[uint\(r\)\]", code), code
+    _dxc(tmp_path, code)

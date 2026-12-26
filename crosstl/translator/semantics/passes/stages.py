@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+from ..aliased_buffers import share_aliased_buffers
 from ..aliased_references import point_aliased_references
+from ..array_starts import pass_whole_arrays
 from ..atomic_counters import lower_atomic_counters
+from ..barrier_shared_loads import load_shared_values_uniformly
+from ..barriers_in_branches import share_barriers_in_branches
 from ..blend_sources import place_blend_sources
-from ..buffer_identity import ask_host_for_buffer_identity
+from ..builtin_definitions import define_builtin_functions
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
     convert_signed_builtin_outputs,
     declare_builtin_outputs,
 )
 from ..builtin_values import canonicalize_builtin_values
+from ..byte_address_wide_atomics import lower_byte_address_wide_atomics
 from ..chosen_locals import gather_chosen_locals
 from ..compute_entry_resources import (
     hoist_compute_entry_resources,
@@ -19,6 +24,8 @@ from ..compute_entry_resources import (
 )
 from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
+from ..constant_array_arguments import bind_constant_arrays
+from ..constant_block_pointers import lower_pointers_and_blocks
 from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
 from ..exits_before_barriers import keep_barriers_in_step
@@ -29,9 +36,12 @@ from ..fragment_rate_barycentrics import (
     refuse_mixed_metal_barycentrics,
 )
 from ..geometry_streams import lower_geometry_streams
+from ..glsl_hit_objects import lower_hit_objects, split_hit_object_declarations
 from ..glsl_mesh_stages import raise_glsl_mesh_stages
+from ..group_arrays import join_group_arrays
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
 from ..hlsl_tess_factors import fit_tess_factors_to_domain
+from ..hlsl_triangle_corners import write_hlsl_triangle_corners
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
 from ..host_threadgroup_memory import declare_host_threadgroup_memory
 from ..inout_sample_masks import separate_inout_sample_masks
@@ -41,7 +51,10 @@ from ..inout_stage_parameters import (
     split_inout_stage_parameters,
 )
 from ..interface_block_instances import declare_interface_block_instances
-from ..memory_pointers import lower_memory_pointers
+from ..linked_varyings import locate_tessellation_varyings
+from ..mesh_output_counts import set_counts_in_every_invocation
+from ..mesh_primitive_inputs import mark_primitive_inputs
+from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_simd_group_width import require_metal_simd_group_width
@@ -49,12 +62,20 @@ from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_interfaces import flatten_nested_stage_interfaces
 from ..object_pointers import resolve_object_pointers
+from ..output_parameter_results import return_output_parameters
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..pointer_members import split_pointer_members
 from ..private_views import lower_private_views
+from ..program_words import WAVE_WORDS
 from ..ray_queries import adapt_ray_queries
+from ..resource_shadows import rename_workgroup_shadows
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
+from ..single_mesh_dispatch import join_mesh_dispatches
+from ..single_mesh_output_counts import join_mesh_output_counts
+from ..slang_case_labels import write_local_case_labels
+from ..slang_patch_constants import drop_unread_patch_primitive_ids
+from ..slang_point_size import drop_fragment_point_sizes
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..static_members import drop_static_members
@@ -65,12 +86,20 @@ from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
+from ..threadgroup_memory import place_threadgroup_memory
 from ..triangle_corners import read_triangle_corners
+from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
+from ..unread_control_points import declare_unread_control_points
+from ..untyped_buffers import declare_untyped_buffers
 from ..vertex_input_positions import attribute_vertex_input_positions
 from ..wave_operation_helpers import lower_missing_wave_operations
 from ..webgl_interface_blocks import split_webgl_interface_blocks
+from ..wgsl_mesh_stages import lower_wgsl_mesh_stages
+from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
+from ..wgsl_ray_stages import lower_wgsl_ray_stages
+from ..wgsl_read_only_blocks import mark_unwritten_blocks
 
 __all__ = ["run"]
 
@@ -78,7 +107,9 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_static_members(program, report.target)
+    bind_constant_arrays(program, report.target)
     split_webgl_interface_blocks(program, report.target)
+    mark_primitive_inputs(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)
@@ -89,13 +120,15 @@ def run(program, report, entry_point=None) -> None:
     spell_slang_vertex_indices(program, report.target)
     return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
+    lower_metal_dispatch_inputs(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target)
-    lower_metal_lane_functions(program, report.target)
-    lower_missing_wave_operations(program, report.target)
-    if report.target == "wgsl":
-        # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
-        lower_partitioned_wave_operations(program, report.target)
-        lower_wave_rotations(program, report.target)
+    if report.may_use_part(*WAVE_WORDS):
+        lower_metal_lane_functions(program, report.target)
+        lower_missing_wave_operations(program, report.target)
+        if report.target == "wgsl":
+            # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
+            lower_partitioned_wave_operations(program, report.target)
+            lower_wave_rotations(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
@@ -104,39 +137,70 @@ def run(program, report, entry_point=None) -> None:
     return_integer_builtin_outputs(program, report.target)
     release_unused_colour_structures(program, report.target)
     deliver_unsigned_system_values(program, report.target)
+    declare_unread_control_points(program, report.target)
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
     declare_host_threadgroup_memory(program, report.target, report.source)
+    rename_workgroup_shadows(program, report.target)
+    if report.target == "rust":
+        place_threadgroup_memory(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_buffer_objects(program, report.target)
-    ask_host_for_buffer_identity(program, report.target)
+    join_group_arrays(program, report.target)
+    share_aliased_buffers(program, report.target, report.source)
+    lower_byte_address_wide_atomics(program, report.target)
     gather_chosen_locals(program, report.target)
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
     split_pointer_members(program, report.target, report.source)
-    lower_memory_pointers(program, report.target, report.source)
+    pass_whole_arrays(program, report.target)
+    lower_pointers_and_blocks(program, report.target, report.source)
+    declare_untyped_buffers(program, report.target)
+    # Values read from words are unpacked with functions that some targets lack.
+    define_builtin_functions(program, report.target, report.source)
     split_unions_after_pointers(program, report.target)
+    read_union_lanes(program, report.target)
     resolve_object_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)
+    return_output_parameters(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
+    drop_unit_point_size(program, report.target)
+    drop_fragment_point_sizes(program, report.target)
+    drop_unread_patch_primitive_ids(program, report.target)
+    write_local_case_labels(program, report.target)
+    mark_unwritten_blocks(program, report.target)
     place_blend_sources(program, report.target)
     fit_tess_factors_to_domain(program, report.target)
     unwrap_struct_copies(program)
     expand_struct_scalar_splats(program, report.source, report.target)
     convert_metal_vector_scalar_operands(program, report.source)
     convert_struct_constructor_arguments(program)
+    if entry_point is None:
+        locate_tessellation_varyings(program, report.target)
     lower_tessellation_patches(program, report.target)
     drop_builtin_declarations(program, report.target)
     lower_geometry_streams(program, report.target)
     raise_glsl_geometry_streams(program, report.target)
     raise_glsl_mesh_stages(program, report.target)
+    set_counts_in_every_invocation(program, report.target)
+    join_mesh_output_counts(program, report.target)
+    join_mesh_dispatches(program, report.target)
     declare_task_payload_storage(program, report.target)
+    lower_wgsl_mesh_stages(program, report.target)
+    if report.may_use_part("triangle"):
+        write_hlsl_triangle_corners(program, report.target)
+    split_hit_object_declarations(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
-    read_triangle_corners(program, report.target)
+    lower_hit_objects(program, report.target)
+    if report.may_use_part("triangle"):
+        read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
+    lower_wgsl_ray_stages(program, report.target)
+    load_shared_values_uniformly(program, report.target)
+    share_barriers_in_branches(program, report.target)
     keep_barriers_in_step(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)

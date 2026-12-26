@@ -373,7 +373,7 @@ def memory_parameter_kind(parameter, structured_parameters):
 
     ``pointer`` is a pointer, ``handle`` a structured buffer (with ``structured_parameters``, for the targets that
     pass none to functions), ``unsized`` an array without a size and ``reference`` an ``inout`` parameter in device,
-    threadgroup or constant memory.
+    threadgroup or constant memory. The space of an array of pointers is the one they point into, not the array's own.
     """
     if pointee_type(parameter, "param_type") is not None:
         return "pointer"
@@ -383,9 +383,16 @@ def memory_parameter_kind(parameter, structured_parameters):
     if isinstance(declared, A.NamedType) and storage_buffer(parameter, "param_type"):
         return "handle" if structured_parameters else None
     qualifiers = _names(parameter.qualifiers)
-    if "inout" in qualifiers and qualifiers & _REFERENCE_SPACES:
+    in_space = "inout" in qualifiers and qualifiers & _REFERENCE_SPACES
+    if in_space and not _holds_pointers(declared):
         return "reference"
     return None
+
+
+def _holds_pointers(declared):
+    while isinstance(declared, A.ArrayType):
+        declared = declared.element_type
+    return isinstance(declared, A.PointerType)
 
 
 def _is_constant_reference(declared):
@@ -490,13 +497,25 @@ class FunctionMemory:
         if space in ("entry", "constant"):
             return False
         return all(
-            isinstance(parent, A.UnaryOpNode) and parent.operator == "*"
+            isinstance(parent, A.UnaryOpNode)
+            and parent.operator == "*"
+            and not self._passes_a_part(parent)
             for parent in (
                 self.parents.get(id(node))
                 for node in self.nodes
                 if isinstance(node, A.IdentifierNode) and node.name == name
             )
         )
+
+    def _passes_a_part(self, place):
+        """Whether a member or element of ``place`` goes to a function, which may take an array as a pointer."""
+        parent = self.parents.get(id(place))
+        whole = True
+        while isinstance(parent, (A.MemberAccessNode, A.ArrayAccessNode)):
+            whole, parent = False, self.parents.get(id(parent))
+        if isinstance(parent, A.UnaryOpNode) and parent.operator == "&":
+            return True
+        return isinstance(parent, A.FunctionCallNode) and not whole
 
     def _declare_parameter(self, index, parameter, structured_parameters):
         name, declared = parameter.name, parameter.param_type

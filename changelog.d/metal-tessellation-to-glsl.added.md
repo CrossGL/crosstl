@@ -1,1 +1,0 @@
-Metal `[[patch]]` vertex functions now translate to OpenGL and Vulkan with their buffers, textures and samplers. The source options `domain_partitioning` and `domain_output_topology` name the spacing and winding that Metal sets on the render pipeline.

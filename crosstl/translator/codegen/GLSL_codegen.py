@@ -34,6 +34,7 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
     MeshOpNode,
+    NodeFacts,
     PointerAccessNode,
     PointerReinterpretNode,
     PointerType,
@@ -71,7 +72,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .assignment_values import assignment_value_expression
-from .ast_walk import walk_ast_values
+from .ast_walk import WalkedProgram, walk_ast_values
 from .builtin_result_types import GLSL_FAMILY, component_access_type
 from .call_effects import builtin_argument_write_indices
 from .comma_expressions import (
@@ -132,6 +133,7 @@ from .glsl_groupshared_word_views import lower_glsl_groupshared_word_views
 from .glsl_guarded_offsets import call_offset_relation
 from .glsl_helper_stage_guards import (
     glsl_helper_stage_macros,
+    guarded_global_declaration,
     wrap_glsl_helper_stage_guard,
 )
 from .glsl_hlsl_cbuffer import GLSLHlslConstantBuffers
@@ -144,6 +146,7 @@ from .glsl_invariant_builtins import invariant_builtin_redeclarations
 from .glsl_lane_queries import LANE_QUERY, reads_system_input
 from .glsl_lane_symmetry import LaneSymmetryFacts, lane_symmetry_facts
 from .glsl_narrow_vectors import GLSLNarrowVectorMixin, narrow_scalars_promote
+from .glsl_per_vertex_inputs import sized_per_vertex_inputs
 from .glsl_program_requirements import finish_glsl_program_requirements
 from .glsl_quad_lane_reads import glsl_quad_lane_read_call, quad_lane_read_needs_helper
 from .glsl_ray_queries import (
@@ -172,6 +175,7 @@ from .glsl_stage_output_values import (
 )
 from .glsl_target_builtins import OPENGL_UNAVAILABLE_BUILTINS
 from .glsl_union_storage import UnionStorage
+from .glsl_version_choices import begin_version_choices
 from .glsl_version_floor import (
     glsl_implicit_literal_conversion,
     glsl_version_reaches,
@@ -578,6 +582,7 @@ class GLSLCodeGen(
         self.unsupported_structured_buffer_array_functions = {}
         self.resource_array_size_hints = {}
         self.unbounded_resource_arrays = UnboundedResourceArrays()
+        self.placed_buffer_arrays = {}  # the bindings that place_buffers chose
         self.function_resource_array_size_hints = {}
         self.function_private_pointer_array_size_hints = {}
         self.function_private_pointer_required_spans = {}
@@ -2879,6 +2884,7 @@ class GLSLCodeGen(
                 self.walk_ast,
                 self.map_operator,
             )
+        self.glsl_lowered_program = WalkedProgram(ast)
         target_stage = requested_stage_name(target_stage)
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
             ast, target_stage
@@ -3419,8 +3425,7 @@ class GLSLCodeGen(
         self.enforce_concrete_glsl_types = True
         code = ""
         version_line, extra_lines = glsl_source_directives(self, ast, target_stage)
-        self.glsl_raised_version_line = None
-        self.glsl_emission_requirements = []
+        begin_version_choices(self, version_line)
         self.glsl_descriptor_binding_macro_used = False
         self.glsl_spirv_location_macro_used = False
         self.current_glsl_version_line = version_line
@@ -3486,6 +3491,7 @@ class GLSLCodeGen(
         code += self.generate_constants(ast, leading_constants)
         code += self.generate_glsl_global_specialization_constants()
         code += self.generate_constants(ast, specialization_dependent_constants)
+        code += self.generate_glsl_declared_threadgroup_extents(ast)
         code += self.generate_glsl_wave_helpers(ast, target_stage)
 
         all_global_vars = [
@@ -3834,7 +3840,7 @@ class GLSLCodeGen(
         code += glsl_ray_desc_declaration(self, ast, data_struct_nodes)
         code += self.generate_ordered_data_struct_declarations(data_struct_nodes)
         code += self.generate_constants(ast, struct_dependent_constants)
-        code += stage_io_code
+        code += stage_io_code + sized_per_vertex_inputs(self, ast)
         code += invariant_builtin_redeclarations(self, target_stage)
         code += entry_depth_redeclarations(self, target_stage)
         code += self.generate_glsl_enum_constructor_functions(self.struct_payload_enums)
@@ -4262,11 +4268,8 @@ class GLSLCodeGen(
                     resource_count,
                 )
             else:
-                code += self.generate_global_variable_declaration(
-                    node,
-                    declaration,
-                    vtype,
-                    mapped_type_for_layout=f"{mapped_type}{array_suffix}",
+                code += guarded_global_declaration(
+                    self, ast, node, declaration, vtype, f"{mapped_type}{array_suffix}"
                 )
 
         interface_var_stages = {
@@ -4978,7 +4981,7 @@ class GLSLCodeGen(
                     if previous is not None:
                         bounds = merge_intervals(previous, bounds)
                     replay_intervals[id(expression)] = bounds
-                expression._glsl_control_flow_intervals = bounds
+                expression._glsl_control_flow_intervals = NodeFacts(bounds)
 
         def target_interval_keys(target):
             if isinstance(target, UnaryOpNode) and self.map_operator(target.op) == "&":
@@ -8355,7 +8358,7 @@ class GLSLCodeGen(
             **(getattr(func, "_glsl_workgroup_pointer_aliases", {}) or {}),
         }
         storage_pointer_aliases = {
-            **self.glsl_global_storage_pointer_aliases,
+            **self.glsl_storage_pointers_in_reach(param_list, shader_type),
             **(getattr(func, "_glsl_storage_pointer_aliases", {}) or {}),
             **self.stage_entry_storage_pointer_bindings.get(id(func), {}),
         }
@@ -8480,7 +8483,7 @@ class GLSLCodeGen(
             source_element = binding.get("source_element_type")
             self.local_variable_source_types[alias_name] = (
                 f"{source_element}*"
-                if self.glsl_narrow_float_width(source_element) is not None
+                if self.glsl_is_narrow_element(source_element)
                 else pointer_type
             )
         for alias_name, binding in storage_pointer_aliases.items():
@@ -8491,7 +8494,7 @@ class GLSLCodeGen(
             source_element = binding.get("source_element_type")
             self.local_variable_source_types[alias_name] = (
                 f"{source_element}*"
-                if self.glsl_narrow_float_width(source_element) is not None
+                if self.glsl_is_narrow_element(source_element)
                 else pointer_type
             )
         for index, p in enumerate(param_list):

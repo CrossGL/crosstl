@@ -86,10 +86,8 @@ def test_a_kernel_buffer_carries_the_layout_of_opencl(tmp_path, declaration, lay
         "typedef struct __attribute__((packed)) { float a; float3 b; } T;",
         "struct __attribute__((packed)) S_ { float a; float3 b; }; typedef struct S_ T;",
         "typedef struct { float a; float3 b __attribute__((packed)); } T;",
-        "typedef struct { float4 a; } __attribute__((aligned(64))) T;",
         "typedef struct { float4 a; } __attribute__((aligned(sizeof(float8)))) T;",
-        "typedef struct { float a; float b __attribute__((aligned(16))); } T;",
-        "typedef struct { float a; float8 b; } T;",
+        "typedef struct { char a; float8 b; } __attribute__((packed)) T;",
         "typedef union { float a[3]; int b; } T;",
     ],
 )
@@ -127,6 +125,18 @@ def test_a_three_component_vector_has_the_size_of_four(tmp_path):
         " float3 v[2]; o[0] = sizeof(double3); o[1] = sizeof(v); o[2] = sizeof(short3); }",
     )
     assert re.findall(r"o\[\d\] = (\d+)", crossgl) == ["32", "32", "8"]
+
+
+def test_the_size_of_a_structure_is_the_one_of_its_c_layout(tmp_path):
+    # The numbers are those of clang with its vector types.
+    crossgl = _translate(
+        tmp_path,
+        "typedef struct { float3 p; uchar c; } A;"
+        "typedef struct { A a[2]; float8 w; ulong n; char t; } B;"
+        "__kernel void k(__global uint *o) {"
+        " B b; o[0] = sizeof(A); o[1] = sizeof(B); o[2] = sizeof(b.a); o[3] = offsetof(B, n); }",
+    )
+    assert re.findall(r"o\[\d\] = (\d+)", crossgl) == ["32", "128", "64", "96"]
 
 
 @pytest.mark.parametrize("target", ["glsl", "slang", "wgsl", "spirv"])

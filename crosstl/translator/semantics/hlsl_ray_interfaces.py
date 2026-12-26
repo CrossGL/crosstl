@@ -31,8 +31,8 @@ CrossGL carries ray tracing stages in two spellings, the one each importer reads
   differ (``gl_PrimitiveID`` is an ``int``, ``PrimitiveIndex()`` a ``uint``); ray flag and hit kind constants become
   the DXR names of the same values.
 
-What has no DXR form, or no lowering yet, is refused with :class:`RayInterfaceUnsupportedError`: ``gl_CullMaskEXT`` and
-``gl_HitTriangleVertexPositionsEXT`` (shader model 6.9 has no function that reads them), a payload location no variable
+What has no DXR form, or no lowering yet, is refused with :class:`RayInterfaceUnsupportedError`: ``gl_CullMaskEXT``, a
+use of ``gl_HitTriangleVertexPositionsEXT`` that :mod:`.hlsl_triangle_corners` leaves, a payload location no variable
 declares, ``IgnoreHit``/``AcceptHitAndEndSearch`` outside the entry point of a stage with an ``inout`` parameter,
 and module-scope interface variables shared by several ray stages of one program.
 """
@@ -290,8 +290,9 @@ def _hit_object_form(node):
 
 
 class _Lowering:
-    def __init__(self, program, stage):
+    def __init__(self, program, stage, supported=()):
         self.program = program
+        self.supported = supported
         self.stage = stage
         self.label = _stage_label(stage)
         self.taken = {struct.name for struct in getattr(program, "structs", None) or []}
@@ -547,7 +548,7 @@ class _Lowering:
             return A.MemberAccessNode(A.IdentifierNode(name), "value")
         if name in _CONSTANTS:
             return A.IdentifierNode(_CONSTANTS[name])
-        if name in _UNSUPPORTED_BUILTINS:
+        if name in _UNSUPPORTED_BUILTINS and name not in self.supported:
             self.refuse(
                 "ray-builtin",
                 f"{name} ({_UNSUPPORTED_BUILTINS[name]}) has no DXR lowering in CrossTL yet",
@@ -674,8 +675,11 @@ class _Lowering:
         entry.body.statements[:0] = copy_in
 
 
-def lower_glsl_ray_interfaces(program):
-    """Rewrite GLSL-style ray tracing interfaces of ``program`` into their DXR form (see the module docstring)."""
+def lower_glsl_ray_interfaces(program, supported=()):
+    """Rewrite GLSL-style ray tracing interfaces of ``program`` into their DXR form (see the module docstring).
+
+    ``supported`` names built-ins without a DXR form that the target reads in a way of its own.
+    """
     ray_stages = [
         stage
         for stage in _stages(program)
@@ -700,4 +704,4 @@ def lower_glsl_ray_interfaces(program):
     for stage in ray_stages:
         variables = [*global_variables, *stage_variables[id(stage)]]
         if _uses_glsl_spelling(program, variables) and stage.entry_point is not None:
-            _Lowering(program, stage).run(variables)
+            _Lowering(program, stage, supported).run(variables)

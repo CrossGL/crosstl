@@ -338,9 +338,33 @@ class OpenGLStorageReinterpretationMixin:
             )
         return None
 
+    def glsl_storage_pointers_in_reach(self, parameters, stage):
+        """The global buffers that a function with ``parameters`` can name: a value parameter hides one of its name."""
+        hidden = set()
+        for parameter in parameters if stage is None else ():
+            declared = self.type_name_string(getattr(parameter, "param_type", None))
+            if declared and not (
+                "*" in declared
+                or "[" in declared
+                or self.is_structured_buffer_type(declared)
+            ):
+                hidden.add(parameter.name)
+        self.glsl_hidden_storage_pointers = hidden
+        return self.glsl_storage_pointers_named()
+
+    def glsl_storage_pointers_named(self):
+        hidden = getattr(self, "glsl_hidden_storage_pointers", ())
+        return {
+            name: binding
+            for name, binding in getattr(
+                self, "glsl_global_storage_pointer_aliases", {}
+            ).items()
+            if name not in hidden
+        }
+
     def glsl_storage_pointer_aliases(self, aliases=None):
         return {
-            **getattr(self, "glsl_global_storage_pointer_aliases", {}),
+            **self.glsl_storage_pointers_named(),
             **(aliases or {}),
             **getattr(self, "current_glsl_storage_pointer_aliases", {}),
         }

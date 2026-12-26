@@ -6,6 +6,7 @@ from crosstl.translator.renames import renamed
 
 from ..comma_expressions import crossgl_tuple_literal
 from ..import_refusals import ImportRefusalMixin, MojoImportRefused
+from .math_constants import imported_math_constants
 from .mojo_arrays import (
     ARRAY_RULES,
     array_declaration,
@@ -15,7 +16,12 @@ from .mojo_arrays import (
     is_array_type_text,
     mojo_array_type,
 )
-from .mojo_atomics import ATOMIC_RULES, POINTER_RULES, pointed_memory
+from .mojo_atomics import (
+    ATOMIC_RULES,
+    POINTER_RULES,
+    atomic_values_are_read,
+    pointed_memory,
+)
 from .mojo_bit_functions import BIT_RULES
 from .mojo_compile_time import resolve_compile_time_names
 from .mojo_floor_division import (
@@ -24,15 +30,23 @@ from .mojo_floor_division import (
     non_negative_names,
 )
 from .mojo_generic_functions import generic_types
+from .mojo_generic_structures import instantiate_structures
 from .mojo_group_functions import GROUP_RULES, GROUP_VALUES
+from .mojo_layout_tensors import lower_layout_tensors
 from .mojo_library_calls import MojoLibraryCalls
 from .mojo_math_functions import MATH_RULES
+from .mojo_narrow_integers import wrapped_narrow_result
+from .mojo_parameter_values import (
+    instantiate_launched_kernels,
+    instantiate_parameter_values,
+)
 from .mojo_simd_methods import SIMD_RULES, bool_vector_not, whole_vector_comparison
 from .mojo_stack_allocations import stack_allocation_declaration
 from .mojo_statements import array_loop_header, tuple_statements
 from .mojo_structure_methods import (
     collect_methods,
     constructed_structure,
+    item_assignment,
     lower_structure_methods,
     method_call,
     method_names_used,
@@ -51,6 +65,22 @@ from .pointer_kernels import (
     pointer_kernel_method_call,
     refuse_parametric_call,
     top_level_program,
+)
+
+# ``Scalar[D]`` is ``SIMD[D, 1]`` (Mojo's builtin/simd.mojo).
+_SCALAR = re.compile(r"^(?:Scalar|SIMD)\[\s*(DType\.\w+)\s*(?:,\s*1\s*)?\]$")
+# The methods of ``DeviceContext`` that take a kernel as their first parameter.
+_KERNEL_LAUNCHES = frozenset(
+    {
+        "enqueue_function",
+        "enqueue_function_checked",
+        "enqueue_function_unchecked",
+        "enqueue_function_experimental",
+        "compile_function",
+        "compile_function_checked",
+        "compile_function_unchecked",
+        "compile_function_experimental",
+    }
 )
 
 
@@ -387,16 +417,22 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):
+        lower_layout_tensors(ast, self.refuse_import)
+        self.atomic_values_read = atomic_values_are_read(ast)
         self.user_function_arities = self.collect_user_function_arities(ast)
         self.user_function_names = set(self.user_function_arities)
         self.imported_module_aliases = self.collect_imported_module_aliases(ast)
         self.imported_function_aliases = self.collect_imported_function_aliases(
             getattr(ast, "includes", []) or []
         )
+        self.math_constants = imported_math_constants(ast)
         self.dtype_aliases = {}
         self.dtype_aliases = self.collect_dtype_aliases(ast)
+        instantiate_launched_kernels(ast, _KERNEL_LAUNCHES, self.refuse_import)
         self.selected_gpu_kernel_names = self.select_gpu_kernel_function_names(ast)
         if is_pointer_kernel_program(ast, self.selected_gpu_kernel_names):
+            instantiate_parameter_values(ast, self.refuse_import)
+            instantiate_structures(ast, self.refuse_import)
             structures = {
                 node.name for node in ast.functions if isinstance(node, StructNode)
             }
@@ -433,7 +469,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             if isinstance(variable, VariableDeclarationNode):
                 self.remember_declared_type(variable)
         try:
-            code = self.generate_shader(ast)
+            code = self.with_library_functions(self.generate_shader(ast))
         finally:
             self.pop_value_scope()
         if self.pointer_kernel_program:
@@ -684,13 +720,14 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         callee_array = node.callee.array
         if not (
             isinstance(callee_array, MemberAccessNode)
-            and callee_array.member == "enqueue_function"
+            and callee_array.member in _KERNEL_LAUNCHES
         ):
             return None
         index = node.callee.index
         if isinstance(index, VariableNode):
             return index.name
-        if isinstance(index, TupleNode) and len(index.elements) == 1:
+        if isinstance(index, TupleNode) and index.elements:
+            # ``enqueue_function[kernel, kernel]`` names the function again for the check of its arguments.
             element = index.elements[0]
             if isinstance(element, VariableNode):
                 return element.name
@@ -1519,7 +1556,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         divided = floor_division_assignment(self, node)
         if divided is not None:
             return divided
-        operated = operator_assignment(self, node)
+        operated = item_assignment(self, node) or operator_assignment(self, node)
         if operated is not None:
             return operated
         left = self.generate_expression(node.left)
@@ -1892,7 +1929,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             if op == "not in":
                 return f"(!contains({right}, {left}))"
             op = self.map_operator(op)
-            return f"({left} {op} {right})"
+            return wrapped_narrow_result(self, expr, f"({left} {op} {right})")
         elif isinstance(expr, UnaryOpNode):
             operated = operator_call(self, expr)
             if operated is not None:
@@ -1904,7 +1941,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             op = expr.op if hasattr(expr, "op") else "+"
             if op == "await":
                 return operand
-            return f"({op}{operand})"
+            return wrapped_narrow_result(self, expr, f"({op}{operand})")
         elif isinstance(expr, CastNode):
             target_type = self.map_type(expr.target_type)
             value = self.generate_expression(expr.expression)
@@ -2218,6 +2255,9 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         mapped_type = self.type_map.get(mojo_type)
         if mapped_type:
             return mapped_type
+        scalar = _SCALAR.match(str(mojo_type).strip())
+        if scalar and scalar[1] in self.MOJO_DTYPE_TYPE_MAP:
+            return self.MOJO_DTYPE_TYPE_MAP[scalar[1]]
         pointer = pointer_type(self, mojo_type) if self.pointer_kernel_program else None
         if pointer:
             return pointer

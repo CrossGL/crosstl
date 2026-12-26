@@ -51,7 +51,7 @@ class RayQueryUnsupportedError(TranslationDiagnostic):
         self.source_location = None
         self.missing_capabilities = ()
         super().__init__(
-            f"cannot lower RayQuery.{method}: HLSL's ray queries do not return the corners of the hit triangle",
+            f"cannot lower RayQuery.{method}: HLSL returns the corners of the hit triangle one by one, not as an array",
             target=target,
             code=f"{CODE_PREFIX}{target}-ray-query-unsupported",
         )

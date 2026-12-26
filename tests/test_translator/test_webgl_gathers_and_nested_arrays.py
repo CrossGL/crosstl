@@ -32,6 +32,20 @@ void main() {
     c = textureGather(d, u.xy, u.w) + 0.25 * textureGatherOffset(d, u.xy, 0.3, ivec2(1, -1));
 }
 """
+CUBES = HEAD + """
+layout(binding = 4) uniform samplerCube e;
+layout(binding = 5) uniform isamplerCube j;
+layout(binding = 0) uniform samplerCubeShadow q;
+void main() {
+    // Every direction, a little off the corners of the cube, beyond which there is no texel to gather.
+    float turn = 6.2831853 * u.x;
+    vec3 way = vec3(cos(turn) * cos(3.1415927 * (u.y - 0.5)), sin(3.1415927 * (u.y - 0.5)), sin(turn) * cos(3.1415927 * (u.y - 0.5)));
+    vec3 a = abs(way) / max(abs(way.x), max(abs(way.y), abs(way.z)));
+    if (min(a.x, min(a.y, a.z)) > 0.75) way = vec3(1.0, 0.1, 0.2);
+    c = textureGather(e, way) + 2.0 * textureGather(e, way * 3.0, 1);
+    c += 4.0 * vec4(textureGather(j, way, 2)) + 8.0 * textureGather(q, way, 0.5);
+}
+"""
 ARRAYS = HEAD + """
 const int N = 2;
 const float K[N][3] = float[N][3](float[3](1, 2, 3), float[3](4, 5, 6));
@@ -83,8 +97,14 @@ whole.filter = (moderngl.NEAREST, moderngl.NEAREST)
 layers = context.texture_array((4, 4, 3), 4, floats(192), dtype="f4")
 depth = context.depth_texture((8, 8), floats(64))
 depth.compare_func = "<="
-units = {"s": 0, "k": 1, "a": 2, "d": 3}
-for unit, texture in enumerate((smooth, whole, layers, depth)):
+cube = context.texture_cube((5, 5), 4, floats(600), dtype="f4")
+faces = context.texture_cube((4, 4), 4, struct.pack("384i", *range(384)), dtype="i4")
+faces.filter = (moderngl.NEAREST, moderngl.NEAREST)
+shadow = context.depth_texture_cube((6, 6), floats(216))
+shadow.compare_func = "<="
+# moderngl does not set the unit of a samplerCubeShadow, so that one stays on the first unit.
+units = {"q": 0, "k": 1, "a": 2, "d": 3, "e": 4, "j": 5, "s": 6}
+for unit, texture in enumerate((shadow, whole, layers, depth, cube, faces, smooth)):
     texture.use(unit)
 block = context.buffer(struct.pack("400f", *range(400)))
 block.bind_to_uniform_block(0)
@@ -135,6 +155,7 @@ def accepted(generated):
     [
         ("gathers.frag", GATHERS),
         ("comparisons.frag", COMPARISONS),
+        ("cubes.frag", CUBES),
         ("arrays.frag", ARRAYS),
         ("shader.hlsl", HLSL),
     ],
@@ -158,6 +179,7 @@ def test_gles_output_keeps_both(tmp_path, source):
     [
         (GATHERS, (-0.3, -0.3, 1.0, 0.5), (1.4, 1.3, 0.0, 0.0)),
         (COMPARISONS, (-0.3, -0.3, 1.0, 0.5), (1.4, 1.3, 0.0, 0.0)),
+        (CUBES, (0.0, 0.0, 1.0, 0.5), (1.0, 1.0, 0.0, 0.0)),
         (ARRAYS, (0.0, 0.0, 1.0, 0.5), (1.99, 1.0, 0.0, 0.0)),
     ],
 )
@@ -194,9 +216,10 @@ def test_names_of_the_program_are_not_taken(tmp_path):
 @pytest.mark.parametrize(
     "body",
     [
-        "uniform samplerCube s; void main() { c = textureGather(s, u.xyz); }",
+        "uniform samplerCubeArray s; void main() { c = textureGather(s, u); }",
         "uniform sampler2D s[2][2]; void main() { c = texture(s[1][0], u.xy); }",
-        "layout(location = 1) in float v[2][3]; void main() { c = vec4(v[1][2]); }",
+        "vec4 last(float w[2][3]) { return vec4(w[1][2]); }"
+        "layout(location = 1) in float v[2][3]; void main() { c = last(v); }",
     ],
 )
 def test_what_has_no_such_form_is_refused(tmp_path, body):

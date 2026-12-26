@@ -26,8 +26,9 @@ from copy import deepcopy
 
 from .. import ast as A
 from ..refusals import MetalRefusal
-from ..semantics.rewrite import child_slots, get_child
+from ..semantics.rewrite import child_slots, clone, get_child
 from ..semantics.scoped_walk import program_stages
+from .hlsl_entry_arguments import GRAPHICS_ARGUMENT_ANNOTATION
 
 __all__ = [
     "ENTRY_ARGUMENT_ANNOTATION",
@@ -106,6 +107,8 @@ def _owned_declarations(ast, entries, is_stage_resource):
     entries_by_name = {}
     for index, _stage, entry in entries:
         entries_by_name.setdefault(entry.name, []).append(index)
+    compute = {i for i, stage, _ in entries if stage.stage == A.ShaderStage.COMPUTE}
+    graphics = frozenset(index for index, _, _ in entries) - compute
     owned = []
     for field in ("global_variables", "cbuffers"):
         container = getattr(ast, field, None) or []
@@ -113,6 +116,10 @@ def _owned_declarations(ast, entries, is_stage_resource):
             get = getattr(node, "get_annotation", None)
             kernel = get(ENTRY_ARGUMENT_ANNOTATION) if callable(get) else None
             indices = entries_by_name.get(kernel, [])
+            if callable(get) and get(GRAPHICS_ARGUMENT_ANNOTATION) and compute:
+                # A parameter of a vertex or fragment function, which every stage of the graphics pipeline may take.
+                owned.append((node, container, graphics, None))
+                continue
             # A kernel name two entries share names neither of them; the declaration stays program-scope.
             if len(indices) == 1:
                 owned.append((node, container, frozenset(indices), None))
@@ -150,6 +157,14 @@ def _shape(node, path=frozenset(), skipped=_SHAPE_SKIPPED | {"name"}):
     if node is None or isinstance(node, (str, int, float, bool)):
         return node
     return (type(node).__name__, str(getattr(node, "value", node)))
+
+
+class _FunctionStage:
+    """A compute entry point declared among the program's functions, in the shape of a stage of its own."""
+
+    def __init__(self, function):
+        self.entry_point = function
+        self.local_functions = []
 
 
 class _ReferenceRenamer:
@@ -225,6 +240,62 @@ def _rename_references(stage, old, new):
     renamer.run(stage.entry_point)
     for function in getattr(stage, "local_functions", None) or []:
         renamer.run(function)
+
+
+def _called_names(function):
+    return {
+        _callee_name(node)
+        for node in function.walk()
+        if isinstance(node, A.FunctionCallNode)
+    }
+
+
+def _copy_readers(ast, stages, old, new, used):
+    """Give ``stages`` copies of the program functions they call that read ``old``, reading ``new`` instead.
+
+    A function reads the resource ``old`` of the entry that calls it, and the entries have different ones.
+    """
+    functions = list(getattr(ast, "functions", None) or [])
+    entries = {id(stage.entry_point) for stage in stages}
+    calls = {id(function): _called_names(function) for function in functions}
+    copied = set(_program_function_names_reading(ast, old))
+    grown = True
+    while grown:
+        more = {f.name for f in functions if calls[id(f)] & copied} - copied
+        copied |= more
+        grown = bool(more)
+    reached, waiting = set(), set()
+    for stage in stages:
+        for function in [
+            stage.entry_point,
+            *(getattr(stage, "local_functions", None) or []),
+        ]:
+            waiting |= _called_names(function)
+    while waiting:
+        reached |= waiting
+        waiting = {
+            name for f in functions if f.name in waiting for name in calls[id(f)]
+        } - reached
+    names = {
+        name: _fresh_name(name, used)
+        for name in sorted(copied & reached)
+        if any(f.name == name and id(f) not in entries for f in functions)
+    }
+    program = []
+    for function in functions:
+        program.append(function)
+        if function.name in names and id(function) not in entries:
+            copy = clone(function)
+            copy.name = names[function.name]
+            holder = _FunctionStage(copy)
+            _rename_references(holder, old, new)
+            for name, fresh in names.items():
+                _rename_calls(holder, name, fresh)
+            program.append(copy)
+    ast.functions[:] = program
+    for stage in stages:
+        for name, fresh in names.items():
+            _rename_calls(stage, name, fresh)
 
 
 def _callee_name(call):
@@ -335,13 +406,14 @@ def _assign_tables(ast, entries, is_stage_resource, used_names):
                     f"Metal output cannot declare two different constant blocks named '{source_name}' for "
                     "two entries of one program"
                 )
-            readers = _program_function_names_reading(ast, source_name)
-            if readers:
-                raise MetalRefusal(
-                    f"Metal output cannot tell which entry's '{source_name}' function '{readers[0]}' reads: "
-                    "several entries declare a different resource of that name"
-                )
             renamed = _fresh_name(source_name, used_names)
+            _copy_readers(
+                ast,
+                [stages[index] for index in tables],
+                source_name,
+                renamed,
+                used_names,
+            )
             for index in tables:
                 _rename_references(stages[index], source_name, renamed)
             node.name = renamed

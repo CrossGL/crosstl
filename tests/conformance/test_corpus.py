@@ -1,8 +1,10 @@
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from .corpus import checks, manifest, run
 from .corpus.manifest import Unit, load, project_files, rebuild
@@ -302,6 +304,45 @@ def test_hlsl_with_hit_objects_is_checked_as_shader_model_6_9():
     assert checks.hlsl_shader_model("// dx::HitObject\nvoid f() {}") == "6_6"
 
 
+def test_hlsl_with_triangle_corners_is_checked_by_the_preview_of_shader_model_6_10(
+    monkeypatch, tmp_path
+):
+    corners = "float3 f() { return TriangleObjectPositions().p0; }"
+    assert checks.hlsl_shader_model(corners) == "6_10"
+    query = "float3 p = q.CommittedTriangleObjectPositions().p1;"
+    assert checks.hlsl_shader_model(query) == "6_10"
+    assert checks.hlsl_shader_model(f"// {query}") == "6_6"
+
+    asked = []
+
+    def no_tool(name):
+        asked.append(name)
+        return SimpleNamespace(available=False, reason=f"{name} was not found")
+
+    monkeypatch.setattr(checks, "tool", no_tool)
+    source = tmp_path / "corners.hlsl"
+    source.write_text(corners)
+    assert checks.check(source, "hlsl", ("ray_closest_hit",))["verdict"] == (
+        "unavailable"
+    )
+    assert set(asked) == {"dxc-preview"}
+
+
+def test_the_corpus_workflow_installs_the_preview_compiler():
+    path = Path(__file__).parents[2] / ".github" / "workflows" / "corpus.yml"
+    steps = yaml.safe_load(path.read_text())["jobs"]["corpus"]["steps"]
+    installs = [
+        step
+        for step in steps
+        if step.get("uses") == "./.github/actions/install-dxc-preview"
+    ]
+    assert [step["if"] for step in installs] == ["runner.os == 'Linux'"]
+    run = next(step for step in steps if "SLICES" in step.get("env", {}))
+    assert run["env"]["CROSSTL_CONFORMANCE_DXC_PREVIEW"] == (
+        "${{ env.CROSSTL_COVERAGE_DXC_PREVIEW }}"
+    )
+
+
 def test_glsl_environment_checks_ray_and_mesh_stages_with_vulkan_rules():
     # GL_EXT_ray_tracing and GL_EXT_mesh_shader exist only for SPIR-V generation; every other stage keeps the
     # OpenGL rules.
@@ -314,6 +355,12 @@ def test_glsl_environment_checks_ray_and_mesh_stages_with_vulkan_rules():
     assert checks.glsl_environment(["task"]) == ["--target-env", "vulkan1.2"]
     assert checks.glsl_environment(["fragment"]) == []
     assert checks.glsl_environment(["mesh", "fragment"]) == []
+    # Only a mesh stage writes an input for each primitive.
+    per_primitive = "layout(location = 1) perprimitiveEXT flat in uint colour;"
+    assert checks.glsl_environment(["fragment"], per_primitive) == [
+        "--target-env",
+        "vulkan1.2",
+    ]
 
 
 def test_glsl_environment_checks_buffer_references_with_vulkan_rules():
@@ -386,10 +433,17 @@ def test_spirv_environment_follows_module_version():
     assert checks.spirv_environment("OpCapability Shader\n") == "vulkan1.1"
 
 
-def test_spirv_features_enable_local_size_id_only_where_declared():
+def test_spirv_features_enable_what_the_module_declares(tmp_path):
+    def features(text):
+        module = tmp_path / "unit.spvasm"
+        module.write_text(text)
+        return checks.spirv_features(module, text)
+
     declared = "OpExecutionModeId %2 LocalSizeId %7 %8 %9\n"
-    assert checks.spirv_features(declared) == ["--allow-localsizeid"]
-    assert checks.spirv_features("OpExecutionMode %2 LocalSize 1 1 1\n") == []
+    assert features(declared) == ["--allow-localsizeid"]
+    assert features("OpExecutionMode %2 LocalSize 1 1 1\n") == []
+    scalar = 'OpSourceExtension "GL_EXT_scalar_block_layout"\n'
+    assert features(scalar) == ["--scalar-block-layout"]
 
 
 def _records(outcomes):
@@ -439,6 +493,21 @@ def test_scoreboard_round_trip_and_regression_rules():
     assert merged["cells"]["candle-metal"]["spirv"].startswith("RRID")
     with pytest.raises(ValueError, match="does not match the manifest"):
         run.decode({"candle-metal": {"spirv": "U"}}, data)
+
+
+def test_a_regression_names_the_first_errors_of_the_compiler():
+    log = "a.metal:3:4: error: no member named 'x'\na.metal:9:4: error: no member named 'x'\nb: error: expected ';'"
+    errors = run.first_errors(log)
+    assert errors == ["no member named 'x'", "expected ';'"]
+    assert run.first_errors(None) == []
+    data = load()
+    baseline = run.scoreboard(_records(["usable"]), data)
+    records = _records(["invalid"])
+    records[0]["errors"] = errors
+    failures, _ = run.compare(baseline, records, data)
+    assert failures[0].endswith(
+        "usable -> invalid\n    no member named 'x'\n    expected ';'"
+    )
 
 
 def test_latency_counts_timeouts_at_the_limit_and_checks_budgets():

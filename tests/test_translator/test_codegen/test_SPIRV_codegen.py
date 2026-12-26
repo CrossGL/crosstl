@@ -5981,9 +5981,9 @@ kernel void k(device float* o [[buffer(0)]],
             source_code,
             {
                 "sin requires 32-bit floating-point scalar or vector operand": 1,
-                "sqrt requires 32-bit floating-point scalar or vector operand": 1,
-                "fract requires 32-bit floating-point scalar or vector operand": 1,
-                "floor requires 32-bit floating-point scalar or vector operand": 1,
+                "sqrt requires floating-point scalar or vector operand": 1,
+                "fract requires floating-point scalar or vector operand": 1,
+                "floor requires floating-point scalar or vector operand": 1,
                 "cos requires 32-bit floating-point scalar or vector operand": 1,
             },
             tmp_path,
@@ -11547,7 +11547,7 @@ kernel void k(device float* o [[buffer(0)]],
             "Cannot assign 2-component vector to 3-component swizzle xyz"
             in spv_code_refused
         )
-        assert "Cannot assign scalar value to vector swizzle xy" in spv_code_refused
+        assert "swizzle xy " not in spv_code_refused + " "
         assert "Invalid vector swizzle xq for v3float" in spv_code_refused
         assert "Unsupported LHS type" not in spv_code_refused
         assert "Could not find member" not in spv_code_refused
@@ -34091,7 +34091,7 @@ class TestSpirvShaderValidation:
             "symbolic_local_array<extent>"
         )
 
-    def test_metal_simdgroup_matrix_reports_structured_spirv_error(self, tmp_path):
+    def test_metal_simdgroup_matrix_elements_belong_to_the_lane(self, tmp_path):
         source_path = tmp_path / "simdgroup_matrix.metal"
         source_path.write_text(
             """
@@ -34101,30 +34101,19 @@ class TestSpirvShaderValidation:
             kernel void simdgroup_matrix_value(
                 device float* output [[buffer(0)]],
                 uint index [[thread_position_in_grid]]) {
-              simdgroup_matrix<float, 8, 8> value;
+              simdgroup_matrix<float, 8, 8> value = simdgroup_matrix<float, 8, 8>(2.0f);
               output[index] = value.thread_elements()[0];
             }
             """,
             encoding="utf-8",
         )
 
-        with pytest.raises(
-            UnsupportedSPIRVFeatureError,
-            match=(
-                "SPIR-V cooperative-matrix lowering is not available for "
-                "'CooperativeMatrix<float,8,8,subgroup,unspecified,unspecified>'; "
-                "scalar substitution would change "
-                "subgroup-distributed matrix semantics"
-            ),
-        ) as exc_info:
-            crosstl.translate(
-                str(source_path),
-                backend="vulkan",
-                format_output=False,
-            )
+        spirv = crosstl.translate(
+            str(source_path), backend="vulkan", format_output=False
+        )
 
-        assert exc_info.value.feature == "cooperative-matrix-lowering"
-        assert exc_info.value.missing_capabilities == ("spirv.cooperative_matrix.khr",)
+        assert "BuiltIn SubgroupLocalInvocationId" in spirv
+        assert_spirv_module_validates(spirv, tmp_path)
 
     def test_default_profile_rejects_cooperative_matrix_ast_type_with_diagnostic(
         self,

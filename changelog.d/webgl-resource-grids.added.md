@@ -1,0 +1,1 @@
+WebGL output writes arrays of arrays of textures, and textures and samplers that are both chosen at run time, as arrays of one dimension: `maps[i][j]` of `maps[2][3]` is element `i * 3 + j` of `maps[6]`.

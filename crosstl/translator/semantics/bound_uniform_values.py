@@ -12,6 +12,7 @@ SPIR-V and Slang. The other generators bind the value itself.
 from __future__ import annotations
 
 from .. import ast as A
+from ..codegen.hlsl_entry_arguments import mark_stage_declaration
 
 __all__ = ["declare_bound_uniform_values"]
 
@@ -47,20 +48,21 @@ def declare_bound_uniform_values(program, target) -> int:
     """Rewrite ``program`` in place for ``target``; return how many uniforms became constant buffers."""
     if target not in _TARGETS or not isinstance(program, A.ShaderNode):
         return 0
+    stages = [None, *program.stages.values()]
     scopes = [program.global_variables]
-    scopes += [stage.local_variables for stage in program.stages.values()]
+    scopes += [stage.local_variables for stage in stages[1:]]
     found = [
-        (scope, node)
-        for scope in scopes
+        (stage, scope, node)
+        for stage, scope in zip(stages, scopes)
         for node in scope or []
         if _is_bound_value(node)
     ]
-    names = [node.name for _scope, node in found]
+    names = [node.name for _stage, _scope, node in found]
     blocks = list(getattr(program, "cbuffers", None) or [])
     taken = {node.name for scope in scopes for node in scope or []}
     taken |= {node.name for node in [*program.structs, *program.functions, *blocks]}
     count = 0
-    for scope, node in found:
+    for stage, scope, node in found:
         if names.count(node.name) > 1:
             # Two stages that bind one name differently have no common constant buffer member.
             continue
@@ -71,6 +73,8 @@ def declare_bound_uniform_values(program, target) -> int:
         )
         block.is_cbuffer = True
         block.source_location = node.source_location
+        if stage is not None:
+            mark_stage_declaration(block, stage)
         scope[:] = [other for other in scope if other is not node]
         blocks.append(block)
         count += 1

@@ -1,0 +1,11 @@
+- About 20 more of PyTorch's Metal kernel files translate to valid WGSL and 14 more to valid Slang.
+- `constant array<T, N>&` and `constant T (&)[N]` arguments of Metal kernels are read with the stride of the host's data in OpenGL, SPIR-V, WGSL and Slang; elements other than the first had wrong values.
+- Slang output keeps the parentheses of `a + (b + c)` and `a * (b * c)`: floating-point results depend on the order.
+- Slang output keeps `precise` arithmetic exact when its result passes through a bit cast.
+- Metal member functions may name a parameter or a local variable `self`; it was mistaken for the object.
+- An `operator[]` of a Metal structure is written once when member functions are lowered in several rounds.
+- The value of `++` and `--` on 64-bit integers, and `bool` members of unions, are right in WGSL and other targets without these types in memory.
+- Metal pointers into constant blocks, `&array[0]` passed to an array parameter, and constant pointers passed to parameters such as `constant long strides[3]` translate to every target.
+- MLX's `arange`, `arg_reduce`, `binary_two`, `copy` and FFT kernels translate to valid WGSL and Slang: comparisons and compound assignments of `bool` values, complex numbers that a template converts to a number, functions overloaded for `long` and `ulong`, and Clang's `__builtin_ctz`, `__builtin_clz` and `__builtin_popcount`.
+- WGSL output reads a shared value behind a barrier with `workgroupUniformLoad`, so that it may decide a later loop or branch with a barrier. An early return before barriers in a loop whose count is a function constant is allowed as well.
+- A structure template that no code uses no longer stops a translation with "type is not declared".

@@ -17,6 +17,7 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from crosstl.translator.diagnostics import TranslationDiagnostic
+from tests.conformance import vulkan_resources
 from tests.conformance.runtimes import provision
 from tools.coverage import execution, lowering
 
@@ -367,6 +368,18 @@ def _vulkan_runtime():
     return None
 
 
+def _uniform_bindings(assembly):
+    """The bindings of the uniform buffers of ``assembly``."""
+    storage = set(re.findall(r"OpDecorate (%\S+) BufferBlock", assembly))
+    pointed = dict(re.findall(r"(%\S+) = OpTypePointer Uniform (%\S+)", assembly))
+    variables = dict(re.findall(r"(%\S+) = OpVariable (%\S+) Uniform\b", assembly))
+    return {
+        int(binding)
+        for name, binding in re.findall(r"OpDecorate (%\S+) Binding (\d+)", assembly)
+        if name in variables and pointed.get(variables[name]) not in storage
+    }
+
+
 def _run(tmp_path, env, assembly, buffers, groups=1):
     """The contents of ``buffers`` after ``groups`` workgroups of the compute ``assembly``."""
     source, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
@@ -376,13 +389,26 @@ def _run(tmp_path, env, assembly, buffers, groups=1):
     for path, (kind, values) in zip(files, buffers):
         path.write_bytes(struct.pack(f"<{len(values)}{kind}", *values))
     entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly).group(1)
+    images, slots, uniforms = [], range(len(files)), _uniform_bindings(assembly)
+    if "OpTypeImage" in assembly:
+        # Every resource of WGSL output has a binding of its own, so that images move the buffers.
+        records = vulkan_resources.declarations(assembly)
+        images = [f"res:{vulkan_resources.manifest(records, tmp_path)}"]
+        bindings = {
+            int(b) for b in re.findall(r"OpDecorate %\S+ Binding (\d+)", assembly)
+        }
+        slots = sorted(bindings - {record["binding"] for record in records})
     ran = subprocess.run(
         [
             env["CROSSTL_CONFORMANCE_VKRUN"],
             str(binary),
             entry,
             *(str(groups), "1", "1"),
-            *(f"{index}:inout:{path}" for index, path in enumerate(files)),
+            *(
+                f"{slot}:{'uniform' if slot in uniforms else 'inout'}:{path}"
+                for slot, path in zip(slots, files)
+            ),
+            *images,
         ],
         capture_output=True,
         text=True,

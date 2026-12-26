@@ -4,7 +4,7 @@
 integer limits, and ``<metal_math>`` ``INFINITY``, ``FLT_MAX`` and ``M_PI_F``. CrossGL keeps the names. No target
 declares the integer ones without a header, and every output refused a program that used one. WGSL and Slang declare
 none of the names, and their output copied ``INFINITY`` and ``FLT_MAX``, which their compilers do not know; the other
-generators write the floating-point ones themselves, but CUDA, HIP and Mojo output copied Metal's ``M_PI_F``.
+generators write the floating-point ones themselves.
 
 A name that the program declares itself keeps its meaning.
 """
@@ -18,10 +18,14 @@ from .rewrite import call, child_slot_list, get_child, set_child
 
 __all__ = ["lower_predefined_constants", "predefined_integer"]
 
-# The targets whose generator does not write the floating-point constants itself.
-_FLOAT_TARGETS = frozenset({"slang", "wgsl"})
-# The targets that do not declare M_PI_F, whose generator copies it.
-_MATH_TARGETS = _FLOAT_TARGETS | {"cuda", "hip", "mojo"}
+# The targets whose generator does not write the limits of ``float`` itself.
+_LIMIT_TARGETS = frozenset({"slang", "wgsl", "cuda", "hip"})
+# The targets whose generator does not write the mathematical constants of a type itself. CUDA and HIP declare ``M_PI``
+# and not the ``M_PI_F`` of Metal and OpenCL C.
+_VALUE_TARGETS = {
+    "float": frozenset({"slang", "wgsl", "cuda", "hip", "mojo"}),
+    "double": frozenset({"slang", "wgsl", "opencl", "rust", "mojo"}),
+}
 _INTEGERS = {
     "CHAR_BIT": ("int", 8),
     "SCHAR_MAX": ("int", 127),
@@ -67,19 +71,22 @@ def _value(name, target):
         # ``-2147483648`` is the negation of a literal that ``int`` does not hold.
         above = A.UnaryOpNode("-", _literal(-(value + 1), type_name))
         return A.BinaryOpNode(above, "-", _literal(1, type_name))
+    constant = standard_math_constant(name)
+    if constant is not None:
+        kind = constant.scalar_type
+        if target not in _VALUE_TARGETS[kind]:
+            return None
+        # WGSL has no ``double``. Its literals without a suffix have the precision of one (section 6.2.1).
+        kind = "float" if target == "wgsl" else kind
+        return _literal(float(constant.decimal), kind)
+    if target not in _LIMIT_TARGETS:
+        return None
     limit = float_limit_constant(name)
     if limit is not None:
-        if target not in _FLOAT_TARGETS:
-            return None
         if limit.is_finite:
             return _literal(limit.value, "float")
         return call("asfloat", [_literal(limit.bits, "uint")])
-    constant = standard_math_constant(name)
-    if constant is None or constant.scalar_type != "float":
-        return None
-    if target not in _MATH_TARGETS:
-        return None
-    return _literal(float(constant.decimal), "float")
+    return None
 
 
 def _slots(program):

@@ -1,16 +1,13 @@
-"""bfloat16 values on targets without the type: WGSL and Slang.
+"""bfloat16 values in WGSL, which has no such type.
 
-A bfloat16 number is the high half of a binary32 one. The generators of these targets refused the type, because
+A bfloat16 number is the high half of a binary32 one. The WGSL generator refused the type, because
 computing in ``float`` alone changes range and precision. :func:`legalize_bfloat16` keeps every value in a ``float``
 that holds a bfloat16 number: the rules are those of :mod:`.half` with one rounding per operation
 (``cgl_bfloat_round``, ties to even). Binary32 has more than twice the precision, so rounding its sum, difference,
 product, quotient or square root gives the correctly rounded bfloat16 result.
 
-In memory the two targets differ, as they do for ``half``:
-
-- WGSL has no 16-bit storage, so an element takes one 32-bit word, a ``float``;
-- Slang keeps the 16-bit layout: an element is a ``uint16_t`` with the encoding, converted where the program reads or
-  writes it. A bfloat16 vector or structure member in such memory is refused.
+WGSL has no 16-bit storage, so an element of memory takes one 32-bit word, a ``float``. Targets with 16-bit integers
+keep the encoding instead (:mod:`.bfloat16_values`).
 """
 
 from __future__ import annotations
@@ -24,15 +21,12 @@ from ..codegen.bfloat_constants import bfloat16_constant_float
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .half import HALF, HalfLegalizer
 from .half import widened as widened_half
-from .hub_types import call_name, element_type_node, iter_structs
-from .rewrite import call, child_slot_list, clone, get_child, is_pure, set_child
-from .scoped_walk import ScopedWalker, parameter_type
+from .rewrite import call
 
-__all__ = ["Bfloat16UnsupportedError", "legalize_bfloat16"]
+__all__ = ["Bfloat16UnsupportedError", "bfloat16_type", "legalize_bfloat16"]
 
 _TARGETS = {
     "wgsl": "WGSL has no bfloat16 type (WGSL section 6.2)",
-    "slang": "the bfloat16 type of Slang needs an optional device extension",
 }
 _NAME = r"(?:bfloat16_t|bfloat16|bfloat)"
 _SCALAR = re.compile(_NAME)
@@ -62,7 +56,7 @@ def _from_name(name):
     return HALF.with_lanes(int(match.group(1) or match.group(2))) if match else None
 
 
-def _type_of(node):
+def bfloat16_type(node):
     """The bfloat16 value type a type node denotes, through references, as :func:`.half.half_of` gives it."""
     if isinstance(node, str):
         return _from_name(node)
@@ -71,11 +65,11 @@ def _type_of(node):
     ):
         return _from_name(node.name)
     if isinstance(node, A.VectorType):
-        element = _type_of(node.element_type)
+        element = bfloat16_type(node.element_type)
         if element is not None and str(node.size).isdigit():
             return element.with_lanes(int(node.size))
     if isinstance(node, A.ReferenceType):
-        return _type_of(node.referenced_type)
+        return bfloat16_type(node.referenced_type)
     return None
 
 
@@ -95,7 +89,7 @@ def _nothing(*_arguments, **_options):
 class _Legalizer(HalfLegalizer):
     """:class:`HalfLegalizer` for bfloat16. A real ``half`` operand makes a binary32 operation."""
 
-    type_of = staticmethod(_type_of)
+    type_of = staticmethod(bfloat16_type)
     type_from_name = staticmethod(_from_name)
     round_value = staticmethod(_rounded)
     FROM_BITS = re.compile(rf"(?:as_type|bitcast)<{_NAME}>")
@@ -120,7 +114,7 @@ class _Legalizer(HalfLegalizer):
 
     @staticmethod
     def widen(node):
-        return widened_half(node, _type_of, _nothing)
+        return widened_half(node, bfloat16_type, _nothing)
 
     def refuse(self, what, reason_code, node=None):
         raise Bfloat16UnsupportedError(
@@ -151,21 +145,13 @@ def legalize_bfloat16(program, source, target) -> bool:
     legalizer = _Legalizer(program, str(source or ""), target)
     if not _mentions(program, legalizer):
         return True
-    if target == "slang":
-        _refuse_members_in_memory(program, legalizer)
     legalizer.run()
     for node in program.walk():
         node.annotations.pop("cgl_half", None)
-    if target == "slang":
-        storage = _Storage(program, legalizer)
-        storage.run_program()
-        legalizer.required = storage.required - legalizer.required
-        legalizer.inject()
-    word = "uint16_t" if target == "slang" else "float"
     for node in program.walk():
         for name, value in list(vars(node).items()):
             if name != "parent" and isinstance(value, A.TypeNode):
-                setattr(node, name, _spelled(value, word))
+                setattr(node, name, _spelled(value, "float"))
     return True
 
 
@@ -179,7 +165,7 @@ def _mentions(program, legalizer):
 
 def _named_in(node):
     return isinstance(node, A.TypeNode) and any(
-        _type_of(part) is not None
+        bfloat16_type(part) is not None
         for part in node.walk()
         if isinstance(part, A.TypeNode)
     )
@@ -187,7 +173,7 @@ def _named_in(node):
 
 def _spelled(node, word):
     """``node`` with each bfloat16 type in it replaced by ``word`` (or its vector)."""
-    value = _type_of(node) if not isinstance(node, A.ReferenceType) else None
+    value = bfloat16_type(node) if not isinstance(node, A.ReferenceType) else None
     if value is not None:
         scalar = A.PrimitiveType(word)
         return scalar if value.lanes == 1 else A.VectorType(scalar, value.lanes)
@@ -201,172 +187,3 @@ def _spelled(node, word):
             _spelled(a, word) if isinstance(a, A.TypeNode) else a for a in arguments
         ]
     return node
-
-
-# Slang memory -------------------------------------------------------------------------------------------------
-def _refuse_members_in_memory(program, legalizer):
-    """Refuse bfloat16 members of structures that buffers or constant memory hold."""
-    structs = {node.name: node for node in iter_structs(program)}
-    pending = [
-        element_type_node(getattr(node, field, None))
-        or getattr(getattr(node, field, None), "referenced_type", None)
-        for node in program.walk()
-        for field in _FIELDS
-        if getattr(node, field, None) is not None
-        and legalizer.widen(getattr(node, field)) is None
-    ]
-    pending += [
-        member.member_type
-        for block in getattr(program, "cbuffers", None) or []
-        for member in getattr(block, "members", None) or []
-    ]
-    seen = set()
-    while pending:
-        node = pending.pop()
-        while isinstance(node, A.ArrayType):
-            node = node.element_type
-        name = str(getattr(node, "name", None))
-        if name in seen or name not in structs:
-            continue
-        seen.add(name)
-        for member in structs[name].members or []:
-            if _named_in(member.member_type):
-                legalizer.refuse(
-                    f"the bfloat16 member '{member.name}' of '{name}' in a buffer",
-                    "member-storage",
-                    member,
-                )
-            pending.append(member.member_type)
-
-
-def _is_written(parameter):
-    return bool(set(getattr(parameter, "qualifiers", None) or []) & {"out", "inout"})
-
-
-class _Storage(ScopedWalker):
-    """Converts between the ``float`` of a bfloat16 value and its 16-bit encoding where the program meets memory.
-
-    It runs once every declaration outside memory is a ``float``, so an expression still declared bfloat16 is an
-    element of memory.
-    """
-
-    def __init__(self, program, legalizer):
-        super().__init__(program)
-        self.legalizer = legalizer
-        self.required = set()
-        # The calls that write elements through ``out`` or ``inout`` parameters, and the statements they become.
-        self.writers = {}
-        self.statements = {}
-
-    def run_program(self):
-        super().run_program()
-        for node in self.writers.values():
-            self.legalizer.refuse(
-                "a bfloat16 element written by a call used as a value",
-                "element-argument",
-                node,
-            )
-
-    def _walk(self, node):
-        super()._walk(node)
-        if isinstance(node, A.VariableNode) and self._is_element(node.initial_value):
-            set_child(node, "initial_value", None, self._read(node.initial_value))
-
-    def visit(self, node):
-        if isinstance(node, A.ExpressionStatementNode):
-            writer = self.writers.pop(id(node.expression), None)
-            if writer is not None:
-                self.statements[id(node)] = self._with_copies(node)
-        kept = self._kept_operands(node)
-        for field, key in child_slot_list(node):
-            child = get_child(node, field, key)
-            if id(child) in self.statements:
-                set_child(node, field, key, self.statements.pop(id(child)))
-                continue
-            if any(child is other for other in kept) or not self._is_element(child):
-                continue
-            set_child(node, field, key, self._read(child))
-        if isinstance(node, A.AssignmentNode) and self._is_element(node.target):
-            set_child(node, "value", None, self._encoded(node.value))
-        elif isinstance(node, A.FunctionCallNode) and call_name(node) == "buffer_store":
-            element = _type_of(self._buffer_element(node.arguments[0]))
-            if element is not None:
-                node.arguments[2] = self._encoded(node.arguments[2])
-                node.args = node.arguments
-
-    def _kept_operands(self, node):
-        """The children of ``node`` that name an element rather than read it."""
-        if isinstance(node, A.AssignmentNode):
-            return [node.target]
-        if isinstance(node, A.UnaryOpNode) and node.op == "&":
-            return [node.operand]
-        if isinstance(node, A.FunctionCallNode):
-            callees = self.legalizer.functions.get(call_name(node)) or []
-            parameters = callees[0].parameters or [] if len(callees) == 1 else []
-            pairs = list(zip(node.arguments or [], parameters))
-            written = [a for a, p in pairs if _is_written(p) and self._is_element(a)]
-            if written:
-                self.writers[id(node)] = node
-            return written + [
-                argument
-                for argument, parameter in pairs
-                if isinstance(parameter_type(parameter), A.ReferenceType)
-            ]
-        return []
-
-    def _with_copies(self, statement):
-        """A block that calls with a ``float`` copy of each element the call writes, and writes the copies back."""
-        node = statement.expression
-        copies, writes = [], []
-        parameters = self.legalizer.functions[call_name(node)][0].parameters
-        for index, parameter in enumerate(parameters):
-            element = node.arguments[index]
-            if not _is_written(parameter) or not self._is_element(element):
-                continue
-            if not is_pure(element):
-                self.legalizer.refuse(
-                    "a bfloat16 argument with side effects", "impure-lvalue", node
-                )
-            name = f"cgl_bfloat_copy{index}"
-            copies.append(
-                A.VariableNode(
-                    name, A.PrimitiveType("float"), self._read(clone(element))
-                )
-            )
-            copy = A.IdentifierNode(name)
-            writes.append(
-                A.ExpressionStatementNode(
-                    A.AssignmentNode(element, self._encoded(copy))
-                )
-            )
-            node.arguments[index] = clone(copy)
-        node.args = node.arguments
-        return A.BlockNode([*copies, statement, *writes])
-
-    def _is_element(self, node):
-        if isinstance(node, A.FunctionCallNode):
-            element = (
-                self._buffer_element(node.arguments[0])
-                if call_name(node) == "buffer_load" and node.arguments
-                else None
-            )
-        elif isinstance(node, A.UnaryOpNode) and node.op == "*":
-            element = element_type_node(self.scope.node_type(node.operand))
-        else:
-            element = self.scope.node_type(node)
-        value = _type_of(element)
-        if value is not None and value.lanes > 1:
-            self.legalizer.refuse("a bfloat16 vector in memory", "vector-storage", node)
-        return value is not None
-
-    def _buffer_element(self, buffer):
-        declared = self.scope.node_type(buffer)
-        return element_type_node(declared) if declared is not None else None
-
-    def _read(self, node):
-        self.required.add(("cgl_bfloat_from_bits", 1))
-        return call("cgl_bfloat_from_bits", [call("uint", [node])])
-
-    def _encoded(self, value):
-        self.required.add(("cgl_bfloat_to_bits", 1))
-        return call("uint16_t", [call("cgl_bfloat_to_bits", [value])])

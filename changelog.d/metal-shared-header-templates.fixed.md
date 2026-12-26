@@ -1,0 +1,3 @@
+- Metal kernels that include a shared header translate when an unused function of the header calls a template that no kernel uses, when a template of the header has the name of a library function it calls, when template arguments are deduced from both `long` and `int64_t`, and when an instantiation is named from the global scope (`::lib::kernel<float>`).
+- HLSL output accepts a compound assignment to a `bfloat` element whose index is read from a buffer.
+- Metal templates take an enumerator with a short name (`Init<Mode::MAX, T>`), and a call with one argument chooses `f(T)` over `f(T, Args...)`, on every target.

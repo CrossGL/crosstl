@@ -4276,7 +4276,7 @@ def test_codegen_pointer_return_buffer_selector_reparses_from_compiler_fixture()
     """
     crossgl = convert(code)
 
-    assert "RWStructuredBuffer<float> cgl_select_compute_values" in crossgl
+    assert "device float* cgl_select_compute_values(" in crossgl
     assert "return values_0;" in crossgl
     assert "return values_1;" in crossgl
     assert "/* Unhandled expression: ReturnNode */" not in crossgl
@@ -4318,7 +4318,7 @@ def test_codegen_struct_pointer_return_buffer_selector_reparses_from_compiler_fi
     """
     crossgl = convert(code)
 
-    assert "RWStructuredBuffer<Particle> cgl_select_compute_particles" in crossgl
+    assert "device Particle* cgl_select_compute_particles(" in crossgl
     assert "return particles_0;" in crossgl
     assert "return particles_1;" in crossgl
     assert "/* Unhandled expression: ReturnNode */" not in crossgl
@@ -6385,7 +6385,7 @@ def test_codegen_argument_buffer_array_of_device_pointers_from_apple_sample():
     crossgl = convert(code)
 
     assert "texture2D[AAPLNumTextureArguments] exampleTextures" in crossgl
-    assert "device float*[AAPLNumBufferArguments] exampleBuffers" in crossgl
+    assert "device float* exampleBuffers[AAPLNumBufferArguments]" in crossgl
     assert "@id(AAPLArgumentBufferIDExampleBuffers)" in crossgl
     assert "uint[AAPLNumBufferArguments] exampleConstants" in crossgl
     assert "devicefloat" not in crossgl
@@ -11042,21 +11042,54 @@ def test_metal_compound_operator_updates_a_copy_and_stores_it(tmp_path):
 @pytest.mark.parametrize(
     "operator_body, kernel_body",
     [
-        # Storage that is not thread memory keeps the source assignment.
-        (
-            "a.value += b.value; return a;",
-            "device Box_float* boxes = (device Box_float*)out; boxes[0] += b;",
-        ),
         # A body that returns another value has no value form.
         ("a.value += b.value; return b;", "Box_float a; a.value = 1.0f; a += b;"),
-        # Neither does a body that returns early.
+        # A target evaluated twice would advance the index twice.
         (
-            "if (b.value > 0.0f) { return a; } a.value += b.value; return a;",
-            "Box_float a; a.value = 1.0f; a += b;",
+            "a.value += b.value; return a;",
+            "Box_float a[2]; uint i = 0; a[i++] += b;",
         ),
     ],
 )
-def test_metal_compound_operator_keeps_unproven_shapes(operator_body, kernel_body):
+def test_metal_compound_operator_refuses_unproven_shapes(operator_body, kernel_body):
+    source = f"""
+    template <typename T>
+    struct Box {{ T value; }};
+
+    template <typename T>
+    constexpr thread Box<T>& operator+=(thread Box<T>& a, Box<T> b) {{
+      {operator_body}
+    }}
+
+    kernel void add_boxes(device float* out [[buffer(0)]]) {{
+      Box<float> b;
+      b.value = 2.0f;
+      {kernel_body}
+      out[1] = b.value;
+    }}
+    """
+    with pytest.raises(MetalSourceOverloadResolutionError, match="no built-in"):
+        convert_without_preprocessing(MetalPreprocessor().preprocess(source))
+
+
+@pytest.mark.parametrize(
+    "operator_body, kernel_body, expected",
+    [
+        (
+            "a.value += b.value; return a;",
+            "device Box_float* boxes = (device Box_float*)out; boxes[0] += b;",
+            "boxes[0] = {helper}(boxes[0], b);",
+        ),
+        (
+            "if (b.value > 0.0f) { return a; } a.value += b.value; return a;",
+            "Box_float a; a.value = 1.0f; a += b;",
+            "a = {helper}(a, b);",
+        ),
+    ],
+)
+def test_metal_compound_operator_updates_the_whole_object(
+    operator_body, kernel_body, expected
+):
     source = f"""
     template <typename T>
     struct Box {{ T value; }};
@@ -11076,10 +11109,8 @@ def test_metal_compound_operator_keeps_unproven_shapes(operator_body, kernel_bod
     crossgl = normalize(
         convert_without_preprocessing(MetalPreprocessor().preprocess(source))
     )
-    assert "+= b;" in crossgl
-    assert "crosstl_metal_operator_add_assign__Box_float__Box_float(a, b)" not in (
-        crossgl
-    )
+    helper = "crosstl_metal_operator_add_assign__Box_float__Box_float"
+    assert expected.replace("{helper}", helper) in crossgl
 
 
 def test_codegen_preserves_builtin_aggregate_pointer_arithmetic(tmp_path):

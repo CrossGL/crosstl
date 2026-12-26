@@ -32,7 +32,12 @@ from ..semantics.scoped_walk import ScopedWalker
 from .ast_walk import walk_ast_values
 from .precise_evaluation import function_evaluates_precisely
 
-__all__ = ["lower_rust_precise_arithmetic", "rust_precise_function"]
+__all__ = [
+    "PreciseArithmetic",
+    "lower_precise_arithmetic",
+    "lower_rust_precise_arithmetic",
+    "rust_precise_function",
+]
 
 # The operators, with the name and the SPIR-V instruction of the function each becomes.
 _OPERATIONS = {
@@ -42,7 +47,7 @@ _OPERATIONS = {
     "/": ("div", "OpFDiv"),
 }
 _ARITHMETIC = frozenset({*_OPERATIONS, "%"})
-_SCALARS = {32: ("float", "f32"), 64: ("double", "f64")}
+_SCALARS = {32: ("float", "f32"), 64: ("double", "f64"), 16: ("half", "f16")}
 _ANNOTATION = "rust_precise_instruction"
 _FIRST = "rust_precise_first_function"
 
@@ -55,11 +60,18 @@ def _type_node(value):
 def _constructor(value):
     if value.lanes == 1:
         return _SCALARS[value.bits][0]
-    return f"{'d' if value.bits == 64 else ''}vec{value.lanes}"
+    prefix = {16: "f16", 32: "", 64: "d"}[value.bits]
+    return f"{prefix}vec{value.lanes}"
 
 
-class _PreciseArithmetic(ScopedWalker):
-    """Rewrites the operators of one precisely evaluated function after another."""
+class PreciseArithmetic(ScopedWalker):
+    """Rewrites the operators of one precisely evaluated function after another.
+
+    ``SCALARS`` holds the floating types it writes. A target with another way to keep an operation as written
+    subclasses it and overrides :meth:`body` and :meth:`annotations`.
+    """
+
+    SCALARS = (32, 64)
 
     def __init__(self, program):
         super().__init__(program)
@@ -118,7 +130,7 @@ class _PreciseArithmetic(ScopedWalker):
         if not any(value.kind == "f" for value in types):
             return None
         bits = max(value.bits for value in types if value.kind == "f")
-        if bits not in _SCALARS or operator not in _OPERATIONS:
+        if bits not in self.SCALARS or operator not in _OPERATIONS:
             self.complete = False
             return None
         result = HubType("f", bits, max(value.lanes for value in types))
@@ -148,14 +160,22 @@ class _PreciseArithmetic(ScopedWalker):
                 A.ParameterNode(parameter, _type_node(value))
                 for parameter in ("left", "right")
             ]
-            result = A.BinaryOpNode(
-                A.IdentifierNode("left"), operator, A.IdentifierNode("right")
+            function = A.FunctionNode(
+                name, _type_node(value), parameters, self.body(operator, value)
             )
-            body = A.BlockNode([A.ReturnNode(result)])
-            function = A.FunctionNode(name, _type_node(value), parameters, body)
-            function.annotations = {_ANNOTATION: instruction}
+            function.annotations = self.annotations(instruction)
             self.functions[name] = function
         return self.functions[name]
+
+    def body(self, operator, value):
+        """The statements of the function that computes ``left operator right``."""
+        result = A.BinaryOpNode(
+            A.IdentifierNode("left"), operator, A.IdentifierNode("right")
+        )
+        return A.BlockNode([A.ReturnNode(result)])
+
+    def annotations(self, instruction):
+        return {_ANNOTATION: instruction}
 
 
 def _drop_marks(function):
@@ -174,20 +194,26 @@ def _drop_marks(function):
                 )
 
 
-def lower_rust_precise_arithmetic(program):
-    """``program``, or a copy whose precisely evaluated functions call the decorated instructions."""
+def lower_precise_arithmetic(program, walker_type):
+    """``program``, or a copy whose precisely evaluated functions call those of ``walker_type``, and these functions."""
     functions = [
         node for node in walk_ast_values(program) if isinstance(node, A.FunctionNode)
     ]
     if not any(function_evaluates_precisely(function) for function in functions):
-        return program
+        return program, []
     program = copy.deepcopy(program)
-    walker = _PreciseArithmetic(program)
+    walker = walker_type(program)
     walker.run_program()
     functions = list(walker.functions.values())
+    program.functions[0:0] = functions
+    return program, functions
+
+
+def lower_rust_precise_arithmetic(program):
+    """``program``, or a copy whose precisely evaluated functions call the decorated instructions."""
+    program, functions = lower_precise_arithmetic(program, PreciseArithmetic)
     if functions:
         functions[0].annotations[_FIRST] = True
-        program.functions[0:0] = functions
     return program
 
 

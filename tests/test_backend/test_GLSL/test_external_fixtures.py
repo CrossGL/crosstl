@@ -2250,10 +2250,10 @@ def test_codegen_glslang_long_vector_template_declarations_fixture():
 
     crossgl = generate_crossgl(fixture.code, fixture.shader_type)
 
-    assert "vector<float, 2> v2 = vector<float, 2>(1.0, 2.0);" in crossgl
-    assert "vector<float, 3> v3 = vector<float, 3>(1.0, 2.0, 3.0);" in crossgl
-    assert "vector<float, 4> v4 = vector<float, 4>(1.0, 2.0, 3.0, 4.0);" in crossgl
-    assert "v4 = (v4 + vector<float, 4>(0.0));" in crossgl
+    assert "vector<float,2> v2 = vector<float,2>(1.0, 2.0);" in crossgl
+    assert "vector<float,3> v3 = vector<float,3>(1.0, 2.0, 3.0);" in crossgl
+    assert "vector<float,4> v4 = vector<float,4>(1.0, 2.0, 3.0, 4.0);" in crossgl
+    assert "v4 = (v4 + vector<float,4>(0.0));" in crossgl
     parse_crossgl(crossgl)
 
 
@@ -2291,9 +2291,8 @@ def test_codegen_glslang_coopmat_expression_template_declarations_fixture():
 
     crossgl = generate_crossgl(fixture.code, fixture.shader_type)
 
-    assert "fcoopmatNV<32, gl_ScopeSubgroup, Z, 8> mD =" in crossgl
-    assert "fcoopmatNV<32, gl_ScopeSubgroup, 16, ( 2> 1 ? 8 : 4 )> m =" in crossgl
-    assert "fcoopmatNV<32, gl_ScopeSubgroup, 16, ( 2> 1 ? 8 : 4 )>(0.0)" in crossgl
+    assert crossgl.count("CooperativeMatrix<float,16,8,subgroup> m") == 2
+    assert "CooperativeMatrix<float16_t,8,8,subgroup> p1;" in crossgl
 
 
 def test_parse_glslang_patch_contextual_identifier_fixture():

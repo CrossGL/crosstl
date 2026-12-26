@@ -23,9 +23,14 @@ and GL_EXT_fragment_shading_rate variables from GLSL 4.50.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 
-from .glsl_es_extensions import NOPERSPECTIVE_EXTENSION
+from .glsl_es_extensions import (
+    CLIP_CULL_EXTENSION,
+    NOPERSPECTIVE_EXTENSION,
+    WEBGL_CLIP_CULL_EXTENSION,
+)
 from .glsl_version_requirements import GLSLRequirement
 
 __all__ = [
@@ -42,6 +47,7 @@ _ES_GPU_SHADER5 = ("GL_EXT_gpu_shader5", "GL_OES_gpu_shader5")
 _SAMPLE_SHADING = ("GL_ARB_sample_shading",)
 _ES_SAMPLE_VARIABLES = ("GL_OES_sample_variables",)
 _ES_GEOMETRY = ("GL_EXT_geometry_shader", "GL_OES_geometry_shader")
+_ES_DISTANCES = (CLIP_CULL_EXTENSION, WEBGL_CLIP_CULL_EXTENSION)
 _ANY_STAGE = "*"
 
 
@@ -74,18 +80,20 @@ _BUILTIN_VARIABLES = {
         "vertex": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
         "tessellation_evaluation": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
     },
+    # GLSL ES has the variable through GL_OES_viewport_array, which needs GLSL ES 3.20 and which the output enables
+    # where it uses the variable (:mod:`.glsl_es_extensions`).
     "gl_ViewportIndex": {
-        "fragment": (430, None, (), ("GL_OES_viewport_array",)),
-        "geometry": (410, None, ("GL_ARB_viewport_array",), ("GL_OES_viewport_array",)),
+        "fragment": (430, 320),
+        "geometry": (410, 320, ("GL_ARB_viewport_array",)),
         "vertex": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
         "tessellation_evaluation": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
     },
     "gl_HelperInvocation": {"fragment": (450, 310)},
     # GL_NV_conservative_raster_underestimation is a desktop extension; glslang declares its variable from 4.30.
     "gl_FragFullyCoveredNV": {"fragment": (430, None)},
-    # GLSL ES declares the distances only through GL_EXT_clip_cull_distance.
-    "gl_ClipDistance": {_ANY_STAGE: (130, None, (), ("GL_EXT_clip_cull_distance",))},
-    "gl_CullDistance": {_ANY_STAGE: (450, None, (), ("GL_EXT_clip_cull_distance",))},
+    # GLSL ES declares the distances only through GL_EXT_clip_cull_distance, and WebGL through its own extension.
+    "gl_ClipDistance": {_ANY_STAGE: (130, None, (), _ES_DISTANCES)},
+    "gl_CullDistance": {_ANY_STAGE: (450, None, (), _ES_DISTANCES)},
     "gl_InvocationID": {"geometry": (400, 320, _GPU_SHADER5, _ES_GEOMETRY)},
     "gl_BaseVertexARB": {_ANY_STAGE: (440, None)},
     "gl_BaseInstanceARB": {_ANY_STAGE: (440, None)},
@@ -103,6 +111,15 @@ _VARIABLE_USE = re.compile(
 )
 
 
+# What a program can do about a variable its profile lacks.
+_NOTES = {
+    "gl_BaseVertex": (
+        " (HLSL's SV_VertexID reads it, unless the source option zero_base_vertex declares that every draw has a "
+        "base vertex of zero)"
+    ),
+}
+
+
 def _variable_requirement(name, stage):
     """The requirement of built-in variable ``name`` in ``stage`` (the highest of its stages when unknown)."""
     stages = _BUILTIN_VARIABLES[name]
@@ -113,7 +130,12 @@ def _variable_requirement(name, stage):
         entry = max(stages.values(), key=lambda item: item[0] or 0)
     if entry is None:
         return None
-    return _variable(name, *entry)
+    requirement = _variable(name, *entry)
+    if name in _NOTES and requirement.es is None:
+        return dataclasses.replace(
+            requirement, feature=requirement.feature + _NOTES[name]
+        )
+    return requirement
 
 
 _QUALIFIER_REQUIREMENTS = {
@@ -216,6 +238,18 @@ _PER_VERTEX_REDECLARATION = re.compile(
     r"^(?:layout\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*)?(?:[a-z]+\s+)*(?:in|out)\s+gl_PerVertex\b"
 )
 
+# A block of stage inputs or outputs: a baseline construct on desktop.
+STAGE_BLOCK = GLSLRequirement(
+    "a stage interface block",
+    150,
+    320,
+    (),
+    ("GL_EXT_shader_io_blocks", "GL_OES_shader_io_blocks"),
+)
+_STAGE_BLOCK = re.compile(
+    r"^(?:layout\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*)?(?:[a-z]+\s+)*(?:in|out)\s+[A-Za-z_]\w*\s*(?:\{|$)"
+)
+
 
 def sampler_array_names(body):
     """The names of the sampler arrays a rendered program declares."""
@@ -293,4 +327,6 @@ def interface_line_requirements(
         requirements.append(DYNAMIC_BLOCK_INDEX)
     if _PER_VERTEX_REDECLARATION.match(stripped):
         requirements.append(PER_VERTEX_REDECLARATION)
+    elif _STAGE_BLOCK.match(stripped):
+        requirements.append(STAGE_BLOCK)
     return requirements

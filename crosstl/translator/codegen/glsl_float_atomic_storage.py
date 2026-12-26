@@ -1,4 +1,10 @@
-"""Keep logical float values distinct from integer-backed atomic storage."""
+"""Keep logical float values distinct from integer-backed atomic storage.
+
+GLSL has no atomic function on a float (GLSL 4.60 section 8.11). A buffer or shared variable that a program changes so
+holds the bits as ``uint``, and as ``uint64_t`` for ``double`` (ARB_gpu_shader_int64 converts them, and
+NV_shader_atomic_int64 compares and exchanges them). Sums, minima and maxima exchange the word until no other
+invocation has changed it.
+"""
 
 from contextlib import contextmanager
 
@@ -45,13 +51,35 @@ class FloatAtomicStorage:
         "atomicCompareExchangeWeak": 3,
         "atomicCompSwap": 3,
     }
-    WORD_TYPES = {"float": "uint", "vec2": "uvec2", "vec3": "uvec3", "vec4": "uvec4"}
+    FLOAT_WORDS = {"float": "uint", "vec2": "uvec2", "vec3": "uvec3", "vec4": "uvec4"}
+    DOUBLE_WORDS = {
+        "double": "uint64_t",
+        "dvec2": "u64vec2",
+        "dvec3": "u64vec3",
+        "dvec4": "u64vec4",
+    }
 
-    def __init__(self, generator, *, discover=False, roots=()):
+    def __init__(self, generator, *, discover=False, roots=(), doubles=False):
         self.generator = generator
         self.discover = discover
+        # Whether an atomic changes a double. Without one, the doubles beside atomic floats stay as they are.
+        self.doubles = doubles
         self.initial_roots = frozenset(roots)
         self.restart()
+
+    @property
+    def WORD_TYPES(self):
+        return (
+            {**self.FLOAT_WORDS, **self.DOUBLE_WORDS}
+            if self.doubles
+            else self.FLOAT_WORDS
+        )
+
+    def conversions(self, kind):
+        """The functions from ``kind`` to its bits and back, the type of the bits of a scalar, and their zero."""
+        if kind in self.DOUBLE_WORDS:
+            return "doubleBitsToUint64", "uint64BitsToDouble", "uint64_t", "0ul"
+        return "floatBitsToUint", "uintBitsToFloat", "uint", "0u"
 
     def restart(self):
         """Forget what an earlier rendering of the program declared and emitted.
@@ -150,7 +178,8 @@ class FloatAtomicStorage:
         g = self.generator
         logical = g.map_type(logical)
         if logical in self.WORD_TYPES:
-            function = "floatBitsToUint" if encoding else "uintBitsToFloat"
+            encode, decode, _, _ = self.conversions(logical)
+            function = encode if encoding else decode
             return f"{function}({expression})"
         base, suffix = split_array_type_suffix(logical)
         if suffix:
@@ -199,7 +228,11 @@ class FloatAtomicStorage:
             name in g.local_variable_types
             and alias not in g.glsl_hoisted_shared_alias_names
             and not g.is_structured_buffer_type(g.local_variable_types[name])
-            and "*" not in g.type_name_string(g.local_variable_types[name])
+            and "*" not in (
+                declared := g.type_name_string(g.local_variable_types[name])
+            )
+            # Only a buffer has no extent.
+            and not declared.endswith("[]")
         ):
             return None
         binding = g.glsl_workgroup_pointer_binding(
@@ -275,8 +308,12 @@ class FloatAtomicStorage:
 
     def atomic(self, operation, args):
         g = self.generator
-        if not args or g.map_type(g.expression_result_type(args[0])) != "float":
+        if not args:
             return None
+        kind = g.map_type(g.expression_result_type(args[0]))
+        if kind not in {"float", "double"}:
+            return None
+        wide = kind == "double"
         if g.glsl_half_width(g.glsl_source_expression_type(args[0])) is not None:
             raise OpenGLFloatAtomicStorageError("float-atomic-payload-width", args[0])
         if operation not in self.OPERATIONS:
@@ -285,7 +322,7 @@ class FloatAtomicStorage:
             )
         if len(args) != self.OPERATIONS[operation]:
             raise OpenGLFloatAtomicStorageError("atomic-argument-count", args[0])
-        word_storage = glsl_word_view_float_atomic_storage(g, args[0])
+        word_storage = None if wide else glsl_word_view_float_atomic_storage(g, args[0])
         if word_storage is not None:
             # The backing words are already uint storage; no plan is needed.
             g.validate_glsl_buffer_block_atomic_value_arguments(
@@ -293,8 +330,7 @@ class FloatAtomicStorage:
             )
             return self.helper_call(operation, word_storage, args[1:])
         for builtin in (
-            "floatBitsToUint",
-            "uintBitsToFloat",
+            *self.conversions(kind)[:2],
             "atomicOr",
             "atomicExchange",
             "atomicCompSwap",
@@ -303,9 +339,11 @@ class FloatAtomicStorage:
                 raise OpenGLFloatAtomicStorageError("target-builtin-shadowed", args[0])
         g.validate_glsl_storage_pointer_mutation_target(args[0])
         g.validate_glsl_buffer_block_member_access(args[0], "read_write")
-        g.validate_glsl_buffer_block_atomic_value_arguments(
-            operation, args, args[0], "float"
-        )
+        if not wide:
+            # A double takes a float too, which it holds exactly.
+            g.validate_glsl_buffer_block_atomic_value_arguments(
+                operation, args, args[0], kind
+            )
         with self.raw(args[0]):
             storage = g.glsl_expected_compare_storage(args[0])
         root = self.root(args[0])
@@ -315,7 +353,7 @@ class FloatAtomicStorage:
             )
         if operation == "atomicCompareExchangeWeak":
             if (
-                g.map_type(g.expression_result_type(args[1])) != "float"
+                g.map_type(g.expression_result_type(args[1])) != kind
                 or not g.glsl_reference_argument_is_lvalue(args[1])
                 or self.root(args[1]) in self.roots | {root}
             ):
@@ -324,6 +362,7 @@ class FloatAtomicStorage:
                 )
         if self.discover:
             self.roots.add(root)
+            self.doubles = self.doubles or wide
             # Traverse values too: nested atomic expressions can select another allocation.
             values = [g.generate_expression(value) for value in args[1:]]
             return f"crossgl_pending_float_atomic({', '.join(storage['arguments'] + values)})"
@@ -331,7 +370,9 @@ class FloatAtomicStorage:
             raise OpenGLFloatAtomicStorageError(
                 "storage-plan-changed-between-passes", args[0]
             )
-        return self.helper_call(operation, storage, args[1:])
+        if wide:
+            g.require_glsl_int64_atomics()
+        return self.helper_call(operation, storage, args[1:], kind)
 
     def helper_call(self, operation, storage, values, kind="float"):
         g = self.generator
@@ -384,8 +425,10 @@ class FloatAtomicStorage:
                 return g.generate_assignment(node, statement_context=statement_context)
         if operator != "=":
             right_type = g.glsl_value_type_info(g.glsl_source_expression_type(right))
+            # A double holds the value of every narrower float.
             if (
                 right_type
+                and kind not in self.DOUBLE_WORDS
                 and right_type["family"] == "float"
                 and right_type["bits"] != 32
             ):
@@ -410,6 +453,7 @@ class FloatAtomicStorage:
         for key, helper in self.helpers.items():
             operation = helper["operation"]
             kind = helper["kind"]
+            encode, decode, word, zero = self.conversions(kind)
             roles = [
                 "expected",
                 "desired",
@@ -430,7 +474,7 @@ class FloatAtomicStorage:
             compare = operation == "atomicCompareExchangeWeak"
             if operation in {"atomicCompSwap", "atomicCompareExchangeWeak"}:
                 parameters.append(
-                    f"{'inout ' if compare else ''}float {names['expected']}"
+                    f"{'inout ' if compare else ''}{kind} {names['expected']}"
                 )
             if operation != "atomicLoad" and not operation.startswith(("pre", "post")):
                 parameters.append(f"{kind} {names['desired']}")
@@ -443,41 +487,41 @@ class FloatAtomicStorage:
                 "bool" if compare else "void" if operation == "atomicStore" else kind
             )
             if operation == "atomicLoad":
-                body = f"return uintBitsToFloat(atomicOr({target}, 0u));"
+                body = f"return {decode}(atomicOr({target}, {zero}));"
             elif operation in {"atomicStore", "atomicExchange"}:
-                exchange = f"atomicExchange({target}, floatBitsToUint({desired}))"
+                exchange = f"atomicExchange({target}, {encode}({desired}))"
                 body = (
                     f"{exchange};"
                     if operation == "atomicStore"
-                    else f"return uintBitsToFloat({exchange});"
+                    else f"return {decode}({exchange});"
                 )
             elif operation in {"atomicCompSwap", "atomicCompareExchangeWeak"}:
-                body = f"uint {observed} = atomicCompSwap({target}, floatBitsToUint({expected}), floatBitsToUint({desired}));\n"
+                body = f"{word} {observed} = atomicCompSwap({target}, {encode}({expected}), {encode}({desired}));\n"
                 if compare:
                     matched = names["matched"]
-                    body += f"    bool {matched} = {observed} == floatBitsToUint({expected});\n    if (!{matched}) {expected} = uintBitsToFloat({observed});\n    return {matched};"
+                    body += f"    bool {matched} = {observed} == {encode}({expected});\n    if (!{matched}) {expected} = {decode}({observed});\n    return {matched};"
                 else:
-                    body += f"    return uintBitsToFloat({observed});"
+                    body += f"    return {decode}({observed});"
             elif operation in {"atomicAdd", "atomicMin", "atomicMax"}:
                 compared = names["compared"]
-                stored = f"uintBitsToFloat({compared})"
+                stored = f"{decode}({compared})"
                 if operation == "atomicAdd":
                     stored = f"{stored} + {desired}"
                 else:
                     stored = f"{operation[-3:].lower()}({stored}, {desired})"
                 body = (
-                    f"uint {observed} = atomicOr({target}, 0u);\n    while (true) {{\n"
-                    f"        uint {compared} = {observed};\n"
-                    f"        {observed} = atomicCompSwap({target}, {compared}, floatBitsToUint({stored}));\n"
-                    f"        if ({observed} == {compared}) return uintBitsToFloat({observed});\n    }}"
+                    f"{word} {observed} = atomicOr({target}, {zero});\n    while (true) {{\n"
+                    f"        {word} {compared} = {observed};\n"
+                    f"        {observed} = atomicCompSwap({target}, {compared}, {encode}({stored}));\n"
+                    f"        if ({observed} == {compared}) return {decode}({observed});\n    }}"
                 )
             else:
                 result = names["result"]
                 if operation.startswith(("pre", "post")):
                     symbol = operation[-1]
-                    body = f"{kind} {observed} = uintBitsToFloat({target});\n    {kind} {result} = {observed} {symbol} {kind}(1.0);\n    {target} = floatBitsToUint({result});\n    return {observed if operation.startswith('post') else result};"
+                    body = f"{kind} {observed} = {decode}({target});\n    {kind} {result} = {observed} {symbol} {kind}(1.0);\n    {target} = {encode}({result});\n    return {observed if operation.startswith('post') else result};"
                 else:
-                    body = f"{kind} {result} = uintBitsToFloat({target}) {operation[0]} {desired};\n    {target} = floatBitsToUint({result});\n    return {result};"
+                    body = f"{kind} {result} = {decode}({target}) {operation[0]} {desired};\n    {target} = {encode}({result});\n    return {result};"
             code += f"{return_type} {helper['name']}({', '.join(parameters)}) {{\n    {body}\n}}\n\n"
         return code
 

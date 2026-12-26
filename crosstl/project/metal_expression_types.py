@@ -14,6 +14,7 @@ would silently convert the argument, so each rule names one exact result.
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import Any, Iterator, Mapping, NamedTuple
 
@@ -24,6 +25,7 @@ from crosstl.backend.Metal.operator_argument_types import (
     infer_unary_sign_type,
 )
 from crosstl.backend.Metal.scalar_literal_types import integer_literal_type
+from crosstl.backend.Metal.text_scanners import mask_comments_and_literals
 from crosstl.project.arithmetic_result_types import arithmetic_result_type
 from crosstl.project.metal_library_result_types import library_result_type
 
@@ -95,13 +97,18 @@ class MetalSourceTypes:
         self._constants: dict[str, str] | None = None
         self._defined: dict[str, bool] = {}
 
+    @functools.cached_property
+    def code(self) -> str:
+        """The source without its comments, where ``the naive floor(x / y), ...`` declares nothing."""
+        return mask_comments_and_literals(self.source)
+
     @property
     def constants(self) -> Mapping[str, str]:
         """The type of each constant at program scope that has one type in the whole source."""
         if self._constants is None:
             found: dict[str, str] = {}
             conflicting = set()
-            for match in _GLOBAL_CONSTANT_RE.finditer(self.source):
+            for match in _GLOBAL_CONSTANT_RE.finditer(self.code):
                 words = re.sub(
                     r"\b(?:static|constexpr|inline)\b", " ", match.group("type")
                 )
@@ -125,7 +132,7 @@ class MetalSourceTypes:
             known = bool(
                 re.search(
                     rf"[\w>&*]\s+{re.escape(function)}\s*\([^;{{}}]*\)\s*\{{",
-                    self.source,
+                    self.code,
                 )
             )
             self._defined[function] = known

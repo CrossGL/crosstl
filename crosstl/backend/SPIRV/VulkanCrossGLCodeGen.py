@@ -54,6 +54,7 @@ class VulkanToCrossGLConverter:
         "callabledataext": "callableDataEXT",
         "callabledatainext": "callableDataInEXT",
         "hitattributeext": "hitAttributeEXT",
+        "hitobjectattributeext": "hitObjectAttributeEXT",
         "raypayloadext": "rayPayloadEXT",
         "raypayloadinext": "rayPayloadInEXT",
     }
@@ -1317,7 +1318,7 @@ class VulkanToCrossGLConverter:
         return None
 
     def is_subpass_input_type(self, type_name):
-        return type_name in {"subpassInput", "subpassInputMS"}
+        return str(type_name).lstrip("iu") in {"subpassInput", "subpassInputMS"}
 
     def is_storage_image_type(self, type_name):
         return isinstance(type_name, str) and type_name.startswith(

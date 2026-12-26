@@ -15,8 +15,7 @@ class HipVariableDeclarationMixin:
         attributes = []
         var_type = self.parse_variable_declaration_type(qualifiers, attributes)
         self.skip_newlines()
-        name = self.consume_variable_declarator_name()
-        var_type += self.parse_array_suffix()
+        var_type, name = self.parse_named_declarator(var_type)
         attributes.extend(self.skip_declarator_attribute_suffixes())
         self.skip_newlines()
 
@@ -156,8 +155,7 @@ class HipVariableDeclarationMixin:
                 ),
             )
 
-        name = "" if self.match("COLON") else self.consume_variable_declarator_name()
-        var_type += self.parse_array_suffix()
+        var_type, name = self.parse_named_declarator(var_type)
         attributes.extend(self.skip_declarator_attribute_suffixes())
         self.skip_newlines()
         bitfield_width = self.parse_bitfield_width()
@@ -180,6 +178,21 @@ class HipVariableDeclarationMixin:
         if bitfield_width is not None:
             declaration.bitfield_width = bitfield_width
         return declaration
+
+    def parse_named_declarator(self, var_type):
+        """Read ``name[N]``, ``(*name)[N]`` or ``(&name)[N]``: the declared type and the name."""
+        if self.match("COLON"):
+            return var_type + self.parse_array_suffix(), ""
+        if self.match("LPAREN") and self.is_array_pointer_declarator_at_pos(self.pos):
+            is_reference = self.peek().type == "AMPERSAND"
+            self.advance()
+            self.advance()
+            name = self.consume_variable_declarator_name()
+            self.consume("RPAREN")
+            marker = " & " if is_reference else " (*)"
+            return var_type + marker + self.parse_array_suffix(), name
+        name = self.consume_variable_declarator_name()
+        return var_type + self.parse_array_suffix(), name
 
     def parse_bitfield_width(self):
         self.skip_newlines()

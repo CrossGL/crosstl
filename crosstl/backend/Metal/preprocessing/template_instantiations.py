@@ -147,8 +147,8 @@ class MetalTemplateInstantiationMixin:
                 function_name, arguments = template_id_candidate
                 instantiations.append(
                     _MLXKernelInstantiation(
-                        host_name=host_name or function_name.split("::")[-1],
-                        function_name=function_name.split("::")[-1],
+                        host_name=host_name or function_name.split("::")[-1].strip(),
+                        function_name=function_name.split("::")[-1].strip(),
                         template_arguments=arguments,
                         span=(start, declaration_end),
                     )
@@ -189,7 +189,7 @@ class MetalTemplateInstantiationMixin:
             if declaration_end == -1:
                 continue
             host_name = self._evaluate_metal_string_expression(match.group("host"))
-            function_name = match.group("function").split("::")[-1]
+            function_name = match.group("function").split("::")[-1].strip()
             template_arguments = self._split_top_level_commas(code[args_start:args_end])
             if not host_name or not template_arguments:
                 continue
@@ -636,7 +636,7 @@ class MetalTemplateInstantiationMixin:
         if not substitutions:
             return ""
         materialized = self._replace_identifiers(template.source, substitutions)
-        materialized = self._rename_materialized_struct_constructors(
+        materialized = self._rename_injected_class_name(
             materialized,
             template.name,
             struct_identifier,
@@ -673,7 +673,7 @@ class MetalTemplateInstantiationMixin:
             template.name,
             strip_specialization_arguments=True,
         )
-        materialized = self._rename_materialized_struct_constructors(
+        materialized = self._rename_injected_class_name(
             materialized,
             template.name,
             struct_identifier,

@@ -34,6 +34,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_type_names import BUILTIN_TYPE_NAMES, SCALAR_TYPE_NAMES
 from .feedback_textures import FEEDBACK_TEXTURE_TYPES, is_sampler_feedback_kind
+from .scoped_walk import program_stages
 
 __all__ = [
     "SingleLineMatrixError",
@@ -131,8 +132,9 @@ def _child_list(node):
     append = children.append
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
-    for field, value in vars(node).items():
-        if field in _CHILD_FIELD_EXCLUSIONS:
+    for field, value in node.__dict__.items():
+        # Most attributes are unset, or are empty lists, and a node is always true.
+        if not value or field in _CHILD_FIELD_EXCLUSIONS:
             continue
         kind = kinds.get(type(value))
         if kind is None:
@@ -663,9 +665,38 @@ def _is_single_line_matrix(node):
     )
 
 
+def _drop_open_templates(program, undeclared):
+    """Remove the generic structures that nothing names and whose text names an undeclared type.
+
+    ``using C = vec<typename Traits<A>::S, 2>`` in a Metal structure template depends on its parameters, so only its
+    instances have the type. Returns whether any structure was removed.
+    """
+    unused = _uninstantiated_templates(program, set())
+    names = {id(node) for _, node in undeclared}
+    dropped = False
+    for owner in (program, *program_stages(program)) if unused else ():
+        for field in ("structs", "local_structs"):
+            structs = getattr(owner, field, None)
+            if not structs:
+                continue
+            kept = [
+                struct
+                for struct in structs
+                if id(struct) not in unused
+                or not any(id(node) in names for node in _nodes(struct, set()))
+            ]
+            if len(kept) < len(structs):
+                dropped = True
+                structs[:] = kept
+                (_CHILD_LISTS.get() or {}).pop(id(owner), None)
+    return dropped
+
+
 def refuse_undeclared_types(program, target, entry_point=None):
     """Raise for the first type name in ``program`` that is not declared, or that a vector holds and is no scalar."""
     undeclared, elements = _refused_type_uses(program, target, entry_point)
+    if undeclared and _drop_open_templates(program, undeclared):
+        undeclared, elements = _refused_type_uses(program, target, entry_point)
     for error, uses in (
         (UndeclaredTypeError, undeclared),
         (VectorElementTypeError, elements),

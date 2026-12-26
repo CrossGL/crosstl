@@ -11,12 +11,14 @@ from ..aggregate_constructors import (
 )
 from ..aggregate_scalar_conversions import (
     generate_condition,
+    refuse_structure_operator,
     render_aggregate_scalar_conversion,
 )
 from ..atomic_result_conversions import (
     convert_atomic_result,
     is_atomic_result_call,
 )
+from ..free_operator_names import COMPOUND_OPERATORS
 from ..half_texels import render_half_texel_operand
 from ..implicit_constructor_conversions import converted_assignment_value
 from ..MetalAst import (
@@ -38,7 +40,6 @@ from .support import (
     MetalConstexprBranchLoweringError,
     MetalConstructorContractError,
     MetalIndexedComponentTypeResolutionError,
-    MetalSourceOverloadResolutionError,
     MetalWideVectorLoweringError,
 )
 
@@ -67,7 +68,7 @@ class MetalStatementMixin:
                     self.metal_declaration_type_qualifiers(declaration)
                 )
 
-            init = self.generate_for_clause(node.init, is_main)
+            init = self.generate_for_initializer(node.init, is_main)
             condition = (
                 generate_condition(self, node.condition, is_main)
                 if isinstance(node.condition, ASTNode)
@@ -100,6 +101,20 @@ class MetalStatementMixin:
         if isinstance(declaration, VariableNode) and declaration.vtype:
             return [(declaration, value)]
         return []
+
+    def generate_for_initializer(self, initializer, is_main):
+        """``T a = x, b = y``: the type of the declarations is written once."""
+        items = initializer if isinstance(initializer, list) else [initializer]
+        declarations = self.for_initializer_declarations(items)
+        if len(declarations) < 2:
+            return self.generate_for_clause(initializer, is_main)
+        written = [self.generate_expression(item, is_main) for item in items]
+        for index, (declaration, _value) in enumerate(declarations):
+            declared = self.generate_expression(declaration, is_main)
+            name = self.sanitize_identifier(declaration.name)
+            if index and written[index].startswith(declared):
+                written[index] = written[index][declared.rindex(name) :]
+        return ", ".join(written)
 
     def generate_for_clause(self, expr, is_main):
         if isinstance(expr, list):
@@ -313,8 +328,6 @@ class MetalStatementMixin:
         )
         return f"{helper}({vector}, {index})"
 
-    METAL_COMPOUND_ASSIGNMENT_OPERATORS = frozenset({"+=", "-=", "*=", "/=", "%="})
-
     def metal_side_effect_free_lvalue_part(self, expr):
         """Whether evaluating ``expr`` again reads the same value and writes nothing."""
         if expr is None or isinstance(expr, (bool, int, float, str)):
@@ -380,37 +393,48 @@ class MetalStatementMixin:
         qualifiers.update(str(variable_type).split())
         return not qualifiers & {"threadgroup", "device", "constant", "volatile"}
 
+    def metal_repeatable_lvalue(self, expr):
+        """Whether ``expr`` names the same object each time and evaluating it again changes nothing."""
+        if isinstance(expr, UnaryOpNode) and expr.op == "*":
+            expr = expr.operand
+        return self.metal_side_effect_free_lvalue_part(expr)
+
     def generate_metal_compound_operator_assignment(self, node, is_main):
         """Lower ``x op= y`` on an aggregate through its source ``operator op=``.
 
         The preprocessor materializes a thread ``operator op=`` as a helper
         that applies the source body to a copy of ``x`` and returns it, so
         ``x = helper(x, y)`` stores the value the source operator stores in
-        ``x``. ``x`` must be a repeatable thread-storage lvalue; anything
-        else keeps the source assignment.
+        ``x``. A device or threadgroup ``x`` is read and written back as a whole:
+        the source has an overload for it, or it would not compile. An ``x`` that
+        cannot be evaluated twice is refused.
         """
         operator = getattr(node, "operator", None)
-        if operator not in self.METAL_COMPOUND_ASSIGNMENT_OPERATORS:
+        if operator not in COMPOUND_OPERATORS:
             return None
         target_type = self.expression_metal_type(node.left)
         if (
             target_type is None
+            or self.metal_pointer_pointee_type_once(target_type) is not None
             or self.normalized_metal_type(self.resolve_type_alias(target_type))
             not in self.struct_member_types
-            or not self.metal_free_operator_candidates(operator, 2)
-            or not self.metal_private_compound_lvalue(node.left)
         ):
             return None
-        try:
+        call = None
+        if self.metal_repeatable_lvalue(node.left):
             call = self.generate_metal_free_operator_call(
                 operator,
                 (node.left, node.right),
                 is_main,
                 getattr(node, "source_location", None),
             )
-        except MetalSourceOverloadResolutionError:
-            return None
         if call is None:
+            refuse_structure_operator(
+                self,
+                operator,
+                (node.left,),
+                getattr(node, "source_location", None),
+            )
             return None
         return f"{self.generate_expression(node.left, is_main)} = {call}"
 
@@ -789,6 +813,12 @@ class MetalStatementMixin:
                         allow_explicit=False,
                     )
         if isinstance(expr, InitializerListNode):
+            if (
+                not expected_array
+                and not expr.elements
+                and self.is_pointer(expected_type)
+            ):
+                return "nullptr"
             aggregate = (
                 aggregate_constructor(constructor_contract[1])
                 if constructor_contract
@@ -886,6 +916,17 @@ class MetalStatementMixin:
             expected_type, arguments, is_main, location, receiver_address_space
         )
 
+    def is_pointer(self, metal_type):
+        return bool(metal_type) and (
+            self.pointer_element_type(self.resolve_type_alias(metal_type)) is not None
+        )
+
+    def pointer_member_type(self, member_types, index):
+        """The type of the member at ``index`` if it is a pointer."""
+        types = list(member_types.values())
+        found = types[index] if index < len(types) else None
+        return found if self.is_pointer(found) else None
+
     def generate_initializer_list(
         self, node, is_main=False, expected_type=None, expected_array=False
     ):
@@ -936,6 +977,9 @@ class MetalStatementMixin:
                         element_type = list(member_types.values())[index]
                     else:
                         element_type = expected_type
+                elif isinstance(element, InitializerListNode) and not element.elements:
+                    # `{}` for a pointer member is a null pointer ([dcl.init.list]/3.11).
+                    element_type = self.pointer_member_type(member_types, index)
                 positional_elements.append(
                     self.generate_initializer_value(element, is_main, element_type)
                 )

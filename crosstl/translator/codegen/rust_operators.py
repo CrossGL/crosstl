@@ -12,6 +12,7 @@ from ..ast import (
 )
 from ..refusals import RustRefusal
 from .assignment_values import is_reevaluable_place
+from .rust_integer_casts import integer_cast
 from .rust_narrow_integers import promoted_operand_type
 
 
@@ -140,11 +141,15 @@ class RustOperatorMixin:
             left = self.normalize_binary_scalar_operand(
                 left_expr, left, left_type, promoted_operand_type(scalar, operator)
             )
+        if left.isdigit() and scalar in {"u32", "i64", "u64"}:
+            # Nothing else types a literal that is shifted: in ``(1 << n) as u64`` it is an ``i32``.
+            left = f"{left}{scalar}"
         right = self.generate_expression(right_expr)
         vector = self.vector_type_info(left_type)
         if vector is not None and right.isdigit():
             # glam implements the shift of a vector for every integer type, so nothing else types the literal.
-            right = f"{right}i32"
+            lane = self.normalize_scalar_type(vector["component_type"])
+            right = f"{right}{lane or 'i32'}"
         elif vector is not None:
             right = self.lane_typed_shift_count(right_expr, right, vector)
         return f"({left} {operator} {right})"
@@ -1213,4 +1218,4 @@ class RustOperatorMixin:
                 return f"({generated_expr} as f16)"
             return self.retyped_integer_literal(expr, generated_expr, target_type)
 
-        return f"({generated_expr} as {target_type})"
+        return integer_cast(generated_expr, source_type, target_type)

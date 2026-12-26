@@ -49,7 +49,7 @@ from .half_matrices import (
     widened_matrix,
     widened_storage,
 )
-from .hub_types import HubType, TypeScope, call_name, element_type_node
+from .hub_types import HubType, TypeScope, call_name, element_type_node, type_from_node
 from .rewrite import (
     call,
     child_slots,
@@ -377,6 +377,10 @@ class Kind:
     columns: int = 0
 
 
+# Annotation: the type of a helper's value that is no binary16 number.
+_VALUE_TYPE = "cgl_half_value_type"
+
+
 class _HalfScope(TypeScope):
     """A type scope that reads the binary16 type the pass carries on the expressions it has rewritten.
 
@@ -387,6 +391,8 @@ class _HalfScope(TypeScope):
     def infer(self, expr) -> HubType | None:
         if isinstance(expr, A.ASTNode):
             carried = expr.annotations.get("cgl_half")
+            if carried is None:
+                carried = expr.annotations.get(_VALUE_TYPE)
             if carried is not None:
                 return carried
         if isinstance(expr, A.ArrayAccessNode):
@@ -803,7 +809,9 @@ class HalfLegalizer(MatrixRules):
             and len(arguments) == 1
             and self.half_value(arguments[0]) == HALF
         ):
-            return self.helper("cgl_half_to_bits", 1, arguments, node, mark=False)
+            bits = self.helper("cgl_half_to_bits", 1, arguments, node, mark=False)
+            bits.annotations[_VALUE_TYPE] = HubType("u", 16)
+            return bits
         if _BIT_CAST.fullmatch(name) and any(
             self.half_value(argument) is not None for argument in arguments
         ):
@@ -823,7 +831,7 @@ class HalfLegalizer(MatrixRules):
                     node,
                 )
             return self.helper("cgl_half_from_bits", 1, [call("uint", arguments)], node)
-        callee = self._callee(name, len(arguments), node)
+        callee = self._callee(name, arguments, node)
         if callee is not None:
             for index, parameter in enumerate(callee.parameters or []):
                 if index >= len(arguments):
@@ -983,11 +991,65 @@ class HalfLegalizer(MatrixRules):
             return mark_matrix(result, lanes)
         return _mark(result, lanes)
 
-    def _callee(self, name, count, node):
+    def _structure_of(self, expr):
+        """The name of the structure that ``expr`` is a value of, or ``None``."""
+        if isinstance(expr, A.FunctionCallNode):
+            name = call_name(expr)
+            if name in self.scope.structs:
+                return name
+            returned = {
+                getattr(function.return_type, "name", None)
+                for function in self._overloads(name, expr.arguments or [])
+            }
+            name = returned.pop() if len(returned) == 1 else None
+        else:
+            name = getattr(self.scope.node_type(expr), "name", None)
+        return name if name in self.scope.structs else None
+
+    def _takes(self, parameter, argument) -> bool:
+        """Whether ``parameter`` and ``argument`` are not known to be of different structures, or one of none."""
+        wanted = getattr(_parameter_type(parameter), "name", None)
+        given = self._structure_of(argument)
+        if wanted in self.scope.structs:
+            return given == wanted or (
+                given is None
+                and self.scope.infer(argument) is None
+                and self.half_value(argument) is None
+            )
+        return given is None
+
+    def _overloads(self, name, arguments):
+        functions = self.functions.get(name, [])
+        if len(functions) < 2:
+            return functions
+        taking = [
+            function
+            for function in functions
+            if len(function.parameters or []) == len(arguments)
+            and all(map(self._takes, function.parameters or [], arguments))
+        ]
+        if len(taking) < 2:
+            return taking
+        # The overloads that take the most arguments as they are win over those that convert more of them.
+        same = [
+            sum(map(self._takes_unchanged, function.parameters or [], arguments))
+            for function in taking
+        ]
+        return [item for item, count in zip(taking, same) if count == max(same)]
+
+    def _takes_unchanged(self, parameter, argument) -> bool:
+        declared = _parameter_type(parameter)
+        half, wanted = self.half_value(argument), self.type_of(declared)
+        if half is not None or wanted is not None:
+            return half == wanted
+        given = self.scope.infer(argument)
+        return given is not None and given == type_from_node(declared)
+
+    def _callee(self, name, arguments, node):
         candidates = [
             function
-            for function in self.functions.get(name, [])
-            if len(function.parameters or []) == count
+            for function in self._overloads(name, arguments)
+            if len(function.parameters or []) == len(arguments)
         ]
         if len(candidates) <= 1:
             return candidates[0] if candidates else None

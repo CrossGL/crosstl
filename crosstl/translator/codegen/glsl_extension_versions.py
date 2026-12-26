@@ -11,7 +11,8 @@ from a function name alone:
 
 - the 64-bit integer overloads of the common, integer and vector relational functions, which glslang declares
   under GL_ARB_gpu_shader_int64 only from GLSL 4.50 (the 64-bit types themselves exist from GLSL 4.00);
-- ``textureOffset`` on a ``sampler2DArrayShadow``, which glslang declares from GLSL 4.30.
+- ``textureOffset`` on a ``sampler2DArrayShadow``, which glslang declares from GLSL 4.30 and GLSL ES has only
+  through GL_EXT_texture_shadow_lod.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ EXTENSION_VERSION_FLOORS = {
     "GL_ARB_sparse_texture_clamp": 450,
     "GL_EXT_fragment_invocation_density": 450,
     "GL_EXT_fragment_shader_barycentric": 450,
+    "GL_EXT_mesh_shader": 450,
     "GL_EXT_nonuniform_qualifier": 400,
     "GL_EXT_shader_atomic_float": 440,
     "GL_EXT_shader_realtime_clock": 450,
@@ -50,7 +52,10 @@ EXTENSION_VERSION_FLOORS = {
 # Satisfied by every GLSL ES version this generator writes.
 _ANY_ES = 300
 # Extension -> the lowest GLSL ES version, where glslang wants a later one than the extension says.
-ES_EXTENSION_VERSION_FLOORS = {"GL_EXT_texture_shadow_lod": 320}
+ES_EXTENSION_VERSION_FLOORS = {
+    "GL_EXT_mesh_shader": 320,
+    "GL_EXT_texture_shadow_lod": 320,
+}
 
 
 def extension_floor_requirements(extensions):
@@ -71,7 +76,11 @@ INT64_BUILTIN_OVERLOADS = GLSLRequirement(
     "a 64-bit integer overload of a built-in function", 450, None
 )
 SHADOW_ARRAY_TEXTURE_OFFSET = GLSLRequirement(
-    "textureOffset on a sampler2DArrayShadow", 430, _ANY_ES
+    "textureOffset on a sampler2DArrayShadow",
+    430,
+    None,
+    (),
+    ("GL_EXT_texture_shadow_lod",),
 )
 
 _INT64_TYPES = r"(?:u?int64_t|[iu]64vec[234])"

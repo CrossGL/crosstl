@@ -1,11 +1,17 @@
 """Structured and typed buffers in the Slang generator: resource predicates, atomics, loads, stores, counters and member calls."""
 
+import re
+
 from ..ast import (
     ArrayAccessNode,
     MemberAccessNode,
 )
 from .array_utils import split_array_type_suffix
-from .slang_structured_atomics import FLOAT_ATOMICS, structured_buffer_atomic_location
+from .slang_structured_atomics import (
+    FLOAT_ATOMICS,
+    INTEGER_ATOMICS,
+    structured_buffer_atomic_location,
+)
 
 
 class SlangStructuredBuffersMixin:
@@ -115,6 +121,8 @@ class SlangStructuredBuffersMixin:
         suffix = 1
         used_names = set(self.user_symbol_names) | set(self.expression_temp_names)
         used_names.update(name for name in self.variable_types if name)
+        # Also those the function declares later.
+        used_names |= self.slang_variable_names
         while candidate in used_names:
             candidate = f"{base_name}_{suffix}"
             suffix += 1
@@ -172,7 +180,7 @@ class SlangStructuredBuffersMixin:
             self, target, buffer_type
         )
         element_type = element_type or "uint"
-        result_type = element_type if element_type in {"int", "uint"} else "uint"
+        result_type = element_type if element_type in INTEGER_ATOMICS else "uint"
         if self.buffer_resource_accesses.get(buffer_name) == "readonly":
             return diagnostic(
                 func_name,
@@ -188,7 +196,7 @@ class SlangStructuredBuffersMixin:
         # slangc declares the float forms itself (OpAtomicFAddEXT, OpAtomicFMinEXT, OpAtomicFMaxEXT).
         if element_type == "float" and func_name in FLOAT_ATOMICS:
             result_type = element_type
-        elif element_type not in {"int", "uint"}:
+        elif element_type not in INTEGER_ATOMICS:
             return diagnostic(
                 func_name,
                 "requires scalar int or uint RWStructuredBuffer element",
@@ -555,6 +563,8 @@ class SlangStructuredBuffersMixin:
             return f"{buffer}.GetDimensions({dimensions})"
 
         # A structured buffer's GetDimensions always writes the stride as well, so a lone output takes the count.
+        if self.get_expression_name(args[0]) in self.slang_scalar_buffer_names:
+            buffer_type = re.sub(r">$", ", ScalarDataLayout>", str(buffer_type).strip())
         helper_name = self.buffer_dimensions_helper_name(buffer_type)
         if len(args) == 2:
             return f"{self.generate_expression(args[1])} = {helper_name}({buffer})"

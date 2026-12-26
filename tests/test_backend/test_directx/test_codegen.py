@@ -3471,12 +3471,11 @@ def test_codegen_block_scope_typedef_from_dxc_linalg_vectors_reparse():
         }
     """)
 
-    # The 16-lane vector has no CrossGL type; ``vec4`` would drop 12 lanes. DXC's linalg tests compile with
-    # -enable-16bit-types.
-    with pytest.raises(
-        DirectXImportRefused, match=r"vector<half, 16> has 16 components"
-    ):
-        generate_crossgl(hlsl, enable_16bit_types=True)
+    # DXC's linalg tests compile with -enable-16bit-types, so ``half`` has 16 bits.
+    output = generate_crossgl(hlsl, enable_16bit_types=True)
+
+    assert "typedef CoopVec<float16,16> half16;" in output
+    assert "half16 srcF16 = coopVecLoad<16, float16>(BAB, 128);" in output
 
 
 def test_codegen_block_scope_type_aliases_stay_typedefs():
@@ -6264,8 +6263,9 @@ def test_codegen_append_consume_multidimensional_buffer_arrays_roundtrip():
 
     hlsl = TranslatorHLSLCodeGen().generate(parse_crossgl(crossgl))
 
+    # DXC refuses the source: the first array takes every register after u0, u8 included. It moves to its own space.
     assert (
-        "AppendStructuredBuffer<uint> appendQueues[][2] : register(u0, space6);" in hlsl
+        "AppendStructuredBuffer<uint> appendQueues[][2] : register(u0, space7);" in hlsl
     )
     assert "ConsumeStructuredBuffer<uint> consumeQueues[] : register(u8, space6);" in (
         hlsl

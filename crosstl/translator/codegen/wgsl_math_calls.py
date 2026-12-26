@@ -27,6 +27,23 @@ from .wgsl_matrix_operators import wgsl_matrix_operator_call, wgsl_outer_product
 from .wgsl_parameter_lowering import reference_parameter_qualifier
 
 
+def blends_numbers(arguments):
+    """Whether the arguments of a ``mix`` or ``smoothstep`` are numbers alone, so that one needs a type.
+
+    Without a suffix they make it a constant expression of an abstract type (WGSL section 6.2.1), which naga cannot
+    evaluate for these two functions and refuses.
+    """
+    return len(arguments) == 3 and all(map(_is_number, arguments))
+
+
+def _is_number(node):
+    if isinstance(node, UnaryOpNode):
+        return _is_number(node.operand)
+    if isinstance(node, BinaryOpNode):
+        return _is_number(node.left) and _is_number(node.right)
+    return isinstance(node, LiteralNode) and not isinstance(node.value, bool)
+
+
 class WGSLMathCallMixin:
     """Math call members of ``WGSLCodeGen``."""
 
@@ -74,6 +91,7 @@ class WGSLMathCallMixin:
             "min",
             "max",
             "clamp",
+            "saturate",
             "mix",
             "step",
             "smoothstep",
@@ -135,6 +153,7 @@ class WGSLMathCallMixin:
             "step",
             "smoothstep",
             "fma",
+            "saturate",
             "length",
             "distance",
             "dot",
@@ -605,6 +624,8 @@ class WGSLMathCallMixin:
         """Return the result type of a GLSL math built-in call, or None if unknown."""
         if not arguments or self.is_user_function_name(function_name):
             return None
+        if function_name == "fabs":
+            function_name = "abs"
         if function_name == "select" and len(arguments) == 3:
             return self.ternary_result_type(*map(self.expression_type, arguments[:2]))
         if function_name == "ldexp":
@@ -699,6 +720,11 @@ class WGSLMathCallMixin:
             self._function_resource_member_parameters.get(function_name, {}),
         )
         parameters = list(getattr(function, "parameters", []) or [])
+        for parameter, argument in zip(parameters, arguments):
+            if id(parameter) in self._bare_texture_parameters:
+                self._replaced_companion_samplers.add(
+                    self.companion_sampler_name(argument)
+                )
         reference_parameters = {
             index: parameter
             for index, parameter in enumerate(parameters)

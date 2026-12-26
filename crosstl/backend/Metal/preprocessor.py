@@ -42,6 +42,7 @@ from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
 from .class_scope_calls import definitions_with_calls, with_class_scope_spans
+from .concrete_free_operators import operator_helper_calls_members
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
 from .constant_class_parameters import read_constant_class_parameters
 from .constrained_call_arguments import constrained_call_argument_types
@@ -88,7 +89,10 @@ from .functional_cast_types import functional_cast_type
 from .identifier_scan import named_identifiers
 from .instantiated_alias_types import InstantiatedAliasTypes, without_self_aliases
 from .instantiation_memo import memoized_instantiations
-from .integral_constant_arithmetic import fold_integral_constant_function_arithmetic
+from .integral_constant_arithmetic import (
+    fold_integral_constant_function_arithmetic,
+    integral_constants_as_numbers,
+)
 from .integral_constant_tags import (
     concretize_integral_constant_tags,
     library_tag_value_type,
@@ -102,6 +106,7 @@ from .local_lambdas import lift_local_lambdas
 from .local_template_arguments import without_local_constants
 from .lowered_member_namespaces import with_lowered_member_namespaces
 from .lowered_static_calls import name_lowered_static_calls
+from .matrix_template_types import spell_matrix_templates
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
 from .method_struct_carriers import (
@@ -116,6 +121,11 @@ from .namespaced_specialization_bodies import (
 )
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
+from .nested_namespace_names import (
+    names_only_struct_template,
+    qualified_names,
+    with_plain_structure_names,
+)
 from .numeric_limits_constants import (
     fold_numeric_limits_constants,
     numeric_limits_constant_template_names,
@@ -243,6 +253,7 @@ from .unreferenced_constrained_templates import (
 )
 from .unused_specialization_members import prune_unreferenced_specialization_members
 from .value_argument_callers import value_argument_caller_names
+from .value_receiver_calls import functions_called_on_values
 from .variable_templates import (
     fold_boolean_variable_templates,
     materialize_value_variable_templates,
@@ -407,6 +418,7 @@ class MetalPreprocessor(
         ] = {}
         self._materialized_function_names: Set[str] = set()
         self._materialized_function_templates: Set[Tuple[str, str]] = set()
+        self._materialized_function_namespaces: Dict[str, str] = {}
         # Static data members that were folded into their uses (elided_static_members.py).
         self._elided_static_members: Dict[Tuple[str, str], Tuple[Any, str, bool]] = {}
         # Concrete functions that are reachable although no entry point calls
@@ -472,7 +484,7 @@ class MetalPreprocessor(
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
         code = self._canonicalize_metal_library_matrix_typedefs(code)
-        code = expand_simd_type_aliases(self, code)
+        code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
         code = normalize_typedef_declarators(code)
@@ -499,6 +511,7 @@ class MetalPreprocessor(
         self._instantiated_aliases = InstantiatedAliasTypes(self, code)
         code = self._instantiated_aliases.expand(code)
         self._named_constant_types = NamedConstantTypes(self, code)
+        self._enumerator_values = enumerator_values(self, code)
         return code
 
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
@@ -519,6 +532,8 @@ class MetalPreprocessor(
         self._instantiated_template_member_calls.clear()
         self._materialized_function_names.clear()
         self._materialized_function_templates.clear()
+        self._materialized_function_namespaces.clear()
+        unreachable_caller_scope(self).instantiations.clear()
         self._elided_static_members.clear()
         self._explicit_template_function_names.clear()
         self._active_static_constexpr_functions.clear()
@@ -541,7 +556,6 @@ class MetalPreprocessor(
         processed = super().preprocess(code, file_path=file_path)
         processed = self.lower_library_spellings(processed)
         processed = self.lower_template_spellings(processed)
-        self._enumerator_values = enumerator_values(self, processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.
@@ -680,6 +694,7 @@ class MetalPreprocessor(
         processed = fold_boolean_variable_templates(self, processed)
         processed = materialize_value_variable_templates(self, processed)
         processed = self._substitute_local_integral_constant_array_extents(processed)
+        processed = spell_matrix_templates(self, processed)
         # A dependent member type substituted before its owner was materialized
         # names a concrete struct's alias now; spell the alias target instead.
         processed = resolve_concrete_qualified_type_aliases(self, processed)
@@ -897,7 +912,7 @@ class MetalPreprocessor(
         # Bodies are only ever appended, and every context view is resolved at a
         # call position. A context of a shorter prefix therefore answers queries
         # before its end; it is rebuilt only when a call in a newer body needs it.
-        context_end = len(code)
+        context_code = code
         namespace_visibility = with_lowered_member_namespaces(
             self, self._metal_namespace_visibility(code), functions
         )
@@ -1004,13 +1019,13 @@ class MetalPreprocessor(
             ):
                 continue
 
-            if call.argument_open >= context_end:
+            if call.argument_open >= len(context_code):
                 context = self._reachability_type_context(
                     code, template_spans, structs, template_structs
                 )
-                context_end = len(code)
+                context_code = code
             buffer_view, local_view = self._lazy_variable_type_views_at(
-                code,
+                context_code,
                 context.buffer_element_types,
                 context.local_variable_types,
                 call.argument_open,
@@ -1024,7 +1039,7 @@ class MetalPreprocessor(
                 self, call, (buffer_view, local_view, field_types), context
             )
             undeduced_positions = undeduced_argument_positions(
-                self, potential_candidates, call
+                self, potential_candidates, call, code
             )
             if any(
                 argument_type is None and position not in undeduced_positions
@@ -1117,7 +1132,7 @@ class MetalPreprocessor(
                     argument, context.source_type_aliases, call.argument_open
                 )
                 for argument in without_local_constants(
-                    self, code, call.span[0], call.template_arguments or []
+                    self, context_code, call.span[0], call.template_arguments or []
                 )
             ]
             enabled: List[Tuple[_MetalTemplateFunction, Dict[str, str]]] = []
@@ -2917,6 +2932,7 @@ class MetalPreprocessor(
             )
         )
         materialized = fold_integral_constant_function_arithmetic(self, materialized)
+        materialized = integral_constants_as_numbers(self, materialized)
         if self._instantiated_aliases is not None:
             materialized = self._instantiated_aliases.expand(materialized)
         materialized = self._rename_function_definition(
@@ -2952,6 +2968,7 @@ class MetalPreprocessor(
             materialized += "\n"
         self._materialized_function_names.add(function_identifier)
         self._materialized_function_templates.add((template.namespace, template.source))
+        self._materialized_function_namespaces[function_identifier] = template.namespace
         return materialized
 
     def _find_explicit_template_function_calls(
@@ -3294,6 +3311,7 @@ class MetalPreprocessor(
         concrete_structs = self._find_concrete_struct_definitions(code)
         namespace_spans = self._find_namespace_spans(code)
         concrete_structs_by_name = {struct.name: struct for struct in concrete_structs}
+        structure_names = qualified_names(self, concrete_structs, namespace_spans)
         owner_contexts: List[
             Tuple[
                 _MetalStructDefinition,
@@ -3393,10 +3411,17 @@ class MetalPreprocessor(
                     self._namespace_at(namespace_spans, i),
                     globally_qualified,
                 )
-                if expected_name not in visible_names:
+                if (
+                    expected_name not in visible_names
+                    and not names_only_struct_template(
+                        self, code, reference_name, expected_name
+                    )
+                ):
                     resume = angle_end + 1
                     continue
-            template_arguments = self._split_top_level_commas(code[j + 1 : angle_end])
+            template_arguments = with_plain_structure_names(
+                self._split_top_level_commas(code[j + 1 : angle_end]), structure_names
+            )
             if self._template_arguments_contain_qualified_struct_alias(
                 template_arguments,
                 set(struct_templates_by_name),
@@ -3840,7 +3865,9 @@ class MetalPreprocessor(
         roots = [
             function
             for function in functions
-            if function.is_entry or function.name in self._additional_reachability_roots
+            if function.is_entry
+            or function.name in self._additional_reachability_roots
+            or operator_helper_calls_members(code, function)
         ]
         if not roots:
             return None
@@ -3894,6 +3921,8 @@ class MetalPreprocessor(
             ):
                 pending.extend(by_name.get(referenced, ()))
             function_source = code[function.span[0] : function.span[1]]
+            for referenced in functions_called_on_values(function_source, known_names):
+                pending.extend(by_name[referenced])
             for referenced in functions_called_by_structures(
                 self, function_source, member_bodies, visited_structs
             ):

@@ -1,8 +1,10 @@
 """SPIR-V assembly module declarations in the SPIR-V parser: capabilities, debug names, annotations, entry
 points and execution modes, type declarations, constants and module variables."""
 
+from ..cooperative_vector_import import VECTOR_TYPES, cooperative_vector_type
 from ..device_pointer_import import DEVICE_REFERENCE
 from ..float_encodings import check_float_encoding
+from ..hit_object_import import HIT_OBJECT, HIT_OBJECT_TYPES
 
 
 class VulkanAssemblyDeclarationMixin:
@@ -95,12 +97,24 @@ class VulkanAssemblyDeclarationMixin:
             }
         elif result_id and opcode == "OpTypeVector" and len(operands) >= 2:
             component_type = self.spirv_type_name(operands[0], types)
-            types[result_id] = {
-                "kind": "vector",
-                "name": self.spirv_vector_type_name(component_type, operands[1]),
-                "component_type": operands[0],
-                "component_count": operands[1],
-            }
+            if int(operands[1], 0) > 4:
+                types[result_id] = cooperative_vector_type(
+                    opcode, component_type, int(operands[1], 0), operands
+                )
+            else:
+                types[result_id] = {
+                    "kind": "vector",
+                    "name": self.spirv_vector_type_name(component_type, operands[1]),
+                    "component_type": operands[0],
+                    "component_count": operands[1],
+                }
+        elif result_id and opcode in VECTOR_TYPES and len(operands) >= 2:
+            types[result_id] = cooperative_vector_type(
+                opcode,
+                self.spirv_type_name(operands[0], types),
+                self.spirv_cooperative_size(operands[1], constants),
+                operands,
+            )
         elif result_id and opcode == "OpTypeMatrix" and len(operands) >= 2:
             column_type = types.get(operands[0], {})
             component_type = self.spirv_type_name(
@@ -116,14 +130,10 @@ class VulkanAssemblyDeclarationMixin:
                 "column_type": operands[0],
                 "column_count": operands[1],
             }
-        elif (
-            result_id
-            and opcode in {
-                "OpTypeCooperativeMatrixKHR",
-                "OpTypeCooperativeMatrixNV",
-            }
-            and len(operands) >= 4
-        ):
+        elif result_id and opcode in {
+            "OpTypeCooperativeMatrixKHR",
+            "OpTypeCooperativeMatrixNV",
+        }:
             types[result_id] = {
                 "kind": "cooperative_matrix",
                 "name": self.spirv_cooperative_matrix_type_name(
@@ -196,6 +206,8 @@ class VulkanAssemblyDeclarationMixin:
                 "kind": "ray_query",
                 "name": "rayQueryEXT",
             }
+        elif result_id and opcode in HIT_OBJECT_TYPES:
+            types[result_id] = {"kind": "hit_object", "name": HIT_OBJECT}
         elif result_id and opcode == "OpTypePointer" and len(operands) >= 2:
             types[result_id] = {
                 "kind": "pointer",
@@ -256,12 +268,12 @@ class VulkanAssemblyDeclarationMixin:
         elif result_id and opcode == "OpUndef" and operands:
             constant_types[result_id] = operands[0]
             constants[result_id] = self.spirv_assembly_undef_expression(
-                operands[0], types
+                operands[0], types, constants
             )
         elif result_id and opcode == "OpConstantNull" and operands:
             constant_types[result_id] = operands[0]
             constants[result_id] = self.spirv_assembly_null_expression(
-                operands[0], types
+                operands[0], types, constants
             )
         elif result_id and opcode in {
             "OpConstantComposite",
@@ -278,7 +290,13 @@ class VulkanAssemblyDeclarationMixin:
             if len(operands) >= 2:
                 constant_types[result_id] = operands[0]
                 constants[result_id] = self.spirv_spec_constant_op_expression(
-                    operands[1], operands[2:], names, constants, types
+                    operands[1],
+                    operands[2:],
+                    names,
+                    constants,
+                    types,
+                    result_type_id=operands[0],
+                    constant_types=constant_types,
                 )
                 spec_constant_ids.append(result_id)
         elif result_id and opcode == "OpExtInstImport" and operands:

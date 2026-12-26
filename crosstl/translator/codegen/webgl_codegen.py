@@ -3,19 +3,21 @@
 from copy import copy
 
 from ..ast import (
-    AssignmentNode,
     BinaryOpNode,
     FunctionCallNode,
     PreprocessorNode,
     StageMap,
     TernaryOpNode,
 )
+from ..semantics.glsl_es_level_clamps import lower_es_level_clamps
 from ..semantics.glsl_es_level_queries import lower_es_level_queries
+from ..semantics.glsl_es_shadow_offsets import lower_es_shadow_offsets
 from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
 from ..semantics.webgl_buffer_textures import (
     buffer_texture_records,
     with_buffer_texture_header,
 )
+from ..semantics.webgl_early_tests import drop_early_tests
 from .array_utils import format_c_style_array_declaration
 from .GLSL_codegen import (
     GLSLCodeGen,
@@ -48,8 +50,8 @@ def webgl_refusal(reason):
     """Return the typed refusal for a construct WebGL 2 (GLSL ES 3.00) cannot express.
 
     GLSL ES 3.00 lacks storage buffers, storage images, atomics and texture gathers (added in GLSL ES 3.10),
-    multisampled and cube-array samplers (3.10 and 3.20), 1D, rectangle and buffer samplers, 64-bit floating
-    point, and clip and cull distances. A program that uses one is refused rather than emitted without it.
+    multisampled and cube-array samplers (3.10 and 3.20), 1D, rectangle and buffer samplers, and 64-bit
+    floating point. A program that uses one is refused rather than emitted without it.
     """
     return WebGLLoweringRefused((reason,))
 
@@ -131,7 +133,6 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     BUILTIN_INTERFACE_BLOCK_NAMES = {"gl_PerVertex"}
     GLSL_RESERVED_IDENTIFIER_PREFIXES = ("gl_", "webgl_", "_webgl_")
     GLSL_RESERVES_BUILTIN_FUNCTION_NAMES = True
-    UNSUPPORTED_VERTEX_OUTPUT_BUILTINS = {"gl_ClipDistance", "gl_CullDistance"}
     UNSUPPORTED_STAGE_NAMES = (
         {
             "compute",
@@ -746,7 +747,10 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
             record["uniform"] for record in buffer_textures
         }
         widen_one_dimensional_textures(ast)
+        lower_es_level_clamps(ast, "webgl")
         lower_es_level_queries(ast)
+        lower_es_shadow_offsets(ast)
+        drop_early_tests(ast)
         if target_stage is not None:
             ast = without_unused_resources(ast, self.is_unsupported_webgl_resource)
         supported_ast = self.webgl_supported_stage_ast(ast, target_stage)
@@ -756,7 +760,6 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         self.webgl_subgroup_barrier_helpers = (
             self.collect_webgl_subgroup_barrier_helpers(supported_ast)
         )
-        self.validate_webgl_builtin_support(supported_ast)
         self.validate_webgl_resource_support(supported_ast)
         codegen_ast = ast if target_stage is not None else supported_ast
         code = super().generate_program(
@@ -797,56 +800,6 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     def validate_webgl_resource_support(self, ast):
         for node in self.walk_ast(ast):
             self.validate_webgl_node_resource_support(node)
-
-    def validate_webgl_builtin_support(self, ast):
-        builtin_names = self.webgl_unsupported_builtin_output_names(ast)
-        for node in self.walk_ast(ast):
-            if not isinstance(node, AssignmentNode):
-                continue
-            target = getattr(node, "target", getattr(node, "left", None))
-            unsupported_builtin = self.webgl_referenced_unsupported_builtin(
-                target, builtin_names
-            )
-            if unsupported_builtin is None:
-                continue
-            raise webgl_refusal(
-                "WebGL target does not support vertex built-in output "
-                f"'{unsupported_builtin}'"
-            )
-
-    def webgl_unsupported_builtin_output_names(self, ast):
-        names = {
-            builtin: builtin for builtin in self.UNSUPPORTED_VERTEX_OUTPUT_BUILTINS
-        }
-        for node in self.walk_ast(ast):
-            node_name = getattr(node, "name", None)
-            if not node_name:
-                continue
-            builtin_name = self.webgl_unsupported_builtin_attribute_name(node)
-            if builtin_name is not None:
-                names[str(node_name)] = builtin_name
-        return names
-
-    def webgl_unsupported_builtin_attribute_name(self, node):
-        for attr in getattr(node, "attributes", []) or []:
-            attr_name = getattr(attr, "name", None)
-            if attr_name in self.UNSUPPORTED_VERTEX_OUTPUT_BUILTINS:
-                return attr_name
-        semantic = getattr(node, "semantic", None)
-        if semantic in self.UNSUPPORTED_VERTEX_OUTPUT_BUILTINS:
-            return semantic
-        return None
-
-    def webgl_referenced_unsupported_builtin(self, node, builtin_names):
-        if node is None:
-            return None
-        for child in self.walk_ast(node):
-            name = getattr(child, "name", None)
-            if name in self.UNSUPPORTED_VERTEX_OUTPUT_BUILTINS:
-                return name
-            if name in builtin_names:
-                return builtin_names[name]
-        return None
 
     def is_unsupported_webgl_resource(self, node):
         if getattr(node, "name", None) in self.webgl_buffer_texture_names:

@@ -39,8 +39,8 @@ read. The generators spell the draw
 parameters from the parameter's built-in and refuse the ones a target lacks: HLSL, MSL and WGSL have no draw index,
 WGSL has no base vertex or base instance, and HLSL has them only from Shader Model 6.8.
 
-HLSL also passes the workgroup size to helpers. Each compute entry supplies the full vector from its own
-``numthreads`` dimensions, including the macros used when the host picks the size.
+HLSL also passes the subgroup's number, the number of subgroups and the workgroup size to helpers. Each compute entry
+supplies the size from its own ``numthreads`` dimensions, including the macros used when the host picks the size.
 
 A fragment shader's ``gl_Layer``, ``gl_ViewportIndex``, ``gl_ViewIndex`` and ``gl_SampleMaskIn`` (GLSL 4.60 section
 7.1.5, ``GL_EXT_multiview``) are bound by no generator, so every read of them is passed. They arrive as ``uint``
@@ -161,6 +161,13 @@ _INPUT_TYPES = {
 # ``@workgroup_size`` (``codegen.wgsl_workgroup_size_inputs``), and passes that on. A helper's wave operations that read
 # the lane number or count read them by name first (:mod:`.wave_lane_inputs`).
 _WGSL_COMPUTE_INPUTS = dict(_METAL_COMPUTE_INPUTS)
+# HLSL reads the lane count and number with functions in every function. The generator computes the subgroup's number
+# and the number of subgroups at the start of the entry point.
+_HLSL_COMPUTE_INPUTS = {
+    _WORKGROUP_SIZE: "uvec3",
+    "gl_SubgroupID": "uint",
+    "gl_NumSubgroups": "uint",
+}
 # A WGSL fragment shader has these two as well, and no other subgroup value.
 _WGSL_FRAGMENT_INPUTS = {
     **_FRAGMENT_INPUTS,
@@ -176,7 +183,7 @@ def _stage_inputs(target, kind):
         if target == "wgsl":
             return {**_COMPUTE_INPUTS, **_WGSL_COMPUTE_INPUTS}
         if target in _HLSL_TARGETS:
-            return {**_COMPUTE_INPUTS, _WORKGROUP_SIZE: _INPUT_TYPES[_WORKGROUP_SIZE]}
+            return {**_COMPUTE_INPUTS, **_HLSL_COMPUTE_INPUTS}
     if kind == "vertex" and target in _VULKAN_VERTEX_TARGETS:
         return {**_VERTEX_INPUTS, **_VULKAN_VERTEX_INPUTS}
     if target == "wgsl" and kind in {"fragment", "pixel"}:
@@ -598,13 +605,13 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
             declared_inputs.update(
                 _entry_structures(program, entry, program_names, target)
             )
-        direct = {
-            function.name: (
-                index.reads(function, candidates - index.declared(function))
-                | (set(threaded.get(id(function), ())) & candidates)
+        # A call names its function only, so the overloads of one name take the inputs that any of them reads.
+        direct = {}
+        for function in [entry, *helpers]:
+            direct.setdefault(function.name, set()).update(
+                index.reads(function, candidates - index.declared(function)),
+                set(threaded.get(id(function), ())) & candidates,
             )
-            for function in [entry, *helpers]
-        }
         helper_reads = (
             set().union(*(direct[helper.name] for helper in helpers))
             if helpers
@@ -702,7 +709,9 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
     }
 
     # The built-ins each helper needs: the ones it reads, and the ones the helpers it calls need.
-    calls = {function.name: index.calls(function) for function in helpers}
+    calls = {}
+    for function in helpers:
+        calls.setdefault(function.name, set()).update(index.calls(function))
     needs = {helper.name: set(direct[helper.name]) & set(keys) for helper in helpers}
     changed = True
     while changed:
@@ -718,7 +727,7 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
     parameter_names = {}
     for helper in helpers:
         if id(helper) in earlier:
-            parameter_names[helper.name] = threaded[id(helper)]
+            parameter_names[id(helper)] = threaded[id(helper)]
             continue
         names = {}
         for key in keys:
@@ -731,7 +740,7 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
                         qualifiers=list(getattr(declared.get(key), "qualifiers", ())),
                     )
                 ]
-        parameter_names[helper.name] = names
+        parameter_names[id(helper)] = names
         if names:
             threaded[id(helper)] = names
 
@@ -746,7 +755,7 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
         else:
             local = {
                 key: A.IdentifierNode(name)
-                for key, name in parameter_names[function.name].items()
+                for key, name in parameter_names[id(function)].items()
             }
             if not local:
                 # It reads none of the inputs, and calls no function that takes one.

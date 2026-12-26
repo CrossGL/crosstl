@@ -1,0 +1,1 @@
+- HLSL: a helper that takes a threadgroup array is written once for each array, not once for each buffer passed beside it, also where a named constant gives the size of the array.

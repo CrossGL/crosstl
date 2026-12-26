@@ -36,10 +36,10 @@ from .hub_types import (
 )
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
-__all__ = ["round_suffixed_double_literals", "type_double_literals"]
+__all__ = ["DoubleLiterals", "round_suffixed_double_literals", "type_double_literals"]
 
 _DOUBLE_CONSTRUCTOR = re.compile(
-    r"double(?:[234](?:x[234])?)?|dvec[234]|dmat[234](?:x[234])?"
+    r"double(?:[234](?:x[234])?)?|dvec[234]|dmat[234](?:x[234])?|f64(?:vec[234])?|vec[234]<(?:f64|double)>"
 )
 _OPERATORS = {"+", "-", "*", "/", "%", "<", "<=", ">", ">=", "==", "!="}
 _SIGNS = {"+", "-"}
@@ -67,7 +67,7 @@ def _is_literal(expr) -> bool:
     return isinstance(expr, A.LiteralNode) and isinstance(expr.value, float)
 
 
-class _DoubleLiterals(ScopedWalker):
+class DoubleLiterals(ScopedWalker):
     def __init__(self, program):
         super().__init__(program)
         self.functions = {}
@@ -221,10 +221,10 @@ class _DoubleLiterals(ScopedWalker):
 
 def type_double_literals(program):
     """Give each unsuffixed floating literal of ``program`` that a ``double`` context reads the type ``double``."""
-    _DoubleLiterals(program).run_program()
+    DoubleLiterals(program).run_program()
 
 
-class _SuffixedLiterals(_DoubleLiterals):
+class _SuffixedLiterals(DoubleLiterals):
     def widen_literal(self, literal):
         if literal.get_annotation(A.FLOAT_LITERAL_SUFFIX) is not None:
             with contextlib.suppress(OverflowError):

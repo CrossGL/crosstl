@@ -17,6 +17,7 @@ and adds the helper to the program once, ahead of the program's functions.
   ``fmin``, ``fmax`` and ``rint``. ``fmin`` and ``fmax`` return the other operand where one is NaN. ``ldexp`` scales
   in steps that do not round before the last one. Metal's and Slang's ``min3``, ``max3``, ``median3``, their ``fmin3``
   forms and ``divide`` are defined as MSL 4.1 sections 6.4 and 6.5 do.
+- Functions of ``double`` operands that a target declares for ``float`` only (:mod:`.double_definitions`).
 - C's math functions that no shading language has, from ``cbrt`` to ``tgamma`` (:mod:`.special_functions`).
 - Vector relations: ``lessThan`` to ``notEqual`` and ``not``.
 - ``outerProduct``, a matrix from its columns.
@@ -34,6 +35,12 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .double_definitions import (
+    DOUBLE_COMPONENTS,
+    DOUBLE_GEOMETRY,
+    HLSL_DOUBLES,
+    double_geometry,
+)
 from .helpers import HELPER_MARK, is_helper
 from .hub_types import (
     BOOL,
@@ -46,7 +53,7 @@ from .hub_types import (
 )
 from .integer_types import replace_call
 from .metal_packed_colors import METAL_PACKS, metal_pack_definition
-from .rewrite import _iter_subtree_nodes, call, clone
+from .rewrite import call, clone, iter_subtree_nodes
 from .rule_table import LIBM_INTRINSICS
 from .scoped_walk import ScopedWalker
 from .special_functions import CORE_FUNCTIONS, SPECIAL_FUNCTIONS
@@ -75,6 +82,7 @@ _SPECIAL = f"cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder logb {_PART
 _BESSEL = "j0 j1 y0 y1"
 _LONG_BITS = "doubleBitsToLong longBitsToDouble"
 _WORD_PAIRS = "packDouble2x32 unpackDouble2x32"
+_WIDE_BITS = "findLSB.64 findMSB.64 bitfieldReverse.64"
 _ARC = "asinpi acospi atanpi atan2pi"
 _HALF_CASTS = "asuint16 asint16 asfloat16"
 _LONG_BITS_VECTORS = "doubleBitsToLong.v longBitsToDouble.v"
@@ -85,7 +93,8 @@ def _names(text):
     return frozenset(text.split())
 
 
-# Target -> the functions it lacks. ``.v`` stands for the calls with vector operands only.
+# Target -> the functions it lacks. ``.v`` stands for the calls with vector operands only,
+# ``.d`` for those with ``double`` operands and ``.64`` for those with 64-bit integers.
 MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
@@ -118,11 +127,17 @@ MISSING = {
 
 for _target in ("mojo", "opencl", "rust"):
     MISSING[_target] |= {"fabs"}
+for _target in ("metal", "mojo", "opengl", "rust", "vulkan"):
+    MISSING[_target] |= _names(f"bitCount.64 {_WIDE_BITS}")
+MISSING["opencl"] |= _names(_WIDE_BITS)
 for _target in MISSING:
     if _target != "metal":
         MISSING[_target] |= _names(_METAL)
     if _target != "opengl":
         MISSING[_target] |= WIDE_BIT_CASTS.keys()
+MISSING["directx"] |= HLSL_DOUBLES
+for _target in ("opengl", "vulkan"):
+    MISSING[_target] |= _names("degrees.d radians.d")
 # The WGSL generator writes these itself, the sign bit as a test of one bit.
 MISSING["wgsl"] -= _names("signbit fmin3 fmax3")
 
@@ -283,6 +298,42 @@ _COMPONENTS = {
     bits = ((bits >> 8u) & 0x00FF00FFu) | ((bits & 0x00FF00FFu) << 8u);
     return T((bits >> 16u) | (bits << 16u));""",
     ),
+    "bitCount.64": (
+        "w",
+        "I",
+        "T x",
+        "return int(bitCount(uint(x))) + int(bitCount(uint(uint64_t(x) >> 32u)));",
+    ),
+    "findLSB.64": (
+        "w",
+        "I",
+        "T x",
+        """
+    uint64_t bits = uint64_t(x);
+    uint64_t below = (bits & (~bits + uint64_t(1))) - uint64_t(1);
+    return x == T(0) ? -1 : int(bitCount(uint(below))) + int(bitCount(uint(below >> 32u)));""",
+    ),
+    "findMSB.64": (
+        "w",
+        "I",
+        "T x",
+        """
+    uint64_t folded = $FOLDED;
+    uint high = uint(folded >> 32u);
+    uint bits = high != 0u ? high : uint(folded);
+    bits = bits | (bits >> 1u);
+    bits = bits | (bits >> 2u);
+    bits = bits | (bits >> 4u);
+    bits = bits | (bits >> 8u);
+    bits = bits | (bits >> 16u);
+    return int(bitCount(bits)) + (high != 0u ? 31 : -1);""",
+    ),
+    "bitfieldReverse.64": (
+        "w",
+        "T",
+        "T x",
+        "return T((uint64_t({p}reversed_word(uint(x))) << 32u) | uint64_t({p}reversed_word(uint(uint64_t(x) >> 32u))));",
+    ),
     "bitfieldExtract": (
         "iu",
         "T",
@@ -423,6 +474,15 @@ _SHARED_FUNCTIONS = {
     **CORE_FUNCTIONS,
     "half_bits": _HALF_BITS,
     "half_value": _HALF_VALUE,
+    "reversed_word": (
+        """uint {p}reversed_word(uint x) {
+    uint bits = ((x >> 1u) & 0x55555555u) | ((x & 0x55555555u) << 1u);
+    bits = ((bits >> 2u) & 0x33333333u) | ((bits & 0x33333333u) << 2u);
+    bits = ((bits >> 4u) & 0x0F0F0F0Fu) | ((bits & 0x0F0F0F0Fu) << 4u);
+    bits = ((bits >> 8u) & 0x00FF00FFu) | ((bits & 0x00FF00FFu) << 8u);
+    return (bits >> 16u) | (bits << 16u);
+}"""
+    ),
 }
 
 
@@ -488,6 +548,7 @@ _SCALAR_SPELLINGS = {
     ("f", 64): "double",
     ("i", 32): "int",
     ("i", 64): "int64_t",
+    ("u", 64): "uint64_t",
     ("u", 16): "uint16_t",
     ("i", 16): "int16_t",
     ("u", 32): "uint",
@@ -499,6 +560,7 @@ _VECTOR_SPELLINGS = {
     ("f", 64): "dvec",
     ("i", 32): "ivec",
     ("i", 64): "i64vec",
+    ("u", 64): "u64vec",
     ("u", 16): "u16vec",
     ("i", 16): "i16vec",
     ("u", 32): "uvec",
@@ -556,8 +618,12 @@ def _component_definitions(name, value):
     prefix = _WRITING_PREFIX if "out " in parameters else PREFIX
     helper = f"{prefix}{name.replace('.', '_')}_{value.kind}{value.bits}"
     scalar = value_spelling(value.scalar)
-    if name == "findMSB":
-        folded = "uint(x < 0 ? ~x : x)" if value.kind == "i" else "x"
+    if name.startswith("findMSB"):
+        folded = "x"
+        if value.kind == "i":
+            word = "uint64_t" if value.bits == 64 else "uint"
+            zero = "int64_t(0)" if value.bits == 64 else "0"
+            folded = f"{word}(x < {zero} ? ~x : x)"
         body = body.replace("$FOLDED", folded)
     # A zero result keeps the sign of ``x``, from the bits, which no compiler folds as it does ``x * 0.0``.
     body = re.sub(
@@ -696,6 +762,8 @@ def parsed_function(text):
 def _takes(kinds, value):
     if kinds == "n16":
         return value.kind in "iu" and value.bits == 16
+    if kinds == "w":
+        return value.kind in "iu" and value.bits == 64
     if kinds[1:].isdigit():
         return value.scalar == HubType(kinds[0], int(kinds[1:]))
     if value.kind not in kinds:
@@ -703,14 +771,21 @@ def _takes(kinds, value):
     return value.kind == "f" or value.bits in (1, 32)
 
 
+_COMPONENTS.update(DOUBLE_COMPONENTS)
+_DOUBLE = HubType("f", 64)
+
+
 class _Calls(ScopedWalker):
     """Rewrites the calls in place and records the helpers they need, each after the ones it calls."""
 
     infers_locals = True
 
-    def __init__(self, program, target, user_names):
+    def __init__(self, program, target, user_names, source):
         super().__init__(program)
         self.missing = MISSING[target]
+        if target == "directx" and source in ("directx", "hlsl"):
+            # The program's own ``frac(d)`` computes in ``float``.
+            self.missing = self.missing - HLSL_DOUBLES
         self.keeps_order = target in PRECISE_TARGETS
         self.user_names = user_names
         self.definitions = {}
@@ -721,7 +796,8 @@ class _Calls(ScopedWalker):
         name = call_name(node)
         if name in self.user_names:
             return
-        if not {name, f"{name}.v", f"{name}.b"} & self.missing:
+        forms = {name, *(f"{name}.{form}" for form in ("v", "b", "d", "64"))}
+        if not forms & self.missing:
             return
         arguments = list(node.arguments or [])
         types = [self.scope.infer(argument) for argument in arguments]
@@ -731,8 +807,18 @@ class _Calls(ScopedWalker):
             name = "mix.b" if types[-1].kind == "b" else name
         if name == "select" and types[-1].kind != "b":
             return
+        double = f"{name}.d"
+        if any(value.scalar == _DOUBLE for value in types):
+            if double in DOUBLE_GEOMETRY and double in self.missing:
+                self._write_double_geometry(node, double, arguments, types)
+                return
+            if double in _COMPONENTS and {name, double} & self.missing:
+                self._write_components(node, double, arguments, types)
+                return
         if f"{name}.v" in _COMPONENTS and f"{name}.v" in self.missing:
             name = f"{name}.v" if types[0].lanes > 1 else name
+        if f"{name}.64" in self.missing and types[0].bits == 64:
+            name = f"{name}.64"
         if name not in self.missing and not (
             f"{name}.v" in self.missing and any(value.lanes > 1 for value in types)
         ):
@@ -834,6 +920,26 @@ class _Calls(ScopedWalker):
         result = value if name == "faceforward" else value.scalar
         self._write(node, _geometric(name, value), arguments, result)
 
+    def _write_double_geometry(self, node, name, arguments, types):
+        """A vector function in ``double``, with operands of other types converted."""
+        lanes = max(value.lanes for value in types)
+        parameters, result, _body = DOUBLE_GEOMETRY[name]
+        parameters = parameters.split(", ")
+        if len(parameters) != len(arguments) or (name == "cross.d" and lanes != 3):
+            return
+        operands = []
+        for parameter, argument, value in zip(parameters, arguments, types):
+            wanted = _DOUBLE.with_lanes(lanes if parameter[0] == "V" else 1)
+            if value.lanes != wanted.lanes or value.kind not in "fiu":
+                return
+            if value != wanted:
+                argument = call(value_spelling(wanted), [argument])
+                argument.annotations["cgl_rule_type"] = wanted
+            operands.append(argument)
+        helper, text = double_geometry(name, lanes, PREFIX)
+        value = _DOUBLE.with_lanes(lanes if result == "V" else 1)
+        self._write(node, (helper, {helper: text}), operands, value)
+
     def _write_components(self, node, name, arguments, types):
         kinds, result, parameters, _body = _COMPONENTS[name]
         parameters = _parameters(parameters)
@@ -892,14 +998,14 @@ class _Calls(ScopedWalker):
             replace_call(node, replacement)
 
 
-def define_builtin_functions(program, target) -> int:
+def define_builtin_functions(program, target, source=None) -> int:
     """Rewrite the calls of the functions ``target`` lacks; returns the number of helpers added."""
     target = str(target or "").lower()
     if target not in MISSING:
         return 0
     functions = list(iter_functions(program))
     names = {getattr(function, "name", None) or "" for function in functions}
-    walker = _Calls(program, target, names)
+    walker = _Calls(program, target, names, source)
     walker.run_program()
     if not walker.definitions:
         return 0
@@ -925,7 +1031,7 @@ def define_builtin_functions(program, target) -> int:
         if name not in names:
             function = clone(parsed_function(text))
             function.annotations[HELPER_MARK] = _MARK
-            for node in _iter_subtree_nodes(function):
+            for node in iter_subtree_nodes(function):
                 if call_name(node) in LIBM_INTRINSICS:
                     # Helpers are not annotated again, and these compute in binary32 only.
                     node.annotations["cgl_rule_type"] = HubType("f", 32)

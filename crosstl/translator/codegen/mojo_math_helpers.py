@@ -5,6 +5,12 @@ from ..ast import (
     MemberAccessNode,
     TernaryOpNode,
 )
+from .mojo_remainders import (
+    FLOORED_REMAINDER_DEFINITION,
+    FLOORED_REMAINDER_HELPER,
+    REMAINDER_DEFINITION,
+    REMAINDER_HELPER,
+)
 from .mojo_tables import (
     MOJO_DTYPE_INFO,
     MOJO_DTYPE_SUFFIX,
@@ -64,15 +70,10 @@ class MojoMathHelperMixin:
                 "def power(a: SIMD[DType.float32, 4], b: SIMD[DType.float32, 4]) -> SIMD[DType.float32, 4]:\n"
                 "    return SIMD[DType.float32, 4](pow(a[0], b[0]), pow(a[1], b[1]), pow(a[2], b[2]), pow(a[3], b[3]))\n\n"
             )
-        if helper_name == "fmod":
-            return (
-                "def fmod(a: Float32, b: Float32) -> Float32:\n"
-                "    return a - floor(a / b) * b\n\n"
-                "def fmod(a: SIMD[DType.float32, 2], b: SIMD[DType.float32, 2]) -> SIMD[DType.float32, 2]:\n"
-                "    return SIMD[DType.float32, 2](fmod(a[0], b[0]), fmod(a[1], b[1]))\n\n"
-                "def fmod(a: SIMD[DType.float32, 4], b: SIMD[DType.float32, 4]) -> SIMD[DType.float32, 4]:\n"
-                "    return SIMD[DType.float32, 4](fmod(a[0], b[0]), fmod(a[1], b[1]), fmod(a[2], b[2]), fmod(a[3], b[3]))\n\n"
-            )
+        if helper_name == REMAINDER_HELPER:
+            return REMAINDER_DEFINITION
+        if helper_name == FLOORED_REMAINDER_HELPER:
+            return FLOORED_REMAINDER_DEFINITION
         if helper_name == "round_even":
             return self.generate_round_even_helper()
         if helper_name == "cross_product":
@@ -92,6 +93,12 @@ class MojoMathHelperMixin:
                 "    var k = 1.0 - eta * eta * (1.0 - ndoti * ndoti)\n"
                 "    if k < 0.0:\n"
                 "        return SIMD[DType.float32, 4](0.0, 0.0, 0.0, 0.0)\n"
+                "    return i * eta - n * (eta * ndoti + sqrt(k))\n\n"
+                "def refract(i: SIMD[DType.float32, 2], n: SIMD[DType.float32, 2], eta: Float32) -> SIMD[DType.float32, 2]:\n"
+                "    var ndoti = dot_product(n, i)\n"
+                "    var k = 1.0 - eta * eta * (1.0 - ndoti * ndoti)\n"
+                "    if k < 0.0:\n"
+                "        return SIMD[DType.float32, 2](0.0, 0.0)\n"
                 "    return i * eta - n * (eta * ndoti + sqrt(k))\n\n"
             )
         if helper_name == "step":

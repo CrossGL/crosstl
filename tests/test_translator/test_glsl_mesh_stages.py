@@ -18,6 +18,7 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 from crosstl.translator.diagnostics import CODE_PREFIX
+from crosstl.translator.refusals import DirectXRefusal
 from crosstl.translator.semantics import GlslMeshStageUnsupportedError
 
 MESH_GLSL = """#version 460
@@ -330,10 +331,11 @@ def _mesh(body, layouts=None, declarations=""):
         (
             _mesh(
                 "paint(0);",
-                declarations="void paint(uint k) { color[k] = vec3(1.0); }",
+                declarations="void paint(uint k) { for (uint i = 0u; i < 3u; i++) {"
+                " if (i > k) return; color[i] = vec3(1.0); } }",
             ),
             "shader.mesh",
-            "helper-interface",
+            "helper",
         ),
         (
             _mesh("color[0] = vec3(1.0);", layouts="layout(local_size_x = 1) in;"),
@@ -341,10 +343,9 @@ def _mesh(body, layouts=None, declarations=""):
             "output-layout",
         ),
         (
-            "#version 460\n#extension GL_EXT_mesh_shader : require\n"
-            "layout(local_size_x = 1) in;\n"
-            "void main() { EmitMeshTasksEXT(gl_NumWorkGroups.x, 1, 1); }\n",
-            "shader.task",
+            # A task shader may launch the groups, and the host does not know their count then.
+            _mesh("color[0] = vec3(gl_NumWorkGroups);"),
+            "shader.mesh",
             "num-work-groups",
         ),
     ],
@@ -409,3 +410,39 @@ def test_a_payload_store_before_the_dispatch_is_kept(tmp_path):
     _dxc(tmp_path, hlsl, "as_6_5", "ASMain")
     glsl = _flat(_translate(tmp_path, source, "shader.task", "opengl"))
     assert "task.count = 3u; EmitMeshTasksEXT(3, 1, 1);" in glsl
+
+
+def test_a_helper_that_returns_early_is_written_out(tmp_path):
+    source = _mesh(
+        "for (int i = 0; i < 3; i++) gl_MeshVerticesEXT[i].gl_Position = vec4(1.0);"
+        " gl_PrimitiveTriangleIndicesEXT[0] = uvec3(0, 1, 2); paint(0u); paint(2u);",
+        declarations="void paint(uint k) { if (k > 1u) return; color[k] = vec3(1.0); }",
+    )
+    hlsl = _translate(tmp_path, source, "shader.mesh", "directx")
+    assert "paint" not in hlsl
+    # Each copy writes its vertex only when the helper would not have returned.
+    assert (
+        len(re.findall(r"if \(k_\d > 1u\) \{\s*\} else \{\s*meshVertices\[", hlsl)) == 2
+    )
+    _dxc(tmp_path, hlsl, "ms_6_5", "MSMain")
+
+
+NAMED_GROUP_SIZE = (
+    "#version 460\n#extension GL_EXT_mesh_shader : require\n"
+    "const uint WIDTH = {width};\nlayout(local_size_x = WIDTH, local_size_y = 2) in;\n"
+    "void main() {{ EmitMeshTasksEXT(gl_WorkGroupSize.x, 1, 1); }}\n"
+)
+
+
+def test_a_group_size_may_name_a_constant(tmp_path):
+    # The limit check read the constant's name as a number and failed with a ValueError.
+    source = NAMED_GROUP_SIZE.format(width=4)
+    hlsl = _translate(tmp_path, source, "shader.task", "directx")
+    assert "[numthreads(WIDTH, 2, 1)]" in hlsl
+    _dxc(tmp_path, hlsl, "as_6_5", "ASMain")
+
+
+def test_a_group_size_that_names_a_constant_is_limited(tmp_path):
+    source = NAMED_GROUP_SIZE.format(width=65)
+    with pytest.raises(DirectXRefusal, match="must not exceed 128"):
+        _translate(tmp_path, source, "shader.task", "directx")

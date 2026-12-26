@@ -12,8 +12,11 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from .. import ast as A
+from ..float_limit_constants import FLOAT_LIMIT_CONSTANTS
 from ..semantics.hub_types import type_from_name
 from ..semantics.rewrite import is_pure
+from ..standard_constants import standard_math_constant
+from .buffer_length_arguments import BUFFER_DIMENSIONS
 from .generic_pointer_spaces import is_null_pointer
 from .opencl_builtins import (
     WORK_ITEM_VALUES,
@@ -23,10 +26,22 @@ from .opencl_builtins import (
     mask,
     work_item_read,
 )
+from .opencl_device_memory import opencl_device_memory_call
 from .opencl_layouts import flat_element, pack, slot_element, unpack
 from .opencl_matrices import matrix_from_name
 from .opencl_refusals import refuse
-from .opencl_types import BOOL, NULL, CLType, convert_type, lane, spell
+from .opencl_types import (
+    BOOL,
+    FLOAT,
+    NULL,
+    UINT,
+    CLType,
+    convert_type,
+    declaration,
+    lane,
+    spell,
+    value,
+)
 
 __all__ = ["Symbol", "OpenCLExpressionMixin"]
 
@@ -34,8 +49,11 @@ _SWIZZLE_SETS = ("xyzw", "rgba", "stpq")
 _ARITHMETIC = {"+", "-", "*", "/", "%"}
 _BITWISE = {"&", "|", "^"}
 _SHIFTS = {"<<", ">>"}
+_INT = value("i", 32)
 _RELATIONAL = {"<", ">", "<=", ">="}
 _EQUALITY = {"==", "!="}
+# The operators on pointers, for which an array stands for the address of its first element.
+_ON_POINTERS = {"+", "-"} | _RELATIONAL | _EQUALITY
 _LOGICAL = {"&&": "&&", "||": "||", "and": "&&", "or": "||"}
 
 
@@ -219,8 +237,17 @@ class OpenCLExpressionMixin:
         enumerator = self.enumerator(name)
         if enumerator is not None:
             return enumerator
+        if name in FLOAT_LIMIT_CONSTANTS:
+            # OpenCL C 3.0 section 6.15.2 defines the macros of the same names.
+            return name, FLOAT
+        constant = standard_math_constant(name)
+        if constant is not None and constant.scalar_type == "float":
+            return f"{constant.decimal}f", FLOAT
         if is_null_pointer(node):
             return "NULL", NULL
+        if name in FLOAT_LIMIT_CONSTANTS:
+            # OpenCL C 3.0 section 6.15.2 has the macros CrossGL took the names from.
+            return name, FLOAT
         refuse(f"identifier: '{node.name}' is not declared for OpenCL C")
 
     def work_item_builtin(self, name):
@@ -240,6 +267,10 @@ class OpenCLExpressionMixin:
         op = node.operator
         left, lt = self.expression(node.left)
         right, rt = self.expression(node.right)
+        if op in _ON_POINTERS and "array" in (lt.kind, rt.kind):
+            # An array operand is the address of its first element (C99 6.3.2.1).
+            left, lt = self.array_as_pointer(node.left, left, lt)
+            right, rt = self.array_as_pointer(node.right, right, rt)
         if op in _LOGICAL and lt.is_vector and lt == rt and lt.is_bool:
             return f"({left} {_LOGICAL[op]} {right})", lt
         if op in _LOGICAL:
@@ -257,6 +288,12 @@ class OpenCLExpressionMixin:
             t = common_type([lt, rt])
             text = f"({convert(left, lt, t)} {op} {convert(right, rt, t)})"
             return (mask(text, t) if t.is_vector else text), BOOL.with_lanes(t.lanes)
+        if op in _SHIFTS or (op in _ARITHMETIC and lt.is_bool and rt.is_bool):
+            # A scalar truth value takes part in arithmetic as the int 0 or 1.
+            if lt.is_bool and lt.is_scalar:
+                left, lt = convert(left, lt, _INT), _INT
+            if rt.is_bool and rt.is_scalar:
+                right, rt = convert(right, rt, _INT), _INT
         if op in _SHIFTS:
             if not (lt.is_integer and rt.is_integer):
                 refuse(f"operator: {op} takes integer operands")
@@ -603,18 +640,32 @@ class OpenCLExpressionMixin:
         read = self.image_call(name, arguments)
         if read is not None:
             return read
+        if name == BUFFER_DIMENSIONS and len(arguments) == 4:
+            return self.buffer_dimensions(*arguments)
         computed = self.matrix_call(name, arguments)
         if computed is not None:
             return computed
         constructed = type_from_name(name)
         if constructed is not None:
             return self._value_constructor(CLType("value", constructed), arguments)
-        lowered = lower_builtin_call(self, name, arguments)
+        lowered = opencl_device_memory_call(self, name, arguments)
+        if lowered is None:
+            lowered = lower_builtin_call(self, name, arguments)
         if lowered is not None:
             return lowered
         refuse(
             f"function: '{name}' is neither a program function nor an OpenCL C built-in"
         )
+
+    def buffer_dimensions(self, buffer, count, stride, length):
+        """HLSL's ``GetDimensions``: assignments of the length and of the size of an element."""
+        element = self.expression(buffer)[1].element
+        size = f"(uint)sizeof({declaration(element, '').strip()})"
+        parts = []
+        for target, text in ((count, self.expression(length)[0]), (stride, size)):
+            place, t, _space = self.lvalue(target)
+            parts.append(f"{place} = {self.converted(text, UINT, t)}")
+        return f"({', '.join(parts)})", CLType("void")
 
     def _expr_ConstructorNode(self, node):
         t = convert_type(node.constructor_type, self.structs, self.constant_values)
@@ -690,7 +741,7 @@ class OpenCLExpressionMixin:
     def _struct_constructor(self, name, arguments, partial=False):
         """A C99 compound literal; the members after the last value given are zero (section 6.7.8)."""
         members = self.struct_members(name)
-        if members and not arguments:
+        if not arguments:
             return f"(({self.struct_name(name)}){{0}})", CLType("struct", name=name)
         if len(arguments) > len(members) or not (
             partial or len(arguments) == len(members)
@@ -714,17 +765,7 @@ class OpenCLExpressionMixin:
         values = []
         for source_name, value in named.items():
             member, t = self.struct_member(name, source_name)
-            values.append(f".{member} = {self.typed(value, t)}")
-        return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
-            "struct", name=name
-        )
-
-    def _named_struct_constructor(self, name, named):
-        """A C99 compound literal with designators; members without a value are zero (section 6.7.8)."""
-        values = []
-        for source_name, value in named.items():
-            member, t = self.struct_member(name, source_name)
-            values.append(f".{member} = {self.typed(value, t)}")
+            values.append(f".{member} = {self.initializer(value, t)}")
         return f"(({self.struct_name(name)}){{{', '.join(values)}}})", CLType(
             "struct", name=name
         )

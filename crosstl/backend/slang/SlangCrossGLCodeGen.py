@@ -36,6 +36,7 @@ from .slang_core_function_import import (
 from .slang_defer import lower_defers
 from .slang_errors import lower_errors
 from .slang_generic_arguments import generic_joins, user_function_call
+from .slang_hit_object_import import import_hit_objects
 from .slang_image_format_inference import slang_inferred_image_format
 from .slang_labeled_jumps import lower_labeled_jumps
 from .slang_loose_uniforms import gather_loose_uniforms
@@ -623,6 +624,7 @@ class SlangToCrossGLConverter(
             "RWTexture3D": "image3D",
             "RWTextureCube": "imageCube",
             "RWTextureCubeArray": "imageCubeArray",
+            "RaytracingAccelerationStructure": "accelerationStructureEXT",
         }
         self.function_map = {
             "countbits": "bitCount",
@@ -843,6 +845,7 @@ class SlangToCrossGLConverter(
         ast.cbuffers[:] = [block for block in ast.cbuffers if block.members]
         lift_member_types(ast)
         convert_number_methods(ast)
+        import_hit_objects(ast)
         split_resource_structures(ast)
         gather_loose_uniforms(ast, self.has_explicit_stage_attribute)
         import_objects(ast, self.target)
@@ -3446,6 +3449,10 @@ class SlangToCrossGLConverter(
             return
         args = self.generic_type_arguments(text)
         dims = args[1:2] if base_type == "vector" else args[1:3]
+        if any(d.strip().isdigit() and not 1 <= int(d) <= 4 for d in dims):
+            raise SlangImportRefused(
+                [f"Slang type {text}: vectors and matrices have 1 to 4 components"]
+            )
         expected = 2 if base_type == "vector" else 3
         if len(args) != expected or any(
             d.strip() not in {"1", "2", "3", "4"} for d in dims
@@ -3517,6 +3524,8 @@ class SlangToCrossGLConverter(
         }
         prefix = vector_prefixes.get(scalar_type)
         if prefix is None:
+            if scalar_type in getattr(self, "program_generic_type_names", ()):
+                return f"vec{vector_size}<{scalar_type}>"
             return None
         return f"{prefix}{vector_size}"
 

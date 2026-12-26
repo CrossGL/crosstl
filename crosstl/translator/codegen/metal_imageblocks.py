@@ -25,6 +25,7 @@ from .metal_member_attributes import attach_member_attributes
 __all__ = [
     "IMAGEBLOCK_DATA",
     "IMAGEBLOCK_MEMBER_ATTRIBUTES",
+    "metal_attachment_imageblock_struct_names",
     "metal_imageblock_layout_struct_names",
     "metal_imageblock_method_call",
     "metal_imageblock_method_result_type",
@@ -126,6 +127,24 @@ def metal_imageblock_layout_struct_names(generator, program, structs):
             for member in struct.members or ():
                 if _attribute(member, IMAGEBLOCK_DATA) is not None:
                     names.add(type_text(member))
+    return names
+
+
+def metal_attachment_imageblock_struct_names(generator, program):
+    """The structures that imageblocks with implicit layout, one member per colour attachment, are made of.
+
+    A member at ``location = n`` is attachment ``n`` in them, ``[[color(n)]]``. ``imageblock<T>`` names no layout and
+    is implicit when the members of ``T`` name attachments, which explicit ones never do by location.
+    """
+    names = set()
+    for function in _functions(program):
+        for parameter in getattr(function, "parameters", None) or ():
+            raw = getattr(parameter, "param_type", None) or getattr(
+                parameter, "vtype", None
+            )
+            parts = _imageblock_parts(generator.type_name_string(raw))
+            if parts is not None and parts[1] != "explicit":
+                names.add(parts[0])
     return names
 
 

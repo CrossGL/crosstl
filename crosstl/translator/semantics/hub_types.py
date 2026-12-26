@@ -160,6 +160,7 @@ SAME_AS_ARGUMENTS = frozenset(
         "max",
         "clamp",
         "abs",
+        "fabs",
         "sign",
         "mix",
         "lerp",
@@ -227,6 +228,11 @@ _SAME_AS_FIRST = frozenset(
         for name in ("ddx", "ddy")
         for detail in ("", "_fine", "_coarse")
     }
+)
+# The C library's functions, whose result has the type of their floating-point arguments (C17 7.12). Integers would be
+# converted first, which their importers write.
+_C_FLOAT_FUNCTIONS = frozenset(
+    "cbrt erf erfc expm1 fmax fmin hypot lgamma log1p logb nearbyint remainder rint tgamma".split()
 )
 # GLSL's vector relations, which give a ``bool`` per component, and its bit counts, which give an ``int``.
 _VECTOR_RELATIONS = frozenset(
@@ -303,6 +309,8 @@ def element_type_node(node):
         return node.pointee_type
     if isinstance(node, A.ReferenceType):
         return element_type_node(node.referenced_type)
+    if _is_pointer(node):
+        return node.generic_args[0]
     if (
         isinstance(node, A.NamedType)
         and node.name in _BUFFER_WRAPPERS
@@ -315,7 +323,15 @@ def element_type_node(node):
 def _is_pointer(node) -> bool:
     if isinstance(node, A.ReferenceType):
         return _is_pointer(node.referenced_type)
-    return isinstance(node, A.PointerType)
+    if isinstance(node, A.PointerType):
+        return True
+    # ``ptr<T>``, as CrossGL's own function parameters spell it.
+    return (
+        isinstance(node, A.NamedType)
+        and node.name == "ptr"
+        and len(node.generic_args or ()) == 1
+        and isinstance(node.generic_args[0], A.TypeNode)
+    )
 
 
 def _struct_name(node):
@@ -374,6 +390,24 @@ def _constant_block_value(declared):
     return declared if held is None else held
 
 
+# Subgroup operations whose result has the type of their first operand.
+_WAVE_OPERATIONS_OF_THEIR_VALUE = frozenset(
+    "WaveActiveSum WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor "
+    "WavePrefixSum WavePrefixProduct WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor "
+    "WaveShuffleAndFillUp QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
+)
+
+# CUDA's warp functions that give another lane's value, their second argument.
+_WARP_MOVES = frozenset(
+    {"__shfl_sync", "__shfl_up_sync", "__shfl_down_sync", "__shfl_xor_sync"}
+)
+_WAVE_RESULTS = {
+    "WaveActiveBallot": HubType("u", 32, 4),
+    "WaveActiveCountBits": HubType("u", 32, 1),
+    "WavePrefixCountBits": HubType("u", 32, 1),
+}
+
+
 class TypeScope:
     """Lexical scopes of declared names, plus the program's structures, constants and functions."""
 
@@ -402,6 +436,11 @@ class TypeScope:
             self.functions[function.name] = function.return_type
         for name in overloaded:
             self.functions[name] = None
+        # The functions of each name whose overloads return different types.
+        self.overloads = {name: [] for name in overloaded}
+        for function in iter_functions(program) if overloaded else ():
+            if function.name in overloaded:
+                self.overloads[function.name].append(function)
 
     # Scopes ---------------------------------------------------------------------------------------------------
     def push(self):
@@ -523,6 +562,8 @@ class TypeScope:
                 return BOOL.with_lanes(operand.lanes) if operand else BOOL
             if expr.op == "*":
                 return type_from_node(self.node_type(expr))
+            if expr.op == "&":
+                return None  # an address, not a value of the operand's type
             return self.infer(expr.operand)
         if isinstance(expr, A.TernaryOpNode):
             return self._infer_selection(
@@ -542,6 +583,11 @@ class TypeScope:
             return type_from_node(expr.constructor_type)
         if isinstance(expr, A.FunctionCallNode):
             return self._infer_call(expr)
+        if isinstance(expr, A.WaveOpNode):
+            arguments = expr.arguments or []
+            if expr.operation in _WAVE_OPERATIONS_OF_THEIR_VALUE and arguments:
+                return self.infer(arguments[0])
+            return _WAVE_RESULTS.get(expr.operation)
         if isinstance(expr, A.AssignmentNode):
             return self.infer(expr.target)
         return None
@@ -640,7 +686,7 @@ class TypeScope:
             # A rule conversion's result has its own scalar type and the operand's lanes.
             first = self.infer(arguments[0]) if arguments else None
             return converted.with_lanes(first.lanes) if first is not None else None
-        if name.startswith("__cgl_"):
+        if name.startswith("__cgl_") and name not in self.functions:
             result = self.infer(arguments[0]) if arguments else None
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
@@ -695,6 +741,13 @@ class TypeScope:
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
             return result
+        if name in _WARP_MOVES and name not in self.functions and len(arguments) > 1:
+            return self.infer(arguments[1])
+        if name in _C_FLOAT_FUNCTIONS and name not in self.functions and arguments:
+            result = first
+            for argument in arguments[1:]:
+                result = arithmetic_result(result, self.infer(argument))
+            return result if result is not None and result.kind == "f" else None
         if name.startswith("textureCompare") and name not in self.functions:
             # A depth comparison returns how much of the footprint passed.
             return FLOAT32
@@ -714,6 +767,8 @@ class TypeScope:
             return type_from_node(element) if element is not None else None
         if name in _WORD_LOADS and name not in self.functions:
             return UINT32.with_lanes(_WORD_LOADS[name])
+        if name in self.overloads:
+            return self._infer_overload(name, expr)
         if name in self.functions:
             return type_from_node(self.functions[name])
         return builtin_result(name, self, arguments)
@@ -729,6 +784,16 @@ class TypeScope:
         if name not in _SIZE_QUERIES:
             return INT32
         return INT32.with_lanes(_SIZE_LANES[shape[1]] + (shape[2] is not None))
+
+    def _infer_overload(self, name, expr):
+        """The type that the overloads fitting the arguments of ``expr`` best return, if it is one type."""
+        from .overloaded_functions import fitting_overloads
+
+        results = {
+            type_from_node(function.return_type)
+            for function in fitting_overloads(self.overloads[name], expr, self)
+        }
+        return results.pop() if len(results) == 1 else None
 
     def _infer_texel_call(self, name, arguments):
         """The four-component texel a texture or storage-image read returns.
@@ -772,6 +837,7 @@ def is_pure_callee(name: str) -> bool:
         or name in ("ldexp", "ilogb", "doubleBitsToLong", "longBitsToDouble")
         or name in ("asuint16", "asint16", "asfloat16")
         or name in ("packDouble2x32", "unpackDouble2x32")
+        or name in ("NonUniformResourceIndex", "nonuniformEXT")
     )
 
 

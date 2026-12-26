@@ -2,6 +2,7 @@
 
 import re
 
+from ..array_pointers import pointed_array
 from ..libm_names import LIBM_BINARY32_FUNCTIONS
 
 
@@ -212,7 +213,7 @@ class CudaImportTypeMixin:
         base_name, template_args = self.parse_cpp_template(cuda_type)
         if base_name.startswith("::"):
             base_name = base_name[2:]
-        if base_name != "cuda::std::array" or not template_args:
+        if base_name not in {"cuda::std::array", "std::array"} or not template_args:
             return None
 
         element_type = self.convert_cuda_type_to_crossgl(template_args[0])
@@ -347,6 +348,11 @@ class CudaImportTypeMixin:
         return args
 
     def convert_cuda_pointer_type(self, cuda_type):
+        array = pointed_array(cuda_type)
+        if array is not None:
+            return self.wrap_crossgl_pointer_type(
+                self.convert_cuda_type_to_crossgl(array)
+            )
         pointer_depth = cuda_type.count("*")
         base_type = cuda_type.replace("*", "").strip()
         base_type = self.strip_function_pointer_parameter_list(base_type)

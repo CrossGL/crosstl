@@ -1,13 +1,13 @@
-"""``M_PI`` and the other ``double`` constants of C's ``<math.h>``.
+"""``M_PI`` and the other ``double`` constants of C's ``<math.h>`` in Metal output.
 
-Only the headers of CUDA and HIP declare them. Metal, Mojo, Slang and WGSL output copied the name, Rust output
-multiplied an ``f32`` by an ``f64``, and GLSL output assigned ``x * 3.14159265358979323846LF``, a ``double``, to a
-``float``, which GLSL does not convert.
+Metal has neither the names nor ``double``. Its output copied the name, and ``sin(x * M_PI)`` was refused.
 
 The macro stands for ``3.14159265358979323846``, and an importer reads that literal as one without a suffix: it takes
 the type its context requires. The name is now treated alike. It becomes such a literal, except where another operand
-or the place the value goes to makes the arithmetic ``double``. There it stays a ``double``, since
-``2 * 3.14159265358979323846`` on its own is a ``float``.
+or the place the value goes to makes the arithmetic ``double``: Metal output refuses the program there, as it does
+for every other ``double``.
+
+The targets that have ``double`` compute ``x * M_PI`` in it, as C does (``predefined_constants``).
 
 A name that the program declares itself keeps its meaning.
 """
@@ -29,17 +29,13 @@ from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = ["lower_double_math_constants"]
 
-# CUDA and HIP declare the names, and CrossGL keeps them.
-_KEEPING_TARGETS = frozenset({"cuda", "hip", "cgl", "crossgl"})
-# The targets that have double, but whose generator copies the name.
-_COPYING_TARGETS = frozenset({"mojo", "slang"})
 _ARITHMETIC = frozenset({"+", "-", "*", "/", "%"})
 
 
 def lower_double_math_constants(program, target) -> None:
-    """Write the ``double`` constants of ``<math.h>`` for ``target``."""
-    if target not in _KEEPING_TARGETS and isinstance(program, A.ShaderNode):
-        _DoubleConstants(program, target).run_program()
+    """Write the ``double`` constants of ``<math.h>`` as literals for Metal."""
+    if target == "metal" and isinstance(program, A.ShaderNode):
+        _DoubleConstants(program).run_program()
 
 
 def _double_constant(expr):
@@ -77,9 +73,8 @@ class _DoubleConstants(ScopedWalker):
     infers_locals = True
     scope_type = _LiteralScope
 
-    def __init__(self, program, target):
+    def __init__(self, program):
         super().__init__(program)
-        self.target = target
         self.double_nodes = set()
         self.returns_double = False
         self.parameter_types = {}
@@ -107,15 +102,14 @@ class _DoubleConstants(ScopedWalker):
             return
         for field, key in child_slot_list(node):
             child = get_child(node, field, key)
-            double = self.uses_double(node, field, key)
-            if double:
+            if self.uses_double(node, field, key):
                 self.double_nodes.add(id(child))
-            constant = _double_constant(child)
-            if constant is None or self.scope.is_declared(child.name):
                 continue
-            if not double or self.target in _COPYING_TARGETS:
-                literal_type = A.PrimitiveType("double" if double else "float")
-                literal = A.LiteralNode(float(constant.decimal), literal_type)
+            constant = _double_constant(child)
+            if constant is not None and not self.scope.is_declared(child.name):
+                literal = A.LiteralNode(
+                    float(constant.decimal), A.PrimitiveType("float")
+                )
                 set_child(node, field, key, literal)
         super()._walk(node)
 

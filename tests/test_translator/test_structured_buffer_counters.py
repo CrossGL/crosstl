@@ -348,7 +348,7 @@ def test_counter_through_ambiguous_overloads_is_refused(tmp_path):
             translate(tmp_path, source, "cgl", backend)
 
 
-def test_counter_index_with_side_effects_is_refused(tmp_path):
+def test_counter_index_with_side_effects_is_computed_once(tmp_path):
     source = """
     shader main {
         RWStructuredBuffer<uint> queues[2];
@@ -362,8 +362,9 @@ def test_counter_index_with_side_effects_is_refused(tmp_path):
         }
     }
     """
-    with pytest.raises(Exception, match="the buffer index has side effects"):
-        translate(tmp_path, source, "cgl", "opengl")
+    code = translate(tmp_path, source, "cgl", "opengl")
+    assert code.count("k++") == 1
+    assert "atomicAdd(queuesCounter[q_buffer].data[0u], 1u)" in code
 
 
 def test_materialization_leaves_its_input_unchanged():

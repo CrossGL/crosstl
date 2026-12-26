@@ -1,5 +1,7 @@
 """Rust expression dispatch, inline intrinsics, bit casts and imported math functions."""
 
+import re
+
 from ..ast import (
     ArrayLiteralNode,
     AssignmentNode,
@@ -204,7 +206,7 @@ class RustExpressionMixin:
             if debug_printf is not None:
                 return debug_printf
             array_constructor = self.generate_rust_array_constructor_call(
-                func_name, args
+                func_name or callee, args
             )
             if array_constructor is not None:
                 return array_constructor
@@ -435,7 +437,8 @@ class RustExpressionMixin:
 
     def rust_names_constructible_type(self, type_name):
         """Whether ``type_name``, or the element type of the array type it spells, names a type, not a value."""
-        base = str(type_name).partition("[")[0].strip()
+        # An element that is an array itself is spelled ``[f32; 3]``, any other ``float`` or ``Light``.
+        base = re.match(r"\[*([^\[;]*)", str(type_name)).group(1).strip()
         if base in self.variable_types or base in self.local_variable_names:
             return False
         return base in BUILTIN_TYPE_NAMES or base in getattr(

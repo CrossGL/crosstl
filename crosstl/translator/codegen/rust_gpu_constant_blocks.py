@@ -24,7 +24,8 @@ a read through ``params``. The struct places each member at the byte the block's
   indexing ``i * R + r``;
 * a struct whose own layout has padding ``#[repr(C)]`` does not leave, or that holds ``bool`` values or such arrays
   and matrices, and an array of one, is held as a second struct ``<Name>_<layout>`` whose fields follow these rules. A
-  read of a member goes through the held field, and a read of the whole value builds the program's struct again.
+  read of a member goes through the held field, and a read of the whole value builds the program's struct again;
+* an array of arrays is held as an array of what holds one of its rows.
 
 glam's ``Vec4``, ``Mat2`` and ``Mat4`` are 16-byte aligned and its other vector and matrix types are aligned to their
 component (:mod:`.rust_gpu_layouts`). A member none of these forms places at its
@@ -92,7 +93,7 @@ __all__ = ["CONSTANT_BLOCK_FLAG", "lower_rust_gpu_constant_blocks"]
 # Python attribute of the ``uniform`` variable a block became: its struct is laid out here, not by std140.
 CONSTANT_BLOCK_FLAG = "rust_gpu_constant_block"
 
-_RUST_SCALARS = frozenset({"float", "int", "uint", "double"})
+_RUST_SCALARS = frozenset({"float", "int", "uint", "double", "long", "ulong"})
 _REGISTER_VECTORS = {"float": "vec4", "int": "ivec4", "uint": "uvec4", "bool": "uvec4"}
 _REGISTER = 16
 _WORD = 4
@@ -112,7 +113,7 @@ class _Member:
     name: str
     offset: int
     storage: TypeNode
-    form: str  # "direct", "bool", "registers" or "struct"
+    form: str  # "direct", "bool", "registers", "struct" or "rows"
     size: int = 0
     align: int = _WORD
     components: int = 0
@@ -126,6 +127,7 @@ class _Member:
     fields: (
         tuple
     ) = ()  # the members of a held struct, in the order the program's struct declares them
+    row: _Member | None = None  # one element of an array of arrays ("rows")
 
 
 def _members(node):
@@ -421,8 +423,35 @@ class _Planner:
             if held is None:
                 held = self.held_struct(name, layout_type, offset, layout)
             if held is None:
+                held = self.held_rows(name, layout_type, offset, layout, member_type)
+            if held is None:
                 raise reason
             return held
+
+    def held_rows(self, name, layout_type, offset, layout, member_type):
+        """The member, an array of arrays, held as an array of what holds one of its rows, else ``None``."""
+        if layout_type.kind != "array" or layout_type.element.kind != "array":
+            return None
+        row = self.place(
+            f"{name}[]",
+            layout_type.element,
+            offset,
+            layout,
+            getattr(member_type, "element_type", None),
+        )
+        count = layout_type.count
+        if row.form == "direct" or row.size != layout_array_stride(layout_type, layout):
+            return None
+        return _Member(
+            name,
+            offset,
+            ArrayType(row.storage, LiteralNode(count, _primitive("int"))),
+            "rows",
+            size=row.size * count,
+            align=row.align,
+            count=count,
+            row=row,
+        )
 
     def held_struct(self, name, layout_type, offset, layout):
         """The member, a struct or an array of structs, held as a struct with padding fields, else ``None``."""
@@ -581,6 +610,8 @@ class _Held:
         member = self.member
         if member.form == "struct":
             return _Held(self.register(index), replace(member, count=None)).value()
+        if member.form == "rows":
+            return _Held(self.register(index), member.row).value()
         if member.count is not None and member.matrix is not None:
             return self.matrix(index)
         element = _components(self.register(index), member.components)
@@ -622,6 +653,8 @@ class _Held:
     def converted_elements(self):
         """The array elements :meth:`value` converts one by one."""
         member = self.member
+        if member.form == "rows":
+            return member.count * _Held(self.place, member.row).converted_elements()
         own = member.count or 1 if member.form in ("registers", "struct") else 1
         return own * max(
             (self.field(field).converted_elements() for field in member.fields),
@@ -650,9 +683,11 @@ class _Rewriter:
                     return held.field(field)
         if isinstance(node, ArrayAccessNode):
             held = self.held(node.array_expr)
-            if held is None or held.member.form != "struct":
+            if held is None or held.member.form not in ("struct", "rows"):
                 return None
             place = held.register(self.rewrite(node.index_expr))
+            if held.member.form == "rows":
+                return _Held(place, held.member.row)
             return _Held(place, replace(held.member, count=None))
         return None
 
@@ -664,7 +699,7 @@ class _Rewriter:
                 f"{_WHOLE_READ} elements; the rust-gpu output holds it in another layout and converts each element"
             )
             return held.place
-        repeated = held.member.form in ("registers", "struct")
+        repeated = held.member.form in ("registers", "struct", "rows")
         if repeated and not is_pure(held.place):
             self.refuse_repeated(held)
         return held.value()
@@ -769,6 +804,41 @@ def _binding_attributes(cbuffer):
     ]
 
 
+def _displaced_uniforms(ast, constants):
+    """Turn each ``uniform Params params;`` whose Rust structure has other offsets than std140 into a block.
+
+    The block holds the value as its only member, at offset 0, so its bytes are the same.
+    """
+    structs = _structs(ast)
+    for owner, field in [(ast, "global_variables")] + [
+        (stage, "local_variables") for stage in program_stages(ast)
+    ]:
+        for variable in list(getattr(owner, field, None) or []):
+            kind = getattr(variable, "var_type", None)
+            if "uniform" not in (getattr(variable, "qualifiers", None) or []) or (
+                getattr(kind, "name", None) not in structs
+            ):
+                continue
+            name = f"{kind.name}Block"
+            while name in structs:
+                name += "_"
+            block = StructNode(
+                name,
+                [StructMemberNode(variable.name, clone(kind))],
+                attributes=list(getattr(variable, "attributes", None) or []),
+            )
+            try:
+                member = _Planner(ast, constants, set()).block(block)[0]
+            except _Unplaced:
+                continue
+            if member.form == "direct":
+                continue
+            getattr(owner, field).remove(variable)
+            blocks = "cbuffers" if owner is ast else "local_cbuffers"
+            setattr(owner, blocks, [*(getattr(owner, blocks, None) or []), block])
+            yield owner, blocks, block
+
+
 def lower_rust_gpu_constant_blocks(generator, ast) -> None:
     """Declare each constant block of ``ast`` as a struct and a ``uniform`` variable, and read members through it.
 
@@ -783,15 +853,20 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
         for cbuffer in list(getattr(owner, attribute, None) or [])
         if isinstance(cbuffer, StructNode)
     ]
+    constants = rust_integer_constants(ast)
+    values = list(_displaced_uniforms(ast, constants))
+    blocks += values
     if not blocks:
         return
     from .rust_resource_bindings import referenced_identifier_names
 
     taken = _taken_names(ast, referenced_identifier_names(ast))
-    constants = rust_integer_constants(ast)
+    taken -= {
+        member.name for _owner, _name, block in values for member in block.members
+    }
     planner = _Planner(ast, constants, taken)
     sentinels = {}
-    declarations = []
+    declarations, declared = [], {}
     for owner, attribute, cbuffer in blocks:
         try:
             planned = planner.block(cbuffer)
@@ -801,8 +876,15 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
                 f"resource: constant block '{cbuffer.name}': {reason}"
             )
             continue
-        struct_name = _fresh(cbuffer.name, taken)
-        variable_name = _fresh(_snake(cbuffer.name), taken)
+        # A block that two stages declare alike is one resource, so both bind the same variable.
+        bound = [(a.name, a.arguments) for a in _binding_attributes(cbuffer)]
+        shared = repr((cbuffer.name, planned, bound))
+        names = declared.get(shared)
+        is_first = names is None or owner is ast
+        if is_first:
+            names = _fresh(cbuffer.name, taken), _fresh(_snake(cbuffer.name), taken)
+            declared[shared] = names
+        struct_name, variable_name = names
         generator.rust_entry_resources.alias(cbuffer.name, variable_name)
         struct = StructNode(
             struct_name,
@@ -820,15 +902,16 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
         setattr(variable, CONSTANT_BLOCK_FLAG, struct_name)
         for member in planned:
             sentinels[(id(cbuffer), member.name)] = _Sentinel(variable_name, member)
-        declarations.append((owner, attribute, cbuffer, struct, variable))
+        declarations.append((owner, struct if is_first else None, variable))
     finder = _MemberReads(ast, sentinels)
     finder.run_program()
     rewriter = _Rewriter(finder.found, generator.refuse_lowering)
     for function in _functions(ast):
         rewriter.rewrite(function.body)
     ast.structs = [*(getattr(ast, "structs", None) or []), *planner.held.values()]
-    for owner, attribute, cbuffer, struct, variable in declarations:
-        ast.structs = list(getattr(ast, "structs", None) or []) + [struct]
+    for owner, struct, variable in declarations:
+        if struct is not None:
+            ast.structs = list(getattr(ast, "structs", None) or []) + [struct]
         target = "global_variables" if owner is ast else "local_variables"
         setattr(owner, target, [variable] + list(getattr(owner, target, None) or []))
     for owner, attribute, _cbuffer in blocks:

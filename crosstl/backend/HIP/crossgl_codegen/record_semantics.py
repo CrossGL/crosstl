@@ -5,6 +5,7 @@ import re
 from crosstl.translator.refusals import HipSourceRefusal
 
 from ...assignment_operands import grouped_operand
+from ...CUDA.buffer_layout_import import RecordAttributes
 from ...thread_hierarchy import global_invocation_axis
 from ..HipAst import (
     ArrayAccessNode,
@@ -46,7 +47,8 @@ class HipRecordSemanticMixin:
         return f"{left} {operator} {right}"
 
     def visit_BinaryOpNode(self, node):
-        self.validate_record_operator_operands(node.op, (node.left, node.right))
+        if node.op != "," or not hasattr(node, "record_effects"):
+            self.validate_record_operator_operands(node.op, (node.left, node.right))
         axis = global_invocation_axis(node)
         if axis is not None:
             return f"gl_GlobalInvocationID.{axis}"
@@ -145,6 +147,13 @@ class HipRecordSemanticMixin:
             if definition is not None:
                 definitions.append(definition)
         return definitions
+
+    def record_all_bases(self, node):
+        """The bases of ``node``, also those whose members :mod:`...CUDA.record_bases` gave to it."""
+        return [
+            *self.record_base_definitions(node),
+            *(getattr(node, "flattened_bases", None) or []),
+        ]
 
     def record_own_constructors(self, node):
         name = getattr(node, "name", None)
@@ -290,7 +299,7 @@ class HipRecordSemanticMixin:
             for member in getattr(node, "members", []) or []
         ):
             return ("record conversion operator use", node)
-        for base in self.record_base_definitions(node):
+        for base in self.record_all_bases(node):
             issue = self.record_conversion_operator_issue(base, visiting)
             if issue is not None:
                 return issue
@@ -402,6 +411,10 @@ class HipRecordSemanticMixin:
 
     def record_layout_attribute_issue(self, attributes):
         for attribute in attributes or []:
+            read = RecordAttributes.read([attribute])
+            if (read.alignment or read.pack) and not read.unmodelled:
+                # The layouts of the kernel's buffers place it, or refuse it (CUDA/buffer_layout_import.py).
+                continue
             compact = re.sub(r"\s+", "", str(attribute)).lower()
             if compact.startswith(("alignas(", "__align__(", "pragma_pack(")):
                 return str(attribute)
@@ -413,64 +426,6 @@ class HipRecordSemanticMixin:
                 "align" in compact or "pack" in compact
             ):
                 return str(attribute)
-        return None
-
-    def record_member_uses_bool_storage(self, owner, member_type):
-        type_name = self.resolve_record_layout_member_type(owner, member_type)
-        type_name = self.resolve_reference_type_aliases(type_name).strip()
-        while self.has_array_suffix(type_name):
-            type_name = type_name.split("[", 1)[0].strip()
-        type_name = self.strip_elaborated_record_type_keyword(
-            self.strip_type_qualifiers(type_name)
-        ).strip()
-        base_name, template_args = self.parse_cpp_template(type_name)
-        if base_name in {"array", "std::array"} and template_args:
-            return self.record_member_uses_bool_storage(owner, template_args[0])
-        return type_name == "bool"
-
-    def record_member_narrow_external_storage_type(
-        self, owner, member_type, resolving=None
-    ):
-        """Return the source narrow type whose external ABI HLSL cannot retain."""
-        resolving = set(resolving or ())
-        type_name = self.resolve_record_layout_member_type(owner, member_type)
-        type_name = self.resolve_reference_type_aliases(type_name).strip()
-        while self.has_array_suffix(type_name):
-            type_name = type_name.split("[", 1)[0].strip()
-        type_name = self.strip_elaborated_record_type_keyword(
-            self.strip_type_qualifiers(type_name)
-        ).strip()
-
-        base_name, template_args = self.parse_cpp_template(type_name)
-        if base_name in {"array", "std::array"} and template_args:
-            return self.record_member_narrow_external_storage_type(
-                owner, template_args[0], resolving
-            )
-        if re.fullmatch(r"vec[1-4]", base_name) and len(template_args) == 1:
-            return self.record_member_narrow_external_storage_type(
-                owner, template_args[0], resolving
-            )
-
-        type_name = self.canonical_cpp_scalar_type(type_name)
-        qualified_enum_name = (
-            f"{self.record_display_name(owner)}::{type_name}" if owner else type_name
-        )
-        underlying = self.enum_underlying_types.get(qualified_enum_name)
-        if underlying is None:
-            underlying = self.enum_underlying_types.get(type_name.lstrip(":"))
-        if underlying is not None and type_name not in resolving:
-            issue = self.record_member_narrow_external_storage_type(
-                owner, underlying, {*resolving, type_name}
-            )
-            return type_name if issue is not None else None
-
-        if type_name in self.HIP_EXTERNAL_RECORD_NARROW_INTEGER_TYPES:
-            return type_name
-        if re.fullmatch(
-            r"(?:char|uchar|short|ushort|i8|u8|i16|u16|int8|uint8|int16|uint16)(?:_t)?[1-4]",
-            type_name,
-        ):
-            return type_name
         return None
 
     def record_external_abi_issue(self, node, visiting=None):
@@ -490,7 +445,7 @@ class HipRecordSemanticMixin:
             for member in getattr(node, "members", []) or []
         ):
             return ("external polymorphic record virtual member/vptr layout", node)
-        for base in self.record_base_definitions(node):
+        for base in self.record_all_bases(node):
             issue = self.record_external_abi_issue(base, visiting)
             if issue is not None:
                 return issue
@@ -504,20 +459,6 @@ class HipRecordSemanticMixin:
                     node,
                 )
             member_type = getattr(member, "vtype", "")
-            if self.record_member_uses_bool_storage(node, member_type):
-                return (
-                    f"external record bool storage member '{member.name}' ABI",
-                    node,
-                )
-            narrow_type = self.record_member_narrow_external_storage_type(
-                node, member_type
-            )
-            if narrow_type is not None:
-                return (
-                    f"external record narrow integer storage member "
-                    f"'{member.name}' type '{narrow_type}' ABI",
-                    node,
-                )
             nested = self.record_value_definition_from_type(
                 self.resolve_record_layout_member_type(node, member_type)
             )

@@ -39,15 +39,23 @@ from typing import NamedTuple
 
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
-from ..codegen.hlsl_entry_arguments import ENTRY_ARGUMENT_ANNOTATION
+from ..codegen.hlsl_entry_arguments import (
+    ENTRY_ARGUMENT_ANNOTATION,
+    GRAPHICS_ARGUMENT_ANNOTATION,
+    rename_entry_arguments,
+)
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from ..codegen.union_layout import union_size
+from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
 from .float_atomics import floats_need_words
+from .host_threadgroup_memory import EXTENT_MACROS, declare_macro_sized_memory
 from .hub_types import call_name, element_type_node, iter_structs, type_from_node
+from .large_buffer_elements import has_large_elements, large_buffers
+from .member_array_pointers import moves_through_members
 from .memory_places import (
     INDEX,
     MEMBER,
@@ -76,7 +84,7 @@ from .memory_places import (
     storage_buffer,
     writes_to,
 )
-from .memory_pointer_arrays import index_pointer_arrays
+from .memory_pointer_arrays import index_pointer_arrays, is_pointer_array
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
 from .memory_view_constants import constant_words
 from .memory_view_unions import drop_unused_unions
@@ -86,13 +94,23 @@ from .memory_views import (
     _ViewError,
     _WordsNeeded,
     declare_block_words,
+    declare_wide,
     declare_words,
     lanes_of,
     layout_rules,
+    own_elements,
     packs_vectors,
     word_kind,
 )
+from .pointer_addresses import (
+    address_conversion,
+    byte_terms,
+    integer_conversion,
+    refuse_addresses,
+)
+from .reference_targets import aim_references
 from .rewrite import child_slots, get_child, is_pure, set_child
+from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
 
@@ -112,6 +130,8 @@ _NATIVE_POINTERS = frozenset({"wgsl"})
 # when the program asks for it or has one that the generator would read at other bytes (:func:`_misread`).
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
 _ON_REQUEST = frozenset({"directx"}) | _GLSL_TARGETS
+# Their generators keep a pointer into a local array as an index beside the name of the array.
+_ONE_OBJECT_NAMES = frozenset({"directx", "vulkan", "spirv"})
 _OWN_REFUSALS = frozenset({"mojo", "opencl"})
 _VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _OWN_REFUSALS | _ON_REQUEST
 _VIEW_TARGETS = frozenset({"rust", "slang", "wgsl"}) | _VIEWS_ONLY
@@ -120,7 +140,10 @@ _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 WORD_VIEWS = "word_views"
 # A Slang pointer has no address space, so the generators that write other pointers cannot tell what one points into.
 _INDEXED_FROM_SLANG = _GLSL_TARGETS | {"directx", "hlsl", "metal"}
+# How many copies of functions a program may need: each entry point calls its helpers with its own buffers.
 _MAX_INSTANCES = 512
+_MAX_INSTANCES_PER_FUNCTION = 8
+_MAX_INSTANCES_PER_ENTRY = 64
 _BUFFER_SPACES = frozenset({"device", "constant", "storage", "global"})
 _WORKGROUP_SPACES = frozenset({"threadgroup", "workgroup", "groupshared"})
 
@@ -258,8 +281,22 @@ class PointerLowering:
         for info in self.functions:
             self.by_name.setdefault(info.function.name, []).append(info)
         self.instances, self._by_key, self._region = [], {}, {}
+        self.most_instances = max(
+            _MAX_INSTANCES,
+            _MAX_INSTANCES_PER_FUNCTION * len(self.functions),
+            _MAX_INSTANCES_PER_ENTRY * sum(info.entry for info in self.functions),
+        )
         self.index_definitions = {}  # Slot -> the terms each definition gives it.
         self.moved = set()  # Slots a step changes.
+        self.null_choice = (
+            False  # Whether a pointer that may be null is written as if it never were.
+        )
+        self.wide = (
+            {}
+        )  # Buffer -> the kind of its 64-bit atomics, where that is not the declared one.
+        self.in_words = (
+            set()
+        )  # The buffers that some access reads or writes as words of 32 bits.
 
     def _module_storage(self):
         declarations = list(getattr(self.program, "global_variables", None) or [])
@@ -270,9 +307,15 @@ class PointerLowering:
             for block in getattr(self.program, "cbuffers", None) or []
             if block.members and block.members[0].name in self.views.blocks
         }
+        for block in getattr(self.program, "cbuffers", None) or []:
+            for member in block.members or []:
+                if isinstance(member.member_type, A.ArrayType):
+                    storage.setdefault(member.name, member.member_type)
         for declaration in declarations:
             buffer = storage_buffer(declaration, "var_type")
             declared = buffer or getattr(declaration, "var_type", None)
+            if getattr(declared, "name", None) == "ConstantBuffer":
+                declared = declared.generic_args[0]  # An argument that became global.
             known = storage.setdefault(declaration.name, declared)
             if known is not declared and not self.types.same(known, declared):
                 storage[declaration.name] = None
@@ -312,7 +355,7 @@ class PointerLowering:
         key = (id(info), tuple(sorted(bindings.items(), key=lambda item: item[0])))
         found = self._by_key.get(key)
         if found is None:
-            if len(self.instances) >= max(_MAX_INSTANCES, 8 * len(self.functions)):
+            if len(self.instances) >= self.most_instances:
                 raise _Unlowerable(info.function.name)
             found = Instance(len(self.instances), info, bindings, types)
             self._by_key[key] = found
@@ -472,7 +515,11 @@ class PointerLowering:
         members = self.several.get((id(info.function), name))
         if members is None or place is None:
             return place
-        return self._one_of(instance, place, members)
+        shared = self._one_of(instance, place, members)
+        # The variable's first value, or the pointer that this one takes, can have set fewer of them.
+        if not set(_members(place)) <= set(members):
+            raise _OneOfSeveral(info.function, name, {*members, *_members(place)})
+        return shared
 
     def _null(self, place):
         """The null pointer among the pointers to ``place``'s memories."""
@@ -562,10 +609,12 @@ class PointerLowering:
         callee = self.resolve(instance, call)
         if callee is None:
             return
-        given = {
-            index: self._argument_place(instance, kind, call.arguments[index])
-            for index, kind in callee.kinds.items()
-        }
+        given = {}
+        for index, kind in callee.kinds.items():
+            place = self._argument_place(instance, kind, call.arguments[index])
+            if kind == "pointer":
+                place = self._untyped(instance, callee, index, place)
+            given[index] = place
         bindings, types, places, holders = {}, {}, {}, {}
         for index, place in given.items():
             name, kind = callee.parameters[index].name, callee.kinds[index]
@@ -596,6 +645,13 @@ class PointerLowering:
                     self.index_definitions.setdefault(terms[0][1], []).append(
                         (("+", slot),)
                     )
+
+    def _untyped(self, instance, callee, index, place):
+        """``place`` as the ``void*`` the parameter is, to which C and C++ convert every pointer to data."""
+        pointee = callee.pointers[callee.parameters[index].name]
+        if place is None or getattr(pointee, "name", None) != "void":
+            return place
+        return self._converted_to(instance, place, pointee)
 
     def _bind_references(self, instance, callee, call, bindings):
         """Mark the pointers in ``bindings`` that ``callee`` takes by reference and changes for its caller too."""
@@ -742,6 +798,7 @@ class PointerLowering:
     def has_constant_size(self, value_type):
         """Whether every function can spell the size of the array type ``value_type``."""
         names = _global_names(self.program)
+        names |= set(self.program.annotations.get(EXTENT_MACROS, ()))
 
         def constant(size):
             if isinstance(size, A.BinaryOpNode):
@@ -753,6 +810,9 @@ class PointerLowering:
                 )
             if isinstance(size, A.IdentifierNode):
                 return size.name in names
+            converted, _ = integer_conversion(size)
+            if converted is not None:
+                return constant(converted)
             return literal_int(size) is not None
 
         return constant(value_type.size)
@@ -878,8 +938,10 @@ class PointerLowering:
     # Views --------------------------------------------------------------------------------------------------------
 
     def word_kind(self, root, memory):
-        """The scalar kind of the 32-bit words the viewed memory ``root`` of type ``memory`` is declared with."""
-        return "u" if root in self.as_words else word_kind(memory) or "u"
+        """The kind of the words the viewed memory ``root`` is declared with, or the shape of its own elements."""
+        if root in self.as_words:
+            return "u"
+        return word_kind(memory) or own_elements(self.views, memory) or "u"
 
     @staticmethod
     def _memory_key(instance, place):
@@ -911,6 +973,10 @@ class PointerLowering:
         pointee = getattr(node.target_type, "pointee_type", None)
         if place is None or pointee is None:
             return None
+        return self._converted_to(instance, place, pointee)
+
+    def _converted_to(self, instance, place, pointee):
+        """``place`` as what a pointer to ``pointee`` points at."""
         if place.space == NULL:
             return null_place(pointee)
         if place.type is not None and self.types.same(place.type, pointee):
@@ -943,6 +1009,18 @@ class PointerLowering:
         if not place.viewed:
             raise self._needs_view(instance, place)
         return self._view_from(place, place.type)
+
+    def byte_terms(self, instance, place):
+        """The terms whose sum is the byte of its memory that the pointer ``place`` points at."""
+        if place.space != NULL and not place.viewed:
+            if self.target not in _VIEW_TARGETS or (
+                place.space == "local" and place.derived
+            ):
+                raise _Unlowerable("an address")
+            raise self._needs_view(instance, place)
+        if place.space != NULL:
+            place = self._view_from(place, place.type)
+        return byte_terms(place)
 
     def _view_from(self, place, pointee):
         """The pointer to ``pointee`` that starts at the viewed ``place``."""
@@ -1043,6 +1121,10 @@ class PointerLowering:
             return next((side for side in sides if side is not None), None)
         if any(null) and any(sides) and self.target in _VIEW_TARGETS:
             index = null.index(False)
+            if sides[index].space in ("local", "constant"):
+                # Reading through the null pointer is undefined, so only a test of the pointer tells the two apart.
+                self.null_choice = True
+                return sides[index]
             given = self._one_of(
                 instance, sides[index], {*_members(sides[index]), None}
             )
@@ -1194,7 +1276,10 @@ def _lost_reference(program, target):
             if parameter.name in info.references and (
                 parameter.name in info.definitions
                 if target in _ON_REQUEST
-                else _space(parameter.param_type) not in _BUFFER_SPACES
+                else (
+                    target != "mojo" or isinstance(parameter.param_type, A.PointerType)
+                )
+                and _space(parameter.param_type) not in _BUFFER_SPACES
                 and lowering.changes(info, parameter.name)
             ):
                 return parameter
@@ -1300,9 +1385,7 @@ def _declare_globally(lowering, info, name):
             parameter not in resources and _is_resource(parameter)
             for parameter in function.parameters
         ):
-            if not lowering.viewed:
-                # The remaining resource parameters would be numbered after the globals.
-                raise _Unlowerable(name)
+            # The remaining resource parameters would be numbered after the globals.
             resources = [
                 p for p in function.parameters if p in resources or _is_resource(p)
             ]
@@ -1310,6 +1393,8 @@ def _declare_globally(lowering, info, name):
             declaration = _global_resource(parameter)
             if _is_compute_entry(program, function):
                 declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
+            else:
+                declaration.add_annotation(GRAPHICS_ARGUMENT_ANNOTATION, True)
             declarations.append(declaration)
         function.parameters = [p for p in function.parameters if p not in resources]
     for declaration in declarations:
@@ -1468,13 +1553,22 @@ def _declare_words(lowering):
     owners = [program, *_stages(program)]
     fields = ["global_variables", *["local_variables"] * len(owners[1:])]
     holders = {}
+    accessed = lowering.in_words | {root for root, _ in lowering.views.functions()}
     for owner, field in zip(owners, fields):
         for declaration in getattr(owner, field, None) or []:
             holders[declaration.name] = owner
             if (None, declaration.name) not in lowering.viewed:
                 continue
+            if declaration.name in lowering.wide:
+                if declaration.name in accessed:
+                    raise _ViewError(declaration.name)
+                declare_wide(declaration, lowering.wide[declaration.name])
+                continue
             memory = lowering.globals[declaration.name]
-            if lowering.word_kind(declaration.name, memory) == word_kind(memory):
+            if lowering.word_kind(declaration.name, memory) in (
+                word_kind(memory),
+                own_elements(lowering.views, memory),
+            ):
                 continue
             element = lowering.types.element(memory)
             value = getattr(declaration, "initial_value", None)
@@ -1506,7 +1600,9 @@ def _declare_words(lowering):
 
 
 def _moved_buffers(program, function, helpers=None):
-    """The buffer parameters of the entry point ``function`` that its body moves, as in ``src += offset;``.
+    """``[(buffer, element type)]`` of the buffers that the entry point ``function`` moves, as in ``src += offset;``.
+
+    They are its parameters, or the program's buffers that the parameters of a CUDA or OpenCL C kernel became.
 
     ``helpers`` are the ones that take pointers by reference (:func:`_by_reference`), which move what they are given.
     """
@@ -1525,11 +1621,26 @@ def _moved_buffers(program, function, helpers=None):
             target = node.operand
         if isinstance(target, A.IdentifierNode):
             moved.add(target.name)
-    return [
-        parameter
-        for parameter in function.parameters or []
-        if parameter.name in moved and storage_buffer(parameter, "param_type", True)
+    if not moved:
+        return []
+    own = {parameter.name for parameter in function.parameters or []} | {
+        node.name
+        for node in function_body_nodes(function)
+        if isinstance(node, A.VariableNode)
+    }
+    shared = [*(getattr(program, "global_variables", None) or [])]
+    for stage in _stages(program):
+        shared.extend(getattr(stage, "local_variables", None) or [])
+    candidates = [
+        *((p, "param_type") for p in function.parameters or []),
+        *((v, "var_type") for v in shared if v.name not in own),
     ]
+    found = [
+        (buffer, storage_buffer(buffer, field, True))
+        for buffer, field in candidates
+        if buffer.name in moved
+    ]
+    return [(buffer, storage.element) for buffer, storage in found if storage]
 
 
 def _index_buffer_calls(node, name):
@@ -1592,11 +1703,10 @@ def _point_moved_buffers(program):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        for parameter in _moved_buffers(program, function, helpers):
-            element = storage_buffer(parameter, "param_type", True).element
+        for buffer, element in _moved_buffers(program, function, helpers):
             pointer = A.PointerType(element, address_space="device")
             _index_buffer_calls(
-                function.body, _move_local(program, function, parameter.name, pointer)
+                function.body, _move_local(program, function, buffer.name, pointer)
             )
 
 
@@ -1625,7 +1735,9 @@ def _refuse_reference(parameter, target):
     raise PointerReinterpretationError(
         f"{_LANGUAGES.get(target, 'GLSL')} output cannot bring the changes of the pointer '{parameter.name}', which "
         "is passed by reference, back to its caller",
-        target_type=getattr(parameter.param_type.pointee_type, "name", ""),
+        target_type=getattr(
+            getattr(parameter.param_type, "pointee_type", None), "name", ""
+        ),
         target_backend=target,
         reason="untraced-reference",
         source_location=getattr(parameter, "source_location", None),
@@ -1724,8 +1836,11 @@ def _space(pointer):
 def _refuse_pointer_arrays(program, target):
     """Refuse a local array of pointers, which Slang output would declare as one of ``T*``."""
     for node in program.walk():
-        pointee = pointer_array(node)
-        if pointee is not None:
+        declared = getattr(node, "var_type", None)
+        if is_pointer_array(declared):
+            while isinstance(declared, A.ArrayType):
+                declared = declared.element_type
+            pointee = declared.pointee_type
             raise PointerReinterpretationError(
                 f"Slang output cannot write the array of pointers '{node.name}' as indices: its elements point into "
                 "more than one memory, or one is moved or passed on",
@@ -1827,7 +1942,11 @@ def lowered_program(work, target, source, blocks=frozenset()):
     except TypeAliasUnsupportedError:
         return None
     drop_constant_branches(work)
+    rename_entry_arguments(
+        work
+    )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
     separate_pointer_names(work)
+    aim_references(work)
     _point_references(work)
     _index_pointer_parameters(work)
     _index_addressed_loads(work)
@@ -1839,9 +1958,13 @@ def lowered_program(work, target, source, blocks=frozenset()):
         lowering = attempts.lowering()
         try:
             try:
+                large = {*large_buffers(lowering, source)} - attempts.viewed
+                if large:
+                    raise _Needs([_NeedsView(key) for key in large])
                 lowering.build()
                 _write(lowering)
                 _declare_words(lowering)
+                declare_shared_memory_first(work, target)
                 drop_unused_unions(work)
                 return work
             except _Needs as needed:
@@ -1893,6 +2016,25 @@ def index_struct_pointers(program, target, source="") -> bool:
     return True
 
 
+def _forms(program, target):
+    """The copies of ``program`` to lower for ``target``, of which the first that can be lowered counts.
+
+    The GLSL generator declares the threadgroup memory that a kernel takes as an argument itself. Pointers of another
+    type into it can only be followed if the kernel declares it.
+    """
+    views = target == "opengl" and any(
+        _is_view(node)
+        and getattr(node.target_type, "address_space", None) in _WORKGROUP_SPACES
+        for node in program.walk()
+    )
+    if not views:
+        yield copy.deepcopy(program)
+    if target == "opengl":
+        work = copy.deepcopy(program)
+        if declare_macro_sized_memory(work) or views:
+            yield work
+
+
 def lower_memory_pointers(program, target, source="") -> None:
     """Write the pointers of ``program`` as indices for ``target``, or leave a program that has another pointer.
 
@@ -1908,26 +2050,38 @@ def lower_memory_pointers(program, target, source="") -> None:
     lost = _lost_reference(program, target) if views_only else None
     opened = _opened_unions(program)
     asked = program.annotations.get(WORD_VIEWS)
+    walks = not asked and target in _ONE_OBJECT_NAMES and moves_through_members(program)
+    if walks:
+        asked = program.annotations[WORD_VIEWS] = True
     if not asked and not any(_is_view(node) for node in program.walk()):
-        pointers = _mentions_pointers(program, target not in _PASSES_BUFFERS)
+        helpers = _by_reference(program)
+        moved = any(
+            _moved_buffers(program, f, helpers) for f in program_function_nodes(program)
+        )
+        pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
             needed = _writes_shared_references(program)
         else:
             needed = (
                 opened
-                or any(
-                    _moved_buffers(program, f) for f in program_function_nodes(program)
-                )
+                or moved
                 or any(_reads_a_sum(node) for node in program.walk())
-                or any(pointer_array(node) for node in program.walk())
+                or any(
+                    is_pointer_array(getattr(node, "var_type", None))
+                    for node in program.walk()
+                )
                 or _passes_null_pointers(program)
                 or (pointers and not views_only)
                 or floats_need_words(program, target, source)
             )
+        needed = needed or has_large_elements(program, target, source)
+        needed = needed or address_conversion(program, target, source) is not None
         if not needed and lost is None:
-            if (pointers or opened) and views_only:
-                program.annotations[WORD_VIEWS] = False
-            return
+            if not (pointers or opened) or not views_only:
+                return
+            program.annotations[WORD_VIEWS] = False
+            if target != "directx" or not passes_byte_buffers(program):
+                return
     # Buffers that keep the source's bytes can hold the words of the views too.
     elif (
         target in _ON_REQUEST
@@ -1938,9 +2092,17 @@ def lower_memory_pointers(program, target, source="") -> None:
         if misread is lost is None and not _writes_shared_references(program):
             program.annotations[WORD_VIEWS] = False
             return
-    lowered = lowered_program(copy.deepcopy(program), target, source)
+    for work in _forms(program, target):
+        lowered = lowered_program(work, target, source)
+        if lowered is not None:
+            break
+    refuse_addresses(program if lowered is None else lowered, target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
+    elif walks and target == "directx":
+        program.annotations[WORD_VIEWS] = False  # Its generator writes some of them.
+    elif program.annotations.get(WORD_VIEWS) is False:
+        return  # The generator has its own refusal.
     elif misread is not None:
         _refuse_view(misread, _LANGUAGES.get(target, "GLSL"), target)
     elif lost is not None:

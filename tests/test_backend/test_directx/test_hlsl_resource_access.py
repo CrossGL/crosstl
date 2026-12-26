@@ -67,9 +67,8 @@ def test_a_row_major_member_is_read_row_by_row(tmp_path):
     assert sorted(counts) == [3, 6]
 
 
-@pytest.mark.parametrize("member", ["double d;", "float16_t h;"])
-def test_other_member_widths_are_refused(tmp_path, member):
-    source = STRUCTURE.replace("uint kind;", f"uint kind; {member}")
+def test_other_member_widths_are_refused(tmp_path):
+    source = STRUCTURE.replace("uint kind;", "uint kind; float16_t h;")
     with pytest.raises(Exception, match="Load<Record>"):
         translate(tmp_path, source, "crossgl")
 

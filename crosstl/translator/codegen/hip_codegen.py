@@ -23,11 +23,13 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import HipRefusal
+from ..semantics.constant_table_arguments import constant_array_parameters
 from ..semantics.declared_types import declared_type_names
 from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
+from ..semantics.unsized_arrays import is_launch_sized
 from ..unhandled import UNHANDLED
 from .barrier_peephole import merge_adjacent_cuda_barriers
 from .comma_expressions import (
@@ -36,6 +38,7 @@ from .comma_expressions import (
     is_comma_expression,
 )
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .cpp_keyword_names import rename_cpp_keyword_names
 from .cuda_componentwise_math import componentwise_math_result_type
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
@@ -265,6 +268,7 @@ class HipCodeGen(
         self.function_return_types = {}
         self.function_parameters_by_name = {}
         self.value_array_struct_names = frozenset()
+        self.constant_array_parameters = frozenset()
         self.helper_functions = {}
         self.volatile_memory_names = set()
         self.query_resource_names = set()
@@ -336,7 +340,7 @@ class HipCodeGen(
         # A user function named like a device library function would redefine it or make its calls ambiguous.
         node = rename_cuda_library_functions(node)
         # A program-scope value is declared in the global namespace, where C++ reserves names that start with ``_``.
-        node = rename_reserved_program_names(node)
+        node = rename_reserved_program_names(rename_cpp_keyword_names(node))
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(node)
         # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.
@@ -364,6 +368,7 @@ class HipCodeGen(
             node, self.type_name_string
         )
         self.value_array_struct_names = collect_struct_names(node)
+        self.constant_array_parameters = constant_array_parameters(node)
         self.helper_functions = {}
         self.volatile_memory_names = set()
         # File-scope constants already folded, by name (cuda_constant_folding).
@@ -600,7 +605,11 @@ class HipCodeGen(
             var_type = var_type or "int"
             self.register_variable_type(node.name, var_type, node, initial_value)
             var_type = self.glsl_buffer_block_declaration_type(var_type, node)
-            declaration = self.format_typed_declarator(var_type, node.name)
+            declaration = self.format_typed_declarator(
+                var_type,
+                node.name,
+                dynamic_array_as_pointer=not is_launch_sized(node),
+            )
 
         declaration = self.apply_resource_memory_qualifiers_to_declaration(
             declaration, node.name, node

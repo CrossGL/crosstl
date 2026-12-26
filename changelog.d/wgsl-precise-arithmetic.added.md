@@ -1,0 +1,1 @@
+- WGSL output evaluates `precise` float and half arithmetic as written, so that `precise::log`, `precise::pow` and `precise::exp` have the same bits as in SPIR-V.

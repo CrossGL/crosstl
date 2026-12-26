@@ -33,6 +33,7 @@ from ..ast import (
     WhileNode,
 )
 from .array_utils import prepend_array_dimension
+from .push_constant_blocks import is_push_constant
 from .rust_gpu_constant_blocks import CONSTANT_BLOCK_FLAG
 from .rust_gpu_images import rust_gpu_image_parameter_type
 from .rust_gpu_interface import (
@@ -50,9 +51,11 @@ from .rust_gpu_interface import (
 from .rust_gpu_layouts import (
     HLSL_STRUCTURED,
     STD140,
+    STD430,
     layout_mismatch,
     storage_buffer_rule,
 )
+from .rust_gpu_spelling import GLAM_MATRIX
 from .rust_gpu_storage import PADDED_ELEMENTS
 from .rust_gpu_workgroup_size import workgroup_size_infos
 from .rust_resource_bindings import (
@@ -283,7 +286,7 @@ class RustProgramAnalysisMixin:
                 self.refuse_rust_gpu_layout(
                     node,
                     self.type_name_string(type_name),
-                    STD140,
+                    STD430 if is_push_constant(node) else STD140,
                     element_of_slice=False,
                 )
             return {"node": node, "type_name": type_name, "kind": UNIFORM_VALUE_KIND}
@@ -888,7 +891,8 @@ class RustProgramAnalysisMixin:
     def rust_type_default_derive_supported(self, rust_type):
         array_type = self.parse_rust_array_type(str(rust_type))
         if array_type is None:
-            return True
+            # The default of a glam matrix is the identity, and a structure's default is zero.
+            return GLAM_MATRIX.fullmatch(str(rust_type)) is None
         element_type, size = array_type
         if size is not None:
             try:

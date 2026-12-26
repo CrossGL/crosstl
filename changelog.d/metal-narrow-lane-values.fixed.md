@@ -1,2 +1,0 @@
-- Metal output accepts 8- and 16-bit integers in SIMD-group and quad-group functions, such as `simd_sum` of a `ushort` and `simd_shuffle_down` of a `char4`, which it refused.
-- Metal input calls the function object that is a member of another one when a pending template call keeps its structure, as in candle's `reduce.metal`. Metal output kept `src[indexer(i)]` for a structure `indexer`, which Apple's compiler rejects.

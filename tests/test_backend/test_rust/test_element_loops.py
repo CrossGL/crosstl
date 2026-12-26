@@ -132,14 +132,14 @@ def test_a_loop_variable_hides_a_local_of_its_name():
             s + k
         }
         """)
-    assert "for (int k = 0; k < 3; k++) { s += k; }" in result
+    assert "for (int k_1 = 0; k_1 < 3; k_1++) { s += k_1; }" in result
     loop = re.search(
         r"for \(int (\w+) = (\w+); \1 < 9; \1\+\+\) { s \+= (\w+); }", result
     )
     assert loop[1] == loop[3] != loop[2]
 
 
-@pytest.mark.parametrize("adapter", ["windows(2)", "iter().map(|x| x * 2.0)"])
+@pytest.mark.parametrize("adapter", ["windows(2)", "iter().flat_map(|x| f(x))"])
 def test_other_adapters_are_refused(adapter):
     with pytest.raises(RustImportRefused, match=adapter.split("(")[-2].split(".")[-1]):
         body(f"for x in s.{adapter} {{ acc += 1.0; }}")

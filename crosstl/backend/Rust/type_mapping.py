@@ -4,6 +4,11 @@ import re
 
 from .RustAst import AttributeNode
 
+# The CrossGL number, vector and matrix types that a buffer can hold one of.
+NUMERIC_TYPE = re.compile(
+    r"float|double|u?int|(?:u?int|float)(?:8|16|64)_t|[iud]?vec[234]|d?mat[234](?:x[234])?"
+)
+
 
 class RustTypeMappingMixin:
     """Type-mapping members of ``RustToCrossGLConverter``."""
@@ -76,6 +81,11 @@ class RustTypeMappingMixin:
                 f"{self.map_type(base_type)}"
                 f"{self.normalize_array_suffix_for_crossgl(array_suffix)}"
             )
+
+        image_type = self.entry_alias_target(rust_type)
+        if image_type != rust_type and str(image_type).startswith("Image!("):
+            # What reads the image needs its element type, which an alias would hide.
+            return self.map_type(image_type)
 
         resolved_alias = self.resolve_type_alias(rust_type)
         if resolved_alias is not None:
@@ -459,7 +469,9 @@ class RustTypeMappingMixin:
         return self.format_typed_buffer_resource_type(element_type, buffer_kind)
 
     def is_sized_storage_value(self, rust_type):
-        """Whether ``rust_type``, the target of a storage buffer reference, is one structure of a known size."""
+        """Whether ``rust_type``, which a storage buffer reference points to, is one value of a known size."""
+        if NUMERIC_TYPE.fullmatch(str(self.map_type(rust_type))):
+            return True
         members = self.struct_member_types.get(rust_type)
         if not members or self.struct_generics.get(rust_type):
             return False
@@ -572,6 +584,7 @@ class RustTypeMappingMixin:
         return self.map_type(element_type)
 
     def map_sampled_image_generic_type(self, image_type):
+        image_type = self.entry_alias_target(image_type)
         image_config = self.parse_image_macro_type(image_type)
         if image_config is not None:
             suffix = self.image_macro_dimension_suffix(image_config)

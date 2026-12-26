@@ -215,7 +215,7 @@ class RustControlFlowMixin:
         )
 
         if failure is None:
-            code += self.generate_nested_pattern_match(
+            code += self.generate_scoped_pattern_match(
                 subject,
                 condition.pattern,
                 indent,
@@ -233,7 +233,7 @@ class RustControlFlowMixin:
             )
 
         code += f"{indent_str}if (!{matched_flag}) {{\n"
-        code += self.generate_nested_pattern_match(
+        code += self.generate_scoped_pattern_match(
             subject,
             condition.pattern,
             indent + 1,
@@ -328,7 +328,7 @@ class RustControlFlowMixin:
                 indent,
                 loop_contexts,
             )
-            code += self.generate_nested_pattern_match(
+            code += self.generate_scoped_pattern_match(
                 subject,
                 operand.pattern,
                 indent,
