@@ -1166,6 +1166,10 @@ class DirectXMeshDispatchMixin:
         self.hlsl_hoisted_groupshared_scope_names_by_declaration = (
             scope_names_by_declaration
         )
+        # Pointers need the size of an array that a constant at file scope gives. Its declaration keeps the name.
+        self.collect_directx_integer_globals(
+            self.global_resource_declaration_nodes(ast, target_stage)
+        )
         global_aliases = {}
         for node in emitted_stage_groupshared:
             name = getattr(node, "name", None)

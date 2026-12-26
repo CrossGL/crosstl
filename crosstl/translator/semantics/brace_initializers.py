@@ -471,20 +471,22 @@ class _BraceWalker(ScopedWalker):
     # Scalar by scalar -----------------------------------------------------------------------------------------
     def _distributed(self, declared, value):
         """HLSL's reading: the list's scalars, whatever its braces, one for each component of ``declared``."""
-        scalars = _Values(self._scalars(value))
+        scalars = _Values(self._scalars(value, _holds_pointers(declared)))
         shaped = self._fill(declared, scalars)
         if scalars:
             raise _Unfit
         self.elided = True
         return shaped
 
-    def _scalars(self, value):
+    def _scalars(self, value, pointers=False):
         if isinstance(value, A.ArrayLiteralNode):
             return [
                 scalar
                 for element in value.elements
-                for scalar in self._scalars(element)
+                for scalar in self._scalars(element, pointers)
             ]
+        if pointers:
+            return [value]
         given = self.scope.infer(value)
         if given is None:
             raise _Unfit
@@ -502,6 +504,8 @@ class _BraceWalker(ScopedWalker):
         return [A.MemberAccessNode(value, lane) for lane in _COMPONENTS[: given.lanes]]
 
     def _fill(self, declared, scalars):
+        if _is_pointer(declared) and scalars:
+            return scalars.take()
         vector = type_from_node(declared)
         if vector is None and isinstance(declared, A.ArrayType):
             size = _extent(declared)
@@ -527,6 +531,14 @@ def _is_pointer(declared):
     if isinstance(declared, A.PointerType):
         return True
     return isinstance(declared, A.NamedType) and declared.name == "ptr"
+
+
+def _holds_pointers(declared):
+    """Whether ``declared`` is an array of pointers, of any number of dimensions."""
+    is_array = isinstance(declared, A.ArrayType)
+    while isinstance(declared, A.ArrayType):
+        declared = declared.element_type
+    return is_array and _is_pointer(declared)
 
 
 def _extent(declared):

@@ -10,6 +10,7 @@ The slots follow the rule :mod:`.spirv_hlsl_registers` applies to HLSL register 
 table order (buffers, textures, samplers), then index, then declaration order, and each keeps binding ``n`` of its
 set when that binding is free and otherwise takes the next free one, so the mapping does not depend on declaration
 order. An array of ``k`` resources holds indices ``n`` to ``n + k - 1`` and one descriptor binding.
+A buffer whose contents are an array holds one index.
 
 Two resources of one table and scope that claim the same index are refused with
 :class:`ArgumentTableOverlapError`, as the Metal compiler refuses them ("cannot reserve 'texture' resource location
@@ -19,6 +20,9 @@ allocation.
 
 from __future__ import annotations
 
+import re
+
+from ..ast import ArrayType, MatrixType, NamedType, PrimitiveType, VectorType
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 
 __all__ = [
@@ -30,6 +34,9 @@ __all__ = [
 ]
 
 ARGUMENT_TABLE_ORDER = {"buffer": 0, "texture": 1, "sampler": 2}
+_NAMED_NUMBERS = re.compile(
+    r"[iuf](?:8|16|32|64)|(?:[a-z]+\d*)?(?:vec[234]|mat[234](?:x[234])?)"
+)
 _OWN_ALLOCATION_ATTRIBUTES = {"binding", "vk_binding", "register"}
 
 
@@ -57,14 +64,34 @@ def _node_type(node):
 
 
 def _index_count(codegen, node):
-    """The number of indices a resource holds: its array size, or 1."""
+    """The number of indices a resource holds: its array size, or 1.
+
+    ``constant array<float4, 3>& rows [[buffer(1)]]`` is one buffer whose contents are an array, so it holds one index.
+    """
+    node_type = _node_type(node)
     size = getattr(node, "array_size", None)
     if size is None:
-        size = getattr(_node_type(node), "size", None)
+        size = getattr(node_type, "size", None)
+        if size is not None and _holds_plain_data(codegen, node_type):
+            return 1
     if size is None:
         return 1
     count = codegen.literal_int_argument(size)
     return count if count is not None and count > 0 else 1
+
+
+def _holds_plain_data(codegen, array_type):
+    """Whether the elements are values, not buffers, textures or other resources."""
+    element = array_type
+    while isinstance(element, ArrayType):
+        element = element.element_type
+    return isinstance(element, (PrimitiveType, VectorType, MatrixType)) or (
+        isinstance(element, NamedType)
+        and (
+            element.name in codegen.struct_types
+            or _NAMED_NUMBERS.fullmatch(element.name) is not None
+        )
+    )
 
 
 def argument_table_index(codegen, node, tables=ARGUMENT_TABLE_ORDER):

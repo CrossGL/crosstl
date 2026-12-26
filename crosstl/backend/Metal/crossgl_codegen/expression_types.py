@@ -550,7 +550,7 @@ class MetalExpressionTypeMixin:
             if "*" in resolved and pointee_qualifiers is not None:
                 qualifiers = set(pointee_qualifiers)
                 qualifiers.update(
-                    self.resolved_struct_member_qualifiers.get(id(member), ())
+                    self.resolved_struct_member_qualifiers.get(member, ())
                 )
             for token in str(resolved).split():
                 if token not in self.metal_source_overload_type_qualifiers:
