@@ -21,8 +21,9 @@ from .scoped_walk import ScopedWalker
 
 __all__ = ["write_glsl_conversions"]
 
-# CrossGL follows GLSL, and Mojo's ``x ** 3`` is imported as its ``pow``.
-_SOURCES = frozenset({"opengl", "glsl", "cgl", "crossgl", "mojo"})
+# CrossGL follows GLSL, and Mojo's ``x ** 3`` is imported as its ``pow``. A Rust literal takes the type of the other
+# operand, ``n.min(16)``, which comes to the same.
+_SOURCES = frozenset({"opengl", "glsl", "cgl", "crossgl", "mojo", "rust"})
 _INTEGER_DOT_SOURCES = frozenset({"directx", "hlsl", "slang"})
 _KEEPING_TARGETS = frozenset(
     {"", "cgl", "crossgl", "opengl", "glsl", "webgl", "gles", "essl"}

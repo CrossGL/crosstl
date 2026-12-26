@@ -94,7 +94,7 @@ class ParserStatementMixin:
             return self.parse_while_statement()
         elif self.current_token[0] == "DO":
             return self.parse_do_while_statement()
-        elif self.current_token[0] == "LOOP":
+        elif self.current_token[0] == "LOOP" and not self.uses_loop_as_name():
             return self.parse_loop_statement()
         elif self.current_token[0] == "MATCH":
             return self.parse_match_statement()
@@ -515,6 +515,15 @@ class ParserStatementMixin:
         self.eat("SEMICOLON")
 
         return DoWhileNode(body=body, condition=condition)
+
+    def uses_loop_as_name(self):
+        """Whether ``loop`` starts a use of a variable of that name, such as ``loop[0] = 1;`` or ``loop++;``."""
+        following = self.peek()[0]
+        if following in ("INCREMENT", "DECREMENT"):
+            return self.peek(2)[0] == "SEMICOLON"
+        return following in ("LBRACKET", "DOT", "EQUALS") or following.startswith(
+            "ASSIGN_"
+        )
 
     def parse_loop_statement(self):
         """Parse an unconditional loop statement."""

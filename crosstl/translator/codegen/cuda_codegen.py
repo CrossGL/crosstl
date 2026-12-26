@@ -30,6 +30,7 @@ from .comma_expressions import (
     is_comma_expression,
 )
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .cpp_keyword_names import rename_cpp_keyword_names
 from .cuda_bindings import CudaBindingMixin
 from .cuda_buffer_calls import CudaBufferCallMixin
 from .cuda_componentwise_math import componentwise_math_result_type
@@ -378,7 +379,7 @@ class CudaCodeGen(
         # A user function named like a device library function would redefine it or make its calls ambiguous.
         ast_node = rename_cuda_library_functions(ast_node)
         # A program-scope value is declared in the global namespace, where C++ reserves names that start with ``_``.
-        ast_node = rename_reserved_program_names(ast_node)
+        ast_node = rename_reserved_program_names(rename_cpp_keyword_names(ast_node))
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(ast_node)
         # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.

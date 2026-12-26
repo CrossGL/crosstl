@@ -15,8 +15,9 @@ A call becomes, in the caller's statement list and in CUDA's evaluation order:
   pointer or array of one;
 * for a function that returns a value, a fresh local initialized with the returned value, which replaces the call.
 
-A pointer or array parameter names its argument's storage, so the argument must be a plain name (a buffer, a
-workgroup array or an array local) that the body does not assign. An ``inout`` or ``out`` parameter is copied in (for
+A pointer or array parameter names its argument's storage where the argument is a plain name (a buffer, a workgroup
+array or an array local) that the body does not assign. Another pointer initializes a pointer
+variable; another array is refused. An ``inout`` or ``out`` parameter is copied in (for
 ``inout``) and copied back to its argument, which must be a side-effect-free place. A function is inlined when it calls
 a warp intrinsic or a function that is inlined; the others stay calls. Once every entry is expanded, the inlined
 functions nothing else calls are removed, so a whole-file translation does not write their intrinsics verbatim.
@@ -25,7 +26,7 @@ A function that returns early is first written with one ``return`` at its end (:
 
 The forms this cannot express keep a refusal: a ``return`` inside a loop or a ``switch``, a recursive call,
 a call in an operand that is evaluated conditionally or repeatedly (the right side of ``&&`` or ``||``, a branch of
-``?:``, an else-if, loop or update condition), a call whose statement has other side effects, a pointer argument that
+``?:``, an else-if, loop or update condition), a call whose statement has other side effects, an array argument that
 is not a plain name, a call no overload or several overloads accept, and a generic parameter neither the call nor its
 arguments bind.
 """
@@ -120,6 +121,12 @@ def _element_type(node):
     ):
         return node.generic_args[0]
     return None
+
+
+def _is_pointer(kind):
+    return isinstance(kind, A.PointerType) or (
+        isinstance(kind, A.NamedType) and kind.name == "ptr"
+    )
 
 
 def _is_reference(parameter):
@@ -569,10 +576,14 @@ class HelperInliner:
             kind = self.substituted(clone(parameter.param_type), bound)
             qualifiers = set(getattr(parameter, "qualifiers", None) or [])
             if self.names_storage(parameter):
-                if (
-                    not isinstance(argument, A.IdentifierNode)
-                    or parameter.name in assigned
-                ):
+                named = isinstance(argument, A.IdentifierNode)
+                if not named or parameter.name in assigned:
+                    if _is_pointer(kind):
+                        # The parameter is a pointer variable of the function.
+                        local = self.fresh(parameter.name)
+                        renames[parameter.name] = local
+                        statements.append(A.VariableNode(local, kind, argument))
+                        continue
                     self.refuse(
                         f"pointer argument {parameter.name} of {base}, a device function that uses CUDA warp "
                         "intrinsics, which is not a plain name the function leaves unassigned",
@@ -766,15 +777,12 @@ def _function_lists(program):
     return lists, stage_list
 
 
-def refuse_returning_warp_helpers(
-    program, is_intrinsic, refuse, selected, check_entry
-) -> None:
+def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> None:
     """Refuse, before the other passes run, the helpers with an early ``return`` that the expansion would refuse.
 
     A library of kernels is instantiated in full before its passes run, so finding this out in the middle of them
     costs most of a translation. Only helpers without overloads count, because an overload is chosen by its types.
-    ``is_intrinsic(name)`` says whether a call of ``name`` is a warp intrinsic, and ``check_entry(stage, entry)``
-    sees each selected entry that uses one.
+    ``is_intrinsic(name)`` says whether a call of ``name`` is a warp intrinsic.
     """
     lists, stages = _function_lists(program)
     helpers, calls, entries = {}, {}, []
@@ -801,7 +809,7 @@ def refuse_returning_warp_helpers(
         for name in warp
         if len(helpers[name]) == 1 and _returns_early(helpers[name][0])
     }
-    for stage, entry in entries:
+    for _stage, entry in entries:
         if not selected(entry):
             continue
         reached, pending = set(), _called_names(entry)
@@ -810,11 +818,6 @@ def refuse_returning_warp_helpers(
             pending = set().union(*(calls.get(name, ()) for name in pending)) - reached
         for name in sorted(reached & set(returning)):
             _refuse_early_return(refuse, returning[name])
-        # A name with overloads may stand for one without warp intrinsics.
-        if any(map(is_intrinsic, reached)) and all(
-            len(helpers[name]) == 1 for name in reached & warp
-        ):
-            check_entry(stage, entry)
 
 
 def _refuse_early_return(refuse, function):
