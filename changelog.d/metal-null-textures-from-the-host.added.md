@@ -1,0 +1,1 @@
+- Metal's `is_null_texture` translates to GLSL, SPIR-V, WGSL and Slang: the host answers with a boolean constant such as `scatter_prev_is_null` (Apple's volumetric lighting).

@@ -1,4 +1,4 @@
-"""Metal's ``is_null_texture`` in HLSL: a register with nothing bound to it reports a size of 0."""
+"""Metal's ``is_null_texture``: a register with nothing bound to it reports a size of 0 in HLSL, elsewhere the host tells."""
 
 import re
 import shutil
@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tools.coverage import validators
 
 SOURCE = """
 #include <metal_stdlib>
@@ -77,3 +78,50 @@ def test_a_function_of_the_program_keeps_that_name(tmp_path):
     code = _hlsl(tmp_path, OWN_FUNCTION)
     assert "bool is_null_texture(uint x)" in code
     assert "textureSize" not in code
+
+
+# Apple's volumetric lighting reads the volume of the previous frame when there is one.
+PREVIOUS = """
+#include <metal_stdlib>
+using namespace metal;
+float blend(texture3d<float> prev, uint3 i) {
+    return is_null_texture(prev) ? 0.0 : prev.read(i).x;
+}
+float outer(texture3d<float> volume, uint3 i) { return blend(volume, i); }
+kernel void scatter(texture3d<float> prev [[texture(0)]], texture3d<float, access::write> next [[texture(1)]],
+                    uint3 i [[thread_position_in_grid]]) {
+    float value = outer(prev, i);
+    if (!is_null_texture(prev)) value += 1.0;
+    next.write(float4(value), i);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["opengl", "vulkan", "wgsl", "slang"])
+def test_the_host_tells_other_targets_whether_a_texture_is_null(tmp_path, target):
+    path = tmp_path / "k.metal"
+    path.write_text(PREVIOUS)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert "is_null_texture" not in code
+    assert "scatter_prev_is_null" in code
+    if target != "vulkan":
+        # Both functions take the answer from their caller.
+        assert re.search(r"outer\w*\(prev, \w+, scatter_prev_is_null\)", code), code
+        assert re.search(r"blend\w*\(volume, i, volume_is_null\)", code), code
+    language = {"opengl": "glsl", "vulkan": "spirv"}.get(target, target)
+    if target == "opengl":
+        version, rest = code.split("\n", 1)
+        macro = "#define CROSSGL_SPECIALIZE_scatter_prev_is_null true"
+        code = "\n".join((version, macro, rest))
+    if not validators.available(language):
+        pytest.skip(f"needs the {language} compiler")
+    verdict = validators.validate(language, code)
+    assert verdict.accepted, verdict.log
+
+
+def test_other_targets_keep_a_function_of_the_program(tmp_path):
+    path = tmp_path / "k.metal"
+    path.write_text(OWN_FUNCTION)
+    code = crosstl.translate(str(path), backend="opengl", format_output=False)
+    assert "bool is_null_texture(uint x)" in code
+    assert "is_null;" not in code

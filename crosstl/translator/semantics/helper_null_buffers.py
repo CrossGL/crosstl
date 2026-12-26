@@ -12,6 +12,8 @@ The kernel knows from a constant whether the host passed the buffer. :func:`answ
     void adam_math(device float& grad, ..., device const float* grad_scale, bool grad_scale_is_null) {
       if (!grad_scale_is_null) { grad /= *grad_scale; }
 
+A texture that ``is_null_texture`` asks about is handed on the same way.
+
 The address of an element is never null. A parameter that some call gives another pointer keeps its question.
 """
 
@@ -53,7 +55,7 @@ def _is_element_address(argument):
 class _Helpers:
     """The pointer parameters of helpers, by function and position, whose callers know whether they are null."""
 
-    def __init__(self, functions, kernels, asks):
+    def __init__(self, functions, kernels, asks, is_texture):
         self.kernels = kernels
         self.functions = {}
         for function in functions:
@@ -65,6 +67,7 @@ class _Helpers:
                     parameter.name
                     for parameter in function.parameters or []
                     if _is_pointer(parameter.param_type)
+                    or (is_texture is not None and is_texture(parameter.param_type))
                 ),
             )
             for function in functions
@@ -138,13 +141,14 @@ class _Helpers:
                 del self.asked[key]
 
 
-def answer_helpers(functions, kernels, asks, rewrite) -> int:
+def answer_helpers(functions, kernels, asks, rewrite, is_texture=None) -> int:
     """Give the helpers in ``functions`` that ask whether a parameter is null the answer; returns how many asked.
 
     ``kernels`` has the buffers and the constants of each kernel by its id, ``asks(function, name)`` tells whether a
     function asks, and ``rewrite(function, name, answer)`` puts the answer in place of its questions.
+    ``is_texture(type)`` tells the parameters that are textures, on targets where those need an answer.
     """
-    helpers = _Helpers(functions, kernels, asks)
+    helpers = _Helpers(functions, kernels, asks, is_texture)
     names, rewrites = {}, 0
     for (key, position), function in helpers.asked.items():
         taken = {parameter.name for parameter in function.parameters}

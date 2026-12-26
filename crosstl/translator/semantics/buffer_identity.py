@@ -25,6 +25,9 @@ have passed a null pointer.
 .. code-block:: c
 
     @ constant_id(0) const bool fill_info_is_null;
+
+Metal's ``is_null_texture(prev)`` reads such a constant too, ``scatter_prev_is_null``. HLSL needs none: a register with
+no texture has a size of 0 there.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from .compute_entry_values import _global_names, _unique
 from .helper_null_buffers import answer_helpers, unmoved
 from .host_threadgroup_memory import _free_ids
 from .hub_types import call_name, iter_functions
+from .opaque_structs import _is_opaque
 from .rewrite import child_slot_list, get_child, set_child
 
 __all__ = ["TARGETS", "ask_host_about_buffers"]
@@ -54,6 +58,8 @@ TARGETS = frozenset(
     }
 )
 _BUFFERS = frozenset({"device", "constant", "storage", "uniform"})
+_SIZE_TELLS_NULL_TEXTURES = frozenset({"directx", "hlsl"})
+_NULL_TEXTURE = "is_null_texture"
 _BUFFER_TYPES = frozenset({"StructuredBuffer", "RWStructuredBuffer"})
 
 
@@ -68,15 +74,20 @@ def ask_host_about_buffers(program, target) -> int:
     stages = getattr(program, "stages", None) or {}
     entries = {id(getattr(stage, "entry_point", None)) for stage in stages.values()}
     functions = list(iter_functions(program))
+    textures = target not in _SIZE_TELLS_NULL_TEXTURES and all(
+        function.name != _NULL_TEXTURE for function in functions
+    )
     kernels = {}
     for function in functions:
         if function.body is None or not (
             id(function) in entries or function_stage_name(function) == "compute"
         ):
             continue
-        buffers = _buffer_arguments(program, function)
+        buffers = _buffer_arguments(program, function, textures)
         kernels[id(function)] = buffers, _HostConstants(program, function)
-    rewrites = answer_helpers(functions, kernels, _asks_for_null, _answer)
+    rewrites = answer_helpers(
+        functions, kernels, _asks_for_null, _answer, _is_opaque if textures else None
+    )
     for function in functions:
         buffers, constants = kernels.get(id(function), (None, None))
         if buffers:
@@ -112,8 +123,8 @@ def _tested_by_helpers(program, function, buffers):
     return found
 
 
-def _buffer_arguments(program, function):
-    """The names of the buffers ``function`` was given, wherever its body reads them.
+def _buffer_arguments(program, function, textures):
+    """The names of the buffers, and with ``textures`` the textures, ``function`` was given and its body reads.
 
     The import of CUDA, HIP and OpenCL declares a kernel's buffers in front of it.
     """
@@ -129,7 +140,8 @@ def _buffer_arguments(program, function):
         pointer = isinstance(declared, A.PointerType) and spaces & _BUFFERS
         array = isinstance(declared, A.ArrayType) and declared.size is None
         bound = array and any(a.name == "binding" for a in parameter.attributes or [])
-        if pointer or bound or getattr(declared, "name", None) in _BUFFER_TYPES:
+        buffer = pointer or bound or getattr(declared, "name", None) in _BUFFER_TYPES
+        if buffer or (textures and _is_opaque(declared)):
             names.add(parameter.name)
         else:
             names.discard(parameter.name)
@@ -198,7 +210,7 @@ def _questions(node, buffers):
         child = get_child(node, field, key)
         names, same = _compared(child, buffers), False
         if names is not None:
-            same = child.operator == "=="
+            same = getattr(child, "operator", "==") == "=="
         elif (
             isinstance(child, A.IdentifierNode)
             and child.name in buffers
@@ -213,6 +225,9 @@ def _questions(node, buffers):
 
 def _compared(node, buffers):
     """The two different buffer arguments that ``node`` compares, or one and "null"; ``None`` for anything else."""
+    if isinstance(node, A.FunctionCallNode) and call_name(node) == _NULL_TEXTURE:
+        name = getattr(node.arguments[0], "name", None) if node.arguments else None
+        return (name, "null") if name in buffers else None
     if not isinstance(node, A.BinaryOpNode) or node.operator not in ("==", "!="):
         return None
     names = [

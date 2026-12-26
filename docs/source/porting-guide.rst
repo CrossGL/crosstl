@@ -766,7 +766,9 @@ CUDA, HIP and Metal kernels can also ask whether a buffer was passed at all, as
 ``info == nullptr`` and ``inp ? inp[i] : out[i]`` do in candle. The same languages
 read that from ``fill_info_is_null``. The host binds any buffer there and sets the
 constant to true, or binds the real one and sets it to false. A function that asks
-this of a buffer the kernel hands it gets the answer as an extra parameter.
+this of a buffer the kernel hands it gets the answer as an extra parameter. Metal's
+``is_null_texture(prev)`` becomes a constant such as ``scatter_prev_is_null`` in the
+same way, except in HLSL, where an empty register reports a size of 0.
 
 DirectX can package several materialized compute entries in one HLSL artifact.
 Each exported entry receives its own ``numthreads`` declaration and retains its
