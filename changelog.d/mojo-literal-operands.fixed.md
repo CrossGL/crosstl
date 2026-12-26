@@ -1,0 +1,1 @@
+Mojo output compiles comparisons whose left side is a literal, such as `0 == x`, and divides two integer literals as integers. OpenCL C output accepts truth values in shifts and sums, and passes read-only buffers to functions that call others with values.

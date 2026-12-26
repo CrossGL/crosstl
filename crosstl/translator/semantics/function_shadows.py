@@ -24,7 +24,11 @@ __all__ = ["rename_function_shadows"]
 _KEEPING_TARGETS = frozenset(
     {"", "cgl", "crossgl", "opengl", "spirv", "vulkan", "webgl"}
 )
-_MODULE_ARGUMENTS = frozenset({"slang", "wgsl"})
+_MODULE_ARGUMENTS = frozenset(
+    {"d3d11", "d3d12", "directx", "dx11", "dx12", "hlsl", "slang", "wgsl"}
+)
+# Functions that a generator calls for operators, such as ``?:``, and in the functions it adds.
+_GENERATED = {"wgsl": frozenset({"bitcast", "select"})}
 # Targets in which a variable is not visible in its own initializer.
 _LATE_NAMES = frozenset({"wgsl"})
 # Functions that a generator may write under another name.
@@ -75,7 +79,7 @@ def rename_function_shadows(program, target) -> None:
         if isinstance(getattr(function, "body", None), A.BlockNode)
     ]
     called = {id(function): _called(function, target) for function in functions}
-    everywhere = set().union(*called.values()) if called else set()
+    everywhere = set().union(_GENERATED.get(target, ()), *called.values())
     everywhere &= declared_names(program)
     if not everywhere:
         return
@@ -84,8 +88,10 @@ def rename_function_shadows(program, target) -> None:
     }
     taken = read_names(program) | declared_names(program) | everywhere
     taken |= {str(function.name) for function in iter_functions(program)}
+    if target in _MODULE_ARGUMENTS:
+        _rename_module_variables(program, functions, everywhere, taken)
     for function in functions:
-        here = called[id(function)] & everywhere
+        here = (called[id(function)] | _GENERATED.get(target, frozenset())) & everywhere
         shared = target in _MODULE_ARGUMENTS and id(function) in entries
         hiding = everywhere if shared else here
         parameters = [
@@ -109,3 +115,22 @@ def rename_function_shadows(program, target) -> None:
             taken.add(name)
             renames[parameter.name] = parameter.name = name
         renamer.statements(function.body.statements or [], renames)
+
+
+def _rename_module_variables(program, functions, hiding, taken):
+    """Rename the buffers and other variables of the module that are among ``hiding``, and their uses."""
+    renamer = _VariableRenamer(taken, lambda node: False)
+    renames = {}
+    for variable in program.global_variables or []:
+        if (
+            isinstance(variable, A.VariableNode)
+            and variable.name in hiding
+            and not getattr(variable, "is_type_alias", False)
+        ):
+            renames[variable.name] = variable.name = renamer.fresh(variable.name)
+    if not renames:
+        return
+    for function in functions:
+        own = {parameter.name for parameter in function.parameters or []}
+        visible = {name: new for name, new in renames.items() if name not in own}
+        renamer.statements(function.body.statements or [], visible)

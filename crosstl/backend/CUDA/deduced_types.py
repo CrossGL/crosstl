@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from ..common_ast import FunctionNode, ReturnNode
+from ..common_ast import CastNode, FunctionNode, ReturnNode, VariableNode
 from .function_templates import template_parameters
 from .record_types import walk
 
@@ -70,6 +70,20 @@ class DeducedTypes:
                 vtype = getattr(node, field, None)
                 if isinstance(vtype, str) and "decltype" in vtype:
                     setattr(node, field, _DECLTYPE.sub(named, vtype))
+            self.name_pointer_cast(node)
+
+    @staticmethod
+    def name_pointer_cast(node):
+        """Give ``auto bits = reinterpret_cast<const uint32_t*>(p);`` the pointer type of its cast."""
+        words = str(getattr(node, "vtype", "")).replace("*", " ").split()
+        value = getattr(node, "value", None)
+        if (
+            isinstance(node, VariableNode)
+            and "auto" in words
+            and isinstance(value, CastNode)
+            and str(value.target_type).rstrip().endswith("*")
+        ):
+            node.vtype = str(value.target_type)
 
     def run(self, program):
         """Name them in every function of ``program`` that is no template."""

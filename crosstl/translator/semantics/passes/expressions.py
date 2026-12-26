@@ -47,6 +47,7 @@ from ..subpass_inputs import lower_subpass_inputs
 from ..tail_values import return_tail_values
 from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
+from ..union_byte_updates import write_out_union_byte_updates
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_union_word_views
 from ..unused_templates import drop_unused_templates
@@ -91,6 +92,7 @@ def run(program, report, entry_point=None) -> None:
     lower_float_relations(program, report.target)
     lower_enum_values(program, report.target)
     lower_local_references(program, report.target)
+    write_out_union_byte_updates(program, report.target)
     split_union_word_views(program, report.target)
     read_union_lanes(program, report.target)
     lower_device_references(program, report.target)

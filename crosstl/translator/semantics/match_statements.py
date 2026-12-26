@@ -1070,6 +1070,7 @@ def lower_match_statements(program, target) -> None:
     generic = (
         words
         or (target in NUMBER_EXTENT_TARGETS and _sizes_generic_arrays(program, target))
+        or (target == "rust" and any(map(_mixes_operands, iter_functions(program))))
         or target in CONCRETE_STRUCTURE_TARGETS
         and any(
             getattr(node, "generic_params", None)
@@ -1105,6 +1106,42 @@ def lower_match_statements(program, target) -> None:
         *(constant for enum in enums.values() for constant in enum.constants()),
         *(program.constants or []),
     ]
+
+
+_ARITHMETIC = frozenset({"+", "-", "*", "/", "%"})
+
+
+def _mixes_operands(function):
+    """Whether ``function`` computes with a value of its type parameter and one of a number type, as in ``x * t``.
+
+    A Rust function would need a bound such as ``Mul<f32>`` for each operator, which its number types do not meet.
+    """
+    names = {item.name for item in getattr(function, "generic_params", None) or []}
+    if not names or getattr(function, "body", None) is None:
+        return False
+    types = {item.name: item.param_type for item in function.parameters or []}
+    nodes = list(_walk_body(function.body))
+    types.update(
+        (node.name, node.var_type) for node in nodes if isinstance(node, A.VariableNode)
+    )
+
+    def kind(node):
+        if isinstance(node, A.UnaryOpNode):
+            return kind(node.operand)
+        if isinstance(node, A.BinaryOpNode) and node.operator in _ARITHMETIC:
+            return max(kind(node.left), kind(node.right))
+        if not isinstance(node, A.IdentifierNode):
+            return 0
+        vtype = types.get(node.name)
+        if isinstance(vtype, A.PrimitiveType):
+            return 2 if vtype.name in names else 1
+        return 2 if getattr(vtype, "name", None) in names else 0
+
+    return any(
+        {kind(node.left), kind(node.right)} == {1, 2}
+        for node in nodes
+        if isinstance(node, A.BinaryOpNode) and node.operator in _ARITHMETIC
+    )
 
 
 def _sizes_generic_arrays(program, target):

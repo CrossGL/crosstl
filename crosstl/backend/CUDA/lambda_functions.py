@@ -38,6 +38,8 @@ __all__ = ["lower_lambdas"]
 
 _LISTS = ("functions", "kernels", "statements")
 _MAX_COPIES = 256
+# The fields of a node whose text is not the name of a variable.
+_NO_NAMES = frozenset({"member", "op", "operator", "qualifiers"})
 
 
 @dataclass(frozen=True)
@@ -81,7 +83,7 @@ def _names(node):
     found = set()
     for item in walk(node):
         for key, value in vars(item).items():
-            if key in ("member", "op", "operator", "qualifiers"):
+            if key in _NO_NAMES:
                 continue
             values = value if isinstance(value, (list, tuple)) else [value]
             found.update(text for text in values if isinstance(text, str))
@@ -233,6 +235,8 @@ class _Lambdas:
             if is_lambda(item) and name in _names(item.statements):
                 return False
             for key, value in vars(item).items():
+                if key in _NO_NAMES:
+                    continue
                 values = value if isinstance(value, (list, tuple)) else [value]
                 if name not in [text for text in values if isinstance(text, str)]:
                     continue
