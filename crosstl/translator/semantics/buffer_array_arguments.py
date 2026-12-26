@@ -26,8 +26,10 @@ from .buffer_array_pointers import (
     index_buffer_array_pointers,
     is_buffer_of_array,
     is_buffer_type,
+    keeps_its_buffers,
     kind_name,
     pointer_terms,
+    root_of,
     set_subscript,
     subscripts_of,
     sum_of,
@@ -61,13 +63,6 @@ def pass_buffer_array_indices(program, target) -> None:
             break
         index_buffer_array_pointers(program, target, passed=True)
     copies.drop_replaced()
-
-
-def _root(buffer):
-    while isinstance(buffer, (A.ArrayAccessNode, A.MemberAccessNode)):
-        indexed = isinstance(buffer, A.ArrayAccessNode)
-        buffer = buffer.array_expr if indexed else buffer.object_expr
-    return buffer if isinstance(buffer, A.IdentifierNode) else None
 
 
 def _path(buffer):
@@ -117,9 +112,9 @@ class _PassedBuffers(ScopedWalker):
 
     def passed(self, buffer, offsets):
         """``(buffer, offsets, its parameter or None, the type of each number)``, or ``None``."""
-        root = _root(buffer)
-        if root is None:
+        if not keeps_its_buffers(self.function, buffer):
             return None
+        root = root_of(buffer)
         kinds = [
             self.scope.infer(without_non_uniform_qualifier(node.index_expr))
             for node in subscripts_of(buffer)
@@ -130,13 +125,6 @@ class _PassedBuffers(ScopedWalker):
         parameter = next(
             (p for p in self.function.parameters or [] if p.name == root.name), None
         )
-        locals_ = (
-            node.name
-            for node in self.function.body.walk()
-            if isinstance(node, A.VariableNode)
-        )
-        if root.name in locals_:
-            return None
         names = [kind_name([kind]) for kind in kinds]
         return buffer, offsets, parameter, names, kind_name(moves)
 
@@ -293,7 +281,7 @@ def _copy(callee, passed, unique):
                         resource_qualifiers=list(root.resource_qualifiers),
                     )
                 )
-            _root(written).name = roots[root.name]
+            root_of(written).name = roots[root.name]
         for node, subscript_kind in zip(subscripts_of(written), kinds):
             types[id(node)] = subscript_kind
             if not isinstance(node.index_expr, A.LiteralNode):

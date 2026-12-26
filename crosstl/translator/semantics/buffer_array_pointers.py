@@ -31,8 +31,10 @@ __all__ = [
     "index_buffer_array_pointers",
     "is_buffer_of_array",
     "is_buffer_type",
+    "keeps_its_buffers",
     "kind_name",
     "pointer_terms",
+    "root_of",
     "set_subscript",
     "subscripts_of",
     "sum_of",
@@ -76,8 +78,36 @@ def is_buffer_of_array(scope, buffer, names_buffers=True):
     if not isinstance(array, A.ArrayType):
         return False
     return isinstance(element, A.PointerType) or (
-        names_buffers and str(getattr(element, "name", "")).endswith("StructuredBuffer")
+        names_buffers and is_buffer_type(element)
     )
+
+
+def root_of(buffer):
+    """The variable that ``args.grads[t]`` starts from, or ``None``."""
+    while isinstance(buffer, (A.ArrayAccessNode, A.MemberAccessNode)):
+        indexed = isinstance(buffer, A.ArrayAccessNode)
+        buffer = buffer.array_expr if indexed else buffer.object_expr
+    return buffer if isinstance(buffer, A.IdentifierNode) else None
+
+
+def keeps_its_buffers(function, buffer) -> bool:
+    """Whether the array of ``buffer`` comes from the host: not a variable of ``function``, nor written by it."""
+    root, depth = root_of(buffer), len(subscripts_of(buffer))
+    if root is None:
+        return False
+    for node in function.body.walk():
+        if isinstance(node, A.VariableNode) and node.name == root.name:
+            return False
+        written = node.target if isinstance(node, A.AssignmentNode) else None
+        if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
+            written = node.operand
+        if (
+            isinstance(written, A.ArrayAccessNode)
+            and len(subscripts_of(written)) == depth
+            and getattr(root_of(written), "name", None) == root.name
+        ):
+            return False
+    return True
 
 
 def pointer_terms(value):
@@ -150,6 +180,8 @@ class _BufferPointers(ScopedWalker):
             return
         buffer, offsets = pointer_terms(node.initial_value)
         if not is_buffer_of_array(self.scope, buffer, self.names_buffers):
+            return
+        if not keeps_its_buffers(self.function, buffer):
             return
         kinds = [self.scope.infer(offset) for offset in offsets]
         subscripts = {

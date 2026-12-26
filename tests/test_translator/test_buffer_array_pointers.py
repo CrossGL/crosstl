@@ -15,6 +15,7 @@ from crosstl.translator.codegen.directx_values import (
 )
 from crosstl.translator.codegen.opengl_values import OpenGLStoragePointerError
 from crosstl.translator.diagnostics import TranslationDiagnostic
+from tests.kernel_value_helpers import kernel_values
 from tools.coverage import validators
 
 REFUSALS = (
@@ -175,3 +176,22 @@ def test_a_pointer_that_changes_its_buffer_is_refused(tmp_path, target):
     statement = "device float* p = args.params[t]; if (i > 2) { p = args.grads[t]; } p[i] = 1.0f;"
     with pytest.raises(REFUSALS):
         translate(tmp_path, HEADER + statement + "\n}\n", target)
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_an_array_of_local_pointers_may_move(tmp_path, target):
+    """``xc`` keeps the row it was given, though the array points to another one afterwards."""
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device const float* x [[buffer(0)]], device float* o [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+  device const float* rows[2];
+  for (int v = 0; v < 2; v++) { rows[v] = x + v * 2; }
+  device const float* xc = rows[1] + i;
+  rows[1] = x;
+  o[i] = xc[0] + 100.0f * rows[1][i];
+}
+"""
+    buffers = [("f", [1.0, 2.0, 3.0, 4.0]), ("f", [0.0, 0.0])]
+    values = kernel_values(tmp_path, source, target, buffers, 2)
+    assert values[1] == [103.0, 204.0]
