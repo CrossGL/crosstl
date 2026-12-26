@@ -98,7 +98,7 @@ def generate_hlsl_array_list_assignment(codegen, target, value, target_type):
     if not hlsl_list_needs_temporary(codegen, target, value):
         return None
     mapped_type = codegen.map_type(target_type)
-    initializer = codegen.hlsl_fixed_array_aggregate_initializer(value, mapped_type)
+    initializer = codegen.hlsl_fixed_array_aggregate_initializer(value, target_type)
     temporary = codegen.next_hlsl_temp_variable("array_list")
     declaration = format_c_style_array_declaration(mapped_type, temporary)
     destination = (

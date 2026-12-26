@@ -641,6 +641,9 @@ class DirectXCompileTimeGlobalMixin:
             numeric_value = self.hlsl_bfloat16_constant_numeric_value(expression)
             if numeric_value is not None:
                 return f"0x{bfloat16_constant_bits(numeric_value):04x}u"
+        constant_vector = self.hlsl_bfloat16_constant_vector(expression, expected_type)
+        if constant_vector is not None:
+            return constant_vector
         mapped_type = self.map_type(expected_type)
         array_type = self.hlsl_outer_array_type(mapped_type)
         if array_type is not None:
@@ -652,7 +655,7 @@ class DirectXCompileTimeGlobalMixin:
                     detail="fixed arrays require a brace initializer",
                 )
             _mapped_type, extent, element_type = (
-                self.hlsl_fixed_array_aggregate_contract(expression, mapped_type)
+                self.hlsl_fixed_array_aggregate_contract(expression, expected_type)
             )
             elements = list(getattr(expression, "elements", []) or [])
             if self.hlsl_is_zero_aggregate_initializer(expression):
@@ -727,7 +730,7 @@ class DirectXCompileTimeGlobalMixin:
                 )
 
         if isinstance(expression, ArrayLiteralNode):
-            return self.hlsl_contextual_aggregate_initializer(expression, mapped_type)
+            return self.hlsl_contextual_aggregate_initializer(expression, expected_type)
         if self.hlsl_matrix_shape(mapped_type) is not None:
             # Matrix constructors take CrossGL's column-major operand order; the
             # expression generator owns that reordering.
