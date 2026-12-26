@@ -22,6 +22,7 @@ that has no size ends at ``buffers.length()``. An element that is used as a whol
 from __future__ import annotations
 
 from .. import ast as A
+from .constant_buffers import constant_buffer_element
 from .glsl_es_block_arrays import _MARK, BlockArrayIndexError, _BlockArrays, _literal
 from .helpers import HELPER_MARK
 from .hub_types import call_name, iter_functions
@@ -65,7 +66,11 @@ class _MarkedBlockArrays(_BlockArrays):
             size = getattr(declared, "size", None)
         if not isinstance(size, int) or isinstance(size, bool):
             # GLSL has unsized arrays of blocks in Vulkan programs only.
-            if access.array_expr.name in self.buffer_blocks:
+            held = getattr(declared, "element_type", None)
+            if (
+                access.array_expr.name in self.buffer_blocks
+                or constant_buffer_element(held) is not None
+            ):
                 return None
         elif size < 2:
             return None
