@@ -1,0 +1,186 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="790" viewBox="0 0 940 790" role="img" aria-labelledby="title desc">
+<title id="title">CrossTL coverage per language and direction</title>
+<desc id="desc">CUDA output 100.0 %, compile-only; CUDA input 100.0 %, compile-only; GLSL ES output 100.0 %, 438 linked; GLSL ES input 100.0 %, 438 linked; GLSL output 100.0 %, 491 executed, 74 linked; GLSL input 100.0 %, 491 executed, 74 linked; HIP output 100.0 %, compile-only; HIP input 100.0 %, compile-only; HLSL output 100.0 %, 556 executed; HLSL input 100.0 %, 556 executed; Metal output 100.0 %, 496 executed; Metal input 100.0 %, 496 executed; Mojo output 93.2 %, compile-only; Mojo input 94.3 %, compile-only; OpenCL C output not measured; OpenCL C input 94.8 %, compile-only; Rust output 96.0 %, 677 executed; Rust input 98.5 %, 704 executed; Slang output 97.9 %, 490 executed; Slang input 98.5 %, 492 executed; SPIR-V output 100.0 %, 468 executed; SPIR-V input 100.0 %, 470 executed; WebGL output 100.0 %, 299 linked; WebGL input 100.0 %, 299 linked; WGSL output 100.0 %, 374 executed; WGSL input 100.0 %, 378 executed; CrossGL IR 96.7 %</desc>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;font-size:13px}
+.bg{fill:#ffffff;stroke:#d0d7de}.t{fill:#1f2328}.m{fill:#59636e}.rule{stroke:#d0d7de}.track{fill:#eff2f5}
+.output{fill:#0969da}.input{fill:#8250df}.ir{fill:#1a7f37}
+@media (prefers-color-scheme:dark){.bg{fill:#0d1117;stroke:#3d444d}.t{fill:#f0f6fc}.m{fill:#9198a1}.rule{stroke:#3d444d}.track{fill:#262c36}.output{fill:#4493f8}.input{fill:#ab7df8}.ir{fill:#3fb950}}</style>
+<rect x="0.5" y="0.5" width="939" height="789" rx="6" class="bg"/>
+<text x="20" y="30" class="t">CrossTL coverage</text>
+<text x="920" y="30" class="m" text-anchor="end">2bd6041 · 2026-12-26</text>
+<text x="20" y="58" class="t">CUDA</text>
+<text x="100" y="58" class="m">output</text>
+<rect x="190" y="48" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="48" width="340" height="12" rx="2" class="output"/>
+<text x="540" y="58" class="t">100.0 %</text>
+<text x="600" y="58" class="m">733 of 733</text>
+<text x="770" y="58" class="m">compile-only</text>
+<text x="100" y="82" class="m">input</text>
+<rect x="190" y="72" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="72" width="340" height="12" rx="2" class="input"/>
+<text x="540" y="82" class="t">100.0 %</text>
+<text x="600" y="82" class="m">733 of 733</text>
+<text x="770" y="82" class="m">compile-only</text>
+<text x="20" y="106" class="t">GLSL ES</text>
+<text x="100" y="106" class="m">output</text>
+<rect x="190" y="96" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="96" width="340" height="12" rx="2" class="output"/>
+<text x="540" y="106" class="t">100.0 %</text>
+<text x="600" y="106" class="m">550 of 550, 7 untested</text>
+<text x="770" y="106" class="m">438 linked</text>
+<text x="100" y="130" class="m">input</text>
+<rect x="190" y="120" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="120" width="340" height="12" rx="2" class="input"/>
+<text x="540" y="130" class="t">100.0 %</text>
+<text x="600" y="130" class="m">550 of 550, 7 untested</text>
+<text x="770" y="130" class="m">438 linked</text>
+<text x="20" y="154" class="t">GLSL</text>
+<text x="100" y="154" class="m">output</text>
+<rect x="190" y="144" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="144" width="340" height="12" rx="2" class="output"/>
+<text x="540" y="154" class="t">100.0 %</text>
+<text x="600" y="154" class="m">619 of 619</text>
+<text x="770" y="154" class="m">491 executed, 74 linked</text>
+<text x="100" y="178" class="m">input</text>
+<rect x="190" y="168" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="168" width="340" height="12" rx="2" class="input"/>
+<text x="540" y="178" class="t">100.0 %</text>
+<text x="600" y="178" class="m">619 of 619</text>
+<text x="770" y="178" class="m">491 executed, 74 linked</text>
+<text x="20" y="202" class="t">HIP</text>
+<text x="100" y="202" class="m">output</text>
+<rect x="190" y="192" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="192" width="340" height="12" rx="2" class="output"/>
+<text x="540" y="202" class="t">100.0 %</text>
+<text x="600" y="202" class="m">582 of 582</text>
+<text x="770" y="202" class="m">compile-only</text>
+<text x="100" y="226" class="m">input</text>
+<rect x="190" y="216" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="216" width="340" height="12" rx="2" class="input"/>
+<text x="540" y="226" class="t">100.0 %</text>
+<text x="600" y="226" class="m">582 of 582</text>
+<text x="770" y="226" class="m">compile-only</text>
+<text x="20" y="250" class="t">HLSL</text>
+<text x="100" y="250" class="m">output</text>
+<rect x="190" y="240" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="240" width="340" height="12" rx="2" class="output"/>
+<text x="540" y="250" class="t">100.0 %</text>
+<text x="600" y="250" class="m">842 of 842</text>
+<text x="770" y="250" class="m">556 executed</text>
+<text x="100" y="274" class="m">input</text>
+<rect x="190" y="264" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="264" width="340" height="12" rx="2" class="input"/>
+<text x="540" y="274" class="t">100.0 %</text>
+<text x="600" y="274" class="m">842 of 842</text>
+<text x="770" y="274" class="m">556 executed</text>
+<text x="20" y="298" class="t">Metal</text>
+<text x="100" y="298" class="m">output</text>
+<rect x="190" y="288" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="288" width="340" height="12" rx="2" class="output"/>
+<text x="540" y="298" class="t">100.0 %</text>
+<text x="600" y="298" class="m">560 of 560</text>
+<text x="770" y="298" class="m">496 executed</text>
+<text x="100" y="322" class="m">input</text>
+<rect x="190" y="312" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="312" width="340" height="12" rx="2" class="input"/>
+<text x="540" y="322" class="t">100.0 %</text>
+<text x="600" y="322" class="m">560 of 560</text>
+<text x="770" y="322" class="m">496 executed</text>
+<text x="20" y="346" class="t">Mojo</text>
+<text x="100" y="346" class="m">output</text>
+<rect x="190" y="336" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="336" width="316.9" height="12" rx="2" class="output"/>
+<text x="540" y="346" class="t">93.2 %</text>
+<text x="600" y="346" class="m">313 of 336</text>
+<text x="770" y="346" class="m">compile-only</text>
+<text x="100" y="370" class="m">input</text>
+<rect x="190" y="360" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="360" width="320.6" height="12" rx="2" class="input"/>
+<text x="540" y="370" class="t">94.3 %</text>
+<text x="600" y="370" class="m">317 of 336</text>
+<text x="770" y="370" class="m">compile-only</text>
+<text x="20" y="394" class="t">OpenCL C</text>
+<text x="100" y="394" class="m">output</text>
+<text x="190" y="394" class="m">not measured: the OpenCL C generator has no output probes yet</text>
+<text x="100" y="418" class="m">input</text>
+<rect x="190" y="408" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="408" width="322.3" height="12" rx="2" class="input"/>
+<text x="540" y="418" class="t">94.8 %</text>
+<text x="600" y="418" class="m">713 of 752</text>
+<text x="770" y="418" class="m">compile-only</text>
+<text x="20" y="442" class="t">Rust</text>
+<text x="100" y="442" class="m">output</text>
+<rect x="190" y="432" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="432" width="326.4" height="12" rx="2" class="output"/>
+<text x="540" y="442" class="t">96.0 %</text>
+<text x="600" y="442" class="m">884 of 921, 11 untested</text>
+<text x="770" y="442" class="m">677 executed</text>
+<text x="100" y="466" class="m">input</text>
+<rect x="190" y="456" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="456" width="334.9" height="12" rx="2" class="input"/>
+<text x="540" y="466" class="t">98.5 %</text>
+<text x="600" y="466" class="m">907 of 921, 11 untested</text>
+<text x="770" y="466" class="m">704 executed</text>
+<text x="20" y="490" class="t">Slang</text>
+<text x="100" y="490" class="m">output</text>
+<rect x="190" y="480" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="480" width="332.9" height="12" rx="2" class="output"/>
+<text x="540" y="490" class="t">97.9 %</text>
+<text x="600" y="490" class="m">698 of 713, 9 untested</text>
+<text x="770" y="490" class="m">490 executed</text>
+<text x="100" y="514" class="m">input</text>
+<rect x="190" y="504" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="504" width="334.9" height="12" rx="2" class="input"/>
+<text x="540" y="514" class="t">98.5 %</text>
+<text x="600" y="514" class="m">702 of 713, 9 untested</text>
+<text x="770" y="514" class="m">492 executed</text>
+<text x="20" y="538" class="t">SPIR-V</text>
+<text x="100" y="538" class="m">output</text>
+<rect x="190" y="528" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="528" width="340" height="12" rx="2" class="output"/>
+<text x="540" y="538" class="t">100.0 %</text>
+<text x="600" y="538" class="m">580 of 580, 3 untested</text>
+<text x="770" y="538" class="m">468 executed</text>
+<text x="100" y="562" class="m">input</text>
+<rect x="190" y="552" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="552" width="340" height="12" rx="2" class="input"/>
+<text x="540" y="562" class="t">100.0 %</text>
+<text x="600" y="562" class="m">582 of 582, 1 untested</text>
+<text x="770" y="562" class="m">470 executed</text>
+<text x="20" y="586" class="t">WebGL</text>
+<text x="100" y="586" class="m">output</text>
+<rect x="190" y="576" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="576" width="340" height="12" rx="2" class="output"/>
+<text x="540" y="586" class="t">100.0 %</text>
+<text x="600" y="586" class="m">299 of 299</text>
+<text x="770" y="586" class="m">299 linked</text>
+<text x="100" y="610" class="m">input</text>
+<rect x="190" y="600" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="600" width="340" height="12" rx="2" class="input"/>
+<text x="540" y="610" class="t">100.0 %</text>
+<text x="600" y="610" class="m">299 of 299</text>
+<text x="770" y="610" class="m">299 linked</text>
+<text x="20" y="634" class="t">WGSL</text>
+<text x="100" y="634" class="m">output</text>
+<rect x="190" y="624" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="624" width="340" height="12" rx="2" class="output"/>
+<text x="540" y="634" class="t">100.0 %</text>
+<text x="600" y="634" class="m">417 of 417, 1 untested</text>
+<text x="770" y="634" class="m">374 executed</text>
+<text x="100" y="658" class="m">input</text>
+<rect x="190" y="648" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="648" width="340" height="12" rx="2" class="input"/>
+<text x="540" y="658" class="t">100.0 %</text>
+<text x="600" y="658" class="m">417 of 417, 1 untested</text>
+<text x="770" y="658" class="m">378 executed</text>
+<line x1="20" y1="670" x2="920" y2="670" class="rule"/>
+<text x="20" y="696" class="t">CrossGL IR</text>
+<text x="100" y="696" class="m">expressive</text>
+<rect x="190" y="686" width="340" height="12" rx="2" class="track"/>
+<rect x="190" y="686" width="328.8" height="12" rx="2" class="ir"/>
+<text x="540" y="696" class="t">96.7 %</text>
+<text x="600" y="696" class="m">1627 of 1683, 18 untested</text>
+<text x="20" y="740" class="m">Score = supported / (supported + refused + wrong), per generated probe validated by the reference tool.</text>
+<text x="20" y="758" class="m">Executed compute probes also ran on a GPU, Mesa's software drivers or Direct3D 12 WARP; linked ones linked in Mesa's OpenGL or OpenGL ES.</text>
+<text x="20" y="776" class="m">A compile-only language has neither.</text>
+</svg>

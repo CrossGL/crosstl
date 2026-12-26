@@ -1,0 +1,31 @@
+# CrossTL translation matrix: HLSL to Rust
+
+Measured on commit [`2bd6041`](https://github.com/CrossGL/crosstl/commit/2bd604137d0b73f2913444393955b44836447632) at 2026-12-26T08:43:10Z by the [Coverage workflow](https://github.com/CrossGL/crosstl/actions/workflows/coverage.yml). CrossTL translated each native HLSL probe whose feature Rust has too straight to Rust, and rust-gpu checked the result. Its compute probes also ran on a runtime. [COVERAGE.md](../COVERAGE.md#translation-matrix) describes the matrix and has every other cell.
+
+Score 85.9 %: 483 supported, 18 refused, 61 wrong, 0 untested.
+
+## Gaps
+
+<details>
+<summary>79 gaps: 18 refused, 61 wrong</summary>
+
+Wrong, by cause:
+
+- `on vulkan-lavapipe as SPIR-V from dxc and rust-gpu, the translation binds other resources than the native probe` (60): `Buffer.Load`, `Texture1D.Load`, `Texture1D.SampleCmpGrad`, `Texture1D.SampleCmpLevel`, `Texture1D.SampleCmpLevelZero`, `Texture1D.SampleGrad`, `Texture1D.SampleLevel`, `Texture1DArray.Load`, `Texture1DArray.SampleCmpGrad`, `Texture1DArray.SampleCmpLevel`, `Texture1DArray.SampleCmpLevelZero`, `Texture1DArray.SampleGrad`, `Texture1DArray.SampleLevel`, `Texture2D.Gather`, `Texture2D.GatherAlpha`, `Texture2D.GatherBlue`, `Texture2D.GatherGreen`, `Texture2D.GatherRed`, `Texture2D.Load`, `Texture2D.SampleCmpGrad`, `Texture2D.SampleCmpLevel`, `Texture2D.SampleCmpLevelZero`, `Texture2D.SampleGrad`, `Texture2D.SampleLevel`, `Texture2DArray.Gather`, `Texture2DArray.GatherAlpha`, `Texture2DArray.GatherBlue`, `Texture2DArray.GatherGreen`, `Texture2DArray.GatherRed`, `Texture2DArray.Load`, `Texture2DArray.SampleCmpGrad`, `Texture2DArray.SampleCmpLevel`, `Texture2DArray.SampleCmpLevelZero`, `Texture2DArray.SampleGrad`, `Texture2DArray.SampleLevel`, `Texture2DArrayMS.Load`, `Texture2DMS.Load`, `Texture3D.Load`, `Texture3D.SampleGrad`, `Texture3D.SampleLevel`, `TextureCUBE.Gather`, `TextureCUBE.GatherAlpha`, `TextureCUBE.GatherBlue`, `TextureCUBE.GatherGreen`, `TextureCUBE.GatherRed`, `TextureCUBE.SampleCmpGrad`, `TextureCUBE.SampleCmpLevel`, `TextureCUBE.SampleCmpLevelZero`, `TextureCUBE.SampleGrad`, `TextureCUBE.SampleLevel`, `TextureCUBEArray.Gather`, `TextureCUBEArray.GatherAlpha`, `TextureCUBEArray.GatherBlue`, `TextureCUBEArray.GatherGreen`, `TextureCUBEArray.GatherRed`, `TextureCUBEArray.SampleCmpGrad`, `TextureCUBEArray.SampleCmpLevel`, `TextureCUBEArray.SampleCmpLevelZero`, `TextureCUBEArray.SampleGrad`, `TextureCUBEArray.SampleLevel`
+- `error[E0425]: cannot find type 'BuiltInTriangleIntersectionAttributes' in this scope`: `ReportHit`
+
+Refused, by diagnostic:
+
+- `project.translate.rust-texture-operand-unsupported: TextureOperandUnsupportedError: 'textureCompare' is a depth comparison with a level-of-detail bias, which rust output cannot carry: the rust generator does not lower it (target rust) [project.translate.rust-texture-operand-unsupported]` (6): `Texture1D.SampleCmpBias`, `Texture1DArray.SampleCmpBias`, `Texture2D.SampleCmpBias`, `Texture2DArray.SampleCmpBias`, `TextureCUBE.SampleCmpBias`, `TextureCUBEArray.SampleCmpBias`
+- `project.translate.rust-lowering-unsupported: RustLoweringRefused: Rust cannot lower N construct: type imageBuffer<...>: built-in type template with no Rust spelling (target rust) [project.translate.rust-lowering-unsupported]` (3): `RWBuffer.GetDimensions`, `RWBuffer.Load`, `storage-texel-buffer`
+- `project.translate.rust-lowering-unsupported: RustLoweringRefused: Rust cannot lower N construct: function: 'buffer_dimensions' has no rust-gpu lowering for these operands (target rust) [project.translate.rust-lowering-unsupported]`: `runtime-array-length`
+- `project.translate.rust-lowering-unsupported: RustLoweringRefused: Rust cannot lower N construct: function: 'buffer_increment_counter' has no rust-gpu lowering for these operands (target rust) [project.translate.rust-lowering-unsupported]`: `RWStructuredBuffer.IncrementCounter`
+- `project.translate.rust-lowering-unsupported: RustLoweringRefused: Rust cannot lower N construct: ray query: 'CandidateObjectToWorld4x3' returns a 4x3 or 3x4 matrix, and glam has no non-square matrix type; only a column of an object-to-world matrix at a literal index is a value (target rust) [project.translate.rust-lowering-unsupported]`: `RayQuery.CandidateObjectToWorld4x3`
+- `project.translate.rust-lowering-unsupported: RustLoweringRefused: Rust cannot lower N construct: ray query: 'CommittedObjectToWorld4x3' returns a 4x3 or 3x4 matrix, and glam has no non-square matrix type; only a column of an object-to-world matrix at a literal index is a value (target rust) [project.translate.rust-lowering-unsupported]`: `RayQuery.CommittedObjectToWorld4x3`
+- `project.translate.rust-lowering-unsupported: RustLoweringRefused: Rust cannot lower N construct: subgroup operation QuadReadAcrossX(vec2) has no spirv_std lowering for these operands (target rust) [project.translate.rust-lowering-unsupported]`: `QuadReadAcrossX`
+- `project.translate.rust-lowering-unsupported: RustLoweringRefused: Rust cannot lower N construct: subgroup operation QuadReadLaneAt(vec2, uint) has no spirv_std lowering for these operands (target rust) [project.translate.rust-lowering-unsupported]`: `QuadReadLaneAt`
+- `project.translate.rust-lowering-unsupported: RustLoweringRefused: Rust cannot lower N construct: texture operation: 'imageSize' has no rust-gpu lowering for these operands on a Image!(1D, type=f32, sampled=false, arrayed) image (target rust) [project.translate.rust-lowering-unsupported]`: `RWTexture1DArray.GetDimensions`
+- `project.translate.rust-lowering-unsupported: RustLoweringRefused: Rust cannot lower N constructs: ray tracing: ray_closest_hit entry point '<probe>': 'CallShader' hands on 'payload', which is the incoming_ray_payload variable; ray tracing: 'CallShader' takes the shader index as a constant generic parameter of execute_callable, which needs an integer literal (target r`: `CallShader`
+- `project.translate.rust-lowering-unsupported: RustLoweringRefused: Rust cannot lower N constructs: resource: 'obj' (AppendStructuredBuffer<float>) is not lowered to a rust-gpu resource binding; function: 'buffer_append' has no rust-gpu lowering for these operands (target rust) [project.translate.rust-lowering-unsupported]`: `AppendStructuredBuffer.Append`
+
+</details>
