@@ -3,7 +3,7 @@
 GLSL declares ``StructuredBuffer<float> bufs[2]`` as an array of blocks, so buffer ``k`` is ``bufs[k].data``. GLSL
 has no buffer-typed parameter and no unsized array parameter, so a helper taking a ``StructuredBuffer`` is copied to
 read the buffer it is given, as for a single buffer. A constant ``k`` names that buffer in the copy; a run-time ``k``
-is refused with a typed diagnostic (issue #3756).
+is a parameter of the copy.
 """
 
 import shutil
@@ -12,7 +12,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.diagnostics import TranslationDiagnostic
 
 CONSTANT_ELEMENTS = """
 shader Probe {
@@ -110,14 +109,12 @@ def test_hlsl_buffer_array_elements_read_and_write_through_helpers(tmp_path, tar
 
 
 @pytest.mark.parametrize("target", GLSL_TARGETS)
-def test_runtime_buffer_array_element_argument_is_refused(tmp_path, target):
-    with pytest.raises(TranslationDiagnostic) as raised:
-        _translate(tmp_path, "probe.cgl", RUNTIME_ELEMENT, target)
+def test_runtime_buffer_array_element_argument_passes_its_number(tmp_path, target):
+    code = _translate(tmp_path, "probe.cgl", RUNTIME_ELEMENT, target)
 
-    message = str(raised.value)
-    assert "project.translate.opengl-lowering-unsupported" in message
-    assert "structured-buffer array 'bufs' selected by a run-time index" in message
-    assert "'first.v'" in message
+    assert "first_bufs(k)" in code
+    assert "float first(" not in code
+    _validate(tmp_path, code)
 
 
 PACKED_ELEMENT = """

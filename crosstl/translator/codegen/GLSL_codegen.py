@@ -582,6 +582,7 @@ class GLSLCodeGen(
         self.unsupported_structured_buffer_array_functions = {}
         self.resource_array_size_hints = {}
         self.unbounded_resource_arrays = UnboundedResourceArrays()
+        self.placed_buffer_arrays = {}  # the bindings that place_buffers chose
         self.function_resource_array_size_hints = {}
         self.function_private_pointer_array_size_hints = {}
         self.function_private_pointer_required_spans = {}
