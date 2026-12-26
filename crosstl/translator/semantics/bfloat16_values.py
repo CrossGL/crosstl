@@ -71,7 +71,17 @@ _TO_WORD = re.compile(
     r"(?:as_type|bitcast)<(?:ushort|uint16_t|uint16|u16)>|asuint16|float16BitsToUint16"
 )
 _TO_VALUE = re.compile(r"(?:as_type|bitcast)<bfloat(?:16(?:_t)?)?>")
-_PREDICATES = frozenset({"isnan", "isinf", "isfinite", "isnormal", "signbit"})
+_PREDICATES = frozenset(
+    {
+        "isnan",
+        "isinf",
+        "isfinite",
+        "isnormal",
+        "signbit",
+        "isordered",
+        "isunordered",
+    }
+)
 _RELATIONS = {
     "lessThan",
     "lessThanEqual",

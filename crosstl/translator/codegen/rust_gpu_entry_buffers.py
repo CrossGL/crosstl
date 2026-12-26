@@ -270,6 +270,14 @@ def normalize_rust_gpu_buffers(generator, ast) -> None:
                 declared[declaration.name] = declaration
             resources.add(function, pipeline, declaration)
         function.parameters = kept
+    for stage in (getattr(ast, "stages", None) or {}).values():
+        pipeline = resources.pipeline_of(getattr(stage, "entry_point", None))
+        for node in (
+            *(getattr(stage, "local_variables", None) or []),
+            *(getattr(stage, "local_cbuffers", None) or []),
+        ):
+            if pipeline is not None:
+                resources.bind(pipeline, node)
     resources.place()
     rewrite_rust_gpu_element_calls(ast)
 

@@ -35,6 +35,17 @@ class RustEnumMixin:
                 code += text
         return code
 
+    def own_variant_path(self, path):
+        """``Self::Low`` in an ``impl`` of the enum ``Mode`` as ``Mode::Low``; another path stays as it is."""
+        owner = str(self.current_impl_type or "")
+        if (
+            isinstance(path, str)
+            and path.startswith("Self::")
+            and owner in getattr(self, "unit_enums", ())
+        ):
+            return owner + path[len("Self") :]
+        return path
+
     def generate_unit_enum(self, enum):
         variants = list(getattr(enum, "variants", None) or [])
         if not variants or getattr(enum, "generics", None):

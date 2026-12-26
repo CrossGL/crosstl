@@ -29,11 +29,13 @@ from .stage_utils import declaration_signature
 
 __all__ = [
     "ENTRY_ARGUMENT_ANNOTATION",
+    "GRAPHICS_ARGUMENT_ANNOTATION",
     "SHARED_ENTRY_ARGUMENT_ANNOTATION",
     "drop_other_entry_arguments",
     "entry_argument_names",
     "entry_argument_owner",
     "entry_argument_owners",
+    "mark_stage_declaration",
     "rename_entry_arguments",
     "rename_module_references",
     "rename_references",
@@ -42,6 +44,8 @@ __all__ = [
 
 # Set by crosstl.backend.OpenCL.target_lowering on every declaration hoisted from a kernel parameter.
 ENTRY_ARGUMENT_ANNOTATION = "entry_argument"
+# Set on a declaration hoisted from a parameter of an entry point of the graphics pipeline.
+GRAPHICS_ARGUMENT_ANNOTATION = "graphics_argument"
 # The kernels that share one hoisted declaration, as a tuple of their names.
 SHARED_ENTRY_ARGUMENT_ANNOTATION = "shared_entry_argument"
 
@@ -74,6 +78,17 @@ def entry_argument_owners(declaration) -> tuple:
         else None
     )
     return tuple(shared or ())
+
+
+def mark_stage_declaration(declaration, stage) -> None:
+    """Record on ``declaration``, made at module scope from a declaration of ``stage``, the pipeline that binds it."""
+    entry = getattr(stage, "entry_point", None)
+    if entry is None:
+        return
+    if stage.stage == A.ShaderStage.COMPUTE:
+        declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, entry.name)
+    else:
+        declaration.add_annotation(GRAPHICS_ARGUMENT_ANNOTATION, True)
 
 
 def entry_argument_names(program, entry_name) -> set:

@@ -929,6 +929,8 @@ class RustCallMixin:
             return None
 
         function_name = self.normalize_associated_type_path(function_name)
+        if function_name.startswith("Self::") and self.current_impl_type:
+            function_name = self.current_impl_type + function_name[4:]
         type_name, method_name = function_name.rsplit("::", 1)
         method_name, method_type_args = self.split_function_type_arguments(method_name)
         if not type_name or not method_name:

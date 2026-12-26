@@ -9,6 +9,7 @@ intrinsics over the active lanes, including masks without lane 0 and single-lane
 
 from __future__ import annotations
 
+import builtins
 import random
 import shutil
 import subprocess
@@ -102,6 +103,15 @@ OPERATIONS = [
     ("WaveActiveMax", "int", "int", "int value", "(int)(lane * 7 % 11) - 5"),
     ("WaveActiveBitXor", "uint", "uint", "uint value", "(uint)(lane * 2654435761u)"),
     ("WavePrefixSum", "uint", "uint", "uint value", "(uint)(lane + 1)"),
+    ("WavePrefixInclusiveSum", "uint", "uint", "uint value", "(uint)(lane + 1)"),
+    ("WavePrefixExclusiveMin", "int", "int", "int value", "(int)(lane * 7 % 11) - 5"),
+    ("WavePrefixInclusiveMin", "int", "int", "int value", "(int)(lane * 7 % 11) - 5"),
+    ("WavePrefixExclusiveMax", "int", "int", "int value", "(int)(lane * 7 % 11) - 5"),
+    ("WavePrefixExclusiveMin", "uint", "uint", "uint value", "(uint)(lane * 7 % 11)"),
+    ("WavePrefixExclusiveMax", "uint", "uint", "uint value", "(uint)(lane * 7 % 11)"),
+    ("WavePrefixExclusiveBitAnd", "uint", "uint", "uint value", "~(1u << (lane % 32))"),
+    ("WavePrefixInclusiveBitOr", "uint", "uint", "uint value", "1u << (lane % 32)"),
+    ("WavePrefixExclusiveBitXor", "uint", "uint", "uint value", "1u << (lane % 32)"),
     ("WaveActiveAllEqual", "bool", "uint", "uint value", "(uint)(lane / 64)"),
     ("WaveActiveCountBits", "uint", "bool", "bool predicate", "lane % 3 == 0"),
     ("WavePrefixCountBits", "uint", "bool", "bool predicate", "lane % 3 == 0"),
@@ -151,7 +161,7 @@ def _program(dialect, width):
 
 
 def _expected(index, lane, lanes):
-    operation = OPERATIONS[index][0] if index < len(OPERATIONS) else "first"
+    operation, result = (*OPERATIONS, ("first", "bool"))[index][:2]
     below = [other for other in lanes if other < lane]
     if operation == "WaveActiveSum":
         return sum(other * 3 + 1 for other in lanes) % 2**32, 0
@@ -171,6 +181,21 @@ def _expected(index, lane, lanes):
         return value, 0
     if operation == "WavePrefixSum":
         return sum(other + 1 for other in below), 0
+    if operation.startswith("WavePrefix") and operation.endswith(("Min", "Max")):
+        taken = [*below, lane] if "Inclusive" in operation else below
+        choose, unsigned = getattr(builtins, operation[-3:].lower()), result == "uint"
+        ends = (0, 2**32 - 1) if unsigned else (-(2**31), 2**31 - 1)
+        values = [other * 7 % 11 - (0 if unsigned else 5) for other in taken]
+        return choose([*values, ends[operation.endswith("Min")]]) % 2**64, 0
+    if operation == "WavePrefixInclusiveSum":
+        return sum(other + 1 for other in (*below, lane)), 0
+    if operation == "WavePrefixExclusiveBitAnd":
+        return 0xFFFFFFFF & ~sum(1 << bit for bit in {o % 32 for o in below}), 0
+    if operation == "WavePrefixInclusiveBitOr":
+        return sum(1 << bit for bit in {o % 32 for o in (*below, lane)}), 0
+    if operation == "WavePrefixExclusiveBitXor":
+        bits = [other % 32 for other in below]
+        return sum(1 << bit for bit in range(32) if bits.count(bit) % 2), 0
     if operation == "WaveActiveAllEqual":
         return 1, 0
     if operation == "WaveActiveCountBits":
@@ -229,3 +254,11 @@ def test_wave_helpers_combine_exactly_the_active_lanes(dialect, width, tmp_path)
         ):
             name = OPERATIONS[index][0] if index < len(OPERATIONS) else "first lane"
             assert (low, high) == _expected(index, lane, lanes), (name, lane, hex(mask))
+
+
+@pytest.mark.parametrize("dialect", [CUDA_WARP, HIP_WAVEFRONT], ids=["cuda", "hip"])
+def test_the_first_lane_of_a_float_scan_gets_an_infinity(dialect):
+    for operation, start in (("Min", "(INFINITY)"), ("Max", "(-INFINITY)")):
+        name = f"WavePrefixExclusive{operation}"
+        body = wave_helper_body(dialect, name, "float", "float", "LANE")
+        assert f"result = static_cast<float>{start};" in body

@@ -333,7 +333,7 @@ def test_a_slang_hit_shader_traces_with_another_payload(tmp_path):
 @pytest.mark.parametrize(
     ("target", "version"),
     [
-        ("gles", "#version 300 es"),
+        ("gles", "#version 310 es"),
         ("webgl", "#version 300 es"),
         ("opengl", "#version 450"),
     ],
@@ -348,7 +348,9 @@ def test_an_array_of_blocks_indexed_by_a_variable_has_the_form_of_its_glsl_versi
     )
     code = crosstl.translate(str(path), backend=target, format_output=False)
     assert code.lstrip().startswith(version)
-    # GLSL ES 3.00 takes constants only, so a function compares the index.
+    # GLSL ES 3.10 is the first with the binding that the source writes; WebGL has none.
+    assert ("binding = 0" in code) == (target != "webgl")
+    # GLSL ES takes constants only before 3.20, so a function compares the index.
     assert ("u[i].v" in code) == (target == "opengl")
     assert ("return u[1].v;" in code) == (target != "opengl")
 

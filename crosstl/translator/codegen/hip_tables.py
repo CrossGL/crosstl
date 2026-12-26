@@ -1,5 +1,7 @@
 """Type, function, built-in variable, wave, warp, bit-cast, half-vector and constructor tables of the HIP generator."""
 
+from .warp_wave_helpers import WAVE_SCANS
+
 HIP_WAVE_OP_ARITIES = {
     "WaveGetLaneCount": 0,
     "WaveGetLaneIndex": 0,
@@ -21,6 +23,7 @@ HIP_WAVE_OP_ARITIES = {
     "WavePrefixSum": 1,
     "WavePrefixProduct": 1,
     "WavePrefixCountBits": 1,
+    **dict.fromkeys(WAVE_SCANS, 1),
     "QuadReadAcrossX": 1,
     "QuadReadAcrossY": 1,
     "QuadReadAcrossDiagonal": 1,

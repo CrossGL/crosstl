@@ -337,7 +337,7 @@ class RustExpressionMixin:
             glam_constant = self.format_glam_library_constant(value)
             if glam_constant is not None:
                 return glam_constant
-            return self.resolve_name_alias(value)
+            return self.resolve_name_alias(self.own_variant_path(value))
         elif isinstance(expr, VariableNode):
             return self.resolve_name_alias(expr.name)
         elif isinstance(expr, BinaryOpNode):

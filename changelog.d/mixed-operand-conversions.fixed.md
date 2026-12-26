@@ -1,0 +1,1 @@
+WGSL and Rust output convert operands that they left mixed: the result of a texture lookup or `reverseBits` beside an integer, a literal that a 16-bit type does not hold, and enumerators as the labels of an integer `switch`. A CUDA texture no longer takes the binding of a `__constant__` variable.
