@@ -3,10 +3,20 @@
 A project reads each of its files for its specialization constants and again for the artifact, and the artifacts of
 two targets often start from the same text. What the importer writes is a function of the text, the files that its
 includes can reach, the macros and the options that the frontend takes, so an equal request gets the text of the
-first one. ``SourceClosureMemo`` finds the reachable files and refuses to reuse anything it cannot tell exactly.
+first one. The project package finds the reachable files, refuses to reuse anything it cannot tell exactly, and gives
+its store to :func:`share_imports` when it is loaded. A translation of a single file does without.
 """
 
 from .default_arguments import lower_default_arguments
+
+__all__ = ["imported_crossgl", "share_imports"]
+
+_STORES = []
+
+
+def share_imports(store):
+    """Ask ``store`` for each import from now on: it takes the arguments of an import and ``produce``, which runs it."""
+    _STORES[:] = [store]
 
 
 def imported_crossgl(
@@ -49,9 +59,9 @@ def imported_crossgl(
         lower_default_arguments(program)
         return importer.generate(program)
 
-    from ..project.source_closure_memo import memoized_crossgl_import
-
-    return memoized_crossgl_import(
+    if not _STORES:
+        return produce()
+    return _STORES[0](
         source_spec,
         source,
         file_path=file_path,

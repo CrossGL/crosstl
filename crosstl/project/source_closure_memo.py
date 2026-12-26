@@ -29,6 +29,8 @@ from collections import OrderedDict
 from threading import Lock
 from typing import Any, Callable, Mapping, Sequence, TypeVar
 
+from crosstl.translator.source_import import share_imports
+
 T = TypeVar("T")
 
 # Source backends whose preprocessor resolves includes by searching the
@@ -341,6 +343,9 @@ def memoized_crossgl_import(
         ),
         produce=produce,
     )
+
+
+share_imports(memoized_crossgl_import)
 
 
 def memoized_preprocessor_run(
