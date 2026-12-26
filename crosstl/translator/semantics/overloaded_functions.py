@@ -168,9 +168,17 @@ def _spelled(type_node):
     known = type_from_node(type_node)
     if known is not None:
         return known
+    if bfloat16_type(type_node) is not None:
+        return _bfloat16_name(type_node)
     name = getattr(type_node, "name", None)
     name = name if isinstance(name, str) else str(type_node)
     return _matrix_name(name) or name
+
+
+def _bfloat16_name(type_):
+    """One spelling for each bfloat16 type: ``bfloat`` and ``bfloat16_t`` are ``bfloat16``."""
+    lanes = bfloat16_type(type_).lanes
+    return "bfloat16" if lanes == 1 else f"bfloat16vec{lanes}"
 
 
 def _signature(function):
@@ -259,8 +267,10 @@ def _argument_type(node, scope):
     declared = scope.node_type(node)
     if declared is None and isinstance(node, A.FunctionCallNode):
         name = call_name(node)
-        if name in scope.structs or bfloat16_type(name) is not None:
+        if name in scope.structs:
             return name
+        if bfloat16_type(name) is not None:
+            return _bfloat16_name(name)
         if name not in scope.functions and _matrix_name(name):
             return _matrix_name(name)
         declared = scope.functions.get(name)
