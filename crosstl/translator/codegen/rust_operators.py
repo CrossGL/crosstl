@@ -148,7 +148,8 @@ class RustOperatorMixin:
         vector = self.vector_type_info(left_type)
         if vector is not None and right.isdigit():
             # glam implements the shift of a vector for every integer type, so nothing else types the literal.
-            right = f"{right}i32"
+            lane = self.normalize_scalar_type(vector["component_type"])
+            right = f"{right}{lane or 'i32'}"
         elif vector is not None:
             right = self.lane_typed_shift_count(right_expr, right, vector)
         return f"({left} {operator} {right})"
