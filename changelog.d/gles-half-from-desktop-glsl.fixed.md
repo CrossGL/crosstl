@@ -1,1 +1,1 @@
-GLSL ES output of a desktop GLSL program with its own `#version` line starts from the lowest GLSL ES version and rises to the one it needs, so `float16_t` arithmetic is rounded there as in other inputs instead of being refused.
+GLSL ES output of a desktop GLSL program with its own `#version` line starts from the lowest GLSL ES version and rises to the one it needs, so `float16_t` arithmetic is rounded there as in other inputs instead of being refused, and arrays of uniform blocks keep the `binding` of the source.
