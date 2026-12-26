@@ -13,6 +13,7 @@ from dataclasses import replace
 from .. import ast as A
 from ..semantics.hub_types import type_from_name
 from ..semantics.rewrite import is_pure
+from ..semantics.sampler_states import is_sampler_constructor
 from .opencl_aggregates import RESULT
 from .opencl_expressions import Symbol, call_name
 from .opencl_memory import ADDRESS_SPACES, WORKGROUP_QUALIFIERS
@@ -136,6 +137,10 @@ class OpenCLStatementMixin:
             )
         if getattr(node, "attributes", None):
             refuse(f"declaration: the local '{node.name}' has attributes")
+        if is_sampler_constructor(node.initial_value):
+            t = convert_type(node.var_type, self.structs, self.constant_values)
+            self.declare(node.name, Symbol(cl_name(node.name), t))
+            return self.fixed_sampler(node.name, node.initial_value, "const")[:-1]
         if node.var_type is None and node.initial_value is not None:
             # ``let x = ...`` has the type of its value.
             t = self.expression(node.initial_value)[1]

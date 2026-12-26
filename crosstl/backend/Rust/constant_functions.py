@@ -37,13 +37,14 @@ from .RustAst import (
     MemberAccessNode,
     RangeNode,
     StaticNode,
+    StructInitializationNode,
     UnaryOpNode,
     VariableNode,
     WhileNode,
 )
 from .value_types import walk_nodes
 
-__all__ = ["evaluate_constant_calls"]
+__all__ = ["evaluate_constant_calls", "evaluate_repeat_counts"]
 
 # A shader's ``usize`` has 32 bits.
 _INTEGERS = {
@@ -66,6 +67,10 @@ _LITERAL = re.compile(
 _NAME = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*")
 _CALL = re.compile(r"([A-Za-z_][\w:]*)\s*\(")
 _ARRAY_TYPE = re.compile(r"(?P<element>.*)\[(?P<length>[^\[\]]*)\]")
+# ``[[f32; 3]; 2]`` is read as ``f32[2][3]``.
+_OUTER_LENGTH = re.compile(
+    r"(?P<element>[^\[\]]*)\[(?P<length>[^\[\]]*)\](?P<inner>.*)"
+)
 _TYPE_FIELDS = (
     "vtype",
     "var_type",
@@ -656,14 +661,7 @@ def evaluate_constant_calls(ast, parsed):
     evaluator = _Evaluator(ast, parsed)
     if not evaluator.functions:
         return
-    owners = [(None, getattr(ast, "global_variables", None) or [])]
-    owners += [(None, [f]) for f in getattr(ast, "functions", None) or []]
-    owners += [(None, [s]) for s in getattr(ast, "structs", None) or []]
-    for impl in getattr(ast, "impl_blocks", None) or []:
-        parts = [*(impl.functions or []), *(impl.methods or [])]
-        parts += getattr(impl, "associated_consts", None) or []
-        owners += [(impl.struct_name, [part]) for part in parts]
-    for owner, nodes in owners:
+    for owner, nodes in _owned_nodes(ast):
         constants = {}
         for node, _ in walk_nodes(nodes):
             _replace_lengths(evaluator, node, constants, owner)
@@ -679,6 +677,57 @@ def evaluate_constant_calls(ast, parsed):
                 written = _written(value)
                 node.value = node.value if written is None else written
     _drop_compile_time_functions(ast, evaluator.called)
+
+
+def _owned_nodes(ast):
+    """The items of ``ast`` in groups, each with the type whose ``impl`` holds it."""
+    owners = [(None, getattr(ast, "global_variables", None) or [])]
+    owners += [(None, [f]) for f in getattr(ast, "functions", None) or []]
+    owners += [(None, [s]) for s in getattr(ast, "structs", None) or []]
+    for impl in getattr(ast, "impl_blocks", None) or []:
+        parts = [*(impl.functions or []), *(impl.methods or [])]
+        parts += getattr(impl, "associated_consts", None) or []
+        owners += [(impl.struct_name, [part]) for part in parts]
+    return owners
+
+
+def evaluate_repeat_counts(ast, parsed):
+    """Write ``N`` in ``[x; N]`` as a number, since the value is written out once for each element."""
+    evaluator = _Evaluator(ast, parsed)
+    members = {
+        struct.name: {member.name: member.vtype for member in struct.members or []}
+        for struct in getattr(ast, "structs", None) or []
+    }
+    for owner, nodes in _owned_nodes(ast):
+        constants = {}
+        for node, _ in walk_nodes(nodes):
+            if isinstance(node, ConstNode) and node not in nodes:
+                value = evaluator.value_of(
+                    node.value, node.const_type, constants, owner
+                )
+                if value is not None:
+                    constants[node.name] = value
+            elif isinstance(node, StructInitializationNode):
+                types = members.get(node.struct_name, {})
+                for name, value in node.fields or []:
+                    _infer_lengths(value, types.get(name), parsed)
+            elif isinstance(node, LetNode):
+                _infer_lengths(node.value, node.var_type, parsed)
+            elif isinstance(node, ArrayNode) and node.size is not None:
+                value = evaluator.value_of(node.size, "usize", constants, owner)
+                if value is not None and value.is_integer:
+                    node.size = str(value.value)
+
+
+def _infer_lengths(value, kind, parsed):
+    """Give ``[x; _]`` the length of the array type ``kind`` that Rust expects there."""
+    array = _OUTER_LENGTH.fullmatch(kind) if isinstance(kind, str) else None
+    if array is None or not isinstance(value, ArrayNode):
+        return
+    if getattr(value.size, "name", value.size) == "_":
+        value.size = parsed(array["length"])
+    for element in value.elements:
+        _infer_lengths(element, array["element"] + array["inner"], parsed)
 
 
 def _drop_compile_time_functions(ast, called):

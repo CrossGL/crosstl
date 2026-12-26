@@ -290,6 +290,11 @@ class _Expansion:
         if source is None or not stages:
             return loop
         body = loop.body if isinstance(loop.body, list) else [loop.body]
+        if any(name == "flatten" for name, _closure_of in stages) and (
+            loop.label or any(isinstance(node, BreakNode) for node in nodes_below(body))
+        ):
+            # A ``break`` would leave only the row.
+            return loop
         return self.visit(
             source,
             stages,
@@ -307,12 +312,20 @@ class _Expansion:
             node, name, _argument, arguments = call
             if name in _TRANSPARENT:
                 continue
+            if name == "flatten" and not arguments:
+                stages.insert(0, (name, None))
+                continue
             closure = _closure(arguments[0], 1) if len(arguments) == 1 else None
             if name not in _STAGES or closure is None:
                 return None, []
             stages.insert(0, (name, closure))
-        hidden = set()
+        hidden, names = set(), [name for name, _closure in stages]
+        if "flatten" in names and "take_while" in names:
+            # Only the innermost loop would end.
+            return None, []
         for _name, closure in stages:
+            if closure is None:
+                continue
             # A name that an earlier closure binds would hide a captured variable of a later one.
             if hidden & (set(used_names(closure.body)) - set(bound_names(closure))):
                 return None, []
@@ -327,7 +340,8 @@ class _Expansion:
         """The loop over ``source`` that gives ``consume`` each element that ``stages`` let through."""
         item = pattern
         if pattern is None:
-            shape = _plain(stages[0][1].params[0].pattern) if stages else None
+            closure = stages[0][1] if stages else None
+            shape = _plain(closure.params[0].pattern) if closure else None
             item = pattern = self.pattern_like(shape)
         return ForNode(pattern, source, self.body(stages, item, consume), label)
 
@@ -340,6 +354,9 @@ class _Expansion:
         if not stages:
             return consume(item)
         (name, closure), rest = stages[0], stages[1:]
+        if name == "flatten":
+            row = FunctionCallNode(MemberAccessNode(item, "iter"), [])
+            return [self.visit(row, rest, consume)]
         value = self.value(closure, [item])
         if name == "map":
             if isinstance(value, TupleNode):
@@ -424,7 +441,8 @@ class _Expansion:
         if name == "reduce" or name.startswith(("min", "max")):
             return self.selected(source, stages, name, *arguments)
         closure = _closure(arguments[0], 1)
-        if closure is None:
+        in_rows = any(stage == "flatten" for stage, _closure_of in stages)
+        if closure is None or (in_rows and name not in ("any", "all")):
             return None
         return self.search(source, stages, name, closure)
 

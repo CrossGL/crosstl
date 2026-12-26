@@ -15,6 +15,7 @@ from ..brace_initializers import type_brace_initializers
 from ..buffer_identity import ask_host_about_buffers
 from ..comma_statements import split_comma_statements
 from ..composed_functions import lower_composed_functions
+from ..constant_array_arguments import copy_constant_arrays
 from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
@@ -27,6 +28,7 @@ from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
 from ..initializer_shapes import refuse_initializer_shape_mismatches
 from ..integer_dots import lower_integer_dots
 from ..local_references import lower_local_references
+from ..match_chains import join_match_arms
 from ..match_statements import lower_match_statements
 from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
@@ -68,6 +70,7 @@ def run(program, report, entry_point=None) -> None:
     settle_workgroup_initializers(program, report.source, report.target)
     shorten_zero_structures(program, report.target)
     lower_match_statements(program, report.target)
+    join_match_arms(program, report.source)
     drop_unused_templates(program, report.target)
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
@@ -122,3 +125,4 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part(*ATOMIC_WORDS):
         hlsl_out_argument_atomics(program, report.target)
     copy_output_arguments(program, report.target)
+    copy_constant_arrays(program, report.target)

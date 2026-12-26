@@ -182,8 +182,8 @@ class OpenCLImageMixin:
             return replace(t, space="__read_write")
         return replace(t, space="__read_only")
 
-    def fixed_sampler(self, name, node):
-        """The program-scope constant of the sampler that ``node``, a ``sampler(...)`` constructor, fixes."""
+    def fixed_sampler(self, name, node, qualifier="__constant"):
+        """The constant of the sampler that ``node``, a ``sampler(...)`` constructor, fixes."""
         state = SamplerState() if node is None else decode_sampler_state(node)
         if state.min_filter != state.mag_filter:
             refuse(f"sampler: '{name}' minifies and magnifies with different filters")
@@ -207,7 +207,7 @@ class OpenCLImageMixin:
             self.pixel_samplers.add(cl_name(name))
         normalized = "TRUE" if state.coord == "normalized" else "FALSE"
         flags = f"CLK_NORMALIZED_COORDS_{normalized} | {address} | {_FILTER[state.min_filter]}"
-        return f"__constant sampler_t {cl_name(name)} = {flags};"
+        return f"{qualifier} sampler_t {cl_name(name)} = {flags};"
 
     def is_fixed_sampler(self, node):
         value = getattr(node, "value", None) or getattr(node, "initial_value", None)
@@ -254,6 +254,11 @@ class OpenCLImageMixin:
         if source != t:
             refuse(f"function: an argument of '{name}' is another kind of texture")
         return names[0] + (f", {names[0]}_sampler" if t.combined else "")
+
+    def _is_sampler(self, node):
+        """Whether ``node`` names a sampler, which a texture that could bring its own is read through."""
+        symbol = self.lookup(node.name) if isinstance(node, A.IdentifierNode) else None
+        return symbol is not None and symbol.type.kind == "sampler"
 
     def _sampler(self, node):
         names, index, t = self.image_operand(node)
@@ -310,7 +315,7 @@ class OpenCLImageMixin:
         if t.name == "1d_buffer":
             refuse(f"image: {name} of a texel buffer")
         sampler = None
-        if not t.combined:
+        if not t.combined or (rest and self._is_sampler(rest[0])):
             if not rest:
                 refuse(f"image: {name} without a sampler")
             sampler = self._sampler(rest.pop(0))

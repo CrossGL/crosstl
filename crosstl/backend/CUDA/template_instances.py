@@ -702,7 +702,7 @@ class _Instances:
             if text not in self.aliases:
                 break
             text = self.aliases[text]
-        text = " ".join(text.split())
+        text = re.sub(r"\s*::\s*", "::", " ".join(text.split()))
         canonical = _CANONICAL.get(text)
         return text if canonical is None else canonical
 

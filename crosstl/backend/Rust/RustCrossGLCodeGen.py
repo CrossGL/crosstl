@@ -8,7 +8,7 @@ from .buffer_layouts import RustBufferLayoutMixin
 from .calls import RustCallMixin
 from .closure_calls import inline_closure_calls
 from .closures import RustClosureMixin
-from .constant_functions import evaluate_constant_calls
+from .constant_functions import evaluate_constant_calls, evaluate_repeat_counts
 from .control_flow import RustControlFlowMixin
 from .core_constants import RustCoreConstantMixin
 from .core_functions import RustCoreFunctionMixin
@@ -41,6 +41,8 @@ from .import_tables import (
     RUST_TYPE_MAP,
     TRANSPARENT_BLOCK_NODE_TYPES,
 )
+from .index_impls import RustIndexImplMixin
+from .into_conversions import write_into_as_from
 from .iterator_calls import expand_iterator_calls
 from .literal_locals import RustLiteralLocalMixin
 from .literal_widths import RustLiteralWidthMixin
@@ -61,6 +63,7 @@ from .slice_lookups import expand_slice_lookups
 from .spirv_arch_calls import RustSpirvArchCallMixin
 from .stage_interfaces import RustStageInterfaceMixin
 from .struct_updates import lower_struct_updates
+from .structure_instances import instantiate_structures
 from .trait_defaults import provide_trait_items
 from .try_operator import RustTryOperatorMixin
 from .tuple_values import RustTupleMixin
@@ -76,6 +79,7 @@ class RustToCrossGLConverter(
     RustImageTexelMixin,
     RustValueTypeMixin,
     RustDefaultValueMixin,
+    RustIndexImplMixin,
     RustOperatorImplMixin,
     RustOperatorSpellingMixin,
     RustEnumMixin,
@@ -445,6 +449,9 @@ class RustToCrossGLConverter(
         add_image_aliases(ast, program_words(ast), parse)
         add_affine_types(ast, parse)
         provide_trait_items(ast)
+        instantiate_structures(ast)
+        evaluate_repeat_counts(ast, parsed_expression)
+        write_into_as_from(ast)
         inline_closure_calls(ast)
         expand_slice_lookups(ast)
         expand_iterator_calls(ast)
@@ -492,6 +499,7 @@ class RustToCrossGLConverter(
             self.impl_associated_function_names,
         ) = self.collect_impl_method_name_sets()
         self.collect_operator_impls(ast)
+        self.collect_index_impls(ast)
         self.value_type_scopes = [{}]
         self.closure_helper_counter = 0
         self.closure_helper_names = set()
