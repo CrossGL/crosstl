@@ -21,6 +21,7 @@ from .c_wide_integer_vectors import (
     wide_integer_vector_details,
     wide_integer_vector_prefix,
 )
+from .cuda_subscripts import visit_as_reference
 
 # C scalar types the CUDA and HIP generators write, keyed by the type names
 # their own mappings produce. ``min`` and ``max`` pick their intrinsic from
@@ -1093,6 +1094,18 @@ class VectorArithmeticMixin:
             return None
         return f"{helper_name}({operand_expr})"
 
+    def lower_vector_increment(self, operand_node, operand_expr, operator, is_postfix):
+        """Lower ``++`` or ``--`` of a vector to a helper call, or return ``None`` for a type that has the operator."""
+        vector_info = self.vector_type_info(self.expression_result_type(operand_node))
+        if vector_info is None or vector_info["component_type"] == "bool":
+            return None
+        # A matrix column reads as a copy; as a reference it is a view of the matrix's components.
+        target = visit_as_reference(self, operand_node)
+        helper_name = self.require_vector_increment_helper(
+            vector_info, operator, is_postfix, is_view=target != operand_expr
+        )
+        return f"{helper_name}({target})"
+
     def lower_vector_binary_operation(
         self,
         left_node,
@@ -2012,6 +2025,35 @@ class VectorArithmeticMixin:
             "}"
         )
         self.helper_functions[helper_name] = helper
+        return helper_name
+
+    def require_vector_increment_helper(
+        self, vector_info, operator, is_postfix, is_view
+    ):
+        """Register and return a helper that steps each component of a vector in place, as ``++`` and ``--`` do."""
+        vector_type = vector_info["type"]
+        name = ("post" if is_postfix else "pre") + (
+            "inc" if operator == "++" else "dec"
+        )
+        helper_name = f"cgl_{vector_type}_{name}" + ("_column" if is_view else "")
+        if helper_name in self.helper_functions:
+            return helper_name
+
+        template, parameter_type = "", f"{vector_type}&"
+        if is_view:
+            template, parameter_type = "template <typename Column>\n", "Column&&"
+        steps = "".join(
+            f"    {operator}value.{component};\n"
+            for component in vector_info["components"]
+        )
+        if is_postfix:
+            body = f"    {vector_type} previous = value;\n{steps}    return previous;\n"
+        else:
+            body = f"{steps}    return value;\n"
+        self.helper_functions[helper_name] = (
+            f"{template}__device__ inline {vector_type} {helper_name}({parameter_type} value)\n"
+            f"{{\n{body}}}"
+        )
         return helper_name
 
     def generate_vector_geometric_call(self, func_name, raw_args, args):
