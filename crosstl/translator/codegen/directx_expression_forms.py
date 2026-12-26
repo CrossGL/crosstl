@@ -562,7 +562,7 @@ class DirectXExpressionFormMixin:
         if getattr(expr, "is_braced_constructor", False):
             vector_initializer = self.hlsl_vector_aggregate_initializer(
                 ArrayLiteralNode(list(expr.arguments)),
-                self.map_type(expr.constructor_type),
+                expr.constructor_type,
             )
             if vector_initializer is not None:
                 return vector_initializer
