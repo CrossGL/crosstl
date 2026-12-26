@@ -1,0 +1,1 @@
+- HLSL: a kernel's `constant uint4& sizes` no longer counts as a use of another kernel's buffer `sizes`, which was reported as conflicting registers (PyTorch's comparisons).
