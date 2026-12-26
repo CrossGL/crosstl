@@ -709,6 +709,8 @@ def own_elements(views, value_type):
         element = value_type.element_type
     else:
         return None
+    if getattr(element, "name", None) == "void":
+        return None  # ``device void*`` has bytes of no type, which are read as words.
     try:
         shape = views.shape(element)
     except _ViewError:

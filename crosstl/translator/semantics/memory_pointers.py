@@ -308,6 +308,8 @@ class PointerLowering:
         for declaration in declarations:
             buffer = storage_buffer(declaration, "var_type")
             declared = buffer or getattr(declaration, "var_type", None)
+            if getattr(declared, "name", None) == "ConstantBuffer":
+                declared = declared.generic_args[0]  # An argument that became global.
             known = storage.setdefault(declaration.name, declared)
             if known is not declared and not self.types.same(known, declared):
                 storage[declaration.name] = None
