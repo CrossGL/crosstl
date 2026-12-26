@@ -35,6 +35,8 @@ T = TypeVar("T")
 # including file's directory (quoted operands only) and then the configured
 # include paths, which is the search the closure below models.
 QUOTE_THEN_INCLUDE_PATH_BACKENDS = frozenset({"directx", "metal"})
+# These use the same preprocessor. A file of any other language is only known exactly while it names no other file.
+IMPORT_INCLUDE_BACKENDS = QUOTE_THEN_INCLUDE_PATH_BACKENDS | {"cuda", "hip", "opencl"}
 
 CLOSURE_FILE_LIMIT = 4096
 CLOSURE_BYTE_LIMIT = 64 * 1024 * 1024
@@ -227,6 +229,7 @@ class SourceClosureMemo:
 ENTRY_DISCOVERY_MEMO = SourceClosureMemo()
 SOURCE_HOST_INTERFACE_MEMO = SourceClosureMemo()
 PREPROCESSOR_RUN_MEMO = SourceClosureMemo()
+CROSSGL_IMPORT_MEMO = SourceClosureMemo()
 # Preprocessor attributes that a run writes and never reads: the line origins
 # of its output (``HLSLPreprocessor.line_origins``).
 PREPROCESSOR_RESULT_STATE = frozenset({"line_origins"})
@@ -299,6 +302,42 @@ def memoized_source_host_interface(
             type(source_spec).parse,
             *source_spec.load_lexer_parser(),
             reflect,
+        ),
+        produce=produce,
+    )
+
+
+def _names_other_files(source: str) -> bool:
+    return re.search(r"\b(?:include|import|include_next|embed)\b", source) is not None
+
+
+def memoized_crossgl_import(
+    source_spec: Any,
+    source: str,
+    *,
+    file_path: str | None,
+    include_paths: Sequence[str],
+    defines: Mapping[str, str],
+    source_options: Mapping[str, Any],
+    target: str | None,
+    produce: Callable[[], str],
+) -> str:
+    """Return the CrossGL text of ``produce()``, reused for an identical closure."""
+
+    if not isinstance(source, str) or (
+        source_spec.name not in IMPORT_INCLUDE_BACKENDS and _names_other_files(source)
+    ):
+        return produce()
+    return CROSSGL_IMPORT_MEMO.compute(
+        source=source,
+        file_path=file_path,
+        include_paths=include_paths,
+        inputs=["crossgl-import", source_spec.name, defines, source_options, target],
+        guards=(
+            source_spec,
+            type(source_spec).parse,
+            *source_spec.load_lexer_parser(),
+            source_spec.reverse_codegen_factory,
         ),
         produce=produce,
     )

@@ -308,6 +308,7 @@ from crosstl.translator.semantics.word_view_fallback import (
     generate_or_view_words,
     request_word_views,
 )
+from crosstl.translator.source_import import imported_crossgl
 from crosstl.translator.source_registry import (
     SOURCE_REGISTRY,
     SourceSpec,
@@ -22372,7 +22373,9 @@ def _metal_dispatch_bool_callbacks_defer_to_frontend(
     )
 
 
-METAL_MATERIALIZATION_CACHE_LIMIT = 8
+# A project translates every entry point for one target before it starts on the next one.
+METAL_MATERIALIZATION_CACHE_LIMIT = 256
+METAL_MATERIALIZATION_CACHE_TEXT_LIMIT = 64 * 1024 * 1024
 # Dispatch and target-lowering options are applied after materialization. They
 # are withheld from it, so a reuse key over the remaining options covers every
 # option materialization can read. Its returned frontend options omit them too.
@@ -22422,6 +22425,20 @@ def _metal_materialization_text_token(text: str) -> list[str]:
     return ["text", digest]
 
 
+def _metal_materialization_target_class(
+    target: str, source_options: Mapping[str, Any]
+) -> str:
+    """What the instantiated text takes from its target, so that targets with equal text share one result.
+
+    Only results without diagnostics are kept, and nothing else in them names the target.
+    """
+    if source_options.get(TEMPLATE_VARIANTS_SOURCE_OPTION):
+        # A manifest can list the variants of one target.
+        return f"target:{target}"
+    decays = target in _METAL_ARRAY_DECAY_TEMPLATE_TARGETS
+    return "arrays-decay" if decays else "arrays-stay"
+
+
 def _metal_materialization_cache_key(
     *,
     unit: ProjectTranslationUnit,
@@ -22448,7 +22465,7 @@ def _metal_materialization_cache_key(
         payload = [
             ["unit", _metal_materialization_text_token(unit_payload)],
             ["path", _metal_materialization_cache_token(os.fspath(unit.path))],
-            ["target", _metal_materialization_cache_token(target)],
+            ["target", _metal_materialization_target_class(target, source_options)],
             ["variant", _metal_materialization_cache_token(variant)],
             ["entryPoint", _metal_materialization_cache_token(entry_point)],
             ["source", _metal_materialization_text_token(source)],
@@ -22509,8 +22526,15 @@ def _retain_metal_materialization(
     with _metal_materialization_cache_lock:
         _metal_materialization_cache[key] = copy.deepcopy(result)
         _metal_materialization_cache.move_to_end(key)
-        while len(_metal_materialization_cache) > METAL_MATERIALIZATION_CACHE_LIMIT:
-            _metal_materialization_cache.popitem(last=False)
+        text_size = sum(
+            len(kept.text) for kept in _metal_materialization_cache.values()
+        )
+        while _metal_materialization_cache and (
+            len(_metal_materialization_cache) > METAL_MATERIALIZATION_CACHE_LIMIT
+            or text_size > METAL_MATERIALIZATION_CACHE_TEXT_LIMIT
+        ):
+            _key, dropped = _metal_materialization_cache.popitem(last=False)
+            text_size -= len(dropped.text)
 
 
 def _project_template_materialization_for_artifact(
@@ -27288,9 +27312,14 @@ def _materialize_crossgl_specialization_constants(
 
 def _entry_scoped_specialization_names(
     unit: ProjectTranslationUnit,
+    source: str,
     source_ast: Any,
     entry_point: str,
     target: str,
+    *,
+    input_path: Path,
+    include_paths: Sequence[str],
+    defines: Mapping[str, str],
     source_options: Mapping[str, Any],
 ) -> set[str] | None:
     try:
@@ -27305,12 +27334,23 @@ def _entry_scoped_specialization_names(
                 or cgl_spec is None
             ):
                 return None
-            reverse_codegen = source_spec.create_reverse_codegen(
-                _reachability_source_options(source_options)
+            read = functools.partial(
+                imported_crossgl,
+                source_spec,
+                source,
+                file_path=str(input_path),
+                include_paths=include_paths,
+                defines=defines,
             )
-            if reverse_codegen is None:
+            try:
+                # The artifact is written from the same text, which is therefore read only once.
+                intermediate = read(source_options=source_options, ast=source_ast)
+            except Exception:  # noqa: BLE001
+                intermediate = read(
+                    source_options=_reachability_source_options(source_options)
+                )
+            if intermediate is None:
                 return None
-            intermediate = reverse_codegen.generate(source_ast)
             crossgl_ast = cgl_spec.parse(
                 intermediate,
             )
@@ -27439,7 +27479,15 @@ def _project_specialization_metadata_for_input(
     )
     if entry_point is not None:
         reachable_names = _entry_scoped_specialization_names(
-            unit, ast, entry_point, target, source_options
+            unit,
+            source,
+            ast,
+            entry_point,
+            target,
+            input_path=input_path,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
         )
         if reachable_names is None and declarations:
             declarations = []
@@ -27702,26 +27750,19 @@ def _crossgl_ast_for_project_target(
                 source = materialized.text
                 parser_defines = materialized.defines
                 parser_options = _frontend_source_options(materialized.source_options)
-        source_ast = source_spec.parse(
+        intermediate = imported_crossgl(
+            source_spec,
             source,
             file_path=str(input_path),
             include_paths=include_paths,
             defines=parser_defines,
             source_options=parser_options,
+            target=normalize_backend_name(target) or target,
         )
-        lower_default_arguments(source_ast)
-        if source_spec.reverse_codegen_factory is None:
+        if intermediate is None:
             raise ValueError(
                 f"Reverse translation not supported for source backend {source_backend}"
             )
-        reverse_codegen = source_spec.create_reverse_codegen(parser_options)
-        if reverse_codegen is None:
-            raise ValueError(
-                f"Reverse translation not supported for source backend {source_backend}"
-            )
-        if source_backend == "slang":
-            reverse_codegen.target = normalize_backend_name(target) or target
-        intermediate = reverse_codegen.generate(source_ast)
 
     ast = cgl_spec.parse(
         intermediate,
