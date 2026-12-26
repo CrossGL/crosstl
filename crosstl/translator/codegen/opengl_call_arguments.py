@@ -1302,10 +1302,10 @@ class OpenGLCallArgumentMixin:
         )
         if pointer_binding is not None:
             target_type = pointer_binding.get("element_type")
-            if target_type not in {"int", "uint", "int64_t", "uint64_t"}:
+            if target_type not in {"int", "uint"}:
                 raise OpenGLWorkgroupPointerError(
-                    f"OpenGL workgroup atomic '{func_name}' requires an integer "
-                    f"element, got {target_type or 'an unresolved type'}",
+                    f"OpenGL workgroup atomic '{func_name}' requires an int or "
+                    f"uint element, got {target_type or 'an unresolved type'}",
                     parameter_name=self.expression_name(args[0]),
                     reason="atomic-element-type-unsupported",
                     source_location=getattr(args[0], "source_location", None),
@@ -1330,14 +1330,6 @@ class OpenGLCallArgumentMixin:
                 word_storage["lvalue"]
                 if word_storage is not None
                 else self.generate_expression(args[0])
-            )
-        if (
-            target_type == "double"
-            and "GL_EXT_shader_atomic_float" not in self.current_glsl_extensions
-        ):
-            raise OpenGLRefusal(
-                f"OpenGL {func_name} has no overload for a double, and this one is used "
-                "in a way that keeps its bits from being exchanged as an int64_t"
             )
         if (
             func_name in {"atomicLoad", "atomicStore"}
