@@ -4,6 +4,7 @@ from ..ast import (
     ArrayLiteralNode,
     BinaryOpNode,
     FunctionCallNode,
+    IdentifierNode,
     LiteralNode,
     PointerReinterpretNode,
     TernaryOpNode,
@@ -364,6 +365,21 @@ class DirectXExpressionFormMixin:
                     self.current_expression_expected_type = None
         return self.generate_expression(operand)
 
+    def refuse_hlsl_private_pointer_step(self, operand):
+        """Refuse ``++p`` of a parameter that points into a local array, which this generator has as the array itself."""
+        name = self.expression_name(operand)
+        if (
+            isinstance(operand, (str, IdentifierNode))
+            and name in self.current_hlsl_private_pointer_base_names
+        ):
+            raise DirectXPrivatePointerParameterError(
+                f"DirectX cannot step private pointer parameter '{self.current_function_name}.{name}'",
+                function_name=self.current_function_name,
+                parameter_name=name,
+                reason="pointer-step-unsupported",
+                source_location=getattr(operand, "source_location", None),
+            )
+
     def generate_hlsl_unary_expression(
         self,
         expr,
@@ -385,6 +401,7 @@ class DirectXExpressionFormMixin:
             if refused is not None:
                 return refused
         if mapped_op in {"++", "--"}:
+            self.refuse_hlsl_private_pointer_step(getattr(expr, "operand", None))
             self.hlsl_tall_matrix_rows.mark_chain(getattr(expr, "operand", None))
             self.hlsl_private_pointer_word_view_write_error(
                 getattr(expr, "operand", None)

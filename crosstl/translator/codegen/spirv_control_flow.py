@@ -36,6 +36,7 @@ from ..semantics.rewrite import is_pure
 from .array_utils import evaluate_literal_int_expression
 from .pointer_reinterpret import PointerReinterpretationError
 from .spirv_extension_builtins import extension_any_stage_builtin_info
+from .spirv_loop_pointers import offset_moved_pointers
 from .spirv_shading_rate import shading_rate_semantic_builtin
 from .spirv_short_circuit import evaluate_loop_condition
 from .spirv_values import (
@@ -223,6 +224,7 @@ class SpirvControlFlowMixin:
         for init in node.init if isinstance(node.init, list) else [node.init]:
             if init:
                 self.process_statement(init)
+        offset_moved_pointers(self, node)
 
         header_label = SpirvId(self.get_id(), SpirvType("label"))
         body_label = SpirvId(self.get_id(), SpirvType("label"))
@@ -407,6 +409,7 @@ class SpirvControlFlowMixin:
 
     def process_for_in(self, node: ForInNode):
         """Process CrossGL for-in loops as structured counted loops."""
+        offset_moved_pointers(self, node)
         pattern = getattr(node, "pattern", "item")
         iterable = getattr(node, "iterable", None)
         int_type = self.register_primitive_type("int")
@@ -976,6 +979,7 @@ class SpirvControlFlowMixin:
 
     def process_while(self, node: WhileNode):
         """Process a CrossGL while loop."""
+        offset_moved_pointers(self, node)
         header_label = SpirvId(self.get_id(), SpirvType("label"))
         body_label = SpirvId(self.get_id(), SpirvType("label"))
         continue_label = SpirvId(self.get_id(), SpirvType("label"))
@@ -1018,6 +1022,7 @@ class SpirvControlFlowMixin:
 
     def process_do_while(self, node: DoWhileNode):
         """Process a CrossGL do-while loop."""
+        offset_moved_pointers(self, node)
         header_label = SpirvId(self.get_id(), SpirvType("label"))
         body_label = SpirvId(self.get_id(), SpirvType("label"))
         continue_label = SpirvId(self.get_id(), SpirvType("label"))
@@ -1058,6 +1063,7 @@ class SpirvControlFlowMixin:
 
     def process_loop(self, node: LoopNode):
         """Process a CrossGL unconditional loop."""
+        offset_moved_pointers(self, node)
         header_label = SpirvId(self.get_id(), SpirvType("label"))
         body_label = SpirvId(self.get_id(), SpirvType("label"))
         continue_label = SpirvId(self.get_id(), SpirvType("label"))
