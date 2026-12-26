@@ -55,6 +55,7 @@ from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
 from ..weak_compare_exchange import lower_weak_compare_exchange
 from ..workgroup_initializers import settle_workgroup_initializers
+from ..wrapped_constants import fold_wrapped_constants
 from ..zero_structures import shorten_zero_structures
 
 __all__ = ["run"]
@@ -106,6 +107,7 @@ def run(program, report, entry_point=None) -> None:
     lower_vector_selections(program, report.target, report.source)
     lower_boolean_reductions(program, report.target)
     write_bool_number_conversions(program, report.target)
+    fold_wrapped_constants(program, report.target)
     if report.may_use_part(*MATRIX_TYPE_WORDS):
         convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)

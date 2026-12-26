@@ -22,6 +22,7 @@ from .lowering_refusals import LoweringRefusalMixin
 from .precise_evaluation import refuse_precise_evaluation
 from .rust_builtin_result_types import RustBuiltinResultTypeMixin
 from .rust_callables import RustCallableMixin
+from .rust_constant_overflow import rust_constant_overflow_attribute
 from .rust_exact_lookups import (
     rust_generic_template_reason,
     rust_operator,
@@ -782,7 +783,7 @@ class RustCodeGen(
         if precise or self.is_function_prototype(func):
             return precise or ""
 
-        code = ""
+        code = rust_constant_overflow_attribute(func)
         code += "  " * indent
         saved_variable_types = self.variable_types.copy()
         saved_local_variable_names = self.local_variable_names.copy()

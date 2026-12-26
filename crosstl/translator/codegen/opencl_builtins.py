@@ -202,6 +202,11 @@ def common_type(types, floating=False) -> CLType:
     )
     if kind == "b":
         bits = 1
+    elif kind == "u":
+        # ``long`` holds every ``uint`` and every ``uchar``: the wider integer decides, unsigned only on a tie.
+        widest = max(t.value.bits for t in values if t.value.kind in "iu")
+        if widest > bits:
+            kind, bits = "i", widest
     return CLType("value", HubType(kind, bits, lanes))
 
 

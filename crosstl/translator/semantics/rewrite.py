@@ -283,7 +283,7 @@ def is_pure(expr, pure_functions=frozenset()) -> bool:
     return False
 
 
-def _iter_subtree_nodes(root):
+def iter_subtree_nodes(root):
     """Yield every AST node under ``root`` once, in pre-order."""
     stack = [root]
     seen = set()
@@ -331,7 +331,7 @@ def pure_user_function_names(functions) -> frozenset:
         body = getattr(function, "body", None)
         if body is None:
             return False
-        for node in _iter_subtree_nodes(body):
+        for node in iter_subtree_nodes(body):
             if isinstance(node, A.AssignmentNode):
                 return False
             # ``discard`` ends the invocation, so a call that may discard cannot

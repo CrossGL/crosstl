@@ -5903,9 +5903,7 @@ class HLSLCodeGen(
                 return false_type
             if true_type == false_type:
                 return true_type
-            if true_type == "float" or false_type == "float":
-                return "float"
-            return true_type or false_type
+            return self.hlsl_scalar_selection_type(expr, true_type, false_type)
         if isinstance(expr, AssignmentNode):
             target = getattr(expr, "target", getattr(expr, "left", None))
             return self.expression_result_type(target)

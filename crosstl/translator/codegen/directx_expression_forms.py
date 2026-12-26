@@ -167,6 +167,37 @@ class DirectXExpressionFormMixin:
             self, expr.name, self.hlsl_identifier_name(expr.name)
         )
 
+    def hlsl_integer_operands_in_float_context(self, expr):
+        """Whether ``expr`` computes with integers and its result becomes a float: ``float x = (c ? 7 : n) / 2``."""
+        expected = self.current_expression_expected_type
+        if (
+            expected is None
+            or self.hlsl_floating_arithmetic_type_info(expected) is None
+        ):
+            return False
+        computed = self.hlsl_integer_arithmetic_type_info(
+            self.expression_result_type(expr)
+        )
+        return computed is not None and computed["width"] == 1
+
+    def hlsl_scalar_selection_type(self, expr, true_type, false_type):
+        """The type both arms of ``c ? a : b`` convert to, as the operands of ``a + b`` do."""
+        if true_type is None or false_type is None:
+            return (
+                "float"
+                if "float" in (true_type, false_type)
+                else true_type or false_type
+            )
+        if "float" in (self.map_type(true_type), self.map_type(false_type)):
+            return "float"
+        if None not in map(
+            self.hlsl_integer_arithmetic_type_info, (true_type, false_type)
+        ):
+            return self.expression_result_type(
+                BinaryOpNode(expr.true_expr, "+", expr.false_expr)
+            )
+        return true_type
+
     def generate_hlsl_binary_expression(
         self,
         expr,
@@ -209,7 +240,18 @@ class DirectXExpressionFormMixin:
         pointer_comparison = hlsl_pointer_comparison(self, expr, mapped_op)
         if pointer_comparison is not None:
             return pointer_comparison
-        if mapped_op in {"==", "!=", "<", "<=", ">", ">=", "&&", "||", "<<", ">>"}:
+        if mapped_op in {
+            "==",
+            "!=",
+            "<",
+            "<=",
+            ">",
+            ">=",
+            "&&",
+            "||",
+            "<<",
+            ">>",
+        } or self.hlsl_integer_operands_in_float_context(expr):
             previous_expected_type = self.current_expression_expected_type
             self.current_expression_expected_type = None
             try:
@@ -607,6 +649,10 @@ class DirectXExpressionFormMixin:
             # Convert arms to the logical common type before selection;
             # the enclosing context converts the selected value once.
             expected_type = source_type
+        elif source_info is not None and expected_type is not None:
+            if self.hlsl_floating_arithmetic_type_info(expected_type) is None:
+                # ``uint16_t z = c ? i : f`` selects a float, which may hold what ``uint16_t(i)`` cannot.
+                expected_type = source_type
         condition = self.hlsl_precise_condition(
             getattr(expr, "condition", None),
             self.generate_expression_with_expected(
