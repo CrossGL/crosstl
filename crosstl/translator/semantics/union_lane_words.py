@@ -33,7 +33,7 @@ from .union_word_views import (
 __all__ = ["TARGETS", "read_union_lanes"]
 
 TARGETS = frozenset({"mojo", "rust", "slang", "spirv", "vulkan", "wgsl"})
-_LANES = frozenset({"float16", "int16", "uint16", "int8", "uint8"})
+_LANES = frozenset({"float16", "int16", "uint16", "int8", "uint8", "bool"})
 _WORDS = "crossgl_words"
 
 
@@ -201,6 +201,8 @@ def _bits_of(value, element):
     if element == "float16":
         zero = A.LiteralNode(0.0, A.PrimitiveType("float"))
         return call("packHalf2x16", [call("vec2", [call("float", [value]), zero])])
+    if element == "bool":
+        value = call("bool", [value])  # Any other number than zero is stored as one.
     return call("uint", [value])
 
 

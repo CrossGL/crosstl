@@ -211,20 +211,42 @@ def test_rasterizer_ordered_entry_parameter_holds_the_entry_section(tmp_path, so
     _assert_whole_entry_section(code)
 
 
-def test_rasterizer_ordered_entry_parameter_early_return_is_refused(tmp_path):
-    with pytest.raises(SpirvLoweringRefused, match="returns early"):
-        _translate(tmp_path, ENTRY_EARLY_RETURN)
+HLSL_EARLY_RETURN = HLSL_SOURCE.replace(
+    "    return", "    if (uv.x > 0.5) return float4(0.0, 0.0, 0.0, 1.0);\n    return"
+)
+
+
+@pytest.mark.parametrize(
+    "source, name",
+    [
+        (EARLY_RETURN, "shader.cgl"),
+        (ENTRY_EARLY_RETURN, "shader.cgl"),
+        (HLSL_EARLY_RETURN, "shader.hlsl"),
+    ],
+    ids=["stage", "entry-buffer", "hlsl-rov"],
+)
+def test_an_entry_that_returns_early_is_called_in_the_section(tmp_path, source, name):
+    code = _translate(tmp_path, source, name)
+    assert _interlock_modes(code) == ["PixelInterlockOrderedEXT"]
+    lines = _instructions(code)
+    begin = lines.index("OpBeginInvocationInterlockEXT")
+    called = re.fullmatch(r"%\d+ = OpFunctionCall %\d+ %(\d+)", lines[begin + 1])
+    assert lines[begin + 2 : begin + 5] == [
+        "OpEndInvocationInterlockEXT",
+        "OpReturn",
+        "OpFunctionEnd",
+    ]
+    assert lines.count("OpBeginInvocationInterlockEXT") == 1
+    entry = re.search(r"OpEntryPoint Fragment %(\d+)", code)[1]
+    assert lines[begin - 2].startswith(f"%{entry} = OpFunction ")
+    assert any(line.startswith(f"%{called[1]} = OpFunction ") for line in lines)
+    assert lines.count("OpReturn") > 2
 
 
 def test_unordered_resource_takes_no_interlock(tmp_path):
     code = _translate(tmp_path, UNORDERED)
     assert "Interlock" not in code
     assert "SPV_EXT_fragment_shader_interlock" not in code
-
-
-def test_early_return_is_refused(tmp_path):
-    with pytest.raises(SpirvLoweringRefused, match="returns early"):
-        _translate(tmp_path, EARLY_RETURN)
 
 
 TWO_LAYOUTS = """shader Probe {
@@ -283,8 +305,10 @@ def _run(command):
         (ENTRY_BUFFER, "shader.cgl"),
         (ENTRY_IMAGE, "shader.cgl"),
         (GLSL_EXPLICIT.replace("LAYOUT", "sample_interlock_ordered"), "shader.frag"),
+        (EARLY_RETURN, "shader.cgl"),
+        (ENTRY_EARLY_RETURN, "shader.cgl"),
+        (HLSL_EARLY_RETURN, "shader.hlsl"),
     ],
-    ids=["buffer", "image", "hlsl-rov", "entry-buffer", "entry-image", "explicit"],
 )
 def test_interlock_validates_for_vulkan(tmp_path, source, name):
     if not (shutil.which("spirv-as") and shutil.which("spirv-val")):
