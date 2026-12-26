@@ -10,6 +10,7 @@ from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
 from ..array_pointer_parameters import point_array_parameters
 from ..atomic_counter_buffers import lower_atomic_counters
+from ..atomic_subtraction import add_negated_floats
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
 from ..block_parameters import specialize_block_parameters
@@ -132,8 +133,12 @@ def run(program, report, entry_point=None) -> None:
     select_shared_elements(program, report.target)
     point_into_arrays(program)
     split_stepped_writes(program, report.target)
+    if report.may_use_part("atomicsub"):
+        add_negated_floats(program, report.target)
     if report.may_use_part("atomic"):
-        exchange_doubles(program, report.target, report.source)
+        exchange_doubles(program, report.target)
+    if report.may_use_part("atomic"):
+        exchange_doubles(program, report.target)
     if report.may_use_part("atomicadd"):
         add_narrow_floats_in_words(program, report.target)
     write_pointers_as_references(program, report.target, report.source)

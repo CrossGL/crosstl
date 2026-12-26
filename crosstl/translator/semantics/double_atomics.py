@@ -1,7 +1,7 @@
 """Atomics on doubles, for targets that exchange 64-bit integers only.
 
 CUDA and HIP add doubles atomically (``atomicAdd(double*, double)``), as reductions do that several threads sum into
-one element. Vulkan has an instruction for it. HLSL, GLSL, Slang and rust-gpu have none, but exchange 64-bit integers::
+one element. Vulkan has an instruction for it. HLSL, Slang and rust-gpu have none, but exchange 64-bit integers::
 
     atomicAdd(sums[i], x);    // cgl_atomic_add_f64(sums, u32(i), x);
 
@@ -10,6 +10,8 @@ element until no other invocation changed it since it was read. Everything else 
 through ``longBitsToDouble`` and ``doubleBitsToLong``. Pointers that are assigned or passed to one another change
 together. The program stays as it is, and the generator refuses it, where one of them is cast, kept in a structure's
 list, bound to a reference or given to a library function.
+
+GLSL's generator does the same with its own storage words (``glsl_float_atomic_storage.py``).
 """
 
 from __future__ import annotations
@@ -24,11 +26,9 @@ from .structured_layouts import _parse_helpers
 
 __all__ = ["exchange_doubles"]
 
-_TARGETS = frozenset({"directx", "hlsl", "opengl", "glsl", "slang", "rust"})
-_GLSL = frozenset({"opengl", "glsl"})
+_TARGETS = frozenset({"directx", "hlsl", "slang", "rust"})
 _CHANGES = {
     "atomicAdd": ("add", "{0} + value"),
-    "atomicSub": ("sub", "{0} - value"),
     "atomicMin": ("min", "value < {0} ? value : {0}"),
     "atomicMax": ("max", "value > {0} ? value : {0}"),
 }
@@ -54,13 +54,9 @@ _POINTER_OPERATORS = frozenset({"+", "-", "==", "!=", "<", "<=", ">", ">=", "&&"
 _SHARED = frozenset({"workgroup", "threadgroup", "groupshared", "shared", "local"})
 
 
-def exchange_doubles(program, target, source) -> None:
-    """Write the atomics on doubles of ``program`` as exchanges of 64-bit integers for a ``target`` without them.
-
-    A GLSL ``source`` has them from GL_EXT_shader_atomic_float, which it names, so GLSL output keeps them.
-    """
-    target, source = str(target or "").lower(), str(source or "").lower()
-    if target not in _TARGETS or (target in _GLSL and source in _GLSL):
+def exchange_doubles(program, target) -> None:
+    """Write the atomics on doubles of ``program`` as exchanges of 64-bit integers for a ``target`` without them."""
+    if str(target or "").lower() not in _TARGETS:
         return
     if not any(
         isinstance(node, A.FunctionCallNode) and call_name(node) in _ATOMICS

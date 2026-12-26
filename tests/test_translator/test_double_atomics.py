@@ -4,7 +4,6 @@ import pytest
 
 import crosstl
 from tests.kernel_value_helpers import kernel_values
-from tools.coverage import validators
 
 HELPERS = """
 __device__ void bump(double *p, double v) { atomicAdd(p + 2, v); double* q = p; q++; atomicAdd(q, v); }
@@ -37,8 +36,6 @@ CASES = {
 @pytest.mark.parametrize("target", ["directx", "opengl", "slang", "rust", "vulkan"])
 @pytest.mark.parametrize("name", CASES)
 def test_values(tmp_path, name, target):
-    if (name, target) == ("difference", "vulkan"):
-        pytest.skip("SPIR-V has an instruction for the addition of floats only")
     body, expected = CASES[name]
     buffers = [("d", [1.5] * 8), ("d", [0.25, 0.5, 1.0, 2.0])]
     source = HELPERS + body + " }"
@@ -52,10 +49,34 @@ def translate(tmp_path, source, target, suffix=".cu"):
     return crosstl.translate(str(path), backend=target, format_output=False)
 
 
+SUBTRACT = (
+    "__global__ void k(float* o, const float* a) { atomicSub(o + 1, a[blockIdx.x]); }"
+)
+
+
+@pytest.mark.parametrize("target", ["opengl", "slang", "rust", "vulkan", "wgsl"])
+def test_a_subtraction_from_floats(tmp_path, target):
+    buffers = [("f", [1.5, 8.0]), ("f", [0.25, 0.5, 1.0, 2.0])]
+    values = kernel_values(tmp_path, SUBTRACT, target, buffers, 4, suffix=".cu")
+    assert values[0] == [1.5, 4.25]
+
+
+def test_a_subtraction_from_floats_adds_the_negative(tmp_path):
+    # DXC's SPIR-V output has no exchange of floats, so the HLSL text is compared.
+    path = tmp_path / "program.cu"
+    codes = []
+    for source in (SUBTRACT, SUBTRACT.replace("Sub(o + 1, ", "Add(o + 1, -")):
+        path.write_text(source)
+        codes.append(
+            crosstl.translate(str(path), backend="directx", format_output=False)
+        )
+    assert codes[0] == codes[1]
+
+
 @pytest.mark.parametrize(
     "target, reason",
     [
-        ("opengl", "atomicAdd has no overload for a double"),
+        ("opengl", "logical-storage-reference-escape"),
         ("directx", "requires a scalar int or uint target, got double"),
     ],
 )
@@ -64,43 +85,7 @@ def test_a_reference_to_an_element_keeps_the_refusal(tmp_path, target, reason):
         "__device__ void set(double& r, double v) { r = v; }\n"
         "__global__ void k(double* o, double v) { set(o[1], v); atomicAdd(o, v); }"
     )
+    path = tmp_path / "program.cu"
+    path.write_text(source)
     with pytest.raises(ValueError, match=reason):
-        translate(tmp_path, source, target)
-
-
-def test_glsl_keeps_the_function_of_its_extension(tmp_path):
-    source = """#version 450
-#extension GL_EXT_shader_atomic_float : require
-layout(local_size_x = 1) in;
-layout(std430, binding = 0) buffer Sums { double sums[]; };
-void main() { atomicAdd(sums[0], double(gl_GlobalInvocationID.x)); }
-"""
-    code = translate(tmp_path, source, "opengl", ".comp")
-    assert "GL_EXT_shader_atomic_float" in code and "atomicAdd(" in code
-    if validators.available("glsl"):
-        verdict = validators.validate("glsl", code, "compute")
-        assert verdict.accepted, verdict.log
-
-
-def test_shared_doubles_of_an_opengl_program(tmp_path):
-    source = """
-shader main {
-    RWStructuredBuffer<double> result;
-    workgroup f64 sums[4];
-    compute {
-        layout(local_size_x = 4, local_size_y = 1, local_size_z = 1) in;
-        void main() {
-            sums[gl_LocalInvocationID.x] = 0.5;
-            barrier();
-            atomicAdd(sums[1], double(gl_LocalInvocationID.x));
-            barrier();
-            result[gl_LocalInvocationID.x] = sums[gl_LocalInvocationID.x];
-        }
-    }
-}
-"""
-    code = translate(tmp_path, source, "opengl", ".cgl")
-    assert "shared int64_t sums[4]" in code
-    if validators.available("glsl"):
-        verdict = validators.validate("glsl", code, "compute")
-        assert verdict.accepted, verdict.log
+        crosstl.translate(str(path), backend=target, format_output=False)
