@@ -57,6 +57,9 @@ def _integer_literal(value):
     return number if number <= 0xFFFFFFFF else None
 
 
+_ALIAS_STEPS = 16
+
+
 class RustEntryResourceMixin:
     """Declares the resource parameters of rust-gpu entry points beside their stage."""
 
@@ -215,7 +218,12 @@ class RustEntryResourceMixin:
     def entry_alias_target(self, type_name):
         """``type_name`` with its ``type Name = ...;`` aliases resolved (``Image2d`` -> ``Image!(2D, ...)``)."""
         seen = set()
-        while isinstance(type_name, str) and type_name not in seen:
+        # A path may resolve to a longer type of the same last name (``type D<'a> = m::D<L<'a>>;``) without end.
+        while (
+            isinstance(type_name, str)
+            and type_name not in seen
+            and len(seen) < _ALIAS_STEPS
+        ):
             seen.add(type_name)
             target = self.resolve_type_alias_target(type_name.strip())
             if not isinstance(target, str):

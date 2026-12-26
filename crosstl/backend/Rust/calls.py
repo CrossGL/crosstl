@@ -13,6 +13,9 @@ from .RustAst import (
     TupleNode,
 )
 
+# ``<Type as Trait>::item``, where the type is a plain name.
+_QUALIFIED_PATH = re.compile(r"<\s*(\w+) as .+>::(\w+)$")
+
 
 class RustCallMixin:
     """Call members of ``RustToCrossGLConverter``."""
@@ -26,6 +29,8 @@ class RustCallMixin:
         receiver_type=None,
         receiver_node=None,
     ):
+        if receiver_type is not None and self.lookup_value_type(obj) is None:
+            self.add_value_type(obj, receiver_type)
         impl_call = self.format_user_impl_method_call(method_name, obj, args)
         if impl_call is not None:
             return impl_call
@@ -933,6 +938,9 @@ class RustCallMixin:
     def normalize_associated_type_path(self, type_name):
         if not isinstance(type_name, str):
             return type_name
+        qualified = _QUALIFIED_PATH.match(type_name)
+        if qualified is not None:
+            type_name = f"{qualified[1]}::{qualified[2]}"
         return type_name.replace("::<", "<")
 
     def match_associated_impl_type(self, pattern_type, call_type, generic_names):
@@ -1223,6 +1231,8 @@ class RustCallMixin:
         value = self.normalize_associated_type_path(value)
         if "::" not in value:
             return None
+        if value.startswith("Self::") and self.current_impl_type:
+            value = self.current_impl_type + value[4:]
 
         direct = self.associated_consts.get(value)
         if direct is not None:

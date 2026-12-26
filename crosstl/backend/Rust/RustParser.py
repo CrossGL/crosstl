@@ -4,6 +4,8 @@ import re
 
 from crosstl.translator.refusals import RustSyntaxError
 
+from .glam_paths import shorten_glam_paths
+from .inline_modules import flatten_modules
 from .reserved_items import rename_reserved_items
 from .RustAst import (
     ArrayAccessNode,
@@ -174,7 +176,9 @@ class RustParser:
     )
 
     def __init__(self, tokens):
-        tokens, self.union_positions = mark_unions(rename_reserved_items(tokens))
+        tokens, self.union_positions = mark_unions(
+            rename_reserved_items(shorten_glam_paths(flatten_modules(tokens)))
+        )
         self.tokens = tokens
         self.current_index = 0
         self.current_token = tokens[0] if tokens else None
