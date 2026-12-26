@@ -476,7 +476,7 @@ def _translate_artifact(mlx_root: Path, work_dir: Path, target: str) -> Path:
         assert "asfloat16(" not in generated
         assert (
             "float converted = __crossgl_binary16_to_float("
-            "uint(uint16_t(((self.bits & 7) << 9))));"
+            "uint(uint16_t((int((self.bits & 7)) << 9))));"
         ) in generated
         assert "fp8_e4m3__operator_float" not in generated
         assert "float16_t converted" not in generated

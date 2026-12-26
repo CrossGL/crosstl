@@ -40,10 +40,10 @@ from .uniform_functions import uniform_functions
 from .workgroup_uniform_load import FUNCTION as UNIFORM_LOAD
 from .workgroup_uniform_load import PREFIX as UNIFORM_LOAD_HELPER
 
-__all__ = ["TARGETS", "keep_barriers_in_step"]
+__all__ = ["SOFTWARE_SUBGROUPS", "TARGETS", "keep_barriers_in_step"]
 
 TARGETS = frozenset({"directx", "opencl", "opengl", "rust", "slang", "vulkan", "wgsl"})
-_SOFTWARE_SUBGROUPS = frozenset({"directx", "opengl"})
+SOFTWARE_SUBGROUPS = frozenset({"directx", "opengl"})
 FLAG = "still_running"
 IN_STEP = "in_step"
 
@@ -1053,7 +1053,7 @@ def keep_barriers_in_step(program, target) -> int:
             or not _is_void(function)
             or not _returns(function.body)
             or not facts.synchronizes(function.body)
-            or (target in _SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
+            or (target in SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
         ):
             continue
         statements = _Exits(facts, function, uniform).rewrite()

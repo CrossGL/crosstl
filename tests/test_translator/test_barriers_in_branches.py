@@ -156,3 +156,34 @@ def test_a_loop_whose_length_the_branch_computes_stays(tmp_path):
     path.write_text(source)
     code = crosstl.translate(str(path), backend="wgsl", format_output=False)
     assert "taken" not in code
+
+
+EARLY = """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device float* o [[buffer(0)]], const device float* mask [[buffer(1)]],
+              threadgroup float* m [[threadgroup(0)]], uint l [[thread_index_in_threadgroup]],
+              uint lane [[thread_index_in_simdgroup]]) {
+  if (mask[l] == 0.0f) {
+    o[l] = -1.0f;
+    return;
+  }
+  float s = l;
+  if (l < 24) {
+    for (int i = 0; i < 2; ++i) {
+      threadgroup_barrier(mem_flags::mem_none);
+      s += mask[l] * i;
+    }
+  }
+  o[l] = simd_shuffle_down(s, 1) + lane;
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_software_subgroups_converge_a_return_with_the_branches_behind_it(
+    tmp_path, target
+):
+    path = tmp_path / "k.metal"
+    path.write_text(EARLY)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert "taken" not in code

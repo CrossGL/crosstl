@@ -2376,7 +2376,8 @@ def test_ci_preserves_upstream_checkout_bytes_in_every_job(job_name):
     assert upstream_fetches(step["run"]) == [("mlx-upstream", "$MLX_COMMIT", ())]
     if job_name == "portable-host":
         assert " ".join(step["if"].split()) == (
-            "${{ !cancelled() && (steps.portable-host-contracts.outcome == 'success' || "
+            "${{ !cancelled() && needs.ci-plan.outputs.heavy == 'true' && "
+            "(steps.portable-host-contracts.outcome == 'success' || "
             "(runner.os == 'macOS' && steps.platform-host-abi.outcome == 'success') || "
             "steps.host-warp-identity.outcome == 'success') }}"
         )

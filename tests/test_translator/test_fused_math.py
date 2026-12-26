@@ -187,7 +187,7 @@ def test_fma_oracle_rounding_boundaries(a, b, c, expected):
     assert _oracle(a, b, c) == expected
 
 
-@pytest.mark.parametrize("job", ["mlx-metal-porting", "portable-host"])
+@pytest.mark.parametrize("job", ["translator-native", "portable-host"])
 def test_ci_requires_native_fma_on_all_three_platforms(job):
     from tests import workflow_text
 
@@ -205,11 +205,11 @@ def test_ci_requires_native_fma_on_all_three_platforms(job):
     assert "mkdir -p" in step
     assert "--basetemp=" in step
     assert "--junitxml=" in step
-    # The porting job runs two llvmpipe workers (67-125 s observed). The
+    # The translator job runs two llvmpipe workers (67-125 s observed). The
     # native host selection takes 39-98 s on WARP 1.0.21 but 107-121 s on the
     # WARP 1.0.13 qualification runtime, which timed out at 120 s, and a slow
     # Windows runner (about 1.9x) later exceeded 240 s there.
-    budget = 300 if job == "mlx-metal-porting" else 480
+    budget = 300 if job == "translator-native" else 480
     assert f"--timeout-seconds {budget}" in step
     assert "pytest -q -n auto" in step
 
