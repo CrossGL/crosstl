@@ -34,6 +34,7 @@ from ..launch_sized_memory import pass_launch_sized_memory
 from ..leading_type_arguments import name_leading_type_arguments
 from ..library_type_names import rename_library_type_names
 from ..local_structs import hoist_local_structs
+from ..math_constants import lower_double_math_constants
 from ..matrix_array_lists import assign_matrix_lists
 from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..narrow_float_atomics import add_narrow_floats_in_words
@@ -169,6 +170,7 @@ def run(program, report, entry_point=None) -> None:
             refuse_undeclared_functions(program, report.target, entry_point)
         _refuse_kernel_libraries(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
+    lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
     instantiate_typed_calls(
