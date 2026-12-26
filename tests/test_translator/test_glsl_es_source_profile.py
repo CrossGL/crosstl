@@ -274,3 +274,22 @@ def test_glsl_es_output_refuses_a_desktop_only_extension(tmp_path, backend):
     header = "#version 450 core\n#extension GL_ARB_shader_clock : require\n"
     with pytest.raises(Exception, match="GL_ARB_shader_clock"):
         _translate(tmp_path, "c.cgl", _crossgl_program(header), backend)
+
+
+@pytest.mark.parametrize("version", ("430", "460", "460 core"))
+def test_a_desktop_version_line_lets_the_es_version_rise(tmp_path, version):
+    """The version of a desktop program does not hold GLSL ES output at 3.00, where no half conversion exists."""
+    path = tmp_path / "half.comp"
+    path.write_text(f"""#version {version}
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Values {{ float values[]; }};
+void main() {{
+    float16_t value = float16_t(values[gl_GlobalInvocationID.x]);
+    values[gl_GlobalInvocationID.x] = float(value * value);
+}}
+""")
+    code = crosstl.translate(str(path), backend="gles")
+    assert code.startswith("#version 310 es")
+    assert "crossgl_round_half1((value * value))" in code
+    assert "float16_t" not in code
