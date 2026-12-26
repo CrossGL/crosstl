@@ -254,11 +254,13 @@ def place_nested_records(tokens, value, renamed_token, lexed, chosen=lambda text
     return tokens
 
 
-def place_records(tokens, value, renamed_token, lexed, chosen=lambda text: True):
+def place_records(
+    tokens, value, renamed_token, lexed, chosen=lambda text: True, *, plain=False
+):
     """``tokens`` with member functions defined in their class, and with no structure inside another one."""
     tokens = spell_typeof(tokens, value, renamed_token)
     tokens = call_statement_expressions(tokens, value, lexed)
-    tokens = split_record_declarations(tokens, value, lexed)
+    tokens = split_record_declarations(tokens, value, lexed, plain=plain)
     tokens = order_memory_spaces(order_integer_words(tokens, value), value)
     tokens = spell_complex_types(tokens, value, lexed)
     tokens = rename_crossgl_types(tokens, value, renamed_token)

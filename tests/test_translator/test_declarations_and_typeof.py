@@ -83,7 +83,7 @@ def test_a_structure_that_declares_variables_is_declared_first(
     path = tmp_path / f"kernel{suffix}"
     path.write_text(_dialect(RECORDS, suffix))
     code = crosstl.translate(str(path), backend=target, format_output=False)
-    assert "R_type" in code and "v_type" in code
+    assert "R_type" in code
     if validators.available(target):
         result = validators.validate(target, code, "compute")
         assert result.accepted, result.log

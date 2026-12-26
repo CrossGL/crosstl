@@ -8,8 +8,8 @@ runs before parsing and declares the structure first, with a name where it has n
 
     __constant__ struct { int nx, ny; } P;     struct P_type { int nx, ny; };  __constant__ struct P_type P;
 
-A member of a structure keeps its form, and so does a structure that :mod:`.nested_records` names. A typedef declares
-types and no variables. ``using dim = struct { int rows; };`` becomes ``struct dim { int rows; };``.
+Without such a word the parsers of HIP and OpenCL C read the declaration themselves, and a structure that :mod:`.nested_records` names
+keeps its form too. A typedef declares types and no variables. ``using dim = struct { int rows; };`` becomes ``struct dim { int rows; };``.
 """
 
 from __future__ import annotations
@@ -63,10 +63,19 @@ def _on_new_line(source, index, value):
     return any("\n" in value(token) for token in between)
 
 
-def split_record_declarations(tokens, value, lexed):
+def _loses_variables(source, index, closed):
+    """Whether CUDA's parser loses a part of a declaration without specifiers: at program scope, or an initial value."""
+    text = source.text
+    if text[:index].count("{") == text[:index].count("}"):
+        return True
+    return bool({"=", "{"} & set(text[closed : _statement_end(source, closed)]))
+
+
+def split_record_declarations(tokens, value, lexed, *, plain=False):
     """``tokens`` with each structure that declares variables on its own.
 
-    ``value(token)`` is the text of a token and ``lexed(text)`` gives the tokens of a text.
+    ``value(token)`` is the text of a token and ``lexed(text)`` gives the tokens of a text. With ``plain``, structures
+    without specifiers whose variables CUDA's parser would lose are declared first too.
     """
     source = Tokens(tokens, value)
     text = source.text
@@ -109,6 +118,10 @@ def split_record_declarations(tokens, value, lexed):
                 and not _on_new_line(source, start, value)
             )
             or _statement_end(source, closed) is None
+            or (
+                all(word == "volatile" for word in text[start:index])
+                and not (plain and _loses_variables(source, index, closed))
+            )
         ):
             index = closed
             continue
@@ -121,11 +134,11 @@ def split_record_declarations(tokens, value, lexed):
             inserted[source.at[opened]] = lexed(spelled)
         else:
             spelled = text[name]
-        specifiers = " ".join(text[start:index])
+        specifiers = " ".join(text[start:index] if plain else text[start : index + 1])
         moved.update(source.at[item] for item in range(start, index))
         inserted[source.at[closed]] = [
             *lexed(";"),
-            *lexed(f"{specifiers} {text[index]} {spelled} ".lstrip()),
+            *lexed(f"{specifiers} {spelled} ".lstrip()),
         ]
         index = closed
     if not inserted:

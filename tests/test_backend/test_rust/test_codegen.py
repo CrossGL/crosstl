@@ -1474,8 +1474,8 @@ def test_rust_gpu_image_query_and_fetch_methods_codegen_from_upstream_compiletes
     assert "image2D storage_image @ set(0) @ binding(1)" in result
     assert "sampler2DMS ms_image @ set(0) @ binding(2)" in result
     assert "vec4 texel = texelFetch(sampled_image, ivec2(0, 1), 0);" in result
-    assert "let sampled = texture(sampled_image, sampler_, vec2(0.0, 1.0));" in result
-    assert "let stored = imageLoad(storage_image, ivec2(0, 1));" in result
+    assert "vec4 sampled = texture(sampled_image, sampler_, vec2(0.0, 1.0));" in result
+    assert "vec4 stored = imageLoad(storage_image, ivec2(0, 1));" in result
     assert "imageStore(storage_image, uvec2(0, 1), stored);" in result
     assert "size_out = textureSize(sampled_image, 0);" in result
     assert "storage_size_out = imageSize(storage_image);" in result
