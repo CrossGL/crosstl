@@ -1,4 +1,4 @@
-"""GLSL output changes a ``double`` atomically on its 64-bit word, since no GLSL atomic function takes a double."""
+"""GLSL output of ``double``: atomics on its 64-bit word, since no GLSL atomic function takes one, and ``fmin``."""
 
 import shutil
 import subprocess
@@ -73,3 +73,10 @@ def test_a_program_changes_floats_and_doubles(tmp_path):
     code = translate(tmp_path, "atomicAdd(&small[i], 1.0f); atomicAdd(&out[i], 1.0);")
     assert "buffer smallBuffer { uint small[]; };" in code
     assert "buffer out_Buffer { uint64_t out_[]; };" in code
+
+
+@pytest.mark.parametrize("call", ["fmax(small[i], out[i])", "fmin(out[i], small[i])"])
+def test_the_minimum_of_a_float_and_a_double_is_a_double(tmp_path, call):
+    code = translate(tmp_path, f"out[i] = {call}; out[i + 1] = fmax(0.0, out[i]);")
+    assert "double(small[i])" in code
+    assert "crossgl_fmax_double(" in code
