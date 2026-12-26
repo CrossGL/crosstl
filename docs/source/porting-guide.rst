@@ -626,19 +626,25 @@ values fail as a conflicting contract rather than relying on table precedence.
 
 A declaration without a source initializer is required; one with an initializer
 has a source default. Explicit project or variant values override source
-defaults. Targets with native specialization retain required declarations for
-the host runtime to provide, while targets without it must receive a concrete
-configured value or a materializable source default.
+defaults. A required declaration without a configured value stays in the output
+of every target for the host to provide, and its report record stays
+``required``. Its form depends on the target: ``constant_id`` or ``SpecId``
+(OpenGL, Vulkan, Slang), ``function_constant`` (Metal), ``override`` (WGSL), a
+macro (DirectX), a ``__constant__`` variable (CUDA, HIP), or an entry parameter
+(OpenCL, Rust, Mojo).
 
 OpenGL defers specialization natively as
 ``layout(constant_id = N) const ...`` and does not lower these declarations to
 uniforms or resources. A required declaration without a source default receives
 only an encoding initializer needed for valid GLSL; its report record remains
 ``required`` and the host must provide the value before execution. DirectX
-instead materializes a concrete CrossGL variant before HLSL generation. It uses
-the selected variant override, project value, or source default and fails closed
-without emitting HLSL when a required value is missing, conflicting, or
-incompatible with the source type.
+instead materializes a concrete CrossGL variant before HLSL generation from the
+selected variant override, project value, or source default, and fails closed
+without emitting HLSL when a value is conflicting or incompatible with the
+source type. Direct3D has no specialization step, so a required declaration
+without a value reads the macro ``CROSSGL_SPECIALIZE_<name>``, which the host
+defines when it compiles the HLSL. An ``#error`` names a macro the host left
+out, and the native dispatch API takes the value in ``specialization_values``.
 
 ``project.workgroup_size`` defines one concrete local workgroup size as exactly
 three positive integers in X, Y, Z order. A named variant can override it with
