@@ -53,7 +53,7 @@ from .hub_types import (
 )
 from .integer_types import replace_call
 from .metal_packed_colors import METAL_PACKS, metal_pack_definition
-from .rewrite import _iter_subtree_nodes, call, clone
+from .rewrite import call, clone, iter_subtree_nodes
 from .rule_table import LIBM_INTRINSICS
 from .scoped_walk import ScopedWalker
 from .special_functions import CORE_FUNCTIONS, SPECIAL_FUNCTIONS
@@ -1031,7 +1031,7 @@ def define_builtin_functions(program, target, source=None) -> int:
         if name not in names:
             function = clone(parsed_function(text))
             function.annotations[HELPER_MARK] = _MARK
-            for node in _iter_subtree_nodes(function):
+            for node in iter_subtree_nodes(function):
                 if call_name(node) in LIBM_INTRINSICS:
                     # Helpers are not annotated again, and these compute in binary32 only.
                     node.annotations["cgl_rule_type"] = HubType("f", 32)

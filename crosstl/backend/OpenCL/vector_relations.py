@@ -93,6 +93,8 @@ class OpenCLVectorRelationMixin:
     def opencl_shape(self, node):
         """``(CrossGL scalar, lanes)`` of a scalar or short vector expression, or ``None`` when it is not known."""
         if isinstance(node, str) and self.expression_declared_type(node) is None:
+            if self.is_enumeration_constant(node):
+                return "i32", 1
             return _literal_shape(node.strip())
         relation = self.opencl_relation_shape(node)
         if relation is not None:

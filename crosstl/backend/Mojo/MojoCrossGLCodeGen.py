@@ -6,6 +6,7 @@ from crosstl.translator.renames import renamed
 
 from ..comma_expressions import crossgl_tuple_literal
 from ..import_refusals import ImportRefusalMixin, MojoImportRefused
+from .math_constants import imported_math_constants
 from .mojo_arrays import (
     ARRAY_RULES,
     array_declaration,
@@ -29,18 +30,23 @@ from .mojo_floor_division import (
     non_negative_names,
 )
 from .mojo_generic_functions import generic_types
+from .mojo_generic_structures import instantiate_structures
 from .mojo_group_functions import GROUP_RULES, GROUP_VALUES
 from .mojo_layout_tensors import lower_layout_tensors
 from .mojo_library_calls import MojoLibraryCalls
 from .mojo_math_functions import MATH_RULES
 from .mojo_narrow_integers import wrapped_narrow_result
-from .mojo_parameter_values import instantiate_parameter_values
+from .mojo_parameter_values import (
+    instantiate_launched_kernels,
+    instantiate_parameter_values,
+)
 from .mojo_simd_methods import SIMD_RULES, bool_vector_not, whole_vector_comparison
 from .mojo_stack_allocations import stack_allocation_declaration
 from .mojo_statements import array_loop_header, tuple_statements
 from .mojo_structure_methods import (
     collect_methods,
     constructed_structure,
+    item_assignment,
     lower_structure_methods,
     method_call,
     method_names_used,
@@ -419,14 +425,17 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         self.imported_function_aliases = self.collect_imported_function_aliases(
             getattr(ast, "includes", []) or []
         )
+        self.math_constants = imported_math_constants(ast)
         self.dtype_aliases = {}
         self.dtype_aliases = self.collect_dtype_aliases(ast)
+        instantiate_launched_kernels(ast, _KERNEL_LAUNCHES, self.refuse_import)
         self.selected_gpu_kernel_names = self.select_gpu_kernel_function_names(ast)
         if is_pointer_kernel_program(ast, self.selected_gpu_kernel_names):
+            instantiate_parameter_values(ast, self.refuse_import)
+            instantiate_structures(ast, self.refuse_import)
             structures = {
                 node.name for node in ast.functions if isinstance(node, StructNode)
             }
-            instantiate_parameter_values(ast, self.refuse_import)
             resolve_compile_time_names(
                 ast, lambda name: name in structures or name in self.type_map
             )
@@ -1547,7 +1556,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         divided = floor_division_assignment(self, node)
         if divided is not None:
             return divided
-        operated = operator_assignment(self, node)
+        operated = item_assignment(self, node) or operator_assignment(self, node)
         if operated is not None:
             return operated
         left = self.generate_expression(node.left)

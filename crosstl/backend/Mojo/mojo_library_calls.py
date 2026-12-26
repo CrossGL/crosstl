@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .math_constants import scalar_limit
 from .mojo_atomics import atomic_statement
 from .mojo_value_types import is_pure_value
 
@@ -180,6 +181,7 @@ class MojoLibraryCalls:
 
     LIBRARY_RULES: dict = {}
     LIBRARY_VALUES: dict = {}
+    math_constants: dict = {}
 
     def reset_library_calls(self, ast):
         self._library_results = {}
@@ -363,9 +365,14 @@ class MojoLibraryCalls:
 
     def library_value(self, node):
         """The CrossGL ``(text, type)`` of a library value such as ``WARP_SIZE`` or ``warp.WARP_SIZE``, else ``None``."""
+        limit = scalar_limit(self, node)
+        if limit is not None:
+            return limit
         name = _dotted_name(node)
         if name is None or self.is_scoped_value_name(name.split(".")[0]):
             return None
+        if name in self.math_constants:
+            return self.math_constants[name]
         return self.LIBRARY_VALUES.get(name.split(".")[-1])
 
     def refuse_library_call(self, call, reason):
