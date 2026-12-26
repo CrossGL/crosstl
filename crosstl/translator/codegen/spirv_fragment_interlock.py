@@ -11,9 +11,9 @@ after the entry point copies its stage inputs and before the first statement of 
 ``OpEndInvocationInterlockEXT`` comes before its ``OpReturn``, after the outputs are written. Pixel ordering orders every pair of accesses that sample ordering orders, so the default mode,
 ``PixelInterlockOrderedEXT``, is correct whatever the sample rate.
 
-The extension requires each instruction to run exactly once in the entry point, the begin before the end, so a
-fragment entry point that returns early cannot hold the section and is refused, as GLSL's rule refuses it. A program
-that calls ``beginInvocationInterlockARB()`` and ``endInvocationInterlockARB()`` itself keeps its own critical
+The extension requires each instruction to run exactly once in the entry point, the begin before the end. A fragment
+entry point that returns early therefore becomes a function that the entry point calls inside the section
+(:func:`call_entry_in_interlock`), the form DXC gives every entry point. A program that calls ``beginInvocationInterlockARB()`` and ``endInvocationInterlockARB()`` itself keeps its own critical
 section, and the interlock layout its fragment stage declares (``layout(pixel_interlock_ordered) in;`` and the other
 three of :data:`INTERLOCK_MODES`) chooses the execution mode and its capability.
 """
@@ -27,6 +27,7 @@ from .stage_utils import collect_stage_entry_records, collect_stage_local_variab
 __all__ = [
     "INTERLOCK_CALLS",
     "begin_entry_interlock",
+    "call_entry_in_interlock",
     "end_entry_interlock",
     "fragment_interlock_execution_mode",
     "plan_fragment_interlock",
@@ -121,6 +122,7 @@ def plan_fragment_interlock(codegen, ast) -> None:
         )
     codegen.fragment_interlock_layout = layouts[0] if layouts else _DEFAULT_LAYOUT
     codegen.fragment_interlock_function_ids = set()
+    codegen.fragment_interlock_early_returns = set()
 
 
 def _require_interlock(codegen):
@@ -148,16 +150,37 @@ def begin_entry_interlock(codegen, function_node) -> None:
         or codegen.current_execution_model != "Fragment"
     ):
         return
-    if _returns_early(getattr(function_node, "body", None)):
-        names = ", ".join(f"'{name}'" for name in resources)
-        codegen.refuse_lowering(
-            f"rasterizer-ordered access to {names}: the fragment entry point returns early, and "
-            "SPV_EXT_fragment_shader_interlock requires its critical section to end exactly once before the return"
-        )
-        return
     _require_interlock(codegen)
+    if _returns_early(getattr(function_node, "body", None)):
+        codegen.fragment_interlock_early_returns.add(codegen.current_function_id)
+        return
     codegen.fragment_interlock_function_ids.add(codegen.current_function_id)
     codegen.emit("OpBeginInvocationInterlockEXT")
+
+
+def call_entry_in_interlock(codegen, function_id) -> None:
+    """Move the ended entry point ``function_id`` to a function that a new entry point calls in the critical section.
+
+    The new function takes the identifier, which the module's entry point, execution mode and name lines refer to.
+    """
+    if function_id not in getattr(codegen, "fragment_interlock_early_returns", ()):
+        return
+    header = f"%{function_id} = OpFunction "
+    lines = codegen.code_lines
+    index = max(i for i, line in enumerate(lines) if line.startswith(header))
+    signature = lines[index][len(header) :]
+    body_id, label, result = (codegen.get_id() for _ in range(3))
+    lines[index] = f"%{body_id} = OpFunction {signature}"
+    for line in (
+        f"{header}{signature}",
+        f"%{label} = OpLabel",
+        "OpBeginInvocationInterlockEXT",
+        f"%{result} = OpFunctionCall {signature.split()[0]} %{body_id}",
+        "OpEndInvocationInterlockEXT",
+        "OpReturn",
+        "OpFunctionEnd",
+    ):
+        codegen.emit(line)
 
 
 def end_entry_interlock(codegen) -> None:
@@ -183,6 +206,7 @@ def fragment_interlock_execution_mode(codegen, function_id):
     if not (
         getattr(codegen, "fragment_interlock_calls", False)
         or function_id in getattr(codegen, "fragment_interlock_function_ids", ())
+        or function_id in getattr(codegen, "fragment_interlock_early_returns", ())
     ):
         return None
     return INTERLOCK_MODES[codegen.fragment_interlock_layout][0]

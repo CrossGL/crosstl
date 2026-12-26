@@ -181,12 +181,19 @@ def test_hlsl_rasterizer_ordered_views_open_a_critical_section(tmp_path):
     _glslang(tmp_path, glsl)
 
 
-def test_early_return_from_an_ordered_fragment_is_refused(tmp_path):
+def test_a_fragment_that_returns_early_runs_inside_the_section(tmp_path):
     source = HLSL.replace(
         "EARLY_RETURN", "if (pos.x > 10.0)\n        return float4(0, 0, 0, 1);"
     )
-    with pytest.raises(OpenGLLoweringRefused, match="returns early"):
-        _translate(tmp_path, "rov.hlsl", source)
+    glsl = _translate(tmp_path, "rov.hlsl", source)
+    assert _main_body(glsl) == [
+        "    beginInvocationInterlockARB();",
+        "    __crossgl_ordered_main();",
+        "    endInvocationInterlockARB();",
+    ]
+    ordered = glsl[glsl.index("void __crossgl_ordered_main() {") :]
+    assert ordered.index("return;") < ordered.index("void main() {")
+    _glslang(tmp_path, glsl)
 
 
 def test_declared_interlock_mode_and_calls_are_kept(tmp_path):
