@@ -4,7 +4,6 @@ import pytest
 
 import crosstl
 from tests.kernel_value_helpers import kernel_values
-from tools.coverage import validators
 
 HELPERS = """
 __device__ void bump(double *p, double v) { atomicAdd(p + 2, v); double* q = p; q++; atomicAdd(q, v); }
@@ -50,14 +49,28 @@ def translate(tmp_path, source, target, suffix=".cu"):
     return crosstl.translate(str(path), backend=target, format_output=False)
 
 
-def test_a_subtraction_from_floats_adds_the_negative(tmp_path):
-    source = "__global__ void k(float* o, const float* a) { atomicSub(o + 1, a[blockIdx.x]); }"
+SUBTRACT = (
+    "__global__ void k(float* o, const float* a) { atomicSub(o + 1, a[blockIdx.x]); }"
+)
+
+
+@pytest.mark.parametrize("target", ["opengl", "slang", "rust", "vulkan", "wgsl"])
+def test_a_subtraction_from_floats(tmp_path, target):
     buffers = [("f", [1.5, 8.0]), ("f", [0.25, 0.5, 1.0, 2.0])]
-    for target in ("directx", "opengl", "slang", "rust", "vulkan", "wgsl"):
-        if target == "wgsl" and not validators.available("wgsl"):
-            continue
-        values = kernel_values(tmp_path, source, target, buffers, 4, suffix=".cu")
-        assert values[0] == [1.5, 4.25], target
+    values = kernel_values(tmp_path, SUBTRACT, target, buffers, 4, suffix=".cu")
+    assert values[0] == [1.5, 4.25]
+
+
+def test_a_subtraction_from_floats_adds_the_negative(tmp_path):
+    # DXC's SPIR-V output has no exchange of floats, so the HLSL text is compared.
+    path = tmp_path / "program.cu"
+    codes = []
+    for source in (SUBTRACT, SUBTRACT.replace("Sub(o + 1, ", "Add(o + 1, -")):
+        path.write_text(source)
+        codes.append(
+            crosstl.translate(str(path), backend="directx", format_output=False)
+        )
+    assert codes[0] == codes[1]
 
 
 @pytest.mark.parametrize(
