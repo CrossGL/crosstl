@@ -47,6 +47,17 @@ def _body(source, index):
     return None if closed is None else (name, at, closed)
 
 
+def _behind_attributes(source, index):
+    """The index behind the ``__attribute__((packed))`` of a structure whose body ends before ``index``."""
+    text = source.text
+    while text[index : index + 2] in (["__attribute__", "("], ["__attribute", "("]):
+        closed = source.closing(index + 1)
+        if closed is None:
+            break
+        index = closed
+    return index
+
+
 def _statement_end(source, index):
     """The index of the ``;`` that ends the declarators from ``index``."""
     text = source.text
@@ -92,6 +103,7 @@ def split_record_declarations(tokens, value, lexed, *, plain=False):
             index += 1
             continue
         name, opened, closed = found
+        closed = _behind_attributes(source, closed)
         if (
             name is None
             and text[index - 1 : index] == ["="]

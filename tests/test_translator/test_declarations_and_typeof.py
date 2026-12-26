@@ -98,6 +98,18 @@ def test_a_statement_expression_that_returns_is_refused(tmp_path):
         crosstl.translate(str(path), backend="metal")
 
 
+def test_attributes_behind_a_structure_are_no_variables(tmp_path):
+    path = tmp_path / "kernel.cu"
+    path.write_text(
+        "struct A { int x; } __attribute__((aligned(4)));\n"
+        "__constant__ struct B { int y; } __attribute__((aligned(4))) limits;\n"
+        "__global__ void k(int* o, const A* a) { o[0] = a[1].x + limits.y; }"
+    )
+    code = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert "__attribute__" not in code
+    assert "var<uniform> limits: B;" in code
+
+
 @pytest.mark.parametrize("target", ["vulkan", "directx", "rust"])
 def test_a_texture_takes_no_binding_of_a_global_constant(tmp_path, target):
     path = tmp_path / "kernel.cu"

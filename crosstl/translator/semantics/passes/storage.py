@@ -14,6 +14,7 @@ from ..block_words import lay_out_blocks_in_words
 from ..bool_storage import legalize_bool_storage
 from ..bound_uniform_values import declare_bound_uniform_values
 from ..buffer_strides import materialize_buffer_strides
+from ..builtin_definitions import define_builtin_functions
 from ..constant_block_bytes import mark_narrow_references, read_constant_block_bytes
 from ..constant_buffer_layouts import hoist_constant_buffer_layouts
 from ..constant_buffer_values import wrap_constant_buffer_values
@@ -118,7 +119,9 @@ def run(program, report, entry_point=None) -> None:
     mark_default_buffer_layouts(program, report.target)
     pass_member_arrays_by_value(program, report.target)
     declare_constant_references_as_buffers(program, report.target)
-    split_refused_elements(program, report.source, report.target)
+    if split_refused_elements(program, report.source, report.target):
+        # A double read from two words is joined by a function that some targets lack.
+        define_builtin_functions(program, report.target, report.source)
     _lay_out_buffers(program, report.source, report.target)
     materialize_buffer_strides(program, report.target)
     wrap_constant_buffer_values(program, report.target)
