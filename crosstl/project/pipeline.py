@@ -22537,6 +22537,19 @@ def _retain_metal_materialization(
             text_size -= len(dropped.text)
 
 
+def _is_plain_metal_function(preprocessor, source: str, name: str | None) -> bool:
+    """Whether ``name`` is a function of ``source`` outside of templates, which needs no instantiation of a kernel."""
+    if name is None:
+        return False
+    templates = preprocessor._find_template_declaration_spans(source)
+    return any(
+        definition.name == name
+        for definition in preprocessor._find_non_template_function_definitions(
+            source, templates
+        )
+    )
+
+
 def _project_template_materialization_for_artifact(
     *,
     unit: ProjectTranslationUnit,
@@ -22755,8 +22768,10 @@ def _project_template_materialization_for_artifact(
         for instantiation in all_source_instantiations
         if instantiation.host_name == entry_point
     ]
-    if not source_instantiations:
-        # The whole source, or an entry that is not an instantiation: every one of them stays.
+    if not source_instantiations and not _is_plain_metal_function(
+        preprocessor, preprocessed, entry_point
+    ):
+        # The whole source, or an entry that this source does not define: every one of them stays.
         entry_point = None
         source_instantiations = all_source_instantiations
     # A concrete functor is materialized below or, in a source without function templates, when the unit is parsed.
@@ -23810,6 +23825,7 @@ def _project_template_materialization_for_artifact(
         and not preprocessor._materialized_struct_specializations
         and not unsupported
         and not stripped_diagnostic_helpers
+        and len(source_instantiations) == len(all_source_instantiations)
     ):
         return None
     # The source is parsed without preprocessing, so the materialized return-type enablers are folded to the
