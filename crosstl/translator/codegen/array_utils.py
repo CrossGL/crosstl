@@ -213,7 +213,7 @@ def get_array_size_from_node(node) -> Optional[int]:
 
 def _evaluate_unsigned_operation(operator, left: int, right: int) -> Optional[int]:
     """``left`` operator ``right`` of ``uint`` operands, such as ``uint(1024) / 32``, or ``None`` where one wraps."""
-    if left < 0 or right < 0 or (operator in {"<<", ">>"} and right > 31):
+    if left < 0 or right < 0 or operator not in {"+", "-", "*", "/", "%"}:
         return None
     value = evaluate_literal_int_expression(f"{left} {operator} {right}")
     if value is None or not 0 <= value <= 0xFFFFFFFF:

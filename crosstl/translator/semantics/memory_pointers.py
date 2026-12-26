@@ -101,7 +101,12 @@ from .memory_views import (
     packs_vectors,
     word_kind,
 )
-from .pointer_addresses import address_conversion, byte_terms, refuse_addresses
+from .pointer_addresses import (
+    address_conversion,
+    byte_terms,
+    integer_conversion,
+    refuse_addresses,
+)
 from .reference_targets import aim_references
 from .rewrite import child_slots, get_child, is_pure, set_child
 from .structured_layouts import _substitute, declared_layout
@@ -810,6 +815,9 @@ class PointerLowering:
                 )
             if isinstance(size, A.IdentifierNode):
                 return size.name in names
+            converted, _ = integer_conversion(size)
+            if converted is not None:
+                return constant(converted)
             return literal_int(size) is not None
 
         return constant(value_type.size)

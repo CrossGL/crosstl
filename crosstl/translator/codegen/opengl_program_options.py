@@ -164,6 +164,19 @@ class OpenGLProgramOptionMixin:
             if function_stage_name(function) not in stage_entry_types
             or function is selected_function
         ]
+        # So did copying every helper: a file of a thousand kernels has thousands of them.
+        if selected_stage is not None:
+            scoped_ast.stages = StageMap()
+            scoped_ast.stages.append(*selected_stage)
+        reachable_names = self.entry_reachable_function_names(
+            scoped_ast, selected_function
+        )
+        scoped_ast.functions = [
+            function
+            for function in scoped_ast.functions
+            if function is selected_function
+            or getattr(function, "name", None) in reachable_names
+        ]
         scoped_ast.stages = StageMap()
         scoped_ast = deepcopy(scoped_ast)
         selected_copy_function = None

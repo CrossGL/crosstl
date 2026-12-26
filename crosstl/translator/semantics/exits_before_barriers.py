@@ -1110,8 +1110,10 @@ def workgroup_parameters(facts, kernels):
     }
     for _, _, helpers, _ in kernels:
         for function in helpers:
-            known = _unwritten_parameters(facts, function)
-            found.setdefault(id(function), (function, known))
+            # Every kernel of a program lists all of its helpers.
+            if id(function) not in found:
+                known = _unwritten_parameters(facts, function)
+                found[id(function)] = (function, known)
     changed = True
     while changed:
         changed = False

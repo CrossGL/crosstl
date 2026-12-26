@@ -67,12 +67,75 @@ kernel void keep(device T* out [[buffer(0)]], device const T* input [[buffer(1)]
 template [[host_name("keep_float")]] kernel void keep<float, 1024>(device float*, device const float*, uint);
 """
 
+# The size of the threadgroup array is a conversion, and the buffer is read as another type.
+SHARED_SIZES = """
+constant constexpr uint LANES = 32;
+template <typename T> static T reduce(threadgroup T* data, T v, uint tid, uint tptg) {
+  data[tid / LANES] = v;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (tid < (tptg + LANES - 1) / LANES) v = data[tid];
+  return v;
+}
+kernel void quads(device float* out [[buffer(0)]], device const float* input [[buffer(1)]],
+                  uint tid [[thread_position_in_threadgroup]], uint tptg [[threads_per_threadgroup]],
+                  uint i [[thread_position_in_grid]]) {
+  threadgroup float shared[uint(1024) / LANES];
+  device const float4* row = reinterpret_cast<device const float4*>(input);
+  out[i] = reduce(shared, row[0][i & 3], tid, tptg);
+}
+"""
+
+# `int8_t` is not `char`: each has a specialization of its own.
+CHAR_OR_INT8 = """
+namespace detail {
+template <typename T> struct Wide { using type = T; };
+template <> struct Wide<int8_t> { using type = int; };
+template <> struct Wide<char> { using type = float; };
+}
+template <typename T> using wide_t = typename detail::Wide<T>::type;
+template <typename T, enable_if_t<is_same_v<T, float> || is_same_v<T, int>, bool> = true>
+inline T to(float v) { return static_cast<T>(v); }
+template <typename T> struct Half {
+  using acc_t = wide_t<T>;
+  static inline acc_t load(float v) { return to<acc_t>(v); }
+  static inline float combine(acc_t a) { return float(a / 2); }
+};
+template <typename OP>
+kernel void rows(device float* out [[buffer(0)]], device const float* input [[buffer(1)]],
+                 uint i [[thread_position_in_grid]]) {
+  typename OP::acc_t v = OP::load(input[i]);
+  out[i] = OP::combine(v);
+}
+template [[host_name("rows_t")]] kernel void rows<Half<%s>>(device float*, device const float*, uint);
+"""
+
+VECTOR_MEMBERS = """
+namespace detail {
+template <typename T> struct Wide { using type = T; };
+template <> struct Wide<::metal::vec<half, 2>> { using type = ::metal::vec<float, 2>; };
+}
+template <typename T, enable_if_t<is_same_v<T, float2>, bool> = true> inline T one(int v) { return T(v, 0); }
+template <typename T> inline T add(threadgroup T* data, T v) { data[0] = v; return data[0] + T(1); }
+template <typename T>
+kernel void rows(device float* out [[buffer(0)]], device const float* input [[buffer(1)]],
+                 uint i [[thread_position_in_grid]]) {
+  using TA = typename detail::Wide<T>::type;
+  threadgroup TA shared[1];
+  out[i] = input[i] + add(shared, one<typename detail::Wide<T>::type>(1)).x;
+}
+template [[host_name("rows_half2")]] kernel void rows<half2>(device float*, device const float*, uint);
+"""
+
 VALUES = [4.0, 0.0, 2.0, 3.0]
 PROGRAMS = {
     "sum": (ACCUMULATORS % "Sum<float, LOAD_VALUE>", [6.0, 3.0, 6.0, 8.0]),
     "count": (ACCUMULATORS % "Sum<float, LOAD_NONZERO>", [3.0, 3.0, 5.0, 6.0]),
     "typed constant": (TYPED_CONSTANTS, [4.0, 1.0, 3.0, 5.0]),
     "another type of the same name": (ANOTHER_T, [4.0, 0.0, 3.0, 4.0]),
+    "vector member type": (VECTOR_MEMBERS, [6.0, 2.0, 4.0, 5.0]),
+    "specialized for char": (CHAR_OR_INT8 % "char", [2.0, 0.0, 1.0, 1.5]),
+    "specialized for int8_t": (CHAR_OR_INT8 % "int8_t", [2.0, 0.0, 1.0, 1.0]),
+    "converted size of shared memory": (SHARED_SIZES, VALUES),
     "extent of shared memory": (SHARED_EXTENTS, VALUES),
 }
 
