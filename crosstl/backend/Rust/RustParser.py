@@ -2622,12 +2622,12 @@ class RustParser:
         previous = self.expression_stops_at_lbrace
         self.expression_stops_at_lbrace = True
         try:
-            left = self.parse_bitwise_or_expression()
+            left = self.parse_comparison_expression()
 
             while self.current_token[0] == "LOGICAL_OR":
                 op = self.current_token[1]
                 self.eat("LOGICAL_OR")
-                right = self.parse_bitwise_or_expression()
+                right = self.parse_comparison_expression()
                 left = BinaryOpNode(left, op, right)
         finally:
             self.expression_stops_at_lbrace = previous
@@ -3124,11 +3124,30 @@ class RustParser:
         return left
 
     def parse_logical_and_expression(self):
-        left = self.parse_bitwise_or_expression()
+        left = self.parse_comparison_expression()
 
         while self.current_token[0] == "LOGICAL_AND":
             op = self.current_token[1]
             self.eat("LOGICAL_AND")
+            right = self.parse_comparison_expression()
+            left = BinaryOpNode(left, op, right)
+
+        return left
+
+    def parse_comparison_expression(self):
+        """``a == b``, ``a < b``: every comparison binds looser than ``&``, ``^`` and ``|``, unlike in C."""
+        left = self.parse_bitwise_or_expression()
+
+        while self.current_token[0] in [
+            "EQUAL",
+            "NOT_EQUAL",
+            "LESS_THAN",
+            "GREATER_THAN",
+            "LESS_EQUAL",
+            "GREATER_EQUAL",
+        ]:
+            op = self.current_token[1]
+            self.eat(self.current_token[0])
             right = self.parse_bitwise_or_expression()
             left = BinaryOpNode(left, op, right)
 
@@ -3157,38 +3176,11 @@ class RustParser:
         return left
 
     def parse_bitwise_and_expression(self):
-        left = self.parse_equality_expression()
+        left = self.parse_shift_expression()
 
         while self.current_token[0] == "AMPERSAND":
             op = self.current_token[1]
             self.eat("AMPERSAND")
-            right = self.parse_equality_expression()
-            left = BinaryOpNode(left, op, right)
-
-        return left
-
-    def parse_equality_expression(self):
-        left = self.parse_relational_expression()
-
-        while self.current_token[0] in ["EQUAL", "NOT_EQUAL"]:
-            op = self.current_token[1]
-            self.eat(self.current_token[0])
-            right = self.parse_relational_expression()
-            left = BinaryOpNode(left, op, right)
-
-        return left
-
-    def parse_relational_expression(self):
-        left = self.parse_shift_expression()
-
-        while self.current_token[0] in [
-            "LESS_THAN",
-            "GREATER_THAN",
-            "LESS_EQUAL",
-            "GREATER_EQUAL",
-        ]:
-            op = self.current_token[1]
-            self.eat(self.current_token[0])
             right = self.parse_shift_expression()
             left = BinaryOpNode(left, op, right)
 
