@@ -6,6 +6,7 @@ from ..aliased_buffers import share_aliased_buffers
 from ..aliased_references import point_aliased_references
 from ..array_starts import pass_whole_arrays
 from ..atomic_counters import lower_atomic_counters
+from ..barrier_shared_loads import load_shared_values_uniformly
 from ..barriers_in_branches import share_barriers_in_branches
 from ..blend_sources import place_blend_sources
 from ..builtin_definitions import define_builtin_functions
@@ -69,7 +70,6 @@ from ..ray_queries import adapt_ray_queries
 from ..resource_shadows import rename_workgroup_shadows
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
-from ..shared_after_barriers import load_shared_values_uniformly
 from ..slang_case_labels import write_local_case_labels
 from ..slang_patch_constants import drop_unread_patch_primitive_ids
 from ..slang_point_size import drop_fragment_point_sizes
