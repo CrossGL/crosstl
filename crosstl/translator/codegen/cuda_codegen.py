@@ -14,6 +14,7 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import CudaRefusal
+from ..semantics.constant_table_arguments import constant_array_parameters
 from ..semantics.declared_types import declared_type_names
 from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
@@ -252,6 +253,7 @@ class CudaCodeGen(
         self.function_return_types = {}
         self.function_parameters_by_name = {}
         self.value_array_struct_names = frozenset()
+        self.constant_array_parameters = frozenset()
         self.helper_functions = {}
         self.volatile_memory_names = set()
         self.query_resource_names = set()
@@ -414,6 +416,7 @@ class CudaCodeGen(
             ast_node, self.type_name_string
         )
         self.value_array_struct_names = collect_struct_names(ast_node)
+        self.constant_array_parameters = constant_array_parameters(ast_node)
         self.generic_function_definitions = {}
         self.generic_function_definition_ordinals = {}
         self.generic_function_specializations = {}

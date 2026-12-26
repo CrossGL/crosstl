@@ -110,3 +110,17 @@ def test_a_kernel_template_that_nothing_launches_stays_refused(tmp_path):
     source = source[: source.index("template <int N")]
     with pytest.raises(Exception, match="'?T'?"):
         _translate(tmp_path, source, "hlsl")
+
+
+def test_an_enumerator_chooses_the_specialization(tmp_path):
+    source = """
+enum class Op : int { Add, Mul };
+template <Op O> __device__ inline float apply(float a, float b);
+template <> __device__ inline float apply<Op::Add>(float a, float b) { return a + b; }
+template <> __device__ inline float apply<Op::Mul>(float a, float b) { return a * b; }
+template <Op O> __global__ void fold(float* d) { d[0] = apply<O>(d[0], d[1]); }
+template __global__ void fold<Op::Mul>(float*);
+"""
+    code = _translate(tmp_path, source, "hlsl")
+    assert "apply_Op_Mul(d[0], d[1])" in code
+    _check("hlsl", code)

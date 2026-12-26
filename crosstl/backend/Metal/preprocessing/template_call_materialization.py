@@ -14,6 +14,7 @@ from typing import (
 from ..atomic_handle_parameters import is_library_atomic_type
 from ..class_argument_precedence import class_identity_template_outranks
 from ..class_scope_calls import with_class_scope_spans
+from ..concrete_qualified_aliases import resolve_member_type_names
 from ..constrained_call_references import allow_written_specializations
 from ..function_specialization import (
     deducible_template_parameters,
@@ -421,7 +422,8 @@ class MetalTemplateCallMaterializationMixin:
     ) -> str:
         return materialize_with_unreachable_callers(
             self,
-            code,
+            # `using TA = typename Sum<float>::acc_t;` has to name `float` for a call that takes a `TA`.
+            resolve_member_type_names(self, code),
             lambda source: self._materialize_constrained_template_calls_in_source(
                 source, simd_group_overloads=simd_group_overloads
             ),

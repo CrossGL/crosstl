@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from copy import deepcopy
+from functools import lru_cache
 from typing import Any
 
 from ..import_refusals import MetalImportRefused
@@ -46,15 +47,42 @@ def names_function_argument(code: str, start: int, end: int) -> bool:
     }
 
 
+@lru_cache(maxsize=8)
+def _member_type_aliases(code: str) -> frozenset[str]:
+    """The alias templates of ``code`` that name a member type, ``using value_t = typename value<T>::type;``."""
+
+    return frozenset(
+        re.findall(r"\busing\s+(\w+)\s*=\s*typename\b[^;]*>\s*::\s*\w+\s*;", code)
+    )
+
+
+def _without_member_types(preprocessor: Any, code: str, parameter: str) -> str:
+    """``parameter`` without the types that are members of a template's instance."""
+
+    aliases = _member_type_aliases(code)
+    for match in reversed(list(re.finditer(r"[\w:]*?(\w+)\s*<", parameter))):
+        close = preprocessor._find_matching_angle(parameter, match.end() - 1)
+        if close is None:
+            continue
+        member = re.match(r"\s*::\s*\w+", parameter[close + 1 :])
+        if member is not None:
+            close += member.end()
+        elif match.group(1) not in aliases:
+            continue
+        parameter = parameter[: match.start()] + parameter[close + 1 :]
+    return parameter
+
+
 def undeduced_argument_positions(
-    preprocessor: Any, templates: list[Any], call: Any
+    preprocessor: Any, templates: list[Any], call: Any, code: str
 ) -> set[int]:
     """The arguments of ``call`` that need no type to select one of ``templates`` and deduce its template arguments.
 
     These are functions, for a parameter that is a function pointer in every template that can take the arguments, and
     ``{x, y}``, which deduces nothing ([temp.deduct.call]/1), when only one template can take them. Such a template needs
     no type either for a parameter whose own type names none of the template's parameters, or only the first ones, whose
-    template arguments the call spells: ``get<Zeros, float>(data, x)`` for ``device const T* data``.
+    template arguments the call spells: ``get<Zeros, float>(data, x)`` for ``device const T* data``. A member type, as in
+    ``typename AtomicType<T>::type* sums``, deduces nothing either ([temp.deduct.type]/5).
     """
 
     arguments = call.arguments
@@ -80,7 +108,12 @@ def undeduced_argument_positions(
             index
             for index, parameter in enumerate(parameters)
             if "..." not in parameter
-            and dependent.isdisjoint(re.findall(r"[A-Za-z_]\w*", parameter))
+            and dependent.isdisjoint(
+                re.findall(
+                    r"[A-Za-z_]\w*",
+                    _without_member_types(preprocessor, code, parameter),
+                )
+            )
         }
         found = {
             index

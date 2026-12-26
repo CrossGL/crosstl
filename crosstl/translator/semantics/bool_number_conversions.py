@@ -47,6 +47,8 @@ _OPERAND_TARGETS = frozenset(
     {"directx", "hlsl", "slang", "opengl", "glsl", "webgl", "gles", "essl"}
 )
 _BOOL_MIN_MAX_TARGETS = _OPERAND_TARGETS - {"slang"}
+# DXC writes ``(a < b) < (c < d)`` into SPIR-V as an ordering of booleans, which SPIR-V does not have.
+_INTEGER_ORDERINGS = frozenset({"directx", "hlsl"})
 _LOGICAL = frozenset({"&&", "||", "^^"})
 _BITWISE = frozenset({"&", "|", "^"})
 _EQUALITY = frozenset({"==", "!="})
@@ -71,9 +73,12 @@ def write_bool_number_conversions(program, target) -> int:
     elif target in _OPERAND_TARGETS:
         walker = _OperandConversions(program)
         walker.keeps_bool_min_max = target in _BOOL_MIN_MAX_TARGETS
+        if target in _INTEGER_ORDERINGS:
+            walker.paired = _ARITHMETIC | _RELATIONAL
+            walker.converts_mixed = True
         if target == "slang":
             # slangc compares two ``bool`` values with ``OpULessThan``, which SPIR-V defines for integers only.
-            walker.operators = _ARITHMETIC | _RELATIONAL
+            walker.paired = _ARITHMETIC | _RELATIONAL
     else:
         return 0
     walker.run_program()
@@ -101,17 +106,23 @@ class _OperandConversions(ScopedWalker):
         super().__init__(program)
         self.converted = 0
         self.keeps_bool_min_max = False
-        self.operators = _ARITHMETIC
+        self.paired = _ARITHMETIC
+        # The HLSL generator gives ``flag + narrow`` the type of its left side.
+        self.converts_mixed = False
 
     def visit(self, node):
         if isinstance(node, A.ArrayAccessNode):
             self._number(node, "index_expr", INT32)
         elif isinstance(node, A.SwitchNode):
             self._selector(node)
-        elif isinstance(node, A.BinaryOpNode) and node.op in self.operators:
-            if all(map(_is_bool, map(self.scope.infer, (node.left, node.right)))):
+        elif isinstance(node, A.BinaryOpNode) and node.op in self.paired:
+            types = [self.scope.infer(side) for side in (node.left, node.right)]
+            if all(map(_is_bool, types)):
                 self._number(node, "left", INT32)
                 self._number(node, "right", INT32)
+            elif self.converts_mixed and None not in types:
+                self._number(node, "left", types[1])
+                self._number(node, "right", types[0])
         elif isinstance(node, A.FunctionCallNode):
             self._builtin_arguments(node)
 
