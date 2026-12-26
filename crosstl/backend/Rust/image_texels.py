@@ -46,6 +46,18 @@ _SAMPLE_RESULT_METHODS = frozenset(
         "sample_with_project_coordinate",
     }
 )
+_DEPTH_REFERENCE_METHODS = frozenset(
+    {
+        "sample_depth_reference",
+        "sample_depth_reference_by_lod",
+        "sample_depth_reference_by_gradient",
+        "sample_depth_reference_with_project_coordinate",
+        "sample_depth_reference_with_project_coordinate_by_lod",
+        "sample_depth_reference_with_project_coordinate_by_gradient",
+    }
+)
+_VECTORS = {"f32": "Vec", "u32": "UVec", "i32": "IVec"}
+_SAMPLED_IMAGE = re.compile(r"(?:\w+::)*SampledImage\s*<(.*)>", re.DOTALL)
 _SWIZZLES = {1: ".x", 2: ".xy", 3: ".xyz"}
 _REFERENCE_PREFIX = re.compile(r"^&\s*(?:'\w+\s+)?(?:mut\s+)?")
 _INTEGER_RESOURCE = re.compile(r"^([iu])(?:image|sampler|texture|subpassInput)")
@@ -58,15 +70,48 @@ class RustImageTexelMixin:
         """The width of an ``Image!`` receiver's texels, or ``None`` when its type is not an ``Image!`` macro."""
         if receiver_type is None:
             receiver_type = self.lookup_value_type(obj)
+        found = self.image_macro_of(receiver_type)
+        return None if found is None else self.image_macro_components(*found)
+
+    def image_macro_of(self, receiver_type):
+        """The ``Image!`` macro behind ``receiver_type``, as its text and its arguments, or ``None``."""
         seen = set()
         while isinstance(receiver_type, str) and receiver_type not in seen:
             seen.add(receiver_type)
             raw_type = _REFERENCE_PREFIX.sub("", receiver_type.strip())
             config = self.parse_image_macro_type(raw_type)
             if config is not None:
-                return self.image_macro_components(raw_type, config)
+                return raw_type, config
             receiver_type = self.resolve_type_alias_target(raw_type)
         return None
+
+    def image_method_value_type(self, receiver_type, method_name):
+        """The Rust type of the value that the ``Image`` method ``method_name`` returns, or ``None``."""
+        if not isinstance(receiver_type, str):
+            return None
+        if method_name in _DEPTH_REFERENCE_METHODS:
+            return "f32" if self.image_macro_of(receiver_type) else None
+        if method_name != "gather" and method_name not in _SAMPLE_RESULT_METHODS:
+            return None
+        combined = _SAMPLED_IMAGE.fullmatch(
+            _REFERENCE_PREFIX.sub("", receiver_type.strip())
+        )
+        found = self.image_macro_of(combined[1] if combined else receiver_type)
+        if found is None:
+            return None
+        text, config = found
+        scalar = config.get("type")
+        if scalar is None:
+            image_format = str(config.get("format") or "").rsplit("::", 1)[-1].lower()
+            ending = re.search(r"\d(ui|i)?$", image_format.strip())
+            scalar = {"ui": "u32", "i": "i32"}.get(ending and ending[1], "f32")
+        vector = _VECTORS.get(scalar)
+        if vector is None:
+            return None
+        width = (
+            4 if method_name == "gather" else self.image_macro_components(text, config)
+        )
+        return scalar if width == 1 else f"{vector}{width}"
 
     def image_macro_components(self, raw_type, config):
         image_format = (

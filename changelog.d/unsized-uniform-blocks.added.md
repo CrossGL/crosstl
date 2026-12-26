@@ -1,0 +1,1 @@
+WebGL and GLSL ES output gives an array of uniform blocks without a size the length its indices prove, or else what is left of the 12 uniform blocks that every implementation has for each stage. The host binds a buffer to each element.

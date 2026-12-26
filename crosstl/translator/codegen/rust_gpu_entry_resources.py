@@ -65,6 +65,10 @@ class RustEntryResources(EntryResources):
         """Record that ``entry`` belongs to ``pipeline``."""
         entry.add_annotation(_PIPELINE_ANNOTATION, pipeline)
 
+    def pipeline_of(self, entry):
+        """The pipeline that :meth:`place_entry` recorded for ``entry``, or ``None``."""
+        return entry.get_annotation(_PIPELINE_ANNOTATION) if entry is not None else None
+
     def _table_index(self, node):
         """``(table order, index)`` of an MSL index, ``None`` for a resource without a number, or ``False`` for one
         that another rule places."""

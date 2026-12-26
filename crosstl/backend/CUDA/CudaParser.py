@@ -395,6 +395,7 @@ class CudaParser(
             lambda token: token[1],
             lambda token, text: (token[0], text, *token[2:]),
             lambda text: CudaLexer(text).tokenize()[:-1],
+            plain=True,
         )
         tokens = mark_comparisons(
             tokens, lambda token: token[1], lambda token: ("LESS_EQUAL", *token[1:])

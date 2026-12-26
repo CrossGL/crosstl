@@ -742,6 +742,10 @@ class DirectXAggregateInitializerMixin:
         match = re.fullmatch(r"\[([^\]]*)\](.*)", array_suffix)
         if match is None:
             return None
+        source_base, source_suffix = split_array_type_suffix(type_name)
+        if source_suffix and self.hlsl_bfloat16_lanes(source_base) is not None:
+            # A bfloat16 is held in a uint, whose elements would be converted as integers.
+            base_type = source_base
         extent_text = match.group(1).strip()
         return mapped_type, extent_text, f"{base_type}{match.group(2)}"
 
@@ -850,7 +854,7 @@ class DirectXAggregateInitializerMixin:
             or self.hlsl_matrix_shape(mapped_type) is not None
         )
         if isinstance(element, ArrayLiteralNode):
-            return self.hlsl_contextual_aggregate_initializer(element, mapped_type)
+            return self.hlsl_contextual_aggregate_initializer(element, expected_type)
         if is_aggregate and self.hlsl_is_zero_initializer_expression(element):
             return self.hlsl_value_initialized_expression(aggregate_expr, mapped_type)
         if is_aggregate:
@@ -867,9 +871,12 @@ class DirectXAggregateInitializerMixin:
                 )
         return self.generate_expression_with_expected(element, expected_type)
 
-    def hlsl_vector_aggregate_initializer(self, expr, mapped_type):
+    def hlsl_vector_aggregate_initializer(self, expr, expected_type):
+        mapped_type = self.map_type(expected_type)
         width = self.value_component_count(mapped_type)
         component_type = self.vector_component_type(mapped_type)
+        if self.hlsl_bfloat16_vector_lanes(expected_type) is not None:
+            component_type = "bfloat16"
         if not width or width <= 1 or component_type is None:
             return None
         if self.hlsl_is_zero_aggregate_initializer(expr):
@@ -977,12 +984,12 @@ class DirectXAggregateInitializerMixin:
         mapped_type = self.map_type(expected_type)
         _base_type, array_suffix = split_array_type_suffix(mapped_type)
         if array_suffix:
-            return self.hlsl_fixed_array_aggregate_initializer(expr, mapped_type)
+            return self.hlsl_fixed_array_aggregate_initializer(expr, expected_type)
 
         struct_initializer = self.hlsl_struct_aggregate_initializer(expr, mapped_type)
         if struct_initializer is not None:
             return struct_initializer
-        vector_initializer = self.hlsl_vector_aggregate_initializer(expr, mapped_type)
+        vector_initializer = self.hlsl_vector_aggregate_initializer(expr, expected_type)
         if vector_initializer is not None:
             return vector_initializer
         matrix_initializer = self.hlsl_matrix_aggregate_initializer(expr, mapped_type)
@@ -1029,7 +1036,7 @@ class DirectXAggregateInitializerMixin:
                 initializer if isinstance(initializer, ArrayLiteralNode) else root_expr
             )
             _array_type, extent, element_type = (
-                self.hlsl_fixed_array_aggregate_contract(contract_expr, mapped_type)
+                self.hlsl_fixed_array_aggregate_contract(contract_expr, expected_type)
             )
             if value_initialize or self.hlsl_is_zero_initializer_expression(
                 initializer
@@ -1113,7 +1120,7 @@ class DirectXAggregateInitializerMixin:
             rendered = self.hlsl_value_initialized_expression(root_expr, mapped_type)
         elif isinstance(initializer, ArrayLiteralNode):
             rendered = self.hlsl_contextual_aggregate_initializer(
-                initializer, mapped_type
+                initializer, expected_type
             )
         elif (
             self.is_vector_value_type(mapped_type)
@@ -1121,7 +1128,9 @@ class DirectXAggregateInitializerMixin:
         ) and self.hlsl_is_zero_initializer_expression(initializer):
             rendered = self.hlsl_value_initialized_expression(root_expr, mapped_type)
         else:
-            rendered = self.generate_expression_with_expected(initializer, mapped_type)
+            rendered = self.generate_expression_with_expected(
+                initializer, expected_type
+            )
         return [f"{target} = {rendered}"]
 
     def render_hlsl_fixed_array_literal_call_statement(self, expr, indent=0):
@@ -1181,7 +1190,7 @@ class DirectXAggregateInitializerMixin:
         mapped_type = self.map_type(expected_type) if expected_type else None
         _base_type, array_suffix = split_array_type_suffix(str(mapped_type or ""))
         if array_suffix:
-            return self.hlsl_fixed_array_aggregate_initializer(expr, mapped_type)
+            return self.hlsl_fixed_array_aggregate_initializer(expr, expected_type)
         struct_initializer = self.hlsl_struct_initializer_components(
             expected_type,
             expr,
@@ -1191,7 +1200,7 @@ class DirectXAggregateInitializerMixin:
             if not _fields:
                 return f"({type_name})0"
             return format_struct_constructor_expression(self, type_name, rendered_args)
-        vector_initializer = self.hlsl_vector_aggregate_initializer(expr, mapped_type)
+        vector_initializer = self.hlsl_vector_aggregate_initializer(expr, expected_type)
         if vector_initializer is not None:
             return vector_initializer
         matrix_initializer = self.hlsl_matrix_aggregate_initializer(expr, mapped_type)

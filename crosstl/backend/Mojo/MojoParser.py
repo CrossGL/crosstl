@@ -2239,15 +2239,66 @@ class MojoParser:
         return left
 
     def parse_logical_and(self):
-        left = self.parse_bitwise_or()
+        left = self.parse_logical_not()
         self.skip_expression_layout()
         while self.current_token[0] == "AND":
             op = self.current_token[1]
             self.eat("AND")
-            right = self.parse_expression_continuation(self.parse_bitwise_or)
+            right = self.parse_expression_continuation(self.parse_logical_not)
             left = BinaryOpNode(left, op, right)
             self.skip_expression_layout()
         return left
+
+    def parse_logical_not(self):
+        """``not a == b`` is ``not (a == b)``."""
+        if self.current_token[0] != "NOT":
+            return self.parse_comparison()
+        op = self.current_token[1]
+        self.eat("NOT")
+        return UnaryOpNode(op, self.parse_logical_not())
+
+    def parse_comparison(self):
+        """``a == b``, ``a < b < c``: every comparison binds looser than ``&``, ``^`` and ``|``, unlike in C."""
+        left = self.parse_bitwise_or()
+        self.skip_expression_layout()
+        comparisons = []
+        while (
+            self.current_token[0]
+            in [
+                "EQUAL",
+                "NOT_EQUAL",
+                "LESS_THAN",
+                "GREATER_THAN",
+                "LESS_EQUAL",
+                "GREATER_EQUAL",
+                "IN",
+            ]
+            or self.is_negated_membership_operator()
+            or self.is_identity_operator()
+        ):
+            if self.is_negated_membership_operator():
+                op = self.parse_negated_membership_operator()
+            elif self.is_identity_operator():
+                op = self.parse_identity_operator()
+            else:
+                op = self.current_token[1]
+                self.eat(self.current_token[0])
+            right = self.parse_expression_continuation(self.parse_bitwise_or)
+            comparisons.append((left, op, right))
+            left = right
+            self.skip_expression_layout()
+        if not comparisons:
+            return left
+
+        left, op, right = comparisons[0]
+        expression = BinaryOpNode(left, op, right)
+        for left, op, right in comparisons[1:]:
+            expression = BinaryOpNode(
+                expression,
+                "&&",
+                BinaryOpNode(left, op, right),
+            )
+        return expression
 
     def parse_bitwise_or(self):
         left = self.parse_bitwise_xor()
@@ -2272,66 +2323,15 @@ class MojoParser:
         return left
 
     def parse_bitwise_and(self):
-        left = self.parse_equality()
+        left = self.parse_shift()
         self.skip_expression_layout()
         while self.current_token[0] == "BITWISE_AND":
             op = self.current_token[1]
             self.eat("BITWISE_AND")
-            right = self.parse_expression_continuation(self.parse_equality)
-            left = BinaryOpNode(left, op, right)
-            self.skip_expression_layout()
-        return left
-
-    def parse_equality(self):
-        left = self.parse_relational()
-        self.skip_expression_layout()
-        while self.current_token[0] in ["EQUAL", "NOT_EQUAL"]:
-            op = self.current_token[1]
-            self.eat(self.current_token[0])
-            right = self.parse_expression_continuation(self.parse_relational)
-            left = BinaryOpNode(left, op, right)
-            self.skip_expression_layout()
-        return left
-
-    def parse_relational(self):
-        left = self.parse_shift()
-        self.skip_expression_layout()
-        comparisons = []
-        while (
-            self.current_token[0]
-            in [
-                "LESS_THAN",
-                "GREATER_THAN",
-                "LESS_EQUAL",
-                "GREATER_EQUAL",
-                "IN",
-            ]
-            or self.is_negated_membership_operator()
-            or self.is_identity_operator()
-        ):
-            if self.is_negated_membership_operator():
-                op = self.parse_negated_membership_operator()
-            elif self.is_identity_operator():
-                op = self.parse_identity_operator()
-            else:
-                op = self.current_token[1]
-                self.eat(self.current_token[0])
             right = self.parse_expression_continuation(self.parse_shift)
-            comparisons.append((left, op, right))
-            left = right
+            left = BinaryOpNode(left, op, right)
             self.skip_expression_layout()
-        if not comparisons:
-            return left
-
-        left, op, right = comparisons[0]
-        expression = BinaryOpNode(left, op, right)
-        for left, op, right in comparisons[1:]:
-            expression = BinaryOpNode(
-                expression,
-                "&&",
-                BinaryOpNode(left, op, right),
-            )
-        return expression
+        return left
 
     def is_negated_membership_operator(self):
         return self.current_token[0] == "NOT" and self.peek_token()[0] == "IN"

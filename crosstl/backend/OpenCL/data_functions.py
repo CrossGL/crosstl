@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import re
 
+from crosstl.backend.HIP.HipAst import BinaryOpNode
+
 from .scalar_types import opencl_scalar_type
 
 __all__ = ["OpenCLDataFunctionMixin"]
@@ -53,6 +55,17 @@ _FLOAT_FROM_BITS = {
 }
 _SHUFFLES = {"shuffle": 2, "shuffle2": 3}
 _DOT_OPERANDS = {(4, "i8"), (4, "u8"), (2, "i16"), (2, "u16")}
+_IMAGE_READS = {
+    "read_imagef": "f32",
+    "read_imageh": "f16",
+    "read_imagei": "i32",
+    "read_imageui": "u32",
+}
+# The atomic functions that return the value the memory held.
+_OLD_VALUE_ATOMIC = re.compile(
+    r"atom(?:ic)?_(?:add|sub|xchg|inc|dec|cmpxchg|min|max|and|or|xor)"
+    r"|atomic_(?:load|exchange|fetch_(?:add|sub|min|max|and|or|xor))(?:_explicit)?"
+)
 _PACKED_DOT = re.compile(
     r"dot(?P<sat>_acc_sat)?_4x8packed_(?P<x>[us])(?P<y>[us])_u?int"
 )
@@ -90,6 +103,21 @@ class OpenCLDataFunctionMixin:
         """The CrossGL type of one of this module's helper calls, or ``None``."""
         if self.is_user_defined_function(func_name):
             return None
+        if func_name in _IMAGE_READS and args:
+            image_type = self.opencl_image_argument(args[0])[1] or ""
+            element = _IMAGE_READS[func_name]
+            return element if "depth" in image_type else f"vec4<{element}>"
+        if _OLD_VALUE_ATOMIC.fullmatch(func_name) and args:
+            pointer = args[0]
+            while isinstance(pointer, BinaryOpNode) and pointer.op in ("+", "-"):
+                pointer = pointer.left
+            pointee = self.indexed_expression_type(
+                self.expression_declared_type(pointer)
+            )
+            known = pointee and self.convert_hip_type_to_crossgl(
+                self.strip_type_qualifiers(str(pointee))
+            )
+            return known if known in ("i32", "u32", "i64", "u64", "f32") else None
         call = self.opencl_data_helper(func_name, args)
         return None if call is None else _typed(*call[1])
 

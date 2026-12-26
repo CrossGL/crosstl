@@ -11,6 +11,7 @@ from .cuda_tables import (
 )
 from .warp_wave_helpers import (
     CUDA_WARP,
+    WAVE_SCANS,
     wave_first_lane_test,
     wave_helper_body,
 )
@@ -211,6 +212,7 @@ class CudaWaveOpMixin:
             "WaveMultiPrefixBitAnd",
             "WaveMultiPrefixBitOr",
             "WaveMultiPrefixBitXor",
+            *WAVE_SCANS,
         }
         if operation not in scalar_ops or not raw_args:
             return None
@@ -227,14 +229,17 @@ class CudaWaveOpMixin:
                 operation, raw_args, f"does not support {value_type or 'unknown'} input"
             )
 
-        if operation in {
-            "WaveActiveBitAnd",
-            "WaveActiveBitOr",
-            "WaveActiveBitXor",
-            "WaveMultiPrefixBitAnd",
-            "WaveMultiPrefixBitOr",
-            "WaveMultiPrefixBitXor",
-        } and kind not in {"signed", "unsigned"}:
+        if (
+            operation in {
+                "WaveActiveBitAnd",
+                "WaveActiveBitOr",
+                "WaveActiveBitXor",
+                "WaveMultiPrefixBitAnd",
+                "WaveMultiPrefixBitOr",
+                "WaveMultiPrefixBitXor",
+            }
+            or WAVE_SCANS.get(operation) in {"and", "or", "xor"}
+        ) and kind not in {"signed", "unsigned"}:
             return self.unsupported_cuda_wave_operation(
                 operation, raw_args, "requires integer scalar input"
             )
@@ -249,6 +254,7 @@ class CudaWaveOpMixin:
                 "WavePrefixProduct",
                 "WaveMultiPrefixSum",
                 "WaveMultiPrefixProduct",
+                *WAVE_SCANS,
             }
             and kind == "bool"
         ):

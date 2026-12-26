@@ -174,3 +174,42 @@ kernel void run(visible_function_table<HitFunction> table [[buffer(0)]], device 
     )
     with pytest.raises(FunctionTableCallError, match="signature"):
         crosstl.translate(str(path), "metal", format_output=False)
+
+
+TWO_NAMES = """
+typedef bfloat bfloat16_t;
+template <typename OutT, typename InT> struct Scale {
+  float alpha;
+  static OutT apply(InT x) { return static_cast<OutT>(x); }
+  OutT apply(InT x, OutT c) const thread { return static_cast<OutT>(x * static_cast<InT>(alpha) + c); }
+};
+template <typename OutT, typename InT>
+[[kernel]] void run(device const InT* a [[buffer(0)]], device float* o [[buffer(1)]],
+                    uint i [[thread_position_in_grid]]) {
+  Scale<OutT, InT> op{2.0f};
+  InT x = a[i];
+  const array<OutT, 2> c = {OutT(1.5f), OutT(0.5f)};
+  o[i] = float(op.apply(x, c[i]));
+}
+template [[host_name("run_bfloat")]] [[kernel]] void run<bfloat16_t, float>(
+    device const float*, device float*, uint);
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_two_names_of_bfloat_are_one_type(tmp_path, target):
+    """MLX adds the parts of a split matrix product this way, with ``bfloat16_t`` for ``bfloat``."""
+    buffers = [("f", [1.0, 3.0]), ("f", [0.0, 0.0])]
+    values = kernel_values(tmp_path, PRELUDE + TWO_NAMES, target, buffers, 2)
+    assert values[1] == [3.5, 6.5]
+
+
+@pytest.mark.parametrize("target", ["opengl", "directx"])
+def test_an_element_of_a_bfloat_buffer_calls_a_declared_overload(tmp_path, target):
+    source = TWO_NAMES.replace("device float*", "device bfloat16_t*")
+    source = source.replace("c[i]", "o[i]").replace("float(op", "(op")
+    path = tmp_path / "kernel.metal"
+    path.write_text(PRELUDE + source, encoding="utf-8")
+    code = crosstl.translate(str(path), target, format_output=False)
+    called = re.search(r"(\w+)\(op, x, ", code).group(1)
+    assert re.search(rf"^\w+ {called}\([^,]+, float \w+, \w+ \w+\)", code, re.M)

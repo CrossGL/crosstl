@@ -83,7 +83,7 @@ def unsafe_pointer_arguments(vtype) -> tuple[str, str, str] | None:
                 origin = value
             elif name == "mut":
                 origin = origin or (
-                    "MutAnyOrigin" if value == "True" else "ImmutAnyOrigin"
+                    "MutAnyOrigin" if value.lower() == "true" else "ImmutAnyOrigin"
                 )
             elif name in {"type", "T"}:
                 element = value
