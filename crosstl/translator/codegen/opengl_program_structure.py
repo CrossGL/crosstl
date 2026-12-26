@@ -1307,9 +1307,11 @@ class OpenGLProgramStructureMixin:
         try:
             self.float_atomic_storage = FloatAtomicStorage(self, discover=True)
             code = self._generate_program(ast, target_stage)
-            roots = self.float_atomic_storage.roots
-            if roots:
-                self.float_atomic_storage = FloatAtomicStorage(self, roots=roots)
+            found = self.float_atomic_storage
+            if found.roots:
+                self.float_atomic_storage = FloatAtomicStorage(
+                    self, roots=found.roots, doubles=found.doubles
+                )
                 code = self._generate_program(ast, target_stage)
                 self.float_atomic_storage.verify()
         finally:

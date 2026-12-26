@@ -40,6 +40,7 @@ from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.record_sizes import fold_record_sizes
 from ..CUDA.reference_parameters import ReferenceParameters
 from ..CUDA.single_precision_calls import narrow_single_precision_arguments
+from ..CUDA.standard_functions import name_standard_functions
 from ..CUDA.static_functions import hoist_static_functions_of_statements
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
 from ..CUDA.static_members import hoist_static_members_of_statements
@@ -671,7 +672,10 @@ class HipToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.statements)
+        name_standard_functions(ast_node)
         separate_local_types(ast_node)
+        # A lambda expression takes the types of what it captures along.
+        DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         lower_lambdas(ast_node, TypeReader(ast_node))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)

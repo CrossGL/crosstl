@@ -28,6 +28,7 @@ from .. import ast as A
 from ..refusals import MetalRefusal
 from ..semantics.rewrite import child_slots, get_child
 from ..semantics.scoped_walk import program_stages
+from .hlsl_entry_arguments import GRAPHICS_ARGUMENT_ANNOTATION
 
 __all__ = [
     "ENTRY_ARGUMENT_ANNOTATION",
@@ -106,6 +107,8 @@ def _owned_declarations(ast, entries, is_stage_resource):
     entries_by_name = {}
     for index, _stage, entry in entries:
         entries_by_name.setdefault(entry.name, []).append(index)
+    compute = {i for i, stage, _ in entries if stage.stage == A.ShaderStage.COMPUTE}
+    graphics = frozenset(index for index, _, _ in entries) - compute
     owned = []
     for field in ("global_variables", "cbuffers"):
         container = getattr(ast, field, None) or []
@@ -113,6 +116,10 @@ def _owned_declarations(ast, entries, is_stage_resource):
             get = getattr(node, "get_annotation", None)
             kernel = get(ENTRY_ARGUMENT_ANNOTATION) if callable(get) else None
             indices = entries_by_name.get(kernel, [])
+            if callable(get) and get(GRAPHICS_ARGUMENT_ANNOTATION) and compute:
+                # A parameter of a vertex or fragment function, which every stage of the graphics pipeline may take.
+                owned.append((node, container, graphics, None))
+                continue
             # A kernel name two entries share names neither of them; the declaration stays program-scope.
             if len(indices) == 1:
                 owned.append((node, container, frozenset(indices), None))

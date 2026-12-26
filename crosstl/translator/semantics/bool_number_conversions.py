@@ -71,6 +71,9 @@ def write_bool_number_conversions(program, target) -> int:
     elif target in _OPERAND_TARGETS:
         walker = _OperandConversions(program)
         walker.keeps_bool_min_max = target in _BOOL_MIN_MAX_TARGETS
+        if target == "slang":
+            # slangc compares two ``bool`` values with ``OpULessThan``, which SPIR-V defines for integers only.
+            walker.operators = _ARITHMETIC | _RELATIONAL
     else:
         return 0
     walker.run_program()
@@ -98,13 +101,14 @@ class _OperandConversions(ScopedWalker):
         super().__init__(program)
         self.converted = 0
         self.keeps_bool_min_max = False
+        self.operators = _ARITHMETIC
 
     def visit(self, node):
         if isinstance(node, A.ArrayAccessNode):
             self._number(node, "index_expr", INT32)
         elif isinstance(node, A.SwitchNode):
             self._selector(node)
-        elif isinstance(node, A.BinaryOpNode) and node.op in _ARITHMETIC:
+        elif isinstance(node, A.BinaryOpNode) and node.op in self.operators:
             if all(map(_is_bool, map(self.scope.infer, (node.left, node.right)))):
                 self._number(node, "left", INT32)
                 self._number(node, "right", INT32)

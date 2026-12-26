@@ -150,6 +150,7 @@ from .wgsl_nan_aware_min_max import (
 )
 from .wgsl_narrow_storage import narrow_storage_word_type
 from .wgsl_parameter_lowering import WGSLParameterLoweringMixin
+from .wgsl_precise_arithmetic import lower_wgsl_precise_arithmetic
 from .wgsl_program_collection import WGSLProgramCollectionMixin
 from .wgsl_program_sections import WGSLProgramSectionMixin
 from .wgsl_projective_textures import divide_projective_coordinates
@@ -1028,6 +1029,7 @@ class WGSLCodeGen(
 
     def generate_program(self, ast, target_stage=None):
         refuse_cooperative_matrices(ast, label="WGSL", target="wgsl")
+        ast = lower_wgsl_precise_arithmetic(ast)
         refuse_precise_evaluation(ast, label="WGSL", target="wgsl")
         refuse_rasterizer_ordered_resources(ast)
         ast = lower_union_storage(ast, "wgsl")
@@ -2180,6 +2182,16 @@ class WGSLCodeGen(
             ):
                 vector = self.vector_shape(self.expression_type(expr.arguments[0]))
                 return "int" if vector is None else f"vec{vector[1]}<i32>"
+            if (
+                function_name in {
+                    "bitfieldReverse",
+                    "bitfieldExtract",
+                    "bitfieldInsert",
+                }
+                and expr.arguments
+                and not self.is_user_function_name(function_name)
+            ):
+                return self.expression_type(expr.arguments[0])
             component = self.REINTERPRETED_COMPONENTS.get(function_name)
             if (
                 component is not None
@@ -2230,9 +2242,11 @@ class WGSLCodeGen(
                 return mixed_integer_call_type(self, expr.arguments)
             if is_nan_aware_min_max_call(self, expr):
                 return wgsl_nan_aware_min_max_type(self, expr)
-            size_type = self.texture_size_call_type(function_name, expr.arguments)
-            if size_type is not None:
-                return size_type
+            texture_type = self.texture_size_call_type(
+                function_name, expr.arguments
+            ) or self.texture_lookup_call_type(function_name, expr.arguments)
+            if texture_type is not None:
+                return texture_type
             math_call_type = self.builtin_math_call_type(function_name, expr.arguments)
             if math_call_type is not None:
                 return math_call_type

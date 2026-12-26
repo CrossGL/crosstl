@@ -1,0 +1,1 @@
+GLSL output adds to a `double` atomically, and takes minima, maxima and exchanges of it, by comparing and exchanging its 64-bit word (`GL_NV_shader_atomic_int64`). It wrote `atomicAdd` on the double before, which no GLSL compiler accepts.

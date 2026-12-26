@@ -23,6 +23,7 @@ from copy import deepcopy
 
 from .ast_walk import walk_ast_values
 from .hlsl_entry_arguments import (
+    GRAPHICS_ARGUMENT_ANNOTATION,
     entry_argument_owner,
     entry_argument_owners,
     rename_module_references,
@@ -92,6 +93,8 @@ class EntryResources:
                 if node.name in names:
                     continue
                 names.add(node.name)
+            elif _annotation(node, GRAPHICS_ARGUMENT_ANNOTATION):
+                self.pipelines.setdefault(node.name, set()).add(_GRAPHICS)
             kept.append(node)
         if len(kept) != len(variables):
             self.ast.global_variables = kept
@@ -99,6 +102,8 @@ class EntryResources:
             owners = entry_argument_owners(block)
             if owners:
                 self.pipelines.setdefault(block.name, set()).update(owners)
+            elif _annotation(block, GRAPHICS_ARGUMENT_ANNOTATION):
+                self.pipelines.setdefault(block.name, set()).add(_GRAPHICS)
 
     def bind(self, pipeline, node) -> None:
         """Record that an entry point of ``pipeline`` binds ``node``."""
@@ -169,6 +174,25 @@ def _bound_resources(ast, entries, is_resource) -> list:
     ]
 
 
+def _stage_blocks(ast, entries) -> list:
+    """``(pipeline, block)`` for each constant block that only one stage declares."""
+    shared = {
+        getattr(block, "name", None) for block in getattr(ast, "cbuffers", None) or []
+    }
+    stages = [
+        (stage_name, stage)
+        for stage_name, stage in entries(ast)
+        if stage.entry_point is not None
+    ]
+    pipelines = entry_pipelines((name, stage.entry_point) for name, stage in stages)
+    return [
+        (pipeline, block)
+        for (_stage_name, stage), (_entry, pipeline) in zip(stages, pipelines)
+        for block in getattr(stage, "local_cbuffers", None) or []
+        if getattr(block, "name", None) not in shared
+    ]
+
+
 def _clashes(ast, bound):
     """The ``bound`` resources that share a name with a different declaration."""
     declared = _module_signatures(ast) if bound else {}
@@ -198,8 +222,12 @@ def separate_entry_resources(ast, entries=None, is_resource=None):
         resources.bind(pipeline, node)
         entry_points.setdefault(node.name, set()).add(id(entry))
 
+    stage_blocks = _stage_blocks(ast, entries) if entries else []
+    for pipeline, block in stage_blocks:
+        resources.bind(pipeline, block)
     blocks = list(getattr(ast, "cbuffers", None) or [])
     resources.add_marked(blocks)
+    blocks += [block for _pipeline, block in stage_blocks]
     for node in (*(getattr(ast, "global_variables", None) or []), *blocks):
         resources.annotate(node)
     for _pipeline, _entry, _helpers, node in bound:

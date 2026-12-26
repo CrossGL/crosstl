@@ -378,9 +378,14 @@ class OpenGLNumericConversionMixin:
 
     @staticmethod
     def _glsl_common_floating_operand(infos):
-        """The operand of ``fmin`` or ``fmax`` whose type the others convert to: the widest floating one."""
+        """The operand of ``fmin`` or ``fmax`` whose type the others convert to: the widest floating one.
+
+        Of two with as many components it is the one with more bits, as C++ converts a ``float`` to ``double``.
+        """
         floating = [info for info in infos if info["family"] == "float"]
-        return max(floating, key=lambda info: info["width"], default=None)
+        return max(
+            floating, key=lambda info: (info["width"], info["bits"]), default=None
+        )
 
     def glsl_common_floating_operands(self, infos, rendered):
         """The operands of ``fmin`` or ``fmax``, which take floating values of one type, at that type.

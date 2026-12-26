@@ -210,6 +210,14 @@ def _resources_left_in_place(program, hoisted):
     }
 
 
+def _module_values(program):
+    """The names of the module's variables and block members, which a new block cannot declare again."""
+    values = list(getattr(program, "global_variables", None) or [])
+    for block in getattr(program, "cbuffers", None) or []:
+        values.extend(getattr(block, "members", None) or [])
+    return {value.name for value in values}
+
+
 def hoist_constant_reference_layouts(program, target) -> int:
     """Move marked constant-reference parameters of stage entries into module constant buffers; returns how many
     blocks were declared."""
@@ -229,7 +237,7 @@ def hoist_constant_reference_layouts(program, target) -> int:
     compute = _compute_entries(program)
     declared = (
         _resources_left_in_place(program, hoisted) if target in HLSL_TARGETS else set()
-    )
+    ) | _module_values(program)
     blocks = {}
     for function, parameter, _layout in hoisted:
         referenced = parameter.param_type.referenced_type

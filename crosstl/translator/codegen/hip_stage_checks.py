@@ -40,20 +40,7 @@ class HipStageCheckMixin:
     """Stage check members of ``HipCodeGen``."""
 
     def fused_multiply_add_result_type(self, raw_args):
-        if len(raw_args) != 3:
-            return None
-
-        scalar_result_type = None
-        for raw_arg in raw_args:
-            arg_type = self.expression_result_type(raw_arg)
-            if self.vector_type_info(arg_type) is not None:
-                return arg_type
-            component_type = self.scalar_component_type(arg_type)
-            if component_type == "double":
-                scalar_result_type = "double"
-            elif component_type == "float" and scalar_result_type is None:
-                scalar_result_type = "float"
-        return scalar_result_type
+        return self.common_float_result_type(raw_args) if len(raw_args) == 3 else None
 
     def reject_unsupported_generic_functions(self, ast_node):
         """Reject generic functions before emitting non-compilable HIP code."""

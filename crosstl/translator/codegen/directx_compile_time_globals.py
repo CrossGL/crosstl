@@ -641,6 +641,9 @@ class DirectXCompileTimeGlobalMixin:
             numeric_value = self.hlsl_bfloat16_constant_numeric_value(expression)
             if numeric_value is not None:
                 return f"0x{bfloat16_constant_bits(numeric_value):04x}u"
+        constant_vector = self.hlsl_bfloat16_constant_vector(expression, expected_type)
+        if constant_vector is not None:
+            return constant_vector
         mapped_type = self.map_type(expected_type)
         array_type = self.hlsl_outer_array_type(mapped_type)
         if array_type is not None:
@@ -652,7 +655,7 @@ class DirectXCompileTimeGlobalMixin:
                     detail="fixed arrays require a brace initializer",
                 )
             _mapped_type, extent, element_type = (
-                self.hlsl_fixed_array_aggregate_contract(expression, mapped_type)
+                self.hlsl_fixed_array_aggregate_contract(expression, expected_type)
             )
             elements = list(getattr(expression, "elements", []) or [])
             if self.hlsl_is_zero_aggregate_initializer(expression):
@@ -727,7 +730,7 @@ class DirectXCompileTimeGlobalMixin:
                 )
 
         if isinstance(expression, ArrayLiteralNode):
-            return self.hlsl_contextual_aggregate_initializer(expression, mapped_type)
+            return self.hlsl_contextual_aggregate_initializer(expression, expected_type)
         if self.hlsl_matrix_shape(mapped_type) is not None:
             # Matrix constructors take CrossGL's column-major operand order; the
             # expression generator owns that reordering.
@@ -1148,6 +1151,16 @@ class DirectXCompileTimeGlobalMixin:
         except HlslLayoutError as exc:
             raise DirectXBufferLayoutError(node.name, "explicit-offset", exc) from exc
 
+    def hlsl_aliased_type(self, vtype):
+        """``vtype``, or the type that it names where it, or the element of an array, is an alias of the program."""
+        if isinstance(vtype, ArrayType):
+            element = self.hlsl_aliased_type(vtype.element_type)
+            same = element is vtype.element_type
+            return vtype if same else ArrayType(element, vtype.size)
+        name = vtype if isinstance(vtype, str) else getattr(vtype, "name", None)
+        aliased = self.hlsl_type_aliases.get(name)
+        return vtype if aliased is None else aliased
+
     def hlsl_block_member(self, member):
         """``(name, type, row_major, offset, alignment, packed)`` of a uniform-block or struct member."""
         if isinstance(member, ArrayNode):
@@ -1161,7 +1174,7 @@ class DirectXCompileTimeGlobalMixin:
             member_type = getattr(member, "vtype", "float")
         return (
             member.name,
-            member_type,
+            self.hlsl_aliased_type(member_type),
             member_is_row_major(member),
             member_explicit_offset(member),
             member_explicit_alignment(member),

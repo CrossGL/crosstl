@@ -16,6 +16,7 @@ others match through a conversion. A call that fits several overloads equally we
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
@@ -30,6 +31,7 @@ __all__ = [
     "fitting_overloads",
     "rename_overloaded_functions",
     "rename_small_overloads",
+    "rename_wide_overloads",
     "widens_overloads",
 ]
 
@@ -72,6 +74,29 @@ def rename_small_overloads(program, target) -> int:
     if target not in _WIDENED:
         return 0
     return _rename_overloads(program, target, wanted=_WIDENED[target])
+
+
+def rename_wide_overloads(program, target) -> int:
+    """Give overloads their own names where a 64-bit integer's sign tells them apart, which WGSL's pairs do not have."""
+    if target != "wgsl" or not isinstance(program, A.ShaderNode):
+        return 0
+    return _rename_overloads(program, target, wanted=_differs_in_wide_sign)
+
+
+def _differs_in_wide_sign(group):
+    signatures = {_signature(function) for function in group}
+    unsigned = {
+        tuple(
+            (
+                replace(type_, kind="u")
+                if isinstance(type_, HubType) and (type_.kind, type_.bits) == ("i", 64)
+                else type_
+            )
+            for type_ in signature
+        )
+        for signature in signatures
+    }
+    return len(unsigned) < len(signatures)
 
 
 def widens_overloads(functions, target) -> bool:
@@ -168,9 +193,17 @@ def _spelled(type_node):
     known = type_from_node(type_node)
     if known is not None:
         return known
+    if bfloat16_type(type_node) is not None:
+        return _bfloat16_name(type_node)
     name = getattr(type_node, "name", None)
     name = name if isinstance(name, str) else str(type_node)
     return _matrix_name(name) or name
+
+
+def _bfloat16_name(type_):
+    """One spelling for each bfloat16 type: ``bfloat`` and ``bfloat16_t`` are ``bfloat16``."""
+    lanes = bfloat16_type(type_).lanes
+    return "bfloat16" if lanes == 1 else f"bfloat16vec{lanes}"
 
 
 def _signature(function):
@@ -259,8 +292,10 @@ def _argument_type(node, scope):
     declared = scope.node_type(node)
     if declared is None and isinstance(node, A.FunctionCallNode):
         name = call_name(node)
-        if name in scope.structs or bfloat16_type(name) is not None:
+        if name in scope.structs:
             return name
+        if bfloat16_type(name) is not None:
+            return _bfloat16_name(name)
         if name not in scope.functions and _matrix_name(name):
             return _matrix_name(name)
         declared = scope.functions.get(name)

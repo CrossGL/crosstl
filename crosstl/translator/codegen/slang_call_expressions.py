@@ -26,6 +26,7 @@ from .slang_buffer_lengths import (
 )
 from .slang_buffer_out_arguments import slang_buffer_out_argument_refusal
 from .slang_byte_address_words import slang_byte_address_atomic_call
+from .slang_constant_references import slang_constant_arguments
 from .slang_core_functions import generate_slang_core_function_call
 from .slang_device_memory import slang_device_memory_call
 from .slang_frexp_modf import generate_slang_frexp_modf_call
@@ -78,6 +79,7 @@ class SlangCallExpressionMixin:
         node,
     ):
         """Render a function call."""
+        node = slang_constant_arguments(self, self.slang_precise_bit_cast(node))
         func_expr = getattr(node, "function", None)
         if func_expr is None:
             func_expr = node.name

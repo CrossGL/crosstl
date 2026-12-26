@@ -10,6 +10,7 @@ from ..ast import BinaryOpNode, LiteralNode
 from .mojo_arithmetic_conversions import (
     common_scalar_dtype,
     is_literal,
+    is_untyped,
     mojo_scalar_kind,
 )
 
@@ -83,9 +84,9 @@ class MojoRemainderMixin:
             elif width != 1:
                 code = f"SIMD[{dtype}, {width}]({scalar}({code}))"
             # A literal takes the type of the first operand, which gives the helper its parameters.
-            elif not is_literal(side) and mojo_scalar_kind(self, kind) != dtype:
+            elif not is_untyped(side) and mojo_scalar_kind(self, kind) != dtype:
                 code = f"{scalar}({code})"
-            elif is_literal(side) and side is expr.left:
+            elif is_untyped(side) and side is expr.left:
                 code = f"{scalar}({code})"
             operands.append(code)
         self.required_math_helpers.add(REMAINDER_HELPER)
