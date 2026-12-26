@@ -1,0 +1,1 @@
+CUDA's and HIP's atomic additions to doubles translate to HLSL, GLSL, Slang and Rust, which exchange the 64-bit integers that hold the same bytes. GLSL output wrote a function call there that no compiler accepted.

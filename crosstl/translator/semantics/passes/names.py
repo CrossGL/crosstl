@@ -20,6 +20,7 @@ from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..descriptor_heaps import lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
+from ..double_atomics import exchange_doubles
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
 from ..function_shadows import rename_function_shadows
@@ -131,6 +132,8 @@ def run(program, report, entry_point=None) -> None:
     select_shared_elements(program, report.target)
     point_into_arrays(program)
     split_stepped_writes(program, report.target)
+    if report.may_use_part("atomic"):
+        exchange_doubles(program, report.target, report.source)
     if report.may_use_part("atomicadd"):
         add_narrow_floats_in_words(program, report.target)
     write_pointers_as_references(program, report.target, report.source)
