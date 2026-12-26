@@ -1378,6 +1378,10 @@ class OpenGLCallArgumentMixin:
             or info["family"] not in {"int", "uint"}
         ):
             return
+        self.require_glsl_int64_atomics()
+
+    def require_glsl_int64_atomics(self):
+        """Require the extension of the 64-bit integer atomic overloads."""
         required = getattr(self, "glsl_stage_builtin_extensions", None)
         if required is None:
             required = self.glsl_stage_builtin_extensions = []
