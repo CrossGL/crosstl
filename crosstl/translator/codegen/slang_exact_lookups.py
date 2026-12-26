@@ -24,14 +24,12 @@ from ..semantics.builtin_function_names import (
     BUILTIN_FUNCTION_NAMES,
     HLSL_FUNCTION_NAMES,
     HLSL_PREVIEW_FUNCTION_NAMES,
+    RESERVED_NAME_PREFIX,
     SLANG_FUNCTION_NAMES,
 )
 from ..stage_utils import requested_stage_name
 from .hlsl_semantic_attributes import HLSL_SEMANTIC_NAME
-from .slang_core_functions import (
-    SLANG_CORE_FUNCTION_NAMES,
-    SLANG_CORE_FUNCTION_RENAMES,
-)
+from .slang_core_functions import SLANG_CORE_FUNCTION_NAMES, SLANG_CORE_FUNCTION_RENAMES
 
 __all__ = [
     "SLANG_BITCAST_INTRINSICS",
@@ -102,10 +100,11 @@ def slang_semantic_spelling_is_valid(semantic_text):
 def slang_foreign_call_reason(callee, function_map):
     """Why a call to ``callee`` has no Slang callee, or ``None`` when it has one.
 
-    Only a built-in function name of a source language that ``function_map`` does not rename is refused: any other
-    name is a function, constructor or type the program declares, which ``declared_functions`` has checked.
+    A built-in function name of a source language that ``function_map`` does not rename, or an undeclared
+    ``__``-prefixed reserved name left for target lowering by ``declared_functions``, is refused. Any other name is a
+    function, constructor or type the program declares.
     """
-    if not isinstance(callee, str) or callee not in BUILTIN_FUNCTION_NAMES:
+    if not isinstance(callee, str):
         return None
     if (
         callee in function_map
@@ -113,7 +112,16 @@ def slang_foreign_call_reason(callee, function_map):
         or callee in _SLANG_CALLABLE_FUNCTION_NAMES
     ):
         return None
-    return (
-        f"call to {callee}: {callee} is a built-in function of another language, and "
-        "Slang declares no function of that name"
-    )
+    if callee in BUILTIN_FUNCTION_NAMES:
+        return (
+            f"call to {callee}: {callee} is a built-in function of another language, and "
+            "Slang declares no function of that name"
+        )
+    if callee.startswith(RESERVED_NAME_PREFIX) and not callee.startswith(
+        ("__cgl_", "__crossgl_")
+    ):
+        return (
+            f"call to {callee}: {callee} is an undeclared reserved-name function, and "
+            "Slang declares no function of that name"
+        )
+    return None

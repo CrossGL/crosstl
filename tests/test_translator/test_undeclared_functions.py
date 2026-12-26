@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.spirv_values import SPIRVBuiltinLoweringError
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
@@ -354,3 +355,85 @@ def test_an_imported_partial_specialization_does_not_block_translation(
     path = _write(tmp_path, "partial.metal", METAL_PARTIAL_SPECIALIZATION)
     generated = crosstl.translate(path, backend=target)
     assert "pair_t_u3cT_u3e" not in generated and generated.strip()
+
+
+RESERVED_UNDECLARED = """
+shader ReservedUndeclared {
+    vertex {
+        float4 main() : SV_Position {
+            float x = __made_up_fn(1.0);
+            return float4(x, 0.0, 0.0, 1.0);
+        }
+    }
+}
+"""
+
+RESERVED_DECLARED = """
+shader ReservedDeclared {
+    float __user_helper(float a) {
+        return a * 2.0;
+    }
+
+    vertex {
+        float4 main() : SV_Position {
+            float x = __user_helper(1.0);
+            return float4(x, 0.0, 0.0, 1.0);
+        }
+    }
+}
+"""
+
+CUDA_UNSUPPORTED_INTRINSIC = """
+__global__ void k(unsigned int *out, unsigned int a, unsigned int b) {
+    out[0] = __cuda_unlowered_intrinsic(a, b);
+}
+"""
+
+CUDA_LOWERED_INTRINSIC = """
+__global__ void k(unsigned int *out, unsigned int a) {
+    out[0] = __brev(a);
+}
+"""
+
+RESERVED_CHECK_TARGETS = [
+    "opengl",
+    "spirv",
+    "metal",
+    "directx",
+    "slang",
+    "wgsl",
+    "rust",
+    "mojo",
+]
+
+
+@pytest.mark.parametrize("target", RESERVED_CHECK_TARGETS)
+def test_undeclared_reserved_name_call_is_refused_on_all_targets(tmp_path, target):
+    path = _write(tmp_path, "reserved_undeclared.cgl", RESERVED_UNDECLARED)
+    with pytest.raises((TranslationDiagnostic, SPIRVBuiltinLoweringError)) as raised:
+        crosstl.translate(path, backend=target)
+    assert "__made_up_fn" in str(raised.value)
+
+
+@pytest.mark.parametrize("target", RESERVED_CHECK_TARGETS)
+def test_unlowered_cuda_reserved_intrinsic_is_refused_on_all_targets(tmp_path, target):
+    path = _write(
+        tmp_path, "cuda_cuda_unlowered_intrinsic.cu", CUDA_UNSUPPORTED_INTRINSIC
+    )
+    with pytest.raises((TranslationDiagnostic, SPIRVBuiltinLoweringError)) as raised:
+        crosstl.translate(path, backend=target)
+    assert "__cuda_unlowered_intrinsic" in str(raised.value)
+
+
+@pytest.mark.parametrize("target", RESERVED_CHECK_TARGETS)
+def test_declared_reserved_name_helper_still_translates(tmp_path, target):
+    path = _write(tmp_path, "reserved_declared.cgl", RESERVED_DECLARED)
+    code = crosstl.translate(path, backend=target)
+    assert code.strip()
+
+
+@pytest.mark.parametrize("target", RESERVED_CHECK_TARGETS)
+def test_lowered_cuda_reserved_intrinsic_still_translates(tmp_path, target):
+    path = _write(tmp_path, "cuda_brev.cu", CUDA_LOWERED_INTRINSIC)
+    code = crosstl.translate(path, backend=target)
+    assert code.strip()

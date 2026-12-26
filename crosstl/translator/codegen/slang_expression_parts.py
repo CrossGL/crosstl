@@ -13,10 +13,7 @@ from .array_utils import split_array_type_suffix
 from .slang_atomic_fences import slang_atomic_fence_call
 from .slang_core_functions import SLANG_CORE_FUNCTION_RENAMES
 from .slang_cull_distance import slang_cull_distance_argument
-from .slang_exact_lookups import (
-    SLANG_BITCAST_INTRINSICS,
-    slang_foreign_call_reason,
-)
+from .slang_exact_lookups import SLANG_BITCAST_INTRINSICS, slang_foreign_call_reason
 
 
 class SlangExpressionPartsMixin:
@@ -80,6 +77,8 @@ class SlangExpressionPartsMixin:
 
     def slang_callee_name(self, callee):
         """The Slang name of a call to ``callee``, which the program does not declare; refuses a foreign built-in."""
+        if callee in self.struct_member_types:
+            return callee
         if callee in self.function_map:
             return self.function_map[callee]
         if callee in SLANG_CORE_FUNCTION_RENAMES:
