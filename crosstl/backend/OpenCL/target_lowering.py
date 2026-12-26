@@ -980,6 +980,8 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
                 binding = _parameter_binding(parameter)
                 if binding is None:
                     binding = next_binding
+                    while binding in module_bindings:
+                        binding += 1
                 next_binding = max(next_binding, binding + 1)
                 global_variables.append(
                     _mark_directx_relocatable_binding(
@@ -1005,7 +1007,7 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
                 binding = _parameter_binding(parameter)
                 if binding is None:
                     binding = next_binding
-                    while binding in taken:
+                    while binding in taken or binding in module_bindings:
                         binding += 1
                 next_binding = max(next_binding, binding + 1)
                 global_variables.append(

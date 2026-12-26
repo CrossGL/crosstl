@@ -47,6 +47,7 @@ from ..common_ast import (
 )
 from .arithmetic_types import (
     arithmetic_type,
+    component_type,
     function_type,
     literal_type,
     promoted_type,
@@ -67,7 +68,7 @@ from .parameter_packs import expanded, pack_length
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
 from .record_types import walk
 from .std_array_types import array_parts, extents_spelling
-from .type_traits import NotViable, fold_traits, keep_chosen_branches, names_traits
+from .type_traits import fold_traits, has_types, keep_chosen_branches, names_traits
 
 __all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
 
@@ -659,14 +660,11 @@ class _Instances:
         texts = [str(template.return_type), *(str(item.kind) for item in parameters)]
         texts += [str(item.default) for item in parameters if item.default is not None]
         texts += [_parameter(item)[1] for item in template.params or []]
-        try:
-            for text in texts:
-                fold_traits(
-                    _replace_words(text, values), self.canonical, self.constants
-                )
-        except NotViable:
-            return False
-        return True
+        return has_types(
+            [_replace_words(text, values) for text in texts],
+            self.canonical,
+            self.constants,
+        )
 
     def expansions(self, name, given, arguments):
         """The templates ``name`` with a parameter pack, written for as many elements as a call gives."""
@@ -845,6 +843,10 @@ def _array_arguments(declared, given):
 
 
 # The macros of <math.h>.
+# The OpenCL C parser keeps the address space in front of a type, in the spelling of CUDA.
+_OPENCL_SPACES = frozenset(
+    ("__global__", "__shared__", "__constant__", "__private__", "__device__")
+)
 _DOUBLE_CONSTANTS = frozenset(
     "M_E M_LOG2E M_LOG10E M_LN2 M_LN10 M_PI M_PI_2 M_PI_4 M_1_PI M_2_PI M_2_SQRTPI M_SQRT2 M_SQRT1_2".split()
 )
@@ -932,7 +934,10 @@ class TypeReader:
             return _pointee(array) or self.method_result(array, "operator[]", 1)
         if isinstance(node, MemberAccessNode):
             owner = _type_words(self.type_of(node.object, caller) or "")
-            return self.members.get(owner[0] if owner else "", {}).get(str(node.member))
+            name = owner[0] if owner else ""
+            if name in self.members:
+                return self.members[name].get(str(node.member))
+            return component_type(name, str(node.member)) if len(owner) == 1 else None
         if isinstance(node, TernaryOpNode):
             return self.type_of(node.true_expr, caller)
         if isinstance(node, FunctionCallNode):
@@ -1089,7 +1094,10 @@ class TypeReader:
 def _type_words(text):
     text = re.sub(r"(&&|[*&])", r" \1 ", str(text))
     skipped = ("const", "volatile", "__restrict__", "__restrict", "restrict")
-    return [word for word in text.split() if word not in skipped]
+    words = [word for word in text.split() if word not in skipped]
+    while len(words) > 1 and words[0] in _OPENCL_SPACES and words[1] not in "*&&":
+        del words[0]
+    return words
 
 
 def _record_words(text):

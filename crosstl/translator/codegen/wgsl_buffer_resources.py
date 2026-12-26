@@ -359,7 +359,11 @@ class WGSLBufferResourceMixin:
                 str(qualifier).lower()
                 for qualifier in getattr(variable, "qualifiers", []) or []
             }
-            if "uniform" not in qualifier_names:
+            if (
+                "uniform" not in qualifier_names
+                # One with a value of its own is a constant of the module and no buffer.
+                or getattr(variable, "initial_value", None) is not None
+            ):
                 continue
             struct_name = self.struct_type_name(
                 self.array_element_type(getattr(variable, "var_type", None))

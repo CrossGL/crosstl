@@ -19,8 +19,11 @@ from .keyword_renames import (
     order_memory_spaces,
     rename_crossgl_types,
     spell_complex_types,
+    spell_typeof,
 )
 from .member_definitions import Tokens, place_member_definitions, split_list
+from .record_declarations import split_record_declarations
+from .statement_expressions import call_statement_expressions
 
 __all__ = ["place_nested_records", "place_records"]
 
@@ -253,6 +256,9 @@ def place_nested_records(tokens, value, renamed_token, lexed, chosen=lambda text
 
 def place_records(tokens, value, renamed_token, lexed, chosen=lambda text: True):
     """``tokens`` with member functions defined in their class, and with no structure inside another one."""
+    tokens = spell_typeof(tokens, value, renamed_token)
+    tokens = call_statement_expressions(tokens, value, lexed)
+    tokens = split_record_declarations(tokens, value, lexed)
     tokens = order_memory_spaces(order_integer_words(tokens, value), value)
     tokens = spell_complex_types(tokens, value, lexed)
     tokens = rename_crossgl_types(tokens, value, renamed_token)

@@ -2105,10 +2105,11 @@ def test_cccl_cub_parenthesized_std_max_call_codegen_reparse():
     crossgl = CudaToCrossGLConverter().generate(ast)
 
     assert isinstance(body[0].value, FunctionCallNode)
-    assert body[0].value.name == "std::max"
+    # The importer gives a device function of the C++ library its CrossGL name.
+    assert body[0].value.name == "max"
     assert body[0].value.args[1] == "block_reduce_temp_bytes"
     assert body[1].value.target_type == "std::size_t"
-    expected_call = "std::max((1 * sizeof(int)), block_reduce_temp_bytes);"
+    expected_call = "max((1 * sizeof(int)), block_reduce_temp_bytes);"
     assert f"var smem_size: auto = {expected_call}" in crossgl
     assert "var count: std::size_t = std::size_t(n);" in crossgl
     assert_crossgl_reparse(crossgl)

@@ -357,6 +357,9 @@ class CudaToCrossGLConverter(
         drop_generated_matrix_functions(self, ast_node.functions)
         name_standard_functions(ast_node)
         separate_local_types(ast_node)
+        if "decltype" in source_identifier_names(ast_node):
+            # A lambda expression takes the types of what it captures along.
+            DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         lower_lambdas(ast_node, TypeReader(ast_node))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)

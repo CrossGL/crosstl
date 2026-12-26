@@ -18,6 +18,8 @@ from __future__ import annotations
 from ..ast import BreakNode, LiteralNode, UnaryOpNode
 from .wgsl_switch_clauses import wgsl_switch_clauses
 
+_INTEGERS = frozenset(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))
+
 
 def _is_literal_selector(value) -> bool:
     if isinstance(value, UnaryOpNode) and getattr(value, "operator", None) == "-":
@@ -77,7 +79,11 @@ class RustSwitchLoweringMixin:
         """A label as a value of the subject's type, which C converts it to and Rust requires it to have."""
         value = _integer_selector(selector)
         if value is None or subject_type not in ("i32", "u32", "i64", "u64"):
-            return self.generate_expression(selector)
+            label = self.generate_expression(selector)
+            enum = str(self.expression_result_type(selector))
+            if subject_type in _INTEGERS and enum in self.enum_nodes_by_name:
+                return f"({label} as {subject_type})"
+            return label
         bits = int(subject_type[1:])
         value %= 2**bits
         if subject_type[0] == "i" and value >= 2 ** (bits - 1):

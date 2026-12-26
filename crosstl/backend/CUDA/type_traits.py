@@ -15,7 +15,7 @@ from .array_extents import fold_integer_constant
 from .function_templates import _split_top_level
 from .record_types import walk
 
-__all__ = ["NotViable", "fold_traits", "keep_chosen_branches", "names_traits"]
+__all__ = ["fold_traits", "has_types", "keep_chosen_branches", "names_traits"]
 
 # Whether each integer type has a sign, by the name that the importer compares types with.
 _INTEGERS = {
@@ -35,7 +35,7 @@ _MEMBER = re.compile(r"\s*(?:::\s*(?:value|type)\b(?:\s*\(\s*\))?|\{\s*\}|\(\s*\
 _TYPENAME = re.compile(r"\btypename\s+$")
 
 
-class NotViable(Exception):
+class _NotViable(Exception):
     """An ``enable_if`` without a type: the template takes no part in the call."""
 
 
@@ -120,7 +120,7 @@ class _Folder:
             if name == "conditional":
                 return arguments[1 if chosen else 2] if len(arguments) == 3 else None
             if not chosen:
-                raise NotViable
+                raise _NotViable
             return arguments[1] if len(arguments) > 1 else "void"
         if name == "common_type" and len(set(map(self.canonical, arguments))) != 1:
             return None
@@ -166,24 +166,41 @@ class _Folder:
         return _without(given, dropped)
 
 
-def fold_traits(value, canonical, constants):
-    """``value``, a text or a node, with each trait whose answer is known replaced; may raise :class:`NotViable`."""
+def has_types(texts, canonical, constants) -> bool:
+    """Whether every ``std::enable_if`` in ``texts`` has a type."""
     folder = _Folder(canonical, constants)
+    try:
+        for text in texts:
+            folder.text(text)
+    except _NotViable:
+        return False
+    return True
+
+
+def fold_traits(value, canonical, constants):
+    """``value``, a text or a node, with each trait whose answer is known replaced."""
+    folder = _Folder(canonical, constants)
+
+    def folded(text):
+        try:
+            return folder.text(text)
+        except _NotViable:
+            return text  # an ``enable_if`` without a type, which the generator names in its refusal
+
     if isinstance(value, str):
-        return folder.text(value)
+        return folded(value)
     for item in walk(value):
         for field, content in vars(item).items():
             if isinstance(content, str) and "std::" in content:
-                setattr(item, field, folder.text(content))
+                setattr(item, field, folded(content))
             elif isinstance(content, list):
                 content[:] = [
-                    folder.text(text) if isinstance(text, str) else text
-                    for text in content
+                    folded(text) if isinstance(text, str) else text for text in content
                 ]
             elif isinstance(content, dict):
                 for key, text in content.items():
                     if isinstance(text, str):
-                        content[key] = folder.text(text)
+                        content[key] = folded(text)
     for item in walk(value):
         for field, content in vars(item).items():
             if isinstance(content, list):
