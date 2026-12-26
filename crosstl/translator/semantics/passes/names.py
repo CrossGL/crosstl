@@ -34,6 +34,7 @@ from ..library_type_names import rename_library_type_names
 from ..local_structs import hoist_local_structs
 from ..matrix_array_lists import assign_matrix_lists
 from ..metal_half_unpacks import lower_metal_half_unpacks
+from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
 from ..pointer_places import point_into_arrays
@@ -121,6 +122,8 @@ def run(program, report, entry_point=None) -> None:
     write_component_subscripts(program, report.target)
     select_shared_elements(program, report.target)
     point_into_arrays(program)
+    if report.may_use_part("atomicadd"):
+        add_narrow_floats_in_words(program, report.target)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
     assign_matrix_lists(program)

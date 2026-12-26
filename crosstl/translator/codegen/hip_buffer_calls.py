@@ -335,7 +335,12 @@ class HipBufferCallMixin:
         compare_kinds = {*word_kinds, "float"}
         add_exchange_kinds = {*word_kinds, "float"}
         operations = {
-            "atomicAdd": ("atomicAdd", 2, add_exchange_kinds, "int/uint/i64/u64/float"),
+            "atomicAdd": (
+                "atomicAdd",
+                2,
+                {*add_exchange_kinds, "double"},
+                "int/uint/i64/u64/float/double",
+            ),
             "atomicSub": ("atomicSub", 2, {*integer_kinds, "float"}, "int/uint/float"),
             "atomicMin": ("atomicMin", 2, min_max_kinds, "int/uint/i64/u64/float"),
             "atomicMax": ("atomicMax", 2, min_max_kinds, "int/uint/i64/u64/float"),
@@ -760,6 +765,8 @@ class HipBufferCallMixin:
             return "int"
         if type_name in {"float", "f32"} or mapped_type == "float":
             return "float"
+        if type_name in {"double", "f64"} or mapped_type == "double":
+            return "double"
         return None
 
     def unsupported_structured_buffer_atomic_call(

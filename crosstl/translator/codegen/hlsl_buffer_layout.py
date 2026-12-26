@@ -48,6 +48,8 @@ HLSL_SCALAR_SIZES = {
     "bool": 4,
     BYTE_BOOL: 1,
     **{name: bits // 8 for (_kind, bits), name in NARROW_SCALARS.items()},
+    # A brain floating-point number, a type of Metal's own (MSL 3.2 section 2.1).
+    "bfloat16": 2,
     "int": 4,
     "uint": 4,
     "float": 4,

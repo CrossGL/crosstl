@@ -3,11 +3,14 @@
 from ..ast import LiteralNode, UnaryOpNode
 from ..float_limit_constants import float_limit_constant
 from ..refusals import MojoRefusal
+from .mojo_arithmetic_conversions import mojo_scalar_kind
 from .mojo_builtin_reads import refuse_mojo_unmapped_builtin
 from .mojo_integer_promotion import (
     C_PROMOTING_BINARY_OPERATORS,
     promoted_operand,
 )
+
+_ORDERINGS = frozenset({"<", "<=", ">", ">="})
 
 
 class MojoExpressionNodeMixin:
@@ -107,6 +110,9 @@ class MojoExpressionNodeMixin:
             left = promoted_operand(self, expr.left, left)
             right = promoted_operand(self, expr.right, right)
             left, right = self.mojo_converted_binary_operands(expr, op, left, right)
+        if op in _ORDERINGS and not isinstance(expr.right, LiteralNode):
+            # ``3 < n`` has no form in Mojo: a literal compares with literals only.
+            left = self.mojo_typed_literal_branch(expr.left, left)
         return f"({left} {op} {right})"
 
     def generate_mojo_member_access_expression(
@@ -171,16 +177,25 @@ class MojoExpressionNodeMixin:
         false_expr = self.generate_expression(
             expr.false_expr, target_type, f"{branch_context} false branch"
         )
-        true_expr = self.mojo_typed_literal_branch(expr.true_expr, true_expr)
-        false_expr = self.mojo_typed_literal_branch(expr.false_expr, false_expr)
+        true_expr = self.mojo_typed_literal_branch(
+            expr.true_expr, true_expr, target_type
+        )
+        false_expr = self.mojo_typed_literal_branch(
+            expr.false_expr, false_expr, target_type
+        )
         return f"({true_expr} if {condition} else {false_expr})"
 
-    def mojo_typed_literal_branch(self, branch, text):
+    def mojo_typed_literal_branch(self, branch, text, target_type=None):
         """Give a numeric literal branch of a conditional expression its CrossGL type.
 
         Mojo materializes ``1.0 if c else 0.0`` as ``Float64`` and ``1 if c else 0`` as ``Int``, so a literal
-        branch is written as a constructor call of the scalar type CrossGL gives it.
+        branch is written as a constructor call of the scalar type CrossGL gives it. The constant of an
+        enumerator is such a literal, of the enumeration's type or the number type it initializes.
         """
+        enum_type = self.enum_constant_types.get(text)
+        if enum_type is not None:
+            target = mojo_scalar_kind(self, target_type)
+            return f"{self.mojo_dtype_constructor(target) if target else enum_type}({text})"
         if isinstance(branch, UnaryOpNode) and branch.op == "-":
             branch = branch.operand
         if not isinstance(branch, LiteralNode) or isinstance(branch.value, (bool, str)):

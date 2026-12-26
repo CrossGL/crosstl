@@ -460,18 +460,23 @@ class WideLegalizer:
 
     def elements(self, literal, declared):
         element = element_type_node(declared) if declared is not None else None
-        held = self.scope.structs.get(getattr(declared, "name", None)) or {}
-        members = list(held.values())
-        for position, slot in enumerate(list(child_slots(literal))):
+        fields = self.scope.structs.get(str(getattr(declared, "name", "")))
+        slots = list(child_slots(literal))
+        fields = list(fields.values()) if fields and len(slots) <= len(fields) else []
+        for place, slot in enumerate(slots):
             child = get_child(literal, *slot)
-            if position < len(members):
-                element = members[position]
+            if fields:
+                element = fields[place]
             if isinstance(child, A.ArrayLiteralNode):
                 self.elements(child, element)
                 continue
             set_child(literal, *slot, self.take(child, type_from_node(element)))
 
     def assignment(self, node):
+        if isinstance(node.value, A.ArrayLiteralNode):
+            self.elements(node.value, self.scope.node_type(node.target))
+            set_child(node, "target", None, self.visit(node.target))
+            return node
         target_type = self.scope.infer(node.target)
         value_type = self.scope.infer(node.value)
         if not _is_wide(target_type) and not _is_wide(value_type):
