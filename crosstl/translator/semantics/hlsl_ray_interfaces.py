@@ -31,8 +31,8 @@ CrossGL carries ray tracing stages in two spellings, the one each importer reads
   differ (``gl_PrimitiveID`` is an ``int``, ``PrimitiveIndex()`` a ``uint``); ray flag and hit kind constants become
   the DXR names of the same values.
 
-What has no DXR form, or no lowering yet, is refused with :class:`RayInterfaceUnsupportedError`: ``gl_CullMaskEXT`` and
-``gl_HitTriangleVertexPositionsEXT`` (shader model 6.9 has no function that reads them), a payload location no variable
+What has no DXR form, or no lowering yet, is refused with :class:`RayInterfaceUnsupportedError`: ``gl_CullMaskEXT``, a
+use of ``gl_HitTriangleVertexPositionsEXT`` that :mod:`.hlsl_triangle_corners` leaves, a payload location no variable
 declares, ``IgnoreHit``/``AcceptHitAndEndSearch`` outside the entry point of a stage with an ``inout`` parameter,
 and module-scope interface variables shared by several ray stages of one program.
 """

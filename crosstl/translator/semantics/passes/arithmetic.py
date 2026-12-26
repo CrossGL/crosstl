@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from ..annotate import Annotator
 from ..atomic_volatile_memory import drop_atomic_volatile
+from ..atomics_ahead import run_atomics_ahead
 from ..barriers_in_branches import share_barriers_in_branches
 from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
@@ -21,19 +22,20 @@ from ..double_literals import round_suffixed_double_literals, type_double_litera
 from ..double_narrowing import narrow_double_arithmetic
 from ..exits_before_barriers import keep_barriers_in_step
 from ..glsl_es_stage_arrays import flatten_stage_arrays
-from ..half import HALF_TARGETS, legalize_half_floats
+from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..lower import Lowerer
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
-from ..overloaded_functions import rename_half_overloads
+from ..overloaded_functions import rename_small_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
 from ..resource_shadows import rename_resource_shadows
 from ..rule_table import source_families
+from ..small_float_conversions import write_small_float_conversions
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
 from ..threadgroup_memory import place_threadgroup_memory
@@ -66,9 +68,10 @@ def run(program, report, entry_point=None) -> None:
     write_compound_conversions(program, report.source, report.target)
     promote_unsigned_operands(program, report.source, report.target)
     narrow_double_arithmetic(program, report.target)
+    if report.may_use_part("half", "f16", "float16"):
+        write_small_float_conversions(program, report.target)
+    rename_small_overloads(program, report.target)
     legalize_bfloat16(program, report.source, report.target)
-    if report.target in HALF_TARGETS:
-        rename_half_overloads(program, report.target)
     legalize_half_floats(program, report.source, report.target)
     if report.may_use_part(*MATRIX_TYPE_WORDS):
         round_half_matrices(program, report.target)
@@ -97,5 +100,7 @@ def run(program, report, entry_point=None) -> None:
     wrap_nested_arrays(program, report.target)
     if report.may_use_part("volatile"):
         drop_atomic_volatile(program, report.target)
+    if report.may_use_part("atomic"):
+        run_atomics_ahead(program, report.target)
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)
