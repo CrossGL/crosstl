@@ -372,6 +372,7 @@ class SlangFunctionPartsMixin:
                     hull_output_rewrite,
                     fragment_output_rewrite,
                     local_alias_declarations,
+                    not shader_type and ret_type != "void",
                 )
             finally:
                 self.leave_slang_precise_function(previous_precise_state)

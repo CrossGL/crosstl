@@ -32,6 +32,7 @@ import re
 from contextlib import contextmanager
 
 from .. import ast as A
+from .binding_constants import SPECIALIZATION_INDEX_ATTRIBUTES
 from .builtin_input_reads import stage_entries
 from .hub_types import call_name, is_pure_callee, iter_functions
 from .rewrite import child_slot_list, clone, get_child
@@ -365,7 +366,8 @@ def _uniform_global(variable):
         bool(_qualifiers(variable) & {"const", "uniform"})
         and not _qualifiers(variable) & _SHARED
         or any(
-            attribute.name == "constant_id" for attribute in variable.attributes or []
+            attribute.name in SPECIALIZATION_INDEX_ATTRIBUTES
+            for attribute in variable.attributes or []
         )
         or _uniform_memory(variable.var_type)
     )

@@ -16,8 +16,8 @@ it themselves. The generators below used to drop the marker and return arithmeti
   the pragma instead.
 - Arithmetic whose lowering lives in helpers that keep neither guarantee (matrices and ``half`` values) is refused.
 - WGSL lets an implementation reassociate operations and fuse them, and has no qualifier that forbids either (WGSL
-  section 15.7.5 "Reassociation and Fusion"). Mojo documents no control over floating-point contraction. These targets
-  refuse a program that evaluates precisely.
+  section 15.7.5 "Reassociation and Fusion"). Mojo documents no control over floating-point contraction
+  and refuses a program that evaluates precisely.
 - Rust shaders compile through rust-gpu, whose SPIR-V arithmetic carries no ``NoContraction`` decoration, so Vulkan
   assumes ``AllowContract`` and ``AllowReassoc`` for it. :mod:`.rust_precise_arithmetic` writes the operations of
   ``float`` and ``double`` scalars and vectors as decorated instructions; other arithmetic is refused.
@@ -48,7 +48,8 @@ __all__ = [
 PRECISE_EVALUATION_REFUSALS = {
     "wgsl": (
         "WGSL lets an implementation reassociate operations and fuse them, and has no qualifier that forbids "
-        "either (WGSL section 15.7.5 Reassociation and Fusion)"
+        "either (WGSL section 15.7.5 Reassociation and Fusion); the operations of float and half scalars and vectors "
+        "are kept apart by an integer operation, those of matrices and doubles, % and floating-point ++ and -- are not"
     ),
     "rust": (
         "Rust shaders compile through rust-gpu, whose SPIR-V arithmetic carries no NoContraction decoration, so "
