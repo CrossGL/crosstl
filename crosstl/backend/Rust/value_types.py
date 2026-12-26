@@ -707,10 +707,11 @@ class RustValueTypeMixin:
         element = self.indexed_element(expression)
         if element is not None:
             return self.infer_value_type(element)
-        builtin_return_type = self.infer_builtin_method_return_type(
-            method_name,
-            self.infer_value_type(member_access.object),
-            expression.args,
+        receiver_type = self.infer_value_type(member_access.object)
+        builtin_return_type = self.image_method_value_type(
+            receiver_type, method_name
+        ) or self.infer_builtin_method_return_type(
+            method_name, receiver_type, expression.args
         )
         if builtin_return_type is not None:
             return builtin_return_type

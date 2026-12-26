@@ -41,6 +41,7 @@ from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from ..codegen.hlsl_entry_arguments import (
     ENTRY_ARGUMENT_ANNOTATION,
+    GRAPHICS_ARGUMENT_ANNOTATION,
     rename_entry_arguments,
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
@@ -313,6 +314,8 @@ class PointerLowering:
         for declaration in declarations:
             buffer = storage_buffer(declaration, "var_type")
             declared = buffer or getattr(declaration, "var_type", None)
+            if getattr(declared, "name", None) == "ConstantBuffer":
+                declared = declared.generic_args[0]  # An argument that became global.
             known = storage.setdefault(declaration.name, declared)
             if known is not declared and not self.types.same(known, declared):
                 storage[declaration.name] = None
@@ -1390,6 +1393,8 @@ def _declare_globally(lowering, info, name):
             declaration = _global_resource(parameter)
             if _is_compute_entry(program, function):
                 declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
+            else:
+                declaration.add_annotation(GRAPHICS_ARGUMENT_ANNOTATION, True)
             declarations.append(declaration)
         function.parameters = [p for p in function.parameters if p not in resources]
     for declaration in declarations:

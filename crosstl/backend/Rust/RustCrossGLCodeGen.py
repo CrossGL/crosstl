@@ -8,6 +8,7 @@ from .buffer_layouts import RustBufferLayoutMixin
 from .calls import RustCallMixin
 from .closure_calls import inline_closure_calls
 from .closures import RustClosureMixin
+from .constant_functions import evaluate_constant_calls
 from .control_flow import RustControlFlowMixin
 from .core_constants import RustCoreConstantMixin
 from .core_functions import RustCoreFunctionMixin
@@ -437,6 +438,10 @@ class RustToCrossGLConverter(
         def parse(source):
             return RustParser(RustLexer(source).tokenize()).parse()
 
+        def parsed_expression(text):
+            return RustParser(RustLexer(text).tokenize()).parse_expression()
+
+        evaluate_constant_calls(ast, parsed_expression)
         add_image_aliases(ast, program_words(ast), parse)
         add_affine_types(ast, parse)
         provide_trait_items(ast)

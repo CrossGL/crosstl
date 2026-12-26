@@ -33,7 +33,7 @@ from .. import ast as A
 from ..refusals import VulkanRefusal
 from ..semantics.hub_types import call_name
 from ..semantics.scoped_walk import program_stages
-from .hlsl_entry_arguments import entry_argument_owners
+from .hlsl_entry_arguments import GRAPHICS_ARGUMENT_ANNOTATION, entry_argument_owners
 from .metal_argument_tables import (
     ENTRY_ARGUMENT_ANNOTATION,
     _fresh_name,
@@ -172,11 +172,42 @@ def _owned_declarations(ast, entries):
 def _shared_declarations(ast, entries):
     """``(node, entry names)`` for each declaration that several entries share."""
     names = [entry.name for _stage, entry in entries]
+    compute = {
+        entry.name
+        for stage, entry in entries
+        if getattr(stage, "stage", A.ShaderStage.COMPUTE) == A.ShaderStage.COMPUTE
+    }
+    graphics = frozenset(names) - compute
     for field in ("global_variables", "cbuffers"):
         for node in getattr(ast, field, None) or []:
+            get = getattr(node, "get_annotation", None)
+            if compute and callable(get) and get(GRAPHICS_ARGUMENT_ANNOTATION):
+                # A parameter of a vertex or fragment function, which every stage of the graphics pipeline may take.
+                yield node, graphics
+                continue
             owners = set(entry_argument_owners(node))
             if len(owners) > 1 and all(names.count(owner) == 1 for owner in owners):
                 yield node, frozenset(owners)
+
+
+def _stage_declarations(entries):
+    """``(node, entry names)`` for the bound declarations a graphics or compute stage of a mixed program makes itself."""
+    compute = {
+        entry.name
+        for stage, entry in entries
+        if getattr(stage, "stage", A.ShaderStage.COMPUTE) == A.ShaderStage.COMPUTE
+    }
+    graphics = frozenset(entry.name for _stage, entry in entries) - compute
+    if not compute or not graphics:
+        return
+    for stage, entry in entries:
+        scope = frozenset({entry.name}) if entry.name in compute else graphics
+        for node in getattr(stage, "local_variables", None) or []:
+            if "uniform" in {
+                str(qualifier).lower()
+                for qualifier in getattr(node, "qualifiers", None) or []
+            }:
+                yield node, scope
 
 
 def _program_names(ast):
@@ -199,7 +230,9 @@ def scope_spirv_entry_resources(ast):
     """Return ``ast``, or a copy whose entry-owned declarations carry the entries that take them."""
     entries = _entries(ast)
     if len(entries) < 2 or not (
-        _owned_declarations(ast, entries) or any(_shared_declarations(ast, entries))
+        _owned_declarations(ast, entries)
+        or any(_shared_declarations(ast, entries))
+        or any(_stage_declarations(entries))
     ):
         return ast
     ast = deepcopy(ast)
@@ -207,6 +240,8 @@ def scope_spirv_entry_resources(ast):
     stages = {entry.name: stage for stage, entry in entries}
     used_names = _program_names(ast)
     kept_by_name = {}
+    for node, scope in _stage_declarations(entries):
+        node.add_annotation(SPIRV_ENTRY_SCOPE_ANNOTATION, scope)
     for node, owners in _shared_declarations(ast, entries):
         node.add_annotation(SPIRV_ENTRY_SCOPE_ANNOTATION, owners)
         kept_by_name.setdefault(node.name, []).append((node, _shape(node)))

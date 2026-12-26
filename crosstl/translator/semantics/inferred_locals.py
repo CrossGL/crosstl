@@ -47,6 +47,15 @@ def _is_untyped(type_node) -> bool:
     )
 
 
+def _has_large_literal(value):
+    return any(
+        isinstance(node, A.LiteralNode)
+        and isinstance(node.value, int)
+        and node.value > 0x7FFFFFFF
+        for node in value.walk()
+    )
+
+
 class _InferredLocals(ScopedWalker):
     typed = 0
 
@@ -95,6 +104,10 @@ class _InferredLocals(ScopedWalker):
         if structure is not None:
             return structure
         inferred = self.scope.infer_certain(value)
+        if inferred is not None and inferred.lanes == 1 and inferred.kind in "iu":
+            # A literal above the range of ``int`` may still take the 32-bit type beside it (adaptive_literals.py).
+            if inferred.bits == 64 and not _has_large_literal(value):
+                return A.NamedType("int64" if inferred.kind == "i" else "uint64")
         name = _SCALAR_NAMES.get(inferred.scalar) if inferred is not None else None
         if name is None:
             return None

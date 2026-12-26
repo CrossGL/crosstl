@@ -16,7 +16,8 @@ be unsized (a runtime descriptor array); the inner extents are copied into the i
 
 An access that does not index every dimension (a sub-array passed to a function, ``atlas[i].length()``), a use of the
 whole array, and a parameter declared as an array of arrays of resources have no one-dimensional equivalent and are
-refused with :class:`DescriptorArrayUnsupportedError`. A ``NonUniformResourceIndex`` or ``nonuniformEXT`` index
+refused with :class:`DescriptorArrayUnsupportedError`. WebGL, whose GLSL ES 3.00 has arrays of one dimension only, gets
+the same form. A ``NonUniformResourceIndex`` or ``nonuniformEXT`` index
 keeps the qualifier on the whole linear index, since the descriptor it selects still varies across the invocations.
 """
 
@@ -32,7 +33,8 @@ from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = ["DescriptorArrayUnsupportedError", "flatten_descriptor_arrays"]
 
-TARGETS = frozenset({"vulkan", "spirv", "wgsl"})
+TARGETS = frozenset({"vulkan", "spirv", "wgsl", "webgl"})
+_RULES = {"webgl": "GLSL ES 3.00 section 4.1.9"}
 _NON_UNIFORM = frozenset({"NonUniformResourceIndex", "nonuniformEXT"})
 
 
@@ -44,7 +46,7 @@ class DescriptorArrayUnsupportedError(TranslationDiagnostic):
         self.missing_capabilities = (f"{target}.multidimensional-descriptor-array",)
         super().__init__(
             f"array of arrays of resources '{name}' {detail}: a {target} descriptor array has one dimension "
-            "(VUID-StandaloneSpirv-UniformConstant-04655), so only accesses that index every dimension can be "
+            f"({_RULES.get(target, 'VUID-StandaloneSpirv-UniformConstant-04655')}), so only accesses that index every dimension can be "
             "flattened",
             target=target,
             code=f"{CODE_PREFIX}{target}-multidimensional-descriptor-array-unsupported",

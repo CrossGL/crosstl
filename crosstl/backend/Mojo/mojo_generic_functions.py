@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["generic_types"]
+__all__ = ["generic_types", "parameters_of_result_type"]
 
 _PARAMETERIZED = re.compile(r"^(?:SIMD|Scalar)\[(?P<parameters>[\w\s,]+)\]$")
 _PARAMETER_NAME = re.compile(r"(?:^\[|,)\s*([A-Za-z_]\w*)\s*:")
@@ -43,6 +43,20 @@ def generic_types(function, taken) -> dict[str, str]:
             types.setdefault(text, names[-1])
         types[f"type_of({parameter.name})"] = types[text] if shared else names[-1]
     return types
+
+
+def parameters_of_result_type(function, taken) -> set[int]:
+    """The indices of the parameters whose generic type is also what ``function`` returns."""
+    result = getattr(function, "return_type", None)
+    types = generic_types(function, taken)
+    name = types.get(result.strip()) if isinstance(result, str) else None
+    if name is None:
+        return set()
+    return {
+        index
+        for index, parameter in enumerate(getattr(function, "params", None) or [])
+        if types.get(f"type_of({parameter.name})") == name
+    }
 
 
 def _fresh_name(taken):

@@ -4,11 +4,14 @@ import re
 
 from ..ast import (
     BlockNode,
+    ForNode,
     FunctionCallNode,
     IdentifierNode,
     IfNode,
+    LoopNode,
     ReturnNode,
     VariableNode,
+    WhileNode,
 )
 from ..refusals import WGSLRefusal
 from .wgsl_function_behaviors import end_is_reachable
@@ -79,7 +82,9 @@ class WGSLFunctionMixin:
             return False
         if not self.contains_generated_rust_match_flag(statements):
             # WGSL rejects a value-returning body whose end it cannot rule out, as after a loop that returns.
-            return end_is_reachable(statements)
+            # naga expects one after an endless loop too.
+            endless = isinstance(statements[-1], (ForNode, LoopNode, WhileNode))
+            return endless or end_is_reachable(statements)
         return not self.statement_definitely_returns(statements[-1])
 
     def block_statements(self, body_node):

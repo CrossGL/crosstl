@@ -16797,7 +16797,9 @@ def _metal_function_return_type(
     match = re.search(rf"\b{re.escape(function_name)}\s*$", before_params)
     if match is None:
         return None
-    return_type = _strip_metal_attribute_blocks(before_params[: match.start()])
+    # The first function of a namespace follows the brace that opens it: ``namespace lib { inline float2 mul(...)``.
+    declared = before_params[: match.start()].rpartition("{")[2]
+    return_type = _strip_metal_attribute_blocks(declared)
     return_type = _strip_metal_type_qualifiers(return_type)
     return return_type or None
 

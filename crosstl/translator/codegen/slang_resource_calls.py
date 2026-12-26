@@ -707,7 +707,7 @@ class SlangResourceCallsMixin:
             return None
         if result_info["component_type"] != "int":
             return None
-        if expected_info["component_type"] not in {"half", "float", "double"}:
+        if expected_info["component_type"] not in {"uint", "half", "float", "double"}:
             return None
         if result_info["size"] != expected_info["size"]:
             return None
