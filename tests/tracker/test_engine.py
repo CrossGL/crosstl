@@ -226,6 +226,7 @@ def test_copies_of_an_issue_are_closed_in_favour_of_the_oldest_open_one():
     # Missing measurements leave the whole source alone, including any duplicate reports.
     assert engine.plan([scan(owned=("b/",))], [copy, keep]) == ([], 0)
     (action,) = engine.plan([scan(found)], [copy, closed, keep])[0]
+    assert action.duplicate_of == (keep.number, keep.id)
     assert (action.kind, action.number, action.reason, action.comment) == (
         "close",
         3,

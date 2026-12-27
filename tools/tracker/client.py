@@ -37,6 +37,7 @@ def issue_from(item: dict) -> Issue:
         unclaimed=(
             (item.get("user") or {}).get("login") == "github-actions[bot]"
             and item.get("assignees") == []
+            and not item.get("assignee")
             and item.get("comments") == 0
             and not item.get("locked")
         ),
@@ -128,7 +129,12 @@ class GitHub(CoverageGitHub):
                 },
             )
             return created["number"], created["id"]
-        if action.comment:
+        duplicate = action.kind == "close" and action.reason == "duplicate"
+        if duplicate:
+            if not action.duplicate_of or not action.duplicate_of[1]:
+                raise ValueError("A duplicate needs the original issue ID")
+            fields["duplicate_issue_id"] = action.duplicate_of[1]
+        if action.comment and not duplicate:
             self._api(
                 "POST",
                 f"issues/{action.number}/comments",
@@ -145,6 +151,9 @@ class GitHub(CoverageGitHub):
                 fields["body"] = action.body
         if fields:
             self._api("PATCH", f"issues/{action.number}", fields)
+        # A failed duplicate close must leave the report eligible for another attempt.
+        if duplicate and action.comment:
+            self.comment(action.number, action.comment)
         if action.labels:
             self._api(
                 "POST",

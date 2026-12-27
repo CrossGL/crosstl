@@ -625,14 +625,24 @@ def test_group_leaves_people_and_other_failures_alone(matrix, changes):
     assert action.kind == "create"
 
 
-@pytest.mark.parametrize("claimed", [1, 2])
-def test_check_for_a_late_claim_before_migrating_each_shard(matrix, claimed):
+@pytest.mark.parametrize(
+    "claimed, changed, expected",
+    [
+        (1, {}, []),
+        (2, {}, ["edit"]),
+        (0, {"state": "closed"}, ["edit"]),
+        (0, {"body": "changed key"}, ["edit"]),
+        (0, {"id": 99}, ["edit"]),
+        (0, {}, ["edit", "close"]),
+    ],
+)
+def test_recheck_both_reports_before_migrating(matrix, claimed, changed, expected):
     a = "Native checks (linux, gemm-0)"
     b = "Native checks (windows, gemm-1)"
     scan = repeat(matrix, [job(a, step="Run"), job(b, step="Run")])
     (finding,) = scan.findings
     first, second = finding.previous
-    saved = {1: shard_report(1, first), 2: shard_report(2, second)}
+    saved = {1: shard_report(1, first, id=101), 2: shard_report(2, second)}
     written = []
 
     class Client:
@@ -640,14 +650,24 @@ def test_check_for_a_late_claim_before_migrating_each_shard(matrix, claimed):
             return [issue_from(item) for item in saved.values()]
 
         def issue(self, number):
-            return {**saved[number], "comments": int(number == claimed)}
+            return {
+                **saved[number],
+                "comments": int(number == claimed),
+                "parent_issue_url": "triaged",
+                "labels": saved[number]["labels"] + [{"name": "triaged"}],
+            }
 
         def apply(self, action):
             written.append(action.kind)
+            if action.kind == "edit":
+                saved[1].update(body=action.body, title=action.title)
+                saved[1].update(changed)
+            else:
+                assert action.duplicate_of == (1, 101)
             return action.number, action.number
 
     engine.reconcile([scan], Client(), apply=True)
-    assert written == ([] if claimed == 1 else ["edit"])
+    assert written == expected
 
 
 def test_grouped_issues_wait_for_each_job_to_execute_its_failed_step(matrix):

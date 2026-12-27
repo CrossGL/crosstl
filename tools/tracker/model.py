@@ -111,6 +111,8 @@ class Action:
     parent: str = ""
     # Recheck the individual issue before changing its key or closing it as a duplicate.
     original: Issue | None = None
+    # Number to read the representative by and database ID to send in the duplicate close.
+    duplicate_of: tuple[int, int] | None = None
 
     def describe(self) -> str:
         target = f"#{self.number}" if self.number else "new"

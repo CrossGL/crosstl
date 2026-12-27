@@ -13,6 +13,7 @@ from . import text
 from .client import GitHub, issue_from
 from .model import (
     INVITATIONS,
+    LABEL,
     LIMITATION,
     TRIAGE,
     Action,
@@ -137,20 +138,26 @@ def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str]:
     return frozenset().union(*(scan.pending(items) for scan in scans))
 
 
+def _untouched(issue: Issue, old: Finding | Issue) -> bool:
+    """A label or parent added by triage does not change who owns the report."""
+    return (
+        issue.state == "open"
+        and issue.unclaimed
+        and not issue.children
+        and LABEL in issue.labels
+        and LIMITATION not in issue.labels
+        and issue.key == old.key
+        and issue.title == old.title
+        and issue.body.strip() == old.body.strip()
+    )
+
+
 def _previous(finding: Finding, managed: dict[str, Issue]) -> list[Issue]:
     """Only combine untouched reports for jobs and steps this finding saw fail again."""
     matches = []
     for old in finding.previous:
         issue = managed.get(old.key)
-        if (
-            issue is not None
-            and issue.state == "open"
-            and issue.unclaimed
-            and not issue.children
-            and issue.title == old.title
-            and issue.body.strip() == old.body.strip()
-            and set(issue.labels) == set(old.labels)
-        ):
+        if issue is not None and _untouched(issue, old):
             matches.append(issue)
     return sorted(matches, key=lambda issue: issue.number)
 
@@ -175,6 +182,7 @@ def plan(
             issue.title,
             comment=f"Duplicate of #{managed[issue.key].number}.",
             reason="duplicate",
+            duplicate_of=(managed[issue.key].number, managed[issue.key].id),
         )
         for issue in copies
         if issue.key in wanted or any(scan.owns(issue.key) for scan in scans)
@@ -206,6 +214,7 @@ def plan(
                         comment=f"Duplicate of #{issue.number}.",
                         reason="duplicate",
                         original=old,
+                        duplicate_of=(issue.number, issue.id),
                     )
                     for old in previous
                 )
@@ -325,10 +334,23 @@ def reconcile(
     done = []
     blocked = set()
     for action in planned:
-        if apply and action.original is not None:
-            if action.key in blocked:
+        if action.key in blocked:
+            continue
+        if apply and action.duplicate_of:
+            number, identifier = action.duplicate_of
+            current = issue_from(github.issue(number))
+            if (
+                current.id != identifier
+                or current.state != "open"
+                or current.key != action.key
+            ):
+                log(f"{'skip':<9} #{number} is no longer the open representative")
                 continue
-            if issue_from(github.issue(action.number)) != action.original:
+        if apply and action.original is not None:
+            current = issue_from(github.issue(action.number))
+            if current.id != action.original.id or not _untouched(
+                current, action.original
+            ):
                 log(f"{'skip':<9} #{action.number} changed during planning")
                 if action.kind == "edit":
                     blocked.add(action.key)
