@@ -10,6 +10,7 @@ from ..refusals import (
 )
 from .array_utils import (
     format_c_style_array_declaration,
+    split_array_type_suffix,
 )
 from .image_access_contracts import (
     record_explicit_image_metadata,
@@ -36,6 +37,25 @@ from .metal_varyings import (
 from .stage_utils import (
     requests_early_fragment_tests,
 )
+
+
+def _fragment_word_output(semantic, mapped_type):
+    """Preserve the body-local declaration and export one uint for the Metal attribute."""
+    if semantic not in {"stencil", "sample_mask"}:
+        return {}
+    base, suffix = split_array_type_suffix(mapped_type)
+    base, suffix = base.strip(), suffix.replace(" ", "")
+    if base not in {"int", "uint"} or (
+        suffix and (semantic != "sample_mask" or suffix != "[1]")
+    ):
+        raise MetalRefusal(
+            f"Metal fragment output [[{semantic}]] requires one 32-bit integer word, got {mapped_type}"
+        )
+    return {
+        "field_type": "uint",
+        "mask_array": bool(suffix),
+        "unsigned_cast": base == "int",
+    }
 
 
 class MetalFunctionPartsMixin:
@@ -280,17 +300,22 @@ class MetalFunctionPartsMixin:
 
             semantic = self.semantic_from_node(p)
             if self.is_graphics_stage_output_parameter(p, shader_type):
-                stage_output_parameters.append(
-                    {
-                        "name": p.name,
-                        "raw_type": raw_param_type,
-                        "mapped_type": param_type,
-                        "semantic": semantic,
-                        "attribute": self.metal_stage_output_parameter_attribute(
-                            p, shader_type
-                        ),
-                    }
-                )
+                output = {
+                    "name": p.name,
+                    "raw_type": raw_param_type,
+                    "mapped_type": param_type,
+                    "semantic": semantic,
+                    "attribute": self.metal_stage_output_parameter_attribute(
+                        p, shader_type
+                    ),
+                }
+                if shader_type == "fragment":
+                    output.update(
+                        _fragment_word_output(
+                            self.canonical_metal_semantic(semantic), param_type
+                        )
+                    )
+                stage_output_parameters.append(output)
                 continue
             if self.is_metal_mesh_payload_parameter(shader_type, p):
                 self.current_metal_mesh_payload_parameter = p.name
