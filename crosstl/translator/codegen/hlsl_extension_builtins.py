@@ -58,7 +58,7 @@ __all__ = [
     "HLSL_NOPERSPECTIVE_BARYCENTRICS",
     "HLSL_SAMPLE_MASK_INPUT_TYPES",
     "hlsl_builtin_input_parameter",
-    "hlsl_stencil_output_parameter",
+    "hlsl_builtin_parameter",
     "hlsl_stage_builtin_read",
     "refuse_unmapped_hlsl_builtin",
 ]
@@ -266,7 +266,25 @@ def _sample_mask_input(codegen, parameter, param_type, name, emitted_param_names
     return declaration, f"{base_type} {local_name} = {word};"
 
 
-def hlsl_stencil_output_parameter(
+def hlsl_builtin_parameter(
+    codegen, parameter, param_type, semantic, stage, emitted_param_names
+):
+    """The entry declaration, local setup and optional writeback for a bridged built-in."""
+    output = _stencil_output_parameter(
+        codegen, parameter, param_type, stage, emitted_param_names
+    )
+    if output is not None:
+        return output
+    incoming = hlsl_builtin_input_parameter(
+        codegen, parameter, param_type, semantic, stage, emitted_param_names
+    )
+    if incoming is None:
+        return None
+    declaration, prologue = incoming
+    return declaration, prologue, None
+
+
+def _stencil_output_parameter(
     codegen, parameter, param_type, stage, emitted_param_names
 ):
     """Keep signed arithmetic in the body and export a uint stencil reference on each exit."""

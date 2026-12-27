@@ -239,9 +239,8 @@ from .hlsl_expression_type_scope import (
 )
 from .hlsl_extension_builtins import (
     HLSL_GLSL_SYSTEM_VALUES,
-    hlsl_builtin_input_parameter,
+    hlsl_builtin_parameter,
     hlsl_stage_builtin_read,
-    hlsl_stencil_output_parameter,
 )
 from .hlsl_function_body_scans import HlslFunctionBodyScans
 from .hlsl_glsl_block_registers import HlslGlslBlockRegisters
@@ -4554,16 +4553,7 @@ class HLSLCodeGen(
             semantic = self.semantic_from_node(p)
             if semantic is None:
                 semantic = default_vertex_parameter_semantics.get(id(p))
-            stencil_output = hlsl_stencil_output_parameter(
-                self, p, param_type, effective_shader_type, emitted_param_names
-            )
-            if stencil_output is not None:
-                declaration, prologue, epilogue = stencil_output
-                params.append(declaration)
-                parameter_prologue_statements.append(prologue)
-                parameter_epilogue_statements.append(epilogue)
-                continue
-            builtin_input = hlsl_builtin_input_parameter(
+            builtin = hlsl_builtin_parameter(
                 self,
                 p,
                 param_type,
@@ -4571,11 +4561,13 @@ class HLSLCodeGen(
                 effective_shader_type,
                 emitted_param_names,
             )
-            if builtin_input is not None:
-                declaration, prologue = builtin_input
+            if builtin is not None:
+                declaration, prologue, epilogue = builtin
                 if declaration is not None:
                     params.append(declaration)
                 parameter_prologue_statements.append(prologue)
+                if epilogue is not None:
+                    parameter_epilogue_statements.append(epilogue)
                 continue
             dispatch_thread_id_bridge = None
             if effective_shader_type == "compute":
