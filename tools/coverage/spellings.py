@@ -203,6 +203,9 @@ COUNTERPARTS = {
     "mojo": {
         "frexp": "float frexp(float, out int)",
         "modf": "float modf(float, out float)",
+        # The probe supplies addition, shuffle_xor and a full warp in both cases.
+        "warp.reduce": "float subgroupAdd(float)",
+        "warp.lane_group_reduce": "float subgroupAdd(float)",
         "Atomic.load": "int atomicLoad(inout int)",
         "Atomic.store": "void atomicStore(inout int, int)",
         "Atomic.max": "void atomicMax(inout int, int)",
