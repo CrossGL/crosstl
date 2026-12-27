@@ -52,6 +52,11 @@ from ..ast import (
     PrimitiveType,
     VariableNode,
 )
+from ..semantics.texture_operands import (
+    COMPARE_BIAS,
+    register_texture_operand_target,
+    split_compare_bias,
+)
 from .ast_walk import walk_ast_values
 from .rust_gpu_ray_queries import is_acceleration_structure_type
 
@@ -68,6 +73,8 @@ __all__ = [
     "rust_gpu_image_parameter_type",
     "rust_gpu_image_result_type",
 ]
+
+register_texture_operand_target(COMPARE_BIAS, "rust")
 
 # The CrossGL sampler types: separate sampler state, which rust-gpu binds as ``&Sampler``.
 SAMPLER_TYPE_NAMES = frozenset(
@@ -806,8 +813,8 @@ _SHADOW_METHODS = {
 def _packed_shadow_call(generator, name, image, shape, sampler, arguments):
     """``texture``, ``textureLod`` or ``textureGrad`` of a shadow sampler, whose coordinate carries the depth
     reference: the third component for 1D, 1D-array and 2D shadow samplers, the fourth for 2D-array and cube
-    ones, and a separate operand for a cube-map array (GLSL 4.60 section 8.9.2). spirv-std has no biased
-    depth-reference sample, so ``texture`` with a bias is refused."""
+    ones, and a separate operand for a cube-map array (GLSL 4.60 section 8.9.2). The shadow sample pass
+    writes biased comparisons as ``textureCompare`` before generation."""
     if shape.dim == "cube" and shape.arrayed:
         if len(arguments) < 2:
             return None
@@ -857,14 +864,21 @@ def _sample_call(generator, name, image, shape, sampler, arguments):
 
 
 def _compare_call(generator, name, image, shape, sampler, arguments):
-    """A depth comparison: the coordinate, the reference, then the level or the gradients."""
+    """A depth comparison with an optional bias, explicit level or gradients."""
     method, count = _COMPARE_METHODS[name]
-    if not shape.depth or len(arguments) != count:
+    if not shape.depth or not arguments:
+        return None
+    extra, bias = split_compare_bias(name, arguments[1:])
+    if len(extra) + 1 != count:
         return None
     if "Proj" in name and (shape.arrayed or shape.dim not in {"1D", "2D"}):
         return None
-    operands = ", ".join(generator.generate_expression(arg) for arg in arguments)
-    return f"{image}.{method}({sampler}, {operands})"
+    operands = [generator.generate_expression(arg) for arg in [arguments[0], *extra]]
+    if bias is not None:
+        method += "_with"
+        value = generator.generate_expression(bias)
+        operands.append(f"spirv_std::image::sample_with::bias({value})")
+    return f"{image}.{method}({sampler}, {', '.join(operands)})"
 
 
 def _projective_call(generator, name, image, shape, sampler, arguments):
@@ -1093,7 +1107,11 @@ _INSTRUCTIONS = {
     ),
     "textureLod": (None, ("OpImageSampleExplicitLod", True, None, "Lod")),
     "textureGrad": (None, None, ("OpImageSampleExplicitLod", True, None, "Grad")),
-    "textureCompare": (None, ("OpImageSampleDrefImplicitLod", True, 0, "")),
+    "textureCompare": (
+        None,
+        ("OpImageSampleDrefImplicitLod", True, 0, ""),
+        ("OpImageSampleDrefImplicitLod", True, 0, "Bias"),
+    ),
     "textureCompareLod": (None, None, ("OpImageSampleDrefExplicitLod", True, 0, "Lod")),
     "textureCompareGrad": (
         None,
@@ -1271,7 +1289,8 @@ _IMPORTS = (
     (re.compile(r"\bRuntimeArray<"), "use spirv_std::RuntimeArray;\n"),
     (
         re.compile(
-            r"\.(?:sample_depth_reference_with|sample_with_project_coordinate_with|fetch_with)\("
+            r"\.(?:sample_depth_reference(?:_with_project_coordinate)?_with|"
+            r"sample_with_project_coordinate_with|fetch_with)\("
         ),
         "use spirv_std::image::ImageWithMethods;\n",
     ),

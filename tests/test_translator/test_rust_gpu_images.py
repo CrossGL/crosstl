@@ -13,6 +13,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
+from crosstl.translator.codegen.texture_lod_clamp import TextureLodClampUnsupportedError
 
 from .test_codegen.test_rust_codegen import assert_generated_rust_smoke_compiles
 
@@ -271,6 +272,71 @@ def test_images_lower_to_spirv_std_bindings_and_methods(
     assert_generated_rust_smoke_compiles(
         _translate(source, tmp_path, format_output=True), tmp_path
     )
+
+
+def _comparison_fragment(texture, expression):
+    return f"""
+shader Probe {{
+    fragment {{
+        uniform {texture} tex;
+        vec4 main(vec4 p @ gl_FragCoord) @ gl_FragColor {{
+            return vec4({expression});
+        }}
+    }}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    "expression, method",
+    [
+        ("texture(tex, p.xyz, p.w)", "sample_depth_reference_with"),
+        (
+            "textureProj(tex, p, p.w)",
+            "sample_depth_reference_with_project_coordinate_with",
+        ),
+    ],
+)
+def test_biased_depth_comparisons_keep_the_reference_and_bias(
+    tmp_path, expression, method
+):
+    source = _comparison_fragment("sampler2DShadow", expression)
+    code = _translate(source, tmp_path)
+    assert "use spirv_std::image::ImageWithMethods;" in code
+    assert f"tex.{method}(*tex_sampler," in code
+    assert code.count("spirv_std::image::sample_with::bias(p.w)") == 1
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+def test_biased_array_comparison_uses_a_typed_spirv_bias_operand(tmp_path):
+    source = _comparison_fragment(
+        "sampler1DArrayShadow", "textureCompare(tex, p.xy, 0.25, 0.125)"
+    )
+    code = _translate(source, tmp_path)
+    assert "let __dref: f32 = 0.25;" in code
+    assert "let __bias: f32 = 0.125;" in code
+    assert "OpImageSampleDrefImplicitLod" in code
+    assert "%coordinate %dref Bias %bias" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "expression, error",
+    [
+        (
+            "textureCompareOffset(tex, p.xy, p.z, ivec2(0, 1), p.w)",
+            RustLoweringRefused,
+        ),
+        (
+            "textureCompareClamp(tex, p.xy, p.z, 1.0, p.w)",
+            TextureLodClampUnsupportedError,
+        ),
+    ],
+)
+def test_biased_comparisons_never_drop_an_offset_or_clamp(tmp_path, expression, error):
+    source = _comparison_fragment("sampler2DShadow", expression)
+    with pytest.raises(error):
+        _translate(source, tmp_path)
 
 
 def test_fragment_samples_keep_their_implicit_level_of_detail(tmp_path):
