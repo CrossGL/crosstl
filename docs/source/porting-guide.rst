@@ -205,7 +205,7 @@ assemble textual ``.spvasm`` artifacts with ``spirv-as -o`` pointed at the
 platform null device.
 
 Binding large texture arrays on Metal
-------------------------------------
+-------------------------------------
 
 Each element of a directly bound Metal array occupies a slot, starting at
 the emitted binding index. If the allocated range extends past the 16
