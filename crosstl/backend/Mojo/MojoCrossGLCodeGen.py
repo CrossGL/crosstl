@@ -61,6 +61,7 @@ from .pointer_kernels import (
     POINTER_KERNEL_BUILTINS,
     is_pointer_kernel,
     is_pointer_kernel_program,
+    packed_argument_fields,
     pointer_kernel_header,
     pointer_kernel_method_call,
     refuse_parametric_call,
@@ -272,6 +273,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         self.current_function_name = None
         # Whether every kernel the program launches is a pointer kernel (pointer_kernels.py).
         self.pointer_kernel_program = False
+        self.packed_argument_fields = {}
         self.force_typed_declarations = False
         # The CrossGL type parameters of the function being rendered, by the Mojo type text each stands for.
         self.generic_type_names = {}
@@ -458,6 +460,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         )
         self.scoped_value_names = []
         self.reset_value_types(ast)
+        self.packed_argument_fields = packed_argument_fields(self, ast)
         self.reset_library_calls(ast)
         global_value_names = [
             getattr(variable, "name", None)
@@ -1000,8 +1003,11 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
                 else ""
             )
             semantic_suffix = f" {semantic}" if semantic else ""
+            member_type = self.map_type(member.vtype)
+            if member.name in self.packed_argument_fields.get(name, ()):
+                member_type = f"@packed {member_type}"
             code += (
-                f"        {self.map_type(member.vtype)} "
+                f"        {member_type} "
                 f"{self.map_identifier_name(member.name)}{semantic_suffix};\n"
             )
         code += "    }\n\n"
