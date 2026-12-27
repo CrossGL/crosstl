@@ -280,3 +280,39 @@ def test_builtin_triangle_attributes_reach_spirv_as_a_hit_attribute(
     if model == "ClosestHitKHR":
         assert "BuiltIn RayTmaxKHR" in code
     _spirv_val(tmp_path, code)
+
+
+@pytest.mark.parametrize("language", ["hlsl", "slang"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "bool accepted = REPORT; outp[0] = accepted ? 1 : 0;",
+        "bool accepted = false; accepted = REPORT; outp[0] = accepted ? 1 : 0;",
+        "outp[0] = REPORT ? 1 : 0;",
+    ],
+)
+def test_report_hit_result_reaches_the_output(tmp_path, language, body):
+    path = tmp_path / f"report.{language}"
+    statement = body.replace("REPORT", "ReportHit(1.0, 0u, attributes)")
+    path.write_text(f"""
+        RWStructuredBuffer<int> outp;
+        [shader("intersection")]
+        void main() {{
+            BuiltInTriangleIntersectionAttributes attributes;
+            attributes.barycentrics = float2(0.25, 0.5);
+            {statement}
+        }}
+    """)
+    glsl = crosstl.translate(str(path), backend="opengl", format_output=False)
+    assert glsl.count("reportIntersectionEXT(") == 1
+    assert glsl.index("crossgl_hit_attributes = attributes;") < glsl.index(
+        "reportIntersectionEXT("
+    )
+    _glslang(tmp_path, glsl, "rint")
+
+    code = crosstl.translate(str(path), backend="vulkan", format_output=False)
+    attribute = re.search(r"(%\w+) = OpVariable %\w+ HitAttributeKHR", code).group(1)
+    assert code.count("OpReportIntersectionKHR") == 1
+    assert code.index(f"OpStore {attribute} ") < code.index("OpReportIntersectionKHR")
+    assert code.index("OpReportIntersectionKHR") < code.index("OpSelect ")
+    _spirv_val(tmp_path, code)

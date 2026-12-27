@@ -451,7 +451,20 @@ class _Lowering:
                 return self.trace_ray(call)
             if call.operation == "CallShader" and _is_dxr_call(call):
                 return self.call_shader(call)
-        if isinstance(node, (A.StatementNode, A.VariableNode)):
+        if isinstance(node, (A.BlockNode, A.CaseNode)):
+            # A new block around a declaration would hide its result from later uses. Insert
+            # the attribute stores alongside declarations and standalone assignments instead.
+            statements = []
+            for statement in node.statements:
+                if isinstance(statement, (A.VariableNode, A.AssignmentNode)):
+                    statements.extend(self.report_hits(statement))
+                statements.append(statement)
+            node.statements[:] = statements
+        elif isinstance(node, A.StatementNode) and not isinstance(
+            node, A.AssignmentNode
+        ):
+            # An assignment inside an expression statement cannot itself become a block.
+            # The enclosing statement carries its stores.
             stores = self.report_hits(node)
             if stores:
                 return A.BlockNode([*stores, node])

@@ -1,0 +1,1 @@
+- GLSL and SPIR-V output now keep the result of HLSL and Slang `ReportHit` calls in scope for later uses and allow the call in assignments.
