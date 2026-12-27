@@ -22,6 +22,7 @@ from crosstl.project.buffer_requirements import valid_minimum_binding_size
 from crosstl.project.directx_toolchain import (
     dxc_compiler_arguments_for_source,
     dxc_profile_for_source,
+    dxc_specialization_arguments,
 )
 from crosstl.project.native_module_cache import ValidatedModuleCache
 from crosstl.project.runtime_value_encoding import validate_value_encoding
@@ -1932,7 +1933,17 @@ class DirectXRuntimeParityAdapter(NativeRuntimeParityAdapter):
             )
         source = artifact_path.read_text(encoding="utf-8", errors="replace")
         profile = dxc_profile_for_source(_native_hlsl_profile(state), source)
-        compiler_arguments = dxc_compiler_arguments_for_source(source)
+        compiler_arguments = (
+            *dxc_compiler_arguments_for_source(source),
+            *dxc_specialization_arguments(
+                source,
+                {
+                    binding.constant.constant_id: binding.value
+                    for binding in state.plan.constant_bindings
+                    if binding.status == "bound"
+                },
+            ),
+        )
         output_path = temp_dir / f"{artifact_path.stem}.dxil"
         return (
             NativeRuntimeValidationCommand(

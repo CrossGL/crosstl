@@ -18,6 +18,7 @@ from crosstl.project import (
     build_runtime_package,
     translate_project,
 )
+from crosstl.project.directx_toolchain import dxc_specialization_arguments
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_metal_builtin_ownership import _compile
@@ -173,12 +174,25 @@ def test_conditional_resources_saved_intermediate_round_trip(tmp_path):
     _compile(generated, "metal", tmp_path)
 
 
-def test_conditional_resources_directx_requires_concrete_values(tmp_path):
-    report = _project(tmp_path, "directx")
-    assert report["summary"]["failedCount"] == 1
-    assert {item["code"] for item in report["diagnostics"]} == {
-        "project.translate.specialization-value-required"
-    }
+def test_conditional_resources_directx_leaves_values_to_the_host(tmp_path):
+    request, _expected, descriptor = _request(tmp_path, "directx", (True, False), True)
+    assert {
+        item["id"]: item["status"] for item in descriptor["specializationConstants"]
+    } == {2: "required", 6: "required"}
+    code = request.artifact_path.read_text()
+    values = dxc_specialization_arguments(code, {2: True, 6: False})
+    assert values == (
+        "-D",
+        "CROSSGL_SPECIALIZE_use_left=1",
+        "-D",
+        "CROSSGL_SPECIALIZE_use_right=0",
+    )
+    _compile(code, "directx", tmp_path, directx_compile_flags=values)
+    # A value the host leaves out keeps the #error that names it.
+    assert dxc_specialization_arguments(code, {6: False}) == (
+        "-D",
+        "CROSSGL_SPECIALIZE_use_right=0",
+    )
 
 
 @pytest.mark.parametrize(
@@ -230,14 +244,6 @@ def test_conditional_resources_execute(tmp_path, values, deferred):
     if os.environ.get(REQUIRE_ENV) != "1":
         pytest.skip(f"set {REQUIRE_ENV}=1 for required conditional resource execution")
     target = {"darwin": "metal", "win32": "directx", "linux": "opengl"}[sys.platform]
-    if deferred and target == "directx":
-        report = _project(tmp_path, target)
-        assert report["summary"]["failedCount"] == 1
-        assert all(
-            item["code"] == "project.translate.specialization-value-required"
-            for item in report["diagnostics"]
-        )
-        return
     request, expected, _ = _request(tmp_path, target, values, deferred)
     _execute(
         request,
