@@ -113,9 +113,12 @@ def test_conformance_needs_translated_results_even_if_a_reference_artifact_exist
 def test_a_bad_coverage_report_cannot_hide_a_fuzz_crash(tmp_path, capsys, data):
     coverage = tmp_path / "coverage.json"
     coverage.write_text(data)
-    (tmp_path / "summary.json").write_text(
-        json.dumps({"new": {"TypeError": "case.cl"}})
-    )
+    signature = "opencl|crash|TypeError|crosstl/backend/OpenCL/OpenCLParser.py:parse"
+    summary = {
+        "new": {signature: "case.cl"},
+        "importers": {"opencl": {"newSignatures": [signature]}},
+    }
+    (tmp_path / "summary.json").write_text(json.dumps(summary))
     args = [
         "file",
         "--coverage",
@@ -130,7 +133,7 @@ def test_a_bad_coverage_report_cannot_hide_a_fuzz_crash(tmp_path, capsys, data):
     assert cli.main([*args, "--allow-partial"]) == 0
     output = capsys.readouterr().out
     assert "::warning::Skipped coverage measurements" in output
-    assert "importer crashes: TypeError" in output
+    assert f"OpenCL C importer crashes: {signature}" in output
 
 
 @pytest.mark.skipif(
