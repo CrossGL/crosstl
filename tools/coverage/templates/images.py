@@ -269,15 +269,11 @@ def _cuda(texture: str, surface: str) -> dict:
 CUDA = _cuda("cudaTextureObject_t", "cudaSurfaceObject_t")
 HIP = _cuda("hipTextureObject_t", "hipSurfaceObject_t")
 
-_OPENCL_SAMPLER = (
-    "__constant sampler_t smp = CLK_NORMALIZED_COORDS_TRUE | CLK_ADDRESS_CLAMP_TO_EDGE | "
-    "CLK_FILTER_LINEAR;"
-)
 _OPENCL_HELPER = Template(
-    "outp[i] = lookup(tex, fin[i]) * 2.0f;",
-    f"{_OPENCL_SAMPLER}\n\nfloat lookup(__read_only image2d_t t, float x) {{\n"
-    "    return read_imagef(t, smp, (float2)(x, 0.5f)).x;\n}",
-    params="__read_only image2d_t tex",
+    "outp[i] = lookup(tex, smp, fin[i]) * 2.0f;",
+    "float lookup(__read_only image2d_t t, sampler_t s, float x) {\n"
+    "    return read_imagef(t, s, (float2)(x, 0.5f)).x;\n}",
+    params="__read_only image2d_t tex\nsampler_t smp",
 )
 OPENCL = {
     "texture-in-helper": _OPENCL_HELPER,

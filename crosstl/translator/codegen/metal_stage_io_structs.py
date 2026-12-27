@@ -404,8 +404,17 @@ class MetalStageIOStructMixin:
         arguments = getattr(expr, "arguments", None)
         if isinstance(arguments, list) and len(arguments) == 1:
             # `U(value)` of a generic function copies a value that already is a U (semantics/struct_copies.py).
-            if self.expression_result_type(arguments[0]) == constructor_name:
-                return self.generate_expression(arguments[0])
+            value = arguments[0]
+            value_type = self.type_name_string(self.expression_result_type(value))
+            if value_type == constructor_name:
+                return self.generate_expression(value)
+            # A scalar promotion supplies every member, including the zero imaginary
+            # component. Braces alone would narrow an integer real part to float.
+            converted = self.metal_registered_structure_conversion(
+                constructor_name, value, value_type
+            )
+            if converted is not None:
+                return converted
 
         fields = list(self.struct_member_types[constructor_name].items())
         rendered_args = render_metal_split_member_constructor_arguments(

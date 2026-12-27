@@ -53,6 +53,7 @@ from .wgsl_resource_arrays import (
 
 __all__ = [
     "ARRAY_LENGTH",
+    "INFERRED_TEXTURE_LENGTH",
     "NATIVE_INDEX",
     "NONUNIFORM_HELPER_PREFIX",
     "select_nonuniform_elements",
@@ -64,6 +65,8 @@ NONUNIFORM_HELPER_PREFIX = "cgl_nonuniform_"
 NATIVE_INDEX = "CROSSGL_NONUNIFORM_INDEX"
 # Stands for the length of the array that the loop reads.
 ARRAY_LENGTH = "CROSSGL_ARRAY_LENGTH"
+# An extent inferred for OpenGL's loop leaves Vulkan's descriptor array runtime-sized.
+INFERRED_TEXTURE_LENGTH = "cgl_opengl_inferred_texture_length"
 _TARGETS = frozenset({"opengl", "glsl", "gles"})
 _LOOP = "for (int candidate = 0; candidate < {size}; candidate++) {{\n{body}\n}}"
 
@@ -320,6 +323,7 @@ def select_nonuniform_elements(program, target) -> None:
     unsized, sizes, _unbounded = texture_array_sizes(program, target, marked)
     for name in marked & sizes.keys():
         unsized[name].size = sizes[name]
+        unsized[name].annotations[INFERRED_TEXTURE_LENGTH] = True
     calls = _Calls(program)
     calls.run_program()
     program.functions[0:0] = reversed(list(calls.added.values()))
