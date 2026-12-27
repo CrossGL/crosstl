@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 
 from ..common_ast import InitializerListNode, ReturnNode
-from ..matrix_component_writes import matrix_component_write
+from ..matrix_component_writes import matrix_component_write, matrix_step_assignment
 from .DirectxAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -1015,6 +1015,27 @@ class HLSLMatrixImportMixin:
             function_names=self.source_function_names,
             rows_are_columns=self.hlsl_matrix_rows_are_columns(),
         )
+
+    def matrix_step(self, node):
+        """The assignment that a ``++`` or ``--`` of a matrix row or several matrix elements stands for, or ``None``."""
+        return matrix_step_assignment(
+            self,
+            node,
+            shape_of=self.matrix_expression_shape,
+            rows_are_columns=self.hlsl_matrix_rows_are_columns(),
+        )
+
+    def matrix_step_expression(self, node, is_main):
+        """Lower ``++m[i]`` used in an expression like ``m[i] += 1``, or return ``None`` when ``node`` is no such step."""
+        assignment = self.matrix_step(node)
+        if assignment is None:
+            return None
+        if getattr(node, "is_postfix", False):
+            return self.refuse_import(
+                f"HLSL postfix {node.op} of a matrix row outside a statement of its own",
+                "",
+            )
+        return self.generate_expression(assignment, is_main)
 
     def matrix_assignment_expression(self, node, is_main):
         """Lower assignments HLSL spells through rows: ``m[i] = v``, ``m[i].xy = v``, ``m *= n``."""

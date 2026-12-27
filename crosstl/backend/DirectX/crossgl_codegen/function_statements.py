@@ -290,6 +290,8 @@ class FunctionStatementMixin:
             return self.generate_function_call_statement(stmt, indent, is_main)
         if isinstance(stmt, VariableNode):
             code += self.format_matrix_layout_attributes(stmt, indent)
+        if isinstance(stmt, UnaryOpNode):
+            stmt = self.matrix_step(stmt) or stmt
         code += "    " * indent
         if isinstance(stmt, VariableNode):
             array_suffix = self.format_array_suffixes(stmt, is_main)

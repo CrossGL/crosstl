@@ -31,7 +31,7 @@ from .common_ast import (
     VariableNode,
 )
 
-__all__ = ["identifier_names", "matrix_component_write"]
+__all__ = ["identifier_names", "matrix_component_write", "matrix_step_assignment"]
 
 _ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/", "%"})
 
@@ -100,6 +100,26 @@ def _written_elements(importer, target, shape_of):
     ):
         return None
     return target.object, None, elements
+
+
+def matrix_step_assignment(importer, node, *, shape_of, rows_are_columns=False):
+    """``m[i] += 1`` for ``++`` and ``m[i] -= 1`` for ``--`` of a matrix row or several elements, or ``None``.
+
+    The row is no CrossGL lvalue, so the step would change a copy of it.
+    """
+    operator = str(getattr(node.op, "value", node.op))
+    if operator not in {"++", "--"}:
+        return None
+    if importer.matrix_row_access(node.operand) is None:
+        written = _written_elements(importer, node.operand, shape_of)
+        if not written or len(written[2]) < 2:
+            return None
+        row = written[1]
+    else:
+        row = node.operand
+    if rows_are_columns and row is not None:
+        return None
+    return AssignmentNode(node.operand, 1, f"{operator[0]}=")
 
 
 def _converted(type_name, value):
