@@ -1,0 +1,1 @@
+Metal output now binds fixed and runtime arrays of GLSL uniform blocks and HLSL constant buffers through an argument buffer. Each descriptor points to its own read-only block with the source layout (#5881).

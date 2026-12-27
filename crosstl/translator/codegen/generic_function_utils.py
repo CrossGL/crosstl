@@ -1644,12 +1644,17 @@ def _function_call_result_type(generator, expr):
 
     operands = args[: operand_typed_arguments(func_name)]
     if operands:
-        return joined_type_name(
+        result = joined_type_name(
             [
                 generator.type_name_string(_safe_expression_result_type(generator, arg))
                 for arg in operands
             ]
         )
+        # The target library can promote an operand before applying the builtin.
+        builtin_result = getattr(generator, "generic_builtin_result_type", None)
+        if result and builtin_result is not None:
+            return builtin_result(func_name, result)
+        return result
     return None
 
 

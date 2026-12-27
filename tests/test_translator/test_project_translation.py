@@ -41476,27 +41476,33 @@ def test_metal_entry_scope_omits_unreachable_required_function_constant(
     assert runtime_artifact["hostInterface"]["specializationConstants"] == []
 
 
-def test_metal_directx_entry_scope_requires_reachable_function_constant(tmp_path):
-    _repo, missing_payload = _translate_entry_scoped_metal_specialization(
+def test_metal_directx_entry_scope_reads_reachable_function_constant(tmp_path):
+    repo, missing_payload = _translate_entry_scoped_metal_specialization(
         tmp_path,
         target="directx",
         entry_point="biased_float",
     )
 
-    assert missing_payload["summary"]["translatedCount"] == 0
-    assert missing_payload["summary"]["failedCount"] == 1
+    assert missing_payload["summary"]["translatedCount"] == 1
+    assert missing_payload["summary"]["failedCount"] == 0
     missing_artifact = missing_payload["artifacts"][0]
-    assert missing_artifact["status"] == "failed"
-    diagnostic = next(
-        diagnostic
-        for diagnostic in missing_payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.specialization-value-required"
-    )
-    assert diagnostic["details"] == {
-        "name": "use_bias",
-        "id": 20,
-        "sourceType": "bool",
+    assert missing_artifact["specializationMaterialization"] == {
+        "status": "deferred",
+        "mode": "deferred",
+        "targetSupportsDeferredSpecialization": True,
+        "constantCount": 1,
+        "requiredCount": 1,
+        "overriddenCount": 0,
+        "concreteCount": 0,
+        "source": "shared-crossgl-specialization",
     }
+    constant = missing_artifact["specializationConstants"][0]
+    assert (constant["name"], constant["id"]) == ("use_bias", 20)
+    assert constant["status"] == "required"
+    generated = (repo / missing_artifact["path"]).read_text(encoding="utf-8")
+    assert "static const bool use_bias = (bool)(CROSSGL_SPECIALIZE_use_bias);" in (
+        generated
+    )
 
     repo, configured_payload = _translate_entry_scoped_metal_specialization(
         tmp_path,
@@ -42237,16 +42243,6 @@ def test_project_function_constant_deferred_metadata_distinguishes_required(
             {"mode": "not-an-int"},
             "directx",
             "project.translate.specialization-value-type-incompatible",
-            2,
-        ),
-        (
-            """shader MissingRequired {
-                bool enabled @function_constant(20);
-                fragment { vec4 main() @ gl_FragColor { return vec4(1.0); } }
-            }""",
-            {},
-            "directx",
-            "project.translate.specialization-value-required",
             2,
         ),
     ],

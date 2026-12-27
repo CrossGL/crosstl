@@ -276,6 +276,46 @@ def test_metal_registered_complex_assignments_lower_implicit_conversions():
     assert "indices[2] = scratch[1];" in generated
 
 
+@pytest.mark.parametrize(
+    "scalar",
+    ["bool", "char", "uchar", "short", "ushort", "int", "uint", "long", "ulong"],
+)
+def test_metal_registered_complex_constructor_promotes_integer(tmp_path, scalar):
+    # Only specialization reveals that the destination is a complex value.
+    source = tmp_path / "promote.metal"
+    source.write_text(f"""#include <metal_stdlib>
+using namespace metal;
+struct complex_t_float {{
+    float real, imag;
+    template<typename T> complex_t_float(T v) thread : real(float(v)), imag(0) {{}}
+}};
+template<typename R, typename S> inline R convert(S arg) {{ return R(arg); }}
+kernel void store(device complex_t_float* result [[buffer(0)]], device {scalar}* src [[buffer(1)]],
+                  uint i [[thread_position_in_grid]]) {{
+    result[i] = convert<complex_t_float>(src[i]);
+}}
+""")
+    generated = crosstl.translate(str(source), backend="metal", format_output=False)
+    assert "return complex_t_float{float(arg), float(0)};" in generated
+
+
+def test_metal_registered_complex_constructor_converts_only_one_scalar_once():
+    shader = """
+    shader Complex {
+        struct complex_t_float { float real; float imag; }
+        complex_t_float make(uint index) { return complex_t_float(index++); }
+        complex_t_float copyValue(complex_t_float value) { return complex_t_float(value); }
+        complex_t_float makePair(float x, float y) { return complex_t_float(x, y); }
+    }
+    """
+    generated = MetalCodeGen().generate(crosstl.translator.parse(shader))
+    assert "return complex_t_float{float(index++), float(0)};" in generated
+    assert generated.count("index++") == 1
+    assert "return value;" in generated
+    assert "return complex_t_float{x, y};" in generated
+    compile_with_metal_if_available(generated)
+
+
 def test_metal_registered_complex_assignment_rejects_wrong_shape():
     shader = """
     shader MetalInvalidComplexAssignment {

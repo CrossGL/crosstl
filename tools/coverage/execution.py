@@ -112,6 +112,7 @@ WORDS = 16
 SPAN = 48
 _INPUT = re.compile(r"\b(fin|iin|uin)\b")
 _SPIRV_ENTRY = re.compile(r"^\s*OpEntryPoint\b", re.M)
+_IMAGE_1D = re.compile(r"\bOpTypeImage\s+%\S+\s+1D\b")
 _BINDING = re.compile(r"^\s*OpDecorate (%\S+) Binding (\d+)\s*$", re.M)
 # The input each scalar type of a SPIR-V storage buffer gets.
 _SCALAR_INPUTS = {
@@ -851,9 +852,15 @@ def _execute(
         group = THREADS if lanes.cooperative(result.feature) else 1
         for role, path, text in zip(("native", "translated"), paths, texts):
             identity = f"{index:05d}-{role}"
-            cases.append(
-                _case(identity, path, runs_as, data, constants, outputs, group)
-            )
+            case = _case(identity, path, runs_as, data, constants, outputs, group)
+            # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
+            if (
+                role == "translated"
+                and result.into == "wgsl"
+                and _IMAGE_1D.search(texts[0])
+            ):
+                case.row_texture_source = paths[0]
+            cases.append(case)
             environments[identity] = validators.spirv_environment(
                 [text] if via_spirv else []
             )

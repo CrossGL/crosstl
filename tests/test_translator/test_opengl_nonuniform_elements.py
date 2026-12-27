@@ -185,6 +185,15 @@ def test_an_array_without_a_length_is_read_to_its_end(tmp_path):
     assert "sampler2D textures[4];" in _translate(tmp_path, source)
 
 
+@pytest.mark.parametrize("size", ["4", ""])
+def test_only_a_declared_length_applies_to_vulkan(tmp_path, size):
+    source = GLSL.replace("SIZE", size).replace("VALUE", CASES["loop"])
+    code = _translate(tmp_path, source)
+    assert "sampler2D textures[4];" in code
+    assert ("sampler2D textures[];" in code) == (size == "")
+    _compile(tmp_path, code)
+
+
 def test_images_are_written_through_the_function(tmp_path):
     code = _translate(
         tmp_path,

@@ -19,7 +19,6 @@ from ..ast import (
 )
 from ..refusals import MetalRefusal
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
-from ..semantics.constant_buffers import lower_constant_buffer_resources
 from ..semantics.declared_types import declared_type_names
 from ..semantics.narrowing_constructors import select_narrowing_constructor_components
 from ..semantics.structured_buffer_counters import (
@@ -83,7 +82,10 @@ from .metal_stage_input_builtins import (
 from .metal_string_literals import read_only_character_pointers
 from .metal_tessellation_control import lower_metal_tessellation_control
 from .metal_typed_buffers import lower_metal_typed_buffers
-from .metal_unbounded_arrays import lower_unbounded_resource_arrays
+from .metal_unbounded_arrays import (
+    lower_metal_constant_buffers,
+    lower_unbounded_resource_arrays,
+)
 from .metal_union_abi import NATIVE_UNION_ABIS, verify_foreign_union_layout
 from .metal_vertex_input_builtins import refuse_unbound_metal_vertex_inputs
 from .pointer_reinterpret import (
@@ -394,7 +396,9 @@ class MetalProgramEntryMixin:
             refuse_written_foreign_types(
                 output, self.written_foreign_type_names, "Metal"
             )
-            refuse_written_foreign_calls(output, METAL_CALLABLE_FUNCTION_NAMES, "Metal")
+            refuse_written_foreign_calls(
+                output, METAL_CALLABLE_FUNCTION_NAMES, "Metal", refuse_reserved=True
+            )
             refuse_written_generic_pointers(output, self.refuse_lowering, "Metal")
         finally:
             self.written_foreign_type_names = None
@@ -415,13 +419,7 @@ class MetalProgramEntryMixin:
         target_stage = requested_stage_name(target_stage)
         ast = fold_workgroup_size_extents(ast, "Metal", self.refuse_lowering)
         ast = canonicalize_rasterizer_ordered_types(ast)
-        ast = lower_constant_buffer_resources(
-            ast,
-            lambda name: self.refuse_lowering(
-                f"array of constant buffers '{name}': Metal binds an array of buffers only through an "
-                "argument buffer"
-            ),
-        )
+        ast = lower_metal_constant_buffers(ast, self.refuse_lowering)
         ast = lower_byte_address_buffers(ast, self.refuse_lowering)
         ast = lower_metal_typed_buffers(ast, self.refuse_lowering)
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)

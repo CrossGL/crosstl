@@ -24,9 +24,11 @@ the existing diagnostics.
 
 :func:`resolve_instance_qualified_type_aliases` does the same while the owner is still written as an instance of its
 template, ``typename Max<float>::pair_t``. A call such as ``scan(op, x)`` of an ``x`` of that type has to see that it
-is a ``Pair<float, float>`` before it can choose the overload for pairs. Templates with specializations are left alone.
+is a ``Pair<float, float>`` before it can choose the overload for pairs. A template with a specialization for these
+arguments, or with a partial one, is left alone.
 
-:func:`resolve_member_type_names` does both, and writes the type that ``conditional_t<true, uint, T>`` selects.
+:func:`resolve_member_type_names` does both, reads the member types of explicit specializations, and writes the type
+that ``conditional_t<true, uint, T>`` selects.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from typing import Any
 
 from .alias_template_types import AliasTemplateTypes
 from .conditional_types import fold_concrete_conditional_types
+from .explicit_specialization_aliases import resolve_explicit_specialization_aliases
 
 _TYPENAME_QUALIFIED_RE = re.compile(
     r"(?<![A-Za-z0-9_:])typename\s+(?P<owner>(?:::)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)"
@@ -44,12 +47,14 @@ _TYPENAME_QUALIFIED_RE = re.compile(
 _TYPENAME_INSTANCE_RE = re.compile(
     r"(?<![A-Za-z0-9_:])typename\s+(?:::)?(?P<owner>[A-Za-z_]\w*)\s*<"
 )
+_EXPLICIT_RE = re.compile(r"\btemplate\s*<\s*>\s*\Z")
 _MEMBER_RE = re.compile(r"\s*::\s*(?P<member>[A-Za-z_]\w*)(?![\w<]|\s*::)")
 
 
 def resolve_member_type_names(preprocessor: Any, code: str) -> str:
     """``code`` with ``typename Owner::alias`` as the type it names, of a structure or an instance of a template."""
-    resolved = resolve_instance_qualified_type_aliases(preprocessor, code)
+    resolved = resolve_explicit_specialization_aliases(preprocessor, code)
+    resolved = resolve_instance_qualified_type_aliases(preprocessor, resolved)
     resolved = resolve_concrete_qualified_type_aliases(preprocessor, resolved)
     if resolved == code:
         return code
@@ -80,24 +85,37 @@ def resolve_instance_qualified_type_aliases(preprocessor: Any, code: str) -> str
         if (
             len(templates) != 1
             or preprocessor._containing_span(match.start(), ignored) is not None
-            or re.search(rf"\b(?:struct|class)\s+{match.group('owner')}\s*<", code)
         ):
             continue
         close = preprocessor._find_matching_angle(code, match.end() - 1)
         member = None if close is None else _MEMBER_RE.match(code, close + 1)
         if member is None:
             continue
+        arguments = preprocessor._split_top_level_commas(code[match.end() : close])
+        if _may_be_specialized(preprocessor, code, match.group("owner"), arguments):
+            continue
         target = _instance_alias_target(
-            preprocessor,
-            templates[0],
-            preprocessor._split_top_level_commas(code[match.end() : close]),
-            member.group("member"),
+            preprocessor, templates[0], arguments, member.group("member")
         )
         if target is not None:
             replacements.append((match.start(), member.end(), target))
     if not replacements:
         return code
     return preprocessor._apply_text_replacements(code, replacements)
+
+
+def _may_be_specialized(preprocessor, code, owner, arguments):
+    """Whether ``code`` has a specialization of ``owner`` for ``arguments``, or a partial one, which may match them."""
+    key = preprocessor._struct_specialization_comparison_key
+    for match in re.finditer(rf"\b(?:struct|class)\s+{owner}\s*<", code):
+        close = preprocessor._find_matching_angle(code, match.end() - 1)
+        declared = code[max(0, match.start() - 80) : match.start()]
+        if close is None or not _EXPLICIT_RE.search(declared):
+            return True
+        others = preprocessor._split_top_level_commas(code[match.end() : close])
+        if key(owner, others) == key(owner, arguments):
+            return True
+    return False
 
 
 def _instance_alias_target(preprocessor, template, arguments, member):
