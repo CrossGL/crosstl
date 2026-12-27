@@ -219,6 +219,15 @@ jobs:
             --backend glsl --backend gles --backend webgl --backend hlsl --backend spirv --backend wgsl \
             --backend slang --backend opencl --output coverage-linux.json
 
+      # These Slang probes receive a device address in a uniform buffer, beyond the ordinary two-buffer runner.
+      - name: Check Slang aligned device accesses on lavapipe
+        timeout-minutes: 3
+        env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
+          CROSSTL_COVERAGE_CHECK_SLANG_ADDRESSES: "1"
+          CROSSTL_CONFORMANCE_MESA: host
+        run: python -m pytest -q --tb=short tests/coverage/test_slang_device_addresses.py
+
       # The rows are compile-only. Separately run every OpenCL C device check on PoCL and retain the full direct
       # OpenCL C to HLSL check, including input features with no matching feature in the HLSL output row.
       - name: Check OpenCL C execution and HLSL compatibility

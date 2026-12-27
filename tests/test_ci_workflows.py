@@ -248,6 +248,23 @@ sys.exit({code})
     assert (result.returncode == 0) is success, result.stdout + result.stderr
 
 
+def test_linux_coverage_executes_slang_device_addresses_on_the_host():
+    steps = _workflows()["coverage.yml"]["jobs"]["linux"]["steps"]
+    check = next(
+        step
+        for step in steps
+        if "tests/coverage/test_slang_device_addresses.py" in step.get("run", "")
+    )
+    assert check["env"]["CROSSTL_COVERAGE_CHECK_SLANG_ADDRESSES"] == "1"
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    measure = next(step for step in steps if step.get("name") == "Measure coverage")
+    assert steps.index(check) > steps.index(measure)
+    assert (
+        check["env"]["CROSSTL_COVERAGE_CACHE"]
+        == measure["env"]["CROSSTL_COVERAGE_CACHE"]
+    )
+
+
 def test_coverage_merges_its_reports_in_the_result_job_outside_pushes():
     # Every job after the legs waits for a runner of its own, so pull requests and the merge queue, whose result
     # check gates a merge, merge the leg reports in the result job instead of a report job before it.
