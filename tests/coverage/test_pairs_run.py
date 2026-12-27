@@ -424,3 +424,20 @@ def test_the_cli_refuses_a_direction_with_pairs(tmp_path, capsys):
     )
     assert status == 2
     assert "no direction" in capsys.readouterr().err
+
+
+def test_pair_runtime_evidence_survives_the_stored_form():
+    mad, barrier, _ = _results()
+    reason = "on vulkan-lavapipe, its native probe did not run (invalid)\nexpected uint"
+    results = [
+        replace(mad, runtime="vulkan-lavapipe"),
+        replace(barrier, outcome="supported", detail="", unrun=reason),
+    ]
+    data = report.build(results, ["glsl"], [], execute=True, cells=[("hlsl", "glsl")])
+    (cell,) = report.loads(report.dumps(data))["pairs"]
+    skipped, ran = cell["features"]
+    assert cell["executed"] == 1
+    assert cell["executions"] == {"vulkan-lavapipe": 1}
+    assert ran["runtime"] == "vulkan-lavapipe" and "unrun" not in ran
+    assert skipped["unrun"] == [reason] and "runtime" not in skipped
+    assert cell["score"] == 100.0
