@@ -17,6 +17,7 @@ import copy
 
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import program_function_nodes
+from ..refusals import SlangRefusal
 from .hub_types import call_name
 from .rewrite import call, child_slots, get_child, set_child
 from .storage_blocks import _walk
@@ -187,12 +188,48 @@ def _place_glsl_mask(function, index, parameter, attribute):
         _place_in_local(function, index, parameter, attribute, reads, writes)
 
 
+def _place_slang_mask_word(function, parameter):
+    """Expose one uint on SV_Coverage and keep the original word array inside the entry."""
+    array = parameter.param_type
+    if not isinstance(array, A.ArrayType):
+        return
+    size = getattr(array.size, "value", array.size)
+    if str(size) != "1" or not _is_scalar(array.element_type):
+        raise SlangRefusal(
+            "Slang SV_Coverage requires a single 32-bit integer mask word"
+        )
+
+    local = parameter.name
+    (name,) = entry_local_names(function, local, "_word")
+    parameter.name = name
+    parameter.param_type = A.PrimitiveType("uint")
+    qualifiers = {str(q).lower() for q in parameter.qualifiers or []}
+    writes = bool(qualifiers & {"out", "inout"})
+    signed = _is_scalar(array.element_type, "int")
+
+    def word():
+        return A.ArrayAccessNode(
+            A.IdentifierNode(local), A.LiteralNode(0, A.PrimitiveType("int"))
+        )
+
+    leading = [A.VariableNode(local, array)]
+    if not writes or "inout" in qualifiers:
+        value = A.IdentifierNode(name)
+        start = A.AssignmentNode(word(), call("int", [value]) if signed else value, "=")
+        leading.append(A.ExpressionStatementNode(start))
+    if writes:
+        value = call("uint", [word()]) if signed else word()
+        store = A.AssignmentNode(A.IdentifierNode(name), value, "=")
+        write_at_returns(function.body, [A.ExpressionStatementNode(store)])
+    function.body.statements[:0] = leading
+
+
 def separate_inout_sample_masks(program, target) -> None:
     """Split the sample masks of ``program``'s fragment entry points for a ``target`` with two variables."""
     glsl = target in _GLSL_TARGETS
     if not glsl and target not in _TARGETS:
         return
-    names = _NAMES | _INPUT_NAMES if glsl else _NAMES
+    names = _NAMES | _INPUT_NAMES if glsl or target == "slang" else _NAMES
     functions = {f.name: f for f in program_function_nodes(program)}
     for stage in (getattr(program, "stages", None) or {}).values():
         function = getattr(stage, "entry_point", None)
@@ -209,5 +246,8 @@ def separate_inout_sample_masks(program, target) -> None:
             _hold_changing_results(function.body, parameter.name, function, functions)
             if glsl:
                 _place_glsl_mask(function, index, parameter, attribute)
-            elif "inout" in {str(q).lower() for q in parameter.qualifiers or []}:
+                continue
+            if target == "slang":
+                _place_slang_mask_word(function, parameter)
+            if "inout" in {str(q).lower() for q in parameter.qualifiers or []}:
                 _separate(function, index, parameter, attribute)
