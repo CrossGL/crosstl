@@ -68,6 +68,55 @@ LOWERINGS = [
         id="array-fetch-level",
     ),
     pytest.param(
+        "uniform sampler1D tex;",
+        "outp[i] = textureLodOffset(tex, 0.25, 0.0, -2).x;",
+        "",
+        [
+            "let __coordinate: f32 = 0.25;",
+            "%offset0 = OpConstant %i32 -2",
+            "%coordinate Lod|ConstOffset %lod %offset0",
+        ],
+        id="scalar-texel-offset",
+    ),
+    pytest.param(
+        "uniform sampler2D tex;",
+        "outp[i] = textureOffset(tex, vec2(0.5, 0.5), ivec2(1, 0)).x;",
+        "",
+        [
+            "let __lod: f32 = 0.0;",
+            "OpImageSampleExplicitLod",
+            "%coordinate Lod|ConstOffset %lod %offset",
+        ],
+        id="compute-implicit-texel-offset-at-base-level",
+    ),
+    pytest.param(
+        "uniform sampler2DArray tex;",
+        "outp[i] = textureGradOffset(tex, vec3(0.25, 0.5, 1.0), vec2(0.25, 0.0), vec2(0.0, 0.25), ivec2(-1, 2)).x;",
+        "",
+        [
+            "let __coordinate: Vec3 = Vec3::new(0.25, 0.5, 1.0);",
+            "let __dx: Vec2 = Vec2::new(0.25, 0.0);",
+            "%offset0 = OpConstant %i32 -1",
+            "%offset1 = OpConstant %i32 2",
+            "%offset = OpConstantComposite typeof*{offset_type} %offset0 %offset1",
+            "offset_type = in(reg) &IVec2::ZERO",
+            "%coordinate Grad|ConstOffset %dx %dy %offset",
+        ],
+        id="gradients-and-offset-omit-array-layer",
+    ),
+    pytest.param(
+        "uniform sampler3D tex; uniform sampler smp;",
+        "outp[i] = textureLodOffset(tex, smp, vec3(0.25, 0.5, 0.0), 1.0, ivec3(1 - 2)).x;",
+        "",
+        [
+            "let __sampler = *smp;",
+            "%offset2 = OpConstant %i32 -1",
+            "offset_type = in(reg) &IVec3::ZERO",
+            "%coordinate Lod|ConstOffset %lod %offset",
+        ],
+        id="explicit-sampler-splat-offset",
+    ),
+    pytest.param(
         "uniform sampler2D tex;",
         "outp[i] = textureLod(tex, vec2(0.5, 0.5), 0.0).x;",
         "",
@@ -378,15 +427,49 @@ shader Probe {
     )
 
 
+def test_fragment_offsets_preserve_implicit_level_and_optional_bias(tmp_path):
+    source = """
+shader Probe {
+    struct FragmentOutput { vec4 color; }
+    fragment {
+        uniform sampler2D tex;
+        FragmentOutput main() {
+            FragmentOutput result;
+            vec2 uv = vec2(0.5, 0.25);
+            vec4 a = textureOffset(tex, uv, ivec2(-1, 2));
+            vec4 b = textureOffset(tex, uv, ivec2(0, -2), 0.5);
+            result.color = a + b;
+            return result;
+        }
+    }
+}
+"""
+    flat = _flat(_translate(source, tmp_path))
+    assert flat.count("OpImageSampleImplicitLod") == 2
+    assert "%coordinate ConstOffset %offset" in flat
+    assert "let __bias: f32 = 0.5;" in flat
+    assert "%coordinate Bias|ConstOffset %bias %offset" in flat
+    assert_generated_rust_smoke_compiles(
+        _translate(source, tmp_path, format_output=True), tmp_path
+    )
+
+
 @pytest.mark.parametrize(
     "declarations, body, helpers, message",
     [
         pytest.param(
             "uniform sampler2D tex;",
-            "outp[i] = textureLodOffset(tex, vec2(0.5, 0.5), 0.0, ivec2(1, 0)).x;",
+            "outp[i] = textureLodOffset(tex, vec2(0.5, 0.5), 0.0, ivec2(int(i), 0)).x;",
             "",
             "'textureLodOffset' reads with a texel offset, and spirv-std's image operands have no Offset",
-            id="texel-offset",
+            id="dynamic-texel-offset",
+        ),
+        pytest.param(
+            "uniform sampler2DArray tex;",
+            "outp[i] = textureLodOffset(tex, vec3(0.5, 0.5, 0.0), 0.0, ivec3(1, 0, 1)).x;",
+            "",
+            "'textureLodOffset' reads with a texel offset",
+            id="offset-must-not-include-array-layer",
         ),
         pytest.param(
             "layout(r32f) uniform image2D a; layout(rgba32f) uniform image2D b;",

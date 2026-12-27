@@ -64,6 +64,12 @@ def _integer_kind(type_value) -> str | None:
     return _INTEGER_KINDS.get(str(name)) if name is not None else None
 
 
+def fold_signed_int(expression) -> int | None:
+    """Fold a signed integer expression without assuming any name is a constant in the caller's scope."""
+    folded = ScalarConstantFolder(lambda _: None, _integer_kind).fold(expression)
+    return folded.value if folded is not None and folded.kind == "int" else None
+
+
 def rust_integer_constants(ast) -> dict[str, ScalarConstant]:
     """The ``int``/``uint`` constant globals of ``ast`` whose initializers fold.
 
