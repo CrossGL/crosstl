@@ -131,6 +131,24 @@ To preview a downloaded run, put its `conformance-ci-*` artifacts in
 `python -m tools.tracker file --conformance measured/conformance --show conformance/`.
 Omit the directory to inspect the committed scores alone.
 
+The same run's `conformance-ci-determinism` artifact records each translation
+under three hash seeds. The inputs include repository examples, demos, test
+fixtures, conformance cases and fuzz seeds. The tracker groups unstable
+output, changing diagnostics and changes between success and failure by
+target. Repeated crashes share one report per exception and raising function.
+Stable typed refusals and deliberate parser rejections are expected. Two
+surviving seeds can reveal a difference after a worker fails. Closing an
+earlier report requires a result for every affected translation under the
+same seeds.
+
+To preview just those issues locally, run
+
+```bash
+mkdir -p measured/conformance
+python -m tests.conformance.determinism --seeds 0,1,4242 --backends all --report measured/conformance/determinism.json
+python -m tools.tracker file --conformance measured/conformance --show determinism/
+```
+
 If a source is missing or unreadable, CI warns and skips that source.
 An issue covering several inputs keeps earlier failures until a run measures
 them again. The remaining sources can still report new problems. The

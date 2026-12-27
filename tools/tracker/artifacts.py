@@ -17,18 +17,18 @@ from .client import GitHub
 class Source:
     name: str
     pattern: str
-    results: str
+    results: tuple[str, ...]
     events: tuple[str, ...] = ("schedule", "workflow_dispatch")
 
 
 SOURCES = (
-    Source("corpus", "corpus-*", "results.jsonl"),
-    Source("fuzz", "fuzz-findings", "summary.json"),
+    Source("corpus", "corpus-*", ("results.jsonl",)),
+    Source("fuzz", "fuzz-findings", ("summary.json",)),
     # Conformance runs all three platforms on pushes to main as well as overnight.
     Source(
         "conformance",
         "conformance-ci-*",
-        "translated/results.jsonl",
+        ("translated/results.jsonl", "determinism.json"),
         ("push", "schedule", "workflow_dispatch"),
     ),
 )
@@ -92,7 +92,9 @@ def newest(source: Source, github: GitHub, output: Path) -> None:
             if not github.download(run["id"], source.pattern, folder):
                 continue
             if not any(
-                p.is_file() and p.stat().st_size for p in folder.rglob(source.results)
+                p.is_file() and p.stat().st_size
+                for path in source.results
+                for p in folder.rglob(path)
             ):
                 continue
             _warn_missing_profiles(source, folder, run["id"])
@@ -101,7 +103,7 @@ def newest(source: Source, github: GitHub, output: Path) -> None:
             print(f"{workflow} run {run['id']} at {run['head_sha']}")
             return
     print(
-        f"::warning::No usable {source.results} found for {workflow}. Its issues are unchanged."
+        f"::warning::No usable {' or '.join(source.results)} found for {workflow}. Its issues are unchanged."
     )
 
 

@@ -1,5 +1,9 @@
+import json
 import subprocess
 import sys
+import threading
+
+import pytest
 
 from . import determinism
 from .determinism import (
@@ -79,3 +83,95 @@ def test_workers_return_one_result_per_input_and_backend():
             f"{path}\t{backend}" for path in inputs for backend in backends
         )
     assert differences(by_seed) == []
+
+
+def test_seed_directory_supplies_the_mojo_importer():
+    assert any(path.endswith(".mojo") for path in discover_inputs())
+
+
+def test_workers_receive_requests_concurrently_and_report_in_seed_order(
+    tmp_path, monkeypatch
+):
+    ready = threading.Barrier(4, timeout=10)
+
+    def translate(command, **kwargs):
+        request = json.loads(kwargs["input"])
+        assert kwargs["timeout"] == determinism.WORKER_TIMEOUT_SECONDS
+        ready.wait()
+        cell = request["inputs"][0] + "\t" + request["backends"][0]
+        return subprocess.CompletedProcess(
+            command, 0, json.dumps({cell: kwargs["env"]["PYTHONHASHSEED"]})
+        )
+
+    monkeypatch.setattr(subprocess, "run", translate)
+    report = tmp_path / "determinism.json"
+    found = results_by_seed(
+        ["a.cgl", "b.cgl"], ["cgl"], ["1", "0"], jobs=2, report=report
+    )
+    assert list(found) == ["1", "0"]
+    assert (
+        found == json.loads(report.read_text()) == {
+            seed: {"a.cgl\tcgl": seed, "b.cgl\tcgl": seed} for seed in DEFAULT_SEEDS
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [("timeout", "timed out"), ("exit", "exit 2"), ("missing", "incomplete")],
+)
+def test_failed_worker_still_fails_the_job_and_preserves_other_cells(
+    tmp_path, monkeypatch, failure, message
+):
+    def translate(command, **kwargs):
+        if kwargs["env"]["PYTHONHASHSEED"] == "1":
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            if failure == "exit":
+                return subprocess.CompletedProcess(command, 2, "", "the error")
+            return subprocess.CompletedProcess(command, 0, "{}")
+        return subprocess.CompletedProcess(
+            command, 0, json.dumps({"a.cgl\tcgl": "ok abc"})
+        )
+
+    monkeypatch.setattr(subprocess, "run", translate)
+    report = tmp_path / "determinism.json"
+    with pytest.raises(RuntimeError, match=f"seed 1 shard 0: .*{message}"):
+        results_by_seed(["a.cgl"], ["cgl"], DEFAULT_SEEDS, jobs=1, report=report)
+    assert json.loads(report.read_text()) == {"0": {"a.cgl\tcgl": "ok abc"}, "1": {}}
+
+
+def test_typed_diagnostics_and_crashes_are_distinct_even_with_the_same_message(
+    monkeypatch,
+):
+    import crosstl
+
+    error = IndexError("same text")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(crosstl, "translate", fail)
+    crash = translate_result("demo.cgl", "cgl")
+    assert " crash <external>" in crash
+    error.project_diagnostic_code = "project.translate.refused"
+    refusal = translate_result("demo.cgl", "cgl")
+    assert " refused project.translate.refused" in refusal
+    assert crash.split()[:3] == refusal.split()[:3]
+    (line,) = differences({"0": {"a.cgl\tcgl": crash}, "1": {"a.cgl\tcgl": refusal}})
+    assert "crash IndexError" in line
+    assert "refused IndexError project.translate.refused" in line
+
+
+def test_cli_reports_a_difference_even_when_the_report_is_written(
+    tmp_path, monkeypatch
+):
+    def shard(seed, inputs, backends, repository):
+        return {"a.cgl\tcgl": "ok " + seed * 64}
+
+    monkeypatch.setattr(determinism, "_run_shard", shard)
+    path = tmp_path / "determinism.json"
+    assert determinism.main(["--report", str(path), "--backends", "cgl", "a.cgl"]) == 1
+    assert len(differences(json.loads(path.read_text()))) == 1
+    with pytest.raises(SystemExit):
+        determinism.main(["--seeds", "1,1"])

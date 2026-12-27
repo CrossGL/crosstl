@@ -16,7 +16,7 @@ from tools.coverage.github import GitHubError
 from . import engine, organise, roadmap, triage
 from .client import GitHub
 from .model import Scan
-from .sources import conformance, corpus, coverage, fuzz, runs
+from .sources import conformance, corpus, coverage, determinism, fuzz, runs
 
 
 @contextmanager
@@ -35,6 +35,7 @@ def _read(name: str, allow_partial: bool):
 
 def _conformance(args: argparse.Namespace) -> list[Scan]:
     boards, records, commit = {}, {}, ""
+    checks = []
     for board in sorted(conformance.SCOREBOARDS.glob("ci-*.json")):
         with _read(board.name, args.allow_partial):
             boards.update(conformance.read([board]))
@@ -47,6 +48,12 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                 raise ValueError(f"Expected a conformance artifact folder: {folder}")
             if (folder / "commit.txt").is_file():
                 commit = (folder / "commit.txt").read_text(encoding="utf-8").strip()
+            with _read("determinism", args.allow_partial):
+                reports = list(folder.rglob("determinism.json"))
+                if len(reports) > 1:
+                    raise ValueError("Expected one determinism report per run")
+                if reports:
+                    checks = determinism.scan(reports[0], args.repository, commit)
             for path in sorted(folder.rglob("results.jsonl")):
                 if path.parent.name not in ("translated", "reference"):
                     continue
@@ -55,7 +62,11 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                     if records.keys() & batch.keys():
                         raise ValueError("Results from different runs overlap")
                     records.update(batch)
-    return conformance.scan(boards, args.repository, records=records, commit=commit)
+    with _read("conformance results", args.allow_partial):
+        checks += conformance.scan(
+            boards, args.repository, records=records, commit=commit
+        )
+    return checks
 
 
 def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
