@@ -206,6 +206,53 @@ def test_helper_function_takes_the_argument_buffer(tmp_path):
     _assert_argument_buffer(tmp_path, metal)
 
 
+def test_slot_type_avoids_resource_and_helper_parameter_names(tmp_path):
+    source = _compute(
+        """
+        uniform sampler2D tex_slot;
+        uniform sampler2D tex[];
+        float lookup(int tex_slot2) {
+            return textureLod(tex[tex_slot2], vec2(0.5), 0.0).x;
+        }
+        """,
+        "outp[i] = lookup(k) + textureLod(tex_slot, vec2(0.5), 0.0).x;",
+    )
+    metal = _translate(tmp_path, source)
+    flat = _flat(metal)
+    assert "struct tex_slot3 {" in flat
+    assert "float lookup(int tex_slot2, const device tex_slot3 *tex)" in flat
+    assert "texture2d<float> tex_slot [[texture(" in flat
+    assert "const device tex_slot3 *tex [[buffer(" in flat
+    _assert_argument_buffer(tmp_path, metal)
+
+
+def test_slot_type_avoids_the_constant_buffer_parameter(tmp_path):
+    metal = _translate(
+        tmp_path,
+        _compute(
+            "cbuffer Tex_slot @binding(3) { float gain; }; uniform sampler2D tex[];",
+            "outp[i] = gain * textureLod(tex[k], vec2(0.5), 0.0).x;",
+        ),
+    )
+    assert "constant Tex_slot& tex_slot [[buffer(3)]]" in _flat(metal)
+    assert "const device tex_slot2 *tex [[buffer(" in _flat(metal)
+    _assert_argument_buffer(tmp_path, metal)
+
+
+def test_slot_type_avoids_a_helper_function_name(tmp_path):
+    source = _compute(
+        """
+        uniform sampler2D tex[];
+        float tex_slot(int index) { return textureLod(tex[index], vec2(0.5), 0.0).x; }
+        """,
+        "outp[i] = tex_slot(k);",
+    )
+    metal = _translate(tmp_path, source)
+    assert "struct tex_slot2 {" in _flat(metal)
+    assert "tex_slot(k, tex)" in metal
+    _assert_argument_buffer(tmp_path, metal)
+
+
 def test_fragment_stage_array(tmp_path):
     source = textwrap.dedent("""
         shader S {
