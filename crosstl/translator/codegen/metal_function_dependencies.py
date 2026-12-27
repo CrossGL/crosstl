@@ -181,29 +181,36 @@ class MetalFunctionDependencyMixin:
                 f"{names}"
             )
 
-    def collect_function_cbuffer_dependencies(self, functions):
-        direct_dependencies = {}
-        function_calls = {}
-        for func in functions:
-            func_name = getattr(func, "name", None)
-            if not func_name:
-                continue
-            direct_dependencies[func_name] = self.direct_cbuffer_dependencies(func)
-            function_calls[func_name] = self.called_user_function_names(func)
+    def _collect_function_dependencies(self, functions, direct):
+        """Collect the resources Metal appends to each helper and passes through its callers.
 
-        dependencies = {name: set(deps) for name, deps in direct_dependencies.items()}
-        changed = True
-        while changed:
-            changed = False
-            for func_name, calls in function_calls.items():
-                before = set(dependencies.get(func_name, set()))
-                for called_name in calls:
-                    dependencies.setdefault(func_name, set()).update(
-                        dependencies.get(called_name, set())
-                    )
-                if dependencies.get(func_name, set()) != before:
-                    changed = True
+        Calls and declarations use the function name to look up the extra arguments. Every overload
+        needs the same list, including the resources its siblings reach through other helpers.
+        """
+        dependencies, callers = {}, {}
+        for func in functions:
+            name = getattr(func, "name", None)
+            if not name:
+                continue
+            dependencies.setdefault(name, set()).update(direct(func))
+            for callee in self.called_user_function_names(func):
+                callers.setdefault(callee, set()).add(name)
+
+        waiting = {name for name, resources in dependencies.items() if resources}
+        while waiting:
+            name = waiting.pop()
+            for caller in callers.get(name, ()):
+                inherited = dependencies[caller]
+                before = len(inherited)
+                inherited.update(dependencies[name])
+                if len(inherited) != before:
+                    waiting.add(caller)
         return dependencies
+
+    def collect_function_cbuffer_dependencies(self, functions):
+        return self._collect_function_dependencies(
+            functions, self.direct_cbuffer_dependencies
+        )
 
     def direct_cbuffer_dependencies(self, func):
         local_names = {
@@ -455,30 +462,9 @@ class MetalFunctionDependencyMixin:
         ]
 
     def collect_function_global_resource_dependencies(self, functions):
-        direct_dependencies = {}
-        function_calls = {}
-        for func in functions:
-            func_name = getattr(func, "name", None)
-            if not func_name:
-                continue
-            direct_dependencies[func_name] = self.direct_global_resource_dependencies(
-                func
-            )
-            function_calls[func_name] = self.called_user_function_names(func)
-
-        dependencies = {name: set(deps) for name, deps in direct_dependencies.items()}
-        changed = True
-        while changed:
-            changed = False
-            for func_name, calls in function_calls.items():
-                before = set(dependencies.get(func_name, set()))
-                for called_name in calls:
-                    dependencies.setdefault(func_name, set()).update(
-                        dependencies.get(called_name, set())
-                    )
-                if dependencies.get(func_name, set()) != before:
-                    changed = True
-        return dependencies
+        return self._collect_function_dependencies(
+            functions, self.direct_global_resource_dependencies
+        )
 
     def direct_global_resource_dependencies(self, func):
         local_names = {
