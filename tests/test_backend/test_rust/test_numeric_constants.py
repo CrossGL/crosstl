@@ -149,12 +149,43 @@ HIDDEN = {
         "let mut r = 0.0;\nif x > 1.0 { const PI: f32 = 3.0; r = PI; }\nr += PI;",
         3.0 + PI,
     ),
+    "above its declaration": (
+        "use core::f32::consts::PI;",
+        "let r = PI;\nconst PI: f32 = 3.0;",
+        3.0,
+    ),
+    "above its declaration in the value of a block": (
+        "use core::f32::consts::PI;",
+        "let r = { let z = PI; const PI: f32 = 3.0; z };",
+        3.0,
+    ),
+    "above its declaration, then after the block": (
+        "use core::f32::consts::PI;",
+        "let mut r = 0.0;\nif x > 1.0 { r = PI; const PI: f32 = 3.0; }\nr += PI;",
+        3.0 + PI,
+    ),
+    "in the value of a constant above it": (
+        "use core::f32::consts::PI;",
+        "let r = NEXT;\nconst NEXT: f32 = PI + 1.0;\nconst PI: f32 = 3.0;",
+        4.0,
+    ),
+    "static": (
+        "use core::f32::consts::PI;",
+        "let r = PI;\nstatic PI: f32 = 3.0;",
+        3.0,
+    ),
 }
 
 
 @pytest.mark.parametrize("items, body, value", HIDDEN.values(), ids=HIDDEN)
 def test_a_constant_of_the_program_hides_an_imported_one(tmp_path, items, body, value):
     assert run(tmp_path, items, body) == pytest.approx(value, rel=1e-7)
+
+
+def test_an_array_length_above_its_declaration(tmp_path):
+    items = "const fn twice(n: usize) -> usize { n * 2 }"
+    body = "let a = [x; N];\nlet r = a[N - 1] + N as f32;\nconst N: usize = twice(M);\nconst M: usize = 2;"
+    assert run(tmp_path, items, body) == 7.0
 
 
 def test_the_module_does_not_hide_one_of_the_program(tmp_path):

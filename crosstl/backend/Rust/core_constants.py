@@ -166,3 +166,8 @@ class RustCoreConstantMixin:
         if any(value in scope for scope in self.name_alias_scopes):
             return None
         return _constant(path)
+
+    def hide_imported_constant(self, name):
+        """Read ``name`` as the constant of the program that the current block declares."""
+        if self.local_aliasing_enabled():
+            self.current_name_alias_scope()[name] = name

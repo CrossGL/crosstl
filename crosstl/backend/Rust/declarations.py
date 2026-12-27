@@ -580,9 +580,7 @@ class RustDeclarationMixin:
         declarator = self.format_typed_declarator(node.vtype, node.name)
         self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
-        if self.local_aliasing_enabled():
-            # To the end of its block it hides an imported constant with its name.
-            self.current_name_alias_scope()[node.name] = node.name
+        self.hide_imported_constant(node.name)
         return f"{indent_str}const {declarator} = {value};\n"
 
     def generate_static_statement(self, node, indent):
@@ -591,6 +589,7 @@ class RustDeclarationMixin:
         declarator = self.format_typed_declarator(node.vtype, node.name)
         self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
+        self.hide_imported_constant(node.name)
         return f"{indent_str}static {mutability}{declarator} = {value};\n"
 
     def generate_let_statement(self, stmt, indent, loop_contexts=None):
