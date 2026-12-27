@@ -311,6 +311,25 @@ def signature(
     return Signature(result_type, tuple(params)), spelling, ""
 
 
+def _default_waitcnt_barrier(definition: Definition | None) -> bool:
+    # MAX 26.7.0, max/mojo/max/gpu/sync/sync.mojo:331-344, 405-431.
+    # _WaitCountArg sets VM, EXP and LGKM to their maxima (63, 7, 15).
+    # S_WAITCNT 0xCF7F therefore waits for no outstanding count to drop
+    # (CDNA3 ISA, section 12.5). The following S_BARRIER still synchronizes
+    # the workgroup. Check the defaults themselves: a changed default also
+    # changes a call that passes no arguments.
+    if definition is None:
+        return False
+    parameters, arguments, result, _ = definition
+    if arguments.strip() or result:
+        return False
+    return compile_parameters(parameters) == [
+        ("vmcnt", "UInt32", False, "_WaitCountArg.MAX_VM_CNT"),
+        ("expcnt", "UInt32", False, "_WaitCountArg.MAX_EXP_CNT"),
+        ("lgkmcnt", "UInt32", False, "_WaitCountArg.MAX_LGKM_CNT"),
+    ]
+
+
 def parse(
     math_init: str,
     math: str,
@@ -408,7 +427,13 @@ def parse(
                 # An expression spelling takes the counterpart's arguments in place of Mojo's.
                 if not spellings.is_expression(crossgl):
                     crossgl = called
-            if name in UNSPELLED:
+            if group == "sync" and name == "s_waitcnt_barrier":
+                if not spelling and _default_waitcnt_barrier(defined.get(exported)):
+                    crossgl = "workgroupExecutionBarrier"
+                else:
+                    crossgl = ""
+                    note = note or "CrossGL cannot express these AMD wait counts"
+            elif name in UNSPELLED:
                 crossgl, note = "", UNSPELLED[name]
             elif crossgl == name and "." in name:
                 # A module-qualified name is no CrossGL spelling.
