@@ -98,7 +98,7 @@ Push a commit without the marker instead. When the branch is behind `main`,
 | `corpus.yml` | The pinned third-party corpus in `tests/conformance/corpus` |
 | `fuzz.yml` | Weekly crash fuzzing of every importer |
 | `demo.yml`, `native-host-loader.yml`, `deferred-native-compilation.yml` | The open-source porting demo and the native host contracts, for changes to their paths |
-| `docs.yml` | The Sphinx documentation build, which fails on any warning |
+| `docs.yml` | Sphinx builds the docs and language pages with warnings treated as errors. Only a push or manual run at the current tip of CrossGL/crosstl main can publish the HTML to GitHub Pages. |
 | `release.yml` | Distribution builds for packaging changes, and publishing from a release tag (see [RELEASING.md](RELEASING.md)) |
 | `issue-tracker.yml` | Daily: files, updates and closes the issues for what the other workflows measured, and puts open issues in the milestones and epics of `.github/roadmap.yml` (`tools/tracker`); a pull request that changes the tracker prints the changes instead |
 | `issue-triage.yml` | Labels a new issue with the languages chosen in its form, and assigns an issue to whoever comments `/take` on it or asks for it in their own words |
