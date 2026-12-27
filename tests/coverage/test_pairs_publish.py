@@ -363,9 +363,11 @@ def test_linux_checks_opencl_readback_and_dxc_beyond_the_scored_matrix():
     assert "if" not in check
     assert check["env"]["CROSSTL_COVERAGE_CLANG"] == "clang-18"
     assert check["env"]["CROSSTL_COVERAGE_CHECK_OPENCL"] == "1"
-    assert "test_opencl_readback.py" in check["run"]
-    assert "test_opencl_hlsl.py" in check["run"]
-    assert 'grep -q "2 passed"' in check["run"]
+    pattern = "tests/coverage/test_opencl*.py"
+    assert pattern in check["run"]
+    selected = {path.name for path in REPO.glob(pattern)}
+    assert {"test_opencl_readback.py", "test_opencl_hlsl.py"} <= selected
+    assert "[0-9]+ skipped" in check["run"]
 
 
 @pytest.mark.parametrize("leg", ["linux", "compute"])
