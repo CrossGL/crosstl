@@ -62,6 +62,19 @@ def test_samplers(tmp_path):
     assert "tex[i].texture.sample(samplers[i].sampler_state, float2(0.5))" in metal
 
 
+def test_a_bound_texture_cannot_hide_the_sampler_slot_type(tmp_path):
+    metal = _translate(
+        tmp_path,
+        _shader(
+            "texture2D states_slot; sampler states[];",
+            "return texture(states_slot, states[i], vec2(0.5));",
+        ),
+    )
+    assert "struct states_slot2 { sampler sampler_state; };" in metal
+    assert "texture2d<float> states_slot [[texture(" in metal
+    assert "const device states_slot2* states [[buffer(" in metal
+
+
 def test_read_only_buffers(tmp_path):
     metal = _translate(
         tmp_path,

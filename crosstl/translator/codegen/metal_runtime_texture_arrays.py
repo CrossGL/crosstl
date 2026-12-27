@@ -305,12 +305,30 @@ def slot_name(name, taken):
 
 
 def taken_type_names(program):
+    """Names visible in a Metal signature, where an earlier parameter can hide a slot type."""
     taken = set()
-    holders = [program, *program_stages(program)]
-    for holder in holders:
-        for field in ("structs", "local_structs"):
-            for struct in getattr(holder, field, None) or []:
-                taken.add(getattr(struct, "name", None))
+    for holder in [program, *program_stages(program)]:
+        for field in (
+            "structs",
+            "local_structs",
+            "enums",
+            "constants",
+            "global_variables",
+            "local_variables",
+        ):
+            for declaration in getattr(holder, field, None) or []:
+                taken.add(getattr(declaration, "name", None))
+        for field in ("cbuffers", "local_cbuffers"):
+            for block in getattr(holder, field, None) or []:
+                name = getattr(block, "name", None)
+                if name:
+                    taken.add(name)
+                    # A constant block also contributes a parameter named with a lowercase initial.
+                    taken.add(name[0].lower() + name[1:])
+    for function in program_functions(program):
+        taken.add(getattr(function, "name", None))
+        for parameter in getattr(function, "parameters", None) or []:
+            taken.add(getattr(parameter, "name", None))
     return taken
 
 
