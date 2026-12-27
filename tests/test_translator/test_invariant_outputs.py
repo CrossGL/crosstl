@@ -9,6 +9,7 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.metal_codegen import UnsupportedMetalFeatureError
+from crosstl.translator.codegen.wgsl_entry_outputs import EntryOutputLoweringError
 
 MEMBER = """shader Probe {
     struct VertexInput {
@@ -91,6 +92,37 @@ def test_metal_marks_the_position_invariant(tmp_path, form, order):
     assert "[[position]] [[invariant]]" in code
     assert "user(" not in code
     assert "__crossgl_position" not in code
+
+
+POSITION_PARAMETER = """shader Probe {
+    vertex {
+        void main(vec4 position @location(0), out vec4 result ATTRS) {
+            result = position * 2.0;
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_wgsl_moves_position_invariance_to_the_output_member(tmp_path, order):
+    code = _translate(tmp_path, POSITION_PARAMETER.replace("ATTRS", order), "wgsl")
+    assert code.count("@invariant") == 1
+    assert "@builtin(position) @invariant result: vec4<f32>" in code
+
+
+def test_wgsl_invariance_does_not_bind_an_output_parameter(tmp_path):
+    with pytest.raises(EntryOutputLoweringError, match="has no stage output semantic"):
+        _translate(tmp_path, POSITION_PARAMETER.replace("ATTRS", "@invariant"), "wgsl")
+
+
+def test_wgsl_rejects_invariance_on_a_user_output_parameter(tmp_path):
+    with pytest.raises(EntryOutputLoweringError, match="vertex position"):
+        _translate(
+            tmp_path,
+            POSITION_PARAMETER.replace("ATTRS", "@location(1) @invariant"),
+            "wgsl",
+        )
 
 
 @pytest.mark.parametrize("form, order", _cases())
