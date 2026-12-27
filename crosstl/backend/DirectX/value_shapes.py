@@ -312,9 +312,19 @@ class HLSLValueShapeMixin:
         mapped = self.map_type(self.canonical_composite_type(str(raw_type)))
         if not isinstance(mapped, str):
             return None
-        if mapped in {"float", "int", "uint", "bool", "half", "double"}:
+        if mapped in {
+            "float",
+            "int",
+            "uint",
+            "bool",
+            "half",
+            "double",
+            "float16",
+            "int16",
+            "uint16",
+        }:
             return 1
-        vector = re.fullmatch(r"(?:[ibud]|f16)?vec([2-4])", mapped)
+        vector = re.fullmatch(r"(?:[ibud]|[iuf]16)?vec([2-4])", mapped)
         return int(vector.group(1)) if vector else None
 
     def hlsl_component_width(self, expr):
