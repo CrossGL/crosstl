@@ -65,6 +65,23 @@ def test_declaration_forms_match_slangc(tmp_path, target):
     assert values == [30, -1, 5, 109, 107, 7, 4, 6, 9, 8, 17, 6, 15, 3, 6, 9]
 
 
+def test_each_generic_copy_folds_its_own_else_if(tmp_path):
+    # The first condition stays dynamic. Each else-if needs its own temporary statement list.
+    path = tmp_path / "copies.slang"
+    calls = "\n".join(f"o[{n}] = scale<{n}>(int(t.x));" for n in range(33))
+    path.write_text("""int scale<let N : int>(int x) {
+    if (x > 0) return x * N;
+    else if (N > 31) { static_assert(N > 31, "large"); return x - N; }
+    return x;
+}
+RWStructuredBuffer<int> o;
+[shader("compute")][numthreads(1,1,1)] void main(uint3 t : SV_DispatchThreadID) {
+""" + calls + "\n}")
+    code = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert code.count("static_assert(") == 1
+    assert 'static_assert(32 > 31, "large");' in code
+
+
 @pytest.mark.parametrize("target", TARGETS)
 def test_inheritance_matches_slangc(tmp_path, target):
     words, *_ = _results(tmp_path, target, INHERITANCE, ".slang", [[0] * 16, [0] * 16])

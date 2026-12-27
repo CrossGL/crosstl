@@ -76,7 +76,9 @@ class StatementImport:
         """Rewrite a statement list in place; one statement may become several."""
         if id(items) in self.lowered:
             return
-        self.lowered.add(id(items))
+        # block() wraps a single statement in a temporary list. Keep it alive while its
+        # identity is in lowered, or a later generic copy can reuse the id and skip its body.
+        self.made(items)
         self.scopes.append({})
         written = []
         for item in items:
