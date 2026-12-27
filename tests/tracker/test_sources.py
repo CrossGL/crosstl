@@ -342,7 +342,25 @@ def test_programs_that_fail_alike_share_an_issue_across_targets():
     assert "| HLSL | 3 | 0 |" in by_key(scan)["corpus/cuda"].body
     # A slice that did not run keeps its issues.
     assert {"slice:other", "other:m.metal|hlsl", "ours:c.cu|glsl"} <= scan.unmeasured
-    assert "slice:ours" not in scan.unmeasured
+    assert "slice:ours" in scan.unmeasured  # Metal and SPIR-V have no measurements.
+
+
+def test_a_partial_corpus_cannot_resolve_the_cross_platform_summary():
+    failed = [cell("a.cu", "hlsl", message=refused_type("T", "directx"))]
+    scans = corpus.scan(failed, MANIFEST, "o/r")
+    actions, _ = engine.plan(scans, [])
+    issues = engine.applied([], [(a, i, i) for i, a in enumerate(actions, 1)])
+    assert any(issue.key == "corpus/cuda" for issue in issues)
+    records = [
+        cell(name, target, "usable")
+        for name in ("a.cu", "b.cu", "c.cu")
+        for target in ("metal", "glsl", "essl", "hlsl", "spirv")
+    ]
+    mac = [row for row in records if row["target"] == "metal"]
+    assert engine.plan(corpus.scan(mac, MANIFEST, "o/r"), issues) == ([], 0)
+    actions, _ = engine.plan(corpus.scan(records, MANIFEST, "o/r"), issues)
+    assert len(actions) == len(issues)
+    assert all(action.kind == "close" for action in actions)
 
 
 def test_webgl_refusals_are_grouped_by_code():

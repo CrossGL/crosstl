@@ -34,18 +34,59 @@ SOURCES = (
 )
 
 
+def _fresh(candidates: list[dict]) -> list[dict]:
+    """A later rerun may complete the same revision. Never substitute another revision or an older leg."""
+    if not candidates:
+        return []
+    latest = candidates[0]["head_sha"]
+    current = (run for run in candidates if run["head_sha"] == latest)
+    return [max(current, key=lambda r: (r.get("run_started_at") or "", r["id"]))]
+
+
+def _warn_missing_profiles(source: Source, folder: Path, run: int) -> None:
+    """Report missing native legs, while leaving every file in this run available for inspection."""
+    if source.name == "fuzz":
+        return
+    suite = Path("tests/conformance")
+    result = "translated/results.jsonl"
+    if source.name == "corpus":
+        suite /= "corpus"
+        result = "results.jsonl"
+    if (folder / result).is_file():
+        return  # A flat, manually downloaded artifact does not identify its profile.
+    missing = []
+    for board in sorted((suite / "scoreboards").glob("ci-*.json")):
+        path = folder / f"{source.name}-{board.stem}" / result
+        if not path.is_file() or not path.stat().st_size:
+            missing.append(board.stem)
+    if missing:
+        profiles = ", ".join(missing)
+        print(
+            f"::warning::{source.name} run {run} has no measurements for {profiles}."
+            " These profiles remain pending."
+        )
+
+
 def newest(source: Source, github: GitHub, output: Path) -> None:
     """Use one run per workflow. A failed download can leave part of a run on disk."""
     workflow = f"{source.name}.yml"
     candidates = []
+    incomplete = False
     for event in source.events:
         try:
             candidates.extend(github.completed_runs(workflow, event, 20))
         except GitHubError:
+            incomplete = True
             print(f"::warning::Could not list {event} runs of {workflow}.")
-    for run in sorted(candidates, key=lambda r: r["id"], reverse=True):
-        if run["conclusion"] == "cancelled":
-            continue
+    candidates = sorted(
+        (run for run in candidates if run["conclusion"] != "cancelled"),
+        key=lambda r: r["id"],
+        reverse=True,
+    )
+    # Older fuzz samples can be replayed. Recorded native outcomes cannot be verified from an old artifact.
+    if source.name != "fuzz":
+        candidates = [] if incomplete else _fresh(candidates)
+    for run in candidates:
         with TemporaryDirectory(dir=output.parent) as stage:
             folder = Path(stage) / source.name
             if not github.download(run["id"], source.pattern, folder):
@@ -54,6 +95,7 @@ def newest(source: Source, github: GitHub, output: Path) -> None:
                 p.is_file() and p.stat().st_size for p in folder.rglob(source.results)
             ):
                 continue
+            _warn_missing_profiles(source, folder, run["id"])
             (folder / "commit.txt").write_text(run["head_sha"] + "\n", encoding="utf-8")
             folder.rename(output / source.name)
             print(f"{workflow} run {run['id']} at {run['head_sha']}")

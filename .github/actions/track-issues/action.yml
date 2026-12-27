@@ -38,9 +38,9 @@ runs:
         measured="$RUNNER_TEMP/measured"
         mode=()
         if [ "$APPLY" = true ]; then mode=(--apply); fi
-        sources=(--allow-partial --runs --conformance)
+        sources=(--allow-partial --runs)
         if [ -d "$measured/conformance" ]; then
-          sources+=("$measured/conformance")
+          sources+=(--conformance "$measured/conformance")
         fi
         if [ -f "$measured/coverage/coverage.json" ]; then
           sources+=(--coverage "$measured/coverage/coverage.json")

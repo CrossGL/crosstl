@@ -17,7 +17,7 @@ from tools.tracker import artifacts, client
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_failed_downloads_cannot_mix_commits_and_pushes_cannot_hide_a_schedule(
+def test_a_verified_fuzz_fallback_never_mixes_files_from_two_runs(
     tmp_path,
 ):
     requests = []
@@ -42,25 +42,89 @@ def test_failed_downloads_cannot_mix_commits_and_pushes_cannot_hide_a_schedule(
 
         def download(self, run, pattern, folder):
             attempts.append(run)
-            assert pattern == "corpus-*"
+            assert pattern == "fuzz-findings"
             folder.mkdir()
             (folder / f"run-{run}").touch()
             if run != 3:
-                (folder / "results.jsonl").write_text("{}\n")
+                (folder / "summary.json").write_text("{}\n")
             return run != 4
 
-    artifacts.newest(artifacts.SOURCES[0], Runs("o/r"), tmp_path)
+    artifacts.newest(artifacts.SOURCES[1], Runs("o/r"), tmp_path)
     assert requests == [
         (
             "GET",
-            f"actions/workflows/corpus.yml/runs?event={event}&branch=main&status=completed&per_page=20",
+            f"actions/workflows/fuzz.yml/runs?event={event}&branch=main&status=completed&per_page=20",
         )
         for event in ("schedule", "workflow_dispatch")
     ]
     assert attempts == [4, 3, 2]
-    corpus = tmp_path / "corpus"
-    assert (corpus / "commit.txt").read_text().strip() == "sha2"
-    assert {p.name for p in corpus.glob("run-*")} == {"run-2"}
+    fuzz = tmp_path / "fuzz"
+    assert (fuzz / "commit.txt").read_text().strip() == "sha2"
+    assert {p.name for p in fuzz.glob("run-*")} == {"run-2"}
+
+
+@pytest.mark.parametrize("failure", ["download", "missing", "history"])
+def test_a_stale_corpus_run_never_backfills_missing_evidence(tmp_path, failure):
+    attempts = []
+
+    class Runs:
+        def completed_runs(self, workflow, event, count):
+            if event == "workflow_dispatch":
+                if failure == "history":
+                    raise GitHubError("offline")
+                return []
+            return [
+                {"id": n, "head_sha": f"sha{n}", "conclusion": "success"}
+                for n in (2, 1)
+            ]
+
+        def download(self, run, pattern, folder):
+            attempts.append(run)
+            folder.mkdir()
+            if run == 1 or failure == "download":
+                (folder / "results.jsonl").write_text("{}\n")
+            return run == 1 or failure != "download"
+
+    artifacts.newest(artifacts.SOURCES[0], Runs(), tmp_path)
+    assert attempts == ([] if failure == "history" else [2])
+    assert not (tmp_path / "corpus").exists()
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+def test_one_run_supplies_all_profiles_even_after_a_full_rerun(tmp_path, capsys, rerun):
+    attempts = []
+
+    class Runs:
+        def completed_runs(self, workflow, event, count):
+            if event != "schedule":
+                return []
+            return [
+                {
+                    "id": number,
+                    "conclusion": "success",
+                    "run_started_at": f"2026-12-{day}T12:00:00Z",
+                    "head_sha": "old" if number == 1 else "current",
+                }
+                for number, day in ((3, 26), (2, 27 if rerun else 25), (1, 28))
+            ]
+
+        def download(self, run, pattern, folder):
+            attempts.append(run)
+            for profile in ("darwin-arm64", "linux-x86_64"):
+                if run == 3 and profile.startswith("linux"):
+                    continue
+                leg = folder / f"corpus-ci-{profile}"
+                leg.mkdir(parents=True)
+                (leg / "results.jsonl").write_text(str(run))
+            return True
+
+    artifacts.newest(artifacts.SOURCES[0], Runs(), tmp_path)
+    selected = 2 if rerun else 3
+    assert attempts == [selected]
+    paths = list(tmp_path.rglob("results.jsonl"))
+    assert len(paths) == (2 if rerun else 1)
+    assert all(p.read_text() == str(selected) for p in paths)
+    assert ("ci-linux-x86_64" in capsys.readouterr().out) == (not rerun)
 
 
 def test_no_artifact_leaves_no_source_and_warns(tmp_path, capsys):
@@ -98,7 +162,7 @@ def test_conformance_needs_translated_results_even_if_a_reference_artifact_exist
     source = next(s for s in artifacts.SOURCES if s.name == "conformance")
     artifacts.newest(source, Runs("o/r"), tmp_path)
     assert events == ["push", "schedule", "workflow_dispatch"]
-    assert (tmp_path / "conformance/commit.txt").read_text().strip() == "push"
+    assert not (tmp_path / "conformance").exists()
 
 
 @pytest.mark.parametrize(
@@ -185,9 +249,9 @@ python() { echo "$*"; }
     if campaign:
         assert f"--fuzz {tmp_path / 'measured/fuzz'} --new" in changes
     else:
-        assert "--runs --conformance --new" in changes
+        assert "--runs --new" in changes
         assert "--fuzz" not in changes
-    for option in ("--coverage", "--corpus", "--apply"):
+    for option in ("--coverage", "--corpus", "--conformance", "--apply"):
         assert option not in changes
     assert workflow["jobs"]["plan"]["permissions"]["issues"] == "read"
     assert "apply" not in workflow["jobs"]["plan"]["steps"][-1]["with"]

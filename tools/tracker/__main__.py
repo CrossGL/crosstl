@@ -38,6 +38,8 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
     for board in sorted(conformance.SCOREBOARDS.glob("ci-*.json")):
         with _read(board.name, args.allow_partial):
             boards.update(conformance.read([board]))
+    if args.conformance is True:
+        return conformance.scan(boards, args.repository)
     if isinstance(args.conformance, Path):
         folder = args.conformance
         with _read("conformance artifacts", args.allow_partial):

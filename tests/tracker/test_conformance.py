@@ -157,6 +157,27 @@ def test_an_absent_or_unavailable_runtime_cannot_clear_a_regression():
     assert [a.kind for a in closed] == ["close", "close"]
 
 
+def test_live_profiles_do_not_reopen_or_close_an_absent_platform():
+    metal = result("invalid")
+    warp = result("preserved", target="hlsl", runtime="d3d12-warp")
+    board = {scoreboard.key(metal): "invalid", scoreboard.key(warp): "preserved"}
+    (baseline,) = conformance.scan(board, "o/r")
+    issues = created(baseline)
+    assert len(issues) == 2
+    for partial in (scan(board=board), scan(warp, board=board)):
+        assert not partial.findings
+        assert metal["case"] not in partial.observed
+        assert engine.plan([partial], issues) == ([], 0)
+    current = scan(dict(warp, outcome="diverged"), board=board)
+    assert current.findings[0].weight == 1
+    assert "d3d12-warp" in current.findings[0].body
+    assert "metal-apple" not in current.findings[0].body
+    full = scan(dict(metal, outcome="preserved"), warp, board=board)
+    assert metal["case"] in full.observed
+    closed, _ = engine.plan([full], issues)
+    assert [a.kind for a in closed] == ["close", "close"]
+
+
 def test_live_improvement_suppresses_a_stale_board_failure():
     passed = result("preserved")
     assert not scan(passed, board={scoreboard.key(passed): "invalid"}).findings

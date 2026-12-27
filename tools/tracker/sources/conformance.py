@@ -254,13 +254,20 @@ def scan(
     records: dict[str, dict] | None = None,
     commit: str = "",
 ) -> list[Scan]:
+    # A local scoreboard-only scan is explicit. In a live scan the board is an expectation, never evidence.
+    identities = cells.keys() if records is None else records.keys()
     records = records or {}
     found = defaultdict(dict)
     items = defaultdict(set)
     observed = set()
     generated = _heldout(records)
     baseline = _heldout(cells)
-    for identity in sorted(cells.keys() | records.keys()):
+    scope = defaultdict(set)
+    for identity in cells.keys() | records.keys():
+        case, _, _, _, route, _, _ = identity.split("|")
+        if route == "translated":
+            scope[case].add(identity)
+    for identity in sorted(identities):
         case, _, _, _, route, _, runtime = identity.split("|")
         if route != "translated":
             continue
@@ -277,7 +284,7 @@ def scan(
                 continue
         # Earlier issues used just the case name. A failure found by running a new cell, including a regression
         # of a cell whose scoreboard is green, needs a matching measurement before it can be cleared.
-        observed.update((case, identity))
+        observed.add(identity)
         live = (
             f"run/{generated}/{identity}"
             if _GENERATED.fullmatch(case)
@@ -296,6 +303,8 @@ def scan(
         found[case][identity] = outcome
         items[case].add(live if identity in records else identity)
 
+    # A legacy case marker does not name the failing profile. Every expected cell must be accounted for.
+    observed.update(case for case, keys in scope.items() if keys <= observed)
     findings = []
     for case, failures in sorted(found.items()):
         heldout = generated if failures.keys() & records.keys() else baseline
