@@ -13,6 +13,7 @@ from .import_tables import (
     RUST_NUMERIC_LITERAL_RE,
     RUST_RAW_STRING_RE,
     RUST_STRING_RE,
+    SPIRV_DEBUG_PRINTF_MACROS,
 )
 from .RustAst import (
     ArrayAccessNode,
@@ -360,6 +361,8 @@ class RustExpressionMixin:
                 return method_call
 
             if isinstance(expr.name, str) and expr.name.endswith("!"):
+                if expr.name in SPIRV_DEBUG_PRINTF_MACROS:
+                    return self.generate_spirv_debug_printf(expr)
                 func_name = self.call_function_name(expr)
                 special_macro = self.generate_reparseable_macro_call(func_name, expr)
                 if special_macro is not None:
@@ -530,6 +533,22 @@ class RustExpressionMixin:
             return str(expr).lower() if isinstance(expr, bool) else str(expr)
         else:
             return str(expr)
+
+    def generate_spirv_debug_printf(self, expr):
+        """Preserve each argument and the newline appended by debug_printfln!."""
+        # spirv-std treats an empty invocation as an empty format string.
+        literal = expr.args[0] if expr.args else '""'
+        if not isinstance(literal, str) or not (
+            RUST_STRING_RE.fullmatch(literal) or RUST_RAW_STRING_RE.fullmatch(literal)
+        ):
+            return self.refuse_import(
+                f"{expr.name} requires a literal format string", placeholder="0"
+            )
+        fmt = self.normalize_rust_literal(literal)
+        if expr.name == "spirv_std::debug_printfln!":
+            fmt = fmt[:-1] + '\\n"'
+        arguments = [fmt, *(self.generate_expression(arg) for arg in expr.args[1:])]
+        return f"printf({', '.join(arguments)})"
 
     def generate_macro_argument(self, arg):
         if isinstance(arg, str):
