@@ -43,4 +43,13 @@ for _op in ("vload", "vstore"):
             VECTOR_MEMORY[_op + _tail] = (_width, True, False)
             if _width > 1:
                 VECTOR_MEMORY[_op + "a" + _tail] = (_width, True, True)
-OPENCL_FUNCTIONS = frozenset(OPENCL_MATH) | frozenset(VECTOR_MEMORY)
+# OpenCL C 6.15.6 returns signed masks from comparisons, including for double vectors.
+OPENCL_COMPARISONS = frozenset(
+    "isequal isnotequal isgreater isgreaterequal isless islessequal islessgreater".split()
+)
+OPENCL_FUNCTIONS = (
+    frozenset(OPENCL_MATH)
+    | frozenset(VECTOR_MEMORY)
+    | OPENCL_COMPARISONS
+    | {"bitselect", "select"}
+)

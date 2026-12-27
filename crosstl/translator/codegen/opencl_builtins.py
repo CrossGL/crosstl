@@ -19,7 +19,12 @@ import re
 
 from .. import ast as A
 from ..semantics.hub_types import HubType, type_from_name
-from ..semantics.opencl_intrinsics import OPENCL_FUNCTIONS, OPENCL_MATH, VECTOR_MEMORY
+from ..semantics.opencl_intrinsics import (
+    OPENCL_COMPARISONS,
+    OPENCL_FUNCTIONS,
+    OPENCL_MATH,
+    VECTOR_MEMORY,
+)
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_math import lower_math
 from .opencl_refusals import refuse
@@ -434,11 +439,28 @@ def lower_builtin_call(gen, name, arguments):
         ):
             refuse("function: cross takes matching 3- or 4-lane vectors")
         return text, t
+    if name in OPENCL_COMPARISONS:
+        arity(2)
+        t = types[0]
+        if not t.is_float or t != types[1]:
+            refuse(f"function: {name} takes matching floating-point operands")
+        # The scalar overload returns 0 or 1. Each vector lane is zero or all bits set.
+        result = value("i", t.value.bits, t.lanes) if t.is_vector else INT
+        return f"{name}({texts[0]}, {texts[1]})", result
+    if name in ("bitselect", "select"):
+        arity(3)
+        return _masked_selection(name, texts, types)
     if name in ("any", "all", "not"):
         arity(1)
         t = types[0]
+        if name != "not" and t.is_integer and t.value.kind == "i":
+            # Scalar any/all are deprecated in OpenCL C 3.0. Read the same sign bit.
+            if t.is_scalar:
+                return f"({texts[0]} < 0)", INT
+            return f"{name}({texts[0]})", INT
         if not t.is_bool:
-            refuse(f"function: {name} takes a bool operand")
+            kind = "bool" if name == "not" else "bool or signed integer"
+            refuse(f"function: {name} takes a {kind} operand")
         if name == "not":
             return f"(!{texts[0]})", t
         return (f"({name}({texts[0]}) != 0)" if t.is_vector else texts[0]), BOOL
@@ -486,16 +508,49 @@ def _buffer_access(gen, name, arguments):
     return text, CLType("void")
 
 
-def _select(texts, types):
-    """``mix(x, y, a)`` with a ``bool`` selector: ``y`` in the components where ``a`` is true."""
+def _masked_selection(name, texts, types):
+    """OpenCL C uses a bit mask for bitselect and a component mask for select."""
+    a, b, mask_type = types
+    if name == "select" and mask_type.is_bool:
+        return _select(texts, types, name)
+    if not a.is_value or a.is_bool or a != b:
+        refuse(f"function: {name} takes two matching numeric values")
+    if name == "bitselect":
+        if mask_type != a:
+            refuse("function: bitselect requires all three operands to match")
+    elif not (
+        mask_type.is_integer
+        and mask_type.lanes == a.lanes
+        and mask_type.value.bits == a.value.bits
+    ):
+        refuse("function: select requires an integer mask of matching width and shape")
+    elif mask_type.is_vector:
+        # When the shared selection pass could not infer the type, it did not
+        # normalize the CrossGL condition. Nonzero lanes mean true. An imported
+        # OpenCL select has already made its sign-bit test explicit.
+        flags = BOOL.with_lanes(a.lanes)
+        condition = convert(texts[2], mask_type, flags)
+        return _select([*texts[:2], condition], [a, b, flags], name)
+    return f"{name}({', '.join(texts)})", a
+
+
+def _select(texts, types, name="mix"):
+    """Boolean mix and select use the second value in lanes where the condition holds."""
     t = common_type(types[:2])
     selector = types[2]
-    if selector.lanes != t.lanes:
-        refuse("function: mix takes a selector with the components of its operands")
+    if selector.lanes != t.lanes and not (name == "select" and selector.is_scalar):
+        refuse(f"function: {name} takes a selector with the components of its operands")
     x, y = (convert(text, source, t) for text, source in zip(texts[:2], types[:2]))
     if t.is_scalar:
-        return f"({texts[2]} ? {y} : {x})", t
-    chosen = texts[2]
+        if name == "mix":
+            return f"({texts[2]} ? {y} : {x})", t
+        # Use the function form to evaluate both alternatives even for scalar conditions.
+        width = INT if t.is_bool else value("i", t.value.bits)
+        chosen = convert(texts[2], selector, width)
+        if t.is_bool:
+            return f"(select((int)({x}), (int)({y}), {chosen}) != 0)", BOOL
+        return f"select({x}, {y}, {chosen})", t
+    chosen = convert(texts[2], selector, BOOL.with_lanes(t.lanes))
     if not t.is_bool and t.value.bits != 32:
         width = {8: "char", 16: "short", 64: "long"}[t.value.bits]
         chosen = f"convert_{width}{t.lanes}({chosen})"
