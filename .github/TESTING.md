@@ -141,12 +141,69 @@ To preview a downloaded run, put its `conformance-ci-*` artifacts in
 `python -m tools.tracker file --conformance measured/conformance --show conformance/`.
 Omit the directory to inspect the committed scores alone.
 
+The same run's `conformance-ci-determinism` artifact records each translation
+under three hash seeds. The inputs include repository examples, demos, test
+fixtures, conformance cases and fuzz seeds. The tracker groups unstable
+output, changing diagnostics and changes between success and failure by
+target. Repeated crashes share one report per exception and raising function.
+Stable typed refusals and deliberate parser rejections are expected. Two
+surviving seeds can reveal a difference after a worker fails. Closing an
+earlier report requires a result for every affected translation under the
+same seeds.
+
+To preview just those issues locally, run
+
+```bash
+mkdir -p measured/conformance
+python -m tests.conformance.determinism --seeds 0,1,4242 --backends all --report measured/conformance/determinism.json
+python -m tools.tracker file --conformance measured/conformance --show determinism/
+```
+
 If a source is missing or unreadable, CI warns and skips that source.
 An issue covering several inputs keeps earlier failures until a run measures
 them again. The remaining sources can still report new problems. The
 `tools.tracker file` command fails on malformed inputs by default. CI passes
 `--allow-partial` to process the independent sources together. Pull requests
 run a read-only preview.
+
+The same workers record the input size, SHA-256 digest and CPU milliseconds
+for each stable translation in `translation-times.json`. A crash or unstable
+result cannot clear a timing report. Timing excludes time descheduled on a shared runner
+or spent waiting for external formatters. A fixture needs at least ten CPU
+seconds under every seed to be reported. Resolving it requires every seed
+to be below that limit. A missing measurement or a single slow seed cannot
+resolve it. The tracker groups findings by input language under
+`fixture-latency/`, preserving the original path, byte count and slow targets.
+Add `--timings measured/conformance/translation-times.json` to the command
+above and use `--show fixture-latency/` to preview these issues.
+
+### Previously supported fixture routes
+
+`tests/conformance/fixture-support.jsonl` records the source SHA-256 and
+targets that have produced output for each supported repository shader.
+When a source includes local headers, a second digest identifies the
+checked-in files reached through quoted includes. Missing, unresolved or
+out-of-tree headers cannot establish a regression or resolve an earlier one.
+The tracker reports a typed refusal only when the measured bytes match both
+the baseline and the current checkout, and every main-branch seed agrees.
+Existing refusals and changed fixtures cannot produce a regression issue.
+An unstable result or crash is handled separately and cannot resolve one.
+
+To review a full, downloaded `conformance-ci-determinism` artifact and
+record newly supported routes, use
+
+```bash
+python -m tools.tracker file --conformance measured/conformance --show fixture-refusal/
+python -m tools.tracker.fixtures measured/conformance/conformance-ci-determinism --update
+git diff -- tests/conformance/fixture-support.jsonl
+```
+
+The refresh reads the existing results. It requires all current sources,
+targets and main-branch seeds. An incomplete report, crash or unstable
+translation leaves the file alone.
+Review and commit the updated baseline alongside the relevant change.
+It keeps one row per path and retains every previous success for unchanged
+source bytes, even when the current translation refuses the input.
 
 ## Platforms
 

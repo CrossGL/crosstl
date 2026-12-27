@@ -16,7 +16,16 @@ from tools.coverage.github import GitHubError
 from . import engine, organise, roadmap, triage
 from .client import GitHub
 from .model import Scan
-from .sources import conformance, corpus, coverage, fuzz, runs
+from .sources import (
+    conformance,
+    corpus,
+    coverage,
+    determinism,
+    fixture_latency,
+    fixture_support,
+    fuzz,
+    runs,
+)
 
 
 @contextmanager
@@ -35,6 +44,7 @@ def _read(name: str, allow_partial: bool):
 
 def _conformance(args: argparse.Namespace) -> list[Scan]:
     boards, records, commit = {}, {}, ""
+    checks = []
     for board in sorted(conformance.SCOREBOARDS.glob("ci-*.json")):
         with _read(board.name, args.allow_partial):
             boards.update(conformance.read([board]))
@@ -47,6 +57,27 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                 raise ValueError(f"Expected a conformance artifact folder: {folder}")
             if (folder / "commit.txt").is_file():
                 commit = (folder / "commit.txt").read_text(encoding="utf-8").strip()
+            fixture_reports = []
+            for name, filename, source in (
+                ("determinism", "determinism.json", determinism),
+                ("fixture timings", "translation-times.json", fixture_latency),
+            ):
+                with _read(name, args.allow_partial):
+                    reports = list(folder.rglob(filename))
+                    if len(reports) > 1:
+                        raise ValueError(f"Expected one {filename} report per run")
+                    if reports:
+                        checks += source.scan(reports[0], args.repository, commit)
+                        fixture_reports.append(reports[0].parent)
+            if len(fixture_reports) == 2:
+                with _read("fixture support", args.allow_partial):
+                    if fixture_reports[0] != fixture_reports[1]:
+                        raise ValueError(
+                            "The source hashes and translations must come from one artifact"
+                        )
+                    checks += fixture_support.scan(
+                        fixture_reports[0], args.repository, commit
+                    )
             for path in sorted(folder.rglob("results.jsonl")):
                 if path.parent.name not in ("translated", "reference"):
                     continue
@@ -55,7 +86,11 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                     if records.keys() & batch.keys():
                         raise ValueError("Results from different runs overlap")
                     records.update(batch)
-    return conformance.scan(boards, args.repository, records=records, commit=commit)
+    with _read("conformance results", args.allow_partial):
+        checks += conformance.scan(
+            boards, args.repository, records=records, commit=commit
+        )
+    return checks
 
 
 def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
