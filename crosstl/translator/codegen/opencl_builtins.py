@@ -551,6 +551,50 @@ def helper_definition(name, t):
     return function, body
 
 
+def _device_integer(t, space):
+    """Legacy OpenCL C atomics guarantee only workgroup scope."""
+    return space == "__global" and t.is_integer and t.value.bits == 32
+
+
+def _device_pointer(target, t):
+    """Use the atomic type at the access, keeping the kernel's buffer declaration unchanged."""
+    return f"(volatile __global atomic_{spell(t)}*)&{target}"
+
+
+def _device_call(operation, pointer, values):
+    args = [pointer, *values, "memory_order_relaxed"]
+    if operation.startswith("compare_exchange"):
+        args.append("memory_order_relaxed")
+    args.append("memory_scope_device")
+    return f"atomic_{operation}_explicit({', '.join(args)})"
+
+
+def _device_compare_swap(gen, t):
+    """A strong comparison leaves the original value in expected on either outcome."""
+    scalar = spell(t)
+    name = f"cgl_compare_swap_global_{scalar}"
+    # A translated OpenCL C kernel can come back as input with an earlier helper of the same name.
+    while (
+        name in gen.functions
+        or name in gen.entry_names
+        or name in gen.structs
+        or name in gen.resources
+        or gen.lookup(name) is not None
+    ):
+        name += "_"
+    exchange = _device_call(
+        "compare_exchange_strong", "object", ["&expected", "desired"]
+    )
+    return name, "\n".join(
+        [
+            f"{scalar} {name}(volatile __global atomic_{scalar}* object, {scalar} expected, {scalar} desired) {{",
+            f"    {exchange};",
+            "    return expected;",
+            "}",
+        ]
+    )
+
+
 def _atomic(gen, name, arguments):
     """An atomic read-modify-write. HLSL's form stores the old value in a last argument."""
     cl, operands = _ATOMICS[name]
@@ -559,10 +603,25 @@ def _atomic(gen, name, arguments):
         result, arguments = arguments[-1], arguments[:-1]
     if len(arguments) != operands + 1:
         refuse(f"function: {name} takes {operands + 1} arguments, not {len(arguments)}")
-    target, t, values = _atomic_operands(gen, name, arguments)
-    if t.is_float and name not in _FLOAT_ATOMICS:
-        cl = float_atomic(gen, name, _space_of(gen, arguments[0]))
-    text = f"{_sized(cl, t)}(&{target}, {', '.join(values)})"
+    target, t, space, values = _atomic_operands(gen, name, arguments)
+    if _device_integer(t, space):
+        pointer = _device_pointer(target, t)
+        if name == "atomicCompSwap":
+            helper = gen.require_built_helper(
+                ("device_compare_swap", spell(t)), lambda: _device_compare_swap(gen, t)
+            )
+            text = f"{helper}({pointer}, {', '.join(values)})"
+        else:
+            operation = (
+                "exchange"
+                if name == "atomicExchange"
+                else "fetch_" + cl.removeprefix("atomic_")
+            )
+            text = _device_call(operation, pointer, values)
+    else:
+        if t.is_float and name not in _FLOAT_ATOMICS:
+            cl = float_atomic(gen, name, space)
+        text = f"{_sized(cl, t)}(&{target}, {', '.join(values)})"
     if result is None:
         return text, t
     stored, stored_type, _space = gen.lvalue(result)
@@ -596,18 +655,22 @@ def _atomic_operands(gen, name, arguments):
     for argument in arguments[1:]:
         text, source = gen.expression(argument)
         values.append(convert(text, source, t))
-    return target, t, values
+    return target, t, space, values
 
 
 def _atomic_access(gen, name, arguments):
-    """Relaxed loads and stores: OpenCL C 1.2's ``atomic_or`` and ``atomic_xchg``, which every device has."""
+    """Relaxed loads and stores, using device scope for global 32-bit integer memory."""
     if len(arguments) != (1 if name == "atomicLoad" else 2):
         refuse(f"function: {name} with {len(arguments)} arguments")
-    target, t, values = _atomic_operands(gen, name, arguments)
+    target, t, space, values = _atomic_operands(gen, name, arguments)
+    if _device_integer(t, space):
+        operation = "store" if name == "atomicStore" else "load"
+        text = _device_call(operation, _device_pointer(target, t), values)
+        return text, CLType("void") if operation == "store" else t
     if name == "atomicStore":
         return f"{_sized('atomic_xchg', t)}(&{target}, {values[0]})", CLType("void")
     if t.is_float:
-        load = float_atomic(gen, name, _space_of(gen, arguments[0]))
+        load = float_atomic(gen, name, space)
         return f"{load}(&{target})", t
     # Of the 64-bit functions, more devices have the addition.
     function = "atomic_or" if t.value.bits == 32 else "atom_add"
@@ -622,21 +685,27 @@ def _compare_exchange(gen, name, arguments):
         return _atomic(gen, "atomicCompSwap", arguments)
     if len(arguments) != 3:
         refuse(f"function: {name} with {len(arguments)} arguments")
-    target, t, values = _atomic_operands(gen, name, [arguments[0], arguments[2]])
+    target, t, target_space, values = _atomic_operands(
+        gen, name, [arguments[0], arguments[2]]
+    )
     expected, expected_type, space = gen.lvalue(arguments[1])
     if expected_type != t or space:
         refuse(
             f"function: the expected value of {name} is not a local of the same type"
         )
+    if _device_integer(t, target_space):
+        # A strong exchange also satisfies a weak exchange, without spurious failures.
+        text = _device_call(
+            "compare_exchange_strong",
+            _device_pointer(target, t),
+            [f"&{expected}", values[0]],
+        )
+        return text, BOOL
     helper = gen.require_built_helper(
-        ("compare_exchange", spell(t), "object" + _space_of(gen, arguments[0])),
-        lambda: _compare_exchange_helper(gen, t, _space_of(gen, arguments[0])),
+        ("compare_exchange", spell(t), "object" + target_space),
+        lambda: _compare_exchange_helper(gen, t, target_space),
     )
     return f"{helper}(&{target}, &{expected}, {values[0]})", BOOL
-
-
-def _space_of(gen, node):
-    return gen.lvalue(node)[2]
 
 
 def _compare_exchange_helper(gen, t, space):

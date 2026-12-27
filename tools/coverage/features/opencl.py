@@ -356,6 +356,11 @@ def declarations(header: str) -> list[_Declaration]:
         atomic = name.startswith(("atomic_", "atom_"))
         parts = [p for p in params.split(",") if p.strip() and p.strip() != "void"]
         parsed = [parameter(p, atomic, i == 0) for i, p in enumerate(parts)]
+        if name.startswith("atomic_compare_exchange_") and len(parsed) >= 2:
+            # Expected is read on entry and updated on failure. Initialize it from the input buffer.
+            expected, space = parsed[1]
+            if expected.direction == "out":
+                parsed[1] = (Param(expected.type, "address"), space)
         if _VECTOR_MEMORY.fullmatch(name):
             parsed = [(_elements(p), space) for p, space in parsed]
         # A cluster size is a constant power of two. Every lane passes the same rotation delta
@@ -653,6 +658,64 @@ def _listed(
     return features
 
 
+# These explicit overloads take a relaxed order and default to device scope. The overloads
+# without _explicit require sequential consistency, which CrossGL's relaxed operation cannot promise.
+_EXPLICIT_ATOMICS = {
+    "atomic_load_explicit": "atomicLoad",
+    "atomic_store_explicit": "atomicStore",
+    "atomic_exchange_explicit": "atomicExchange",
+    # Both probes observe the update of the buffer. A strong swap is also
+    # a valid weak exchange, which need not fail spuriously.
+    "atomic_compare_exchange_weak_explicit": "atomicCompSwap",
+    "atomic_compare_exchange_strong_explicit": "atomicCompSwap",
+    "atomic_flag_clear_explicit": "atomicStore({0}, 0)",
+    "atomic_flag_test_and_set_explicit": "atomicExchange({0}, 1)",
+    **{
+        f"atomic_fetch_{op}_explicit": "atomic" + op.title()
+        for op in ("add", "sub", "max", "min", "or", "and", "xor")
+    },
+}
+_LEGACY_ATOMICS = {
+    f"{prefix}_{op}": spelling
+    for prefix in ("atom", "atomic")
+    for op, spelling in (
+        ("inc", "atomicAdd({0}, 1)"),
+        ("dec", "atomicSub({0}, 1)"),
+        ("sub", "atomicSub"),
+    )
+}
+
+
+def _relaxed_atomic(feature: Feature) -> Feature | None:
+    if ENUMERATIONS["memory_order"] != "memory_order_relaxed":
+        return None
+    native = feature.signature
+    if not native or not native.params:
+        return None
+    first, *rest = native.params
+    if first.type.opaque not in {"atomic_int", "atomic_uint", "atomic_flag"}:
+        return None
+    orders = 2 if "compare_exchange" in feature.name else 1
+    if len(rest) < orders or any(
+        p.type.opaque != "memory_order" for p in rest[-orders:]
+    ):
+        return None
+    cell = Param(Type(first.type.scalar), "inout")
+    values = rest[:-orders]
+    if orders == 2:
+        if len(values) != 2 or values[0].direction != "address":
+            return None
+        # The reference takes a private pointer. CrossGL passes the initialized local itself.
+        values[0] = Param(values[0].type)
+    # The observable output is the buffer, not the intrinsic return value.
+    # Both the flag exchange and compare-swap return the old scalar in CrossGL.
+    result = cell.type if native.result.scalar == "bool" else native.result
+    signature = Signature(result, (cell, *values))
+    return replace(
+        feature, crossgl=_EXPLICIT_ATOMICS[feature.name], counterpart=signature
+    )
+
+
 def compiler(base: str, builtins: str, keywords: str) -> list[Feature]:
     """The OpenCL C built-ins ``opencl-c.h`` does not declare: the ``as_type`` operators and ``printf`` of
     ``opencl-c-base.h``, the OpenCL C built-ins of ``Builtins.def`` and the keyword operators of ``TokenKinds.def``.
@@ -678,6 +741,16 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
         if image:
             return image
     name = feature.name
+    if name in _EXPLICIT_ATOMICS:
+        explicit = _relaxed_atomic(feature)
+        if explicit:
+            return explicit
+    if name in _LEGACY_ATOMICS:
+        return replace(feature, crossgl=_LEGACY_ATOMICS[name])
+    if name in {"mem_fence", "read_mem_fence", "write_mem_fence"}:
+        return replace(
+            feature, crossgl="memoryBarrierShared", counterpart=Signature(VOID, ())
+        )
     spelling = spellings.spelling("opencl", name, glsl_names)
     signature = None
     if name in {"barrier", "work_group_barrier"}:

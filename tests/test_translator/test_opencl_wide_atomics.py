@@ -38,4 +38,5 @@ def test_narrow_atomics_need_no_extension(tmp_path):
     path = tmp_path / "count.cu"
     path.write_text("__global__ void count(unsigned* o) { atomicAdd(o, 1u); }")
     code = crosstl.translate(str(path), backend="opencl", format_output=False)
-    assert "atomic_add(" in code and "int64" not in code
+    assert "atomic_fetch_add_explicit(" in code and "int64" not in code
+    assert "memory_order_relaxed, memory_scope_device" in code
