@@ -437,6 +437,20 @@ class MetalHlslValueMixin:
             for argument in arguments
         ]
 
+    def generic_builtin_result_type(self, func_name, operand_type):
+        """Metal's floating-point math overloads accept a scalar bfloat by conversion to float.
+
+        A generic call such as f(exp(x)) must deduce float before constructing the result
+        as bfloat. Converting the argument of f instead would round the intermediate.
+        """
+        if (
+            func_name in METAL_COMPONENTWISE_RESULT_BUILTINS
+            and func_name not in self.user_function_names
+            and self.map_type(operand_type) == "bfloat"
+        ):
+            return "float"
+        return operand_type
+
     def metal_componentwise_builtin_result_type(self, func_name, arguments):
         """Result type of a componentwise floating-point builtin such as ``exp(x)``, or ``None``.
 
@@ -452,7 +466,9 @@ class MetalHlslValueMixin:
         unified = self.metal_unified_builtin_result_type(func_name, arguments)
         if unified is not None:
             return unified
-        return self.expression_result_type(arguments[0])
+        return self.generic_builtin_result_type(
+            func_name, self.expression_result_type(arguments[0])
+        )
 
     def metal_unified_builtin_result_type(self, func_name, arguments):
         """Result type of a builtin whose arguments were unified, if any."""

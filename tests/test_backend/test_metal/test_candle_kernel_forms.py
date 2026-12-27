@@ -80,6 +80,43 @@ def _translate(tmp_path, source, target):
     return re.sub(r"\s+", " ", code)
 
 
+@pytest.mark.parametrize("builtin", ["exp", "cos", "sqrt"])
+def test_bfloat_math_deduces_float_for_nested_generic_calls(tmp_path, builtin):
+    source = f"""#include <metal_stdlib>
+using namespace metal;
+template<typename T> T adjust(T value) {{ return value * T(2); }}
+template<typename T> T transform(T x) {{ return T(adjust(3 + {builtin}(-x))); }}
+kernel void apply(device bfloat* b [[buffer(0)]], device half* h [[buffer(1)]]) {{
+    b[0] = transform(b[0]);
+    h[0] = transform(h[0]);
+    b[1] = adjust(b[1]);
+}}
+"""
+    path = tmp_path / "deduce.metal"
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert f"return bfloat(adjust_float(3 + {builtin}(-x)));" in code
+    assert f"return half(adjust_float16(3 + {builtin}(-x)));" in code
+    assert "b[1] = adjust_bfloat16(b[1]);" in code
+    if validators.available("metal"):
+        verdict = validators.validate("metal", code, "compute")
+        assert verdict.accepted, verdict.log
+
+
+def test_user_math_overload_keeps_its_bfloat_result_in_generic_calls(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+template<typename T> T adjust(T value) { return value; }
+bfloat cos(bfloat x) { return x; }
+kernel void apply(device bfloat* b [[buffer(0)]]) {
+    b[0] = adjust(cos(b[0]));
+}
+"""
+    code = _translate(tmp_path, source, "metal")
+    assert "adjust_bfloat16(cos" in code
+    assert "adjust_float(" not in code
+
+
 @pytest.mark.parametrize(
     "target", ["metal", "wgsl", "slang", "directx", "opengl", "vulkan"]
 )
