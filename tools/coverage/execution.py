@@ -92,7 +92,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import executed, lanes, lowering, validators
+from . import executed, lanes, lowering, tint, validators
 from .model import Feature, Result, Type
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
@@ -1055,6 +1055,29 @@ def _pass(
     return found, available[0][0].id, skipped
 
 
+def _election(result: Result) -> bool:
+    return (
+        not result.into
+        and result.feature.language == "wgsl"
+        and result.feature.name == "subgroupElect"
+    )
+
+
+def _run_election(result: Result) -> Result:
+    runtime = "webgpu-vulkan"
+    matches, detail = tint.election(result.sources)
+    if matches is None:
+        return replace(result, unrun=f"on {runtime}, {detail}")
+    if matches:
+        return replace(result, runtime=runtime)
+    return replace(
+        result,
+        runtime=runtime,
+        outcome="wrong",
+        detail=f"on {runtime}, the translation computes different results: {detail}",
+    )
+
+
 def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     """Execute every :func:`executable` result where a runtime is available; return the results and the runtimes.
 
@@ -1069,6 +1092,12 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     used = set()
     for index, result in enumerate(results):
         if not _attempted(result) or not executable(result):
+            continue
+        # naga cannot lower this native call. Run both WGSL programs directly with Dawn when the caller
+        # accepts any runtime. Do not mix WebGPU verdicts with the Vulkan harness's execution cache.
+        if runtimes == "available" and _election(result):
+            results[index] = _run_election(result)
+            used.add(results[index].runtime)
             continue
         again = kept.lookup(result, languages(result)) if kept else None
         if again:
@@ -1187,7 +1216,15 @@ def idle(results: list[Result]) -> list[str]:
     the caller reports it on its own. Neither is one whose probes another language's stand in for: each of its
     translations may bind its buffers elsewhere and stay unrun, and the target's row shows a missing runtime.
     """
-    ran = {_label(r) for r in results if r.runtime}
+    # A WebGPU readback alone cannot establish that the ordinary WGSL runtime is available.
+    needs_naga = any(
+        _label(r) == "wgsl" and not _election(r) and executable(r) for r in results
+    )
+    ran = {
+        _label(r)
+        for r in results
+        if r.runtime and not (needs_naga and r.runtime == "webgpu-vulkan")
+    }
     skipped = set(unlowered(results))
     tried = {
         _label(r)

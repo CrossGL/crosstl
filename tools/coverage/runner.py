@@ -229,6 +229,19 @@ def _native_verdict(
     Otherwise the verdict for the usual target stands.
     """
     verdict = _validated(language, source, feature.stage, entry, feature.target)
+    # naga 30 lacks subgroupElect. Only the original WGSL reference can use Tint on its own, and only
+    # for that diagnostic. Generated WGSL must still pass both compilers, even on this round trip.
+    if (
+        language == "wgsl"
+        and feature.name == "subgroupElect"
+        and not verdict.accepted
+        and verdict.log
+        == "error: no definition in scope for identifier: `subgroupElect`"
+        and tint.command()
+    ):
+        with tempfile.TemporaryDirectory(prefix="crosstl-tint-") as scratch:
+            Path(scratch, "probe.wgsl").write_text(source, encoding="utf-8")
+            return feature, validators.run([*tint.command(), "probe.wgsl"], scratch)
     fallback = FALLBACK_TARGETS.get(language, "")
     if (
         verdict.accepted

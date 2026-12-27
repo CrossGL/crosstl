@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("webgpu") / "tint.mjs"
@@ -48,3 +49,27 @@ def version() -> str:
     except (OSError, ValueError, KeyError):
         return ""
     return f"tint (npm webgpu {release})"
+
+
+def election(sources: tuple[str, str]) -> tuple[bool | None, str]:
+    """Compare a native and a translated subgroupElect on WebGPU. None means no device verdict."""
+    args = command()
+    if not args:
+        return None, "Dawn is unavailable"
+    node, _, package_dir = args
+    try:
+        checked = subprocess.run(
+            [node, str(SCRIPT.with_name("election.mjs")), package_dir],
+            input=json.dumps(sources),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, str(error)
+    if checked.returncode == 0:
+        return True, ""
+    diagnostic = checked.stderr.strip().splitlines()
+    return (False if checked.returncode == 3 else None), (
+        diagnostic[-1] if diagnostic else f"Dawn exited with {checked.returncode}"
+    )

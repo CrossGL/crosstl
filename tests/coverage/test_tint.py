@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 
 from tools.coverage import __main__ as cli
-from tools.coverage import lowering, probes, tint, validators
+from tools.coverage import execution, lowering, probes, runner, tint, validators
 from tools.coverage.features import wgsl
+from tools.coverage.model import Feature, Result
 
 WEBGPU = Path(tint.__file__).with_name("webgpu")
 SUBGROUPS = (
@@ -183,3 +184,81 @@ def test_tint_requires_the_subgroups_directive(tmp_path):
     )
     assert not rejected.accepted
     assert "without extension 'subgroups'" in validators.first_error(rejected.log)
+
+
+_ELECT = Feature("wgsl", "function", "subgroupElect", None)
+_UNDEFINED = "error: no definition in scope for identifier: `subgroupElect`"
+
+
+@pytest.mark.parametrize(
+    "name, diagnostic, tint_status, accepted",
+    [
+        ("subgroupElect", _UNDEFINED, 0, True),
+        ("subgroupElect", _UNDEFINED, 1, False),
+        ("subgroupElect", "error: type mismatch", 0, False),
+        ("subgroupAdd", _UNDEFINED, 0, False),
+    ],
+)
+def test_only_the_unsupported_native_election_can_use_tint_alone(
+    tmp_path, monkeypatch, name, diagnostic, tint_status, accepted
+):
+    monkeypatch.setattr(
+        runner, "_validated", lambda *args: validators.Verdict(False, diagnostic)
+    )
+    command = _recorder(tmp_path, "tint", tint_status)
+    monkeypatch.setattr(tint, "command", lambda: command)
+    feature = Feature("wgsl", "function", name, None)
+    source = "enable subgroups;\nfn f() { let first = subgroupElect(); }"
+    probed, verdict = runner._native_verdict(feature, "wgsl", source, "")
+    assert verdict.accepted is accepted
+    assert probed == feature  # the translation keeps the ordinary two compilers
+    recorded = tmp_path / "tint.wgsl"
+    if name == "subgroupElect" and diagnostic == _UNDEFINED:
+        assert recorded.read_text() == source
+    else:
+        assert not recorded.exists()
+
+
+@pytest.mark.parametrize("matches", [None, True, False])
+def test_webgpu_election_reports_an_unavailable_device_or_a_mismatch(
+    monkeypatch, matches
+):
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    monkeypatch.setattr(tint, "election", lambda _: (matches, "readback"))
+    result = Result(_ELECT, "input", "supported", sources=("fin", "fin"))
+    (judged,), used = execution.run([result])
+    assert judged.outcome == ("wrong" if matches is False else "supported")
+    if matches is None:
+        assert "readback" in judged.unrun and not judged.runtime and not used
+        assert execution.idle([judged]) == ["wgsl"]
+    else:
+        assert used == [judged.runtime] == ["webgpu-vulkan"]
+        assert execution.idle([judged]) == []
+        regular = Feature("wgsl", "function", "abs", None)
+        other = Result(regular, "input", "supported", sources=("fin", "fin"))
+        assert execution.idle([judged, other]) == ["wgsl"]
+        if not matches:
+            assert "readback" in judged.detail
+
+
+@pytest.mark.skipif(not tint.command(), reason="Dawn is not installed")
+def test_election_readback_catches_an_inverted_result():
+    native = """
+enable subgroups;
+diagnostic(off, subgroup_uniformity);
+@group(0) @binding(1) var<storage, read_write> outp: array<i32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x % 3u != 0u) {
+        outp[id.x] = select(0, 1, subgroupElect());
+    }
+}
+"""
+    match, reason = tint.election((native, native))
+    if match is None:
+        pytest.skip(reason)
+    assert match, reason
+    match, reason = tint.election(
+        (native, native.replace("select(0, 1,", "select(1, 0,"))
+    )
+    assert match is False and "lane" in reason
