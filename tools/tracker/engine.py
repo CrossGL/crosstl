@@ -165,6 +165,12 @@ def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str] | None:
     # reading must not resolve an earlier timeout when the tracker first sees those markers.
     if issue.key.startswith("latency/"):
         items = frozenset(i if i.startswith("time/") else "time/" + i for i in items)
+    if issue.key.startswith(("matrix/", "construct/")):
+        from .sources.coverage import previous_matrix_items
+
+        items = previous_matrix_items(issue.key, issue.body, items)
+        if items is None:
+            return None
     return frozenset().union(*(scan.pending(items) for scan in scans))
 
 

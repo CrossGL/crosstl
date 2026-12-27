@@ -350,6 +350,43 @@ def _computes_otherwise(feature: dict) -> bool:
     return execution.DIVERGED in detail and execution.STAND_IN in detail
 
 
+def _failure_runtime(detail: str) -> str:
+    """The runtime named by the execution harness, including on reports predating per-feature metadata."""
+    if execution.found(detail) and (
+        device := re.match(r"on ([a-z][a-z0-9-]*)(?:,| )", detail)
+    ):
+        return device[1]
+    return ""
+
+
+def _matrix_item(cell: dict, feature: dict) -> str:
+    item = f"{cell['source']}/{cell['target']}/{feature['name']}"
+    device = _failure_runtime(feature.get("detail") or "")
+    return f"runtime/{device}/{item}" if device else item
+
+
+def previous_matrix_items(
+    key: str, body: str, items: frozenset[str]
+) -> frozenset[str] | None:
+    """Older runtime issues named the device in the diagnostic and omitted it from the item marker."""
+    if key.count("/") != 2:
+        return items
+    diagnostic = body.replace("\r\n", "\n").partition("```text\n")[2].partition("\n")[0]
+    device = _failure_runtime(diagnostic)
+    if not device and not key.startswith("construct/") and " --execute " not in body:
+        return items
+    # An edited report without probe identities or an identifiable runtime cannot establish a fix.
+    if not items or (
+        not device and any(not item.startswith("runtime/") for item in items)
+    ):
+        return None
+    prefix = f"runtime/{device}/"
+    return frozenset(
+        item if item.count("/") < 2 or item.startswith("runtime/") else prefix + item
+        for item in items
+    )
+
+
 def _construct(
     source: str, name: str, gaps: list[tuple[dict, dict]], repository: str
 ) -> Finding:
@@ -368,7 +405,7 @@ def _construct(
         text.body(
             [
                 MARKER.format(key),
-                items_marker(f"{source}/{c['target']}/{name}" for c, _ in gaps),
+                items_marker(_matrix_item(c, f) for c, f in gaps),
             ],
             [
                 [
@@ -468,7 +505,7 @@ def _matrix_cause(
         if wrong
         else f"CrossTL refuses to write {text.name(target)}, with this diagnostic"
     )
-    items = {f"{c['source']}/{target}/{f['name']}" for c, f in gaps}
+    items = {_matrix_item(c, f) for c, f in gaps}
     marker, batched = probes.inventory_marker(items, observed)
     if batched:
         verdict += ". Recovery requires a full rerun of the affected routes with the same probe inventory"
@@ -591,7 +628,7 @@ def _matrix_tracking(
             ]
         )
     items = {
-        f"{cell['source']}/{target}/{feature['name']}"
+        _matrix_item(cell, feature)
         for cell in cells
         for feature in cell["features"]
         if feature["outcome"] in _GAPS
@@ -642,7 +679,11 @@ def matrix(report: dict, repository: str) -> Scan:
         _construct(source, name, gaps, repository)
         for (source, name), gaps in sorted(constructs.items())
     ]
-    observed = _observed(cells, "source", "target")
+    observed = _observed(cells, "source", "target") | frozenset(
+        f"runtime/{device}/{cell['source']}/{cell['target']}/{feature['name']}"
+        for cell in cells
+        for feature, device in runtime.successes(cell)
+    )
     small: dict[str, list] = defaultdict(list)
     for (target, outcome, cause), gaps in sorted(groups.items()):
         finding = _matrix_cause(target, outcome, cause, gaps, repository, observed)

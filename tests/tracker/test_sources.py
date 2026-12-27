@@ -304,7 +304,7 @@ def test_a_construct_that_computes_something_else_is_one_issue_for_all_targets(
     assert finding.milestone == "Same results"
     assert "--source-backend mojo --backend opengl" in finding.body
     # One target without a result leaves the issue open.
-    assert items_of(finding.body) >= {f"mojo/wgsl/{bump}"}
+    assert items_of(finding.body) >= {f"runtime/vulkan-lavapipe/mojo/wgsl/{bump}"}
     assert f"mojo/wgsl/{divide}" in scan.unmeasured
     assert "construct/mojo/" in scan.owned
     # A matrix that was only compiled closes no issue about what a translation computes.
