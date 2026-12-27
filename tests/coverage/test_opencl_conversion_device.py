@@ -150,8 +150,7 @@ def test_opencl_full_width_conversion_results():
         ):
             call = f"__cgl_convert_{target}_{mode}({source}[i])"
             statements.append(f"{output}[{slot}] = {call};")
-    source = (
-        """shader Limits {
+    source = """shader Limits {
         compute {
             layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
             buffer float* values;
@@ -163,10 +162,7 @@ def test_opencl_full_width_conversion_results():
             buffer float* narrowOut;
             void main() {
                 uint i = gl_GlobalInvocationID.x;
-    """
-        + "\n".join(statements)
-        + "} } }"
-    )
+    """ + "\n".join(statements) + "} } }"
     code = runner.translate(source, ".cgl", "opencl", "cgl")
     program = cl.Program(context, code).build(options=["-cl-std=CL3.0"])
     values = np.array(
