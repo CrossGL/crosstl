@@ -35,6 +35,7 @@ import re
 from dataclasses import dataclass, replace
 
 from .. import spellings
+from ..crossgl import DIALECT as CROSSGL
 from ..model import OPENCL_ATOMICS as ATOMIC_TYPES
 from ..model import OPENCL_ENUMERATIONS as ENUMERATIONS
 from ..model import STRING, VOID, Feature, Param, Signature, Type
@@ -279,7 +280,11 @@ def _rank(declaration: _Declaration) -> tuple:
         for param, space in zip(signature.params, declaration.spaces)
         if space != "-"
     )
-    return opaque, spaces, scalars, shapes
+    # A convert_float(float) probe copies its argument. Exercise an actual conversion when the header offers one.
+    identity = declaration.name.startswith("convert_") and signature.params == (
+        Param(signature.result),
+    )
+    return opaque, spaces, identity, scalars, shapes
 
 
 # The opaque types a probe passes: the images and the sampler it declares.
@@ -734,6 +739,38 @@ def compiler(base: str, builtins: str, keywords: str) -> list[Feature]:
     return sorted(features, key=lambda f: (f.group, f.name))
 
 
+# OpenCL C 3.0 section 6.4.3.3. CrossGL has saturating and rounded int and uint conversions. A narrow
+# result can use the rounded int, clamped to the narrower range before the cast for a saturating conversion.
+_CONVERSION = re.compile(
+    r"convert_(u?char|u?short|u?int|u?long|float|double|half)(_sat)?(?:_(rte|rtz|rtp|rtn))?"
+)
+_NARROW_RANGE = {
+    "char": (-128, 127),
+    "uchar": (0, 255),
+    "short": (-32768, 32767),
+    "ushort": (0, 65535),
+}
+
+
+def _conversion(feature: Feature, match: re.Match) -> str:
+    """A CrossGL spelling with the same destination, saturation and rounding as the native probe."""
+    target, saturate, mode = match.groups()
+    cast = CROSSGL.type(feature.signature.result)
+    if target in {"float", "half", "double"}:
+        if saturate:
+            return ""
+        return f"{cast}({{}})" if mode in (None, "rte") else "__cgl_" + feature.name
+    if not saturate and mode in (None, "rtz"):
+        return f"{cast}({{}})"
+    if target in {"long", "ulong", "int", "uint"}:
+        return "__cgl_" + feature.name
+    widened = "__cgl_" + feature.name.replace(target, "int") + "({})"
+    if saturate:
+        low, high = _NARROW_RANGE[target]
+        widened = f"clamp({widened}, {low}, {high})"
+    return f"{cast}({widened})"
+
+
 def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
     """The CrossGL operation in an output probe, leaving its native OpenCL signature intact."""
     if feature.name.startswith(("read_image", "write_image", "get_image_")):
@@ -753,7 +790,12 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
         )
     spelling = spellings.spelling("opencl", name, glsl_names)
     signature = None
-    if name in {"barrier", "work_group_barrier"}:
+    if feature.signature and (conversion := _CONVERSION.fullmatch(name)):
+        spelling = _conversion(feature, conversion)
+    elif feature.signature and feature.group == _AS_TYPE_GROUP and spelling == name:
+        # Keep each destination distinct, including the pointer-sized types of the 64-bit SPIR target.
+        spelling = f"as_type<{CROSSGL.type(feature.signature.result)}>({{}})"
+    elif name in {"barrier", "work_group_barrier"}:
         spelling, signature = "barrier", Signature(VOID, ())
     elif name == "sub_group_barrier":
         spelling, signature = "subgroupBarrier", Signature(VOID, ())
