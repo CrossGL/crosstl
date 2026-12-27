@@ -141,6 +141,7 @@ class _Builder:
         self.shared: list[str] = []
         # Uniforms that hold pointers to device memory, for a parameter that takes one.
         self.pointers: list[str] = []
+        self.word_references: list[str] = []
         # Variables in constant memory, for a parameter that takes the address of one.
         self.constants: list[str] = []
         # What the arguments the dialect makes itself declare before the entry point (Dialect.handle).
@@ -358,6 +359,9 @@ class _Builder:
             elif param.direction == "constant address":
                 self.constants.append(dialect.constant_memory(param.type, local))
                 arguments.append(dialect.address(local))
+            elif param.direction == "word reference":
+                self.word_references.append(local)
+                arguments.append(local)
             elif param.direction == "pointer":
                 self.pointers.append(dialect.pointer(param.type, local))
                 arguments.append(local)
@@ -602,6 +606,8 @@ def build(
     buffers.append((dialect.buffer_element(output, atomic), "outp"))
     declarations = builder.declarations
     extra = {"prelude": dialect.enable(feature.extension)} if feature.extension else {}
+    if builder.word_references:
+        extra["word_references"] = builder.word_references
     if crossgl and feature.language in _STRUCTURED and output.shape == (3,):
         extra["layouts"] = {"outp": _STRUCTURED[feature.language]}
     if feature.stage == "fragment":
