@@ -228,11 +228,15 @@ def test_subgroup_probes_read_each_languages_built_ins():
     assert feature.group == "BuiltIn.SubgroupLocalInvocationId"
     for language, name, line in (
         ("glsl", "subgroup-size", "#extension GL_KHR_shader_subgroup_basic : require"),
-        ("glsl", "subgroup-id", "outp[i] = float(gl_SubgroupID);"),
-        ("glsl", "workgroup-size", "outp[i] = float(gl_WorkGroupSize.x);"),
-        ("hlsl", "subgroup-invocation-id", "outp[i] = float(WaveGetLaneIndex());"),
-        ("slang", "num-subgroups", "outp[i] = float(WaveGetNumWaves());"),
-        ("slang", "workgroup-size", "outp[i] = float(WorkgroupSize().x);"),
+        ("glsl", "subgroup-id", "outp[i] = fin[i] + float(gl_SubgroupID);"),
+        ("glsl", "workgroup-size", "outp[i] = fin[i] + float(gl_WorkGroupSize.x);"),
+        (
+            "hlsl",
+            "subgroup-invocation-id",
+            "outp[i] = fin[i] + float(WaveGetLaneIndex());",
+        ),
+        ("slang", "num-subgroups", "outp[i] = fin[i] + float(WaveGetNumWaves());"),
+        ("slang", "workgroup-size", "outp[i] = fin[i] + float(WorkgroupSize().x);"),
         ("metal", "subgroup-size", "uint width [[threads_per_simdgroup]]"),
         ("metal", "subgroup-id", "uint group [[simdgroup_index_in_threadgroup]]"),
         ("metal", "workgroup-size", "uint3 size [[threads_per_threadgroup]]"),
@@ -246,15 +250,19 @@ def test_subgroup_probes_read_each_languages_built_ins():
             "subgroup-invocation-id",
             "#[spirv(subgroup_local_invocation_id)] lane: u32",
         ),
-        ("cuda", "subgroup-invocation-id", "outp[i] = float(index % warpSize);"),
-        ("hip", "subgroup-invocation-id", "outp[i] = float(__lane_id());"),
-        ("opencl", "num-subgroups", "outp[i] = (float)get_num_sub_groups();"),
-        ("mojo", "subgroup-id", "outp[i] = Float32(warp_id())"),
+        (
+            "cuda",
+            "subgroup-invocation-id",
+            "outp[i] = fin[i] + float(index % warpSize);",
+        ),
+        ("hip", "subgroup-invocation-id", "outp[i] = fin[i] + float(__lane_id());"),
+        ("opencl", "num-subgroups", "outp[i] = fin[i] + (float)get_num_sub_groups();"),
+        ("mojo", "subgroup-id", "outp[i] = fin[i] + Float32(warp_id())"),
     ):
         probe = probes.build(construct_feature(language, name), language)
         assert line in probe.source, (language, name)
     crossgl = probes.build(construct_feature("glsl", "num-subgroups"), "crossgl").source
-    assert "outp[i] = float(gl_NumSubgroups);" in crossgl
+    assert "outp[i] = fin[i] + float(gl_NumSubgroups);" in crossgl
     # WGSL's subgroup built-ins need the enable directive, which naga reads blanked out (validators.naga_source).
     wgsl = probes.build(construct_feature("wgsl", "subgroup-size"), "wgsl").source
     assert wgsl.startswith("enable subgroups;\n")
