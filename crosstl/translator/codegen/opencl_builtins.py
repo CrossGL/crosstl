@@ -19,7 +19,9 @@ import re
 
 from .. import ast as A
 from ..semantics.hub_types import HubType, type_from_name
+from ..semantics.opencl_intrinsics import OPENCL_MATH
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
+from .opencl_math import lower_math
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
 
@@ -145,6 +147,7 @@ _BARRIERS = {
 }
 BUILTIN_FUNCTIONS = frozenset(
     {
+        *OPENCL_MATH,
         *_FLOAT_UNARY,
         *_FLOAT_NARY,
         *_GENERIC_NARY,
@@ -158,7 +161,6 @@ BUILTIN_FUNCTIONS = frozenset(
         "buffer_store",
         "abs",
         "sign",
-        "fract",
         "mod",
         "saturate",
         "atan",
@@ -288,6 +290,8 @@ def lower_builtin_call(gen, name, arguments):
     cast = _BIT_CAST.fullmatch(name)
     if cast is not None:
         return _bit_cast(gen, cast[1], arguments)
+    if name in OPENCL_MATH and not (name == "fract" and len(arguments) == 1):
+        return lower_math(gen, name, arguments)
     if name not in BUILTIN_FUNCTIONS:
         return None
     if name in _BARRIERS:
@@ -376,8 +380,11 @@ def lower_builtin_call(gen, name, arguments):
     if name == "cross":
         arity(2)
         text, t = _nary(gen, "cross", texts, types, floating=True)
-        if t.lanes != 3:
-            refuse("function: cross takes 3-lane vectors")
+        # OpenCL C also defines cross(float4, float4), with a zero fourth component.
+        if t.lanes not in (3, 4) or (
+            t.lanes == 4 and any(source != t for source in types)
+        ):
+            refuse("function: cross takes matching 3- or 4-lane vectors")
         return text, t
     if name in ("any", "all", "not"):
         arity(1)
