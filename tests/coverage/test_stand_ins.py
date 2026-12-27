@@ -186,6 +186,10 @@ def test_the_report_and_the_cell_s_page_say_what_ran():
     page = publish.cell_markdown(cell, data)
     assert "The compute probes of its language constructs also ran on a runtime" in page
     assert "compared with GLSL's own" in page
+    assert "1 on vulkan-lavapipe" in page
+    assert cell["features"][0]["runtime"] == "vulkan-lavapipe"
+    pending = {**cell, "executed": 0}
+    assert "also ran" not in publish.cell_markdown(pending, data)
     [other] = report.build([], ["metal"], [], cells=[("cuda", "metal")])["pairs"]
     assert not other["executes"]
 

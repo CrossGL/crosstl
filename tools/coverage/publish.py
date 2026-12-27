@@ -424,11 +424,13 @@ def cell_markdown(cell: dict, report: dict, repository: str = "CrossGL/crosstl")
         executes = "No compute probe returned a runtime verdict"
     else:
         count = _executed_cell({**cell, "language": cell["source"]})
-        executes = f"The number of compute probes compared by the harness was {count}"
         if execution.stands_in(cell["source"], cell["target"]):
-            executes += (
-                f". The reference uses {target}'s own probes of the same constructs"
+            executes = (
+                f"The compute probes of its language constructs also ran on a runtime ({count}), "
+                f"compared with {target}'s own probes"
             )
+        else:
+            executes = f"The harness recorded compute probe verdicts ({count})"
     lines = [
         f"# CrossTL translation matrix: {source} to {target}",
         "",
