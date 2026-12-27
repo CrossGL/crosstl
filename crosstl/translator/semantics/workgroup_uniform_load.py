@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .helpers import HELPER_MARK, is_helper
+from .helpers import HELPER_MARK, HELPER_RESOURCES, is_helper
 from .hub_types import call_name, iter_functions, type_from_node
 from .rewrite import call
 from .scoped_walk import ScopedWalker
@@ -249,6 +249,7 @@ def _helper(name, root, steps, value_type, index_types):
     )
     function = A.FunctionNode(name, value_type, parameters, body)
     function.annotations[HELPER_MARK] = _MARK
+    function.annotations[HELPER_RESOURCES] = (root,)
     return function
 
 

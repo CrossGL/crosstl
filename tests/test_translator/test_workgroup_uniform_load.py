@@ -31,6 +31,8 @@ _BARRIERS = {
     "metal": "threadgroup_barrier(mem_flags::mem_threadgroup);",
     "cuda": "__syncthreads();",
     "hip": "__syncthreads();",
+    "rust": "spirv_std::arch::workgroup_memory_barrier_with_group_sync();",
+    "opencl": "barrier(CLK_LOCAL_MEM_FENCE);",
 }
 
 
@@ -61,7 +63,8 @@ def _helper_body(code, name):
     """The text of helper ``name``'s definition up to its ``return``: the occurrence a ``{`` follows before any ``;``."""
     for match in re.finditer(rf"\b{name}\(", code):
         rest = code[match.end() :]
-        brace, semicolon = rest.find("{"), rest.find(";")
+        # A Rust array parameter contains a semicolon in its type, e.g. &[Cell; 4].
+        brace, semicolon = rest.find("{"), rest.find(";", rest.find(")"))
         if brace != -1 and (semicolon == -1 or brace < semicolon):
             return rest[: rest.index("return")]
     raise AssertionError(f"no definition of {name}")
@@ -96,6 +99,65 @@ def test_other_targets_read_between_two_workgroup_barriers(tmp_path, backend):
     first = body.index(barrier)
     read = body.index(PREFIX + "value", first)
     assert body.index(barrier, read) > read
+
+
+@pytest.mark.parametrize(
+    ("backend", "parameter", "argument"),
+    [("rust", "a0: &mut f32", "a0"), ("opencl", "__local float* a0", "&a0")],
+)
+def test_uniform_load_captures_the_shared_reference_through_a_caller(
+    tmp_path, backend, parameter, argument
+):
+    source = _program(
+        "if (lane == 0u) { a0 = 5.0; } outp[lane] = observe();",
+        "shared float a0; shared float other;",
+    ).replace(
+        "void main()",
+        "float observe() { return workgroupUniformLoad(a0); } void main()",
+    )
+    code = _translate(tmp_path, source, backend)
+    name = PREFIX + "0_a0"
+
+    assert f"observe({argument})" in code
+    assert f"observe({parameter})" in code
+    assert f"return {name}(a0);" in code
+    assert f"{name}({parameter})" in code
+    before, read, after = _helper_body(code, name).split(_BARRIERS[backend])
+    assert "= (*a0);" in read
+    assert "(*a0)" not in before + after
+
+
+@pytest.mark.parametrize(
+    ("backend", "parameter"),
+    [("rust", "cells: &mut [Cell; 4]"), ("opencl", "__local Cell cells[4]")],
+)
+def test_uniform_load_passes_array_indices_and_the_shared_array(
+    tmp_path, backend, parameter
+):
+    code = _translate(
+        tmp_path, _program(_PATHS, "shared Cell cells[4];", _CELL), backend
+    )
+    assert f"{PREFIX}0_cells(3, cells)" in code
+    for name in (PREFIX + "0_cells", PREFIX + "1_cells"):
+        body = _helper_body(code, name)
+        assert f", {parameter})" in body
+        assert f"= cells[{PREFIX}index0" in body
+
+
+def test_rust_uniform_load_returns_the_shared_value_before_each_rewrite(tmp_path):
+    from tests.kernel_value_helpers import kernel_values
+
+    source = _program("""
+        if (lane == 0u) { a0 = 5.0; }
+        float first = workgroupUniformLoad(a0);
+        if (lane == 1u) { a0 = 7.0; }
+        float second = workgroupUniformLoad(a0);
+        outp[lane] = 10.0 * first + second;
+        """)
+    result = kernel_values(
+        tmp_path, source, "rust", [("f", [0.0] * 4)], 1, suffix=".cgl"
+    )
+    assert result == [[57.0] * 4]
 
 
 def test_spirv_reads_between_two_workgroup_memory_barriers(tmp_path):

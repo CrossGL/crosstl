@@ -17,6 +17,7 @@ from .rewrite import call, clone
 from .rule_table import HELPERS
 
 HELPER_MARK = "cgl_rule_helper"
+HELPER_RESOURCES = "cgl_rule_helper_resources"
 _VECTOR_PREFIX = {"uint": "uvec", "int": "ivec", "float": "vec"}
 _LANE_NAMES = "xyzw"
 
@@ -131,11 +132,15 @@ def is_helper(function) -> bool:
     return bool(annotations.get(HELPER_MARK))
 
 
-def helper_resource_names(names) -> set:
-    """The ``names`` in a helper function that can be variables outside it: those with the reserved prefix.
+def helper_resource_names(function, names) -> set:
+    """Return the resource names a generated helper can capture.
 
-    A pass that gives its helpers workgroup memory names it with the prefix; every other name is the helper's local.
+    Most helpers only read memory generated alongside them, under the reserved prefix. A helper that needs
+    the caller's own workgroup memory records its exact names so helper locals cannot capture other resources.
     """
+    resources = function.annotations.get(HELPER_RESOURCES)
+    if resources is not None:
+        return set(resources).intersection(names)
     return {name for name in names if name.startswith("cgl_rule_")}
 
 
