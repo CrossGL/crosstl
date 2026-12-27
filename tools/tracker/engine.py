@@ -6,6 +6,7 @@ one with the ``limitation`` label, is a decision and is never reopened. Issues a
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 
@@ -108,7 +109,7 @@ def _rank(finding: Finding) -> tuple:
     return (not finding.structural, priority, -finding.weight, finding.key)
 
 
-def _retain(finding: Finding, missing: frozenset[str]) -> Finding:
+def _retain(finding: Finding, missing: frozenset[str]) -> Finding | None:
     """Show fresh failures without forgetting earlier failures a partial run could not check."""
     if not missing:
         return finding
@@ -117,8 +118,9 @@ def _retain(finding: Finding, missing: frozenset[str]) -> Finding:
     if not pending:
         return finding
     marker = items_marker(current)
+    combined = items_marker(current | pending)
     lines = [
-        items_marker(current | pending),
+        combined,
         "These earlier failures still need a result from another run.",
         "",
         *text.bullets((text.code(text.short(item)) for item in sorted(pending)), 10),
@@ -130,11 +132,39 @@ def _retain(finding: Finding, missing: frozenset[str]) -> Finding:
         body = body.replace(marker, note, 1)
     else:
         body = note + "\n" + body
+    if len(body) > text.BODY_LIMIT:
+        # The marker and the earlier measurements must survive an update even if the sample table grows.
+        head, _, rest = body.partition(combined)
+        omitted = (
+            "\n\nSome examples are omitted to keep the full measurement history.\n\n"
+        )
+        room = text.BODY_LIMIT - len(head) - len(combined) - len(omitted)
+        if room < 1_000:
+            warnings.warn(
+                f"Keeping {finding.key} unchanged because its evidence is too large"
+            )
+            return None
+        # Reproductions and the contribution instructions normally follow the list of programs.
+        tail = rest[rest.rfind("\n### Reproduce") :]
+        if len(tail) <= 1 or len(tail) > room // 2:
+            tail = rest[-min(3_500, room // 2) :].partition("\n")[2]
+        sample = rest[: room - len(tail)].rsplit("\n", 1)[0]
+        body = head + combined + sample + omitted + tail
     return replace(finding, body=body)
 
 
-def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str]:
-    items = items_of(issue.body)
+def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str] | None:
+    try:
+        items = items_of(issue.body)
+    except ValueError:
+        warnings.warn(
+            f"Keeping #{issue.number} unchanged because its evidence is unreadable"
+        )
+        return None
+    # Existing corpus latency issues predate separate timing evidence. A translation with no clock
+    # reading must not resolve an earlier timeout when the tracker first sees those markers.
+    if issue.key.startswith("latency/"):
+        items = frozenset(i if i.startswith("time/") else "time/" + i for i in items)
     return frozenset().union(*(scan.pending(items) for scan in scans))
 
 
@@ -196,7 +226,12 @@ def plan(
         if issue is not None:
             if issue.state == "open":
                 owners = [scan for scan in scans if scan.owns(issue.key)]
-                finding = _retain(finding, _pending(owners, issue))
+                pending = _pending(owners, issue)
+                if pending is None:
+                    continue
+                finding = _retain(finding, pending)
+                if finding is None:
+                    continue
             action = _ensure(finding, issue)
             if action is not None:
                 if issue.key != finding.key:
@@ -237,7 +272,7 @@ def plan(
             continue
         owners = [scan for scan in scans if scan.owns(issue.key)]
         # Every scan that could have found it again must have looked, and one comment is enough.
-        if owners and not _pending(owners, issue):
+        if owners and _pending(owners, issue) == frozenset():
             actions.append(
                 Action(
                     "close",
