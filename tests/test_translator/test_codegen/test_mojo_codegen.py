@@ -2625,7 +2625,7 @@ def test_direct_buffer_op_nodes_emit_mojo_pointer_code_without_ast_repr():
         raw=("RWByteAddressBuffer", None),
     )
     codegen.mojo_buffer_length_names = {"values"}
-    codegen.declare_mojo_buffer_length_argument("values", {})
+    codegen.declare_mojo_buffer_companions("values", {})
     values = IdentifierNode("values")
     output = IdentifierNode("output")
     raw = IdentifierNode("raw")
@@ -27372,7 +27372,7 @@ def test_separate_texture_and_sampler_objects_for_mojo():
 def test_buffer_block_with_structured_buffer_resource():
     codegen = _mojo_buffer_object_codegen(particles=("StructuredBuffer", "float"))
     codegen.mojo_buffer_length_names = {"particles"}
-    codegen.declare_mojo_buffer_length_argument("particles", {})
+    codegen.declare_mojo_buffer_companions("particles", {})
     buf = IdentifierNode("particles")
     idx = VariableNode("idx", PrimitiveType("uint"))
     count = VariableNode("count", PrimitiveType("uint"))

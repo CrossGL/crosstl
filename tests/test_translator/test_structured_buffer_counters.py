@@ -330,8 +330,7 @@ def test_mojo_uses_explicit_counter_arguments(tmp_path):
     )
     assert "Atomic[UInt32].fetch_add(itemsCounter, UInt32(1))" in code
     assert (
-        "Atomic[UInt32].fetch_add(itemsCounter, UInt32(4294967295)) - UInt32(1)"
-        in code
+        "Atomic[UInt32].fetch_add(itemsCounter, UInt32(4294967295)) - UInt32(1)" in code
     )
     assert "appended, appended_length, appendedCounter, back)" in code
 

@@ -148,14 +148,6 @@ def test_buffer_object_kernels_compile_with_mojo(tmp_path, source):
         ),
         (
             """
-            AppendStructuredBuffer<float3> items : register(u0);
-            [numthreads(1, 1, 1)]
-            void main() { items.Append(float3(1.0, 2.0, 3.0)); }
-            """,
-            "layout",
-        ),
-        (
-            """
             RWByteAddressBuffer raw : register(u0);
             [numthreads(1, 1, 1)]
             void main() { uint o; raw.InterlockedAdd(0, 1, o); }
@@ -176,6 +168,20 @@ def test_buffer_object_kernels_compile_with_mojo(tmp_path, source):
 def test_buffer_objects_mojo_cannot_hold_are_refused(tmp_path, source, message):
     with pytest.raises(MojoRefusal, match=message):
         _translate(tmp_path, source)
+
+
+def test_append_preserves_the_hlsl_float3_stride(tmp_path):
+    # Structured layout lowering packs a 12-byte HLSL float3 into three words before
+    # the Mojo generator sees it. Indexing a native SIMD vector would advance 16 bytes.
+    source = """
+    AppendStructuredBuffer<float3> items : register(u0);
+    [numthreads(1, 1, 1)]
+    void main() { items.Append(float3(1.0, 2.0, 3.0)); }
+    """
+    code = _translate(tmp_path, source)
+    assert "items: UnsafePointer[__cgl_words3, MutAnyOrigin]" in code
+    assert "items, items_length, itemsCounter," in code
+    assert "__cgl_pack_hlsl_vec3(" in code
 
 
 def test_hlsl_typed_buffer_is_a_texel_buffer_argument(tmp_path):
@@ -287,8 +293,7 @@ void main() {
 def test_mojo_threads_the_counter_and_capacity_through_helpers(tmp_path):
     code = _translate(tmp_path, COUNTED)
     assert (
-        "# CrossGL buffer counter: name=upsCounter buffer=ups counts=elements"
-        in code
+        "# CrossGL buffer counter: name=upsCounter buffer=ups counts=elements" in code
     )
     assert (
         "# CrossGL buffer counter: name=eventsCounter buffer=events counts=elements"
@@ -301,8 +306,7 @@ def test_mojo_threads_the_counter_and_capacity_through_helpers(tmp_path):
     assert "ups_length" not in code and "downs_length" not in code
     assert "Atomic[UInt32].fetch_add(upsCounter, UInt32(1))" in code
     assert (
-        "Atomic[UInt32].fetch_add(downsCounter, UInt32(4294967295)) - UInt32(1)"
-        in code
+        "Atomic[UInt32].fetch_add(downsCounter, UInt32(4294967295)) - UInt32(1)" in code
     )
     assert "reserve_slot(ups, upsCounter)" in code
     assert "events, events_length, eventsCounter" in code
@@ -334,8 +338,7 @@ def test_mojo_counter_updates_on_the_host(tmp_path):
     code = _translate(tmp_path, COUNTED)
     path = tmp_path / "counters.mojo"
     path.write_text(
-        code
-        + """
+        code + """
 def check(first: UInt32, last: UInt32, used: UInt32, capacity: UInt32):
     var ups = [UInt32(91)]
     var downs = [UInt32(92)]
