@@ -233,6 +233,12 @@ COMPUTED = {
     "cuda": _FLATTENED | {"BuiltIn.SubgroupLocalInvocationId", "BuiltIn.SubgroupSize"},
     "hip": _FLATTENED,
 }
+# The Mojo probes flatten thread_idx with block_dim and divide the block size by WARP_SIZE, rounding up.
+# Unlike a folded constant, each calculation still needs a built-in that we can check.
+_MOJO_INPUTS = {
+    "BuiltIn.LocalInvocationIndex": "BuiltIn.LocalInvocationId",
+    "BuiltIn.NumSubgroups": "BuiltIn.SubgroupSize",
+}
 # How :func:`lost` begins, which the bug issue for a translation that drops an anchor recognizes.
 LOSES = "the translation loses"
 # The anchor of the device-global probe (:mod:`.templates.memory`), whose ``float acc[64]`` every invocation shares.
@@ -249,7 +255,9 @@ _SHARED_SOURCE = {"cuda": _DEVICE, "hip": _DEVICE}
 _ESSL_300 = re.compile(r"\A(\s*#version\s+)300(\s+es\b)")
 
 
-def _wanted(feature: Feature, language: str) -> list[tuple[str, str]]:
+def _wanted(
+    feature: Feature, language: str, imported: str = ""
+) -> list[tuple[str, str]]:
     """The anchors of a graphics or compute ``feature`` that the compiled ``language`` shows, as ``(anchor,
     pattern)`` pairs."""
     if feature.category not in ("graphics", "compute", "resource"):
@@ -268,11 +276,15 @@ def _wanted(feature: Feature, language: str) -> list[tuple[str, str]]:
         kind, _, name = anchor.partition(".")
         if anchor in FOLDED or (kind not in kinds and anchor not in _OPERANDS):
             continue
+        operand = _MOJO_INPUTS.get(anchor) if imported == "mojo" else None
         if language == "metal":
             air = AIR_INPUTS if feature.name.endswith("-input") else {}
             attribute = air.get(anchor, AIR.get(anchor))
             if attribute:
-                wanted.append((anchor, rf'!"{re.escape(attribute)}"'))
+                pattern = rf'!"{re.escape(attribute)}"'
+                if operand:
+                    pattern += rf'|!"{re.escape(AIR[operand])}"'
+                wanted.append((anchor, pattern))
             elif anchor in AIR_PATTERNS:
                 wanted.append((anchor, AIR_PATTERNS[anchor]))
             elif anchor in AIR_TEXTURES:
@@ -281,6 +293,8 @@ def _wanted(feature: Feature, language: str) -> list[tuple[str, str]]:
                 wanted.append((anchor, rf"{prefix}%struct\._{texture}_t\b"))
         else:
             spelled = re.escape(name)
+            if operand:
+                spelled = f"(?:{spelled}|{operand.removeprefix('BuiltIn.')})"
             if name in _ALIASES:
                 spelled = f"(?:{spelled}|{_ALIASES[name]})"
             pattern = _OPERANDS.get(anchor)
@@ -325,7 +339,7 @@ def lost(feature: Feature, language: str, source: str, imported: str = "") -> st
     computed = COMPUTED.get(imported, frozenset())
     wanted = [
         (anchor, pattern)
-        for anchor, pattern in _wanted(feature, language)
+        for anchor, pattern in _wanted(feature, language, imported)
         if anchor.partition(".")[0] not in hosted and anchor not in computed
     ]
     declared = SOURCE.get(language, {})
