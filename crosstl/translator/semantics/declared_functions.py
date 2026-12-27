@@ -43,7 +43,7 @@ from .declared_types import (
     _uninstantiated_templates,
     entry_dropped_function_ids,
 )
-from .opencl_intrinsics import OPENCL_MATH
+from .opencl_intrinsics import OPENCL_FUNCTIONS
 from .spirv_instructions import is_spirv_operation_name
 
 __all__ = [
@@ -250,7 +250,7 @@ def undeclared_function_calls(program, target=None, entry_point=None):
             continue
         if name in BUILTIN_FUNCTION_NAMES or name in BUILTIN_TYPE_NAMES:
             continue
-        if target == "opencl" and name in OPENCL_MATH:
+        if target == "opencl" and name in OPENCL_FUNCTIONS:
             continue
         if name.startswith(RESERVED_NAME_PREFIX):
             continue

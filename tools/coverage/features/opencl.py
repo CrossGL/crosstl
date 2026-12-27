@@ -789,6 +789,9 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
             feature, crossgl="memoryBarrierShared", counterpart=Signature(VOID, ())
         )
     spelling = spellings.spelling("opencl", name, glsl_names)
+    if feature.spelling and _VECTOR_MEMORY.fullmatch(feature.spelling):
+        # Widths share one catalog row. Use the concrete overload in both programs.
+        spelling = feature.spelling
     signature = None
     if feature.signature and (conversion := _CONVERSION.fullmatch(name)):
         spelling = _conversion(feature, conversion)
