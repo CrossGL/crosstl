@@ -36,7 +36,9 @@ def _translate(tmp_path, source, suffix="metal", backend="slang"):
 def _slots(code):
     """``{name: (binding, register)}`` of the resources declared at module scope."""
     found = re.findall(
-        r"^\[\[vk::binding\((\d+), 0\)\]\] [\w<>]+ (\w+)(?:\[\d+\])? : register\((\w+)\);",
+        r"^\[\[vk::binding\((\d+), 0\)\]\] "
+        r"(?:(?:globallycoherent|volatile|restrict|readonly|writeonly) )*"
+        r"[\w<>]+ (\w+)(?:\[\d+\])? : register\((\w+)\);",
         code,
         re.MULTILINE,
     )
@@ -64,6 +66,7 @@ def _compiled_slots(tmp_path, code):
 def test_metal_indices_are_the_bindings(tmp_path):
     code = _translate(tmp_path, RESOURCES)
     slots = _slots(code)
+    assert "writeonly RWTexture2D<float4> img : register(u2);" in code
     # Buffers, then textures, then samplers: each keeps its index, or takes the next free binding.
     assert slots == {
         "o": (1, "u1"),
