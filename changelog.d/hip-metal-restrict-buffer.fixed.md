@@ -1,0 +1,1 @@
+A HIP kernel buffer parameter declared `float* __restrict__` keeps its no-alias promise in Metal output as `device float* __restrict`; the array storage parameter declaration dropped it, so only CUDA kernels carried it across.
