@@ -111,6 +111,13 @@ feature. A refused operation that the CrossGL IR cannot express shares its
 output issue with the affected backend. A wrong result in a translation pair
 gets its own issue even if the source or target row refuses the operation.
 
+An untested native probe can also point to a problem with the test itself.
+The tracker groups rejected probes by language, missing comparisons by
+language and device, and missing matrix tools by toolchain. Reproduce a
+probe with the command in its issue and check the reference compiler or
+runtime first. An output that compiles still needs its own runtime check
+before an execution gap can close.
+
 To preview coverage issue changes, fetch the index together with the feature
 files it names. The tracker files up to 25 new issues per run in priority
 order. Additional findings wait for the next run.
