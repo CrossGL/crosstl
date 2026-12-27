@@ -73,9 +73,15 @@ naga or rust-gpu) and runs both on lavapipe. A probe that compiler cannot lower,
 its validation result.
 
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
-translation must pass both naga and Tint. With `--execute` and the default runtime selection, Dawn runs both WGSL
-modules on one Vulkan adapter and checks the elected lanes and the untouched values in inactive lanes. A missing
-adapter leaves the probe compile-only.
+translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
+WGSL programs but emits SPIR-V with an invalid `ArrayStride` decoration (`VUID-StandaloneSpirv-None-10684`).
+These probes retain both WGSL checks.
+
+With `--execute` and the default runtime selection, Dawn runs the native and translated WGSL for these probes
+on one Vulkan adapter. It checks the elected lanes and the untouched inactive lanes for `subgroupElect`. The
+workgroup probes each run 64 one-invocation workgroups, with identical input words in both runs. The comparison
+checks every output word and a guard after the last one. A missing adapter leaves the probe compile-only.
+Translation matrix cells still test the SPIR-V emitted by each compiler.
 
 llvmpipe's OpenGL lacks extensions such as the explicit arithmetic types, so when it rejects a
 native GLSL probe, or a 4.60 translation it can only compile as 4.50, both run again as the SPIR-V glslang writes for
