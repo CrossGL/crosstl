@@ -371,6 +371,29 @@ CoopVec<T, M> coopVecMatMulPacked(CoopVec<U, PackedK> input, constexpr CoopVecCo
 """
 
 
+def test_slang_uniform_load_reads_a_live_workgroup_variable():
+    source = """
+//@public:
+T workgroupUniformLoad<T>(__ref T v) { return v; }
+T other<T>(__ref T v) { return v; }
+"""
+    features = by_name(slang.parse("", source))
+    feature = features["workgroupUniformLoad"]
+    kind = Type("int")
+    assert feature.signature == Signature(kind, (Param(kind, "workgroup"),))
+    assert features["other"].signature == Signature(kind, (Param(kind, "inout"),))
+
+    native = probes.build(feature, "slang")
+    crossgl = probes.build(feature, "crossgl")
+    assert native.reads and native.reads == crossgl.reads
+    assert "groupshared int a0;" in native.source
+    assert "shared int a0;" in crossgl.source
+    for probe in (native, crossgl):
+        assert "a0 = iin[i + 0u];" in probe.source
+        assert "int r = workgroupUniformLoad(a0);" in probe.source
+        assert "outp[i] = r;" in probe.source
+
+
 def test_slang_cooperative_vector_functions_spell_their_generic_arguments():
     features = by_name(slang.parse("", SLANG_COOP))
     load = features["coopVecLoad"]
