@@ -335,6 +335,12 @@ jobs:
             echo "Candidate scoreboard: $candidate (artifact conformance-$CROSSTL_CONFORMANCE_PROFILE)"
           fi
 
+      - name: Require complete scheduled measurements
+        if: ${{ success() && github.event_name == 'schedule' }}
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: python -m tools.tracker.check_reports conformance "$CONFORMANCE_OUT" --targets "$TARGETS"
+
       - name: Upload results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

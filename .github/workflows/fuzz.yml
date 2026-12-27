@@ -70,6 +70,10 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Require complete scheduled measurements
+        if: ${{ success() && github.event_name == 'schedule' }}
+        run: python -m tools.tracker.check_reports fuzz "$RUNNER_TEMP/fuzz"
+
       - name: Upload findings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
