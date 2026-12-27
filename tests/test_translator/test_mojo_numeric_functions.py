@@ -49,6 +49,10 @@ CASES = {
         "vec2 w = vec2(a, 1.0); vec2 r = scalb(w, w);"
         " float n = scalb(a, 1.0) + scalb(1.0, 2.0); outp[i] = int(r.x + n);"
     ),
+    "divmod": (
+        "vec2 w = vec2(a, 1.0); vec2 q = divmodQuotient(w, w);"
+        " float r = divmodRemainder(a, 2.0); outp[i] = int(q.x + r);"
+    ),
     "bit_counts": (
         "int c = clz(u) + clz(k); uint d = ctz(k) + ctz(u); uvec2 cv = clz(uvec2(u, 3u));"
         " outp[i] = c + int(d) + int(cv.y);"
@@ -275,6 +279,8 @@ def test_operands_of_crossgl_only_names_are_refused_as_foreign_calls(
             "float m = mulhi(a, a); outp[i] = int(m);",
             "no mulhi for operands of type DType.float32",
         ),
+        ("float r = divmodQuotient(a); outp[i] = int(r);", "no divmodQuotient"),
+        ("float r = divmodRemainder(k, k); outp[i] = int(r);", "no divmodRemainder"),
         ("float r = scalb(a); outp[i] = int(r);", "no scalb"),
         ("float r = scalb(k, k); outp[i] = int(r);", "no scalb"),
         ("vec2 r = scalb(vec2(a), vec3(a)); outp[i] = int(r.x);", "no scalb"),

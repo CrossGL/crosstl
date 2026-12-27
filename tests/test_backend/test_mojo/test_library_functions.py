@@ -66,7 +66,8 @@ def _onward(tmp_path, crossgl, backend):
         ("mulwide(a, a)", "(int64_t(a) * int64_t(a))"),
         ("recip(x)", "(1.0 / x)"),
         ("ceildiv(x, 2.0)", "ceil(x / 2.0)"),
-        ("divmod(x, 2.0)[0]", "floor(x / 2.0)"),
+        ("divmod(x, 2.0)[0]", "divmodQuotient(x, float(2.0))"),
+        ("divmod(x, 2.0)[1]", "divmodRemainder(x, float(2.0))"),
         ("divmod(u, 7)[1]", "(u % 7)"),
         ("align_down(u, 16)", "((u / 16) * 16)"),
         ("inf[dtype=DType.float32]()", "uintBitsToFloat(0x7F800000u)"),
@@ -94,6 +95,58 @@ def test_scalb_preserves_vector_and_named_operands(tmp_path):
     mojo = _onward(tmp_path, imported, "mojo")
     assert "scalb(p, p)" in mojo
     assert "scalb(x, Float32(2.0))" in mojo
+
+
+def test_float_divmod_projects_once_and_keeps_vector_and_named_operands(tmp_path):
+    imported = _import(
+        tmp_path,
+        "var p = SIMD[DType.float32, 2](x, 1.5)\n"
+        "var q = divmod(p, p)[0]\n"
+        "var r = divmod(denominator=2.0, numerator=read_value(x))[1]\n"
+        "outp[i] = Int32(q[0] + r)",
+        "def read_value(v: Float32) -> Float32:\n    return v\n\n",
+    )
+    assert "divmodQuotient(p, p)" in imported
+    assert "divmodRemainder(read_value(x), float(2.0))" in imported
+    assert imported.count("read_value(x)") == 1
+    mojo = _onward(tmp_path, imported, "mojo")
+    assert "divmod(p, p)[0]" in mojo
+    assert "divmod(read_value(x), Float32(2.0))[1]" in mojo
+
+
+def test_two_divmod_calls_cannot_be_reordered(tmp_path):
+    with pytest.raises(MojoImportRefused, match="evaluation order"):
+        _import(
+            tmp_path,
+            "var q = divmod(next_value(x), next_value(x))[0]\noutp[i] = Int32(q)",
+            "def next_value(v: Float32) -> Float32:\n    return v\n\n",
+        )
+
+
+@pytest.mark.parametrize(
+    "operands",
+    [
+        "x, advance(x)",
+        "advance(x), x",
+        "denominator=x, numerator=advance(x)",
+    ],
+)
+def test_divmod_cannot_move_a_read_across_a_call_that_mutates_it(tmp_path, operands):
+    with pytest.raises(MojoImportRefused, match="evaluation order"):
+        _import(
+            tmp_path,
+            f"var r = divmod({operands})[1]\noutp[i] = Int32(r)",
+            "def advance(mut v: Float32) -> Float32:\n    v += 1.0\n    return v\n\n",
+        )
+
+
+def test_a_program_function_cannot_capture_a_divmod_projection(tmp_path):
+    with pytest.raises(MojoImportRefused, match="hides a divmod projection"):
+        _import(
+            tmp_path,
+            "outp[i] = Int32(divmod(x, x)[0])",
+            "def divmodQuotient(v: Float32) -> Float32:\n    return v\n\n",
+        )
 
 
 def test_signed_floor_division_corrects_the_truncated_quotient(tmp_path):

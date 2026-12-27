@@ -260,6 +260,8 @@ COUNTERPARTS = {
     # atomicLoad and atomicStore, and its max and min return nothing. Atomic.fetch_sub takes an Atomic value, where
     # CrossGL's atomicAdd, which it is of the negated operand (:data:`OTHER_NAMES`), takes the buffer element.
     "mojo": {
+        # The Mojo probe stores element zero of the pair.
+        "divmod": "float divmodQuotient(float, float)",
         "frexp": "float frexp(float, out int)",
         "modf": "float modf(float, out float)",
         # The probe supplies addition, shuffle_xor and a full warp in both cases.
