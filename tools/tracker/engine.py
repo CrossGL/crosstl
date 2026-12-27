@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import replace
-from typing import TYPE_CHECKING
 
 from . import text
+from .client import GitHub, issue_from
 from .model import (
     INVITATIONS,
     LIMITATION,
@@ -22,9 +22,6 @@ from .model import (
     items_marker,
     items_of,
 )
-
-if TYPE_CHECKING:
-    from .client import GitHub
 
 # New issues per run. The rest wait for the next run, highest impact first, so watchers are not flooded.
 NEW_ISSUES = 25
@@ -140,6 +137,24 @@ def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str]:
     return frozenset().union(*(scan.pending(items) for scan in scans))
 
 
+def _previous(finding: Finding, managed: dict[str, Issue]) -> list[Issue]:
+    """Only combine untouched reports for jobs and steps this finding saw fail again."""
+    matches = []
+    for old in finding.previous:
+        issue = managed.get(old.key)
+        if (
+            issue is not None
+            and issue.state == "open"
+            and issue.unclaimed
+            and not issue.children
+            and issue.title == old.title
+            and issue.body.strip() == old.body.strip()
+            and set(issue.labels) == set(old.labels)
+        ):
+            matches.append(issue)
+    return sorted(matches, key=lambda issue: issue.number)
+
+
 def plan(
     scans: Iterable[Scan], issues: Iterable[Issue], new: int = NEW_ISSUES
 ) -> tuple[list[Action], int]:
@@ -167,13 +182,33 @@ def plan(
     created = waiting = 0
     for finding in sorted(wanted.values(), key=_rank):
         issue = managed.get(finding.key)
+        previous = _previous(finding, managed)
+        if issue is None and previous:
+            issue = previous.pop(0)
         if issue is not None:
             if issue.state == "open":
                 owners = [scan for scan in scans if scan.owns(issue.key)]
                 finding = _retain(finding, _pending(owners, issue))
             action = _ensure(finding, issue)
             if action is not None:
+                if issue.key != finding.key:
+                    action = replace(action, original=issue)
                 actions.append(action)
+            # Update the representative before retiring individual reports. A closed group may have been
+            # deliberately closed, or its reopening may be blocked by a more recent fix.
+            if issue.state == "open":
+                actions.extend(
+                    Action(
+                        "close",
+                        finding.key,
+                        old.number,
+                        old.title,
+                        comment=f"Duplicate of #{issue.number}.",
+                        reason="duplicate",
+                        original=old,
+                    )
+                    for old in previous
+                )
         elif finding.structural or (finding.file and created < new):
             created += not finding.structural
             actions.append(
@@ -251,6 +286,7 @@ def applied(
             continue
         state[number] = replace(
             old,
+            key=action.key if action.kind == "edit" else old.key,
             state={"close": "closed", "reopen": "open"}.get(action.kind, old.state),
             reason=action.reason if action.kind == "close" else "",
             title=action.title or old.title,
@@ -287,7 +323,16 @@ def reconcile(
     planned, waiting = plan(scans, known, new)
     actions: list[Action] = []
     done = []
+    blocked = set()
     for action in planned:
+        if apply and action.original is not None:
+            if action.key in blocked:
+                continue
+            if issue_from(github.issue(action.number)) != action.original:
+                log(f"{'skip':<9} #{action.number} changed during planning")
+                if action.kind == "edit":
+                    blocked.add(action.key)
+                continue
         if _outdated(action, commits.get(action.key, ""), github):
             log(f"{'skip':<9} #{action.number} was fixed after the measured commit")
             continue

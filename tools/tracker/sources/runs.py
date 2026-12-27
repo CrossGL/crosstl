@@ -162,6 +162,7 @@ def _finding(
         parent="epic/quality",
         milestone=MILESTONE,
         weight=10,
+        previous=tuple(_finding(path, name, step, repository) for name in members),
     )
 
 

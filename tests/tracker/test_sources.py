@@ -11,6 +11,7 @@ from tests.coverage.issue_cases import backend_row, coverage_report
 from tools.coverage import causes, execution, runner
 from tools.labels import load as load_labels
 from tools.tracker import engine, text
+from tools.tracker.client import issue_from
 from tools.tracker.model import items_of
 from tools.tracker.sources import conformance, corpus, coverage, fuzz, runs
 
@@ -550,6 +551,103 @@ def test_group_only_the_same_shard_family_and_failing_step(matrix):
     keys = {f.key for f in scan.findings}
     assert all(f"run/nightly/{text.digest(n)}" in keys for n in names[-2:])
     assert not repeat(matrix, current[:1], [job(names[0], step="Install")]).findings
+
+
+def shard_report(number, finding, **changes):
+    return {
+        "number": number,
+        "id": number,
+        "state": "open",
+        "title": finding.title,
+        "body": finding.body,
+        "labels": [{"name": name} for name in finding.labels],
+        "user": {"login": "github-actions[bot]"},
+        "comments": 0,
+        "assignees": [],
+        **changes,
+    }
+
+
+def test_group_reuses_the_oldest_unclaimed_report_of_the_same_steps(matrix):
+    names = [
+        f"Native checks ({os}, gemm-{index})"
+        for os in ("linux", "windows")
+        for index in range(2)
+    ]
+    scan = repeat(matrix, [job(name, step="Run") for name in names])
+    (finding,) = scan.findings
+    a, b, c, d = finding.previous
+    issues = [
+        issue_from(shard_report(4, a)),
+        issue_from(shard_report(1, b, comments=1)),
+        issue_from(shard_report(2, c, assignees=[{"login": "dev"}])),
+        issue_from(shard_report(3, d)),
+    ]
+    actions, waiting = engine.plan([scan], issues, new=0)
+    assert not waiting
+    edit, close = actions
+    assert (edit.kind, edit.number, edit.key) == ("edit", 3, finding.key)
+    assert items_of(edit.body) == items_of(finding.body)
+    assert (close.kind, close.number, close.reason) == ("close", 4, "duplicate")
+    assert close.comment == "Duplicate of #3."
+    state = engine.applied(issues, [(a, a.number, a.number) for a in actions])
+    assert engine.plan([scan], state) == ([], 0)
+    # The group was updated but retiring its duplicate was interrupted.
+    partial = engine.applied(issues, [(edit, 3, 3)])
+    assert engine.plan([scan], partial) == ([close], 0)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"user": {"login": "contributor"}},
+        {"sub_issues_summary": {"total": 1}},
+        {"locked": True},
+        {"state": "closed"},
+        {"comments": None},
+        {"assignees": None},
+        {"labels": []},
+    ],
+)
+def test_group_leaves_people_and_other_failures_alone(matrix, changes):
+    a = "Native checks (linux, gemm-0)"
+    b = "Native checks (linux, gemm-1)"
+    scan = repeat(matrix, [job(a, step="Run"), job(b, step="Run")])
+    (finding,) = scan.findings
+    first, second = finding.previous
+    different = second.body.replace("step `Run`", "step `Install`")
+    assert different != second.body
+    issues = [
+        issue_from(shard_report(1, first, **changes)),
+        issue_from(shard_report(2, second, body=different)),
+    ]
+    (action,) = engine.plan([scan], issues)[0]
+    assert action.kind == "create"
+
+
+@pytest.mark.parametrize("claimed", [1, 2])
+def test_check_for_a_late_claim_before_migrating_each_shard(matrix, claimed):
+    a = "Native checks (linux, gemm-0)"
+    b = "Native checks (windows, gemm-1)"
+    scan = repeat(matrix, [job(a, step="Run"), job(b, step="Run")])
+    (finding,) = scan.findings
+    first, second = finding.previous
+    saved = {1: shard_report(1, first), 2: shard_report(2, second)}
+    written = []
+
+    class Client:
+        def managed(self):
+            return [issue_from(item) for item in saved.values()]
+
+        def issue(self, number):
+            return {**saved[number], "comments": int(number == claimed)}
+
+        def apply(self, action):
+            written.append(action.kind)
+            return action.number, action.number
+
+    engine.reconcile([scan], Client(), apply=True)
+    assert written == ([] if claimed == 1 else ["edit"])
 
 
 def test_grouped_issues_wait_for_each_job_to_execute_its_failed_step(matrix):

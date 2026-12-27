@@ -34,6 +34,12 @@ def issue_from(item: dict) -> Issue:
         (item.get("milestone") or {}).get("title", ""),
         bool(item.get("parent_issue_url")),
         (item.get("sub_issues_summary") or {}).get("total", 0),
+        unclaimed=(
+            (item.get("user") or {}).get("login") == "github-actions[bot]"
+            and item.get("assignees") == []
+            and item.get("comments") == 0
+            and not item.get("locked")
+        ),
     )
 
 

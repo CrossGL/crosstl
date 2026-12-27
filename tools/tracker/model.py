@@ -37,6 +37,8 @@ class Issue:
     # Whether the issue is a sub-issue, and how many it has.
     has_parent: bool = False
     children: int = 0
+    # Only unclaimed reports filed by the workflow can be folded into a grouped report.
+    unclaimed: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,8 @@ class Finding:
     file: bool = True
     # Epics and tracking issues are not counted against a run's limit of new issues.
     structural: bool = False
+    # Exact reports of individual jobs that failed again in this group, including the same step.
+    previous: tuple[Finding, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -105,6 +109,8 @@ class Action:
     reason: str = ""
     # For ``link``: the key of the parent issue.
     parent: str = ""
+    # Recheck the individual issue before changing its key or closing it as a duplicate.
+    original: Issue | None = None
 
     def describe(self) -> str:
         target = f"#{self.number}" if self.number else "new"
