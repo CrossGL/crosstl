@@ -58,6 +58,7 @@ SKIPPED_FIELDS = frozenset(
 
 # The field kinds that hold replaceable children: tuples, sets and plain values hold none.
 _SLOT_KINDS = frozenset({A.FIELD_NODE, A.FIELD_LIST, A.FIELD_STAGES, A.FIELD_DICT})
+_LEAF = A.FIELD_LEAF
 _NODE, _LIST, _STAGES, _DICT = A.FIELD_NODE, A.FIELD_LIST, A.FIELD_STAGES, A.FIELD_DICT
 
 # The fields a node with a given attribute layout (its attribute names, in order) may hold children in: every
@@ -88,7 +89,6 @@ def child_slot_list(node):
     slots = []
     if not plan:
         return slots
-    append = slots.append
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
     seen = ()
@@ -97,12 +97,15 @@ def child_slot_list(node):
         kind = kinds.get(type(value))
         if kind is None:
             kind = A.field_kind(value)
+        # Scalar metadata and literals need no alias check or container dispatch.
+        if kind == _LEAF:
+            continue
         if kind == _NODE:
             value_id = id(value)
             if value_id in seen:
                 continue
             seen += (value_id,)
-            append((field, None))
+            slots.append((field, None))
         elif kind == _LIST:
             value_id = id(value)
             if value_id in seen:
@@ -111,7 +114,7 @@ def child_slot_list(node):
             index = 0
             for item in value:
                 if isinstance(item, node_type):
-                    append((field, index))
+                    slots.append((field, index))
                 index += 1
         elif kind == _STAGES or kind == _DICT:
             value_id = id(value)
