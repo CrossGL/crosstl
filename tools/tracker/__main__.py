@@ -22,6 +22,7 @@ from .sources import (
     coverage,
     determinism,
     fixture_latency,
+    fixture_support,
     fuzz,
     runs,
 )
@@ -56,6 +57,7 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                 raise ValueError(f"Expected a conformance artifact folder: {folder}")
             if (folder / "commit.txt").is_file():
                 commit = (folder / "commit.txt").read_text(encoding="utf-8").strip()
+            fixture_reports = []
             for name, filename, source in (
                 ("determinism", "determinism.json", determinism),
                 ("fixture timings", "translation-times.json", fixture_latency),
@@ -66,6 +68,16 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                         raise ValueError(f"Expected one {filename} report per run")
                     if reports:
                         checks += source.scan(reports[0], args.repository, commit)
+                        fixture_reports.append(reports[0].parent)
+            if len(fixture_reports) == 2:
+                with _read("fixture support", args.allow_partial):
+                    if fixture_reports[0] != fixture_reports[1]:
+                        raise ValueError(
+                            "The source hashes and translations must come from one artifact"
+                        )
+                    checks += fixture_support.scan(
+                        fixture_reports[0], args.repository, commit
+                    )
             for path in sorted(folder.rglob("results.jsonl")):
                 if path.parent.name not in ("translated", "reference"):
                     continue

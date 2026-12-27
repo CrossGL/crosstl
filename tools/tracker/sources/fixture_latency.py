@@ -12,16 +12,15 @@ from tests.conformance import determinism as harness
 from .. import text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 from .corpus import SLOW_SECONDS, SPEED
-from .determinism import language, valid_path, valid_seeds
+from .determinism import source_language, valid_path, valid_seeds
 
 
-def _source(path: str) -> str:
-    from crosstl.translator.source_registry import SOURCE_REGISTRY
-
-    spec = SOURCE_REGISTRY.get_by_extension(path)
-    if not spec:
-        raise ValueError(f"Unknown fixture language for {path}")
-    return language(spec.name)
+def valid_timings(times: list[int], seeds: list[str]) -> bool:
+    return (
+        isinstance(times, list)
+        and len(times) == len(seeds)
+        and all(type(t) is int and t >= 0 for t in times)
+    )
 
 
 def _route(seeds: list[str], source: str, target: str) -> str:
@@ -136,15 +135,13 @@ def scan(report: Path, repository: str, commit: str = "") -> list[Scan]:
             or not program["targets"]
         ):
             raise ValueError(f"Invalid fixture measurement for {path}")
+        if program.get("includesSHA256", "") is None:
+            # A fast missing-include failure cannot establish a translation speedup.
+            continue
         sizes[path] = size
-        source = _source(path)
+        source = source_language(path)
         for target, times in program["targets"].items():
-            if (
-                target not in targets
-                or not isinstance(times, list)
-                or len(times) != len(seeds)
-                or not all(type(t) is int and t >= 0 for t in times)
-            ):
+            if target not in targets or not valid_timings(times, seeds):
                 raise ValueError(f"Invalid fixture timing for {path} to {target}")
             # A noisy result is insufficient both to file a new issue and to close an earlier one.
             if min(times) >= 1000 * SLOW_SECONDS:
@@ -162,7 +159,7 @@ def scan(report: Path, repository: str, commit: str = "") -> list[Scan]:
     # If a large issue omits individual examples, require the complete input language for that target.
     inventory = defaultdict(set)
     for path in inputs:
-        inventory[_source(path)].add(path)
+        inventory[source_language(path)].add(path)
     for (source, target), paths in measured.items():
         if inventory[source] and inventory[source] <= paths:
             observed.add(_route(seeds, source, target))

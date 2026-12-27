@@ -128,6 +128,69 @@ def run_worker(
     return results
 
 
+def fixture_metadata(repository: Path, name: str) -> dict | None:
+    """Identify checked-in inputs independently of the checkout location, including quoted local headers.
+
+    Use the project scanner's directive parser. These translations have no additional include search paths.
+    A missing, escaped or computed include cannot prove two runs had the same inputs.
+    """
+    from crosstl.project.source_closure_memo import (
+        CLOSURE_BYTE_LIMIT,
+        CLOSURE_FILE_LIMIT,
+        UncacheableSource,
+        _decoded,
+        _include_operands,
+    )
+
+    root = repository.resolve()
+    try:
+        source = (root / name).resolve(strict=True)
+        if not source.is_relative_to(root) or not source.is_file():
+            return None
+        content = source.read_bytes()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    result = {
+        "bytes": len(content),
+        "sourceSHA256": hashlib.sha256(content).hexdigest(),
+    }
+    pending = [(source, content)]
+    seen = {source}
+    headers = {}
+    total = 0
+    try:
+        while pending:
+            path, data = pending.pop()
+            for delimiter, target in _include_operands(_decoded(data)):
+                if delimiter != '"':
+                    continue
+                header = (path.parent / target).resolve(strict=True)
+                if not header.is_relative_to(root) or not header.is_file():
+                    raise UncacheableSource(
+                        "Include outside the checkout or not a file"
+                    )
+                if header in seen:
+                    continue
+                seen.add(header)
+                total += header.stat().st_size
+                if len(headers) >= CLOSURE_FILE_LIMIT or total > CLOSURE_BYTE_LIMIT:
+                    raise UncacheableSource("Include closure too large")
+                data = header.read_bytes()
+                headers[header.relative_to(root).as_posix()] = hashlib.sha256(
+                    data
+                ).hexdigest()
+                pending.append((header, data))
+    except (OSError, RuntimeError, ValueError, UncacheableSource):
+        result["includesSHA256"] = None
+    else:
+        if headers:
+            encoded = json.dumps(headers, sort_keys=True, separators=(",", ":")).encode(
+                "ascii"
+            )
+            result["includesSHA256"] = hashlib.sha256(encoded).hexdigest()
+    return result
+
+
 def _timings(
     path: Path,
     repository: Path,
@@ -148,15 +211,10 @@ def _timings(
             continue
         name, backend = cell.split("\t")
         if name not in programs:
-            source = repository / name
-            if not source.is_file():
+            metadata = fixture_metadata(repository, name)
+            if not metadata:
                 continue
-            content = source.read_bytes()
-            programs[name] = {
-                "bytes": len(content),
-                "sourceSHA256": hashlib.sha256(content).hexdigest(),
-                "targets": {},
-            }
+            programs[name] = {**metadata, "targets": {}}
         programs[name]["targets"][backend] = [times[seed] for seed in seeds]
     data = {"seeds": list(seeds), "programs": programs}
     path.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")

@@ -167,6 +167,34 @@ resolve it. The tracker groups findings by input language under
 Add `--timings measured/conformance/translation-times.json` to the command
 above and use `--show fixture-latency/` to preview these issues.
 
+### Previously supported fixture routes
+
+`tests/conformance/fixture-support.jsonl` records the source SHA-256 and
+targets that have produced output for each supported repository shader.
+When a source includes local headers, a second digest identifies the
+checked-in files reached through quoted includes. Missing, unresolved or
+out-of-tree headers cannot establish a regression or resolve an earlier one.
+The tracker reports a typed refusal only when the measured bytes match both
+the baseline and the current checkout, and every main-branch seed agrees.
+Existing refusals and changed fixtures cannot produce a regression issue.
+An unstable result or crash is handled separately and cannot resolve one.
+
+To review a full, downloaded `conformance-ci-determinism` artifact and
+record newly supported routes, use
+
+```bash
+python -m tools.tracker file --conformance measured/conformance --show fixture-refusal/
+python -m tools.tracker.fixtures measured/conformance/conformance-ci-determinism --update
+git diff -- tests/conformance/fixture-support.jsonl
+```
+
+The refresh reads the existing results. It requires all current sources,
+targets and main-branch seeds. An incomplete report, crash or unstable
+translation leaves the file alone.
+Review and commit the updated baseline alongside the relevant change.
+It keeps one row per path and retains every previous success for unchanged
+source bytes, even when the current translation refuses the input.
+
 ## Platforms
 
 | Workload | Ubuntu | Windows | macOS |

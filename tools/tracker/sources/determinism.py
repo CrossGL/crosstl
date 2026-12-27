@@ -24,13 +24,13 @@ _RESULT = re.compile(
 def valid_seeds(seeds: list[str]) -> bool:
     return (
         len(seeds) >= 2
-        and len(seeds) == len(set(seeds))
         and all(
             isinstance(seed, str)
             and re.fullmatch(r"0|[1-9][0-9]{0,9}", seed)
             and int(seed) < 2**32
             for seed in seeds
         )
+        and len(seeds) == len(set(seeds))
     )
 
 
@@ -44,6 +44,18 @@ def valid_path(path: str) -> bool:
 
 def language(route: str) -> str:
     return _LANGUAGES.get(route, route)
+
+
+def source_language(path: str) -> str:
+    """Use the same public language names as the tracker, including the explicitly named WebGL fixtures."""
+    from crosstl.translator.source_registry import SOURCE_REGISTRY
+
+    if path.lower().endswith((".webgl.vert", ".webgl.frag", ".webgl.glsl")):
+        return "webgl"
+    spec = SOURCE_REGISTRY.get_by_extension(path)
+    if not spec:
+        raise ValueError(f"Unknown fixture language for {path}")
+    return language(spec.name)
 
 
 @dataclass(frozen=True)
@@ -79,14 +91,7 @@ def _finding(
         kind == "crash" and problem[2].startswith("crosstl/backend/")
     )
     if frontend:
-        from crosstl.translator.source_registry import SOURCE_REGISTRY
-
-        sources = {
-            spec.name
-            for c in cases
-            if (spec := SOURCE_REGISTRY.get_by_extension(c.path))
-        }
-        targets = sorted({language(name) for name in sources} | {"crossgl"})
+        targets = sorted({source_language(c.path) for c in cases} | {"crossgl"})
     if kind == "crash":
         _, exception, site = problem
         key = make_key("determinism", "crash", text.digest(exception, site))
@@ -166,8 +171,8 @@ def _finding(
     )
 
 
-def scan(report: Path, repository: str, commit: str = "") -> list[Scan]:
-    """Two seeds can demonstrate a difference. Only a full comparison can settle an earlier failure."""
+def read(report: Path) -> tuple[list[str], list[Case]]:
+    """Validate each seed's observations before using the report for any comparison."""
     data = json.loads(report.read_text(encoding="utf-8"))
     if (
         not isinstance(data, dict)
@@ -179,9 +184,7 @@ def scan(report: Path, repository: str, commit: str = "") -> list[Scan]:
         )
     seeds = sorted(data, key=int)
     targets = set(harness.all_backends())
-    groups: dict[tuple[str, ...], list[Case]] = defaultdict(list)
-    measured: dict[str, set[str]] = defaultdict(set)
-    observed = set()
+    cases = []
     for cell in sorted(set().union(*data.values())):
         path, backend = cell.split("\t")
         results = {seed: data[seed][cell] for seed in seeds if cell in data[seed]}
@@ -194,12 +197,22 @@ def scan(report: Path, repository: str, commit: str = "") -> list[Scan]:
             )
         ):
             raise ValueError(f"Invalid determinism result for {cell}")
-        if len(results) < 2:
+        cases.append(Case(path, backend, results))
+    return seeds, cases
+
+
+def scan(report: Path, repository: str, commit: str = "") -> list[Scan]:
+    """Two seeds can demonstrate a difference. Only a full comparison can settle an earlier failure."""
+    seeds, cases = read(report)
+    groups: dict[tuple[str, ...], list[Case]] = defaultdict(list)
+    measured: dict[str, set[str]] = defaultdict(set)
+    observed = set()
+    for case in cases:
+        if len(case.results) < 2:
             continue
-        if len(results) == len(seeds):
-            measured[backend].add(path)
-            observed.add(text.digest(*seeds, path, backend))
-        case = Case(path, backend, results)
+        if len(case.results) == len(seeds):
+            measured[case.backend].add(case.path)
+            observed.add(text.digest(*seeds, case.path, case.backend))
         if problem := case.problem():
             groups[problem].append(case)
     if not observed and not groups:

@@ -108,3 +108,9 @@ def test_large_slowdown_requires_the_entire_affected_source_inventory(
     assert engine.plan(incomplete, opened) == ([], 0)
     full = measure(tmp_path, {name: program(cgl=FAST) for name in names})
     assert engine.plan(full, opened)[0][0].kind == "close"
+
+
+def test_unresolved_include_cannot_make_a_slow_translation_appear_fast(tmp_path):
+    opened = issued(measure(tmp_path, {PATH: program(cuda=SLOW)}))
+    incomplete = dict(program(cuda=FAST), includesSHA256=None)
+    assert engine.plan(measure(tmp_path, {PATH: incomplete}), opened) == ([], 0)

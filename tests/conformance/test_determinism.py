@@ -231,3 +231,43 @@ def test_a_missing_worker_time_never_becomes_a_zero(tmp_path):
             }
         },
     }
+
+
+def test_fixture_headers_use_portable_paths_and_guard_cycles(tmp_path):
+    profiles = []
+    for checkout in ("a", "b"):
+        root = tmp_path / checkout
+        root.mkdir()
+        (root / "program.metal").write_text('#include "first.h"\n')
+        (root / "first.h").write_text('#include "second.h"\n')
+        (root / "second.h").write_text('#include "first.h"\n#define WIDTH 3\n')
+        profiles.append(determinism.fixture_metadata(root, "program.metal"))
+    assert profiles[0] == profiles[1]
+    assert profiles[0]["includesSHA256"]
+    (root / "second.h").write_text('#include "first.h"\n#define WIDTH 4\n')
+    current = determinism.fixture_metadata(root, "program.metal")
+    assert current["sourceSHA256"] == profiles[0]["sourceSHA256"]
+    assert current["includesSHA256"] != profiles[0]["includesSHA256"]
+
+
+@pytest.mark.parametrize("operand", ['"missing.h"', '"../external.h"', "LOCAL_HEADER"])
+def test_unknown_or_out_of_tree_headers_cannot_supply_evidence(tmp_path, operand):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (tmp_path / "external.h").write_text("#define SIZE 3")
+    (root / "program.hlsl").write_text(f"#include {operand}\n")
+    assert determinism.fixture_metadata(root, "program.hlsl")["includesSHA256"] is None
+    assert determinism.fixture_metadata(root, "../external.h") is None
+
+
+def test_symlink_to_external_header_is_not_followed(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    external = tmp_path / "outside.h"
+    external.write_text("#define WIDTH 16")
+    (root / "program.metal").write_text('#include "local.h"\n')
+    try:
+        (root / "local.h").symlink_to(external)
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+    assert determinism.fixture_metadata(root, "program.metal")["includesSHA256"] is None
