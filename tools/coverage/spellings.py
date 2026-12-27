@@ -208,6 +208,9 @@ COUNTERPARTS = {
         "Atomic.max": "void atomicMax(inout int, int)",
         "Atomic.min": "void atomicMin(inout int, int)",
         "Atomic.fetch_sub": "int atomicAdd(inout int, int)",
+        # The probe observes the buffer update. Mojo puts the old value in its
+        # expected argument and returns a boolean. CrossGL returns the old value.
+        "Atomic.compare_exchange": "int atomicCompSwap(inout int, int, int)",
     },
     "rust": rust_spellings.COUNTERPARTS,
 }

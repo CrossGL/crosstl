@@ -76,10 +76,6 @@ UNSPELLED = {
     "warp.lane_group_reduce": (
         "no CrossGL warp reduction applies a function the kernel passes"
     ),
-    "Atomic.compare_exchange": (
-        "CrossGL's compare-and-swap returns the value it found, and compare_exchange returns whether it stored and "
-        "writes the value it found to its expected argument"
-    ),
 }
 # MAX's GPU modules, as a probe imports them (:meth:`..kernels.Mojo.enable`). A warp or block function is called
 # through its module, as ``warp.sum``, because their sum, max and min have the names of built-in and std.math
