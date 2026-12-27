@@ -108,11 +108,12 @@ The [quickstart guide](https://github.com/CrossGL/crosstl/blob/main/docs/source/
 | CUDA | `cuda` | yes | yes | nvcc | not run |
 | HIP | `hip` | yes | yes | hipcc | not run |
 | Mojo | `mojo` | yes | yes | Mojo compiler | not run |
-| OpenCL C | `opencl` | early | yes | clang, input only | not run |
+| OpenCL C | `opencl` | yes | yes | Clang 18 | not run |
 
 - "Yes" means the direction exists and is measured, not that it is complete. [Coverage](#coverage) says how much of
   each language works.
-- OpenCL C output is new: it writes compute kernels only, refuses much of the language, and has no coverage score yet.
+- OpenCL C output writes compute kernels. Coverage compiles probes with Clang for SPIR and lists unsupported
+  and untested features separately.
 - A target can only hold what its language can express. WebGL 2 has no compute shaders, for example, so `webgl` refuses
   the kernel above.
 - `glsl`, `hlsl`, `msl` and `spirv` work as backend names too. `gles` writes GLSL ES 3.x for OpenGL ES, and `cgl` writes

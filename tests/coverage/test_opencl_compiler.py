@@ -162,9 +162,7 @@ def test_opencl_probe_reinterprets_with_as_type():
     )
 
 
-@pytest.mark.skipif(
-    not validators.available("opencl"), reason="clang or DXC is missing"
-)
+@pytest.mark.skipif(not validators.available("opencl"), reason="clang is missing")
 def test_opencl_compiler_built_in_probes_are_valid_opencl_c():
     for name, feature in _features().items():
         if feature.signature is None:

@@ -589,7 +589,7 @@ def test_a_bug_for_a_lost_anchor_says_the_validator_accepts_the_translation():
     trip = "after the round trip: " + lost
     for language, accepted in (
         ("slang", "the round trip through CrossGL produces code that slangc accepts"),
-        ("opencl", "the translation to HLSL produces code that DXC accepts"),
+        ("opencl", "the round trip through CrossGL produces code that clang accepts"),
     ):
         row = backend_row(language, "input", [feature_entry("p", "wrong", detail=trip)])
         body = issues.bug_body(row, trip, row["features"], "CrossGL/crosstl")

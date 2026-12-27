@@ -50,6 +50,23 @@ def _report(*rows, commit="0123456789abcdef0123"):
     }
 
 
+def test_opencl_input_checked_with_dxc_is_not_a_baseline_for_a_clang_round_trip():
+    previous = _report(
+        _row("opencl", "input", {"sin": "wrong"}),
+        {"language": "opencl", "direction": "output", "offered": False},
+    )
+    current = _report(
+        _row("opencl", "input", {"sin": "supported"}),
+        _row("opencl", "output", {"sin": "supported"}),
+    )
+    text = compare(previous, current)
+    assert "| OpenCL C input | new |" in text
+    assert "translation to HLSL with DXC" in text
+    assert "CrossGL IR expressiveness now includes" in text
+    assert "wrong → supported" not in text
+    assert "coverage is unchanged" in compare(current, current)
+
+
 def test_unchanged_report_says_so():
     report = _report(_row("glsl", "output", {"sin": "supported", "fma": "refused"}))
     text = compare(report, report)
