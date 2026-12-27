@@ -4,7 +4,7 @@ name: Coverage
 # feature lists gets a generated probe, which CrossTL translates and the target's reference tool validates. The Linux
 # job measures GLSL, GLSL ES 3.x, WebGL (GLSL ES 3.00), HLSL, SPIR-V, WGSL and Slang with glslang, DXC, spirv-val, naga,
 # Tint and slangc (and nvcc for the Slang functions only CUDA has, and DXC's Shader Model 6.10 preview for the HLSL
-# intrinsics that need shader model 6.10), and OpenCL C input with the runner image's clang-18 and DXC, and
+# intrinsics that need shader model 6.10), and OpenCL C with the runner image's clang-18, and
 # runs the GLSL and SPIR-V compute probes on Mesa's llvmpipe and lavapipe, and the HLSL, Slang and WGSL ones on lavapipe
 # as the SPIR-V DXC, slangc and naga write for them. Three more Linux jobs measure CUDA, HIP and Mojo with nvcc, hipcc
 # and the Mojo compiler, one measures Rust with rust-gpu and runs the Rust compute probes on lavapipe as the SPIR-V
@@ -118,7 +118,8 @@ jobs:
       - name: Install CrossTL
         run: |
           python -m pip install --upgrade pip
-          pip install -e . numpy==2.5.4 moderngl==5.13.0 glcontext==3.1.0
+          pip install -e . numpy==2.5.4 moderngl==5.13.0 glcontext==3.1.0 \
+            pytest==9.2.0 pyopencl==2026.1.5 pocl-binary-distribution==7.2
 
       - name: Install pinned Linux DXC
         uses: ./.github/actions/install-linux-dxc
@@ -218,6 +219,20 @@ jobs:
             --backend glsl --backend gles --backend webgl --backend hlsl --backend spirv --backend wgsl \
             --backend slang --backend opencl --output coverage-linux.json
 
+      # The rows are compile-only. Separately exercise a generated kernel on PoCL and retain the full direct
+      # OpenCL C to HLSL check, including input features with no matching feature in the HLSL output row.
+      - name: Check OpenCL C execution and HLSL compatibility
+        timeout-minutes: 10
+        env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
+          CROSSTL_COVERAGE_CLANG: clang-18
+          CROSSTL_COVERAGE_CHECK_OPENCL: "1"
+        run: |
+          set -euo pipefail
+          python -m pytest -qs --no-header -p no:cacheprovider -rs tests/coverage/test_opencl_readback.py \
+            tests/coverage/test_opencl_hlsl.py | tee opencl-checks.log
+          grep -q "2 passed" opencl-checks.log
+
       # Rust's cells run the native Rust probe beside each translation, both as SPIR-V.
       - name: Install rust-gpu ${{ env.RUST_GPU_VERSION }} for the matrix
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -248,7 +263,7 @@ jobs:
           fi
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --execute --jobs 4 \
             --backend glsl --backend gles --backend webgl --backend hlsl --backend spirv --backend wgsl \
-            --backend slang --output coverage-pairs-linux.json
+            --backend slang --backend opencl --output coverage-pairs-linux.json
 
       - name: Keep verdicts
         if: github.ref == 'refs/heads/main'

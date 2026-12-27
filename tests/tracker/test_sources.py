@@ -8,7 +8,7 @@ import pytest
 from tests.coverage.issue_cases import backend_row, coverage_report
 from tools.coverage import causes, execution, runner
 from tools.labels import load as load_labels
-from tools.tracker import text
+from tools.tracker import engine, text
 from tools.tracker.model import items_of
 from tools.tracker.sources import conformance, corpus, coverage, fuzz, runs
 
@@ -145,7 +145,7 @@ def test_the_matrix_files_only_what_no_row_has(matrix_report):
     scan = coverage.matrix(matrix_report, "o/r")
     causes_ = [f for f in scan.findings if not f.structural]
     assert sorted((f.weight, f.file, f.title) for f in causes_) == [
-        (1, False, "CUDA to Metal: alone"),
+        (1, True, "CUDA to Metal: alone"),
         (1, True, "CUDA to Metal: no member 'x'"),
         (3, True, "CUDA and HIP to Metal: no such pointer"),
     ]
@@ -154,10 +154,68 @@ def test_the_matrix_files_only_what_no_row_has(matrix_report):
     assert {"bug", "priority:medium", "backend:metal"} <= set(wrong.labels)
     assert "--source-backend cuda --backend metal" in wrong.body
     tracking = by_key(scan)["matrix/metal"]
-    # The gap without an issue of its own is listed on the tracking issue.
+    # The index also lists the gaps still waiting behind the filing limit.
     assert "CUDA `g`: `alone`" in tracking.body
     assert scan.owned == ("matrix/metal/", "matrix/metal")
     assert scan.unmeasured == {"hip/metal/d"}
+
+
+def test_a_single_refusal_gets_a_reproducible_issue_after_higher_priority_work(
+    matrix_report,
+):
+    scan = coverage.matrix(matrix_report, "o/r")
+    actions, waiting = engine.plan([scan], [], new=2)
+    assert waiting == 1
+    state = engine.applied([], [(a, n, n) for n, a in enumerate(actions, 1)])
+    actions, waiting = engine.plan([scan], state, new=2)
+    assert waiting == 0
+    assert len(actions) == 1
+    action = actions[0]
+    assert (action.kind, action.title) == ("create", "CUDA to Metal: alone")
+    assert "--feature g" in action.body
+    assert items_of(action.body) == {"cuda/metal/g"}
+    state = engine.applied(state, [(action, 4, 4)])
+    assert engine.plan([scan], state) == ([], 0)
+
+
+def test_wrong_output_is_not_hidden_by_a_row_refusal_or_an_unrelated_bug(matrix_report):
+    cell = matrix_report["pairs"][0]
+    row = matrix_report["backends"][0]
+    row["features"][1] = gap("b", "an unrelated bug", "wrong")
+    row["features"][2] = gap("c", "same failure", "wrong")
+    cell["features"] = [
+        gap("a", "compiler rejects the translation", "wrong"),
+        gap("b", "another failure", "wrong"),
+        gap("c", "same failure", "wrong"),
+    ]
+    matrix_report["pairs"] = [cell]
+    assert [f["name"] for _, f in coverage.own_gaps(matrix_report)] == ["a", "b"]
+
+
+def test_missing_semantic_keys_do_not_merge_unrelated_row_and_matrix_gaps(
+    matrix_report, monkeypatch
+):
+    monkeypatch.setattr(coverage.pairs, "keys", lambda _: {})
+    assert any(f["name"] == "g" for _, f in coverage.own_gaps(matrix_report))
+
+
+def test_ir_limitations_reuse_the_output_issue_without_relabelling_input_failures():
+    feature = gap("foo", undeclared("foo"))
+    report = coverage_report(
+        backend_row("rust", "input", [feature]),
+        backend_row("rust", "output", [feature]),
+        backend_row("crossgl", "ir", [feature | {"members": ["rust/foo"]}]),
+    )
+    findings = by_key(coverage.rows(report, "o/r"))
+    assert len(findings) == 2
+    outgoing = findings["refusal/rust/output/arch/undeclared-function"]
+    assert {"backend:rust", "backend:crossgl"} <= set(outgoing.labels)
+    assert "CrossGL IR" in outgoing.body and "--direction output" in outgoing.body
+    assert (
+        "backend:crossgl" not in findings[
+            "refusal/rust/input/arch/undeclared-function"
+        ].labels
+    )
 
 
 def test_output_the_reference_tool_accepts_but_that_computes_something_else_is_urgent():

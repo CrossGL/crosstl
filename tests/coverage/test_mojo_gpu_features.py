@@ -360,6 +360,20 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
         return rhs
 
     @staticmethod
+    def compare_exchange[
+        dtype: DType,
+        *,
+        success_ordering: Ordering = _DEFAULT_COMPARISON_ORDERING,
+        failure_ordering: Ordering = _DEFAULT_COMPARISON_ORDERING,
+        weak: Bool = False,
+    ](
+        ptr: MutPointer[Scalar[dtype], _, address_space=_],
+        mut expected: Scalar[dtype],
+        desired: Scalar[dtype],
+    ) -> Bool where (Self.T == Scalar[dtype]):
+        return True
+
+    @staticmethod
     @inline(.always)
     def _xchg[
         dtype: DType, //, *, ordering: Ordering = _DEFAULT_MEMORY_ORDERING
@@ -452,6 +466,7 @@ def test_mojo_reads_atomic_static_methods_and_value_methods():
     # Private methods are skipped, and a name with a static and a value overload is probed through the static one.
     assert atomic == {
         "Atomic.load",
+        "Atomic.compare_exchange",
         "Atomic.fetch_add",
         "Atomic.fetch_sub",
         "Atomic.max",
@@ -494,6 +509,25 @@ def test_mojo_atomic_probes_pass_the_buffer_element_and_discard_the_result():
     crossgl = probes.build(features["Atomic.fetch_add"], "crossgl").source
     assert "atomicAdd(outp[i], a1);" in crossgl
     assert "import" not in crossgl
+
+
+def test_compare_exchange_updates_the_same_buffer_element_in_both_probes():
+    feature = _all_features()["Atomic.compare_exchange"]
+    scalar = Type("int")
+    assert feature.signature == Signature(
+        Type("bool"),
+        (Param(scalar, "inout"), Param(scalar, "address"), Param(scalar)),
+    )
+    native = probes.build(feature, "mojo").source
+    assert (
+        "_ = Atomic.compare_exchange[success_ordering=Ordering.RELAXED, "
+        "failure_ordering=Ordering.RELAXED](outp + i, a1, a2)" in native
+    )
+    assert feature.counterpart == Signature(
+        scalar, (Param(scalar, "inout"), Param(scalar), Param(scalar))
+    )
+    crossgl = probes.build(feature, "crossgl").source
+    assert "atomicCompSwap(outp[i], a1, a2);" in crossgl
 
 
 def test_mojo_atomic_value_methods_take_the_buffer_element_as_an_atomic():

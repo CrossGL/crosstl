@@ -268,7 +268,8 @@ class MetalCallRewriteMixin:
         implicit_receiver_contract: Optional[_MetalReceiverContract],
     ) -> Optional[Tuple[int, str]]:
         """Rewrite a method call whose receiver is a nested struct field."""
-        if self._is_member_identifier_context(code, ident_start):
+        suffix = self._skip_cpp_trivia(code, ident_end)
+        if not code.startswith((".", "->", "["), suffix):
             return None
 
         receiver_declaration, resolved_receiver_type = self._receiver_struct_type_at(

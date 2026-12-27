@@ -16,7 +16,12 @@ from pathlib import Path
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
-__all__ = ["SpirvBinaryError", "assembly_from_binary", "is_binary_module"]
+__all__ = [
+    "SpirvBinaryError",
+    "assembly_from_binary",
+    "is_binary_module",
+    "minimum_assembly_operands",
+]
 
 _MAGIC = {b"\x03\x02\x23\x07": "<", b"\x07\x23\x02\x03": ">"}
 _HEADER_WORDS = 5
@@ -48,6 +53,21 @@ def _grammar():
         for number, entry in table["instructions"].items()
     }
     return table
+
+
+@lru_cache(maxsize=1)
+def minimum_assembly_operands():
+    """Required operands following each opcode, from the same grammar as the binary decoder.
+
+    Text assembly places IdResult before the opcode. IdResultType still follows it. The decoder expands
+    enumerants with parameters and variadic operands, so the fixed part gives only a lower bound.
+    """
+    return {
+        name: sum(
+            kind != "IdResult" and not kind.endswith(("?", "*")) for kind in operands
+        )
+        for name, operands in _grammar()["opcodes"].values()
+    }
 
 
 def is_binary_module(data):

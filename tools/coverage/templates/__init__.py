@@ -14,7 +14,7 @@ yet.
 from __future__ import annotations
 
 from .base import ABSENT, Template
-from .builtin_helpers import in_helper
+from .builtin_helpers import builtin_probes
 from .cuda import CUDA
 from .family import C_FAMILY
 from .gles import GLES
@@ -32,7 +32,7 @@ from .wgsl import WGSL
 __all__ = ["ABSENT", "C_FAMILY", "TEMPLATES", "Template"]
 
 TEMPLATES = {
-    language: {**table, **in_helper(table, language)}
+    language: {**table, **builtin_probes(table, language)}
     for language, table in {
         "cuda": CUDA,
         "hip": HIP,

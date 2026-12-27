@@ -1,4 +1,4 @@
-"""The OpenCL C dialect. Only input probes use it: OpenCL C output has none yet."""
+"""The OpenCL C dialect used by the native probes of both directions."""
 
 from __future__ import annotations
 

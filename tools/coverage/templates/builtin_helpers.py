@@ -1,14 +1,16 @@
 """Probes that read a compute built-in in a helper function: ``<name>-in-helper`` for each built-in of
 :data:`BUILTINS`.
 
-The probe of a compute built-in writes it to the output from the kernel (:mod:`.glsl`, :mod:`.subgroups` and each
-language's own table). Its helper probe computes the same value in a function the kernel calls, which is where
-shaders read their built-ins too. A built-in that is a global variable or a call in the language (GLSL's
+A compute built-in is read in the kernel (:mod:`.glsl`, :mod:`.subgroups` and each language's own table) or in a
+function it calls. Both probes add that value to the input at the invocation index. This keeps binding 0 live even
+when an optimizer strips unused buffers, and gives invocations distinct results for a uniform built-in.
+
+A built-in that is a global variable or a call in the language (GLSL's
 ``gl_WorkGroupSize``, CUDA's ``blockDim``, Slang's ``WorkgroupSize()``) is read in the helper itself; one that is an
 entry-point parameter (an HLSL system value, a Metal attribute, a WGSL or Rust built-in) is passed to the helper, as
 the language requires. So the probe of a language whose built-ins are entry-point parameters checks that CrossTL
 passes the built-ins a CrossGL helper reads, and the CrossGL probe, which reads them in the helper, is the same for
-every target. Each probe is derived from the built-in's own (:func:`in_helper`), so a built-in a language lacks
+every target. Each probe is derived from the built-in's own (:func:`builtin_probes`), so a built-in a language lacks
 (:data:`.ABSENT`) has no helper probe either.
 """
 
@@ -94,10 +96,11 @@ _SYNTAX = {
 }
 
 
-def in_helper(templates: dict[str, Template], language: str) -> dict[str, Template]:
-    """The helper probes of ``language``, from ``templates``, its probes of :data:`BUILTINS`: each helper runs the
-    statements of its built-in's probe and returns the value that probe stores, and the kernel stores what the
-    helper returns. A language without a template for a built-in yet has no helper probe for it yet.
+def builtin_probes(
+    templates: dict[str, Template], language: str
+) -> dict[str, Template]:
+    """Derive the direct and helper probes from each built-in's template. Keep the input read and output store
+    in the kernel so the helper has only the parameters needed to compute the built-in.
     """
     if language not in _SYNTAX:
         return {name: ABSENT for name in NAMES} if language == "webgl" else {}
@@ -123,9 +126,13 @@ def in_helper(templates: dict[str, Template], language: str) -> dict[str, Templa
             if part
         )
         arguments = ", ".join(name(p) for p in params)
+        derived[builtin] = replace(
+            template,
+            body="\n".join([*lines, f"outp[i] = fin[i] + {stored['value']}{end}"]),
+        )
         derived[f"{builtin}-in-helper"] = replace(
             template,
-            body=f"outp[i] = {HELPER}({arguments}){end}",
+            body=f"outp[i] = fin[i] + {HELPER}({arguments}){end}",
             declarations=declarations,
         )
     return derived

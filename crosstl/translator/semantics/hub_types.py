@@ -229,10 +229,10 @@ _SAME_AS_FIRST = frozenset(
         for detail in ("", "_fine", "_coarse")
     }
 )
-# The C library's functions, whose result has the type of their floating-point arguments (C17 7.12). Integers would be
-# converted first, which their importers write.
+# The C library's functions (C17 7.12) and POSIX scalb return the type of their floating-point arguments.
+# The importers write the conversions from integer operands first.
 _C_FLOAT_FUNCTIONS = frozenset(
-    "cbrt erf erfc expm1 fmax fmin hypot lgamma log1p logb nearbyint remainder rint tgamma".split()
+    "cbrt erf erfc expm1 fmax fmin hypot lgamma log1p logb nearbyint remainder rint scalb tgamma".split()
 )
 # GLSL's vector relations, which give a ``bool`` per component, and its bit counts, which give an ``int``.
 _VECTOR_RELATIONS = frozenset(

@@ -1,4 +1,4 @@
-"""Crashes the weekly fuzzing campaign found in the importers (``tests/conformance/fuzz``).
+"""Crashes the weekly fuzzing campaign found in the importers, CrossGL translator and preprocessor (``tests/conformance/fuzz``).
 
 A campaign draws other programs every week, so a crash it does not meet again is not fixed. These issues are closed by
 the pull request that fixes them.
@@ -7,6 +7,7 @@ the pull request that fixes them.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from .. import text
@@ -14,7 +15,7 @@ from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 MILESTONE = "Production ready"
 # The longest reproducer an issue shows; the shrinker keeps most far below it.
-SHOWN = 4_000
+SHOWN = 12_000
 
 
 def read(folder: Path) -> tuple[dict, dict[str, str]]:
@@ -34,24 +35,92 @@ def _importer(summary: dict, signature: str) -> str:
     return ""
 
 
+# Fuzz signatures use public CLI names. The tracker uses coverage language names for labels and paths.
+_LANGUAGES = {"opengl": "glsl", "vulkan": "spirv", "directx": "hlsl", "cgl": "crossgl"}
+
+
+def _language(route: str) -> str:
+    return _LANGUAGES.get(route, route)
+
+
+def _backend(signature: str, importer: str) -> str:
+    """A signature is importer[->backend]|status[|detail]. Older importer-only entries imply cgl."""
+    source, _, backend = signature.partition("|")[0].partition("->")
+    if source == importer and _language(backend) in text.GENERATORS:
+        return backend
+    return "cgl"
+
+
+def _reproduce(summary: dict, signature: str, importer: str, backend: str) -> list[str]:
+    """Only known routes and a file suffix from the artifact can appear in a shell command."""
+    language = _language(importer)
+    known = language in text.IMPORTERS or importer in ("cgl", "preprocessor")
+    lines = ["### Reproduce", ""]
+    if known and importer != "preprocessor":
+        name = (summary.get("new") or {}).get(signature, "")
+        suffix = Path(name).suffix
+        if re.fullmatch(r"\.[a-zA-Z0-9]+", suffix):
+            lines += [
+                f"Save the reproducer as `input{suffix}` and run the failing translation.",
+                "",
+                "```bash",
+                f"python -m crosstl translate input{suffix} --source-backend {importer} --backend {backend} --output -",
+                "```",
+                "",
+            ]
+    route = f" --backends {backend}" if backend != "cgl" else ""
+    return [
+        *lines,
+        "To repeat the campaign with the same seed, run",
+        "",
+        "```bash",
+        f"python -m tests.conformance.fuzz --importers {importer if known else 'all'}"
+        f" --seconds 300 --seed {int(summary.get('seed') or 0)}{route} --output fuzz-out",
+        "```",
+    ]
+
+
 def scan(summary: dict, inputs: dict[str, str], repository: str) -> list[Scan]:
     findings = []
     for signature, program in sorted(inputs.items()):
         importer = _importer(summary, signature)
-        language = {"directx": "hlsl"}.get(importer, importer)
-        known = language in text.IMPORTERS
+        backend = _backend(signature, importer)
+        source, target = _language(importer), _language(backend)
+        inputs_known = source in text.IMPORTERS
+        outputs_known = target in text.GENERATORS
         key = make_key("fuzz", text.digest(signature))
-        subject = text.name(language) if known else importer or "An"
+        subject = f"{text.name(source)} importer" if inputs_known else "CrossTL"
+        labels = [text.backend_label(source)] if inputs_known else []
+        where = text.paths(importers=[source] if inputs_known else ())
+        if importer == "preprocessor":
+            subject = "Preprocessor"
+            where.append("- Preprocessor in `crosstl/translator/preprocessor`")
+        if importer == "cgl":
+            subject = "CrossGL translator"
+            labels.append("backend:crossgl")
+            where.append("- CrossGL language and type checks in `crosstl/translator`")
+        if outputs_known:
+            subject += f" targeting {text.name(target)}"
+            labels.append(text.backend_label(target))
+            where += text.paths(generators=[target])
+        filename = Path((summary.get("new") or {}).get(signature, "")).name
+        note = []
+        if filename:
+            prefix = "Only the beginning is shown. " if len(program) > SHOWN else ""
+            note = [
+                "",
+                f"{prefix}The full input is {text.code('findings/' + filename)} in the `fuzz-findings` artifact.",
+            ]
         findings.append(
             Finding(
                 key,
-                text.short(f"{subject} importer crashes: {signature}"),
+                text.short(f"{subject} crashes: {signature}"),
                 text.body(
                     [MARKER.format(key), items_marker([signature])],
                     [
                         [
-                            "The weekly fuzzing campaign found a program that makes an importer fail without a typed"
-                            " diagnostic. The program may be meaningless; the importer should then say so.",
+                            "The weekly fuzzing campaign found an input that makes CrossTL fail without a typed"
+                            " diagnostic. Invalid inputs should produce an actionable error.",
                         ],
                         [text.fence(signature)],
                         [
@@ -61,29 +130,19 @@ def scan(summary: dict, inputs: dict[str, str], repository: str) -> list[Scan]:
                             program[:SHOWN].replace("```", "'''").rstrip()
                             or "The reproducer was not uploaded.",
                             "```",
+                            *note,
                         ],
-                        [
-                            "### Reproduce",
-                            "",
-                            "Save the program to a file and run `python -m crosstl translate <file> --backend cgl"
-                            " --output -`, or fuzz the importer again:",
-                            "",
-                            "```bash",
-                            f"python -m tests.conformance.fuzz --importers {importer or 'all'} --seconds 300"
-                            f" --seed {int(summary.get('seed') or 0)} --output fuzz-out",
-                            "```",
-                        ],
+                        _reproduce(summary, signature, importer, backend),
                         [
                             "### Where to look",
                             "",
-                            *text.paths(importers=[language] if known else ()),
-                            "- Earlier fixes: `tests/test_backend/test_importer_fuzz_findings.py`",
+                            *where,
+                            "- Earlier fixes in `tests/test_backend/test_importer_fuzz_findings.py`",
                         ],
                         [
                             "### Done when",
                             "",
-                            "The program translates or raises a typed diagnostic, and"
-                            " `tests/test_backend/test_importer_fuzz_findings.py` holds it.",
+                            "The input is accepted or raises a typed diagnostic and a regression test covers the failure.",
                         ],
                     ],
                     repository,
@@ -93,9 +152,9 @@ def scan(summary: dict, inputs: dict[str, str], repository: str) -> list[Scan]:
                     LABEL,
                     "bug",
                     "fuzz",
-                    *((text.backend_label(language),) if known else ()),
-                    "direction:input",
-                    "area:frontend",
+                    *dict.fromkeys(labels),
+                    "direction:output" if outputs_known else "direction:input",
+                    "area:codegen" if outputs_known else "area:frontend",
                     "priority:high",
                     "effort:small",
                     "help wanted",

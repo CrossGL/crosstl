@@ -28,6 +28,11 @@ _BINARY_LEVELS = (
 _COMPOUND_ASSIGNMENTS = ("+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", ">>=", "<<=")
 _STATEMENT_KEYWORDS = ("if", "switch", "loop", "for", "while")
 
+# Attributes whose arguments the importer uses for binding, layout and entry point semantics.
+_SINGLE_ARGUMENT = frozenset(
+    ("align", "binding", "blend_src", "builtin", "group", "id", "location", "size")
+)
+
 
 class WgslParser:
     """Parses the tokens of :class:`~.WgslLexer.WgslLexer` into a :class:`~.WgslAst.Module`."""
@@ -136,6 +141,18 @@ class WgslParser:
                     if not self.accept_op(","):
                         break
                 self.expect_op(")")
+            if name in _SINGLE_ARGUMENT and len(args) != 1:
+                raise WgslSyntaxError(f"@{name} expects one argument", line)
+            if name == "workgroup_size" and not 1 <= len(args) <= 3:
+                raise WgslSyntaxError(
+                    "@workgroup_size expects one to three arguments", line
+                )
+            if name == "interpolate" and not 1 <= len(args) <= 2:
+                raise WgslSyntaxError("@interpolate expects one or two arguments", line)
+            if name in ("builtin", "interpolate") and any(
+                not isinstance(arg, A.Ident) for arg in args
+            ):
+                raise WgslSyntaxError(f"@{name} expects identifiers", line)
             attributes.append(A.Attribute(name, args, line))
         return attributes
 
@@ -177,7 +194,16 @@ class WgslParser:
     def parse_var_template(self):
         if self.token.kind != "template_start":
             return None
-        return self.parse_template_list()
+        line = self.token.line
+        arguments = self.parse_template_list()
+        if not 1 <= len(arguments) <= 2 or any(
+            not isinstance(arg, A.Ident) or arg.template_args is not None
+            for arg in arguments
+        ):
+            raise WgslSyntaxError(
+                "var expects an address space and optional access mode", line
+            )
+        return arguments
 
     def parse_global_var(self, attributes) -> A.GlobalVar:
         line = self.expect_keyword("var").line

@@ -103,6 +103,18 @@ def test_walk_visits_the_nodes_child_nodes_yields():
     assert _names(walked[1:]) == _names(node.child_nodes())
 
 
+def test_single_field_slots_follow_the_value_when_a_leaf_is_replaced():
+    node = A.ASTNode()
+    node.value = 1
+    assert list(child_slots(node)) == []
+    node.value = _leaf("x")
+    assert list(child_slots(node)) == [("value", None)]
+    node.value = _ListSubclass(["skip", _leaf("y")])
+    assert list(child_slots(node)) == [("value", 1)]
+    node.value = None
+    assert list(child_slots(node)) == []
+
+
 def test_child_slots_name_replaceable_slots_once_per_container():
     node = _node_with_every_field_kind()
     assert list(child_slots(node)) == [

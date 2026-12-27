@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 from . import chart, execution, ir, trend
 from .causes import cause, diagnostic, grouped, headline
-from .model import MATRIX_AGE_HOURS, OUTCOMES, ROUND_TRIPS
+from .model import MATRIX_AGE_HOURS, OUTCOMES
 from .report import site
 
 # One row per language and direction per run; 400 runs is more than a year of nightly runs plus pushes to main.
@@ -386,8 +386,8 @@ def _matrix(report: dict, repository: str) -> list[str]:
         "other language is compile-only.",
         "",
         "Rows are source languages and columns are target languages. Each score links to the cell's gaps. A score "
-        "in italics is the source's input row, which translates back into the source language (OpenCL C into "
-        "HLSL), `none` marks two languages that share no feature, and an empty cell was not measured. The Coverage "
+        "in italics is the source's input row, which translates back into the source language. "
+        "`none` marks two languages that share no feature, and an empty cell was not measured. The Coverage "
         "workflow measures the matrix nightly and whenever a push to main finds it more than "
         f"{MATRIX_AGE_HOURS} hours old; this one was measured on "
         f"{_stamp(stamp.get('commit', ''), stamp.get('date', ''), repository)}.",
@@ -399,7 +399,7 @@ def _matrix(report: dict, repository: str) -> list[str]:
         entries = []
         for target in targets:
             cell = cells.get((source, target))
-            if target == ROUND_TRIPS.get(source, source):
+            if source == target:
                 entries.append(f"*{chart.percent(inputs[source])}*")
             elif cell is None:
                 entries.append("")
