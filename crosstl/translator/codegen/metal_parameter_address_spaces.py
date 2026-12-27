@@ -364,7 +364,11 @@ class MetalParameterAddressSpaceMixin:
                 memory_qualifiers = self.metal_parameter_memory_qualifier_prefix(
                     node, raw_param_type, address_space
                 )
-                return f"{memory_qualifiers}{address_space} {element_type}* {name}"
+                restrict = metal_restrict_suffix(node, raw_param_type)
+                return (
+                    f"{memory_qualifiers}{address_space} {element_type}*"
+                    f"{restrict} {name}"
+                )
             memory_qualifiers = self.metal_parameter_memory_qualifier_prefix(
                 node, raw_param_type, address_space
             )

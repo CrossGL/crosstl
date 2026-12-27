@@ -39,6 +39,7 @@ from ..small_float_conversions import write_small_float_conversions
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
 from ..threadgroup_memory import place_threadgroup_memory
+from ..unroll_sizes import limit_unrolling
 from ..unsigned_promotion import promote_unsigned_operands
 from ..warp import WARP_INTRINSICS, legalize_cuda_warp_intrinsics
 from ..warp_barrier_checks import check_warp_barriers
@@ -103,5 +104,7 @@ def run(program, report, entry_point=None) -> None:
         drop_atomic_volatile(program, report.target)
     if report.may_use_part("atomic"):
         run_atomics_ahead(program, report.target)
+    if report.may_use(("unroll",)):
+        limit_unrolling(program, report.source, report.target)
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)
