@@ -314,6 +314,7 @@ class DirectXStatementMixin:
             value = node.right
             op = getattr(node, "operator", "=")
         self.hlsl_tall_matrix_rows.mark_chain(target)
+        self.refuse_hlsl_stepped_write(target)
 
         # HLSL *= on matrices is component-wise; CrossGL's is the product.
         matrix_product = matrix_product_assignment(

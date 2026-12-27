@@ -159,6 +159,12 @@ def prepare(
             input_count=len(case.input_buffers),
             slots=case.slots,
         )
+        if target == "spirv" and case.row_texture_source is not None:
+            from . import vulkan_resources
+
+            vulkan_resources.bind_texture_rows(
+                abi.get("resources", []), case.row_texture_source.read_text()
+            )
     except InterfaceChanged as error:
         cell.outcome = "harness-error" if route == "reference" else "interface-changed"
         base["message"] = str(error)

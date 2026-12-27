@@ -366,3 +366,45 @@ def test_entry_artifacts_of_kernels_naming_buffers_alike_bind_their_own(tmp_path
         4.0,
         6.0,
     ]
+
+
+def test_only_search_reachable_helpers_for_readers_of_a_renamed_buffer(monkeypatch):
+    from crosstl.translator.codegen import metal_argument_tables as tables
+    from crosstl.translator.codegen.metal_codegen import MetalCodeGen
+    from crosstl.translator.source_registry import (
+        SOURCE_REGISTRY,
+        register_default_sources,
+    )
+
+    source = """
+shader S {
+    void store(float value) { out[0] = value; }
+    void first() { store(4.0); }
+    void relay() { store(9.0); }
+    compute {
+        layout(binding = 1) buffer float* out;
+        void main() { first(); }
+    }
+    compute {
+        layout(binding = 0) buffer float* out;
+        void main() { relay(); }
+    }
+}
+"""
+    visited = set()
+    called_names = tables._called_names
+
+    def record(function):
+        visited.add(function.name)
+        return called_names(function)
+
+    monkeypatch.setattr(tables, "_called_names", record)
+    register_default_sources()
+    program = SOURCE_REGISTRY.get("cgl").parse(source)
+    assigned = tables.assign_metal_argument_tables(program, MetalCodeGen())
+    # Only the second entry renames out. Its helper calls store indirectly.
+    assert "first" not in visited
+    functions = {f.name: f for f in assigned.functions}
+    assert set(functions) == {"first", "relay", "store", "relay_1", "store_1"}
+    assert called_names(functions["first"]) == {"store"}
+    assert called_names(functions["relay_1"]) == {"store_1"}

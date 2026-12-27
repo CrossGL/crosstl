@@ -306,11 +306,10 @@ def hlsl_domain_stage(slang: bool) -> Template:
 
 HLSL = _hlsl(slang=False)
 SLANG = _hlsl(slang=True)
-# slangc writes the per-patch value and the control point at the same output location when it targets SPIR-V, which
-# its own SPIR-V validation rejects, so the Slang probe of a per-patch output is checked as the HLSL slangc writes.
-SLANG["tessellation-patch-output"] = replace(
-    SLANG["tessellation-patch-output"], target="hlsl"
-)
+# Both probes include a hull shader. For SPIR-V, slangc assigns the patch constant and the
+# control point the same output location on that hull. Check both entries as HLSL with DXC.
+for _name in ("tessellation-patch-input", "tessellation-patch-output"):
+    SLANG[_name] = replace(SLANG[_name], target="hlsl")
 
 
 def _metal(domain: str, expression: str, extra: bool) -> Template:

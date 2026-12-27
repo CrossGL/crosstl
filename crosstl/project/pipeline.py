@@ -137,6 +137,7 @@ from crosstl.project.directx_toolchain import (
     dxc_library_command_tool,
     dxc_long_path_command,
     dxc_profile_for_source,
+    dxc_specialization_check_arguments,
     hlsl_requires_native_16bit_types,
 )
 from crosstl.project.dispatch_contracts import (
@@ -308,6 +309,7 @@ from crosstl.translator.semantics.word_view_fallback import (
     generate_or_view_words,
     request_word_views,
 )
+from crosstl.translator.source_import import imported_crossgl
 from crosstl.translator.source_registry import (
     SOURCE_REGISTRY,
     SourceSpec,
@@ -22569,7 +22571,9 @@ def _metal_dispatch_bool_callbacks_defer_to_frontend(
     )
 
 
-METAL_MATERIALIZATION_CACHE_LIMIT = 8
+# A project translates every entry point for one target before it starts on the next one.
+METAL_MATERIALIZATION_CACHE_LIMIT = 256
+METAL_MATERIALIZATION_CACHE_TEXT_LIMIT = 64 * 1024 * 1024
 # Dispatch and target-lowering options are applied after materialization. They
 # are withheld from it, so a reuse key over the remaining options covers every
 # option materialization can read. Its returned frontend options omit them too.
@@ -22619,6 +22623,20 @@ def _metal_materialization_text_token(text: str) -> list[str]:
     return ["text", digest]
 
 
+def _metal_materialization_target_class(
+    target: str, source_options: Mapping[str, Any]
+) -> str:
+    """What the instantiated text takes from its target, so that targets with equal text share one result.
+
+    Only results without diagnostics are kept, and nothing else in them names the target.
+    """
+    if source_options.get(TEMPLATE_VARIANTS_SOURCE_OPTION):
+        # A manifest can list the variants of one target.
+        return f"target:{target}"
+    decays = target in _METAL_ARRAY_DECAY_TEMPLATE_TARGETS
+    return "arrays-decay" if decays else "arrays-stay"
+
+
 def _metal_materialization_cache_key(
     *,
     unit: ProjectTranslationUnit,
@@ -22645,7 +22663,7 @@ def _metal_materialization_cache_key(
         payload = [
             ["unit", _metal_materialization_text_token(unit_payload)],
             ["path", _metal_materialization_cache_token(os.fspath(unit.path))],
-            ["target", _metal_materialization_cache_token(target)],
+            ["target", _metal_materialization_target_class(target, source_options)],
             ["variant", _metal_materialization_cache_token(variant)],
             ["entryPoint", _metal_materialization_cache_token(entry_point)],
             ["source", _metal_materialization_text_token(source)],
@@ -22706,8 +22724,28 @@ def _retain_metal_materialization(
     with _metal_materialization_cache_lock:
         _metal_materialization_cache[key] = copy.deepcopy(result)
         _metal_materialization_cache.move_to_end(key)
-        while len(_metal_materialization_cache) > METAL_MATERIALIZATION_CACHE_LIMIT:
-            _metal_materialization_cache.popitem(last=False)
+        text_size = sum(
+            len(kept.text) for kept in _metal_materialization_cache.values()
+        )
+        while _metal_materialization_cache and (
+            len(_metal_materialization_cache) > METAL_MATERIALIZATION_CACHE_LIMIT
+            or text_size > METAL_MATERIALIZATION_CACHE_TEXT_LIMIT
+        ):
+            _key, dropped = _metal_materialization_cache.popitem(last=False)
+            text_size -= len(dropped.text)
+
+
+def _is_plain_metal_function(preprocessor, source: str, name: str | None) -> bool:
+    """Whether ``name`` is a function of ``source`` outside of templates, which needs no instantiation of a kernel."""
+    if name is None:
+        return False
+    templates = preprocessor._find_template_declaration_spans(source)
+    return any(
+        definition.name == name
+        for definition in preprocessor._find_non_template_function_definitions(
+            source, templates
+        )
+    )
 
 
 def _project_template_materialization_for_artifact(
@@ -22928,8 +22966,10 @@ def _project_template_materialization_for_artifact(
         for instantiation in all_source_instantiations
         if instantiation.host_name == entry_point
     ]
-    if not source_instantiations:
-        # The whole source, or an entry that is not an instantiation: every one of them stays.
+    if not source_instantiations and not _is_plain_metal_function(
+        preprocessor, preprocessed, entry_point
+    ):
+        # The whole source, or an entry that this source does not define: every one of them stays.
         entry_point = None
         source_instantiations = all_source_instantiations
     # A concrete functor is materialized below or, in a source without function templates, when the unit is parsed.
@@ -23998,6 +24038,7 @@ def _project_template_materialization_for_artifact(
         and not preprocessor._materialized_struct_specializations
         and not unsupported
         and not stripped_diagnostic_helpers
+        and len(source_instantiations) == len(all_source_instantiations)
         and not dropped_unused_callers
     ):
         return None
@@ -27234,27 +27275,6 @@ def _resolved_project_specialization_constants(
                     )
                 )
                 record["status"] = "invalid-default"
-        elif not deferred:
-            diagnostics.append(
-                _specialization_diagnostic(
-                    declaration,
-                    unit,
-                    target,
-                    variant,
-                    code="project.translate.specialization-value-required",
-                    message=(
-                        f"Target {target} cannot defer required specialization "
-                        f"constant '{declaration.name}' (id {declaration.constant_id}); "
-                        "configure a concrete value by source name or numeric id."
-                    ),
-                    details={
-                        "name": declaration.name,
-                        "id": declaration.constant_id,
-                        "sourceType": declaration.source_type,
-                    },
-                )
-            )
-            record["status"] = "missing-required"
         elif declaration.has_default:
             record["status"] = "defaulted"
             record["valueProvenance"] = {
@@ -27262,10 +27282,14 @@ def _resolved_project_specialization_constants(
                 "path": f"{unit.relative_path}:{declaration.location.line}",
             }
         else:
+            # Every target has a form for a value that only the host knows: a macro in HLSL, an override in WGSL,
+            # a parameter or a module variable elsewhere.
+            record["deferred"] = True
             record["status"] = "required"
             record["valueProvenance"] = {"kind": "runtime-override-required"}
         records.append(record)
 
+    deferred = deferred or any(record["deferred"] for record in records)
     status = "deferred" if deferred else "concrete"
     if any(diagnostic.severity == "error" for diagnostic in diagnostics):
         status = "failed"
@@ -27279,6 +27303,8 @@ def _resolved_project_specialization_constants(
         "concreteCount": sum("concreteValue" in record for record in records),
         "source": "shared-crossgl-specialization",
     }
+    if target not in DEFERRED_SPECIALIZATION_TARGETS and metadata["concreteCount"]:
+        metadata["mode"] = "concrete-crossgl-variant"
     if any(record.get("frozen") for record in records):
         metadata["mode"] = "concrete-crossgl-variant"
         if status != "failed" and not any(record["deferred"] for record in records):
@@ -27521,9 +27547,14 @@ def _materialize_crossgl_specialization_constants(
 
 def _entry_scoped_specialization_names(
     unit: ProjectTranslationUnit,
+    source: str,
     source_ast: Any,
     entry_point: str,
     target: str,
+    *,
+    input_path: Path,
+    include_paths: Sequence[str],
+    defines: Mapping[str, str],
     source_options: Mapping[str, Any],
 ) -> set[str] | None:
     try:
@@ -27538,12 +27569,23 @@ def _entry_scoped_specialization_names(
                 or cgl_spec is None
             ):
                 return None
-            reverse_codegen = source_spec.create_reverse_codegen(
-                _reachability_source_options(source_options)
+            read = functools.partial(
+                imported_crossgl,
+                source_spec,
+                source,
+                file_path=str(input_path),
+                include_paths=include_paths,
+                defines=defines,
             )
-            if reverse_codegen is None:
+            try:
+                # The artifact is written from the same text, which is therefore read only once.
+                intermediate = read(source_options=source_options, ast=source_ast)
+            except Exception:  # noqa: BLE001
+                intermediate = read(
+                    source_options=_reachability_source_options(source_options)
+                )
+            if intermediate is None:
                 return None
-            intermediate = reverse_codegen.generate(source_ast)
             crossgl_ast = cgl_spec.parse(
                 intermediate,
             )
@@ -27672,7 +27714,15 @@ def _project_specialization_metadata_for_input(
     )
     if entry_point is not None:
         reachable_names = _entry_scoped_specialization_names(
-            unit, ast, entry_point, target, source_options
+            unit,
+            source,
+            ast,
+            entry_point,
+            target,
+            input_path=input_path,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
         )
         if reachable_names is None and declarations:
             declarations = []
@@ -27935,26 +27985,19 @@ def _crossgl_ast_for_project_target(
                 source = materialized.text
                 parser_defines = materialized.defines
                 parser_options = _frontend_source_options(materialized.source_options)
-        source_ast = source_spec.parse(
+        intermediate = imported_crossgl(
+            source_spec,
             source,
             file_path=str(input_path),
             include_paths=include_paths,
             defines=parser_defines,
             source_options=parser_options,
+            target=normalize_backend_name(target) or target,
         )
-        lower_default_arguments(source_ast)
-        if source_spec.reverse_codegen_factory is None:
+        if intermediate is None:
             raise ValueError(
                 f"Reverse translation not supported for source backend {source_backend}"
             )
-        reverse_codegen = source_spec.create_reverse_codegen(parser_options)
-        if reverse_codegen is None:
-            raise ValueError(
-                f"Reverse translation not supported for source backend {source_backend}"
-            )
-        if source_backend == "slang":
-            reverse_codegen.target = normalize_backend_name(target) or target
-        intermediate = reverse_codegen.generate(source_ast)
 
     ast = cgl_spec.parse(
         intermediate,
@@ -59270,6 +59313,7 @@ def _directx_dxc_smoke_commands(
     compiler_arguments = (
         *dxc_compiler_arguments_for_source(source),
         *dxc_host_workgroup_size_check_arguments(source),
+        *dxc_specialization_check_arguments(source),
     )
     entry_profiles = _directx_dxc_entry_profiles(artifact_path, artifact=artifact)
     if entry_profiles is None:

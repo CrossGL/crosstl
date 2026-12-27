@@ -44,6 +44,7 @@ from ..codegen.opengl_values import (
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.resource_aggregates import ResourceAggregateError
+from ..codegen.resource_array_bounds import ResourceArrayIndexUnboundedError
 from ..codegen.spirv_refusals import SpirvLoweringRefused
 from ..codegen.spirv_values import UnsupportedSPIRVFeatureError
 from .builtin_input_reads import stage_entries
@@ -95,7 +96,11 @@ _SPIRV_POINTER_REFUSAL = re.compile(
     r"|^cannot point SPIR-V pointer \S+ into another resource"
     r"|^Pointer-bearing aggregate member|^runtime-array aggregate values cannot be loaded"
 )
-_POINTER_CONSTRUCTS = ("generic pointer:", "comparison of buffer pointer")
+_POINTER_CONSTRUCTS = (
+    "generic pointer:",
+    "comparison of buffer pointer",
+    "difference of buffer pointer",
+)
 
 
 def request_word_views(program):
@@ -212,8 +217,8 @@ def generate_or_view_words(program, generate, reimport):
     """``generate(program)``, or ``generate(reimport())`` where the generator refuses reinterpreted pointers.
 
     ``reimport`` returns the program again with :func:`request_word_views` applied before its rules are lowered.
-    The generator's own refusal is raised if this form is refused too, unless the program compares two buffers. So it
-    is where the program writes through a pointer to constant data or leaves an object, and for a refused index, since
+    The generator's own refusal is raised if this form is refused too, unless the program compares two buffers or has an
+    array of buffers whose length the target must know. So it is where the program writes through a pointer to constant data or leaves an object, and for a refused index, since
     this form doesn't check its range.
     """
     try:
@@ -227,7 +232,9 @@ def generate_or_view_words(program, generate, reimport):
     try:
         return generate(reimport())
     except ValueError as error:
-        # This one says what the program asks that no target can answer.
-        if getattr(error, "reason", "") == "buffer-identity":
+        # These say what the program asks that the target cannot answer in any form.
+        if getattr(error, "reason", "") == "buffer-identity" or isinstance(
+            error, ResourceArrayIndexUnboundedError
+        ):
             raise
         raise refusal from None

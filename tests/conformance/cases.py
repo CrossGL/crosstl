@@ -81,6 +81,8 @@ class Case:
     note: str = ""
     lang: str = ""
     src: Path | None = None
+    # Native SPIR-V whose one-dimensional textures the translation binds as single-row images.
+    row_texture_source: Path | None = None
 
     @property
     def input_buffers(self):

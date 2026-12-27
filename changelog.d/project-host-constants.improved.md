@@ -1,0 +1,2 @@
+- Projects: a function constant without a configured value no longer stops translation to HLSL, WGSL, Slang, CUDA, HIP, OpenCL, Rust and Mojo. It stays a constant that the host sets, as in the output of a single file, and Direct3D dispatches take its value.
+- OpenGL: `index_ranges = "assumed"` also trusts accesses to workgroup memory whose range is not known, as MLX's matrix-vector product has them.

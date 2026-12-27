@@ -85,11 +85,28 @@ def test_sampled_texture_and_sampler_keep_their_bindings(tmp_path):
     outp[i] = c.x;""",
     )
     crossgl, rust = round_trip(source, tmp_path)
-    assert "sampler2D tex @ set(0) @ binding(3);" in crossgl
+    assert "texture2D tex @ set(0) @ binding(3);" in crossgl
     assert "sampler sampler_ @ set(0) @ binding(4);" in crossgl
     assert "textureLod(tex, sampler_, vec2(fin[i], 0.5), 0.0)" in crossgl
     assert "tex" not in stage_main(crossgl)
     assert "binding = 3" in rust and "binding = 4" in rust
+
+
+@pytest.mark.parametrize(
+    ("scalar", "vector", "texture"),
+    [("i32", "IVec4", "itexture2D"), ("u32", "UVec4", "utexture2D")],
+)
+def test_integer_images_fetch_and_query_like_float_textures(scalar, vector, texture):
+    source = kernel(
+        f"    #[spirv(descriptor_set = 0, binding = 3)] tex: &Image!(2D, type={scalar}, sampled),",
+        f"""    let color: {vector} = tex.fetch_with_lod(IVec2::new(0, 0), 0);
+    let size: UVec2 = tex.query_size_lod(0);
+    outp[i] = color.x as f32 + size.x as f32;""",
+    )
+    crossgl = translate(source, "cgl")
+    assert f"{texture} tex @ set(0) @ binding(3);" in crossgl
+    assert "texelFetch(tex, ivec2(0, 0), 0)" in crossgl
+    assert "textureSize(tex, 0)" in crossgl
 
 
 def test_storage_image_keeps_its_format(tmp_path):

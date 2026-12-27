@@ -2503,6 +2503,12 @@ class MetalCodeGen(
         """
         target_type = self.type_name_string(self.expression_result_type(target))
         value_type = self.type_name_string(self.expression_result_type(value))
+        return self.metal_registered_structure_conversion(
+            target_type, value, value_type
+        )
+
+    def metal_registered_structure_conversion(self, target_type, value, value_type):
+        """Apply the same conversion contract in assignments and one-argument constructors."""
         if not target_type or not value_type:
             return None
         mapped_target = self.map_type(target_type)
