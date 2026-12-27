@@ -154,3 +154,22 @@ def test_operations_without_an_opencl_spelling_are_refused(
     with pytest.raises(OpenCLLoweringRefused) as caught:
         _translate(tmp_path, _kernel(body, _DECLARATIONS))
     assert reason in str(caught.value)
+
+
+@pytest.mark.parametrize("op", ["Eq", "Ge", "Gt", "Le", "Lt"])
+def test_subgroup_masks_are_four_lane_builtin_values(tmp_path, op):
+    body = f"""            uvec4 mask = gl_Subgroup{op}Mask;
+            outp[0] = mask.y ^ gl_Subgroup{op}Mask.w;"""
+    code = _translate(tmp_path, _kernel(body, _DECLARATIONS))
+    assert f"uint4 mask = get_sub_group_{op.lower()}_mask();" in _flat(code)
+    assert f"get_sub_group_{op.lower()}_mask().w" in _flat(code)
+    _compiles(tmp_path, code)
+
+
+def test_subgroup_barrier_fences_every_storage_class(tmp_path):
+    code = _translate(tmp_path, _kernel("subgroupBarrier();", _DECLARATIONS))
+    assert (
+        "sub_group_barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE | "
+        "CLK_IMAGE_MEM_FENCE, memory_scope_sub_group);" in _flat(code)
+    )
+    _compiles(tmp_path, code)

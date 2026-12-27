@@ -358,6 +358,27 @@ def declarations(header: str) -> list[_Declaration]:
         parsed = [parameter(p, atomic, i == 0) for i, p in enumerate(parts)]
         if _VECTOR_MEMORY.fullmatch(name):
             parsed = [(_elements(p), space) for p, space in parsed]
+        # A cluster size is a constant power of two. Every lane passes the same rotation delta
+        # and the same source lane for a broadcast, in both the native and CrossGL programs.
+        if name.startswith("sub_group_clustered_") and parsed:
+            parsed[-1] = (Param(parsed[-1][0].type, "cluster"), "-")
+        if name in {"sub_group_rotate", "sub_group_clustered_rotate"}:
+            parsed[1] = (Param(parsed[1][0].type, "delta"), "-")
+        if name in {
+            "work_group_broadcast",
+            "sub_group_shuffle_up",
+            "sub_group_shuffle_down",
+            "sub_group_shuffle_xor",
+            "sub_group_ballot_bit_extract",
+        }:
+            parsed[1:] = [(Param(p.type, "const"), space) for p, space in parsed[1:]]
+        if name in {
+            "sub_group_broadcast",
+            "sub_group_non_uniform_broadcast",
+            "sub_group_shuffle",
+        }:
+            # Lane zero exists even on a device whose subgroup width is one.
+            parsed[1] = (Param(parsed[1][0].type, "first lane"), "-")
         if section == "work-item":
             # Kernels name a dimension with a constant, which an importer maps to a component of a built-in.
             parsed = [(Param(p.type, "const"), space) for p, space in parsed]
@@ -661,4 +682,6 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
     signature = None
     if name in {"barrier", "work_group_barrier"}:
         spelling, signature = "barrier", Signature(VOID, ())
+    elif name == "sub_group_barrier":
+        spelling, signature = "subgroupBarrier", Signature(VOID, ())
     return replace(feature, crossgl=spelling, counterpart=signature)
