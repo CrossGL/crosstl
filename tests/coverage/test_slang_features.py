@@ -536,6 +536,30 @@ bool hasTrait<T : ITrait>()
         probes.build(query, "slang")
 
 
+def test_slang_nonuniform_resource_index_probes_an_unsigned_index():
+    text = """
+//@public:
+__generic<T:__BuiltinArithmeticType>
+__intrinsic_op($(kIROp_NonUniformResourceIndex))
+[require(cpp_cuda_glsl_hlsl_spirv, nonuniformqualifier)]
+T NonUniformResourceIndex(T index);
+
+__generic<T : __BuiltinArithmeticType>
+T arithmetic(T value);
+"""
+    features = by_name(slang.parse(text, ""))
+    index = features["NonUniformResourceIndex"]
+    assert index.signature == Signature(Type("uint"), (Param(Type("uint")),))
+    assert features["arithmetic"].signature == Signature(
+        Type("float"), (Param(Type("float")),)
+    )
+    for language in ("slang", "crossgl"):
+        source = probes.build(index, language).source
+        assert "uint a0 = uin[i + 0u];" in source
+        assert "uint r = NonUniformResourceIndex(a0);" in source
+        assert "outp[i] = r;" in source
+
+
 def test_slang_descriptor_functions_are_probed_with_a_float_buffer():
     text = """
 //@public:

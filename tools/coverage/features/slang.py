@@ -256,6 +256,13 @@ def signature(declaration: Declaration) -> Signature | None:
         return None
     generics = _generics(declaration.generics)
     result = match.group("arrow") or match.group("result")
+    # Slang's hlsl.meta.slang declares NonUniformResourceIndex over arithmetic T, but
+    # deprecates non-integer resource indices. Probe the uint index that HLSL takes.
+    if (
+        declaration.name == "NonUniformResourceIndex"
+        and "".join(declaration.generics.split()) == f"{result}:__BuiltinArithmeticType"
+    ):
+        generics[result] = "uint"
     params = [p for p in split(match.group("params")) if p.strip()]
     if any("..." in p for p in params):
         return None
