@@ -20,7 +20,14 @@ def probe(xs: UnsafePointer[Float32, MutAnyOrigin], ys: UnsafePointer[Float32, M
     remainders[i] = divmod(xs[i], ys[i])[1]
 """
 
+# Keep the two calls independent as they are in the kernel above. Optimizing
+# a single tuple with both elements live changes the test of the quotient.
 _REFERENCE = """from std.math import divmod
+
+@inline(.never)
+def project[index: Int](x: Float32, y: Float32) -> Float32:
+    return divmod(x, y)[index]
+
 
 def main():
     var xs = [{xs}]
@@ -28,13 +35,12 @@ def main():
     for i in range(len(xs)):
         var x = Float32(from_bits=xs[i])
         var y = Float32(from_bits=ys[i])
-        var pair = divmod(x, y)
-        print(pair[0].to_bits(), pair[1].to_bits())
+        print(project[0](x, y).to_bits(), project[1](x, y).to_bits())
 """
 
 # Numerator, denominator, quotient, residual. None accepts any NaN.
-# For 1 / -0.1 the separately rounded product is 1. A fused subtraction
-# leaves a nonzero residual, changing both the quotient and the remainder.
+# For 1 / -0.1 the rounded product is 1 for projection [0], so q stays
+# at -10. Projection [1] keeps the nonzero residual of a fused subtraction.
 _NAN = 0x7FC01234
 _CASES = (
     (0x40E00000, 0x40400000, 0x40000000, 0x3F800000),
@@ -57,12 +63,12 @@ _CASES = (
     (0xC0000000, 0x7F800000, 0x80000000, None),
     (_NAN, 0xC0800000, None, None),
     (0x40800000, _NAN, None, None),
-    (0x3F800000, 0xBDCCCCCD, 0xC1300000, 0xBDCCCCCF),
-    (0xBF800000, 0x3DCCCCCD, 0xC1300000, 0x3DCCCCCF),
+    (0x3F800000, 0xBDCCCCCD, 0xC1200000, 0xBDCCCCCF),
+    (0xBF800000, 0x3DCCCCCD, 0xC1200000, 0x3DCCCCCF),
     (0x3F800000, 0x3DCCCCCD, 0x41200000, 0xB2800000),
     (0x3F7FFFFF, 0x3DCCCCCD, 0x41100000, 0x3DCCCCC3),
     (0x41200000, 0xBE99999A, 0xC2080000, 0xBE4CCCE8),
-    (0xC1300000, 0x3E4CCCCD, 0xC2600000, 0x3E4CCCD8),
+    (0xC1300000, 0x3E4CCCCD, 0xC25C0000, 0x3E4CCCD8),
     # Both product factors have a nonzero low half, or q itself overflows.
     (0x3F800000, 0x129E74D2, 0x6C4ECB8F, 0xB2871D38),
     (0x3F800000, 0x929E74D2, 0xEC4ECB8F, 0xB2871D38),
@@ -87,8 +93,7 @@ def _check(quotients, remainders):
 def test_divmod_words_against_native_mojo(tmp_path):
     mojo = find_mojo_compiler()
     source = tmp_path / "reference.mojo"
-    # Keep the operands dynamic. Constant folding can round q*y separately,
-    # losing the residual that a runtime kernel uses to adjust the quotient.
+    # Array loads keep the runtime residual from being constant folded.
     xs = ", ".join(f"UInt32({x})" for x, _, _, _ in _CASES)
     ys = ", ".join(f"UInt32({y})" for _, y, _, _ in _CASES)
     source.write_text(_REFERENCE.format(xs=xs, ys=ys))

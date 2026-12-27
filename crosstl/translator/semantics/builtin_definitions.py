@@ -525,10 +525,10 @@ _HALF_VALUE = """float {p}half_value(uint bits) {
 
 _SHARED_FUNCTIONS = {
     **CORE_FUNCTIONS,
-    # Mojo 1.2, std/simd.mojo, SIMD.__divmod__. The runtime adjusts the
-    # truncated quotient when x - q*y is nonzero. Split each significand
-    # into 12-bit pieces to preserve low product bits even when a target's
-    # fma lowers to separate operations. A NaN residual never adjusts q.
+    # Mojo 1.2 compiles independent SIMD.__divmod__ projections differently.
+    # [0] compares x with the rounded product q*y. [1] uses a fused x - q*y.
+    # Split each significand into 12-bit pieces to preserve low product bits
+    # even on targets that lower fma to separate operations.
     "divmod_pair": (
         """vec2 {p}divmod_pair(float x, float y) {
     uint xb = floatBitsToUint(x);
@@ -556,10 +556,8 @@ _SHARED_FUNCTIONS = {
     float yl = y - yh;
     float r = (((x - qh * yh) - qh * yl) - ql * yh) - ql * yl;
     if ((floatBitsToUint(q) & 0x7FFFFFFFu) == 0x7F800000u) { r = x - q * y; }
-    if (opposite && r != 0.0) {
-        q = q - 1.0;
-        r = r + y;
-    }
+    if (opposite && x != q * y) { q = q - 1.0; }
+    if (opposite && r != 0.0) { r = r + y; }
     return vec2(q == 0.0 ? uintBitsToFloat(sq) : q, r == 0.0 ? 0.0 : r);
 }"""
     ),
