@@ -42,8 +42,9 @@ binding is the output. A probe whose call takes no argument declares one input i
 also declares one uniform or constant buffer, the harness fills it with :data:`CONSTANTS` for both probes, so the
 translation must declare that block too. Probes with different ordered inputs keep their validation result, and so does
 one that reads a clock or queries a ray query, because two runs of it need not agree.
-Integer inputs are small and non-negative, so no probe shifts, extracts or inserts bits outside what every language
-defines. An atomic operation works on the output element, which starts as the harness's fill word, and none of those
+Integer inputs are small and non-negative, except for the signed overflow case of Rust saturating division.
+No probe shifts, extracts or inserts bits outside what every language defines. An atomic operation works on the
+output element, which starts as the harness's fill word, and none of those
 inputs equals it or lies beyond it, so a compare-exchange with swapped arguments would write the same words as a right
 one. Its inputs therefore hold a few chosen words too (:data:`_ATOMIC_WORDS`).
 
@@ -449,6 +450,25 @@ def inputs(buffer: str, atomic: bool = False):
     return data
 
 
+def probe_inputs(feature: Feature, buffer: str):
+    """The input shared by both shaders, within the operation's domain."""
+    signature = feature.signature
+    data = inputs(buffer, signature is not None and signature.atomic)
+    if (
+        buffer == "iin"
+        and feature.language == "rust"
+        and feature.name in ("IVec3::saturating_div", "IVec3::wrapping_div")
+    ):
+        # Both methods panic on division by zero. Invocation i reads its dividend at i..i+2
+        # and divisor at i+3..i+5. Adjacent invocations share those words.
+        divisors = data[3 : THREADS + 5]
+        divisors[divisors == 0] = 1
+        if feature.name == "IVec3::saturating_div":
+            # Exercise the one quotient that saturates, a zero dividend and a negative quotient.
+            data[:6] = (-(1 << 31), 0, -11, -1, 3, 2)
+    return data
+
+
 def remainders(feature: Feature):
     """The output words a probe of ``feature`` writes when it computes the exact remainder of its arguments, or
     ``None`` when ``feature`` is not CrossGL's ``fmod`` of two float scalars or vectors.
@@ -790,9 +810,10 @@ def _execute(
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
-        signature = result.feature.signature
-        atomic = signature is not None and signature.atomic
-        data = tuple(inputs(name, atomic) for name in input_buffers(result.sources[0]))
+        data = tuple(
+            probe_inputs(result.feature, name)
+            for name in input_buffers(result.sources[0])
+        )
         if via_spirv:
             # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that

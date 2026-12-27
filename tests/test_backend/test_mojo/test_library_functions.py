@@ -81,6 +81,21 @@ def test_bit_and_math_functions(tmp_path, source, crossgl):
     assert crossgl in imported
 
 
+def test_scalb_preserves_vector_and_named_operands(tmp_path):
+    imported = _import(
+        tmp_path,
+        "var p = SIMD[DType.float32, 2](x, 1.5)\n"
+        "var q = scalb(p, p)\n"
+        "var r = scalb(arg1=2.0, arg0=x)\n"
+        "outp[i] = Int32(q[0] + r)",
+    )
+    assert "scalb(p, p)" in imported
+    assert "scalb(x, float(2.0))" in imported
+    mojo = _onward(tmp_path, imported, "mojo")
+    assert "scalb(p, p)" in mojo
+    assert "scalb(x, Float32(2.0))" in mojo
+
+
 def test_signed_floor_division_corrects_the_truncated_quotient(tmp_path):
     imported = _import(
         tmp_path, "outp[i] = divmod(a, 3)[0] + divmod(a, 3)[1] + divmod(3, a)[0]"
@@ -246,7 +261,7 @@ def test_helpers_take_pointers_and_generic_values(tmp_path):
 @pytest.mark.parametrize(
     ("source", "reason"),
     [
-        ("scalb(x, x)", "integer exponent only"),
+        ("scalb(Float64(x), Float64(x))", "Float32 values only"),
         ("sm_id()", "which processor"),
         ("block.sum[block_size=n](x)", "no literal number"),
         ("pop_count(a.cast[DType.int64]())", "take 32-bit integers"),

@@ -18,6 +18,8 @@ from typing import Callable
 
 from hypothesis import strategies as st
 
+from crosstl import supported_backends
+
 from . import mutate, preprocessor
 from .outcomes import REPOSITORY_ROOT
 from .printers import PRINTERS, GLSLPrinter
@@ -25,7 +27,8 @@ from .program import Config, programs
 from .spirv import SpirvPrinter
 
 GLSL_VERSIONS = ("450", "430", "460", "310 es", "320 es")
-CORE_BACKENDS = ("metal", "directx", "opengl", "vulkan")
+# Exercise code generation directly from CrossGL. The GLSL ES target shares OpenGL's generator.
+OUTPUTS = (*supported_backends(), "gles")
 
 
 @dataclass(frozen=True)
@@ -66,14 +69,22 @@ class Importer:
         seeds = self.seed_files()
         if seeds:
             sources.append(st.sampled_from(seeds).flatmap(self._mutated_seed))
+            # Mutations often stop in the lexer. The originals also exercise lowering, including graphics
+            # stages the compute program generator cannot send to WebGL.
+            if self.printer is None or self.name == "cgl":
+                sources.append(st.sampled_from(seeds).map(self._seed))
         return st.one_of(*sources)
 
-    def _mutated_seed(self, path):
+    def _seed(self, path):
         text = (Path(REPOSITORY_ROOT) / path).read_text(
             encoding="utf-8", errors="replace"
         )
+        return "seed", Path(path).suffix, text
+
+    def _mutated_seed(self, path):
+        _, suffix, text = self._seed(path)
         return mutate.mutated(st.just(text), self.name).map(
-            lambda mutant: ("seed", Path(path).suffix, mutant)
+            lambda mutant: ("seed", suffix, mutant)
         )
 
     def job(self, case, backend):
@@ -131,9 +142,11 @@ IMPORTERS = {
         PRINTERS["opengl"],
         seeds=_fixtures(".comp", ".glsl", ".vert", ".frag"),
     ),
+    "webgl": Importer("webgl", ".frag", seeds=_fixtures(".webgl.vert", ".webgl.frag")),
+    "wgsl": Importer("wgsl", ".wgsl", seeds=_fixtures(".wgsl")),
     "vulkan": Importer("vulkan", ".spvasm", SpirvPrinter, seeds=_fixtures(".spvasm")),
     "cgl": Importer(
-        "cgl", ".cgl", PRINTERS["cgl"], seeds=_fixtures(".cgl"), backends=CORE_BACKENDS
+        "cgl", ".cgl", PRINTERS["cgl"], seeds=_fixtures(".cgl"), backends=OUTPUTS
     ),
     "slang": Importer("slang", ".slang", PRINTERS["slang"], seeds=_fixtures(".slang")),
     "cuda": Importer("cuda", ".cu", PRINTERS["cuda"], SCALAR, seeds=_fixtures(".cu")),

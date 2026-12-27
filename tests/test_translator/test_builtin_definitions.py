@@ -80,6 +80,16 @@ def test_the_other_targets_get_no_definition(tmp_path, target):
     assert PREFIX not in generated
 
 
+@pytest.mark.parametrize(
+    "target",
+    ["opengl", "directx", "metal", "cuda", "hip", "opencl", "wgsl", "slang", "rust"],
+)
+def test_scalb_defines_the_floating_exponent_operation_per_component(tmp_path, target):
+    generated = translate(tmp_path, program("f[2] = scalb(a, b);"), target)
+    assert f"{PREFIX}scalb_f32_v4" in generated
+    assert not re.search(r"\bscalb\(", generated)
+
+
 def test_mojo_defines_vector_relations(tmp_path):
     body = "if (any(lessThan(a, b)) && !all(equal(a, b))) { f[2] = mix(a, b, not(greaterThan(a, b))); }"
     generated = translate(tmp_path, program(body), "mojo")

@@ -1,0 +1,1 @@
+The SPIR-V reader reports incomplete assembly instructions with their opcode, line number and operand count. Missing operands could previously trigger internal errors while reading names, entry points, variables and function bodies.

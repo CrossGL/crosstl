@@ -18,7 +18,7 @@ from ..fixed_samplers import bind_fixed_samplers
 from ..glsl_es_block_arrays import select_block_array_elements
 from ..hlsl_ray_payloads import annotate_hlsl_ray_payloads
 from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
-from ..image_parameter_formats import format_image_parameters
+from ..image_parameter_formats import format_image_parameters, infer_surface_assignments
 from ..imageblocks import refuse_imageblocks
 from ..implicit_lod import legalize_implicit_lod
 from ..lod_queries import write_lod_queries
@@ -80,6 +80,8 @@ def run(program, report, entry_point=None) -> None:
     annotate_hlsl_ray_payloads(program, report.target)
     legalize_opaque_struct_members(program, report.target)
     flatten_descriptor_arrays(program, report.target)
+    if report.source in {"cgl", "crossgl"} and report.may_use({"imageLoad"}):
+        infer_surface_assignments(program, report.target)
     format_image_parameters(program, report.target)
     if report.may_use_part(*TEXTURE_WORDS):
         legalize_shadow_samples(program, report.target)

@@ -259,7 +259,7 @@ def test_a_method_shares_a_cause_under_the_name_crossgl_gives_it():
 @pytest.mark.parametrize(
     "language, detail, spelled",
     [
-        # OpenCL C features have no CrossGL spelling of their own, since nothing is generated for OpenCL C.
+        # Recover the CrossGL spellings of atomic functions from older OpenCL C reports.
         (
             "opencl",
             "ValueError: DirectX typed buffer atomic '{}' original argument must be scalar int, "

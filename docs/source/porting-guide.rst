@@ -219,6 +219,29 @@ Vulkan smoke checks validate binary ``.spv`` artifacts with ``spirv-val`` and
 assemble textual ``.spvasm`` artifacts with ``spirv-as -o`` pointed at the
 platform null device.
 
+Binding large texture arrays on Metal
+-------------------------------------
+
+Each element of a directly bound Metal array occupies a slot, starting at
+the emitted binding index. If the allocated range extends past the 16
+sampler slots or 128 texture slots, CrossTL uses an argument buffer for
+supported indexed arrays. The same layout applies to runtime-sized texture
+arrays. Check the emitted entry point for the actual ``[[buffer(n)]]``
+index, which can differ from the original texture binding.
+
+For example, a GLSL ``sampler2D entries[225]`` becomes a pointer to an array
+of 225 ``entries_slot`` structures. Encode the texture and its corresponding
+sampler state in the ``texture`` and ``sampler_state`` fields of each slot,
+in the original array order. A separate texture or sampler array has only
+its own field. Set ``MTLSamplerDescriptor.supportArgumentBuffers`` before
+creating the sampler states. Bind the argument buffer to slot ``n`` and
+declare the indirectly accessed textures to the command encoder with
+``useResource`` or the corresponding residency mechanism.
+
+Check the device's Tier 2 argument buffer support, its texture limits and
+``MTLDevice.maxArgumentBufferSamplerCount`` before using this layout.
+Translation cannot guarantee that all the resources fit on a particular GPU.
+
 Bounded Translation Concurrency
 -------------------------------
 

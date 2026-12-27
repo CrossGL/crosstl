@@ -723,6 +723,7 @@ class CudaCodeGen(
         """Render a CrossGL function or compute entry point as CUDA code."""
         saved_variable_types = self.variable_types.copy()
         saved_image_resource_accesses = self.image_resource_accesses.copy()
+        saved_surface_texels = self.surface_texels.copy()
         saved_buffer_resource_accesses = self.buffer_resource_accesses.copy()
         saved_glsl_buffer_block_accesses = self.glsl_buffer_block_accesses.copy()
         saved_glsl_buffer_block_layouts = self.glsl_buffer_block_layouts.copy()
@@ -822,6 +823,7 @@ class CudaCodeGen(
             self.emit(f"{signature_prefix} {return_type} {function_name}({param_str});")
             self.variable_types = saved_variable_types
             self.image_resource_accesses = saved_image_resource_accesses
+            self.surface_texels = saved_surface_texels
             self.buffer_resource_accesses = saved_buffer_resource_accesses
             self.glsl_buffer_block_accesses = saved_glsl_buffer_block_accesses
             self.glsl_buffer_block_layouts = saved_glsl_buffer_block_layouts
@@ -852,6 +854,7 @@ class CudaCodeGen(
         )
         self.variable_types = saved_variable_types
         self.image_resource_accesses = saved_image_resource_accesses
+        self.surface_texels = saved_surface_texels
         self.buffer_resource_accesses = saved_buffer_resource_accesses
         self.glsl_buffer_block_accesses = saved_glsl_buffer_block_accesses
         self.glsl_buffer_block_layouts = saved_glsl_buffer_block_layouts

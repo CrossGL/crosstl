@@ -1859,6 +1859,16 @@ class MetalPreprocessor(
         type_alias_fallback_position: Optional[int] = None,
         implicit_receiver_contract: Optional[_MetalReceiverContract] = None,
     ) -> Optional[Tuple[int, str]]:
+        # Most identifiers cannot start a call. Keep comments before subscripts,
+        # which the nested receiver scan accepts along with whitespace.
+        j = ident_end
+        while j < len(code) and code[j].isspace():
+            j += 1
+        if not code.startswith(("(", "{", "<", "::", ".", "->", "[", "/*", "//"), j):
+            return None
+        if self._is_member_identifier_context(code, ident_start):
+            return None
+
         # `field_variable_types` / `field_structs_by_name` cover EVERY struct/union
         # type (including method-less data carriers) and are used only to resolve
         # `obj.member` / `obj.member[i]` call arguments; call REWRITING still uses
@@ -1897,17 +1907,6 @@ class MetalPreprocessor(
         )
         if nested_member_rewrite is not None:
             return nested_member_rewrite
-        # Member access on a previous object (`a.var.m(...)`) is not a struct
-        # variable we tracked; skip when the identifier is a member access.
-        if self._is_member_identifier_context(code, ident_start):
-            return None
-
-        j = ident_end
-        while j < len(code) and code[j].isspace():
-            j += 1
-        if j >= len(code):
-            return None
-
         conversion_type = ident
         conversion_open = j
         if ident == "static_cast" and code[j] == "<":
@@ -2176,6 +2175,10 @@ class MetalPreprocessor(
                 reason="temporary-functor-overload-unresolved",
                 detail="no concrete operator() overload matches the call arguments",
             )
+
+        # Only an instance, an indexed instance or a functor can still match.
+        if code[j] not in ".([" or (code[j] == "(" and not operator_call_structs):
+            return None
 
         # Prefer the lexically visible declaration over the legacy positioned
         # type map. If the current declaration cannot be resolved, it must shadow

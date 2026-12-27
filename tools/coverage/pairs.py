@@ -3,8 +3,8 @@
 A cell ``A -> B`` holds the features of A's input row that B can express too: those whose semantic feature, the key
 the CrossGL IR row groups output features by (:func:`.ir.groups`), is also the key of a feature of B's output row. A
 feature of A without such a partner is outside the cell, as an :data:`.templates.ABSENT` construct is outside a row,
-and so is one whose probe runs in a stage B lacks (:func:`outside`). The cells ``A -> A`` and OpenCL C to HLSL are
-the input rows themselves (:data:`.model.ROUND_TRIPS`), so the matrix measures only the other cells.
+and so is one whose probe runs in a stage B lacks (:func:`outside`). The cells ``A -> A`` are the input rows
+themselves, so the matrix measures only the other cells.
 
 A cell's feature is measured as a user translates a file: CrossTL translates A's native probe to B in one call,
 ``crosstl.translate(probe, backend=B)``, which imports it to CrossGL and generates B. The translation is judged by
@@ -41,7 +41,7 @@ from . import (
     spirv_input,
     validators,
 )
-from .model import MATRIX_AGE_HOURS, PAIR, ROUND_TRIPS, Feature, Result, Score, Type
+from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
 
 DIRECTION = PAIR
 MAX_AGE = datetime.timedelta(hours=MATRIX_AGE_HOURS)
@@ -104,14 +104,14 @@ def _offered(backends: list[dict], direction: str) -> list[dict]:
 
 def is_row(source: str, target: str) -> bool:
     """Whether the cell ``source -> target`` is ``source``'s input row rather than a cell of its own."""
-    return target == ROUND_TRIPS.get(source, source)
+    return target == source
 
 
 def keys(backends: list[dict]) -> dict[tuple[str, str, str], str]:
     """The semantic key of each feature of the offered rows, by ``(language, category, name)``.
 
     An output row's features take the keys :func:`.ir.groups` gives them, and the language's input row lists the
-    same features. A language with only an input row, as OpenCL C, has no semantic ids: its constructs take the
+    same features. A language with only an input row in an older report has no semantic ids: its constructs take the
     construct's own id (:func:`.constructs.semantic_id`), and a function takes the key of the output functions that
     CrossGL spells the same way when they are one semantic feature. Its other features are keys of their own.
     """

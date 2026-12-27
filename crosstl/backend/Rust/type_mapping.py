@@ -1158,11 +1158,17 @@ class RustTypeMappingMixin:
         return None
 
     def normalize_array_suffix_for_crossgl(self, array_suffix):
-        return re.sub(
+        array_suffix = re.sub(
             r"\s*as\s+[ui](?:8|16|32|64|128|size)\b",
             "",
             array_suffix,
         )
+        return re.sub(r"\b[A-Za-z_]\w*", self._length_name, array_suffix)
+
+    def _length_name(self, word):
+        """The CrossGL name of a constant in an array length: a block can have its own ``N``."""
+        alias = self.resolve_name_alias(word.group())
+        return alias if alias.isidentifier() else word.group()
 
     def format_typed_declarator(self, type_name, name):
         mapped_type = self.map_type(type_name)

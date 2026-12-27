@@ -45,6 +45,8 @@ from ..artifact_contracts import (
     with_artifact_contract_header,
 )
 from ..ast import (
+    FIELD_KINDS,
+    FIELD_LEAF,
     ArrayAccessNode,
     ArrayType,
     AssignmentNode,
@@ -236,9 +238,11 @@ def _walk(root):
             continue
         seen.add(id(value))
         yield value
-        stack.extend(
-            reversed([child for key, child in vars(value).items() if key != "parent"])
-        )
+        # Leave unknown field types on the stack. Known scalar leaves and
+        # metadata facts cannot contain a texture declaration or a call.
+        for key, child in reversed(vars(value).items()):
+            if key != "parent" and FIELD_KINDS.get(type(child)) != FIELD_LEAF:
+                stack.append(child)
 
 
 def _uses_nonuniform(expression):
@@ -395,6 +399,9 @@ class _Lowering:
             self.add_function(function, module, entry=False)
         for function, scope in entries:
             self.add_function(function, scope, entry=True)
+
+    def collect_taken_names(self):
+        """Only splitting a combined texture can introduce a name that must avoid locals."""
         for node in _walk(self.ast):
             name = getattr(node, "name", None)
             if isinstance(name, str):
@@ -465,6 +472,10 @@ class _Lowering:
         return _DYNAMIC
 
     def scan(self):
+        # Every sampling operation and helper argument resolves through these
+        # scopes. Without a texture, no call can contribute a pair or a retype.
+        if not self.texture_resources():
+            return
         for function in self.functions:
             for call in _walk(function.body):
                 if not isinstance(call, FunctionCallNode):
@@ -1141,6 +1152,7 @@ def lower_combined_sampler_pairs(ast, target):
     while True:
         lowering = _Lowering(ast, target)
         lowering.collect()
+        lowering.collect_taken_names()
         lowering.scan()
         lowering.propagate()
         lowering.bind_sampler_parameters()

@@ -25,7 +25,7 @@ say how far each backend is from complete, which is the question users and contr
 
 Output is CrossGL to the target through `crosstl.translate(..., backend=...)`. Input is native source to CrossGL
 through the source importers. The first languages are GLSL, HLSL, Metal, SPIR-V and WGSL; CUDA, HIP, Slang, Rust,
-Mojo and OpenCL C input follow. A direction without output or input probes, such as OpenCL C output, is reported as "not measured" rather than 0 %.
+Mojo and OpenCL C follow. A direction without probes is reported as "not measured".
 
 ### 2. Feature lists come from pinned upstream sources
 
@@ -58,9 +58,9 @@ It translates the probe and validates the result with `glslangValidator` (GLSL),
 compiling to SPIR-V, or to HLSL that DXC checks for a function SPIR-V lacks or slangc cannot write as valid SPIR-V,
 or to CUDA that nvcc checks for a function SPIR-V and HLSL lack (Slang), the Mojo compiler with MAX's GPU package (Mojo),
 rustc with the rust-gpu backend (Rust) or clang for its SPIR target (OpenCL C); none of them needs a GPU to compile.
-Input probes are validated by emitting the imported CrossGL back to the source language. CrossTL has no OpenCL C
-generator, so an OpenCL C probe is emitted as HLSL, the target whose output row covers the most built-ins, and checked
-by DXC.
+Input probes are validated by emitting the imported CrossGL back to the source language. Clang 18 checks OpenCL C 3.0 for SPIR
+on both the native round trip and the separate CrossGL output probes. Older reports checked OpenCL C input by
+translating to HLSL. The OpenCL C to HLSL cell now measures that translation separately with DXC.
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
@@ -87,6 +87,21 @@ The remainder is the one exception. CrossGL's `fmod` is the exact remainder of C
 table gives SPIR-V's `OpFRem` the error inherited from `x - y * trunc(x / y)`, which lavapipe computes. So where the
 native probe of an `fmod` runs as SPIR-V that uses `OpFRem`, a translated word also matches when it is the exact
 remainder of the probe's arguments.
+
+A separate OpenCL C device test checks one-dimensional dispatch, global invocation IDs and two typed global buffers.
+With PyOpenCL and a device that supports kernel compilation (such as PoCL), run
+`CROSSTL_COVERAGE_CLANG=clang-18 python -m pytest tests/coverage/test_opencl_readback.py`. It checks the entry point
+and required work-group size, then compares two work-groups' output and both untouched guard words to a NumPy
+reference. The Linux Coverage job requires this check on PoCL. It also translates every native OpenCL C probe
+to HLSL for DXC, including operations without a partner in the HLSL output row. These compatibility tests do
+not contribute to the language scores or matrix. To reproduce them on Linux x86-64 after measuring the OpenCL C
+rows, install `pyopencl==2026.1.5` and `pocl-binary-distribution==7.2` alongside pytest and NumPy, put DXC on
+`PATH`, then run
+
+```sh
+CROSSTL_COVERAGE_CLANG=clang-18 CROSSTL_COVERAGE_CHECK_OPENCL=1 python -m pytest -qs \
+    tests/coverage/test_opencl_readback.py tests/coverage/test_opencl_hlsl.py
+```
 
 Each probe ends in one outcome: `supported` (translates, validates and, when executed, matches), `refused` (CrossTL
 raises a typed diagnostic), `wrong` (invalid or divergent output, or output with a comment saying CrossTL wrote a

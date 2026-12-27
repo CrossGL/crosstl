@@ -515,7 +515,7 @@ def surface_value_type(node, variable_type, member_type=None):
 
 def _strip_level(type_name):
     """``type_name`` with one array extent or pointer level removed: ``float*`` -> ``float``."""
-    text = " ".join(str(type_name).split())
+    text = " ".join(_QUALIFIERS.sub(" ", str(type_name)).split())
     match = re.fullmatch(r"(?:array|ptr)<\s*(.+?)\s*(?:,\s*[^<>,]+)?>", text)
     if match is not None:
         return match.group(1)

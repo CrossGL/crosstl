@@ -225,6 +225,31 @@ def test_atomics_write_mojo_atomic_operations_on_the_target_address():
     assert "counts[0] = (__cgl_atomic_0" not in code
 
 
+def test_compare_exchange_returns_the_old_value_on_both_paths(tmp_path):
+    mojo = find_mojo_compiler()
+    # A helper with a local cell runs on the CPU without a GPU dispatch.
+    code = _generate("""
+        shader Test {
+            int swap_test(int before, int expected, int desired) {
+                int cell = before;
+                int old = atomicCompSwap(cell, expected, desired);
+                return old * 100 + cell;
+            }
+        }
+        """)
+    source = tmp_path / "compare.mojo"
+    source.write_text(
+        code
+        + "\ndef main():\n    print(swap_test(5, 5, 12))\n    print(swap_test(5, 6, 12))\n"
+    )
+    result = subprocess.run(
+        [mojo, str(source)], capture_output=True, text=True, timeout=300
+    )
+    assert result.returncode == 0, result.stderr
+    # The old value was 5 both times. Only the successful exchange stored 12.
+    assert result.stdout.split() == ["512", "505"]
+
+
 @pytest.mark.parametrize(
     "source", [PRIVATE_GLOBALS, BUILTIN_INPUTS, STORAGE_BLOCKS, ATOMICS]
 )

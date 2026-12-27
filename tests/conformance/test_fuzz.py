@@ -437,3 +437,97 @@ def test_the_committed_baseline_is_well_formed():
     if directory.is_dir():
         listed = {entry["reproducer"] for entry in baseline["crashes"].values()}
         assert {p.name for p in directory.iterdir()} == listed
+
+
+def test_the_default_campaign_covers_every_registered_route():
+    import crosstl
+
+    assert set(crosstl.supported_sources()) <= set(IMPORTERS)
+    assert set(IMPORTERS["cgl"].backends) == set(crosstl.supported_backends()) | {
+        "gles"
+    }
+    for name in ("webgl", "wgsl"):
+        target = IMPORTERS[name]
+        assert target.seed_files()
+        assert target.backends == ("cgl",)
+
+
+@pytest.mark.parametrize("name", ["webgl", "wgsl"])
+def test_unmodified_graphics_and_compute_seeds_reach_the_importer(name, tmp_path):
+    target = IMPORTERS[name]
+    seeds = [
+        path
+        for path in target.seed_files()
+        if path.startswith("tests/conformance/fuzz/seeds/")
+    ]
+    assert seeds
+    for path in seeds:
+        job = target.job(target._seed(path), "cgl")
+        assert job["extension"] == Path(path).suffix
+        assert worker.run_job(job, str(tmp_path))["status"] == "accepted", path
+
+
+def test_a_late_generator_crash_is_reported_with_the_exact_route():
+    class GeneratorFailure:
+        def translate(self, job):
+            if job["backend"] == "wgsl":
+                return {
+                    "status": "crash",
+                    "signature": "cgl->wgsl|crash|IndexError|x.py:f",
+                }
+            return {"status": "accepted"}
+
+    result = campaign.Campaign(
+        IMPORTERS["cgl"],
+        GeneratorFailure(),
+        known=(),
+        seconds=None,
+        examples=4,
+        seed_value=2,
+        shrink_seconds=2,
+        backends=None,
+    ).run()
+    assert len(result.findings) == 1
+    failure = result.findings["cgl->wgsl|crash|IndexError|x.py:f"]
+    assert (failure["importer"], failure["backend"], failure["extension"]) == (
+        "cgl",
+        "wgsl",
+        ".cgl",
+    )
+
+
+def test_a_later_failure_preserves_completed_importer_findings(tmp_path, monkeypatch):
+    signature = "wgsl|crash|IndexError|x.py:f"
+
+    class FailingWorker:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def translate(self, job):
+            if job["importer"] != "wgsl":
+                raise RuntimeError("second importer failed")
+            return {"status": "crash", "signature": signature}
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(campaign, "Worker", FailingWorker)
+    with pytest.raises(RuntimeError, match="second importer failed"):
+        campaign.main(
+            [
+                "--importers",
+                "wgsl,metal",
+                "--examples",
+                "2",
+                "--shrink-seconds",
+                "1",
+                "--baseline",
+                str(tmp_path / "baseline.json"),
+                "--output",
+                str(tmp_path),
+            ]
+        )
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert list(summary["importers"]) == ["wgsl"]
+    assert list(summary["new"]) == [signature]
+    assert (tmp_path / "findings" / summary["new"][signature]).is_file()

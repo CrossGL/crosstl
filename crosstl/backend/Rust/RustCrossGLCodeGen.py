@@ -4,6 +4,7 @@ import re
 from contextlib import contextmanager
 
 from ..import_refusals import ImportRefusalMixin, RustImportRefused
+from .block_items import declare_block_items_first
 from .buffer_layouts import RustBufferLayoutMixin
 from .calls import RustCallMixin
 from .closure_calls import inline_closure_calls
@@ -453,6 +454,7 @@ class RustToCrossGLConverter(
         def parsed_expression(text):
             return RustParser(RustLexer(text).tokenize()).parse_expression()
 
+        declare_block_items_first(ast)
         evaluate_constant_calls(ast, parsed_expression)
         add_image_aliases(ast, program_words(ast), parse)
         add_affine_types(ast, parse)

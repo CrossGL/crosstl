@@ -208,6 +208,9 @@ COUNTERPARTS = {
         "Atomic.max": "void atomicMax(inout int, int)",
         "Atomic.min": "void atomicMin(inout int, int)",
         "Atomic.fetch_sub": "int atomicAdd(inout int, int)",
+        # The probe observes the buffer update. Mojo puts the old value in its
+        # expected argument and returns a boolean. CrossGL returns the old value.
+        "Atomic.compare_exchange": "int atomicCompSwap(inout int, int, int)",
     },
     "rust": rust_spellings.COUNTERPARTS,
 }
@@ -234,9 +237,8 @@ _METAL_ATOMICS = {
     "fetch_xor": "atomicXor",
 }
 RENAMES["metal"].update({f"atomic_{op}": name for op, name in _METAL_ATOMICS.items()})
-# OpenCL C has no generator, so none of its probes is written in CrossGL, but issue reconciliation still needs the
-# CrossGL names of its atomic functions to find them in a diagnostic. OpenCL C 2.0's are Metal's, with and without a
-# memory order; the older ones of OpenCL C 1.1 and the cl_khr_*_atomics extensions start with atomic_ or atom_.
+# OpenCL C 2.0 uses Metal's atomic functions, with and without a memory order. The older OpenCL C 1.1 and
+# cl_khr_*_atomics extension functions start with atomic_ or atom_.
 _OPENCL_ATOMICS = {
     "add": "atomicAdd",
     "and": "atomicAnd",
@@ -247,15 +249,28 @@ _OPENCL_ATOMICS = {
     "xchg": "atomicExchange",
     "cmpxchg": "atomicCompSwap",
 }
-RENAMES["opencl"] = {
-    f"{prefix}_{op}": name
-    for prefix in ("atomic", "atom")
-    for op, name in _OPENCL_ATOMICS.items()
-} | {
-    f"atomic_{op}{suffix}": name
-    for op, name in _METAL_ATOMICS.items()
-    for suffix in ("", "_explicit")
-}
+RENAMES["opencl"] = (
+    {
+        "fabs": "abs",
+        "rsqrt": "inversesqrt",
+        "atan2": "atan",
+        "rint": "roundEven",
+        "popcount": "bitCount",
+        "as_int": "floatBitsToInt",
+        "as_uint": "floatBitsToUint",
+        "as_float": "intBitsToFloat",
+    }
+    | {
+        f"{prefix}_{op}": name
+        for prefix in ("atomic", "atom")
+        for op, name in _OPENCL_ATOMICS.items()
+    }
+    | {
+        f"atomic_{op}{suffix}": name
+        for op, name in _METAL_ATOMICS.items()
+        for suffix in ("", "_explicit")
+    }
+)
 COUNTERPARTS["metal"].update(
     {
         f"atomic_{op}_explicit": f"int {name}(inout int, int)"
@@ -297,6 +312,17 @@ COUNTERPARTS["metal"].update(
 # built-in value. A ``gl_`` name is a built-in value (GLSL 4.60 section 3.7 reserves the prefix), which the probe reads
 # instead of calling, with a ``{}`` for each argument that indexes it.
 OTHER_NAMES = {
+    "opencl": {
+        "get_global_id": "gl_GlobalInvocationID[{}]",
+        "get_local_id": "gl_LocalInvocationID[{}]",
+        "get_local_size": "gl_WorkGroupSize[{}]",
+        "get_group_id": "gl_WorkGroupID[{}]",
+        "get_num_groups": "gl_NumWorkGroups[{}]",
+        "get_local_linear_id": "gl_LocalInvocationIndex",
+        "get_sub_group_local_id": "gl_SubgroupInvocationID",
+        "get_sub_group_id": "gl_SubgroupID",
+        "get_num_sub_groups": "gl_NumSubgroups",
+    },
     # HLSL's and Slang's select take the condition first, select(c, t, f), where CrossGL's, like Metal's, takes it
     # last: select(f, t, c). The HLSL importer reorders the arguments, and the HLSL generator orders them back.
     "hlsl": {"select": "select({2}, {1}, {0})"},

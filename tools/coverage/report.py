@@ -39,9 +39,7 @@ FEATURE_FILE = re.compile(r"features/[a-z0-9]+-[a-z]+\.json")
 CELL_FILE = re.compile(r"features/pairs/[a-z0-9]+-to-[a-z0-9]+\.json")
 # Directions without a score, and why; the report lists them so a reader can tell "not measured" from 0 %. Their rows
 # have ``offered`` false, the name coverage.json has always used for a row without features.
-NOT_MEASURED = {
-    ("opencl", "output"): "the OpenCL C generator has no output probes yet",
-}
+NOT_MEASURED: dict[tuple[str, str], str] = {}
 
 
 def _commit() -> str:

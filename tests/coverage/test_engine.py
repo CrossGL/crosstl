@@ -31,7 +31,13 @@ def test_score_leaves_untested_out_of_the_denominator():
     assert Score().percent is None
 
 
-def test_report_groups_results_and_marks_directions_not_measured():
+@pytest.fixture
+def unmeasured_output(monkeypatch):
+    # Older reports include a placeholder for the then unmeasured OpenCL C output row.
+    monkeypatch.setitem(report.NOT_MEASURED, ("opencl", "output"), "no probes")
+
+
+def test_report_groups_results_and_marks_directions_not_measured(unmeasured_output):
     results = [
         Result(ABS, "output", "supported", validator="glslangValidator"),
         Result(
@@ -55,7 +61,9 @@ def test_report_groups_results_and_marks_directions_not_measured():
     assert "not measured" in report.summary(data)
 
 
-def test_coverage_json_stores_features_as_rows_and_each_diagnostic_once(tmp_path):
+def test_coverage_json_stores_features_as_rows_and_each_diagnostic_once(
+    tmp_path, unmeasured_output
+):
     texture = Feature("glsl", "function", "texture", None)
     results = [
         Result(ABS, "output", "supported"),
@@ -99,7 +107,9 @@ def _split(tmp_path, data):
     return tmp_path / "coverage.json"
 
 
-def test_the_coverage_branch_keeps_each_backends_features_in_its_own_file(tmp_path):
+def test_the_coverage_branch_keeps_each_backends_features_in_its_own_file(
+    tmp_path, unmeasured_output
+):
     data = report.build(
         [Result(ABS, "output", "supported"), Result(ABS, "input", "wrong", "bad")],
         ["glsl", "opencl"],

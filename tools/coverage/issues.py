@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 from . import chart, decorations, execution, ir, linking, placeholders, publish
 from .causes import Causes, causes_of, diagnostic, grouped, headline
-from .model import MATRIX_AGE_HOURS, ROUND_TRIPS, kept_folder
+from .model import MATRIX_AGE_HOURS, kept_folder
 
 if TYPE_CHECKING:
     from .github import GitHub
@@ -177,9 +177,6 @@ def _name(row: dict) -> str:
 
 def _destination(language: str) -> str:
     """Where an input probe of ``language`` is translated to, and whose check the translation must pass."""
-    emitted = ROUND_TRIPS.get(language)
-    if emitted:
-        return f"to {chart.name(emitted)} that {TOOLS[emitted]} accepts"
     tool = TOOLS.get(language, language)
     return f"back to code that {tool} accepts"
 
@@ -341,17 +338,9 @@ def bug_body(row: dict, text: str, features: list[dict], repository: str) -> str
             if language == "spirv"
             else f"produces code that {tool} rejects"
         )
-        emitted = ROUND_TRIPS.get(language)
-        if emitted:
-            rejects = f"produces {chart.name(emitted)} that {TOOLS[emitted]} rejects"
-        trip = (
-            f"translation to {chart.name(emitted)}"
-            if emitted
-            else "round trip through CrossGL"
-        )
         what = (
             f"CrossTL imports the generated {chart.name(language)} probe, which {tool} accepts, but the "
-            f"{trip} fails without a typed diagnostic or {rejects}."
+            f"round trip through CrossGL fails without a typed diagnostic or {rejects}."
         )
     else:
         # A SPIR-V translation of a NaN-aware instruction must also handle NaN (:mod:`.spirv_input`).
@@ -400,7 +389,7 @@ def bug_body(row: dict, text: str, features: list[dict], repository: str) -> str
         if direction == "input":
             what = (
                 f"CrossTL imports the generated {chart.name(language)} probe, which {tool} accepts, and the "
-                f"{trip} produces code that {TOOLS[emitted] if emitted else tool} accepts, but that code {keeps}."
+                f"round trip through CrossGL produces code that {tool} accepts, but that code {keeps}."
             )
         else:
             what = f"CrossTL translates the generated CrossGL probe into code that {tool} accepts, but that code {keeps}."

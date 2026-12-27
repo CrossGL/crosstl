@@ -1,6 +1,7 @@
 name: Fuzz
 
-# Weekly crash-fuzzing of every importer (tests/conformance/fuzz). Hypothesis draws well-formed programs, token
+# Weekly crash fuzzing of the CrossGL translator, every importer and every output backend.
+# Hypothesis draws well-formed programs, token
 # mutants of them, and mutated repository fixtures for each source language, plus preprocessor units, and runs them
 # in a persistent worker with a per-input time limit. A crash with a signature that tests/conformance/fuzz/
 # baseline.json does not list, or a listed reproducer that no longer crashes, fails the job; the shrunk inputs are
@@ -33,7 +34,7 @@ concurrency:
 
 jobs:
   fuzz:
-    name: Importer crash fuzzing
+    name: Translator crash fuzzing
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -46,7 +47,7 @@ jobs:
           cache: pip
       - name: Install CrossTL and the fuzzing dependencies
         run: python -m pip install -e . hypothesis==6.170.1
-      - name: Fuzz every importer
+      - name: Fuzz importers and translate CrossGL through every generator
         env:
           SECONDS_INPUT: ${{ github.event.inputs.seconds }}
           SEED_INPUT: ${{ github.event.inputs.seed }}
@@ -65,7 +66,7 @@ jobs:
           if [ -f "$summary" ]; then
             {
               echo '```json'
-              jq '{seed, new, fixed, importers: (.importers | map_values({inputs, seconds, newSignatures}))}' "$summary"
+              jq '{seed, new, fixed, importers: (.importers | map_values({inputs, seconds, newSignatures, outcomes}))}' "$summary"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi

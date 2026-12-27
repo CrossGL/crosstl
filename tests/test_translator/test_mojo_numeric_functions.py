@@ -45,6 +45,10 @@ CASES = {
         " float n = nextafter(a, 1.0) + rcp(a) + tgamma(a) + nan(); double dn = nan();"
         " outp[i] = int(r.x + n + float(dn));"
     ),
+    "scalb": (
+        "vec2 w = vec2(a, 1.0); vec2 r = scalb(w, w);"
+        " float n = scalb(a, 1.0) + scalb(1.0, 2.0); outp[i] = int(r.x + n);"
+    ),
     "bit_counts": (
         "int c = clz(u) + clz(k); uint d = ctz(k) + ctz(u); uvec2 cv = clz(uvec2(u, 3u));"
         " outp[i] = c + int(d) + int(cv.y);"
@@ -271,6 +275,9 @@ def test_operands_of_crossgl_only_names_are_refused_as_foreign_calls(
             "float m = mulhi(a, a); outp[i] = int(m);",
             "no mulhi for operands of type DType.float32",
         ),
+        ("float r = scalb(a); outp[i] = int(r);", "no scalb"),
+        ("float r = scalb(k, k); outp[i] = int(r);", "no scalb"),
+        ("vec2 r = scalb(vec2(a), vec3(a)); outp[i] = int(r.x);", "no scalb"),
         ("uvec2 m = mulhi(uvec2(u), uvec3(u)); outp[i] = int(m.x);", "no mulhi"),
         (
             "double x = double(a); vec2 y = nextafter(vec2(a), dvec2(x)); outp[i] = int(y.x);",

@@ -13,8 +13,8 @@
 - ``mulwide(a, b)`` is the 64-bit product of two 32-bit integers.
 - ``recip(x)`` is ``1 / x``, of which the GPU instructions MAX uses are approximations.
 
-``gamma(x)`` is C's ``tgamma``. ``scalb`` takes a floating-point exponent that may be fractional or infinite, which
-no CrossGL function does, so it is refused.
+``gamma(x)`` is C's ``tgamma``. ``scalb`` takes a floating-point exponent. A fractional exponent produces a NaN,
+and either infinity has special rules for zero and infinite bases.
 """
 
 from __future__ import annotations
@@ -314,8 +314,28 @@ def _iota(converter, call):
     return f"{kind}({lanes})", kind
 
 
-def _no_form(reason):
-    return lambda converter, call: converter.refuse_library_call(call, reason)
+def _scalb(converter, call):
+    parameters = ("arg0", "arg1")
+    operands = _operands(converter, call, parameters)
+    if isinstance(operands, str):
+        return converter.refuse_library_call(call, operands)
+    texts, scalar, width = operands
+    if scalar != "float":
+        return converter.refuse_library_call(
+            call,
+            "the importer supports Float32 values only for a floating-point exponent",
+        )
+    kind = vector_type(scalar, width)
+    args = ", ".join(
+        (
+            f"{kind}({text})"
+            if converter.expression_type(call.argument(index, key))
+            in {"int literal", "float literal"}
+            else text
+        )
+        for index, (key, text) in enumerate(zip(parameters, texts))
+    )
+    return f"scalb({args})", kind
 
 
 MATH_RULES = {
@@ -342,6 +362,6 @@ MATH_RULES = {
         FLOAT_SCALARS,
         repeats=False,
     ),
-    "scalb": _no_form("CrossGL scales by an integer exponent only"),
+    "scalb": _scalb,
     "ulp": _rule(("x",), _ulp, FLOAT_SCALARS),
 }
