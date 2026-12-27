@@ -148,6 +148,39 @@ def test_geometry_reaches_the_targets_with_the_stage(tmp_path, target, expected)
     assert expected in _translate(tmp_path, GEOMETRY, target)
 
 
+@pytest.mark.parametrize(
+    "call, emitted",
+    [
+        ("emit_vertex()", "EmitVertex()"),
+        ("end_primitive()", "EndPrimitive()"),
+        ("emit_stream_vertex::<0>()", "EmitStreamVertex(0)"),
+        ("end_stream_primitive::<0>()", "EndStreamPrimitive(0)"),
+    ],
+)
+def test_geometry_storage_buffers_are_not_stream_parameters(tmp_path, call, emitted):
+    source = """
+#[spirv(geometry(input_points = 1, output_points = 1, output_vertices = 1))]
+pub fn emit(
+    #[spirv(storage_buffer, descriptor_set = 2, binding = 3)] inputs: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 2, binding = 7)] output: &mut [u32],
+) {
+    unsafe { spirv_std::arch::CALL };
+    output[0] = inputs[0];
+}
+""".replace("CALL", call)
+    imported = _flat(_translate(tmp_path, source, "cgl"))
+    assert "StructuredBuffer<uint> inputs @ set(2) @ binding(3);" in imported
+    assert "RWStructuredBuffer<uint> output @ set(2) @ binding(7);" in imported
+    assert "void main()" in imported
+    assert emitted in imported
+
+    code = _translate(tmp_path, source, "rust")
+    assert "descriptor_set = 2, binding = 3" in code
+    assert "descriptor_set = 2, binding = 7" in code
+    assert f"spirv_std::arch::{call}" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
 @pytest.mark.parametrize("source", [GEOMETRY, CONTROL, EVALUATION])
 def test_primitive_stages_round_trip(tmp_path, source):
     assert_generated_rust_smoke_compiles(_translate(tmp_path, source, "rust"), tmp_path)
