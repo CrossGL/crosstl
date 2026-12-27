@@ -111,16 +111,18 @@ OBJECTS: dict[str, Object] = {
         "FeedbackTexture2DArray<SAMPLER_FEEDBACK_MIN_MIP>", None, "u"
     ),
 }
+# A probe can bind three input buffers (float, int and uint) and an output at u0 through u3. In Rust and SPIR-V,
+# t registers take their slots before u registers, so a texture at t0 would displace the host's buffers.
+_REGISTERS = {"t": "t4", "u": "u8"}
+
 # The samplers a method takes, and the texture a feedback texture's methods sample, by the opaque type a feature
 # list gives them: the declared type, its name and its register.
 SAMPLERS = {
     "sampler": ("SamplerState", "smp", "s0"),
     "sampler_cmp": ("SamplerComparisonState", "cmp", "s1"),
-    "Texture2D": ("Texture2D<float4>", "tex", "t0"),
-    "Texture2DArray": ("Texture2DArray<float4>", "tex", "t0"),
+    "Texture2D": ("Texture2D<float4>", "tex", _REGISTERS["t"]),
+    "Texture2DArray": ("Texture2DArray<float4>", "tex", _REGISTERS["t"]),
 }
-# The probe's buffers take the first registers of their class; resources bind after them.
-_REGISTERS = {"t": "t0", "u": "u8"}
 
 
 @dataclass(frozen=True)
