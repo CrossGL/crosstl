@@ -277,6 +277,7 @@ class CudaCodeGen(
         self.subscript_index_depth = 0
         self.stage_builtin_aliases = {}
         self.stage_builtin_alias_types = {}
+        self.stage_sm_id_inputs = ()
         self.current_function_is_kernel_entry = False
         self.builtin_map = {
             "gl_LocalInvocationID": "make_uint3(threadIdx.x, threadIdx.y, threadIdx.z)",
@@ -576,6 +577,7 @@ class CudaCodeGen(
             self.visit(var)
             self.emit("")
 
+        sm_id_inputs = {}
         emitted_stage_local_variables = {
             getattr(var, "name", None): self.type_name_string(
                 self.get_variable_node_type(var)
@@ -599,9 +601,13 @@ class CudaCodeGen(
                     and id(var) not in self.file_scope_shared_variable_ids
                 ):
                     continue
-                if self.cuda_stage_local_builtin_role(
-                    stage_name, var
-                ) is not None or is_subgroup_builtin_input(var):
+                role = self.cuda_stage_local_builtin_role(stage_name, var)
+                if role == "streaming_multiprocessor_id":
+                    self.validate_cuda_stage_parameter_semantic_type(
+                        var, "gl_SMIDNV", "uint"
+                    )
+                    sm_id_inputs.setdefault(id(stage), set()).add(var.name)
+                if role is not None or is_subgroup_builtin_input(var):
                     # A stage-local input that names a compute or subgroup
                     # built-in is the built-in itself, not a variable to declare.
                     continue
@@ -665,6 +671,8 @@ class CudaCodeGen(
                         self, "current_stage_local_variables", []
                     )
                     try:
+                        # A stage input may be read both in the entry and in a local helper.
+                        self.stage_sm_id_inputs = sm_id_inputs.get(id(stage), ())
                         self.current_stage_name = saved_stage_name
                         self.emit_late_function_prototypes(
                             func
@@ -698,6 +706,7 @@ class CudaCodeGen(
                         )
                         self.visit(stage.entry_point)
                     finally:
+                        self.stage_sm_id_inputs = ()
                         self.current_stage_entry_function_name = saved_override
                         self.current_stage_name = saved_stage_name
                         self.current_stage_local_variables = saved_stage_local_variables

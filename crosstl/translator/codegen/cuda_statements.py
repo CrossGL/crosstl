@@ -214,6 +214,8 @@ class CudaStatementMixin:
         if name in self.builtin_map:
             return self.builtin_map[name]
         if name not in self.variable_types:
+            if name == "gl_SMIDNV" or name in self.stage_sm_id_inputs:
+                return self.cuda_sm_id_expression()
             subgroup = subgroup_builtin_expression(
                 name, self.cuda_warp_lane_index_expression()
             )
