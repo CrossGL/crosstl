@@ -28,6 +28,7 @@ from crosstl.backend.Rust.RustParser import RustParser
 from crosstl.backend.slang.float_literals import check_float_literal_range
 from crosstl.backend.slang.SlangLexer import SlangLexer
 from crosstl.backend.slang.SlangParser import SlangParser
+from crosstl.backend.SPIRV.assembly_validation import SpirvInvalidModuleError
 from crosstl.backend.SPIRV.VulkanLexer import VulkanLexer
 from crosstl.backend.SPIRV.VulkanParser import VulkanParser
 from crosstl.translator.refusals import MojoSyntaxError
@@ -288,6 +289,17 @@ def _spirv_import(tmp_path, body, types=""):
 
 
 INVALID_SPIRV = {
+    # Truncated instructions from the weekly campaign. Some fail during metadata normalization, before
+    # the reader gets as far as decoding any function.
+    "empty-entry-point": ("OpReturn", "OpEntryPoint"),
+    "empty-name": ("OpReturn", "OpName"),
+    "empty-variable": ("OpReturn", "%buf = OpVariable"),
+    "empty-parameter": ("%p = OpFunctionParameter\nOpReturn", ""),
+    "empty-addition": ("%v = OpIAdd\nOpReturn", ""),
+    "incomplete-addition": (
+        "%v = OpIAdd %int %one\nOpReturn",
+        "%int = OpTypeInt 32 1\n%one = OpConstant %int 1",
+    ),
     # spirv-as: "Expected operand for OpBranch instruction, but found the next instruction instead."
     "branch-without-target": ("OpBranch\n%next = OpLabel\nOpReturn", ""),
     "switch-without-operands": (
@@ -430,3 +442,42 @@ def test_spirv_type_literals_spirv_val_accepts_still_import(tmp_path):
     body = "%a = OpVariable %pint Function\n%b = OpVariable %pm Function\nOpReturn"
     output = _spirv_import(tmp_path, body, types)()
     assert "int a" in output and "mat2x4 b" in output, output
+
+
+def test_spirv_truncation_names_instruction_line_and_operand_count():
+    with pytest.raises(
+        SpirvInvalidModuleError,
+        match=r"OpName on line 2 needs at least 2 operands, got 1",
+    ) as error:
+        VulkanParser(tokens(VulkanLexer, "")).parse_spirv_assembly_instructions(
+            "OpCapability Shader\nOpName %id"
+        )
+    assert (
+        error.value.project_diagnostic_code == "project.translate.spirv-invalid-module"
+    )
+
+
+def test_spirv_optional_and_variadic_operands_are_not_required():
+    instructions = VulkanParser(
+        tokens(VulkanLexer, "")
+    ).parse_spirv_assembly_instructions(
+        'OpEntryPoint GLCompute %main "main"\n'
+        "%void = OpTypeVoid\n%fn = OpTypeFunction %void\n"
+        "%f = OpTypeFloat 32\n%p = OpTypePointer Private %f\n"
+        "%var = OpVariable %p Private\n%v = OpLoad %f %var\n"
+        "OpReturn\nOpFunctionEnd"
+    )
+    assert len(instructions) == 9
+
+
+def test_spirv_operands_starting_with_op_do_not_split_instructions():
+    parser = VulkanParser(tokens(VulkanLexer, ""))
+    instructions = parser.parse_spirv_assembly_instructions(
+        "OpMemoryModel Logical\nOpenCL OpSource OpenCL_C 200000\n"
+        'OpName %id "OpVariable"'
+    )
+    assert instructions == [
+        (None, "OpMemoryModel", ["Logical", "OpenCL"], 1),
+        (None, "OpSource", ["OpenCL_C", "200000"], 2),
+        (None, "OpName", ["%id", "OpVariable"], 3),
+    ]
