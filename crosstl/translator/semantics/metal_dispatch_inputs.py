@@ -116,7 +116,8 @@ def _is_threadgroup_memory(parameter):
 
 def _refuse(target, detail, hint=""):
     raise MetalDispatchInputUnsupportedError(
-        f"{detail}, which {target} has no form of" + (f". {hint}" if hint else ""), target=target
+        f"{detail}, which {target} has no form of" + (f". {hint}" if hint else ""),
+        target=target,
     )
 
 
@@ -171,5 +172,6 @@ def lower_metal_dispatch_inputs(program, source, target) -> None:
                     _refuse(
                         target,
                         f"fragment function '{entry.name}' takes '{parameter.name}' in the threadgroup memory of "
-                        "its tile",            hint="Move the tile data into a buffer written by an earlier pass, or keep this stage on Metal.",
+                        "its tile",
+                        hint="Move the tile data into a buffer written by an earlier pass, or keep this stage on Metal.",
                     )
