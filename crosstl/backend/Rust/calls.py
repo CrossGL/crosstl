@@ -618,8 +618,7 @@ class RustCallMixin:
 
     def rust_gpu_sample_with_intrinsic(self, base_intrinsic, operand_name):
         if operand_name == "bias":
-            if base_intrinsic.startswith("textureCompare"):
-                return None
+            # Compare forms also take the bias last, after the reference.
             return base_intrinsic
         if operand_name == "lod":
             return f"{base_intrinsic}Lod"
