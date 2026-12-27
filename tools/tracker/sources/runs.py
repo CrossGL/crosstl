@@ -126,9 +126,7 @@ def _finding(
             f" {STREAK} scheduled runs on `main`"
             + (f", in the step {text.code(step)}." if step else "."),
         ]
-        done = (
-            "The next scheduled run passes this job. Fix what it found; do not skip the check."
-        )
+        done = "The next scheduled run passes this job. Fix what it found; do not skip the check."
     return Finding(
         key,
         text.short(title),

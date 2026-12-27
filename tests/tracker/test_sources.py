@@ -510,9 +510,7 @@ def test_repeated_failures_keep_their_workflows_measured_commit(workflow):
 
 @pytest.fixture
 def matrix(workflow):
-    workflow.write_text(
-        workflow.read_text()
-        + """
+    workflow.write_text(workflow.read_text() + """
 jobs:
   parity:
     name: Native checks (${{ matrix.os }}, ${{ matrix.group }})
@@ -520,8 +518,7 @@ jobs:
       matrix:
         os: [linux, windows]
         group: [gemm-0, gemm-1, conv-0, conv-1, cuda-12, cuda-13]
-"""
-    )
+""")
     return workflow
 
 
