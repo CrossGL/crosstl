@@ -71,5 +71,7 @@ def test_a_stage_in_region_is_refused(tmp_path, target):
 
 @pytest.mark.parametrize("target", ("wgsl", "slang", "vulkan", "directx", "opengl"))
 def test_tile_memory_of_a_fragment_function_is_refused(tmp_path, target):
-    with pytest.raises(MetalDispatchInputUnsupportedError, match="buffer written by an earlier pass"):
+    with pytest.raises(
+        MetalDispatchInputUnsupportedError, match="buffer written by an earlier pass"
+    ):
         _translate(tmp_path, TILE, target)
