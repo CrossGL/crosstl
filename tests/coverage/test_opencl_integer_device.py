@@ -76,8 +76,7 @@ def test_fixed_width_integer_results():
         f"outp[{len(expressions)}u * i + {index}u] = uint({expr});"
         for index, expr in enumerate(expressions)
     ]
-    source = (
-        """shader Integer {
+    source = """shader Integer {
         compute {
             layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
             buffer readonly int* values;
@@ -89,10 +88,7 @@ def test_fixed_width_integer_results():
                 int c = values[3u * i + 2u];
                 int x = (a & 16777215) - 8388608;
                 int y = (b & 16777215) - 8388608;
-    """
-        + "\n".join(stores)
-        + "} } }"
-    )
+    """ + "\n".join(stores) + "} } }"
     code = runner.translate(source, ".cgl", "opencl", "cgl")
     context = cl.Context([device])
     program = cl.Program(context, code).build(options=["-cl-std=CL3.0"])
