@@ -131,6 +131,8 @@ for _target in ("metal", "mojo", "opengl", "rust", "vulkan"):
     MISSING[_target] |= _names(f"bitCount.64 {_WIDE_BITS}")
 MISSING["opencl"] |= _names(_WIDE_BITS)
 for _target in MISSING:
+    if _target != "mojo":
+        MISSING[_target] |= {"scalb"}
     if _target != "metal":
         MISSING[_target] |= _names(_METAL)
     if _target != "opengl":
@@ -245,6 +247,55 @@ _COMPONENTS = {
     }
     exponent = int(field) - shift;
     return uintBitsToFloat((bits & 0x807FFFFFu) | 0x3F000000u);""",
+    ),
+    # Mojo std.math.scalb and POSIX scalb take a floating exponent. Normalize
+    # a subnormal base through its exact integer significand times 2^-149 so
+    # targets that flush subnormals still compute normal results. A subnormal
+    # result needs one round to nearest, ties to even.
+    "scalb": (
+        "f32",
+        "T",
+        "T x, T y",
+        """
+    uint xb = floatBitsToUint(x);
+    uint yb = floatBitsToUint(y);
+    uint sx = xb & 0x80000000u;
+    uint ax = xb & 0x7FFFFFFFu;
+    uint ay = yb & 0x7FFFFFFFu;
+    if (ax > 0x7F800000u) { return x; }
+    if (ay > 0x7F800000u) { return y; }
+    if (ay == 0x7F800000u) {
+        if (yb == ay) {
+            if (ax == 0u) { return uintBitsToFloat(0x7FC00000u); }
+            return uintBitsToFloat(sx | 0x7F800000u);
+        }
+        if (ax == 0x7F800000u) { return uintBitsToFloat(0x7FC00000u); }
+        return uintBitsToFloat(sx);
+    }
+    if (ay != 0u && (ay < 0x3F800000u || trunc(y) != y)) {
+        return uintBitsToFloat(0x7FC00000u);
+    }
+    if (ax == 0u || ax == 0x7F800000u) { return x; }
+    int e = int(ax >> 23u);
+    if (e == 0) {
+        ax = floatBitsToUint(float(ax));
+        e = int(ax >> 23u) - 149;
+    }
+    uint m = (ax & 0x7FFFFFu) | 0x800000u;
+    e = e + int(clamp(y, -65000.0, 65000.0));
+    if (e >= 255) { return uintBitsToFloat(sx | 0x7F800000u); }
+    if (e > 0) {
+        return uintBitsToFloat(sx | (uint(e) << 23u) | (m & 0x7FFFFFu));
+    }
+    if (e < -23) { return uintBitsToFloat(sx); }
+    uint k = uint(1 - e);
+    uint kept = m >> k;
+    uint rest = m & ((1u << k) - 1u);
+    uint halfway = 1u << (k - 1u);
+    if (rest > halfway || (rest == halfway && (kept & 1u) != 0u)) {
+        kept = kept + 1u;
+    }
+    return uintBitsToFloat(sx | kept);""",
     ),
     "ldexp": (
         "f32",
