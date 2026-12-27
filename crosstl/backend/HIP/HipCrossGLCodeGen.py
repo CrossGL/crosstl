@@ -31,6 +31,7 @@ from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.lambda_functions import lower_lambdas
 from ..CUDA.library_functions import define_library_functions
+from ..CUDA.local_memory_spaces import drop_block_scope_externs
 from ..CUDA.memory_calls import lower_memory_calls
 from ..CUDA.minifloats import lower_minifloats
 from ..CUDA.numeric_limits import resolve_numeric_limits
@@ -40,6 +41,7 @@ from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.record_sizes import fold_record_sizes
 from ..CUDA.reference_parameters import ReferenceParameters
 from ..CUDA.single_precision_calls import narrow_single_precision_arguments
+from ..CUDA.standard_functions import name_standard_functions
 from ..CUDA.static_functions import hoist_static_functions_of_statements
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
 from ..CUDA.static_members import hoist_static_members_of_statements
@@ -671,7 +673,10 @@ class HipToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.statements)
+        name_standard_functions(ast_node)
         separate_local_types(ast_node)
+        # A lambda expression takes the types of what it captures along.
+        DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         lower_lambdas(ast_node, TypeReader(ast_node))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
@@ -703,6 +708,7 @@ class HipToCrossGLConverter(
         construct_unions_of_statements(
             ast_node, source_identifier_names(ast_node), self.CONSTANT_QUALIFIERS
         )
+        drop_block_scope_externs(ast_node, "HIP", self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []

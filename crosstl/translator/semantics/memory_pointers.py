@@ -41,6 +41,7 @@ from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from ..codegen.hlsl_entry_arguments import (
     ENTRY_ARGUMENT_ANNOTATION,
+    GRAPHICS_ARGUMENT_ANNOTATION,
     rename_entry_arguments,
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
@@ -101,7 +102,12 @@ from .memory_views import (
     packs_vectors,
     word_kind,
 )
-from .pointer_addresses import address_conversion, byte_terms, refuse_addresses
+from .pointer_addresses import (
+    address_conversion,
+    byte_terms,
+    integer_conversion,
+    refuse_addresses,
+)
 from .reference_targets import aim_references
 from .rewrite import child_slots, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
@@ -308,6 +314,8 @@ class PointerLowering:
         for declaration in declarations:
             buffer = storage_buffer(declaration, "var_type")
             declared = buffer or getattr(declaration, "var_type", None)
+            if getattr(declared, "name", None) == "ConstantBuffer":
+                declared = declared.generic_args[0]  # An argument that became global.
             known = storage.setdefault(declaration.name, declared)
             if known is not declared and not self.types.same(known, declared):
                 storage[declaration.name] = None
@@ -605,7 +613,7 @@ class PointerLowering:
         for index, kind in callee.kinds.items():
             place = self._argument_place(instance, kind, call.arguments[index])
             if kind == "pointer":
-                place = self._untyped(instance, callee, call, index, place)
+                place = self._untyped(instance, callee, index, place)
             given[index] = place
         bindings, types, places, holders = {}, {}, {}, {}
         for index, place in given.items():
@@ -638,21 +646,12 @@ class PointerLowering:
                         (("+", slot),)
                     )
 
-    def _untyped(self, instance, callee, call, index, place):
+    def _untyped(self, instance, callee, index, place):
         """``place`` as the ``void*`` the parameter is, to which C and C++ convert every pointer to data."""
         pointee = callee.pointers[callee.parameters[index].name]
-        if (
-            place is None
-            or place.space == NULL
-            or getattr(pointee, "name", None) != "void"
-            or self.types.same(place.type, pointee)
-        ):
+        if place is None or getattr(pointee, "name", None) != "void":
             return place
-        declared = copy.deepcopy(callee.parameters[index].param_type)
-        call.arguments[index] = A.PointerReinterpretNode(
-            call.arguments[index], declared
-        )
-        return self._argument_place(instance, "pointer", call.arguments[index])
+        return self._converted_to(instance, place, pointee)
 
     def _bind_references(self, instance, callee, call, bindings):
         """Mark the pointers in ``bindings`` that ``callee`` takes by reference and changes for its caller too."""
@@ -811,6 +810,9 @@ class PointerLowering:
                 )
             if isinstance(size, A.IdentifierNode):
                 return size.name in names
+            converted, _ = integer_conversion(size)
+            if converted is not None:
+                return constant(converted)
             return literal_int(size) is not None
 
         return constant(value_type.size)
@@ -1391,6 +1393,8 @@ def _declare_globally(lowering, info, name):
             declaration = _global_resource(parameter)
             if _is_compute_entry(program, function):
                 declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
+            else:
+                declaration.add_annotation(GRAPHICS_ARGUMENT_ANNOTATION, True)
             declarations.append(declaration)
         function.parameters = [p for p in function.parameters if p not in resources]
     for declaration in declarations:

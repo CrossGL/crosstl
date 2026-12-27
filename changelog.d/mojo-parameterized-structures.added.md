@@ -1,0 +1,1 @@
+Mojo structures with compile-time parameters (`struct Grid[width: Int]`) and kernels launched with values (`enqueue_function[scan[True, 2]]`) are read, as are `a[i, j]` and `a[i, j] = v` of structures that define `__getitem__` and `__setitem__`.

@@ -13,6 +13,7 @@ from .complex_functions import COMPLEX_TYPES
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PLAIN = frozenset({int, float, bool, type(None)})
+_TYPEOF = frozenset({"__typeof__", "__typeof", "typeof"})
 
 
 def source_identifier_names(ast_node):
@@ -128,6 +129,14 @@ _INTEGER_WORDS = frozenset({"signed", "unsigned", "char", "short", "int", "long"
 
 
 _SIGNS = ("signed", "unsigned")
+
+
+def spell_typeof(tokens, value, renamed_token):
+    """``tokens`` with GCC's ``__typeof__(x)``, which Clang has in CUDA, HIP and OpenCL C, spelled ``decltype(x)``."""
+    return [
+        renamed_token(token, "decltype") if value(token) in _TYPEOF else token
+        for token in tokens
+    ]
 
 
 def order_integer_words(tokens, value):

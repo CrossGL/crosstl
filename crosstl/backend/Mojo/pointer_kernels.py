@@ -31,6 +31,7 @@ __all__ = [
     "POINTER_KERNEL_BUILTINS",
     "is_pointer_kernel",
     "is_pointer_kernel_program",
+    "packed_argument_fields",
     "pointer_kernel_header",
     "pointer_kernel_method_call",
     "refuse_parametric_call",
@@ -48,6 +49,7 @@ POINTER_KERNEL_BUILTINS = {
 _POINTER = "UnsafePointer["
 _IMMUTABLE_ORIGINS = ("Immut", "StaticConstantOrigin")
 _GLOBAL_ADDRESS_SPACES = {"AddressSpace.GLOBAL", "AddressSpace.GENERIC"}
+_THREE_LANE_TYPES = {"vec3", "ivec3", "uvec3", "dvec3", "bvec3"}
 
 
 def split_type_arguments(text: str) -> list[str]:
@@ -83,7 +85,7 @@ def unsafe_pointer_arguments(vtype) -> tuple[str, str, str] | None:
                 origin = value
             elif name == "mut":
                 origin = origin or (
-                    "MutAnyOrigin" if value == "True" else "ImmutAnyOrigin"
+                    "MutAnyOrigin" if value.lower() == "true" else "ImmutAnyOrigin"
                 )
             elif name in {"type", "T"}:
                 element = value
@@ -141,6 +143,27 @@ def refuse_parametric_call(generator, callee):
     )
 
 
+def packed_argument_fields(generator, ast):
+    """The three-lane fields in structures passed by value to a kernel.
+
+    Native Mojo SIMD widths are powers of two. The importer also accepts three lanes,
+    which the packed argument probe stores without a fourth lane. Mark the field and
+    its argument block together so the targets keep the following scalar in place.
+    """
+    packed = {}
+    if not generator.pointer_kernel_program:
+        return packed
+    for function in ast.functions:
+        if getattr(function, "name", None) not in generator.selected_gpu_kernel_names:
+            continue
+        for parameter in getattr(function, "params", None) or []:
+            name = parameter.vtype
+            for field, dtype in generator.structure_members.get(name, {}).items():
+                if generator.type_map.get(dtype) in _THREE_LANE_TYPES:
+                    packed.setdefault(name, set()).add(field)
+    return packed
+
+
 def _buffer_parameter(generator, parameter, binding):
     element, origin, space = unsafe_pointer_arguments(parameter.vtype)
     name = generator.map_identifier_name(parameter.name)
@@ -175,8 +198,13 @@ def pointer_kernel_header(generator, function, indent: str) -> str:
                 f"kernel parameter '{parameter.name}' has a default value, and a CrossGL entry parameter has none",
                 placeholder="",
             )
+        layout = (
+            "@buffer_layout(metal) "
+            if parameter.vtype in generator.packed_argument_fields
+            else ""
+        )
         parameters.append(
-            f"{generator.map_type(parameter.vtype)} {generator.map_identifier_name(parameter.name)}"
+            f"{layout}{generator.map_type(parameter.vtype)} {generator.map_identifier_name(parameter.name)}"
         )
     if function.return_type and generator.map_return_type(function.return_type) not in {
         "void",

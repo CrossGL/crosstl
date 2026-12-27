@@ -1,4 +1,4 @@
-"""Lengths of unsized texture arrays for WebGL 2.
+"""Lengths of unsized texture arrays for WebGL 2, and of unsized arrays of uniform blocks for GLSL ES.
 
 A Vulkan or Direct3D program indexes ``uniform sampler2D textures[]`` with any value, and the host decides how many
 textures it binds. GLSL ES 3.00 needs a length, and a constant index for each element (:mod:`.webgl_sampler_arrays`
@@ -8,27 +8,43 @@ WebGL 2 implementation has at least, 16 for each stage (OpenGL ES 3.0 table 6.31
 one for each other texture of the program. An element beyond them, which the host could not bind either, reads zero or
 the first texture.
 
+An array of uniform blocks (``uniform Weights { ... } weights[]``) gets its length in the same two ways, the second one
+from the 12 uniform blocks that each stage of GLSL ES 3.00 to 3.20 has at least (``MAX_FRAGMENT_UNIFORM_BLOCKS``). The
+host binds a buffer to every element, since a draw needs one for each active block. A run-time index past the end
+selects element 0.
+
 An array that a function takes whole, and a second array without a bound, stay unsized and are refused by the generator.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from .constant_buffers import constant_buffer_element
 from .hub_types import iter_functions
 from .stage_varyings import literal_int, stages
 from .webgl_sampler_arrays import array_size, is_resource_type
 
-__all__ = ["TEXTURE_UNITS", "size_webgl_texture_arrays", "texture_array_sizes"]
+__all__ = [
+    "TEXTURE_UNITS",
+    "UNIFORM_BLOCKS",
+    "size_uniform_block_arrays",
+    "size_webgl_texture_arrays",
+    "texture_array_sizes",
+]
 
 TEXTURE_UNITS = 16
+UNIFORM_BLOCKS = 12
+
+
+def _variables(program):
+    yield from getattr(program, "global_variables", None) or []
+    for stage in stages(program):
+        yield from getattr(stage, "local_variables", None) or []
 
 
 def _texture_variables(program):
-    variables = list(getattr(program, "global_variables", None) or [])
-    for stage in stages(program):
-        variables += getattr(stage, "local_variables", None) or []
     found = []
-    for variable in variables:
+    for variable in _variables(program):
         kind = getattr(variable, "var_type", None)
         element = kind.element_type if isinstance(kind, A.ArrayType) else kind
         if is_resource_type(element) and _is_sampled(element):
@@ -83,9 +99,14 @@ def texture_array_sizes(program, target, chosen=None):
         and kind.size is None
         and (chosen is None or variable.name in chosen)
     }
-    names = _only_indexed(program, set(unsized)) if unsized else set()
+    return unsized, *_proved_sizes(program, target, set(unsized))
+
+
+def _proved_sizes(program, target, unsized):
+    """The lengths that the indices of the arrays ``unsized`` prove, and the names of those with an index of any value."""
+    names = _only_indexed(program, unsized) if unsized else set()
     if not names:
-        return unsized, {}, set()
+        return {}, set()
     # Imported here: the code generators import the passes.
     from ..codegen.resource_array_bounds import DynamicIndexSizes
 
@@ -98,7 +119,26 @@ def texture_array_sizes(program, target, chosen=None):
         target=target,
         unbounded=names,
     )
-    return unsized, sizes(), set(sizes.unbounded)
+    return sizes(), set(sizes.unbounded)
+
+
+def _give_lengths(program, sizes):
+    """Give the arrays in ``sizes`` their lengths, and the set that a Vulkan source leaves out.
+
+    A resource array without a length is Vulkan GLSL, where the whole array has one binding and the next resource has
+    the next one. In OpenGL each element has a binding point, so a descriptor set tells the generator to move the
+    array when its elements meet another resource.
+    """
+    for variable in _variables(program):
+        if variable.name not in sizes:
+            continue
+        variable.var_type.size = sizes[variable.name]
+        names = {
+            str(a.name).lower() for a in getattr(variable, "attributes", None) or []
+        }
+        if "binding" in names and not names & {"set", "space", "register"}:
+            zero = A.LiteralNode(0, A.PrimitiveType("int"))
+            variable.attributes.append(A.AttributeNode("set", [zero]))
 
 
 def size_webgl_texture_arrays(program, target) -> None:
@@ -119,5 +159,34 @@ def size_webgl_texture_arrays(program, target) -> None:
         ]
         if None not in counts and sum(counts) < TEXTURE_UNITS:
             sizes = {**sizes, name: TEXTURE_UNITS - sum(counts)}
-    for name in unsized.keys() & sizes.keys():
-        unsized[name].size = sizes[name]
+    _give_lengths(program, {name: sizes[name] for name in unsized.keys() & sizes})
+
+
+def size_uniform_block_arrays(program) -> None:
+    """Give the arrays of uniform blocks of ``program`` that have no length one, for GLSL ES."""
+    if not isinstance(program, A.ShaderNode):
+        return
+    arrays, blocks = {}, len(getattr(program, "cbuffers", None) or [])
+    blocks += sum(
+        len(getattr(stage, "local_cbuffers", None) or []) for stage in stages(program)
+    )
+    for variable in _variables(program):
+        kind = getattr(variable, "var_type", None)
+        if isinstance(kind, A.ArrayType) and constant_buffer_element(kind.element_type):
+            arrays[variable.name] = kind
+        elif constant_buffer_element(kind) is not None:
+            blocks += 1
+    unsized = {name for name, kind in arrays.items() if kind.size is None}
+    if not unsized:
+        return
+    sizes, unbounded = _proved_sizes(program, "webgl", unsized)
+    if len(unbounded) == 1:
+        (name,) = unbounded
+        counts = [
+            array_size(kind) or sizes.get(other)
+            for other, kind in arrays.items()
+            if other != name
+        ]
+        if None not in counts and blocks + sum(counts) < UNIFORM_BLOCKS:
+            sizes = {**sizes, name: UNIFORM_BLOCKS - blocks - sum(counts)}
+    _give_lengths(program, {name: sizes[name] for name in unsized & sizes.keys()})

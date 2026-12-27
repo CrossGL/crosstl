@@ -9,6 +9,7 @@ a software driver against Python's, whose ``float`` is a binary64.
 import math
 import re
 import shutil
+import struct
 import subprocess
 
 import pytest
@@ -212,3 +213,60 @@ def test_floats_keep_the_functions_of_hlsl(tmp_path):
     body = "d[3] = floor(x) + sqrt(y) + length(a) + fract(z) + float(isinf(x));"
     code = _hlsl(tmp_path, source.replace("BODY", body), ".comp")
     assert "floor(x)" in code and "length(a)" in code and "cgl_rule" not in code
+
+
+BITS = """extern "C" __global__ void k(const double* a, double* o) {
+    for (int i = 0; i < 6; i++) {
+        o[i] = nextafter(a[i], a[(i + 1) % 6]);
+        o[6 + i] = copysign(a[i], a[(i + 1) % 6]);
+        o[12 + i] = (double)ilogb(a[i]);
+        o[18 + i] = sinpi(a[i]);
+        o[24 + i] = cospi(a[i]);
+        o[30 + i] = normcdf(a[i]);
+    }
+}
+"""
+BIT_VALUES = [1.0, -0.25, 0.0, 2.0**-1030, -7.3712345678901234, 4.5e15 + 0.5]
+
+
+def _sinpi(x):
+    rest = math.fmod(x, 2.0)
+    quadrant = round(rest * 2.0)
+    part = math.pi * (rest - quadrant / 2.0)
+    return [math.sin(part), math.cos(part), -math.sin(part), -math.cos(part)][
+        quadrant % 4
+    ]
+
+
+def _cospi(x):
+    rest = abs(math.fmod(x, 2.0))
+    quadrant = round(rest * 2.0)
+    part = math.pi * (rest - quadrant / 2.0)
+    return [math.cos(part), -math.sin(part), -math.cos(part), math.sin(part)][
+        quadrant % 4
+    ]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_c_functions_on_the_words_of_doubles(tmp_path, target):
+    pairs = list(zip(BIT_VALUES, BIT_VALUES[1:] + BIT_VALUES[:1]))
+    want = [_next_after(x, y) for x, y in pairs]
+    want += [math.copysign(x, y) for x, y in pairs]
+    want += [math.frexp(x)[1] - 1.0 if x else -(2.0**31) for x in BIT_VALUES]
+    want += [_sinpi(x) for x in BIT_VALUES]
+    want += [_cospi(x) for x in BIT_VALUES]
+    want += [0.5 * math.erfc(-x / math.sqrt(2.0)) for x in BIT_VALUES]
+    buffers = [("d", BIT_VALUES), ("d", [9.0] * 36)]
+    got = kernel_values(tmp_path, BITS, target, buffers, 1, suffix=".cu")[1]
+    assert got[:18] == want[:18]
+    assert got[18:] == pytest.approx(want[18:], rel=1e-14, abs=1e-16)
+
+
+def _next_after(x, y):
+    """The number next to ``x`` towards ``y``; Python 3.8 has no ``math.nextafter``."""
+    if x == y:
+        return y
+    if x == 0.0:
+        return math.copysign(5e-324, y)
+    (bits,) = struct.unpack("<q", struct.pack("<d", x))
+    return struct.unpack("<d", struct.pack("<q", bits + ((x < y) == (x > 0) or -1)))[0]

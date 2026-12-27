@@ -1,0 +1,1 @@
+SPIR-V output reads the right elements through a buffer pointer that a loop moves; it read the first one every time. HLSL and GLSL output write `*p++ = value` and `*p += value`, and HLSL output steps pointers into local arrays and subtracts pointers.

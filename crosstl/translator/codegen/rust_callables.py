@@ -812,7 +812,8 @@ class RustCallableMixin:
             arg_type = self.expression_result_type(arg)
             if arg_type == "bool":
                 return arg_expr
-            zero_literal = "0.0" if arg_type in {"float", "double", "half"} else "0"
+            number = self.normalize_scalar_type(arg_type)
+            zero_literal = "0.0" if number in {"f16", "f32", "f64"} else "0"
             return f"({arg_expr} != {zero_literal})"
 
         if (

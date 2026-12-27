@@ -897,7 +897,10 @@ class OpenGLGlobalInitializerMixin:
                 mapped_type_for_layout if mapped_type_for_layout is not None else vtype
             )
             if self.glsl_narrow_float_width(vtype) is not None:
-                initializer_type = vtype
+                _base_type, array_suffix = split_array_type_suffix(
+                    self.type_name_string(initializer_type)
+                )
+                initializer_type = f"{self.type_name_string(vtype)}{array_suffix}"
             self.glsl_generating_global_initializer = True
             try:
                 initializer = " = " + self.generate_expression_with_expected(

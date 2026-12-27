@@ -51,10 +51,11 @@ class ScopedWalker:
     """
 
     infers_locals = False
+    scope_type = TypeScope
 
     def __init__(self, program):
         self.program = program
-        self.scope = TypeScope(program)
+        self.scope = self.scope_type(program)
         for constant in getattr(program, "constants", None) or []:
             # A constant buffer built as a structure has no type of its own here.
             if getattr(constant, "const_type", None) is not None:

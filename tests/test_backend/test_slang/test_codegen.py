@@ -3728,7 +3728,7 @@ def test_generic_vector_type_and_dimension_parameters_not_refused():
     generated_code = generate_code(ast)
 
     assert "vector<T, N>" in generated_code
-    assert "vector<T, 2>" in generated_code
+    assert "vec2<T> pairOf" in generated_code
 
 
 def test_else_codegen():

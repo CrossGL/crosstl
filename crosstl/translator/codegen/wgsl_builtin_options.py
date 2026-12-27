@@ -138,10 +138,11 @@ class WGSLBuiltinOptionMixin:
         ) or self.builtin_option_specialization(self._current_function_return_type)
 
     def is_builtin_option_none_expression(self, expr):
-        return (
-            isinstance(expr, IdentifierNode)
-            and str(expr.name).rsplit("::", 1)[-1] == "None"
-        )
+        if not isinstance(expr, IdentifierNode):
+            return False
+        owner, _separator, name = str(expr.name).rpartition("::")
+        # Another enumeration may have an enumerator of this name.
+        return name == "None" and owner.rsplit("::", 1)[-1] in ("", "Option")
 
     def generate_builtin_option_none_value(self):
         specialization = self.expected_builtin_option_specialization()

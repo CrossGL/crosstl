@@ -52,6 +52,7 @@ HLSL_SCALAR_SIZES = {
     "bfloat16": 2,
     "int": 4,
     "uint": 4,
+    "bfloat16": 2,
     "float": 4,
     "double": 8,
     "long": 8,

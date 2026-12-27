@@ -10,6 +10,8 @@ function and the value is made at run time, with the same bits.
 
 from __future__ import annotations
 
+import struct
+
 from ..ast import LiteralNode
 
 HELPER_NAME = "cgl_f32_from_bits"
@@ -36,6 +38,23 @@ def is_non_finite_f32_bits(value):
     if not isinstance(value, int) or isinstance(value, bool):
         return False
     return (value & 0xFFFFFFFF) & EXPONENT_MASK == EXPONENT_MASK
+
+
+def wgsl_f32_literal_from_bits(value):
+    """The literal of the normal ``f32`` with the bits ``value``, else ``None``.
+
+    naga does not evaluate a ``bitcast`` in the initializer of a module's ``const``.
+    """
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    value &= 0xFFFFFFFF
+    if value & EXPONENT_MASK in (0, EXPONENT_MASK):
+        return None
+    mantissa, exponent = (
+        struct.unpack("<f", struct.pack("<I", value))[0].hex().split("p")
+    )
+    literal = f"{mantissa.rstrip('0').rstrip('.')}p{exponent}f"
+    return f"({literal})" if literal.startswith("-") else literal
 
 
 def wgsl_runtime_f32_from_bits(codegen, rendered):

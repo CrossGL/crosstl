@@ -349,10 +349,16 @@ class OpenGLFunctionSignatureMixin:
         rendered_index_type = self.type_name_string(index_type) or "unknown"
         indexed_value = expression_debug_name(indexed_expr)
         target_profile = self.glsl_index_target_profile()
+        advice = (
+            "; state the range in index_range_assertions, or trust the source with "
+            'index_ranges = "assumed"'
+            if range_status == "unproven" and self.index_ranges == "proved"
+            else ""
+        )
         raise self.GLSL_INDEX_RANGE_ERROR(
             f"{self.GLSL_TARGET_DISPLAY_NAME} cannot preserve subscript index type "
             f"'{rendered_index_type}' for '{indexed_value}': "
-            f"{reason.replace('-', ' ')}",
+            f"{reason.replace('-', ' ')}{advice}",
             index_type=rendered_index_type,
             target_index_type=target_index_type,
             target_profile=target_profile.name,

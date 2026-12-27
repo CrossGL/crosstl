@@ -270,11 +270,15 @@ def glsl_source_directives(codegen, ast, target_stage):
         elif line and codegen.should_emit_glsl_preprocessor_line(line):
             lines.append(line)
     # Without a line of its own, the program starts from the lowest version of the profile and output chooses
-    # every version-dependent form so that the version can rise (:mod:`.glsl_version_floor`).
+    # every version-dependent form so that the version can rise (:mod:`.glsl_version_floor`). GLSL ES output of a
+    # desktop program starts there too: the program's version says nothing about the GLSL ES version it needs.
     codegen.glsl_version_line_is_default = version_line is None
     if version_line is None:
         version_line = codegen.default_glsl_version_line(ast, target_stage)
-    version_line = _profile_version_line(codegen, version_line)
+    own_version_line = version_line
+    version_line = _profile_version_line(codegen, own_version_line)
+    if codegen.glsl_es_target and version_line != own_version_line:
+        codegen.glsl_version_line_is_default = True
     if glsl_version_may_rise(codegen):
         # Every rendering raises the line at least this far, so starting from it saves rendering the program twice.
         version_line, _unmet = resolve_version_line(

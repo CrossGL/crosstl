@@ -128,6 +128,13 @@ _REPEATABLE = re.compile(r"-?[\w.]+")
 _BITWISE_NAMES = {"&": "and", "|": "or", "^": "xor", "<<": "shl", ">>": "shr"}
 
 
+# Functions of C's library that give the common type of their arguments.
+_LIBRARY_MATH = frozenset("""
+    acosh asinh atanh cbrt copysign erf erfc erfcinv erfinv expm1 fdim fmax fmin fmod hypot lgamma log10 log1p logb
+    nextafter rcbrt powi remainder rint tgamma
+    """.split())
+
+
 class VectorArithmeticMixin:
     """Helpers for inferring and lowering vector arithmetic expressions."""
 
@@ -326,9 +333,10 @@ class VectorArithmeticMixin:
             if func_name in self.scalar_float_math_functions() and raw_args:
                 return self.expression_result_type(raw_args[0])
             if isinstance(func_name, str):
-                return self.function_return_types.get(
-                    func_name
-                ) or self.scalar_cast_result_type(node)
+                declared = self.function_return_types.get(func_name)
+                if declared is None and func_name in _LIBRARY_MATH and raw_args:
+                    return self.common_float_result_type(raw_args)
+                return declared or self.scalar_cast_result_type(node)
             return None
         if isinstance(node, BinaryOpNode):
             left_type = self.operand_result_type(node.left)
@@ -2759,6 +2767,20 @@ class VectorArithmeticMixin:
             return f"(1.0 / sqrt({value}))"
         target = signatures[component_type]
         return f"{target}({value})"
+
+    def common_float_result_type(self, raw_args):
+        """The vector type, or the wider of ``float`` and ``double``, that a function of ``raw_args`` gives."""
+        scalar_result_type = None
+        for raw_arg in raw_args:
+            arg_type = self.expression_result_type(raw_arg)
+            if self.vector_type_info(arg_type) is not None:
+                return arg_type
+            component_type = self.scalar_component_type(arg_type)
+            if component_type == "double":
+                scalar_result_type = "double"
+            elif component_type == "float" and scalar_result_type is None:
+                scalar_result_type = "float"
+        return scalar_result_type
 
     def scalar_float_math_functions(self):
         return {

@@ -6,7 +6,13 @@ import re
 
 from ...translator.integer_literals import IntegerLiteralError, integer_literal_parts
 
-__all__ = ["arithmetic_type", "function_type", "literal_type", "promoted_type"]
+__all__ = [
+    "arithmetic_type",
+    "component_type",
+    "function_type",
+    "literal_type",
+    "promoted_type",
+]
 
 _INTEGER = re.compile(r"(?:0[xX][0-9A-Fa-f']+|0[bB][01']+|\d[\d']*)[uUlL]*")
 _FLOAT = re.compile(
@@ -42,6 +48,14 @@ _FLOAT_FUNCTIONS = re.compile(
 _VECTOR_MAKERS = re.compile(
     r"make_((?:float|double|u?int|u?char|u?short|u?long|u?longlong|half)[1-4])"
 )
+_VECTOR = re.compile(
+    r"(?P<kind>float|double|half|u?(?:char|short|int|longlong|long))(?:[1-4]|8|16)"
+)
+_COMPONENTS = {
+    "uchar": "unsigned char",
+    "ushort": "unsigned short",
+    "longlong": "long long",
+}
 _SAME_AS_ARGUMENTS = frozenset({"min", "max", "abs"})
 
 
@@ -98,9 +112,21 @@ def arithmetic_type(left, right):
     return max(left, right, key=_RANKS.index)
 
 
+def component_type(vtype, member):
+    """The type of ``member`` of the vector type ``vtype``: ``unsigned int`` for ``x`` of a ``uint2``, or ``None``."""
+    vector = _VECTOR.fullmatch(vtype)
+    if vector is None:
+        return None
+    if member in ("x", "y", "z", "w") or re.fullmatch(r"[sS][0-9a-fA-F]", member):
+        kind = vector["kind"]
+        return _COMPONENTS.get(kind) or _INTEGERS.get(kind) or kind
+    swizzled = re.fullmatch(r"[xyzw]{2,4}", member)
+    return f"{vector['kind']}{len(member)}" if swizzled else None
+
+
 def function_type(name, arguments):
     """The type that the library function ``name`` returns for ``arguments`` of the given types, or ``None``."""
-    name = name.removeprefix("::").removeprefix("std::")
+    name = re.sub(r"^(?:::)?(?:std::)?", "", name)
     if _FLOAT_FUNCTIONS.fullmatch(name):
         return "float"
     maker = _VECTOR_MAKERS.fullmatch(name)

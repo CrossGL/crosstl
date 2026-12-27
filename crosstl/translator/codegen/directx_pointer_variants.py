@@ -43,6 +43,9 @@ from .stage_utils import (
     stage_matches,
 )
 
+TASK_STAGES = frozenset({"task", "amplification", "object"})
+_GROUP_COUNT_STAGES = TASK_STAGES | {"compute"}
+
 
 class DirectXPointerVariantMixin:
     """Pointer variant members of ``HLSLCodeGen``."""
@@ -100,16 +103,19 @@ class DirectXPointerVariantMixin:
             return False
 
         for func in functions or []:
-            if function_stage_name(func) != "compute":
+            function_stage = function_stage_name(func)
+            if function_stage not in _GROUP_COUNT_STAGES:
                 continue
-            if not should_emit_qualified_function(target_stage, "compute"):
+            if not should_emit_qualified_function(target_stage, function_stage):
                 continue
             if function_uses_num_workgroups(func):
                 return True
 
         for stage_type, stage in (getattr(ast, "stages", {}) or {}).items():
             stage_name = normalize_stage_name(stage_type)
-            if stage_name != "compute" or not stage_matches(target_stage, stage_name):
+            if stage_name not in _GROUP_COUNT_STAGES or not stage_matches(
+                target_stage, stage_name
+            ):
                 continue
             entry_point = getattr(stage, "entry_point", None)
             if entry_point is None:
@@ -118,6 +124,13 @@ class DirectXPointerVariantMixin:
                 return True
 
         return False
+
+    def name_hlsl_task_workgroup_count(self):
+        """Read ``gl_NumWorkGroups`` in a task entry from the constant that the host sets, as a compute entry does."""
+        count = self.hlsl_compute_num_workgroups_expression()
+        if count and "gl_NumWorkGroups" not in self.local_variable_types:
+            self.current_identifier_aliases["gl_NumWorkGroups"] = count
+            self.current_hlsl_implicit_builtin_aliases.add("gl_NumWorkGroups")
 
     def collect_hlsl_program_identifier_names(self, ast):
         names = set()

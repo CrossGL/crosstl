@@ -337,7 +337,7 @@ class RustExpressionMixin:
             glam_constant = self.format_glam_library_constant(value)
             if glam_constant is not None:
                 return glam_constant
-            return self.resolve_name_alias(value)
+            return self.resolve_name_alias(self.own_variant_path(value))
         elif isinstance(expr, VariableNode):
             return self.resolve_name_alias(expr.name)
         elif isinstance(expr, BinaryOpNode):
@@ -439,6 +439,9 @@ class RustExpressionMixin:
             element = self.format_glam_array_element(expr)
             if element is not None:
                 return element
+            place = self.user_indexed(expr)
+            if place is not None:
+                return self.generate_expression(place)
             array = self.generate_expression(expr.array)
             index = self.generate_expression(expr.index)
             spelling = self.entry_element_spellings.get(array)
@@ -501,8 +504,13 @@ class RustExpressionMixin:
                 repeated = self.expand_repeated_array_literal(
                     expr.elements[0], expr.size
                 )
-                if repeated is not None:
-                    return repeated
+                if repeated is None:
+                    return self.refuse_import(
+                        "an array value whose length is not known: "
+                        f"[_; {self.generate_expression(expr.size)}]",
+                        placeholder="0",
+                    )
+                return repeated
 
             elements = ", ".join(
                 self.generate_expression(elem) for elem in expr.elements

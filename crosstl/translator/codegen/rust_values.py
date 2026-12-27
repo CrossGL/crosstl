@@ -906,13 +906,18 @@ class RustValueMixin:
 
         A literal of the ``i32`` range has no suffix and takes the type of its place. The others carry one
         (:meth:`format_literal`), which has to name that type: ``4294967295`` is a C ``long`` until it
-        initialises a ``u32``.
+        initialises a ``u32``. One that the type does not hold wraps, as ``short h = 70000;`` does in C, where rustc
+        rejects the bare literal (overflowing_literals).
         """
         bits = _INTEGER_WIDTHS.get(target_type)
         value = self.integer_literal_expression_value(expr)
-        if bits is None or -(2**31) <= value < 2**31:
+        if bits is None:
             return generated_expr
         low = -(2 ** (bits - 1)) if target_type[0] == "i" else 0
+        if -(2**31) <= value < 2**31:
+            if bits > 16 or low <= value < low + 2**bits or value < 0:
+                return generated_expr
+            return f"({value}i32 as {target_type})"
         if low <= value < low + 2**bits:
             return f"{value}{target_type}"
         return f"({generated_expr} as {target_type})"

@@ -103,6 +103,7 @@ from crosstl.translator.cooperative_matrix import (
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics import UnsizedArrayUnsupportedError
+from tests.kernel_value_helpers import kernel_values
 from tests.lowering_refusal_helpers import (
     emitter_refusal,
     hlsl_partial_output,
@@ -13505,7 +13506,7 @@ def test_hlsl_metal_thread_array_accepts_extent_one_scalar_address(tmp_path):
     assert_directx_warnings_clean_if_available(generated, tmp_path)
 
 
-def test_hlsl_metal_private_pointer_local_alias_fails_closed(tmp_path):
+def test_hlsl_metal_private_pointer_local_alias_updates_the_variable(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -13546,17 +13547,8 @@ def test_hlsl_metal_private_pointer_local_alias_fails_closed(tmp_path):
         assert result.returncode == 0, result.stdout + result.stderr
         assert air_path.stat().st_size > 0
 
-    with pytest.raises(DirectXPrivatePointerParameterError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    assert excinfo.value.function_name == "local_pointer_alias"
-    assert excinfo.value.parameter_name == "alias"
-    assert excinfo.value.reason == "local-pointer-declaration-unsupported"
+    values = kernel_values(tmp_path, shader, "directx", [("f", [0.0])], 1)
+    assert values == [[3.0]]
 
 
 def test_hlsl_metal_private_reference_local_alias_names_its_variable(tmp_path):
@@ -13944,7 +13936,7 @@ def test_hlsl_metal_multi_element_thread_array_scalar_address_is_transitive(tmp_
     assert_directx_warnings_clean_if_available(generated, tmp_path)
 
 
-def test_hlsl_metal_multi_element_thread_array_pointer_update_fails_closed(
+def test_hlsl_metal_multi_element_thread_array_pointer_update(
     tmp_path,
 ):
     shader = """
@@ -13962,20 +13954,8 @@ def test_hlsl_metal_multi_element_thread_array_pointer_update_fails_closed(
       output[0] = values[1];
     }
     """
-    shader_path = tmp_path / "unsupported_fixed_array_pointer_update.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(DirectXPrivatePointerParameterError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    assert excinfo.value.function_name == "advance"
-    assert excinfo.value.parameter_name == "values"
-    assert excinfo.value.reason == "assignment-operator-unsupported"
+    values = kernel_values(tmp_path, shader, "directx", [("f", [0.0])], 1)
+    assert values == [[1.0]]
 
 
 def test_hlsl_metal_multi_element_thread_array_pointer_arithmetic_escape_fails_closed(
@@ -20222,6 +20202,7 @@ def test_hlsl_resolves_call_after_bfloat_payload_types_remain_distinct():
 def test_hlsl_distinct_bfloat_payload_overload_reaches_project_artifact(tmp_path):
     from crosstl.project import translate_project
 
+    # Nothing says which overload an integer takes, so ``select(1)`` is refused.
     source = """
     shader AmbiguousMappedOverloads {
         float16 select(float16 value) {
@@ -20242,16 +20223,25 @@ def test_hlsl_distinct_bfloat_payload_overload_reaches_project_artifact(tmp_path
 
     payload = translate_project(tmp_path, targets=["directx"]).to_json()
 
+    assert payload["summary"]["diagnosticsByCode"] == {
+        "project.translate.overloaded-call-ambiguous": 1
+    }
+
+    source_path.write_text(
+        source.replace("select(1)", "select(bfloat16_t(1))"), encoding="utf-8"
+    )
+    payload = translate_project(tmp_path, targets=["directx"]).to_json()
+
     assert payload["summary"]["translatedCount"] == 1
     assert payload["summary"]["failedCount"] == 0
     assert payload["diagnostics"] == []
     artifact = payload["artifacts"][0]
     generated = (tmp_path / artifact["path"]).read_text(encoding="utf-8")
     assert "float16_t select_fn(float16_t value)" in generated
-    assert "uint select_fn(uint value)" in generated
+    assert "uint select_2(uint value)" in generated
     assert (
-        "return __crossgl_round_half1(__crossgl_bfloat16_to_float(uint(select_fn(1))));"
-        in generated
+        "return __crossgl_round_half1(__crossgl_bfloat16_to_float("
+        "uint(select_2(__crossgl_bfloat16_from_int(int(1))))));" in generated
     )
 
 
@@ -21817,9 +21807,9 @@ def test_hlsl_clang_trailing_zero_metal_proxy_validates_natively(tmp_path):
     )
 
     assert "__builtin_ctz" not in generated_code
-    assert "__crossgl_ctz_uint(dynamic32)" in generated_code
+    assert "int(firstbitlow(uint(dynamic32)))" in generated_code
     assert "__crossgl_ctz_uint64_t(dynamic64)" in generated_code
-    assert "__crossgl_ctz_uint(8u)" in generated_code
+    assert "output[((index * 4u) + 3u)] = 3;" in generated_code
     HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
     assert_directx_compute_validates_if_available(generated_code, tmp_path)
 

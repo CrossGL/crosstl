@@ -1,0 +1,1 @@
+Rust and Mojo sources now compare after `&`, `^` and `|`, as both languages define. `flags & 1 != 0` was read with C's precedence, as `flags & (1 != 0)`, and gave wrong results. Mojo's `not` now binds looser than a comparison, and `a == b == c` is read as a chain.

@@ -158,6 +158,44 @@ def test_a_compute_translation_must_keep_its_built_in():
     )
 
 
+@pytest.mark.parametrize(
+    "name, builtin, operand, air",
+    [
+        (
+            "local-invocation-index",
+            "LocalInvocationIndex",
+            "LocalInvocationId",
+            "air.thread_position_in_threadgroup",
+        ),
+        ("num-subgroups", "NumSubgroups", "SubgroupSize", "air.threads_per_simdgroup"),
+    ],
+)
+def test_mojo_keeps_the_input_to_a_computed_built_in(
+    monkeypatch, name, builtin, operand, air
+):
+    monkeypatch.setattr(validators, "air", lambda source: source)
+    feature = _compute(name, f"BuiltIn.{builtin}")
+    missing = f"the translation loses BuiltIn.{builtin}"
+    computed = f"OpDecorate %input BuiltIn {operand}\n"
+    direct = f"OpDecorate %result BuiltIn {builtin}\n"
+    assert decorations.lost(feature, "spirv", computed, imported="mojo") == ""
+    assert decorations.lost(feature, "spirv", direct, imported="mojo") == ""
+    assert decorations.lost(feature, "spirv", computed, imported="metal") == missing
+    assert (
+        decorations.lost(
+            feature, "spirv", "%zero = OpConstant %uint 0\n", imported="mojo"
+        )
+        == missing
+    )
+    assert decorations.lost(feature, "metal", f'!"{air}"', imported="mojo") == ""
+    assert (
+        decorations.lost(
+            feature, "metal", '!"air.thread_position_in_grid"', imported="mojo"
+        )
+        == missing
+    )
+
+
 def test_a_translation_from_cuda_or_hip_need_not_keep_a_built_in_they_compute():
     # CUDA has no variable for the lane index, so its probe computes it from threadIdx and warpSize; HIP reads
     # __lane_id(), so its translation keeps the built-in.

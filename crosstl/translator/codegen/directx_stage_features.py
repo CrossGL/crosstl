@@ -734,6 +734,8 @@ class DirectXStageFeatureMixin:
                 operation=operation,
                 source_location=source_location,
             )
+        if not self.hlsl_type_contains_bfloat16(vtype):
+            return self.map_type(vtype)
 
         def supports_register_aggregate(struct_name, seen=None):
             seen = set(seen or ())

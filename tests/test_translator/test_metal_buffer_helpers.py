@@ -185,7 +185,9 @@ def test_global_buffers_passed_to_helpers_are_lowered(tmp_path, backend):
     if backend == "directx":
         assert "StructuredBuffer<T_layout> s" in code
         assert "float get(StructuredBuffer<T_layout> b, uint i)" in code
-        assert "put(t, id, (get(s, id) + get(t, id)));" in code
+        # HLSL has no conversion from a writable buffer to a read-only one: a copy of the helper takes it.
+        assert "float get_writable(RWStructuredBuffer<T_layout> b, uint i)" in code
+        assert "put(t, id, (get(s, id) + get_writable(t, id)));" in code
     else:
         # GLSL cannot pass buffers, so each call site gets a copy of the helper bound to its buffer.
         assert re.search(r"readonly buffer \w+ { uint s\[\]; }", code)

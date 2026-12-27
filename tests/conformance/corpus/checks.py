@@ -146,6 +146,7 @@ def hlsl_entries(text, stages):
 # the intrinsic is therefore checked as SPIR-V; one that declares its own printf function is still checked as DXIL.
 HLSL_SPIRV_ARGUMENTS = ("-spirv", "-fspv-target-env=vulkan1.1")
 HIT_OBJECT = re.compile(r"\bdx\s*::\s*(?:HitObject|MaybeReorderThread)\b")
+TRIANGLE_CORNERS = re.compile(r"\b(?:Candidate|Committed)?TriangleObjectPositions\b")
 PRINTF_CALL = re.compile(r"\bprintf\s*\(")
 PRINTF_DECLARATION = re.compile(r"\b(?!return\b|else\b|case\b)\w+[\s*&]+printf\s*\(")
 
@@ -157,17 +158,22 @@ def calls_printf_intrinsic(text):
 
 
 def hlsl_shader_model(text):
-    """The Shader Model that checks HLSL source: 6.6, or 6.9 where the source uses hit objects."""
-    return "6_9" if HIT_OBJECT.search(COMMENTS.sub(" ", text)) else "6_6"
+    """The Shader Model that checks HLSL source: 6.6, 6.9 for hit objects, or 6.10 for the corners of a hit triangle."""
+    text = COMMENTS.sub(" ", text)
+    if TRIANGLE_CORNERS.search(text):
+        return "6_10"
+    return "6_9" if HIT_OBJECT.search(text) else "6_6"
 
 
 def check_hlsl(path, scratch, stages):
-    missing = _missing("dxc")
-    if missing:
-        return missing
     text = Path(path).read_text(errors="replace")
     spirv = calls_printf_intrinsic(text)
     model = hlsl_shader_model(text)
+    # Only DXC's preview knows Shader Model 6.10.
+    compiler = "dxc-preview" if model == "6_10" else "dxc"
+    missing = _missing(compiler)
+    if missing:
+        return missing
     # Native 16-bit scalars, vectors (float16_t3) and matrices need -enable-16bit-types.
     extra = hlsl_arguments(path)
     entries = hlsl_entries(text, stages)
@@ -184,7 +190,7 @@ def check_hlsl(path, scratch, stages):
         output = Path(scratch) / f"entry{index}.{'spv' if spirv else 'dxil'}"
         result = run(
             [
-                *tool("dxc").command,
+                *tool(compiler).command,
                 *(HLSL_SPIRV_ARGUMENTS if spirv else ()),
                 path,
                 "-T",

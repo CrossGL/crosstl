@@ -273,17 +273,19 @@ def is_pure(expr, pure_functions=frozenset()) -> bool:
         )
     if isinstance(expr, A.UnaryOpNode):
         return expr.op not in ("++", "--") and is_pure(expr.operand, pure_functions)
-    if isinstance(expr, A.CastNode):
+    if isinstance(expr, (A.CastNode, A.PointerReinterpretNode)):
         return is_pure(expr.expression, pure_functions)
     if isinstance(expr, A.FunctionCallNode):
         name = call_name(expr)
-        return (is_pure_callee(name) or name in pure_functions) and all(
+        # ``buffer_load(b, i)`` reads an element as ``b[i]`` does.
+        repeatable = is_pure_callee(name) or name == "buffer_load"
+        return (repeatable or name in pure_functions) and all(
             is_pure(argument, pure_functions) for argument in expr.arguments or []
         )
     return False
 
 
-def _iter_subtree_nodes(root):
+def iter_subtree_nodes(root):
     """Yield every AST node under ``root`` once, in pre-order."""
     stack = [root]
     seen = set()
@@ -331,7 +333,7 @@ def pure_user_function_names(functions) -> frozenset:
         body = getattr(function, "body", None)
         if body is None:
             return False
-        for node in _iter_subtree_nodes(body):
+        for node in iter_subtree_nodes(body):
             if isinstance(node, A.AssignmentNode):
                 return False
             # ``discard`` ends the invocation, so a call that may discard cannot

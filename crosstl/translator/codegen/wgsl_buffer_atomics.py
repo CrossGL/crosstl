@@ -48,6 +48,7 @@ from ..ast import (
     BreakNode,
     CaseNode,
     CastNode,
+    ContinueNode,
     DoWhileNode,
     ExpressionStatementNode,
     ForNode,
@@ -284,6 +285,23 @@ def _body_statements(body):
     if isinstance(body, list):
         return body
     return [body]
+
+
+def _continues(node):
+    """Whether the body ``node`` of a loop has a ``continue`` of that loop."""
+    if isinstance(node, ContinueNode):
+        return True
+    if isinstance(node, (list, tuple)):
+        return any(_continues(item) for item in node)
+    if not isinstance(node, ASTNode) or isinstance(
+        node, (ForNode, WhileNode, DoWhileNode, LoopNode)
+    ):
+        return False
+    return any(
+        _continues(value)
+        for name, value in vars(node).items()
+        if name not in ("annotations", "parent", "source_location")
+    )
 
 
 def _walk(node):
@@ -651,11 +669,14 @@ class _Rewriter:
         if isinstance(stmt, ForNode):
             return [self.for_statement(stmt, prelude)]
         if isinstance(stmt, DoWhileNode):
-            _set(
-                stmt,
-                body=self.body(stmt.body),
-                condition=self.expr(stmt.condition, None),
-            )
+            body = self.body(stmt.body)
+            # A ``continue`` goes to the condition, past statements at the end of the body.
+            guard = None if _continues(body) else []
+            condition = self.expr(stmt.condition, guard)
+            if guard:
+                end = self.loop_guard(guard, condition)
+                return [LoopNode(BlockNode([*self.nonempty(body), *end]))]
+            _set(stmt, body=body, condition=condition)
             return [stmt]
         if isinstance(stmt, LoopNode):
             stmt.body = self.body(stmt.body)

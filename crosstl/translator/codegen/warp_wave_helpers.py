@@ -20,6 +20,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+from ..wave_operations import WAVE_EXTENDED_PREFIX_OPERATIONS
+
 __all__ = [
     "CUDA_WARP",
     "HIP_WAVEFRONT",
@@ -145,6 +147,22 @@ _REDUCTIONS = frozenset(
         "WaveActiveMax",
     }
 )
+# Scans that HLSL has no function for: name -> operator. Inclusive ones combine the lane's own value too.
+WAVE_SCANS = {
+    "WavePrefixInclusiveSum": "sum",
+    "WavePrefixInclusiveProduct": "product",
+    **{name: scan[0] for name, scan in WAVE_EXTENDED_PREFIX_OPERATIONS.items()},
+}
+_REDUCTION_OF = {
+    "sum": "WaveActiveSum",
+    "product": "WaveActiveProduct",
+    "min": "WaveActiveMin",
+    "max": "WaveActiveMax",
+    "and": "WaveActiveBitAnd",
+    "or": "WaveActiveBitOr",
+    "xor": "WaveActiveBitXor",
+}
+_FLOATING = frozenset({"half", "float", "double", "_Float16", "__half"})
 _PREFIXES = frozenset({"WavePrefixSum", "WavePrefixProduct"})
 _MULTI_PREFIXES = frozenset(
     {
@@ -172,6 +190,14 @@ def wave_identity_expression(operation: str, result_type: str) -> str:
         "WaveMultiPrefixProduct",
     }:
         return f"static_cast<{result_type}>(1)"
+    if operation in {"WaveActiveMin", "WaveActiveMax"}:
+        lowest = operation == "WaveActiveMax"
+        if result_type in _FLOATING:
+            return f"static_cast<{result_type}>({'-' if lowest else ''}INFINITY)"
+        if result_type.startswith("u"):
+            return f"static_cast<{result_type}>({'0' if lowest else '~0ull'})"
+        largest = f"(~0ull >> (65 - 8 * sizeof({result_type})))"
+        return f"static_cast<{result_type}>({'~' if lowest else ''}{largest})"
     return f"static_cast<{result_type}>(0)"
 
 
@@ -239,9 +265,11 @@ def _reduction(dialect, operation, result_type):
     )
 
 
-def _prefix(dialect, operation, result_type, lane_index, partition=None):
+def _prefix(
+    dialect, operation, result_type, lane_index, partition=None, inclusive=False
+):
     combine = wave_combine_expression(operation, "result", "other")
-    member = "source < static_cast<int>(lane_index)"
+    member = f"source {'<=' if inclusive else '<'} static_cast<int>(lane_index)"
     if partition is not None:
         member += f" && ((partition >> source) & {dialect.one}) != {dialect.zero}"
     loop = _active_lanes_loop(
@@ -324,6 +352,14 @@ def wave_helper_body(
         return _reduction(dialect, operation, result_type)
     if operation in _PREFIXES:
         return _prefix(dialect, operation, result_type, lane_index)
+    if operation in WAVE_SCANS:
+        return _prefix(
+            dialect,
+            _REDUCTION_OF[WAVE_SCANS[operation]],
+            result_type,
+            lane_index,
+            inclusive="Inclusive" in operation,
+        )
     if operation in _MULTI_PREFIXES:
         return _prefix(dialect, operation, result_type, lane_index, partition="mask")
     if operation in {"WaveActiveAllTrue", "WaveActiveAnyTrue"}:

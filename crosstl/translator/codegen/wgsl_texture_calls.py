@@ -23,6 +23,10 @@ from .wgsl_texture_bias import (
 )
 from .wgsl_texture_grad_1d import wgsl_texture_1d_grad_call
 
+_COLOUR_LOOKUP = re.compile(
+    r"texture(?:Lod|Grad|Proj)*(?:Offset)?|texelFetch(?:Offset)?|textureGather(?:Offsets?)?"
+)
+
 
 class WGSLTextureCallMixin:
     """Texture call members of ``WGSLCodeGen``."""
@@ -739,6 +743,25 @@ class WGSLTextureCallMixin:
             return "int"
         size = 3 if name.endswith(("array", "3d")) else 2
         return f"vec{size}<i32>"
+
+    def texture_lookup_call_type(self, function_name, args):
+        """The four-component vector that a lookup in a colour texture gives, or ``None`` for another call."""
+        if (
+            not function_name
+            or not function_name.startswith(("texture", "texelFetch"))
+            or not args
+            or self.is_user_function_name(function_name)
+        ):
+            return None
+        declared = self.expression_type(args[0])
+        if self.is_depth_texture_type(declared):
+            return None
+        name = self.sampled_texture_type(declared) or self.multisampled_texture_type(
+            declared
+        )
+        component = re.search(r"<([^>]*)>$", name or "")
+        is_lookup = _COLOUR_LOOKUP.fullmatch(function_name)
+        return f"vec4<{component[1]}>" if component and is_lookup else None
 
     def generate_image_dimensions_call(self, args):
         if len(args) != 1:

@@ -605,13 +605,13 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
             declared_inputs.update(
                 _entry_structures(program, entry, program_names, target)
             )
-        direct = {
-            function.name: (
-                index.reads(function, candidates - index.declared(function))
-                | (set(threaded.get(id(function), ())) & candidates)
+        # A call names its function only, so the overloads of one name take the inputs that any of them reads.
+        direct = {}
+        for function in [entry, *helpers]:
+            direct.setdefault(function.name, set()).update(
+                index.reads(function, candidates - index.declared(function)),
+                set(threaded.get(id(function), ())) & candidates,
             )
-            for function in [entry, *helpers]
-        }
         helper_reads = (
             set().union(*(direct[helper.name] for helper in helpers))
             if helpers
@@ -709,7 +709,9 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
     }
 
     # The built-ins each helper needs: the ones it reads, and the ones the helpers it calls need.
-    calls = {function.name: index.calls(function) for function in helpers}
+    calls = {}
+    for function in helpers:
+        calls.setdefault(function.name, set()).update(index.calls(function))
     needs = {helper.name: set(direct[helper.name]) & set(keys) for helper in helpers}
     changed = True
     while changed:
@@ -725,7 +727,7 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
     parameter_names = {}
     for helper in helpers:
         if id(helper) in earlier:
-            parameter_names[helper.name] = threaded[id(helper)]
+            parameter_names[id(helper)] = threaded[id(helper)]
             continue
         names = {}
         for key in keys:
@@ -738,7 +740,7 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
                         qualifiers=list(getattr(declared.get(key), "qualifiers", ())),
                     )
                 ]
-        parameter_names[helper.name] = names
+        parameter_names[id(helper)] = names
         if names:
             threaded[id(helper)] = names
 
@@ -753,7 +755,7 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
         else:
             local = {
                 key: A.IdentifierNode(name)
-                for key, name in parameter_names[function.name].items()
+                for key, name in parameter_names[id(function)].items()
             }
             if not local:
                 # It reads none of the inputs, and calls no function that takes one.

@@ -55,6 +55,9 @@ class OpenGLCallExpressionMixin(OpenGLBuiltinCallFormMixin, OpenGLCallResolution
             )
             if storage_binding is not None:
                 return self.structured_buffer_length_expression(func_expr.object)
+            array = getattr(func_expr.object, "name", None)
+            if array in self.unbounded_resource_arrays.buffers:
+                return f"{self.generate_expression(func_expr.object)}.length()"
 
         func_name = None
         if hasattr(func_expr, "name") and isinstance(func_expr.name, str):

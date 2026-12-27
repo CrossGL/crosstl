@@ -86,7 +86,9 @@ def _writes(function, functions, written):
                     or (index == 0 and str(name).lower().startswith(("atomic", "buffer_")))
                 ):  # fmt: skip
                     names.add(_root(argument))
-    for name in _values(function):
+    values = _values(function)
+    names -= values
+    for name in values:
         copies.pop(name, None)
     size = -1
     while size != len(names):

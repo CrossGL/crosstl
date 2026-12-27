@@ -1,8 +1,10 @@
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from .corpus import checks, manifest, run
 from .corpus.manifest import Unit, load, project_files, rebuild
@@ -300,6 +302,45 @@ def test_hlsl_with_hit_objects_is_checked_as_shader_model_6_9():
     )
     assert checks.hlsl_shader_model("dx::MaybeReorderThread(1u, 1u);") == "6_9"
     assert checks.hlsl_shader_model("// dx::HitObject\nvoid f() {}") == "6_6"
+
+
+def test_hlsl_with_triangle_corners_is_checked_by_the_preview_of_shader_model_6_10(
+    monkeypatch, tmp_path
+):
+    corners = "float3 f() { return TriangleObjectPositions().p0; }"
+    assert checks.hlsl_shader_model(corners) == "6_10"
+    query = "float3 p = q.CommittedTriangleObjectPositions().p1;"
+    assert checks.hlsl_shader_model(query) == "6_10"
+    assert checks.hlsl_shader_model(f"// {query}") == "6_6"
+
+    asked = []
+
+    def no_tool(name):
+        asked.append(name)
+        return SimpleNamespace(available=False, reason=f"{name} was not found")
+
+    monkeypatch.setattr(checks, "tool", no_tool)
+    source = tmp_path / "corners.hlsl"
+    source.write_text(corners)
+    assert checks.check(source, "hlsl", ("ray_closest_hit",))["verdict"] == (
+        "unavailable"
+    )
+    assert set(asked) == {"dxc-preview"}
+
+
+def test_the_corpus_workflow_installs_the_preview_compiler():
+    path = Path(__file__).parents[2] / ".github" / "workflows" / "corpus.yml"
+    steps = yaml.safe_load(path.read_text())["jobs"]["corpus"]["steps"]
+    installs = [
+        step
+        for step in steps
+        if step.get("uses") == "./.github/actions/install-dxc-preview"
+    ]
+    assert [step["if"] for step in installs] == ["runner.os == 'Linux'"]
+    run = next(step for step in steps if "SLICES" in step.get("env", {}))
+    assert run["env"]["CROSSTL_CONFORMANCE_DXC_PREVIEW"] == (
+        "${{ env.CROSSTL_COVERAGE_DXC_PREVIEW }}"
+    )
 
 
 def test_glsl_environment_checks_ray_and_mesh_stages_with_vulkan_rules():

@@ -284,7 +284,7 @@ def _key(**changes):
         },
         {"entry_point": None},
         {"variant": "variant"},
-        {"target": "directx"},
+        {"target": "vulkan"},
     ],
 )
 def test_materialization_key_distinguishes_inputs_exactly(change):
@@ -304,9 +304,52 @@ def test_materialization_key_bypasses_unsupported_inputs(change):
     assert _key(**change) is None
 
 
-def test_materialization_reuse_is_bounded_and_tracks_recent_hits(
-    materialization_request,
+@pytest.mark.parametrize(
+    "first, second, results",
+    [("opengl", "directx", 1), ("vulkan", "slang", 1), ("opengl", "vulkan", 2)],
+)
+def test_targets_that_instantiate_alike_share_a_result(
+    materialization_request, first, second, results
 ):
+    # Arrays decay to pointers in the arguments of helpers for OpenGL and Direct3D only.
+    original = materialize({**materialization_request, "target": first})
+    shared = materialize({**materialization_request, "target": second})
+    assert len(pipeline._metal_materialization_cache) == results
+    with pipeline._metal_materialization_cache_lock:
+        pipeline._metal_materialization_cache.clear()
+    assert materialize({**materialization_request, "target": second}) == shared
+    assert shared.text == original.text
+
+
+def test_targets_do_not_share_the_variants_of_a_manifest(materialization_request):
+    options = {
+        **materialization_request["source_options"],
+        "template_variants": {"opengl": {"other.metal": {"launch": {"Offset": 1}}}},
+    }
+    for target in ("opengl", "directx"):
+        materialize(
+            {**materialization_request, "source_options": options, "target": target}
+        )
+    assert len(pipeline._metal_materialization_cache) == 2
+
+
+def test_materialization_reuse_is_bounded_by_text(materialization_request, monkeypatch):
+    size = len(materialize(materialization_request).text)
+    monkeypatch.setattr(
+        pipeline, "METAL_MATERIALIZATION_CACHE_TEXT_LIMIT", 2 * size + 1
+    )
+    for index in range(3):
+        materialize({**materialization_request, "variant": str(index)})
+    assert len(pipeline._metal_materialization_cache) == 2
+    monkeypatch.setattr(pipeline, "METAL_MATERIALIZATION_CACHE_TEXT_LIMIT", size - 1)
+    materialize({**materialization_request, "variant": "larger than the limit"})
+    assert not pipeline._metal_materialization_cache
+
+
+def test_materialization_reuse_is_bounded_and_tracks_recent_hits(
+    materialization_request, monkeypatch
+):
+    monkeypatch.setattr(pipeline, "METAL_MATERIALIZATION_CACHE_LIMIT", 8)
     original = materialize(materialization_request)
     first_key = next(iter(pipeline._metal_materialization_cache))
     for index in range(pipeline.METAL_MATERIALIZATION_CACHE_LIMIT - 1):

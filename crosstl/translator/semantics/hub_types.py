@@ -160,6 +160,7 @@ SAME_AS_ARGUMENTS = frozenset(
         "max",
         "clamp",
         "abs",
+        "fabs",
         "sign",
         "mix",
         "lerp",

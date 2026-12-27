@@ -243,9 +243,14 @@ def test_transform_matrices_become_the_dxr_intrinsics(tmp_path):
     _validate(tmp_path, hlsl)
 
 
-def test_hit_triangle_positions_are_refused(tmp_path):
-    source = TRANSFORM.replace("transform[2]", "gl_HitTriangleVertexPositionsEXT[0]")
+def test_the_cull_mask_is_refused(tmp_path):
+    source = TRANSFORM.replace("transform[2]", "vec3(gl_CullMaskEXT)")
     with pytest.raises(RayInterfaceUnsupportedError) as caught:
         _hlsl(tmp_path, "shader.rchit", source)
     assert caught.value.missing_capabilities == ("directx.ray-builtin",)
-    assert "gl_HitTriangleVertexPositionsEXT" in str(caught.value)
+    assert "gl_CullMaskEXT" in str(caught.value)
+
+
+def test_hit_triangle_positions_are_read_one_by_one(tmp_path):
+    source = TRANSFORM.replace("transform[2]", "gl_HitTriangleVertexPositionsEXT[0]")
+    assert "TriangleObjectPositions().p0" in _hlsl(tmp_path, "shader.rchit", source)

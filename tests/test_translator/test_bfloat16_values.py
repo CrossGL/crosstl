@@ -92,11 +92,10 @@ def test_bfloat16_operations_round_once(tmp_path, target):
     values = [A, B, 0.0, 0.0, 0.5]
     if target == "wgsl":
         words = [struct.unpack("<I", struct.pack("<f", v))[0] for v in values]
-        uniform = [struct.unpack("<I", struct.pack("<f", K))[0], 0, 0, 0]
     else:
         halves = [_bits(v) for v in values] + [0]
         words = [halves[n] | halves[n + 1] << 16 for n in (0, 2, 4)]
-        uniform = [_bits(K), 0, 0, 0]
+    uniform = [_bits(K), 0, 0, 0]
     memory, results, _ = _results(
         tmp_path, target, KERNEL, ".metal", [words, [0] * 16, uniform]
     )

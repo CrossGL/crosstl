@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .builtin_type_spellings import canonical_vector_types
 from .name_patterns import any_name
 
 __all__ = ["resolve_explicit_specialization_aliases"]
@@ -30,12 +31,13 @@ _SPECIALIZATION_RE = re.compile(
 _BUILTIN_TYPE = (
     r"(?:(?:bool|char|uchar|short|ushort|int|uint|long|ulong|half|float|bfloat)[2-4]?"
     r"|u?int(?:8|16|32|64)_t|size_t|ptrdiff_t"
+    r"|vec\s*<\s*(?:half|float|bfloat|u?(?:char|short|int|long))\s*,\s*[2-4]\s*>"
     r"|(?:float|half)[2-4]x[2-4]|simdgroup_b?(?:float|half)8x8"
     r"|simdgroup_matrix\s*<\s*(?:float|half|bfloat)\s*,\s*8\s*,\s*8\s*>)"
 )
 _MEMBER_ALIAS_RE = re.compile(
-    rf"\busing\s+(?P<name>[A-Za-z_]\w*)\s*=\s*(?:metal\s*::\s*)?(?P<target>{_BUILTIN_TYPE})\s*;"
-    rf"|\btypedef\s+(?:metal\s*::\s*)?(?P<old_target>{_BUILTIN_TYPE})\s+(?P<old_name>[A-Za-z_]\w*)\s*;"
+    rf"\busing\s+(?P<name>[A-Za-z_]\w*)\s*=\s*(?:(?:::\s*)?metal\s*::\s*)?(?P<target>{_BUILTIN_TYPE})\s*;"
+    rf"|\btypedef\s+(?:(?:::\s*)?metal\s*::\s*)?(?P<old_target>{_BUILTIN_TYPE})\s+(?P<old_name>[A-Za-z_]\w*)\s*;"
 )
 _SCOPE = (
     r"(?:(?!(?:constant|const|device|thread|threadgroup|typename|volatile|return)\b)"
@@ -68,7 +70,7 @@ def _specialization_aliases(preprocessor: Any, masked: str) -> dict[Any, dict]:
         body = masked[brace + 1 : close]
         aliases[key] = {
             alias.group("name")
-            or alias.group("old_name"): (
+            or alias.group("old_name"): canonical_vector_types(
                 alias.group("target") or alias.group("old_target")
             )
             for alias in _MEMBER_ALIAS_RE.finditer(body)

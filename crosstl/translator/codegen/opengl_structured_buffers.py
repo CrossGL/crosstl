@@ -1204,6 +1204,16 @@ class OpenGLStructuredBufferMixin:
         self, node, used_bindings, binding_cursors, namespace, count
     ):
         explicit_binding = self.explicit_resource_binding_index(node)
+        placed = self.placed_buffer_arrays.get(self.resource_node_name(node))
+        if placed is not None and (
+            explicit_binding is None
+            # A register's number is no OpenGL binding point.
+            or any(
+                str(attribute.name).lower() == "register"
+                for attribute in node.attributes
+            )
+        ):
+            return placed
         if explicit_binding is None:
             memory = aliased_memory(node)
             if memory in self.aliased_bindings:

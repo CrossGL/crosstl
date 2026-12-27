@@ -14,6 +14,7 @@ from .wgsl_foreign_calls import (
 from .wgsl_non_finite_constants import (
     constant_integer_value,
     is_non_finite_f32_bits,
+    wgsl_f32_literal_from_bits,
     wgsl_runtime_f32_from_bits,
 )
 
@@ -178,10 +179,13 @@ class WGSLCallLoweringMixin:
         lanes = self.vector_component_count(self.expression_type(argument))
         target = scalar if lanes is None else f"vec{lanes}<{scalar}>"
         rendered = self.generate_expression(argument)
-        if target == "f32" and is_non_finite_f32_bits(
-            constant_integer_value(self, argument)
-        ):
-            return wgsl_runtime_f32_from_bits(self, rendered)
+        if target == "f32":
+            bits = constant_integer_value(self, argument)
+            if is_non_finite_f32_bits(bits):
+                return wgsl_runtime_f32_from_bits(self, rendered)
+            literal = wgsl_f32_literal_from_bits(bits)
+            if literal is not None:
+                return literal
         return f"bitcast<{target}>({rendered})"
 
     def generate_half_conversion_helpers(self):

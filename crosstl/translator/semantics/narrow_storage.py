@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 
 from .. import ast as A
 from ..codegen.union_layout import union_size
@@ -62,6 +63,7 @@ from .structured_layouts import (
     _parse_helpers,
     _product,
     _Rewriter,
+    _rust_slice_reads,
     _same_layout,
     _Shape,
     _Shapes,
@@ -85,6 +87,7 @@ __all__ = [
     "may_keep_source_bytes",
     "recording_kept_source_bytes",
     "request_narrow_buffer_layout",
+    "split_refused_elements",
 ]
 
 LAYOUTS = ("widened", "source")
@@ -96,6 +99,8 @@ TARGETS = (
 # Targets with 16-bit storage and no 8-bit type. Their buffers of 16-bit values keep the source's layout without words
 # (:mod:`.padded_layouts`).
 _HALFWORD_TARGETS = frozenset({"directx", "hlsl"})
+# Targets that have 8- and 16-bit storage and place the members of a structure by rules of their own.
+_WHOLE_STRUCTURE_TARGETS = frozenset({"mojo", "rust"})
 # The program annotation that holds the requested layout.
 _REQUEST = "narrow_buffer_layout"
 # The annotation of a program that keeps the source's layout without a request, because it has no widened one.
@@ -282,6 +287,60 @@ class _Planner:
             inline,
             array=_is_buffer_array(slot, declared),
         )
+
+
+class _RefusedElements(_Planner):
+    """Plans only the buffers whose elements the target lays out differently and :mod:`.structured_layouts` cannot
+    split, because a value is not 32 bits wide."""
+
+    def __init__(self, program, source, target):
+        super().__init__(program, source, target)
+        self.whole = {}
+
+    def narrow_element(self, declaration):
+        found = _storage_element(declaration)
+        rules = _SOURCE_RULES.get(declared_layout(declaration))
+        if found is None or rules is None:
+            return None
+        slot, element = found
+        context = f"buffer {declaration.name}"
+        if rules not in self.whole:
+            self.whole[rules] = _Shapes(self.program, rules)
+        try:
+            whole = self.whole[rules].of(element, context)
+            shape = self.shape(rules, element, context)
+        except StructuredLayoutUnsupportedError:
+            return None
+        if whole.lowerable or not shape.lowerable:
+            return None
+        if self.target == "rust":
+            return None if _rust_slice_reads(whole) else (slot, shape)
+        return None if _same_layout(whole, self.target) else (slot, shape)
+
+
+def split_refused_elements(program, source, target) -> int:
+    """Store as words the buffers of ``program`` whose elements ``target`` can neither lay out as the source does nor
+    split into 32-bit values; returns how many.
+
+    Mojo aligns a three-component vector to 16 bytes and rust-gpu needs the strides of std430, so neither has a
+    structure for ``struct { float3 a; float b; uchar c; }`` of CUDA. A program with an access that cannot be followed
+    is left as it is, and the target's own diagnostic names the buffer.
+    """
+    target = str(target or "").lower()
+    if target not in _WHOLE_STRUCTURE_TARGETS or not isinstance(program, A.ShaderNode):
+        return 0
+    source = str(source or "").lower()
+    planner = _RefusedElements(program, source, target)
+    if not any(map(planner.narrow_element, _declarations(program))):
+        return 0
+    changed = copy.deepcopy(program)
+    planner = _RefusedElements(changed, source, target)
+    try:
+        count = rewrite_buffers(changed, target, planner, _ByteRewriter)
+    except StructuredLayoutUnsupportedError:
+        return 0
+    vars(program).update(vars(changed))
+    return count
 
 
 # -- words of a value ----------------------------------------------------------------------

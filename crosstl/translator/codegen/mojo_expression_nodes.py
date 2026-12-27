@@ -3,14 +3,26 @@
 from ..ast import LiteralNode, UnaryOpNode
 from ..float_limit_constants import float_limit_constant
 from ..refusals import MojoRefusal
-from .mojo_arithmetic_conversions import mojo_scalar_kind
+from .integer_folding import folded_integer
+from .mojo_arithmetic_conversions import (
+    common_scalar_dtype,
+    is_untyped,
+    mojo_scalar_kind,
+)
 from .mojo_builtin_reads import refuse_mojo_unmapped_builtin
 from .mojo_integer_promotion import (
     C_PROMOTING_BINARY_OPERATORS,
     promoted_operand,
 )
 
-_ORDERINGS = frozenset({"<", "<=", ">", ">="})
+_COMPARISONS = frozenset({"<", "<=", ">", ">=", "==", "!="})
+
+
+def _literal_integer(node):
+    """The value of ``node``, which computes with integer literals, else ``None``."""
+    if isinstance(node, LiteralNode):
+        return node.value if isinstance(node.value, int) else None
+    return folded_integer(node, _literal_integer)
 
 
 class MojoExpressionNodeMixin:
@@ -104,15 +116,21 @@ class MojoExpressionNodeMixin:
         sequenced = self.generate_mojo_short_circuit(expr, op)
         if sequenced is not None:
             return sequenced
+        if op in ("/", "%") and is_untyped(expr):
+            # Mojo divides literals as Float64 numbers and rounds their remainder down.
+            folded = _literal_integer(expr)
+            if folded is not None:
+                return str(folded) if folded >= 0 else f"({folded})"
         left = self.generate_expression(expr.left)
         right = self.generate_expression(expr.right)
+        if op in ("<<", ">>") and is_untyped(expr.left) and not is_untyped(expr.right):
+            left = self.mojo_untyped_value(expr.left, left)
         if op in C_PROMOTING_BINARY_OPERATORS:
             left = promoted_operand(self, expr.left, left)
             right = promoted_operand(self, expr.right, right)
             left, right = self.mojo_converted_binary_operands(expr, op, left, right)
-        if op in _ORDERINGS and not isinstance(expr.right, LiteralNode):
-            # ``3 < n`` has no form in Mojo: a literal compares with literals only.
-            left = self.mojo_typed_literal_branch(expr.left, left)
+        if op in _COMPARISONS and is_untyped(expr.left) and not is_untyped(expr.right):
+            left = self.mojo_compared_literal(expr, left)
         return f"({left} {op} {right})"
 
     def generate_mojo_member_access_expression(
@@ -184,6 +202,27 @@ class MojoExpressionNodeMixin:
             expr.false_expr, false_expr, target_type
         )
         return f"({true_expr} if {condition} else {false_expr})"
+
+    def mojo_untyped_value(self, node, text):
+        """``text``, which computes with literals, as a value of the type CrossGL gives ``node``."""
+        dtype = mojo_scalar_kind(self, self.expression_result_type(node))
+        return (
+            text if dtype is None else f"{self.mojo_dtype_constructor(dtype)}({text})"
+        )
+
+    def mojo_compared_literal(self, expr, text):
+        """The left side of ``3 < n`` or ``2 + 3 == n``, which Mojo compares with other literals only, as a value."""
+        kinds = [
+            mojo_scalar_kind(self, self.expression_result_type(side))
+            for side in (expr.left, expr.right)
+        ]
+        if None in kinds:
+            return self.mojo_typed_literal_branch(expr.left, text)
+        common = common_scalar_dtype(*kinds)
+        if common.startswith("DType.uint") and "-" in text:
+            # An unsigned constructor takes no negative literal.
+            text = f"{self.mojo_dtype_constructor(kinds[0])}({text})"
+        return f"{self.mojo_dtype_constructor(common)}({text})"
 
     def mojo_typed_literal_branch(self, branch, text, target_type=None):
         """Give a numeric literal branch of a conditional expression its CrossGL type.

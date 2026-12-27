@@ -50,7 +50,7 @@ from .glsl_version_requirements import (
     with_es_default_precisions,
 )
 from .glsl_vulkan_descriptor_sets import descriptor_binding_qualifier
-from .hlsl_entry_arguments import entry_argument_names
+from .hlsl_entry_arguments import drop_other_entry_arguments, entry_argument_names
 from .opengl_values import OpenGLEntryPointSelectionError
 from .stage_utils import (
     collect_stage_entry_records,
@@ -164,6 +164,19 @@ class OpenGLProgramOptionMixin:
             if function_stage_name(function) not in stage_entry_types
             or function is selected_function
         ]
+        # So did copying every helper: a file of a thousand kernels has thousands of them.
+        if selected_stage is not None:
+            scoped_ast.stages = StageMap()
+            scoped_ast.stages.append(*selected_stage)
+        reachable_names = self.entry_reachable_function_names(
+            scoped_ast, selected_function
+        )
+        scoped_ast.functions = [
+            function
+            for function in scoped_ast.functions
+            if function is selected_function
+            or getattr(function, "name", None) in reachable_names
+        ]
         scoped_ast.stages = StageMap()
         scoped_ast = deepcopy(scoped_ast)
         selected_copy_function = None
@@ -224,6 +237,7 @@ class OpenGLProgramOptionMixin:
 
     def prune_entry_scoped_declarations(self, ast, entry_function):
         """Retain only module declarations reachable from one compute entry."""
+        drop_other_entry_arguments(ast, entry_function.name)
         functions = list(getattr(ast, "functions", []) or [])
         for _stage_type, stage in getattr(ast, "stages", {}).items():
             functions.extend(getattr(stage, "local_functions", []) or [])

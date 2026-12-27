@@ -36,6 +36,15 @@ from .RustAst import (
 from .value_types import walk_nodes
 
 
+def name_self_constructors(value, type_name) -> None:
+    """Name the tuple structure that ``Self(1.0)`` makes in an ``impl`` of the type ``type_name``."""
+    if not type_name:
+        return
+    for node, _inside_loop in walk_nodes(value):
+        if isinstance(node, FunctionCallNode) and node.name == "Self":
+            node.name = str(type_name).split("<", 1)[0]
+
+
 class RustDeclarationMixin:
     """Item, function-body, binding and assignment members of ``RustToCrossGLConverter``."""
 
@@ -83,6 +92,7 @@ class RustDeclarationMixin:
         )
         previous_impl_type = self.current_impl_type
         self.current_impl_type = type_name
+        name_self_constructors(const.value, type_name)
         try:
             self.expect_type(
                 const.value, self.normalize_receiver_type(const.vtype, type_name)
@@ -176,6 +186,7 @@ class RustDeclarationMixin:
         self.current_closure_helpers = []
         self.current_function_return_type = func.return_type
         self.current_impl_type = struct_name
+        name_self_constructors(func.body, struct_name)
         self.push_value_type_scope(param_types)
         self.push_local_callable_scope()
         self.push_name_alias_scope(name_aliases)

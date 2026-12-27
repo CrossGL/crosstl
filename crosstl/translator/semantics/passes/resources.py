@@ -41,6 +41,7 @@ from ..webgl_gathers import lower_webgl_gathers
 from ..webgl_sampler_arrays import select_sampler_array_elements
 from ..webgl_unsized_arrays import size_webgl_texture_arrays
 from ..wgsl_resource_arrays import lower_resource_arrays
+from ..writable_buffer_arguments import copy_readers_of_writable_buffers
 
 __all__ = ["run"]
 
@@ -94,3 +95,4 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part(*TEXTURE_WORDS):
         write_lod_queries(program, report.target)
     lower_resource_arrays(program, report.target)
+    copy_readers_of_writable_buffers(program, report.target)

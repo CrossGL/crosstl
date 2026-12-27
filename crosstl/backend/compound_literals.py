@@ -198,6 +198,8 @@ class CompoundLiteralMixin:
             )
         if crossgl in _SCALARS:
             return _Slot("scalar", crossgl)
+        if self.compound_literal_is_enumeration(crossgl):
+            return _Slot("enumeration", crossgl)
         record = self.compound_literal_record(type_name)
         if record is None and crossgl != type_name:
             record = self.compound_literal_record(crossgl)
@@ -432,6 +434,10 @@ class CompoundLiteralMixin:
             record = self.compound_literal_record(crossgl)
         return ("record", id(record)) if record is not None else None
 
+    def compound_literal_is_enumeration(self, crossgl):
+        """Whether the program declares ``crossgl`` as an enumeration, whose values are integers."""
+        return crossgl in getattr(self, "enumeration_names", ())
+
     def compound_literal_expression_record(self, expression):
         return None
 
@@ -501,6 +507,8 @@ class CompoundLiteralMixin:
             return self.compound_literal_emit_value(slot, slot.value)
         if slot.kind == "scalar":
             return self.compound_literal_zero(slot.type)
+        if slot.kind == "enumeration":
+            return "0"
         if slot.kind == "array":
             return (
                 "{"
@@ -551,6 +559,8 @@ class CompoundLiteralMixin:
             ):
                 return text
             return f"{slot.type}({text})"
+        if slot.kind == "enumeration" and (kind is None or kind[0] == "scalar"):
+            return text
         if kind == self.compound_literal_slot_kind(slot):
             return text
         if slot.kind == "vector":

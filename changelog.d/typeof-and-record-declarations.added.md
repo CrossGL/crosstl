@@ -1,0 +1,1 @@
+CUDA, HIP and OpenCL C sources may declare variables together with their structure (`__constant__ struct { int n; } P;`), take the type of an expression with `typeof`, and use GNU statement expressions such as `({ int a = x; a > 3 ? a : 3; })` as values. `using dim = struct { int rows; };`, `auto p = reinterpret_cast<uint*>(q);` and the Rust constructor `Self(1)` are read too.

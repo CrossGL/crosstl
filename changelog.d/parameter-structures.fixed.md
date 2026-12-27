@@ -1,0 +1,1 @@
+CUDA, HIP and OpenCL C output reads parameter structures such as `params->grid` where the target lays them out differently, and a local that has the name of such a buffer no longer stops the translation.

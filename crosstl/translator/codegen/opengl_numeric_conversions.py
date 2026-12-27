@@ -378,9 +378,14 @@ class OpenGLNumericConversionMixin:
 
     @staticmethod
     def _glsl_common_floating_operand(infos):
-        """The operand of ``fmin`` or ``fmax`` whose type the others convert to: the widest floating one."""
+        """The operand of ``fmin`` or ``fmax`` whose type the others convert to: the widest floating one.
+
+        Of two with as many components it is the one with more bits, as C++ converts a ``float`` to ``double``.
+        """
         floating = [info for info in infos if info["family"] == "float"]
-        return max(floating, key=lambda info: info["width"], default=None)
+        return max(
+            floating, key=lambda info: (info["width"], info["bits"]), default=None
+        )
 
     def glsl_common_floating_operands(self, infos, rendered):
         """The operands of ``fmin`` or ``fmax``, which take floating values of one type, at that type.
@@ -854,7 +859,25 @@ class OpenGLNumericConversionMixin:
             return None
         return max(operand["width"] for operand in operands)
 
+    def glsl_chosen_narrow_type(self, left_type, right_type, operator):
+        """The type of a conditional whose two arms are of one 8- or 16-bit integer type, which it keeps."""
+        if operator != "?:":
+            return None
+        left = self.glsl_value_type_info(left_type)
+        right = self.glsl_value_type_info(right_type)
+        if left is None or right is None or left["narrow"] is None:
+            return None
+        if left["family"] not in {"int", "uint"}:
+            return None
+        same = self.glsl_source_type_signature(
+            left["source"]
+        ) == self.glsl_source_type_signature(right["source"])
+        return left["source"] if same else None
+
     def glsl_common_arithmetic_type(self, left_type, right_type, operator):
+        chosen = self.glsl_chosen_narrow_type(left_type, right_type, operator)
+        if chosen is not None:
+            return chosen
         plan = self.glsl_arithmetic_conversion_plan(left_type, right_type, operator)
         if plan is None:
             return None
@@ -896,6 +919,9 @@ class OpenGLNumericConversionMixin:
         source_node=None,
         fail_closed=False,
     ):
+        chosen = self.glsl_chosen_narrow_type(left_type, right_type, operator)
+        if chosen is not None:
+            return chosen, chosen
         plan = self.glsl_arithmetic_conversion_plan(
             left_type,
             right_type,

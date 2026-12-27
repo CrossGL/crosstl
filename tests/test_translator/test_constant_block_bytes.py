@@ -11,6 +11,7 @@ import pytest
 
 import crosstl
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import kernel_values
 from tools.coverage import execution, lowering
 
 SOURCE = """#include <metal_stdlib>
@@ -111,3 +112,41 @@ def test_narrow_members_are_read_from_their_bytes(tmp_path, case, target):
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     values = struct.unpack("<6f", out.read_bytes())
     assert values == expected
+
+
+BFLOATS = """#include <metal_stdlib>
+using namespace metal;
+struct S { bfloat a; NARROW b; bfloat2 c; float d[2]; bfloat e[3]; };
+kernel void k(device float* o [[buffer(0)]], constant S& s [[buffer(1)]],
+              constant bfloat& t [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  o[0] = float(s.a);
+  o[1] = float(s.b);
+  o[2] = float(s.c.x);
+  o[3] = float(s.c.y);
+  o[4] = s.d[1];
+  o[5] = float(s.e[0]);
+  o[6] = float(s.e[i + 2]);
+  o[7] = float(t);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "directx", "wgsl", "slang"])
+@pytest.mark.parametrize("narrow, half", [("half", 0x3800), ("bfloat", 0x3F00)])
+def test_bfloats_of_a_constant_structure(tmp_path, narrow, half, target):
+    def bits(value):
+        return struct.unpack("<I", struct.pack("<f", value))[0] >> 16
+
+    # Two bytes of padding follow, up to the 32 bytes of two registers.
+    data = struct.pack("<4H", bits(3), half, bits(5), bits(7))
+    data += struct.pack("<2f4H2I", 1, 2, bits(9), bits(11), bits(13), 0, 0, 0)
+    words = list(struct.unpack("<8I", data))
+    out = kernel_values(
+        tmp_path,
+        BFLOATS.replace("NARROW", narrow),
+        target,
+        [("f", [0] * 8), ("I", words), ("I", [bits(17), 0, 0, 0])],
+        1,
+        suffix=".metal",
+    )[0]
+    assert list(out) == [3, 0.5, 5, 7, 2, 9, 13, 17]

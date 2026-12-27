@@ -388,7 +388,9 @@ class MetalProgramEntryMixin:
             refuse_written_foreign_types(
                 output, self.written_foreign_type_names, "Metal"
             )
-            refuse_written_foreign_calls(output, METAL_CALLABLE_FUNCTION_NAMES, "Metal")
+            refuse_written_foreign_calls(
+                output, METAL_CALLABLE_FUNCTION_NAMES, "Metal", refuse_reserved=True
+            )
             refuse_written_generic_pointers(output, self.refuse_lowering, "Metal")
         finally:
             self.written_foreign_type_names = None

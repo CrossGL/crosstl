@@ -3,7 +3,7 @@
 Only the templates that an entry point reaches become concrete functions, and the others leave the program. A helper of
 a shared header may still call one of those, as PyTorch's ``offset_from_thread_index`` calls ``pos_from_thread_index``
 in kernels that use neither. A call to a function that is gone reads as an undeclared name, so the unused caller leaves
-the program too. A template that only a structure template calls has to stay until that structure is concrete.
+the program too. A template that only a member of a structure calls has to stay until the member is a function.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from crosstl.backend.Metal.name_patterns import any_name
 
 __all__ = [
     "remove_unused_callers_of_dropped_templates",
-    "templates_called_by_template_structures",
+    "templates_called_by_structures",
 ]
 
 _IDENTIFIERS = re.compile(r"[A-Za-z_]\w*")
@@ -40,8 +40,18 @@ def remove_unused_callers_of_dropped_templates(
         source, template_spans
     )
     unused = [function for function in functions if function.span not in kept]
+    # An explicit specialization stays, whether a call selects it or not, and it needs the functions it calls.
+    specializations = preprocessor._find_explicit_template_function_specializations(
+        source, include_namespaced=True
+    )
     unused = _never_named(
-        source, unused, [function for function in functions if function.span in kept]
+        source,
+        unused,
+        [function.body_span for function in functions if function.span in kept]
+        + [
+            (source.index("{", entry["span"][0]), entry["span"][1])
+            for entry in specializations.values()
+        ],
     )
     gone = set(template_names) - remaining
     removed: list[tuple[int, int, str]] = []
@@ -60,32 +70,36 @@ def remove_unused_callers_of_dropped_templates(
     return preprocessor._apply_text_replacements(source, removed)
 
 
-def _never_named(source: str, unused: list[Any], used: list[Any]) -> list[Any]:
-    """The functions of ``unused`` that no function in use names: ``reduce(data, amin_float)`` calls ``amin_float`` too."""
+def _never_named(
+    source: str, unused: list[Any], used: list[tuple[int, int]]
+) -> list[Any]:
+    """The functions of ``unused`` that no code of ``used`` names: ``reduce(data, amin_float)`` calls ``amin_float`` too."""
     while used:
         named = {
             name
-            for function in used
-            for name in re.findall(
-                r"[A-Za-z_]\w*", source[function.body_span[0] : function.body_span[1]]
-            )
+            for start, end in used
+            for name in _IDENTIFIERS.findall(source, start, end)
         }
-        used = [function for function in unused if function.name in named]
+        used = [function.body_span for function in unused if function.name in named]
         unused = [function for function in unused if function.name not in named]
     return unused
 
 
-def templates_called_by_template_structures(
+def templates_called_by_structures(
     preprocessor: Any, source: str, templates: Collection[Any]
 ) -> set[str]:
-    """The names of ``templates`` that a member of a structure template names, such as ``init = zero<T>(0)``.
+    """The names of ``templates`` that a member of a structure names, such as ``init = zero<T>(0)``.
 
-    No function of the program calls them while the structure is a template, so they look unused until it is concrete.
+    No function of the program calls them while the structure is a template, or while only a template calls the member,
+    as ``near<Pad>`` calls ``Pad::source(x)``. They look unused until then.
     """
     names = {template.name for template in templates}
     return {
         name
-        for structure in preprocessor._find_template_structs(source)
-        for name in _IDENTIFIERS.findall(structure.source)
+        for structure in (
+            *preprocessor._find_template_structs(source),
+            *preprocessor._find_concrete_struct_definitions(source),
+        )
+        for name in _IDENTIFIERS.findall(source, *structure.span)
         if name in names
     }

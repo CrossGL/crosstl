@@ -9,6 +9,7 @@ scalar comparison as an operator and a vector one as GLSL's componentwise functi
   ``reduce_min``, ``reduce_max`` and the bitwise forms combine the lanes from the first to the last;
 - ``mask.select(a, b)`` takes each lane of ``a`` or ``b``;
 - ``a.join(b)`` holds the lanes of ``a`` and then those of ``b``, and ``v.slice[2, offset=1]()`` two lanes of ``v``;
+- ``v.shuffle[3, 2, 1, 0]()`` holds the lanes its literal numbers name, as the swizzle ``v.wzyx`` does;
 - ``a.fma(b, c)`` is ``fma(a, b, c)``, and ``v.clamp(lo, hi)`` is ``clamp(v, lo, hi)``.
 
 A method of a structure of the program, or of a value whose type is not known, is not one of these.
@@ -188,6 +189,33 @@ def _slice(converter, call):
     return f"{text}.{'xyzw'[first : first + count]}", vector_type(scalar, count)
 
 
+def _shuffle(converter, call):
+    value = _receiver(converter, call)
+    if value is None:
+        return None
+    text, scalar, width = value
+    if call.arguments or call.named_arguments:
+        return converter.refuse_library_call(call, "it takes lanes of two vectors")
+    lanes = [converter.compile_time_integer(node) for node in call.parameters]
+    if width < 2:
+        return converter.refuse_library_call(call, "its value is a scalar")
+    if call.named_parameters or not lanes or None in lanes:
+        return converter.refuse_library_call(
+            call, "it does not name lanes of the vector by literal numbers"
+        )
+    if len(lanes) > 4:
+        return converter.refuse_library_call(
+            call, f"CrossGL has no vector of {len(lanes)} lanes"
+        )
+    outside = [lane for lane in lanes if not 0 <= lane < width]
+    if outside:
+        return converter.refuse_library_call(
+            call, f"lane {outside[0]} is outside a vector of {width} lanes"
+        )
+    swizzle = "".join("xyzw"[lane] for lane in lanes)
+    return f"{text}.{swizzle}", vector_type(scalar, len(lanes))
+
+
 def bool_vector_not(converter, node):
     """``~mask`` of ``Bool`` lanes, which inverts each; ``None`` for a ``~`` of anything else."""
     shape = scalar_and_width(converter.expression_type(node.operand))
@@ -222,6 +250,7 @@ SIMD_RULES = {
     ".fma": _fused,
     ".join": _join,
     ".select": _select,
+    ".shuffle": _shuffle,
     ".slice": _slice,
     **{f".{name}": _compare(name) for name in _COMPARISONS},
     **{f".{name}": _reduce(name) for name in _REDUCTIONS},

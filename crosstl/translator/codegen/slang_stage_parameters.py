@@ -16,6 +16,7 @@ from .slang_subgroup_builtins import (
     slang_subgroup_builtin_candidates,
 )
 from .slang_workgroup_size import SlangWorkgroupSizeConstants
+from .wgsl_function_behaviors import end_is_reachable
 
 
 class SlangStageParametersMixin:
@@ -29,6 +30,7 @@ class SlangStageParametersMixin:
         hull_output_rewrite,
         fragment_output_rewrite,
         local_alias_declarations,
+        returns_value=False,
     ):
         """The braced body of a function whose ``signature`` :meth:`generate_function` has built."""
         result = f"{signature}\n{{\n"
@@ -80,6 +82,10 @@ class SlangStageParametersMixin:
             result += (
                 f"{self.indent()}return " f"{fragment_output_rewrite['local_name']};\n"
             )
+
+        if returns_value and body_statements and end_is_reachable(body_statements):
+            # slangc wants a value where control reaches the end, which C++ leaves undefined.
+            result += f"{self.indent()}return {{}};\n"
 
         result = (
             result[:captures_offset]

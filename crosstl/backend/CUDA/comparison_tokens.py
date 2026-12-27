@@ -29,6 +29,7 @@ _OPEN, _CLOSE = {"<": 1}, {">": 1, ">>": 2, ">>>": 3}
 _TYPE_WORDS = frozenset(
     "const volatile typename void bool char short int long unsigned signed float double".split()
 )
+_VECTOR_MEMBERS = frozenset("xyzw")
 
 
 def _follows_a_value(values, at):
@@ -99,7 +100,10 @@ def mark_comparisons(tokens, value, compared):
         if _follows_a_value(values, at):
             marked[significant[at]] = compared(tokens[significant[at]])
             continue
-        if values[at - 1] not in variables:
+        if values[at - 1] not in variables and not (
+            # The members of the built-in vectors: ``v.x < w.y ? a : b > (c)``.
+            values[at - 1] in _VECTOR_MEMBERS and values[max(at - 2, 0)] == "."
+        ):
             continue
         if at > 1 and values[at - 2] == "::":
             continue
