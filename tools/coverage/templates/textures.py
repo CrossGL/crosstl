@@ -163,10 +163,6 @@ HIP = {
     for name, read in _CUDA_READS.items()
 }
 
-_OPENCL_SAMPLER = (
-    "__constant sampler_t smp = CLK_NORMALIZED_COORDS_TRUE | CLK_ADDRESS_CLAMP_TO_EDGE | "
-    "CLK_FILTER_LINEAR;"
-)
 # Each OpenCL C probe's image type and the coordinate it reads at; an array image reads its layer as the coordinate
 # after the last one of its shape.
 _OPENCL_SHAPES = {
@@ -179,8 +175,7 @@ OPENCL = {
     **{
         name: Template(
             f"outp[i] = read_imagef(tex, smp, {coordinate}).x;",
-            _OPENCL_SAMPLER,
-            params=f"__read_only {image} tex",
+            params=f"__read_only {image} tex\nsampler_t smp",
         )
         for name, (image, coordinate) in _OPENCL_SHAPES.items()
     },

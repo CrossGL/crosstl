@@ -5,7 +5,16 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from tools.coverage import execution, lowering, pairs, publish, report, validators
+from tools.coverage import (
+    execution,
+    lowering,
+    pairs,
+    probes,
+    publish,
+    report,
+    runner,
+    validators,
+)
 from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
 
 from .construct_grammar import construct_feature
@@ -62,6 +71,33 @@ def test_a_construct_is_compared_with_the_target_s_own_probe_of_it():
     plain = construct_feature("opencl", "struct-buffer")
     partner = construct_feature("hlsl", "struct-buffer")
     assert pairs.stand_in(plain, "opencl", "hlsl", partner)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "sampled-texture",
+        "texture-1d",
+        "texture-1d-array",
+        "texture-2d-array",
+        "texture-3d",
+        "texture-argument",
+        "texture-in-helper",
+    ],
+)
+def test_opencl_texture_probes_use_the_same_sampler_as_the_rust_stand_in(name):
+    feature = construct_feature("opencl", name)
+    probe = probes.build(feature, "opencl")
+    native = pairs.stand_in(feature, "opencl", "rust", construct_feature("rust", name))
+    translated = runner.translate(probe.source, probe.suffix, "rust", "opencl")
+    # The Vulkan harness binds nearest filtering and repeat addressing. A fixed OpenCL sampler
+    # would apply its own state instead, through explicit texel fetches in Rust output.
+    for source in (native, translated):
+        assert ": &Sampler" in source
+        if name == "texture-1d-array":
+            assert "OpSampledImage" in source
+        else:
+            assert ".sample_by_lod(" in source
 
 
 def test_a_function_has_no_stand_in():
