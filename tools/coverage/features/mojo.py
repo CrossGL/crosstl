@@ -72,10 +72,6 @@ UNSPELLED = {
         "CrossGL's lane match over the whole warp is CUDA's __match_all_sync, which also returns whether the lanes "
         "agree through a pointer"
     ),
-    "warp.reduce": "no CrossGL warp reduction applies a function the kernel passes",
-    "warp.lane_group_reduce": (
-        "no CrossGL warp reduction applies a function the kernel passes"
-    ),
 }
 # MAX's GPU modules, as a probe imports them (:meth:`..kernels.Mojo.enable`). A warp or block function is called
 # through its module, as ``warp.sum``, because their sum, max and min have the names of built-in and std.math

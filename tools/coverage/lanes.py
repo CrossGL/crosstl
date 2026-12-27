@@ -46,7 +46,11 @@ _WORKGROUP = re.compile(
     r"|workgroup(?:reduce|scaninclusive|scanexclusive)"
 )
 # Groups of operations that every invocation of the subgroup must call, by language.
-_UNIFORM = {"opencl": frozenset({"cl_khr_subgroups", "pipe"})}
+_UNIFORM = {
+    "opencl": frozenset({"cl_khr_subgroups", "pipe"}),
+    # MAX's warp shuffles, votes and lane matches use a full participation mask.
+    "mojo": frozenset({"warp"}),
+}
 # Those that read the value of a lane they name, in lower case and without underscores.
 _NAMED_LANE = re.compile(
     r"shuffle|shfl|broadcast(?!first)|readlaneat|readacross|quadswap|quadbroadcast(?!first)|quadread|rotate|permute"

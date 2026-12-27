@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools.coverage import probes, validators
+from tools.coverage import lanes, probes, validators
 from tools.coverage.execution import THREADS
 from tools.coverage.features import mojo, mojo_source
 from tools.coverage.model import REDUCE_CLOSURE, VOID, Param, Signature, Type
@@ -184,20 +184,22 @@ def test_mojo_probes_warp_reductions_over_the_whole_warp():
     )
     assert features["warp.max"].crossgl == "subgroupMax"
     # A reduction over a function the kernel passes is probed with shuffle_xor and a function the probe defines, the
-    # sum of its two arguments; CrossGL has no operation that applies a passed function.
+    # sum of its two arguments. Over the full warp this gives each lane the sum.
     for name in ("warp.reduce", "warp.lane_group_reduce"):
         reduce = features[name]
         assert reduce.signature == Signature(
             Type("float"),
             (Param(Type("float")), Param(Type.other(REDUCE_CLOSURE))),
         )
-        assert reduce.crossgl == ""
-        assert (
-            reduce.note
-            == "no CrossGL warp reduction applies a function the kernel passes"
-        )
-        with pytest.raises(probes.NoSpelling, match="applies a function"):
-            probes.build(reduce, "crossgl")
+        assert reduce.crossgl == "subgroupAdd"
+        assert reduce.counterpart == features["warp.sum"].signature
+        native = probes.build(reduce, "mojo")
+        crossgl = probes.build(reduce, "crossgl")
+        assert native.reads and native.reads == crossgl.reads
+        assert lanes.cooperative(reduce) and not lanes.divergent(reduce)
+        assert f"local_size_x = {THREADS}," in crossgl.source
+        assert "if i %" not in native.source
+        assert "subgroupAdd(a0)" in crossgl.source
     assert features["warp.reduce"].spelling == "warp.reduce[shuffle=warp.shuffle_xor]"
     assert features["warp.lane_group_reduce"].spelling == (
         "warp.lane_group_reduce[shuffle=warp.shuffle_xor, num_lanes=warp.WARP_SIZE]"
