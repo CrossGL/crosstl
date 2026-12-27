@@ -31,6 +31,12 @@ this file in the same change whenever a validator, driver or container pin moves
 HLSL cells therefore stop at DXC validation (`compile-only@darwin`) on this host. D3D12 execution needs the
 Windows CI path.
 
+On Linux, set `VK_DRIVER_FILES` to the manifest of a locally installed lavapipe driver to use it for
+`vulkan-lavapipe`. The harness follows the [Vulkan loader's search path](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md)
+for configured files or directories, with `VK_ICD_FILENAMES` as the legacy option. It falls back to the system
+lavapipe manifest. An empty dispatch checks the actual driver identity before a probe can count as executed.
+Set `CROSSTL_CONFORMANCE_MESA=container` to use the pinned container instead.
+
 ## Language versions accepted by these validators
 
 Probed with a trivial compute kernel per version.
