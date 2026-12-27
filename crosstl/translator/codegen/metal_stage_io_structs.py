@@ -358,11 +358,14 @@ class MetalStageIOStructMixin:
             return array_initializer
         raw_type = self.resolve_metal_type_alias(self.type_name_string(field_type))
         base_type, array_suffix = split_array_type_suffix(raw_type)
+        if expr is None and (array_suffix or base_type in self.structs_by_name):
+            # A type name with a size is no constructor in Metal.
+            return "{}"
         native = self.metal_native_narrow_bitcast_storage_type(base_type)
         if native is None or not re.fullmatch(r"(?:u?char|u?short)[234]?", native):
             return None
         if expr is None:
-            return "{}" if array_suffix else f"{native}(0)"
+            return f"{native}(0)"
         if array_suffix:
             if not isinstance(expr, ArrayLiteralNode):
                 return None
@@ -398,6 +401,11 @@ class MetalStageIOStructMixin:
         constructor_name = self.metal_aggregate_constructor_name(function_name)
         if constructor_name is None:
             return None
+        arguments = getattr(expr, "arguments", None)
+        if isinstance(arguments, list) and len(arguments) == 1:
+            # `U(value)` of a generic function copies a value that already is a U (semantics/struct_copies.py).
+            if self.expression_result_type(arguments[0]) == constructor_name:
+                return self.generate_expression(arguments[0])
 
         fields = list(self.struct_member_types[constructor_name].items())
         rendered_args = render_metal_split_member_constructor_arguments(

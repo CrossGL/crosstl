@@ -51,7 +51,7 @@ def _plain_type(type_node, structs, seen):
     if getattr(type_node, "generic_args", None):
         return False
     if type_from_node(type_node) is not None or re.fullmatch(
-        r"(?:d|f16)?mat[234](?:x[234])?", str(type_node.name)
+        r"(?:d|f16)?mat[234](?:x[234])?|bfloat(?:16(?:_t)?)?", str(type_node.name)
     ):
         return True
     return _plain_struct(type_node.name, structs, seen)
@@ -61,8 +61,11 @@ def _plain_struct(name, structs, seen=None):
     """Whether structure ``name`` holds only data: no resources, pointers or argument-buffer ``[[id(n)]]`` members."""
     struct = structs.get(name)
     seen = set() if seen is None else seen
-    if struct is None or name in seen:
+    if struct is None:
         return False
+    if name in seen:
+        # Another member has this type too: it is read there.
+        return True
     seen.add(name)
     for member in struct.members or []:
         if not isinstance(member, A.StructMemberNode):

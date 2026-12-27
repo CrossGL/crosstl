@@ -20,9 +20,14 @@ A vertex stage states the GL_OVR_multiview view count with the stage layout qual
 or WebGL 2 source passes on. Output writes it as ``layout(num_views = N) in;`` under GL_OVR_multiview2, whether or not
 the stage reads the view index, because a draw into an N-view framebuffer with a vertex shader of another view count
 is an error (GL_OVR_multiview, "Errors"). Vulkan and OpenGL SPIR-V take the view count from the render pass, so the
-line is left out there. A vertex stage that reads the view index then reads it as the fragment stages do. The view
-index is refused in a vertex stage that does not state its view count, and in any stage GLSL does not declare it
-for. A line outside every stage guard of a multi-stage program counts as read by each of the program's stages.
+line is left out there. A vertex stage that reads the view index then reads it as the fragment stages do.
+
+HLSL, Metal, SPIR-V and Vulkan GLSL state no view count: it belongs to the render pass. A vertex stage of theirs that
+reads the view index takes its count from the macro ``CROSSGL_NUM_VIEWS``, which output defines as 2, the count of
+stereo rendering, unless the host defines it. A draw into a framebuffer of another count is an error rather than a wrong
+picture (GL_OVR_multiview, "Errors"), so a host that renders another number of views must define the macro.
+
+The view index is refused in any stage GLSL does not declare it for. A line outside every stage guard of a multi-stage program counts as read by each of the program's stages.
 
 An ``#extension`` line of the source for either multiview extension is replaced by the lines output writes.
 """
@@ -33,7 +38,12 @@ import re
 
 from .stage_utils import normalize_stage_name
 
-__all__ = ["VIEW_INDEX_MACRO", "lower_view_index", "vertex_view_count_layout"]
+__all__ = [
+    "NUM_VIEWS_MACRO",
+    "VIEW_INDEX_MACRO",
+    "lower_view_index",
+    "vertex_view_count_layout",
+]
 
 VIEW_INDEX = "gl_ViewIndex"
 VIEW_INDEX_MACRO = "CROSSGL_VIEW_INDEX"
@@ -58,9 +68,13 @@ _VIEW_COUNT = "num_views"
 _EXT_STAGES = frozenset(
     {"fragment", "geometry", "tessellation_control", "tessellation_evaluation", "mesh"}
 )
-_VERTEX_REASON = (
-    "a vertex shader reads the multiview view index, and GL_OVR_multiview needs its view count "
-    "(layout(num_views)) there, which the source does not state"
+NUM_VIEWS_MACRO = "CROSSGL_NUM_VIEWS"
+_HOST_VIEW_COUNT = (
+    f"// {NUM_VIEWS_MACRO}: the views of the framebuffer drawn into; define it to render another number of views.",
+    f"#ifndef {NUM_VIEWS_MACRO}",
+    f"#define {NUM_VIEWS_MACRO} 2",
+    "#endif",
+    f"layout({_VIEW_COUNT} = {NUM_VIEWS_MACRO}) in;",
 )
 
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
@@ -158,13 +172,42 @@ def _refuse_unread_stages(codegen, stages, allowed):
     refused = False
     for stage in sorted(stages - allowed):
         refused = True
-        reason = (
-            _VERTEX_REASON
-            if stage == "vertex"
-            else f"GLSL declares the multiview view index in no {stage} shader"
+        codegen.refuse_lowering(
+            f"'{VIEW_INDEX}': GLSL declares the multiview view index in no {stage} shader"
         )
-        codegen.refuse_lowering(f"'{VIEW_INDEX}': {reason}")
     return refused
+
+
+def _with_host_view_count(code, webgl, guard):
+    """``code`` with the vertex stage's host-defined view count after its leading directives.
+
+    ``#extension`` lines must precede every other token, so the layout goes before the first line that is not a
+    directive or a comment, outside the conditional groups open there. ``guard`` is the vertex stage's macro in a
+    program of several stages.
+    """
+    lines = code.split("\n")
+    depth = place = 0
+    for number, line in enumerate(_COMMENT.sub(_blank_lines, code).split("\n")):
+        text = line.strip()
+        directive = _DIRECTIVE.match(line)
+        if text and not text.startswith("#"):
+            break
+        if directive:
+            keyword = directive.group(1)
+            depth += keyword.startswith("if") - (keyword == "endif")
+        if text and not depth:
+            place = number + 1
+    conditions = [] if webgl else ["!defined(GL_SPIRV) && !defined(VULKAN)"]
+    if guard:
+        conditions.append(f"defined({guard})")
+    block = list(_HOST_VIEW_COUNT)
+    if conditions:
+        block = [f"#if {' && '.join(conditions)}", *block, "#endif"]
+    return "\n".join(lines[:place] + block + lines[place:])
+
+
+def _blank_lines(comment):
+    return "\n" * comment.group().count("\n")
 
 
 def lower_view_index(codegen, ast, target_stage, code):
@@ -191,22 +234,24 @@ def lower_view_index(codegen, ast, target_stage, code):
             for stage in codegen.GLSL_STAGE_GUARD_MACROS
         }
         stages = _reading_stages(code, guards, program_stages)
-        allowed = {"fragment"} if webgl else set(_EXT_STAGES)
-        if counted:
-            allowed.add("vertex")
+        allowed = {"vertex", "fragment"} if webgl else _EXT_STAGES | {"vertex"}
         if _refuse_unread_stages(codegen, stages, allowed):
             return code
     code = _MULTIVIEW_EXTENSION_LINE.sub("", code)
-    if webgl:
-        return _with_prelude(
-            _VIEW_INDEX_WORD.sub(_OVR_VIEW_INDEX, code), (_OVR_MULTIVIEW,)
-        )
-    if stages <= {"vertex", "fragment"}:
-        if not reads:
-            return _with_prelude(code, (_NOT_SPIRV, _OVR_MULTIVIEW, "#endif"))
-        return _with_prelude(
-            _VIEW_INDEX_WORD.sub(VIEW_INDEX_MACRO, code), _FRAGMENT_PRELUDE
-        )
+    if webgl or stages <= {"vertex", "fragment"}:
+        if webgl:
+            code = _VIEW_INDEX_WORD.sub(_OVR_VIEW_INDEX, code)
+            prelude = (_OVR_MULTIVIEW,)
+        elif reads:
+            code = _VIEW_INDEX_WORD.sub(VIEW_INDEX_MACRO, code)
+            prelude = _FRAGMENT_PRELUDE
+        else:
+            prelude = (_NOT_SPIRV, _OVR_MULTIVIEW, "#endif")
+        code = _with_prelude(code, prelude)
+        if "vertex" in stages and not counted:
+            guard = guards.get("vertex") if len(program_stages) > 1 else None
+            code = _with_host_view_count(code, webgl, guard)
+        return code
     if counted:
         return _with_prelude(
             code, (_EXT_MULTIVIEW, _NOT_SPIRV, _OVR_MULTIVIEW, "#endif")

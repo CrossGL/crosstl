@@ -10,7 +10,6 @@ import re
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.buffer_length import BufferLengthUnsupportedError
 from crosstl.translator.semantics.storage_blocks import (
     SpirvArrayLengthUnsupportedError,
 )
@@ -167,12 +166,12 @@ def test_array_length_translates_like_the_module(tmp_path, target):
     assert "spirvArrayLength" not in code
 
 
-def test_array_length_is_refused_alike_for_metal(tmp_path):
+def test_array_length_reads_a_size_buffer_alike_for_metal(tmp_path):
     module, imported = _import(tmp_path, LENGTH_BLOCK)
 
-    for path in (module, imported):
-        with pytest.raises(BufferLengthUnsupportedError):
-            _translate(path, "metal")
+    code = _translate(imported, "metal")
+    assert code == _translate(module, "metal")
+    assert re.search(r"\(\w+Size\[0\] - 16u\) / 16u", code)
 
 
 HAND_WRITTEN = """shader Probe {

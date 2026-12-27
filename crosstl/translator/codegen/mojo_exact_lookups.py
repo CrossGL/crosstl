@@ -49,7 +49,16 @@ MOJO_RAY_TRACING_INTRINSICS = {
     "AcceptHitAndEndSearch": ("accept_hit_and_end_search", (0,)),
 }
 
-_IMAGE_SHAPES = ("1D", "1DArray", "2D", "2DArray", "2DMS", "2DMSArray", "3D")
+_IMAGE_SHAPES = (
+    "1DBuffer",
+    "1D",
+    "1DArray",
+    "2D",
+    "2DArray",
+    "2DMS",
+    "2DMSArray",
+    "3D",
+)
 _TEXTURE_SHAPES = _IMAGE_SHAPES + ("Cube", "CubeArray")
 # Depth-comparison textures exist for the shapes GLSL has shadow samplers for (GLSL 4.60 section 4.1.7).
 _SHADOW_TEXTURE_SHAPES = ("1D", "1DArray", "2D", "2DArray", "Cube", "CubeArray")

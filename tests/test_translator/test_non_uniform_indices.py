@@ -59,7 +59,8 @@ def test_glsl_spells_hlsl_non_uniform_indices_with_the_extension(tmp_path):
     glsl = _translate(tmp_path, HLSL_TEXTURES, "opengl", "shader.frag.hlsl")
 
     assert "NonUniformResourceIndex" not in glsl
-    assert "texture(texs[nonuniformEXT(idx)], uv)" in glsl
+    assert "cgl_nonuniform_texs(int(idx), uv)" in glsl
+    assert "texture(texs[nonuniformEXT(element)], a2)" in glsl
     assert "#extension GL_EXT_nonuniform_qualifier : require" in glsl
     if shutil.which("glslangValidator"):
         _run(["glslangValidator", "--stdin", "-S", "frag"], input=glsl)

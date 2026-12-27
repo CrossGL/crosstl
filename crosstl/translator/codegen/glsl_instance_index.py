@@ -15,6 +15,8 @@ core API can issue.
 
 from __future__ import annotations
 
+from .glsl_version_choices import compared_version
+
 __all__ = ["INSTANCE_INDEX", "desktop_glsl_version", "instance_index_expression"]
 
 INSTANCE_INDEX = "gl_InstanceIndex"
@@ -25,7 +27,7 @@ def desktop_glsl_version(codegen):
     version_line = getattr(codegen, "current_glsl_version_line", None)
     if codegen.glsl_version_is_es(version_line):
         return None
-    return codegen.glsl_version_number(version_line) or 450
+    return compared_version(codegen, codegen.glsl_version_number(version_line) or 450)
 
 
 def instance_index_expression(codegen):

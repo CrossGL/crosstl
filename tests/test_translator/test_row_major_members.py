@@ -158,6 +158,14 @@ def test_glsl_buffer_block_members_are_transposed_everywhere(tmp_path, backend):
         assert "row_major" not in code
 
 
+def test_locals_of_a_switch_case_stay_in_a_block(tmp_path):
+    source = _with_statement(
+        "switch (i) { case 0u: sb[0].b[1] = vec2(1.0); break; default: sb[0].b[2]++; }"
+    )
+    code = _flat(_translate(tmp_path, source, "metal"))
+    assert "{ float2 row_major_value_0 = float2(1.0" in code
+
+
 def test_untouched_without_row_major_members(tmp_path):
     source = STRUCT.replace("        @ row_major\n", "")
     code = _flat(_translate(tmp_path, source, "opengl"))
@@ -165,30 +173,89 @@ def test_untouched_without_row_major_members(tmp_path):
     assert "mat3x2 b;" in code
 
 
+HELPERS = """    void bump(inout mat3x2 m) { m = m * 2.0; }
+    void bumpc(inout vec2 v) { v = v * 2.0; }
+    float taken(inout vec2 v) { v = v.yx; return v.x; }
+    compute {
+"""
+
+
+def _with_statement(statement):
+    return STRUCT.replace("    compute {\n", HELPERS).replace(
+        "        S u = make(whole);\n",
+        f"        S u = make(whole);\n        {statement}\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "statement, expected",
+    [
+        (
+            "sb[0].b[1] = vec2(1.0, 2.0);",
+            "vec2 row_major_value_0 = vec2(1.0, 2.0); "
+            "sb[0].b[0][1] = row_major_value_0.x; sb[0].b[1][1] = row_major_value_0.y;",
+        ),
+        ("sb[0].b[1].y = 1.0;", "sb[0].b[1][1] = row_major_value_0;"),
+        (
+            "sb[0].b[i].yx = vec2(1.0, 2.0);",
+            "sb[0].b[1][row_major_index_0] = row_major_value_0.x; "
+            "sb[0].b[0][row_major_index_0] = row_major_value_0.y;",
+        ),
+        (
+            "sb[0].b[2] *= 3.0;",
+            "vec2 row_major_value_0 = (transpose(sb[0].b)[2] * 3.0); sb[0].b[0][2] = row_major_value_0.x;",
+        ),
+        ("sb[0].b[1]++;", "(sb[0].b[0][1]++); (sb[0].b[1][1]++);"),
+        (
+            "bump(sb[0].b);",
+            "mat3x2 row_major_value_0 = transpose(sb[0].b); bump(row_major_value_0); "
+            "sb[0].b = transpose(row_major_value_0);",
+        ),
+        (
+            "float back = taken(sb[0].b[1]);",
+            "vec2 row_major_value_0 = transpose(sb[0].b)[1]; float back = taken(row_major_value_0); "
+            "sb[0].b[0][1] = row_major_value_0.x; sb[0].b[1][1] = row_major_value_0.y;",
+        ),
+        (
+            "if (i > 2u) bumpc(sb[0].c[1][0]);",
+            "bumpc(row_major_value_0); sb[0].c[1][0][0] = row_major_value_0.x; "
+            "sb[0].c[1][1][0] = row_major_value_0.y; }",
+        ),
+        (
+            "sb[i++].b += mat3x2(1.0);",
+            "uint row_major_index_0 = (i++); "
+            "sb[row_major_index_0].b = transpose((transpose(sb[row_major_index_0].b) + mat3x2(1.0)));",
+        ),
+        (
+            "sb[i++].b[i++] = vec2(1.0);",
+            "sb[row_major_index_0].b[0][row_major_index_1] = row_major_value_0.x;",
+        ),
+    ],
+)
+def test_writes_take_one_store_for_each_component(tmp_path, statement, expected):
+    code = _flat(_translate(tmp_path, _with_statement(statement), "opengl"))
+    assert expected in code
+
+
 @pytest.mark.parametrize(
     "statement, message",
     [
-        ("sb[0].b[1] = vec2(1.0);", "an assignment of a column"),
-        ("sb[0].b[1].y = 1.0;", "an assignment of components of a column"),
-        ("sb[0].b[1]++;", "an increment or decrement of a column"),
-        ("bump(sb[0].b);", "passing to an out or inout parameter of a whole matrix"),
-        ("bumpc(sb[0].b[1]);", "passing to an out or inout parameter of a column"),
+        ("vec2 v = sb[0].b[1] = vec2(1.0);", "an assignment of a column"),
+        (
+            "for (int k = 0; k < 2; sb[0].b[k++]++) { }",
+            "an increment or decrement of a column",
+        ),
+        (
+            "float v = 1.0 + taken(sb[0].b[1]);",
+            "passing to an out or inout parameter of a column",
+        ),
         ("sb[i].b[i++][0] = 1.0;", "through indices with side effects"),
-        ("sb[i++].b += mat3x2(1.0);", "through an object with side effects"),
         ("sb[0].c = sb[1].c;", "without selecting one matrix"),
     ],
 )
 def test_refuses_uses_the_transposed_storage_cannot_keep(tmp_path, statement, message):
-    source = STRUCT.replace(
-        "    compute {\n",
-        "    void bump(inout mat3x2 m) { m = m * 2.0; }\n"
-        "    void bumpc(inout vec2 v) { v = v * 2.0; }\n    compute {\n",
-    ).replace(
-        "        S u = make(whole);\n",
-        f"        S u = make(whole);\n        {statement}\n",
-    )
     with pytest.raises(RowMajorMemberError, match=re.escape(message)):
-        _translate(tmp_path, source, "opengl")
+        _translate(tmp_path, _with_statement(statement), "opengl")
 
 
 @pytest.mark.skipif(

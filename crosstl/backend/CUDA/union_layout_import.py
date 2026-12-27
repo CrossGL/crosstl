@@ -24,7 +24,8 @@ instead when the importer cannot describe that layout:
 A struct with anonymous union members is refused too, because the importer writes those members one after another.
 
 The HIP importer writes the same contract for a HIP union, with ``hip`` as its ABI: hipcc lays a union out by the
-same C++ rules, and HIP's vector types have CUDA's sizes and alignments.
+same C++ rules, and HIP's vector types have CUDA's sizes and alignments. The OpenCL C importer writes it with
+``opencl`` as its ABI and the vector sizes of OpenCL C.
 """
 
 from __future__ import annotations
@@ -86,9 +87,10 @@ class _Union:
 class UnionLayoutContracts:
     """The unions an importer wrote, marked with their layout contract once the program is rendered."""
 
-    def __init__(self, label="CUDA", abi=SOURCE_ABI):
+    def __init__(self, label="CUDA", abi=SOURCE_ABI, rules="cuda"):
         self.label = label
         self.abi = abi
+        self.rules = rules
         self.unions = []
 
     def union(self, name, attributes, index):
@@ -112,6 +114,7 @@ class UnionLayoutContracts:
             },
             dict(aliases),
             self.label,
+            self.rules,
         )
         for record in self.unions:
             if not record.members and not record.issue:
@@ -142,6 +145,12 @@ class UnionLayoutContracts:
         if unmodelled:
             return f"{subject}: its layout attribute {unmodelled} is not modelled, so CrossGL cannot describe its storage"
         size, layouts = 0, []
+        struct = planner.structs.get(record.name)
+        placements = {
+            member[1]: member[2].alignment
+            for member in (struct.members if struct else ())
+            if len(member) > 2
+        }
         for member_type, member_name, _index, issue in record.members:
             if issue:
                 return f"{subject}: member '{member_name}' {issue}; CrossGL cannot describe its storage"
@@ -149,7 +158,8 @@ class UnionLayoutContracts:
             if layout is None:
                 return f"{subject}: member '{member_name}': {reason}, so CrossGL cannot describe its storage"
             member_size, member_alignment = layout
-            layouts.append(layout)
+            member_alignment = max(member_alignment, placements.get(member_name, 0))
+            layouts.append((member_size, member_alignment))
             size = max(size, member_size)
             alignment = max(alignment, member_alignment)
         size = -(-size // alignment) * alignment

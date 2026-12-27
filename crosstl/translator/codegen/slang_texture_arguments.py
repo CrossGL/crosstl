@@ -8,14 +8,27 @@ expression of type 'Texture2D<vector<float,4>>', got 'Sampler2D<vector<float,4>>
 
 :func:`link_texture_arguments` joins each argument of a call of a program function with the parameter it binds,
 so every name of one texture takes the same kind: separate when one of them is sampled with a separate sampler and
-none of them on its own.
+none of them on its own. A function that returns a separate texture gives one, whatever its caller does with it, and so
+do the variables that hold its result.
 """
 
 from __future__ import annotations
 
-from ..ast import FunctionCallNode, FunctionNode
+from ..ast import AssignmentNode, FunctionCallNode, FunctionNode, VariableNode
+from ..semantics.hub_types import iter_functions
 
-__all__ = ["link_texture_arguments"]
+__all__ = ["functions_returning_separate_textures", "link_texture_arguments"]
+
+
+def functions_returning_separate_textures(program):
+    """The names of the functions of ``program`` whose result CrossGL declares as a texture without a sampler."""
+    return frozenset(
+        function.name
+        for function in iter_functions(program)
+        if str(getattr(function.return_type, "name", ""))
+        .lstrip("iu")
+        .startswith("texture")
+    )
 
 
 def _callee_name(call):
@@ -27,14 +40,17 @@ def _callee_name(call):
     return getattr(callee, "name", None)
 
 
-def link_texture_arguments(nodes, root_name, is_texture_name, explicit, implicit):
+def link_texture_arguments(
+    nodes, root_name, is_texture_name, explicit, implicit, returning=frozenset()
+):
     """Return the explicit and implicit texture name sets closed over the program's calls.
 
     ``nodes`` is every node of the program, ``root_name`` names the identifier an argument expression reads, and
     ``is_texture_name`` says whether a name is declared with a texture type. Names a call joins share the kind of
-    sampling any of them sees.
+    sampling any of them sees. The functions named in ``returning`` return separate textures.
     """
     nodes = list(nodes)
+    explicit = set(explicit) | returning
     parameters = {}
     for node in nodes:
         if isinstance(node, FunctionNode):
@@ -53,7 +69,24 @@ def link_texture_arguments(nodes, root_name, is_texture_name, explicit, implicit
             name = parent[name]
         return name
 
+    def texture_name(value):
+        if isinstance(value, FunctionCallNode):
+            name = _callee_name(value)
+            return name if name in returning else None
+        name = root_name(value)
+        return name if name and is_texture_name(name) else None
+
     for node in nodes:
+        if isinstance(node, VariableNode):
+            stored = node.name, node.initial_value
+        elif isinstance(node, AssignmentNode):
+            stored = root_name(node.target), node.value
+        else:
+            stored = None, None
+        if isinstance(stored[1], FunctionCallNode):
+            source = texture_name(stored[1])
+            if source is not None and is_texture_name(stored[0]):
+                parent[find(stored[0])] = find(source)
         if not isinstance(node, FunctionCallNode):
             continue
         overloads = parameters.get(_callee_name(node))
@@ -64,13 +97,8 @@ def link_texture_arguments(nodes, root_name, is_texture_name, explicit, implicit
             if len(names) != len(arguments):
                 continue
             for argument, parameter in zip(arguments, names):
-                argument_name = root_name(argument)
-                if (
-                    argument_name
-                    and parameter
-                    and is_texture_name(argument_name)
-                    and is_texture_name(parameter)
-                ):
+                argument_name = texture_name(argument)
+                if argument_name and parameter and is_texture_name(parameter):
                     parent[find(argument_name)] = find(parameter)
 
     if not parent:

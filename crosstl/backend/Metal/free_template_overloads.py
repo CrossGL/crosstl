@@ -267,6 +267,85 @@ def _function_arguments_fit(
     return True
 
 
+def binding_references(
+    pre: Any,
+    enabled: Sequence[tuple[Any, Mapping[str, str]]],
+    call_arguments: Sequence[str],
+    argument_types: Sequence[str | None],
+    buffers: Mapping[str, Any],
+    variables: Mapping[str, str],
+) -> list[tuple[Any, Mapping[str, str]]]:
+    """The candidates whose reference parameters bind the arguments, or all of them when none does.
+
+    ``buffers`` and ``variables`` have the types of the pointers and of the other names visible at the call.
+    """
+    environment = {}
+    for argument in call_arguments:
+        match = _OBJECT_RE.fullmatch(argument.strip())
+        if match is not None:
+            name = match["name"]
+            pointer = getattr(buffers.get(name), "pointer_type", None)
+            declared = pointer or variables.get(name)
+            if declared is not None:
+                environment[name] = declared
+    argument_types = [
+        _with_address_space(argument, type_text, environment)
+        for argument, type_text in zip(call_arguments, argument_types)
+    ]
+    binding = [
+        candidate
+        for candidate in enabled
+        if all(
+            map(
+                _accepts,
+                pre._split_top_level_commas(
+                    _named_reference_text(
+                        pre._template_function_parameter_text(candidate[0]) or ""
+                    )
+                ),
+                argument_types,
+            )
+        )
+    ]
+    return binding or list(enabled)
+
+
+def _named_reference_text(parameters: str) -> str:
+    """``parameters`` without the names that follow a ``&``."""
+    return re.sub(r"&\s*[A-Za-z_]\w*(?=\s*(?:,|$))", "&", parameters)
+
+
+def _without_empty_packs(pre: Any, matches: Sequence[Any], count: int) -> list[Any]:
+    """``matches`` without those whose parameter pack takes none of ``count`` arguments, where another has no pack.
+
+    ``void f(T)`` is more specialized than ``void f(T, Args...)`` for ``f(x)`` ([temp.deduct.partial]/11).
+    """
+
+    def types(match: Any) -> tuple[str, ...]:
+        template, arguments, parameters = match
+        bindings = dict(zip(template.template_parameters, arguments))
+        return tuple(
+            pre._replace_identifiers(type_text, bindings)
+            for type_text, _name, variadic in parameters
+            if not variadic
+        )
+
+    exact = {
+        types(match)
+        for match in matches
+        if not any(variadic for _type, _name, variadic in match[2])
+    }
+    return [
+        match
+        for match in matches
+        if not (
+            any(variadic for _type, _name, variadic in match[2])
+            and len(types(match)) == count
+            and types(match) in exact
+        )
+    ]
+
+
 def select_template_matches(
     pre: Any,
     matches: Sequence[tuple[Any, list[str], list[tuple[str, str, bool]]]],
@@ -280,6 +359,7 @@ def select_template_matches(
         _with_address_space(argument, type_text, environment)
         for argument, type_text in zip(call_arguments, argument_types)
     ]
+    matches = _without_empty_packs(pre, matches, len(call_arguments))
     viable = []
     for match in matches:
         template, arguments, parameters = match

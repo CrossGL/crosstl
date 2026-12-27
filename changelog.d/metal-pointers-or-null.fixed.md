@@ -1,0 +1,1 @@
+- `wanted ? pointer : nullptr` over memory of a constant structure, which PyTorch's pooling kernels pass to a helper, translates to targets without pointers when nothing compares the pointer with null.

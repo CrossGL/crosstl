@@ -41,6 +41,7 @@ from .match_utils import (
     is_switch_lowerable_match,
 )
 from .slang_bound_uniforms import constant_buffer_structure
+from .slang_constant_references import slang_constant_value
 from .slang_switch_cases import slang_case_needs_scope
 
 
@@ -185,6 +186,8 @@ class SlangControlFlowMixin:
             if node.update
             else ""
         )
+        # A store to a buffer block ends in a semicolon of its own.
+        update = update.rstrip().removesuffix(";")
 
         result = f"for ({init}; {condition}; {update})\n{{\n"
 
@@ -278,6 +281,7 @@ class SlangControlFlowMixin:
             node.expression
         )
         expression = self.slang_precise_condition(node.expression, expression)
+        expression = slang_constant_value(self, node.expression, expression)
         result = f"switch ({expression})\n{{\n"
 
         self.indent_level += 1
@@ -394,7 +398,10 @@ class SlangControlFlowMixin:
         indent_str = self.indent_str * indent
         case_indent = self.indent_str * (indent + 1)
         body_indent = self.indent_str * (indent + 2)
-        expression = self.generate_expression(getattr(node, "expression", None))
+        operand = getattr(node, "expression", None)
+        expression = slang_constant_value(
+            self, operand, self.generate_expression(operand)
+        )
         lines = [
             f"{indent_str}switch ({expression})",
             f"{indent_str}{{",

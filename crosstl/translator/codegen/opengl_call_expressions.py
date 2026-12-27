@@ -10,6 +10,7 @@ from .generic_function_utils import (
     reject_unresolved_generic_member_call,
 )
 from .glsl_double_literals import double_conversion_constant
+from .glsl_es_extensions import es_derivative_name
 from .glsl_expression_type_cache import glsl_expression_type_scope
 from .glsl_generic_vectors import (
     glsl_generic_vector_constructor_name,
@@ -54,6 +55,9 @@ class OpenGLCallExpressionMixin(OpenGLBuiltinCallFormMixin, OpenGLCallResolution
             )
             if storage_binding is not None:
                 return self.structured_buffer_length_expression(func_expr.object)
+            array = getattr(func_expr.object, "name", None)
+            if array in self.unbounded_resource_arrays.buffers:
+                return f"{self.generate_expression(func_expr.object)}.length()"
 
         func_name = None
         if hasattr(func_expr, "name") and isinstance(func_expr.name, str):
@@ -91,6 +95,8 @@ class OpenGLCallExpressionMixin(OpenGLBuiltinCallFormMixin, OpenGLCallResolution
             and func_name in self.function_map
         ):
             func_name = self.function_map[func_name]
+        if original_func_name not in self.function_return_types:
+            func_name = es_derivative_name(self, func_name)
         array_constructor = array_constructor_shape(expr)
         if (
             array_constructor is not None

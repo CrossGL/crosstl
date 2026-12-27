@@ -234,7 +234,9 @@ def std140_matrix_type_entries():
 
 
 STD430_SCALAR_TYPE_ALIASES = {
+    "i8": "int8_t",
     "int8": "int8_t",
+    "i16": "int16_t",
     "int16": "int16_t",
     "short": "int16_t",
     "int32_t": "int",
@@ -244,7 +246,9 @@ STD430_SCALAR_TYPE_ALIASES = {
     "long": "int",
     "signed long": "int",
     "ptrdiff_t": "int",
+    "u8": "uint8_t",
     "uint8": "uint8_t",
+    "u16": "uint16_t",
     "uint16": "uint16_t",
     "ushort": "uint16_t",
     "float16": "float16_t",
@@ -256,6 +260,13 @@ STD430_SCALAR_TYPE_ALIASES = {
     "ulong": "uint",
     "unsigned long": "uint",
     "size_t": "uint",
+    # The vectors of narrow integers as SPIR-V input spells them, ``vec2<i16>``.
+    **{
+        f"vec{lanes}<{kind}{bits}>": f"{kind}{bits}vec{lanes}"
+        for lanes in (2, 3, 4)
+        for kind in "iu"
+        for bits in (8, 16)
+    },
 }
 
 

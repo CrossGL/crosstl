@@ -65,6 +65,8 @@ COMMON_FUNCTION_NAMES = frozenset(
         "asint",
         "asuint",
         "asfloat",
+        "doubleBitsToLong",
+        "longBitsToDouble",
         "bitCount",
         "bitfieldReverse",
     }
@@ -76,6 +78,8 @@ _BITCASTS = {
     "floatBitsToUint": ({"f32"}, "u32"),
     "intBitsToFloat": ({"i32"}, "f32"),
     "uintBitsToFloat": ({"u32"}, "f32"),
+    "doubleBitsToLong": ({"f64"}, "i64"),
+    "longBitsToDouble": ({"i64"}, "f64"),
     "asint": ({"f32", "i32", "u32"}, "i32"),
     "asuint": ({"f32", "i32", "u32"}, "u32"),
     "asfloat": ({"f32", "i32", "u32"}, "f32"),
@@ -89,6 +93,10 @@ def _glam(scalar, size):
 def _bitcast_scalar(value, source, result):
     if source == result:
         return value
+    if source == "f64":
+        return f"(f64::to_bits({value}) as i64)"
+    if result == "f64":
+        return f"f64::from_bits({value} as u64)"
     if source == "f32":
         # A float literal, or arithmetic on literals, has no type yet that could name the method.
         untyped = _LITERAL_ARITHMETIC.fullmatch(value) is not None
@@ -159,7 +167,20 @@ def _boolean_mix(shapes, values):
         return None
     if a_shape[1] == 0:
         return f"(if {a} {{ {y} }} else {{ {x} }})"
-    return f"{_glam(x_shape[0], x_shape[1])}::select({a}, {y}, {x})"
+    return vector_select(*x_shape, a, y, x)
+
+
+def vector_select(scalar, size, mask, chosen, other):
+    """The expression that takes each component of ``chosen`` where ``mask`` has a true one, else of ``other``."""
+    vector = _glam(scalar, size)
+    if vector != "Vec4":
+        return f"{vector}::select({mask}, {chosen}, {other})"
+    # glam's ``Vec4::select`` takes a ``BVec4A``, which only the comparisons of ``Vec4`` give. Both masks have ``test``.
+    lanes = ", ".join(
+        f"if __m.test({lane}) {{ __y.{name} }} else {{ __n.{name} }}"
+        for lane, name in enumerate("xyzw")
+    )
+    return f"{{ let __m = {mask}; let __y = {chosen}; let __n = {other}; {vector}::new({lanes}) }}"
 
 
 def _bit_function(name, value, scalar, size):

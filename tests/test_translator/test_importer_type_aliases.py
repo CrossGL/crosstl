@@ -13,7 +13,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.backend.import_refusals import DirectXImportRefused
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 
@@ -137,15 +136,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     Parser(Lexer(code).tokens).parse()
 
 
-def test_hlsl_long_vector_alias_is_refused_not_narrowed(tmp_path):
+def test_hlsl_long_vector_alias_is_not_narrowed(tmp_path):
     # vector<half, 16> used to become vec4, which the alias would now carry into every use.
-    with pytest.raises(
-        DirectXImportRefused, match=r"vector<half, 16> has 16 components"
-    ):
-        _translate(
-            tmp_path,
-            "long.hlsl",
-            """\
+    code = _translate(
+        tmp_path,
+        "long.hlsl",
+        """\
 RWStructuredBuffer<float> outp : register(u0);
 
 [numthreads(1, 1, 1)]
@@ -155,9 +151,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     outp[id.x] = lanes[15];
 }
 """,
-            # half is binary16 only under DXC's -enable-16bit-types.
-            source_options={"enable_16bit_types": True},
-        )
+        # half is binary16 only under DXC's -enable-16bit-types.
+        source_options={"enable_16bit_types": True},
+    )
+    assert "typedef CoopVec<float16,16> half16;" in code
+    assert "outp[id.x] = lanes[15];" in code
 
 
 def test_slang_block_scope_aliases_are_statements(tmp_path):

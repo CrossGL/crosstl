@@ -27,10 +27,14 @@ instructions. :func:`lower_rust_ray_stages` therefore rewrites each ray stage en
   ``callable_data`` or ``hit_attribute`` parameter, and its declaration an assignment of its initializer, if any.
   DXR copies such a local in and out of the call; SPIR-V passes the variable itself, which every read and write of
   the local then is;
+- a module-scope variable of GLSL's form (``Payload payload @location(0) @rayPayloadEXT;`` and the other
+  GL_EXT_ray_tracing storage qualifiers) becomes the record of its storage class, and the location that ``TraceRay``
+  or ``CallShader`` names becomes the variable declared there (:func:`_module_variables`);
 - a ``shaderRecordEXT`` buffer block becomes a ``#[spirv(shader_record_buffer)]`` entry parameter
   (:func:`_shader_record_records`).
 
-:func:`generate_rust_ray_call` writes the calls: ``TraceRay`` reads the ``RayDesc`` fields in its operand order,
+:func:`generate_rust_ray_call` writes the calls: ``TraceRay`` reads the ``RayDesc`` fields in its operand order, or
+takes GLSL's separate origin, minimum, direction and maximum,
 ``CallShader`` takes the shader index as ``execute_callable``'s constant generic parameter, ``ReportHit`` and
 ``reportIntersectionEXT`` report the stage's hit attribute variable, and ``IgnoreHit``/``ignoreIntersectionEXT`` and
 ``AcceptHitAndEndSearch``/``terminateRayEXT`` end the any-hit invocation.
@@ -62,6 +66,7 @@ from ..semantics.shader_records import (
     is_shader_record_buffer,
     shader_record_memory_layout,
 )
+from ..semantics.stage_varyings import explicit_location, literal_int
 from .rust_gpu_geometry import STAGE_OUTPUT_KIND
 from .rust_gpu_interface import BUILTIN_INPUT_KIND, workgroup_type_name
 from .rust_gpu_layouts import STD140, STD430, layout_mismatch
@@ -119,6 +124,16 @@ _HANDED_VALUES = {
         frozenset({"ray_intersection"}),
     ),
 }
+# GL_EXT_ray_tracing storage qualifier of a module-scope variable -> its rust-gpu storage class.
+_VARIABLE_CLASSES = {
+    "raypayloadext": "ray_payload",
+    "raypayloadinext": "incoming_ray_payload",
+    "hitattributeext": "hit_attribute",
+    "callabledataext": "callable_data",
+    "callabledatainext": "incoming_callable_data",
+}
+# GLSL's traceRayEXT has the ray as four operands, and the payload's location last.
+_GLSL_TRACE_ARGUMENTS = 11
 _REPORT_CALLS = frozenset({"ReportHit", "reportIntersectionEXT"})
 _IGNORE_CALLS = frozenset({"IgnoreHit", "ignoreIntersectionEXT"})
 _TERMINATE_CALLS = frozenset({"AcceptHitAndEndSearch", "terminateRayEXT"})
@@ -281,8 +296,9 @@ def _record(node, type_name, attribute):
 class _StagePlan:
     """The entry-parameter records of one ray stage entry, keyed by name."""
 
-    def __init__(self, generator, func, stage):
+    def __init__(self, generator, func, stage, variables=None):
         self.generator = generator
+        self.variables = variables or {}
         self.func = func
         self.stage = stage
         self.records = {}
@@ -391,6 +407,21 @@ class _StagePlan:
                 found.append(node)
         return found
 
+    def variable_at(self, call, accepted, location):
+        """The module-scope variable that ``call`` names by ``location``, or ``None`` after a refusal."""
+        found = [
+            name
+            for name, record in self.variables.items()
+            if record["attribute"] in accepted
+            and (explicit_location(record["node"]) or 0) == location
+        ]
+        if len(found) != 1:
+            self.refuse(
+                f"'{call}' names location {location}, which {len(found)} variables of its kind have"
+            )
+            return None
+        return IdentifierNode(found[0])
+
     def plan_handed_values(self):
         promoted = {}
         for node in _walk(self.func):
@@ -409,11 +440,22 @@ class _StagePlan:
                     f"'{name}' takes {index + 1} arguments, got {len(arguments)}"
                 )
                 continue
+            if name == "TraceRay" and len(arguments) == _GLSL_TRACE_ARGUMENTS:
+                index = _GLSL_TRACE_ARGUMENTS - 1
             value = arguments[index]
+            location = literal_int(value)
+            if location is not None:
+                value = self.variable_at(name, accepted, location)
+                if value is None:
+                    continue
+                arguments[index] = value
+                node.arguments = arguments
+                if hasattr(node, "args"):
+                    node.args = arguments
             if not isinstance(value, IdentifierNode):
                 self.refuse(f"'{name}' hands on a value that is not a variable")
                 continue
-            record = self.records.get(value.name)
+            record = self.records.get(value.name) or self.variables.get(value.name)
             if record is not None:
                 if record["attribute"] not in accepted:
                     self.refuse(
@@ -559,6 +601,7 @@ def lower_rust_ray_stages(generator, ast) -> None:
                 f"stage: {stage} entry point '{func.name}' is a stage-qualified function; rust-gpu output writes "
                 "ray tracing entry points from stage blocks"
             )
+    variables = _module_variables(generator, ast)
     records = {}
     builtins = {}
     used = set(getattr(generator, "rust_referenced_names", ()) or ())
@@ -567,7 +610,7 @@ def lower_rust_ray_stages(generator, ast) -> None:
         func = getattr(stage, "entry_point", None)
         if name not in RAY_STAGES or func is None:
             continue
-        plan = _StagePlan(generator, func, name)
+        plan = _StagePlan(generator, func, name, variables)
         plan.plan_parameters()
         promoted = plan.plan_handed_values()
         plan.refuse_ray_state()
@@ -606,8 +649,32 @@ def lower_rust_ray_stages(generator, ast) -> None:
             )
         generator.rust_ray_modes[id(func)] = RAY_STAGES[name]
     generator.rust_stage_values.update(builtins)
+    generator.rust_stage_values.update(variables)
     generator.rust_stage_values.update(records)
     generator.rust_stage_values.update(_shader_record_records(generator, ast))
+
+
+def _module_variables(generator, ast):
+    """The entry-parameter records of the module-scope payloads, hit attributes and callable data of ``ast``."""
+    declarations = list(getattr(ast, "global_variables", None) or [])
+    for stage in (getattr(ast, "stages", None) or {}).values():
+        declarations += list(getattr(stage, "local_variables", None) or [])
+    records = {}
+    for node in declarations:
+        if not isinstance(node, VariableNode):
+            continue
+        classes = [
+            _VARIABLE_CLASSES[name]
+            for attribute in getattr(node, "attributes", None) or []
+            if (name := str(getattr(attribute, "name", attribute)).lower())
+            in _VARIABLE_CLASSES
+        ]
+        if classes:
+            type_name = generator.type_name_string(
+                generator.rust_variable_source_type(node)
+            )
+            records[node.name] = _record(node, type_name, classes[0])
+    return records
 
 
 def _shader_record_records(generator, ast):
@@ -681,25 +748,29 @@ def _expect_stage(generator, call, stages):
 
 
 def _trace_ray(generator, arguments):
-    if len(arguments) != 8 or not _expect_stage(generator, "TraceRay", _TRACING_STAGES):
+    if len(arguments) not in (8, _GLSL_TRACE_ARGUMENTS) or not _expect_stage(
+        generator, "TraceRay", _TRACING_STAGES
+    ):
         return generator.refuse_lowering(
             f"ray tracing: 'TraceRay' with {len(arguments)} arguments has no rust-gpu lowering",
             "()",
         )
-    acceleration, flags, mask, offset, stride, miss, ray, payload = arguments
-    ray_type = generator.type_name_string(generator.expression_result_type(ray))
-    if ray_type != "RayDesc" or not isinstance(ray, IdentifierNode):
-        return generator.refuse_lowering(
-            "ray tracing: 'TraceRay' takes a RayDesc variable", "()"
-        )
+    acceleration, flags, mask, offset, stride, miss, *rays, payload = arguments
+    if len(rays) == 1:
+        ray_type = generator.type_name_string(generator.expression_result_type(rays[0]))
+        if ray_type != "RayDesc" or not isinstance(rays[0], IdentifierNode):
+            return generator.refuse_lowering(
+                "ray tracing: 'TraceRay' takes a RayDesc variable", "()"
+            )
+        rays = [MemberAccessNode(rays[0], field) for field in _RAY_DESC_FIELDS]
     flags_text = generator.generate_expression_with_type(flags, "uint")
     integers = [
         f"({generator.generate_expression_with_type(value, 'uint')}) as i32"
         for value in (mask, offset, stride, miss)
     ]
     ray_values = [
-        generator.generate_expression(MemberAccessNode(ray, field))
-        for field in _RAY_DESC_FIELDS
+        generator.generate_expression_with_type(value, type_name)
+        for value, type_name in zip(rays, ("vec3", "float", "vec3", "float"))
     ]
     operands = [
         f"spirv_std::ray_tracing::RayFlags::from_bits_retain({flags_text})",

@@ -716,12 +716,13 @@ HELPERS["__cgl_nan0_ftou"] = HELPERS["__cgl_sat_ftou"]
 # x0 - trunc(x0) is exact for every finite binary32 value, and trunc(x0) + sign(x0) is exact wherever the fraction
 # reaches one half (the magnitude is then below 2^23). A zero, NaN or infinite operand keeps trunc(x0), which is the
 # operand itself, so the sign of a zero survives and sign(x0) is only used for nonzero finite values.
+_ROUND_AWAY = "abs(x0 - trunc(x0)) >= 0.5 ? trunc(x0) + sign(x0) : trunc(x0)"
 HELPERS["__cgl_round_away"] = Helper(
-    "cgl_rule_round_away",
-    "float",
-    "abs(x0 - trunc(x0)) >= 0.5 ? trunc(x0) + sign(x0) : trunc(x0)",
-    ("float",),
-    "float",
+    "cgl_rule_round_away", "float", _ROUND_AWAY, ("float",), "float"
+)
+# The same holds for binary64 below 2^52. lower.py calls it for a target whose functions take ``double``.
+HELPERS["__cgl_round_away_double"] = Helper(
+    "cgl_rule_round_away_double", "double", _ROUND_AWAY, ("double",), "double"
 )
 for _intrinsic, (_function, _) in LIBM_INTRINSICS.items():
     HELPERS[_intrinsic] = Helper(

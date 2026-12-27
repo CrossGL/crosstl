@@ -23,7 +23,7 @@ from typing import Any
 __all__ = ["StructMemberTypes"]
 
 _MEMBER_OF_TEMPLATE_ID_RE = re.compile(
-    r"(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*(?P<owner>[A-Za-z_]\w*)\s*<(?P<arguments>[^<>()]*)>"
+    r"(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*(?P<owner>[A-Za-z_]\w*)\s*<(?P<arguments>[^<>()]*(?:<[^<>()]*>[^<>()]*)*)>"
     r"\s*::\s*(?P<member>[A-Za-z_]\w*)"
 )
 
@@ -41,6 +41,10 @@ class StructMemberTypes:
         if self._primaries is not None:
             return self._primaries
         preprocessor = self._preprocessor
+        # `template <> struct Wide<complex<half>>` specializes `Wide` for the `half2` its argument names.
+        from .alias_template_types import expand_plain_alias_templates
+
+        self._code = expand_plain_alias_templates(preprocessor, self._code)
         declared: dict[str, list[Any]] = {}
         for template in preprocessor._find_template_structs(self._code):
             if not template.is_forward_declaration:
@@ -110,13 +114,15 @@ class StructMemberTypes:
         """
 
         preprocessor = self._preprocessor
-        key = preprocessor._template_specialization_key(owner, arguments)
+        key = preprocessor._struct_specialization_comparison_key(owner, arguments)
         concrete = [
             name
             for name, (
                 template,
                 bound,
             ) in preprocessor._materialized_struct_specializations.items()
-            if template == key[0] and tuple(bound) == tuple(key[1])
+            if template == owner
+            and preprocessor._struct_specialization_comparison_key(template, bound)
+            == key
         ]
         return f"typename {concrete[0]}::{member}" if len(concrete) == 1 else None

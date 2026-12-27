@@ -7,14 +7,21 @@ writes ``InterlockedAdd(target, value, original)``, which stores that value in
 an ``original`` output. A statement keeps the call; any other use declares an
 ``original`` temporary in the enclosing statement's prelude and reads it.
 
-Only ``int`` and ``uint`` scalars, and elements of arrays of them, have Slang
+Only ``int``, ``uint`` and ``float`` scalars, wherever arrays and structures hold them, have Slang
 ``Interlocked*`` operations; atomics on other workgroup values are refused.
 """
 
 from __future__ import annotations
 
-from ..ast import ArrayAccessNode, ArrayNode, IdentifierNode, VariableNode
+from ..ast import (
+    ArrayAccessNode,
+    ArrayNode,
+    IdentifierNode,
+    MemberAccessNode,
+    VariableNode,
+)
 from .ast_walk import walk_ast_values
+from .slang_structured_atomics import FLOAT_ATOMICS, INTEGER_ATOMICS, inner_place
 
 __all__ = ["SlangWorkgroupAtomics", "workgroup_variable_names"]
 
@@ -37,9 +44,9 @@ def workgroup_variable_names(ast):
 
 
 def _workgroup_root(target):
-    """The variable an atomic target names, through any array subscripts."""
-    while isinstance(target, ArrayAccessNode):
-        target = getattr(target, "array", getattr(target, "array_expr", None))
+    """The variable an atomic target names, through any array subscripts and members."""
+    while isinstance(target, (ArrayAccessNode, MemberAccessNode)):
+        target = inner_place(target)
     if isinstance(target, (IdentifierNode, VariableNode)) and isinstance(
         target.name, str
     ):
@@ -61,6 +68,12 @@ class SlangWorkgroupAtomics:
 
     def element_type(self, target):
         """The declared element type of the workgroup variable ``target`` reaches."""
+        node = target
+        while isinstance(node, ArrayAccessNode):
+            node = inner_place(node)
+        if isinstance(node, MemberAccessNode):
+            found = self.codegen.expression_result_type(target)
+            return self.codegen.convert_type(found) if found else None
         declared = self.codegen.get_expression_type(target)
         if not isinstance(declared, str):
             return None
@@ -69,7 +82,7 @@ class SlangWorkgroupAtomics:
         node = target
         while isinstance(node, ArrayAccessNode):
             depth += 1
-            node = getattr(node, "array", getattr(node, "array_expr", None))
+            node = inner_place(node)
         dimensions = declared.count("[")
         if dimensions and depth != dimensions:
             return None
@@ -90,10 +103,12 @@ class SlangWorkgroupAtomics:
                 f"takes a target and {value_count} value(s), not {len(args) - 1}",
             )
         element_type = self.element_type(args[0])
-        if element_type not in {"int", "uint"}:
+        if element_type not in INTEGER_ATOMICS and not (
+            element_type == "float" and func_name in FLOAT_ATOMICS
+        ):
             return self.refuse(
                 func_name,
-                f"needs an int or uint target, not '{element_type or 'an aggregate'}'",
+                f"needs a 32- or 64-bit integer target, not '{element_type or 'an aggregate'}'",
             )
         codegen = self.codegen
         target = codegen.generate_expression(args[0])

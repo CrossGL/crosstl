@@ -303,6 +303,8 @@ class CudaSemanticMixin:
             "SV_SAMPLEINDEX": ("sample_index", "uint", {"fragment"}),
             "gl_workgroupid": ("workgroup_id", "uint3", {"compute"}),
             "gl_localinvocationid": ("local_invocation_id", "uint3", {"compute"}),
+            "gl_workgroupsize": ("workgroup_size", "uint3", {"compute"}),
+            "gl_numworkgroups": ("num_workgroups", "uint3", {"compute"}),
             "gl_globalinvocationid": ("global_invocation_id", "uint3", {"compute"}),
             "gl_localinvocationindex": ("local_invocation_index", "uint", {"compute"}),
             "SV_GROUPID": ("workgroup_id", "uint3", {"compute"}),
@@ -339,7 +341,9 @@ class CudaSemanticMixin:
             "global_invocation_id",
             "local_invocation_id",
             "local_invocation_index",
+            "num_workgroups",
             "workgroup_id",
+            "workgroup_size",
         }:
             return role
         return None

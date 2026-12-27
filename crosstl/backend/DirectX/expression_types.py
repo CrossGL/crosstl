@@ -21,7 +21,8 @@ from ..common_ast import (
     UnaryOpNode,
     VectorConstructorNode,
 )
-from .DirectxAst import IntegerLiteral
+from .buffer_pointers import is_buffer_pointer, pointed_type
+from .DirectxAst import FloatLiteral, IntegerLiteral
 from .function_templates import split_templated_name
 
 __all__ = [
@@ -113,6 +114,12 @@ _ELEMENT_METHODS = frozenset(
 )
 
 
+def raw_buffer_load_type(name):
+    """The type that ``vk::RawBufferLoad<T>`` reads, ``uint`` without ``T``; ``None`` for another function."""
+    match = re.fullmatch(r"vk::RawBufferLoad(?:\s*<\s*(.+?)\s*>)?", str(name))
+    return match and (match[1] or "uint")
+
+
 def numeric_shape(type_name):
     """``("float", (3,))`` for ``float3`` or ``vector<float, 3>``, ``None`` for a type that is not numeric."""
     text = str(type_name or "").strip()
@@ -162,7 +169,7 @@ class ExpressionTypes:
         """The ``(type, dimensions)`` of ``node`` in ``env``, a mapping of names to such pairs, else ``None``."""
         if isinstance(node, bool):
             return "bool", ()
-        if isinstance(node, IntegerLiteral):
+        if isinstance(node, (FloatLiteral, IntegerLiteral)):
             return node.source_type, ()
         if isinstance(node, int):
             return "int", ()
@@ -294,6 +301,8 @@ class ExpressionTypes:
         found = self.program.function_result(name, arguments)
         if found is not None:
             return found
+        if raw_buffer_load_type(name) is not None:
+            return self._named(raw_buffer_load_type(name))
         if name in {"any", "all", "WaveIsFirstLane", "WaveActiveAnyTrue"}:
             return "bool", ()
         if name in {"sizeof", "WaveGetLaneIndex", "WaveGetLaneCount"}:
@@ -363,6 +372,8 @@ class ExpressionTypes:
         owner = self.value(callee.object, env)
         if owner is None:
             return None
+        if callee.member == "Get" and is_buffer_pointer(owner):
+            return self._named(pointed_type(owner))
         found = self.program.method_result(owner, callee.member, arguments)
         if found is not None:
             return found

@@ -120,11 +120,11 @@ REFUSAL_SHADER = """shader Probe {
 @pytest.mark.parametrize(
     "statement",
     [
-        "iout[0] = findLSB(bitfieldReverse(x));",
-        "iout[0] = bitCount(bitfieldReverse(x)) - 1;",
+        "iout[0] = findLSB(packUnorm2x16(vec2(0.5)));",
+        "iout[0] = bitCount(packUnorm2x16(vec2(0.5))) - 1;",
         # A shift has the type of its left operand, so it is unknown only when
         # that operand's type is (#3720).
-        "iout[0] = findLSB(bitfieldReverse(x) >> 1u);",
+        "iout[0] = findLSB(packUnorm2x16(vec2(0.5)) >> 1u);",
     ],
     ids=["builtin-result", "bitcount", "shift"],
 )
@@ -148,8 +148,12 @@ def test_bit_count_and_scan_refuse_an_argument_of_unknown_type(tmp_path, stateme
             "iout[0] = findLSB(uvec2(x, x) >> 1u).x;",
             "iout[0] = vec2<i32>(firstTrailingBit((vec2<u32>(x, x) >> vec2<u32>(1u)))).x;",
         ),
+        (
+            "iout[0] = findLSB(bitfieldReverse(x) >> 1u);",
+            "iout[0] = i32(firstTrailingBit((reverseBits(x) >> 1u)));",
+        ),
     ],
-    ids=["findmsb-condition", "findmsb-left-shift", "findlsb-vector"],
+    ids=["findmsb-condition", "findmsb-left-shift", "findlsb-vector", "reversed"],
 )
 def test_bit_scan_of_a_shift_of_known_type_is_converted_to_int(
     tmp_path, statement, expected

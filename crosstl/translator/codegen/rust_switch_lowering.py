@@ -18,11 +18,23 @@ from __future__ import annotations
 from ..ast import BreakNode, LiteralNode, UnaryOpNode
 from .wgsl_switch_clauses import wgsl_switch_clauses
 
+_INTEGERS = frozenset(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))
+
 
 def _is_literal_selector(value) -> bool:
     if isinstance(value, UnaryOpNode) and getattr(value, "operator", None) == "-":
         value = value.operand
     return isinstance(value, LiteralNode)
+
+
+def _integer_selector(value):
+    """The value of an integer literal selector, else None."""
+    negative = isinstance(value, UnaryOpNode) and value.operator == "-"
+    value = value.operand if negative else value
+    value = value.value if isinstance(value, LiteralNode) else None
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return -value if negative else value
 
 
 class RustSwitchLoweringMixin:
@@ -63,6 +75,21 @@ class RustSwitchLoweringMixin:
         labels[-1]["used"] = True
         return f" {labels[-1]['label']}"
 
+    def switch_selector(self, selector, subject_type):
+        """A label as a value of the subject's type, which C converts it to and Rust requires it to have."""
+        value = _integer_selector(selector)
+        if value is None or subject_type not in ("i32", "u32", "i64", "u64"):
+            label = self.generate_expression(selector)
+            enum = str(self.expression_result_type(selector))
+            if subject_type in _INTEGERS and enum in self.enum_nodes_by_name:
+                return f"({label} as {subject_type})"
+            return label
+        bits = int(subject_type[1:])
+        value %= 2**bits
+        if subject_type[0] == "i" and value >= 2 ** (bits - 1):
+            value -= 2**bits
+        return str(value)
+
     def generate_switch(self, node, indent):
         indent_str = "    " * indent
         inner = indent + 1
@@ -78,6 +105,9 @@ class RustSwitchLoweringMixin:
         self.switch_contexts.append({"loop_depth": self.loop_depth, "label": label})
         try:
             subject = self.generate_expression(getattr(node, "expression", ""))
+            subject_type = self.normalize_scalar_type(
+                self.expression_result_type(getattr(node, "expression", None))
+            )
             code = f"{indent_str}{label}: {{\n"
             if use_match:
                 code += f"{inner_str}match {subject} {{\n"
@@ -90,7 +120,8 @@ class RustSwitchLoweringMixin:
                         pattern = "_"
                     else:
                         pattern = " | ".join(
-                            self.generate_expression(s) for s in clause.selectors
+                            self.switch_selector(s, subject_type)
+                            for s in clause.selectors
                         )
                     code += f"{arm_str}{pattern} => {{\n"
                     code += self.generate_switch_clause_body(
@@ -106,7 +137,7 @@ class RustSwitchLoweringMixin:
                 keyword = f"{inner_str}if"
                 for clause in branches:
                     condition = " || ".join(
-                        f"{value} == {self.generate_expression(s)}"
+                        f"{value} == {self.switch_selector(s, subject_type)}"
                         for s in clause.selectors
                     )
                     code += f"{keyword} {condition} {{\n"

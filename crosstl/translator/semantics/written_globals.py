@@ -16,7 +16,7 @@ from .stage_varyings import stages
 from .structured_layouts import HLSL_TARGETS
 from .written_stage_inputs import _declared_names, _written_names
 
-__all__ = ["declare_written_globals", "is_plain_value"]
+__all__ = ["declare_written_globals", "is_plain_value", "written_global_names"]
 
 _VALUE_TYPES = (A.PrimitiveType, A.VectorType, A.MatrixType)
 
@@ -75,6 +75,12 @@ def declare_written_globals(program, target) -> None:
     }
     if not variables:
         return
+    for name in written_global_names(program) & set(variables):
+        variables[name].qualifiers = ["static"]
+
+
+def written_global_names(program) -> set[str]:
+    """Names that a function of ``program`` writes and does not declare itself."""
     written = set()
     for function, visible in _functions(program):
         by_name = {}
@@ -83,5 +89,4 @@ def declare_written_globals(program, target) -> None:
         body = getattr(function, "body", None)
         if body is not None:
             written |= _written_names(body, by_name) - _declared_names(function)
-    for name in written & set(variables):
-        variables[name].qualifiers = ["static"]
+    return written

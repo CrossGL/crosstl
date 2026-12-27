@@ -7,7 +7,8 @@ So the generator never indexes a glam vector or a matrix's columns:
 
 - a constant index names the component or column, ``v.y`` or ``m.z_axis``, which is a place, so stores work too;
 - a vector read through a dynamic index is spirv-std's ``vector_extract_dynamic`` (``OpVectorExtractDynamic``), a
-  bool vector's is glam's ``BVecN::test`` and a matrix column's is ``Mat::col``; all three are values;
+  bool vector's is glam's ``BVecN::test``, a matrix column's is ``Mat::col`` and a vector's that glam lacks is the
+  ``component`` its definition has (:mod:`.rust_vector_types`); all are values;
 - a store, compound assignment or increment through a dynamic index is a ``match`` on the index with one arm per
   component, each writing through the constant-index place. An index past the last component writes nothing: the
   write is undefined behaviour in CrossGL's source languages (GLSL 4.60 section 5.5, HLSL and MSL alike).
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 from ..ast import ArrayAccessNode, LiteralNode, MemberAccessNode
 from .rust_gpu_spelling import GLAM_AXES
+from .rust_vector_types import EXTRA_VECTOR_PREFIXES
 
 VECTOR_COMPONENTS = ("x", "y", "z", "w")
 
@@ -100,6 +102,9 @@ class RustVectorElementMixin:
             return f"{array}.col({dynamic})"
         if kind == "bool":
             return f"{array}.test({dynamic})"
+        info = self.vector_type_info(self.expression_result_type(array_expr))
+        if info["component_type"] in EXTRA_VECTOR_PREFIXES:
+            return f"{array}.component({dynamic})"
         return (
             f"unsafe {{ spirv_std::arch::vector_extract_dynamic({array}, {dynamic}) }}"
         )

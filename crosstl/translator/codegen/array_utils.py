@@ -112,6 +112,7 @@ def format_c_style_array_declaration(type_name: str, variable_name: str) -> str:
 
     Converts "float[4]", "vec3[]", or "float[3][4]" into
     "float name[4]", "vec3 name[]", or "float name[3][4]".
+    A reference to an array, "float[4]&", becomes "float (&name)[4]".
     Non-array type strings are returned as "type name".
     """
     if not type_name or "[" not in type_name:
@@ -121,7 +122,9 @@ def format_c_style_array_declaration(type_name: str, variable_name: str) -> str:
     if open_bracket < 0:
         return f"{type_name} {variable_name}"
     base_type = type_name[:open_bracket]
-    array_suffix = type_name[open_bracket:]
+    array_suffix = type_name[open_bracket:].rstrip()
+    if array_suffix.endswith("]&"):
+        return f"{base_type} (&{variable_name}){array_suffix[:-1]}"
     return f"{base_type} {variable_name}{array_suffix}"
 
 
@@ -206,6 +209,16 @@ def get_array_size_from_node(node) -> Optional[int]:
         return int(node.size)
     except (ValueError, TypeError):
         return None
+
+
+def _evaluate_unsigned_operation(operator, left: int, right: int) -> Optional[int]:
+    """``left`` operator ``right`` of ``uint`` operands, such as ``uint(1024) / 32``, or ``None`` where one wraps."""
+    if left < 0 or right < 0 or operator not in {"+", "-", "*", "/", "%"}:
+        return None
+    value = evaluate_literal_int_expression(f"{left} {operator} {right}")
+    if value is None or not 0 <= value <= 0xFFFFFFFF:
+        return None
+    return _UnsignedLiteralInt(value)
 
 
 def evaluate_literal_int_expression(
@@ -309,7 +322,7 @@ def evaluate_literal_int_expression(
         if isinstance(left, _UnsignedLiteralInt) or isinstance(
             right, _UnsignedLiteralInt
         ):
-            return None
+            return _evaluate_unsigned_operation(operator, int(left), int(right))
         if operator == "+":
             return left + right
         if operator == "-":
@@ -580,8 +593,8 @@ def _coerce_literal_int(type_name, value) -> Optional[int]:
     if _is_signed_integer_scalar_type(type_name):
         return None if isinstance(value, _UnsignedLiteralInt) else value
     if _is_unsigned_integer_scalar_type(type_name):
-        # Preserve unsigned provenance for direct fixed extents. Arithmetic and
-        # comparisons reject this marker until the evaluator carries bit width.
+        # Preserve unsigned provenance for direct fixed extents. Arithmetic
+        # has a value only where no unsigned type wraps.
         return _UnsignedLiteralInt(value) if value >= 0 else None
     return None
 

@@ -14,6 +14,21 @@ QUERY_LOD_ARRAY_COORDINATE_WIDTHS = {
     "Texture2DArray": 2,
     "TextureCubeArray": 3,
 }
+# The place of the texel offset among the arguments of a sampling method.
+_SAMPLE_OFFSET_INDEX = {
+    "Sample": 2,
+    "SampleLevel": 3,
+    "SampleBias": 3,
+    "SampleGrad": 4,
+    "SampleCmp": 3,
+    "SampleCmpLevel": 4,
+    "SampleCmpLevelZero": 3,
+    "SampleCmpBias": 4,
+    "SampleCmpGrad": 5,
+    **{f"Gather{channel}": 2 for channel in ("", "Red", "Green", "Blue", "Alpha")},
+    **{f"GatherCmp{channel}": 3 for channel in ("", "Red", "Green", "Blue", "Alpha")},
+}
+_ZERO_OFFSET = re.compile(r"(ivec2\()*0(, 0)?\)*")
 
 
 class ResourceMethodMixin:
@@ -50,6 +65,8 @@ class ResourceMethodMixin:
         )
         if texture_descriptor:
             descriptor = dict(texture_descriptor)
+            if member in _SAMPLE_OFFSET_INDEX and "Offset" in descriptor["function"]:
+                descriptor["sampled_type"] = resource_type
             uses_buffer = (
                 descriptor["buffer_function"] is not None
                 and descriptor["function"] == descriptor["buffer_function"]
@@ -185,6 +202,21 @@ class ResourceMethodMixin:
                 obj, rendered_args, descriptor, raw_args or [], is_main
             )
 
+        offset_index = _SAMPLE_OFFSET_INDEX.get(member)
+        if (
+            offset_index is not None
+            and "Offset" in descriptor["function"]
+            and "Offsets" not in descriptor["function"]
+            and len(raw_args or ()) > offset_index
+            and len(rendered_args) > offset_index
+        ):
+            rendered_args = list(rendered_args)
+            rendered_args[offset_index] = self.texel_offset_operand(
+                raw_args[offset_index],
+                rendered_args[offset_index],
+                self.raw_type_base(descriptor.get("sampled_type")),
+            )
+
         if (
             member == "SampleBias"
             and descriptor["function"] == "textureOffset"
@@ -313,9 +345,16 @@ class ResourceMethodMixin:
                     *rendered_args[1:],
                 ]
             if len(raw_args or ()) >= 3 and len(rendered_args) >= 3:
-                rendered_args[2] = self.texel_offset_operand(
+                # No other language fetches a multisample texel with an offset.
+                offset = self.texel_offset_operand(
                     raw_args[2], rendered_args[2], resource_base
                 )
+                descriptor["function"] = "texelFetch"
+                del rendered_args[2]
+                if not _ZERO_OFFSET.fullmatch(offset):
+                    if resource_base == "Texture2DMSArray":
+                        offset = f"ivec3({offset}, 0)"
+                    rendered_args[0] = f"(({rendered_args[0]}) + {offset})"
             return [obj, *rendered_args]
 
         split_location = None

@@ -78,8 +78,7 @@ def pytest_collection_modifyitems(config, items):
     mark_known_runtime_defects(items)
 
 
-@pytest.fixture(autouse=True)
-def hide_xcrun_when_metal_toolchain_is_incomplete(monkeypatch):
+def _hide_incomplete_xcrun(monkeypatch):
     if not _xcrun_resolves_missing_metal_toolchain():
         return
 
@@ -91,3 +90,16 @@ def hide_xcrun_when_metal_toolchain_is_incomplete(monkeypatch):
         return real_which(name, *args, **kwargs)
 
     monkeypatch.setattr(shutil, "which", which)
+
+
+@pytest.fixture(autouse=True)
+def hide_xcrun_when_metal_toolchain_is_incomplete(monkeypatch):
+    _hide_incomplete_xcrun(monkeypatch)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    """Hide xcrun from ``skipif`` conditions too: they run when a test module is imported."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _hide_incomplete_xcrun(monkeypatch)
+        yield

@@ -15,8 +15,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.SPIRV_codegen import SPIRVBuiltinLoweringError
-from crosstl.translator.diagnostics import TranslationDiagnostic
 
 COMPUTE = """               OpCapability Shader
                OpMemoryModel Logical GLSL450
@@ -210,11 +208,11 @@ def test_spirv_output_validates(tmp_path):
 
 
 @pytest.mark.parametrize("backend", ["metal", "directx", "opengl", "vulkan"])
-def test_a_struct_result_used_whole_is_refused(tmp_path, backend):
-    refusal = (
-        SPIRVBuiltinLoweringError if backend == "vulkan" else TranslationDiagnostic
+def test_a_struct_result_used_whole_is_built_from_its_members(tmp_path, backend):
+    code = crosstl.translate(
+        _write(tmp_path, WHOLE_STRUCT), backend=backend, format_output=False
     )
-    with pytest.raises(refusal, match="uaddCarry"):
-        crosstl.translate(
-            _write(tmp_path, WHOLE_STRUCT), backend=backend, format_output=False
-        )
+    if backend == "vulkan":
+        assert "OpIAddCarry" in code
+    else:
+        assert re.search(r"value_\w+_sum\s*,\s*value_\w+_carry", code)

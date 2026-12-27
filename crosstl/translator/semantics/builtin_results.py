@@ -28,17 +28,23 @@ _UNPACKED_LANES = {
     "unpackSnorm2x16": 2,
     "unpackHalf2x16": 2,
 }
+_HALF_UNPACKS = frozenset({"unpack_unorm2x16_to_half", "unpack_snorm2x16_to_half"})
 _SQUARE_MATRIX = re.compile(r"mat([234])(?:x\1)?")
 
 
 def builtin_result(name, scope, arguments):
     """The type of the built-in call ``name(arguments)``, or ``None`` when this table does not have it."""
-    from .hub_types import BOOL, FLOAT32, UINT32
+    from .hub_types import BOOL, FLOAT32, UINT32, HubType
+    from .wide_bit_casts import WIDE_BIT_CASTS
 
+    if name in WIDE_BIT_CASTS:
+        return WIDE_BIT_CASTS[name][1]
     if name in _PACKS:
         return UINT32
     if name in _UNPACKED_LANES:
         return FLOAT32.with_lanes(_UNPACKED_LANES[name])
+    if name in _HALF_UNPACKS:
+        return HubType("f", 16, 2)
     if name in _FIRST_OPERAND and arguments:
         return scope.infer(arguments[0])
     if name in _LANE_TESTS and arguments:

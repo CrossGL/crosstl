@@ -1,0 +1,1 @@
+- `double third = 1.0 / 3.0;` in a CUDA, HIP, OpenCL, HLSL, Rust or Mojo program keeps all digits of a `double`. Every target computed the quotient in `float`. Slang output writes `double` constants with the suffix `lf`, without which slangc rounded them to `float`.

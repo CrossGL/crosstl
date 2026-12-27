@@ -2,7 +2,8 @@
 
 CrossGL takes a texture and a sampler as separate arguments where WGSL does, in the forms the HLSL importer writes:
 ``texture``, ``textureOffset``, ``textureLod``, ``textureLodOffset``, ``textureGrad``, ``textureGradOffset``,
-``textureCompare``, ``textureCompareLod``, ``textureGather`` and ``textureGatherCompare``. An array layer, which
+``textureCompare``, ``textureCompareLod``, ``textureGather`` and ``textureGatherCompare``, the last four with their
+``Offset`` forms. An array layer, which
 WGSL passes as its own argument, is the last coordinate component, as in GLSL. Storage textures are CrossGL images
 (``imageLoad``, ``imageStore``, ``imageSize``). WGSL counts dimensions, levels, layers and samples as ``u32`` where
 CrossGL's queries return ``int`` values, so the results are converted.
@@ -162,11 +163,14 @@ def _sample(converter, node, texture, name):
         return f"textureGrad({prefix}, {ddx}, {ddy})"
     if name in ("textureSampleCompare", "textureSampleCompareLevel"):
         reference = _arg(converter, node, index, F32)
-        if len(node.args) > index + 1:
-            raise WgslImportError(f"{name} with an offset is not supported", node.line)
-        if name == "textureSampleCompare":
-            return f"textureCompare({prefix}, {reference})"
-        return f"textureCompareLod({prefix}, {reference}, 0.0)"
+        offset, has_offset = _offset(converter, node, index + 1)
+        level = "" if name == "textureSampleCompare" else ", 0.0"
+        form = (
+            "textureCompare" if name == "textureSampleCompare" else "textureCompareLod"
+        )
+        if has_offset:
+            return f"{form}Offset({prefix}, {reference}{level}, {offset})"
+        return f"{form}({prefix}, {reference}{level})"
     if name == "textureSampleBaseClampToEdge":
         half = f"vec2(0.5) / vec2(textureSize({target}, 0))"
         return f"textureLod({target}, {sampler}, clamp({coordinates}, {half}, vec2(1.0) - {half}), 0.0)"
@@ -183,27 +187,22 @@ def _gather(converter, node, texture_index, name):
     prefix = f"{target}, {sampler}, {coordinates}"
     if name == "textureGatherCompare":
         reference = _arg(converter, node, index, F32)
-        if len(node.args) > index + 1:
-            raise WgslImportError(
-                "textureGatherCompare with an offset is not supported", node.line
-            )
+        offset, has_offset = _offset(converter, node, index + 1)
+        if has_offset:
+            return f"textureGatherCompareOffset({prefix}, {reference}, {offset})"
         return f"textureGatherCompare({prefix}, {reference})"
-    if len(node.args) > index:
-        raise WgslImportError(
-            "textureGather with an offset is not supported", node.line
-        )
+    offset, has_offset = _offset(converter, node, index)
+    if has_offset:
+        prefix = f"{prefix}, {offset}"
+    form = "textureGatherOffset" if has_offset else "textureGather"
     if texture_index == 0:
-        return f"textureGather({prefix})"
+        return f"{form}({prefix})"
     component = converter.ctx.eval_const(node.args[0])
     if not isinstance(component, int) or not 0 <= component <= 3:
         raise WgslImportError(
             "textureGather needs a constant component from 0 to 3", node.line
         )
-    return (
-        f"textureGather({prefix})"
-        if component == 0
-        else f"textureGather({prefix}, {component})"
-    )
+    return f"{form}({prefix})" if component == 0 else f"{form}({prefix}, {component})"
 
 
 def emit_texture_call(converter, node, arg_types):

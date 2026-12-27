@@ -40,14 +40,16 @@ from dataclasses import dataclass
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from . import half_helpers as H
+from .constant_calls import program_evaluators
 from .half_matrices import (
     MatrixRules,
     column_of,
     mark_matrix,
     matrix_shape,
     widened_matrix,
+    widened_storage,
 )
-from .hub_types import HubType, TypeScope, call_name, element_type_node
+from .hub_types import HubType, TypeScope, call_name, element_type_node, type_from_node
 from .rewrite import (
     call,
     child_slots,
@@ -323,6 +325,19 @@ def round_to_half(value: float) -> float | None:
     return rounded if math.isfinite(rounded) else None
 
 
+def _half_quotient(a: float, b: float) -> float | None:
+    """``a / b`` of binary16 values, rounded once (a binary64 quotient is precise enough); ``None`` as above."""
+    try:
+        rounded = struct.unpack("<e", struct.pack("<e", a / b))[0]
+    except (OverflowError, ZeroDivisionError):
+        return None
+    return rounded if math.isfinite(rounded) else None
+
+
+# The helpers with a value at translation time, for initializers outside functions.
+_HELPER_VALUES = {"cgl_half_round": round_to_half, "cgl_half_div": _half_quotient}
+
+
 def _number(expr):
     """The numeric value of a literal (or a negated literal) and whether it is floating-point; ``None`` otherwise."""
     negate = False
@@ -362,6 +377,10 @@ class Kind:
     columns: int = 0
 
 
+# Annotation: the type of a helper's value that is no binary16 number.
+_VALUE_TYPE = "cgl_half_value_type"
+
+
 class _HalfScope(TypeScope):
     """A type scope that reads the binary16 type the pass carries on the expressions it has rewritten.
 
@@ -372,6 +391,8 @@ class _HalfScope(TypeScope):
     def infer(self, expr) -> HubType | None:
         if isinstance(expr, A.ASTNode):
             carried = expr.annotations.get("cgl_half")
+            if carried is None:
+                carried = expr.annotations.get(_VALUE_TYPE)
             if carried is not None:
                 return carried
         if isinstance(expr, A.ArrayAccessNode):
@@ -387,7 +408,6 @@ class HalfLegalizer(MatrixRules):
 
     type_of = staticmethod(half_of)
     type_from_name = staticmethod(half_from_name)
-    widen = staticmethod(widened)
     round_value = staticmethod(round_to_half)
     matrix_shape = staticmethod(matrix_shape)
     column_of = staticmethod(column_of)
@@ -395,6 +415,11 @@ class HalfLegalizer(MatrixRules):
     FROM_BITS, TO_BITS, TO_VECTOR_BITS = _FROM_BITS, _TO_BITS, _HALF_BIT_CAST
     # What an operand of each floating-point width other than the pass's own values is.
     FLOAT_KINDS = {16: "half", 32: "float", 64: "double"}
+
+    @staticmethod
+    def widen(node):
+        """``node`` with its values, and the matrices it stores, as ``float`` ones; ``None`` if it has none."""
+        return widened(node) or widened_storage(node)
 
     def __init__(self, program, source, target):
         self.program = program
@@ -408,6 +433,8 @@ class HalfLegalizer(MatrixRules):
         self.return_type = None
         self.return_matrix = None
         self.required = set()
+        # The evaluator of the shader or stage scope whose declarations are legalized; None inside functions.
+        self.evaluator = None
 
     def run(self):
         if not self._mentions_half():
@@ -421,19 +448,29 @@ class HalfLegalizer(MatrixRules):
                     function,
                 )
         program, scope = self.program, self.scope
+        evaluators = [evaluator for _, evaluator in program_evaluators(program)]
+        self.evaluator = evaluators[0]
         for constant in getattr(program, "constants", None) or []:
             scope.declare(constant.name, constant.const_type)
             self._initializer(constant, "const_type", "value")
-        self._declare_variables(getattr(program, "global_variables", None) or [])
+            self._define(constant, constant.const_type, constant.value, evaluators)
+        self._declare_variables(
+            getattr(program, "global_variables", None) or [], evaluators
+        )
+        self.evaluator = None
         for cbuffer in getattr(program, "cbuffers", None) or []:
             scope.declare_cbuffer(cbuffer)
         self._member_initializers()
         for function in getattr(program, "functions", None) or []:
             if isinstance(function, A.FunctionNode):
                 self.function(function)
-        for stage in _stages(program):
+        for stage, evaluator in zip(_stages(program), evaluators[1:]):
             scope.push()
-            self._declare_variables(getattr(stage, "local_variables", None) or [])
+            self.evaluator = evaluator
+            self._declare_variables(
+                getattr(stage, "local_variables", None) or [], [evaluator]
+            )
+            self.evaluator = None
             for cbuffer in getattr(stage, "local_cbuffers", None) or []:
                 scope.declare_cbuffer(cbuffer)
             for function in list(getattr(stage, "local_functions", None) or []) + [
@@ -463,7 +500,25 @@ class HalfLegalizer(MatrixRules):
                 and self.type_of(node.target_type) is not None
             ):
                 return True
-        return False
+        return self._reads_bits_of_buffers()
+
+    def _reads_bits_of_buffers(self) -> bool:
+        """Whether a bit cast may read an element of a buffer of such values, which needs no lowering otherwise."""
+        nodes = list(self.program.walk())
+        if not any(
+            isinstance(node, A.FunctionCallNode)
+            and self.TO_BITS.fullmatch(call_name(node))
+            for node in nodes
+        ):
+            return False
+        return any(
+            self.type_of(element) is not None
+            for node in nodes
+            for field in ("var_type", "param_type")
+            for element in (
+                getattr(getattr(node, field, None), "generic_args", None) or []
+            )
+        )
 
     def _refuse_matrices(self):
         for node in self.program.walk():
@@ -483,11 +538,23 @@ class HalfLegalizer(MatrixRules):
                     node,
                 )
 
-    def _declare_variables(self, variables):
+    def _declare_variables(self, variables, evaluators):
         for variable in variables:
             self.scope.declare(variable.name, variable.var_type)
             self.scope.declare_block_members(variable)
             self._initializer(variable, "var_type", "initial_value")
+            self._define(
+                variable, variable.var_type, variable.initial_value, evaluators
+            )
+
+    def _define(self, declaration, declared, value, evaluators):
+        """Let the evaluators read a half constant, which the initializers after it may use."""
+        if value is None or half_of(declared) != HALF:
+            return
+        number = self.evaluator.value(value)
+        if number is not None:
+            for evaluator in evaluators:
+                evaluator.define(declaration, float(number))
 
     def _initializer(self, node, type_field, value_field):
         """A declaration outside a function body: legalize its initializer, then round it to a half type."""
@@ -742,7 +809,9 @@ class HalfLegalizer(MatrixRules):
             and len(arguments) == 1
             and self.half_value(arguments[0]) == HALF
         ):
-            return self.helper("cgl_half_to_bits", 1, arguments, node, mark=False)
+            bits = self.helper("cgl_half_to_bits", 1, arguments, node, mark=False)
+            bits.annotations[_VALUE_TYPE] = HubType("u", 16)
+            return bits
         if _BIT_CAST.fullmatch(name) and any(
             self.half_value(argument) is not None for argument in arguments
         ):
@@ -762,7 +831,7 @@ class HalfLegalizer(MatrixRules):
                     node,
                 )
             return self.helper("cgl_half_from_bits", 1, [call("uint", arguments)], node)
-        callee = self._callee(name, len(arguments), node)
+        callee = self._callee(name, arguments, node)
         if callee is not None:
             for index, parameter in enumerate(callee.parameters or []):
                 if index >= len(arguments):
@@ -890,10 +959,13 @@ class HalfLegalizer(MatrixRules):
         return self.convert(expr, half, expr)
 
     def _fold(self, expr):
+        """``expr`` as a binary16 literal: a number, or outside functions any scalar the evaluator can compute."""
         number = _number(expr)
-        if number is None:
-            return None
-        rounded = self.round_value(float(number[0]))
+        if number is not None:
+            value = number[0]
+        else:
+            value = self.evaluator.value(expr) if self.evaluator is not None else None
+        rounded = self.round_value(float(value)) if value is not None else None
         return _half_literal(rounded) if rounded is not None else None
 
     def _splat(self, expr, lanes):
@@ -903,6 +975,13 @@ class HalfLegalizer(MatrixRules):
         return _mark(call(f"vec{lanes}", [expr]), lanes)
 
     def helper(self, base, lanes, operands, node, *, mark=True):
+        if self.evaluator is not None and lanes == 1 and base in _HELPER_VALUES:
+            # Targets cannot call a function in a constant, so it gets the value the helper returns.
+            values = [self.evaluator.value(operand) for operand in operands]
+            if None not in values:
+                rounded = _HELPER_VALUES[base](*map(float, values))
+                if rounded is not None:
+                    return _half_literal(rounded)
         self.required.add((base, lanes))
         result = call(H.helper_name(base, lanes), operands)
         result.source_location = getattr(node, "source_location", None)
@@ -912,11 +991,65 @@ class HalfLegalizer(MatrixRules):
             return mark_matrix(result, lanes)
         return _mark(result, lanes)
 
-    def _callee(self, name, count, node):
+    def _structure_of(self, expr):
+        """The name of the structure that ``expr`` is a value of, or ``None``."""
+        if isinstance(expr, A.FunctionCallNode):
+            name = call_name(expr)
+            if name in self.scope.structs:
+                return name
+            returned = {
+                getattr(function.return_type, "name", None)
+                for function in self._overloads(name, expr.arguments or [])
+            }
+            name = returned.pop() if len(returned) == 1 else None
+        else:
+            name = getattr(self.scope.node_type(expr), "name", None)
+        return name if name in self.scope.structs else None
+
+    def _takes(self, parameter, argument) -> bool:
+        """Whether ``parameter`` and ``argument`` are not known to be of different structures, or one of none."""
+        wanted = getattr(_parameter_type(parameter), "name", None)
+        given = self._structure_of(argument)
+        if wanted in self.scope.structs:
+            return given == wanted or (
+                given is None
+                and self.scope.infer(argument) is None
+                and self.half_value(argument) is None
+            )
+        return given is None
+
+    def _overloads(self, name, arguments):
+        functions = self.functions.get(name, [])
+        if len(functions) < 2:
+            return functions
+        taking = [
+            function
+            for function in functions
+            if len(function.parameters or []) == len(arguments)
+            and all(map(self._takes, function.parameters or [], arguments))
+        ]
+        if len(taking) < 2:
+            return taking
+        # The overloads that take the most arguments as they are win over those that convert more of them.
+        same = [
+            sum(map(self._takes_unchanged, function.parameters or [], arguments))
+            for function in taking
+        ]
+        return [item for item, count in zip(taking, same) if count == max(same)]
+
+    def _takes_unchanged(self, parameter, argument) -> bool:
+        declared = _parameter_type(parameter)
+        half, wanted = self.half_value(argument), self.type_of(declared)
+        if half is not None or wanted is not None:
+            return half == wanted
+        given = self.scope.infer(argument)
+        return given is not None and given == type_from_node(declared)
+
+    def _callee(self, name, arguments, node):
         candidates = [
             function
-            for function in self.functions.get(name, [])
-            if len(function.parameters or []) == count
+            for function in self._overloads(name, arguments)
+            if len(function.parameters or []) == len(arguments)
         ]
         if len(candidates) <= 1:
             return candidates[0] if candidates else None
@@ -1048,7 +1181,12 @@ class HalfLegalizer(MatrixRules):
             return Kind(name, rows, columns)
         inferred = self.scope.infer(expr)
         if inferred is None:
-            return None
+            operation = self.float_matrix_operation(expr)
+            if operation is None:
+                return None
+            name, shape = operation
+            columns, lanes = shape if isinstance(shape, tuple) else (0, shape)
+            return Kind(name, lanes, columns)
         if inferred.kind == "f":
             name = self.FLOAT_KINDS.get(inferred.bits)
             return Kind(name, inferred.lanes) if name else None
@@ -1076,15 +1214,8 @@ class HalfLegalizer(MatrixRules):
                 field
                 for field in _STAGE_FIELDS
                 if self.widen(getattr(node, field, None)) is not None
+                or self.is_matrix(getattr(node, field, None))
             ]
-            if any(
-                self.is_matrix(getattr(node, field, None)) for field in _STAGE_FIELDS
-            ):
-                self.refuse(
-                    "a half matrix in device, constant or buffer memory",
-                    "matrix-storage",
-                    node,
-                )
             if (
                 left
                 or (

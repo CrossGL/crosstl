@@ -1,0 +1,1 @@
+- HLSL's long vectors (Shader Model 6.9), GLSL's (`GL_EXT_long_vector`) and SPIR-V's (`SPV_EXT_long_vector`) are translated to every target as arrays, with their operators, comparisons, functions, and loads and stores in byte address buffers.

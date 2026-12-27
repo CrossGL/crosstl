@@ -166,6 +166,12 @@ def spirv_comma_expression(codegen, expr):
     return codegen.process_expression(operands[-1])
 
 
+def block_comma_expression(expr, render):
+    """A block that runs every operand of ``expr`` but the last and has the value of the last one (Rust)."""
+    *discarded, value = (render(operand) for operand in _operands(expr))
+    return f"{{ {' '.join(f'{text};' for text in discarded)} {value} }}"
+
+
 def refuse_comma_expression(target, expr, placeholder="0"):
     """Refuse ``expr`` for ``target``, which has no comma operator and no lowering for it here."""
     count = len(_operands(expr))

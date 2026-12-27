@@ -46,7 +46,12 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import HubType, call_name
-from .narrow import NarrowLegalizer, narrow_from_name, narrow_of
+from .narrow import (
+    NarrowLegalizer,
+    mentions_narrow,
+    narrow_from_name,
+    narrow_of,
+)
 from .narrow_arithmetic import type_name
 from .rewrite import call
 
@@ -140,7 +145,7 @@ class BitFunctions(NarrowLegalizer):
             if isinstance(node, A.FunctionCallNode)
         }
         hlsl = self.spell_hlsl and bool(names & set(_HLSL_SPELLINGS))
-        self.narrow = bool(names & _NARROW_NAMES) and self._mentions_narrow()
+        self.narrow = bool(names & _NARROW_NAMES) and mentions_narrow(self.program)
         if not (hlsl or self.narrow):
             return
         program, scope = self.program, self.scope

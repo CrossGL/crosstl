@@ -7,7 +7,7 @@ their definitions out, as it does for the matrix structures themselves.
 
 from __future__ import annotations
 
-__all__ = ["is_generated_matrix_function"]
+__all__ = ["drop_generated_matrix_functions", "is_generated_matrix_function"]
 
 _FUNCTION_NAMES = frozenset(
     {
@@ -32,6 +32,13 @@ def is_generated_matrix_function(codegen, node) -> bool:
         getattr(node, "name", None) in _FUNCTION_NAMES
         and codegen.function_references_generated_matrix_helper_type(node)
     )
+
+
+def drop_generated_matrix_functions(codegen, items) -> None:
+    """Take the functions that CrossTL's output defined for its matrices out of ``items``."""
+    items[:] = [
+        item for item in items if not is_generated_matrix_function(codegen, item)
+    ]
 
 
 def _is_template_of_matrices(node) -> bool:

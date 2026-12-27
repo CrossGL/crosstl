@@ -12,8 +12,10 @@ from crosstl.project import (
     build_native_loader_dispatch_request,
     translate_project,
 )
+from crosstl.translator.codegen.opengl_values import OpenGLIndexTypeError
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
+from tests.test_translator.test_memory_views import _results
 from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_software_subgroup_product import _package
 
@@ -393,46 +395,36 @@ def test_record_transfer_checks_entire_destination_span(tmp_path, mode):
     assert "extent" in diagnostic["message"]
 
 
+INPUT_WORDS = [4, 1, 2, 3, *(0x01020304 * index for index in range(1, 9))]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
 @pytest.mark.parametrize(
-    "old,new,reason",
+    "old,new",
     [
-        (
-            "uchar data[16]",
-            "uint data[4]",
-            "unsupported-storage-workgroup-aggregate-layout",
-        ),
-        (
-            "alignas(4)",
-            "alignas(8)",
-            "unsupported-storage-workgroup-aggregate-alignment",
-        ),
-        (
-            "uchar data[16]",
-            "uchar data[15]",
-            "unsupported-storage-workgroup-aggregate-layout",
-        ),
-        (
-            "const device uint* inputs",
-            "const device int* inputs",
-            "storage-workgroup-aggregate-backing-mismatch",
-        ),
-        (
-            "&inputs[base]",
-            "&inputs[base++]",
-            "storage-workgroup-aggregate-offset-unprovable",
-        ),
-        (
-            "threadgroup Holder::Bytes*",
-            "const threadgroup Holder::Bytes*",
-            "storage-workgroup-aggregate-destination-read-only",
-        ),
+        ("uchar data[16]", "uint data[4]"),
+        ("alignas(4)", "alignas(8)"),
+        ("uchar data[16]", "uchar data[15]"),
+        ("const device uint* inputs", "const device int* inputs"),
+        ("&inputs[base]", "&inputs[base++]"),
     ],
 )
-def test_record_transfer_rejects_unproven_layouts_and_access(
-    tmp_path, old, new, reason
-):
+def test_record_transfer_copies_other_layouts(tmp_path, target, old, new):
+    source = _source("uint", "direct").replace(old, new)
+    buffers = [INPUT_WORDS, [0] * 12]
+    _inputs, results = _results(tmp_path, target, source, ".metal", buffers)
+    expected = [GUARD] * 2 + INPUT_WORDS[4:8] + [GUARD] * 2
+    if new == "uchar data[15]":
+        # The last byte of the record is padding.
+        results[9], expected[5] = results[9] & 0xFFFFFF, expected[5] & 0xFFFFFF
+    assert results[4:] == expected
+
+
+def test_record_transfer_rejects_a_read_only_destination(tmp_path):
     (tmp_path / "transfer.metal").write_text(
-        _source("uint", "direct").replace(old, new)
+        _source("uint", "direct").replace(
+            "threadgroup Holder::Bytes*", "const threadgroup Holder::Bytes*"
+        )
     )
     report = translate_project(
         ProjectConfig(
@@ -449,13 +441,17 @@ def test_record_transfer_rejects_unproven_layouts_and_access(
         item for item in report["diagnostics"] if item["severity"] == "error"
     )
     assert diagnostic["code"] == "project.translate.pointer-reinterpret-unsupported"
-    assert diagnostic["details"]["pointerReinterpretation"]["reason"] == reason
+    assert (
+        diagnostic["details"]["pointerReinterpretation"]["reason"]
+        == "storage-workgroup-aggregate-destination-read-only"
+    )
 
 
 @pytest.mark.parametrize(
-    "mode", ["update", "shadow", "dynamic-bound", "reference-call"]
+    "mode,offset",
+    [("update", 4), ("shadow", 4), ("dynamic-bound", 0), ("reference-call", 4)],
 )
-def test_record_transfer_does_not_assume_modified_loop_indices(tmp_path, mode):
+def test_record_transfer_follows_modified_loop_indices(tmp_path, mode, offset):
     source = _source("uint", "loop")
     start = source.index("*((threadgroup Holder::Bytes*)")
     end = source.index(";", start) + 1
@@ -470,23 +466,15 @@ def test_record_transfer_does_not_assume_modified_loop_indices(tmp_path, mode):
         source = source[:start] + "advance(j); " + transfer + source[end:]
         source = source.replace(
             "kernel void",
-            "void advance(thread uint& value) { value += 8u; }\nkernel void",
+            "void advance(thread uint& value) { value += 4u; }\nkernel void",
         )
     else:
         source = source[:start] + "j += 4u; " + transfer + source[end:]
-    (tmp_path / "transfer.metal").write_text(source)
-    report = translate_project(
-        ProjectConfig(
-            root=tmp_path,
-            include_patterns=("transfer.metal",),
-            targets=("directx",),
-            output_dir="out",
-            workgroup_size=(1, 1, 1),
-        ),
-        format_output=False,
-    ).to_json()
-    assert report["summary"]["failedCount"] == 1
-    assert any(
-        item["code"] == "project.translate.directx-workgroup-pointer-unsupported"
-        for item in report["diagnostics"]
-    )
+    buffers = [INPUT_WORDS, [0] * 16]
+    _inputs, results = _results(tmp_path, "directx", source, ".metal", buffers)
+    expected = [GUARD] * 12
+    expected[2 + offset : 6 + offset] = INPUT_WORDS[4 + offset : 8 + offset]
+    assert results[4:] == expected
+    # GLSL output checks the range of these indices, which it cannot prove.
+    with pytest.raises(OpenGLIndexTypeError, match="index range unproven"):
+        _results(tmp_path, "opengl", source, ".metal", buffers)

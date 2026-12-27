@@ -1,5 +1,7 @@
 """``sizeof`` of the structures that C-style Metal headers declare."""
 
+import re
+
 import pytest
 
 import crosstl
@@ -71,3 +73,33 @@ def test_a_checked_block_is_translated(tmp_path):
     path.write_text(_source("typedef struct { half d; uchar q[16]; } B;", 18))
 
     assert "static_assert" not in crosstl.translate(str(path), "directx")
+
+
+ARRAYS = """
+#include <metal_stdlib>
+using namespace metal;
+struct Nest { float x; int4 y; };
+constant uint COUNT = 5;
+template <typename T, int N> uint bytes() { return sizeof(T[N]) + alignof(T[N]); }
+kernel void k(device uint* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  uint two[2] = {7, 9};
+  o[0] = uint(sizeof(Nest[2]));
+  o[1] = uint(sizeof(float[3]));
+  o[2] = sizeof(half3[2][COUNT]);
+  o[3] = bytes<short, 7>();
+  o[4] = alignof(Nest[4]);
+  o[5] = sizeof(two[0]) + two[1];
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "metal", "wgsl"])
+def test_array_types_have_a_size_and_an_alignment(tmp_path, target):
+    path = tmp_path / "arrays.metal"
+    path.write_text(ARRAYS, encoding="utf-8")
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert re.search(r"return .*14u? \+ 2u?\)*;", code), code
+    for index, value in enumerate(["64", "12", "80", None, "16"]):
+        if value is not None:
+            assert re.search(rf"\bo\[{index}u?\] = .*\b{value}u?\b", code), code
+    assert re.search(r"4u? \+ two\[1u?\]", code), code

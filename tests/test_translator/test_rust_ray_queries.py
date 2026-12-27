@@ -290,7 +290,25 @@ void main(uint3 id : SV_DispatchThreadID)
     assert_generated_rust_smoke_compiles(code, tmp_path)
 
 
+def test_a_column_of_an_object_to_world_matrix_is_a_value(tmp_path):
+    body = (
+        "RayQuery<RAY_FLAG_NONE> q; q.Proceed(); vec3 origin = q.CommittedObjectToWorld()[3]; "
+        "outp[i] = origin.x + q.CandidateObjectToWorld()[0].y;"
+    )
+    code = _translate(_kernel(body), tmp_path)
+    flat = _flat(code)
+    assert "q.get_committed_intersection_object_to_world() }).w_axis" in flat
+    assert "q.get_candidate_intersection_object_to_world() }).x_axis" in flat
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
 REFUSALS = [
+    pytest.param(
+        "RayQuery<RAY_FLAG_NONE> q; outp[i] = q.CommittedObjectToWorld()[i].x;",
+        "",
+        r"only a column of an object-to-world matrix at a literal index is a value",
+        id="object-to-world-computed-column",
+    ),
     pytest.param(
         "RayQuery<RAY_FLAG_NONE> q; mat3x4 m = q.CommittedObjectToWorld4x3(); outp[i] = m[0].x;",
         "",

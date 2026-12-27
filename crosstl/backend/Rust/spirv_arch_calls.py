@@ -107,6 +107,15 @@ SUBGROUP_CLUSTERED = {
 # GLSL.std.450 SMax, SMin, UMax and UMin, which CrossGL's max and min select by type. Its named barriers are
 # RUST_FUNCTION_MAP's, which a barrier statement's fence sequence (BARRIER_SEQUENCES) also reads.
 RENAMES = {
+    "ddx": "dFdx",
+    "ddx_fine": "dFdxFine",
+    "ddx_coarse": "dFdxCoarse",
+    "ddy": "dFdy",
+    "ddy_fine": "dFdyFine",
+    "ddy_coarse": "dFdyCoarse",
+    "fwidth": "fwidth",
+    "fwidth_fine": "fwidthFine",
+    "fwidth_coarse": "fwidthCoarse",
     **SUBGROUP_REDUCTIONS,
     "signed_max": "max",
     "signed_min": "min",
@@ -248,6 +257,7 @@ _KNOWN = (
         "emit_stream_vertex",
         "end_stream_primitive",
         "vector_extract_dynamic",
+        "vector_insert_dynamic",
         "atomic_compare_exchange",
     }
 )
@@ -364,6 +374,16 @@ class RustSpirvArchCallMixin:
             return None
         if name == "report_intersection":
             args = self.report_intersection_arguments(args)
+        if name == "vector_insert_dynamic":
+            vector = arg_nodes and self.glam_library_type(
+                self.infer_value_type(arg_nodes[0])
+            )
+            inserted = self._glam_function(vector, "insert_dynamic", args, arg_nodes)
+            if inserted is None:
+                return self.refuse_spirv_arch_call(
+                    name, "its vector's type is not known"
+                )
+            return self._glam_call(inserted)
         if name in RENAMES:
             return f"{RENAMES[name]}({', '.join(args)})"
         if (

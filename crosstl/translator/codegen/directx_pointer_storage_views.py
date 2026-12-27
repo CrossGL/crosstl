@@ -16,6 +16,7 @@ from ..ast import (
     VariableNode,
 )
 from . import hlsl_byte_records
+from .directx_pointer_alias_errors import DirectXResourcePointerAliasError
 from .directx_values import (
     HLSL_NULL_WORKGROUP_POINTER_CONTRACT,
     DirectXResourcePointerParameterError,
@@ -377,6 +378,70 @@ class DirectXPointerStorageViewMixin:
         materialized["is_pointer_alias"] = True
         return materialized
 
+    def hlsl_chosen_pointer_binding(self, condition, first, second):
+        """The binding of ``condition ? first : second``, two pointers into one object.
+
+        ``None`` when the pointers reach different objects or views, or when the
+        condition changes a value: an index can be written more than once.
+        """
+        if first is None or second is None:
+            return None
+        varying = {"offset", "access", "is_pointer_alias", "element_type"}
+        if (
+            any(
+                first.get(key) != second.get(key)
+                for key in (first.keys() | second.keys()) - varying
+            )
+            or self.map_type(first.get("element_type"))
+            != self.map_type(second.get("element_type"))
+            or first.get("kind") not in {None, "resource-pointer", "workgroup-pointer"}
+            or not isinstance(first.get("offset"), str)
+            or not isinstance(second.get("offset"), str)
+        ):
+            return None
+        if self.hlsl_private_pointer_expression_has_side_effects(condition):
+            return None
+        chosen = dict(first)
+        if first["offset"] != second["offset"]:
+            chosen["offset"] = (
+                f"({self.generate_expression(condition)} ? {first['offset']}"
+                f" : {second['offset']})"
+            )
+        if "read_write" not in {first.get("access")} & {second.get("access")}:
+            chosen["access"] = "read"
+        return chosen
+
+    def refuse_hlsl_pointer_conditional(self, expression):
+        """Refuse a conditional whose value would be a pointer into a buffer."""
+        for arm in (expression.true_expr, expression.false_expr):
+            if self.hlsl_resource_pointer_alias_expression(arm) or (
+                isinstance(arm, BinaryOpNode) and self.hlsl_moved_pointer(arm)
+            ):
+                raise DirectXResourcePointerAliasError(
+                    "DirectX cannot select between pointers to different objects",
+                    function_name=self.current_function_name,
+                    reason="conditional-backing-unresolved",
+                    source_location=getattr(expression, "source_location", None),
+                )
+
+    def hlsl_moved_pointer(self, expression):
+        """Whether ``expression`` is a pointer, such as ``buffer + n``.
+
+        An element of a buffer, as in ``5.0 + buffer[n]``, is a value, and so is the distance
+        between two pointers.
+        """
+        if isinstance(expression, BinaryOpNode):
+            left, right = map(
+                self.hlsl_moved_pointer, (expression.left, expression.right)
+            )
+            return (expression.op == "+" and (left or right)) or (
+                expression.op == "-" and left and not right
+            )
+        return (
+            isinstance(expression, (IdentifierNode, VariableNode, TernaryOpNode))
+            and self.hlsl_resource_pointer_binding(expression) is not None
+        )
+
     def hlsl_resource_pointer_alias_expression(self, expression):
         if isinstance(expression, str):
             binding = self.current_hlsl_resource_pointer_aliases.get(expression)
@@ -696,6 +761,11 @@ class DirectXPointerStorageViewMixin:
                 return None
             true_binding = self.hlsl_resource_pointer_binding(expression.true_expr)
             false_binding = self.hlsl_resource_pointer_binding(expression.false_expr)
+            chosen = self.hlsl_chosen_pointer_binding(
+                expression.condition, true_binding, false_binding
+            )
+            if chosen is not None:
+                return chosen
             if (
                 true_binding is not None
                 and true_binding.get("kind") == "workgroup-pointer"

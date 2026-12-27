@@ -10,13 +10,16 @@ likewise. The importer now writes:
 * ``empty()`` as ``N == 0``;
 * ``front()`` as ``a[0]`` and ``back()`` as ``a[N - 1]``, which are references in MSL and lvalues here.
 
-``data()``, a pointer to the first element, has no CrossGL form for a local array and is refused, as is any call on
-an array whose extent is not a constant the importer can evaluate.
+* ``data()`` as the pointer to the first element, ``&a[0]``, whose address space is the array's.
+
+A call on an array whose extent is not a constant the importer can evaluate is refused, except for ``data()``.
 """
 
 from __future__ import annotations
 
-__all__ = ["import_array_member_call"]
+from ..common_ast import ArrayAccessNode, UnaryOpNode
+
+__all__ = ["array_data_pointer", "import_array_member_call"]
 
 _CONSTANT_MEMBERS = frozenset({"size", "max_size", "empty"})
 _ELEMENT_MEMBERS = frozenset({"front", "back"})
@@ -42,20 +45,36 @@ def _strip_type(metal_type):
     return text
 
 
+def _array_type_parts(codegen, expr):
+    """The element type and extent of the ``array<T, N>`` whose member ``expr`` calls, and its type; or ``None``."""
+    metal_type = _strip_type(codegen.expression_metal_type(expr.object))
+    parts = codegen.metal_array_type_parts(codegen.resolve_type_alias(metal_type))
+    return None if parts is None else (*parts, metal_type)
+
+
+def array_data_pointer(codegen, expr):
+    """The expression ``&a[0]`` for the call ``a.data()`` of an ``array<T, N>``, or None for any other call."""
+    if getattr(expr, "method", None) != "data" or getattr(expr, "args", None):
+        return None
+    if _array_type_parts(codegen, expr) is None:
+        return None
+    return UnaryOpNode("&", ArrayAccessNode(expr.object, "0"))
+
+
 def import_array_member_call(codegen, expr, is_main=False):
     """CrossGL for a member call on an ``array<T, N>`` value, or None for any other method call."""
     method = getattr(expr, "method", None)
     if method not in _MEMBERS or getattr(expr, "args", None):
         return None
-    metal_type = _strip_type(codegen.expression_metal_type(expr.object))
-    parts = codegen.metal_array_type_parts(codegen.resolve_type_alias(metal_type))
+    if method == "data":
+        pointer = array_data_pointer(codegen, expr)
+        return (
+            None if pointer is None else codegen.generate_expression(pointer, is_main)
+        )
+    parts = _array_type_parts(codegen, expr)
     if parts is None:
         return None
-    if method == "data":
-        return codegen.refuse_import(
-            f"array data(): CrossGL has no pointer to the first element of '{metal_type}'"
-        )
-    _element, extent = parts
+    _element, extent, metal_type = parts
     value = codegen.evaluate_concrete_array_extent(
         codegen.substitute_template_value_text(extent)
     )

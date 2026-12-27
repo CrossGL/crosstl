@@ -9,6 +9,7 @@ from ....translator.host_workgroup_size import (
 from ..MetalParser import (
     MetalSourceRefusal,
 )
+from ..node_table import NodeTable
 from ..preprocessor import (
     DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
 )
@@ -302,8 +303,8 @@ class MetalConverterSetupMixin:
         self.struct_member_types = {}
         self.struct_member_name_maps = {}
         self.anonymous_member_paths = {}
-        self.resolved_struct_member_types = {}
-        self.resolved_struct_member_qualifiers = {}
+        self.resolved_struct_member_types = NodeTable()
+        self.resolved_struct_member_qualifiers = NodeTable()
         self.struct_declarations = {}
         self.struct_name_map = {}
         self.ambiguous_struct_names = set()
@@ -322,8 +323,10 @@ class MetalConverterSetupMixin:
         self.local_struct_type_aliases = {}
         self.local_integral_constant_bindings = {}
         self.global_integral_constant_bindings = {}
+        self.scoped_enumerator_constants = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
+        self.local_aggregate_layouts = {}
         self.local_aggregate_reserved_names = set()
         self.integral_constant_bindings = []
         self.template_value_bindings = []

@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 130,
-        "endOffset": 3496,
+        "endLine": 141,
+        "endOffset": 3813,
         "file": "crosstl-out/vulkan/SpriteEffect.spvasm",
-        "length": 3496,
+        "length": 3813,
         "line": 1,
         "offset": 0
       },

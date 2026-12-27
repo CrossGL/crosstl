@@ -163,15 +163,9 @@ def test_compound_assignment_and_increment_statements_wrap(tmp_path):
     assert "x = as_type<int>(as_type<uint>(x) - 1u);" in metal
 
 
-def test_increment_used_as_a_value_is_refused_where_it_needs_a_polyfill(tmp_path):
-    # Targets whose emitters write back inout parameters call a step helper instead
-    # (test_wrapping_step_values.py); the Mojo emitter passes inout parameters by value.
+def test_increment_used_as_a_value_calls_a_step_helper(tmp_path):
     body = "    int y = x++;\n    o[i] = y;"
-    with pytest.raises(RuleInexpressibleError) as refusal:
-        glsl(tmp_path, body, "mojo")
-    assert (
-        refusal.value.project_diagnostic_code == "project.translate.rule-inexpressible"
-    )
+    assert "cgl_rule_wrap_postinc(x)" in glsl(tmp_path, body, "mojo")
     assert "x++" in glsl(tmp_path, body, "opengl")
 
 

@@ -160,3 +160,12 @@ def test_a_rust_stage_attribute_is_not_a_type():
         *("#", "[", "spirv", "(", "fragment", ")", "]"),
         *("struct", "fragment_", "{"),
     ]
+
+
+def test_a_rust_return_type_is_renamed_and_a_pointer_member_is_not():
+    returned = [("STRUCT", "struct"), ("IDENTIFIER", "hull"), ("LBRACE", "{")]
+    returned += [("ARROW", "->"), ("IDENTIFIER", "hull"), ("LBRACE", "{")]
+    member = [("ARROW", "->"), ("IDENTIFIER", "hull"), ("SEMICOLON", ";")]
+    assert [text for _kind, text in rename_keyword_types(returned + member)] == [
+        *("struct", "hull_", "{", "->", "hull_", "{", "->", "hull", ";")
+    ]

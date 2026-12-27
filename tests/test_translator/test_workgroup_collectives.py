@@ -316,10 +316,6 @@ _REFUSED = {
         "shader P { struct FO { vec4 c; } fragment { FO main() { FO o; o.c = vec4(workgroupAdd(1.0)); return o; } } }",
         "a fragment stage has no workgroup",
     ),
-    "specialization constant size": (
-        _program("data[i] = workgroupAdd(data[i]);", "layout(local_size_x_id = 0) in;"),
-        "not a specialization constant",
-    ),
     "bool vector": (
         _program(
             "bvec2 b = bvec2(true, false); data[i] = workgroupAnd(b).x ? 1.0 : 0.0;"
@@ -349,12 +345,6 @@ _REFUSED = {
         ),
         "reserved for the workgroup collective helpers",
     ),
-    "entries of different sizes": (
-        "shader P { buffer float* d; float f(float v) { return workgroupAdd(v); }"
-        " @compute @workgroup_size(16) fn a() { d[0] = f(d[0]); }"
-        " @compute @workgroup_size(32) fn b() { d[1] = f(d[1]); } }",
-        "different workgroup sizes (16, 32)",
-    ),
 }
 
 
@@ -368,12 +358,32 @@ def test_refusals(tmp_path, case, backend):
     assert raised.value.code == "project.translate.workgroup-collective-unsupported"
 
 
-def test_a_host_chosen_workgroup_size_is_refused():
+def test_a_host_chosen_workgroup_size_is_read_when_the_shader_runs():
     program = parse(_program("data[i] = workgroupAdd(data[i]);", ""))
     _stage(program).execution_config["host_workgroup_size"] = {
         "entry": "main",
         "reason": "calls workgroupAdd",
     }
 
-    with pytest.raises(WorkgroupCollectiveError, match="the host chooses"):
-        lower_workgroup_collectives(program, "opengl")
+    assert collectives.lower_workgroup_collectives(program, "opengl") == 1
+    (size,) = _scratch(_stage(program).local_variables).values()
+    assert str(size) == "64"
+
+
+def test_a_specialized_workgroup_size_is_read_when_the_shader_runs(tmp_path):
+    source = _program(
+        "data[i] = workgroupAdd(data[i]);", "layout(local_size_x_id = 0) in;"
+    )
+    code = _translate(tmp_path, source, "opengl")
+    assert "first < count" in code
+    assert "gl_WorkGroupSize.x" in code
+
+
+def test_entries_of_different_sizes_share_a_helper(tmp_path):
+    source = (
+        "shader P { buffer float* d; float f(float v) { return workgroupAdd(v); }"
+        " @compute @workgroup_size(16) fn a() { d[0] = f(d[0]); }"
+        " @compute @workgroup_size(32) fn b() { d[1] = f(d[1]); } }"
+    )
+    code = _translate(tmp_path, source, "metal")
+    assert "first < count" in code

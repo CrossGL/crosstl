@@ -209,18 +209,32 @@ def test_std430_nested_storage_structs_import_unchanged(
 
 
 @pytest.mark.parametrize(
-    ("member", "member_offset", "element_stride", "extra", "detail"),
+    ("member", "member_offset", "element_stride", "extra", "layout"),
     [
         # layout(scalar) buffer, or a DXC structured buffer: a vec3 aligned to 4 bytes.
-        ("%v3float", 4, 16, "", r"member 0\[\]\.1 has Offset 4, not 16"),
+        ("%v3float", 4, 16, "", "scalar"),
         # layout(std140) buffer: an array element padded to 16 bytes.
         (
             "%farr",
             16,
             80,
             "               OpDecorate %farr ArrayStride 16\n",
-            r"member 0\[\]\.1 has ArrayStride 16, not 4",
+            "std140",
         ),
+    ],
+)
+def test_scalar_and_std140_storage_blocks_are_marked(
+    tmp_path, member, member_offset, element_stride, extra, layout
+):
+    crossgl = import_crossgl(
+        tmp_path, nested(member, member_offset, element_stride, extra)
+    )
+    assert f"src @set(0) @binding(0) @buffer_layout({layout});" in crossgl, crossgl
+
+
+@pytest.mark.parametrize(
+    ("member", "member_offset", "element_stride", "extra", "detail"),
+    [
         (
             "%mat3",
             12,
@@ -232,7 +246,7 @@ def test_std430_nested_storage_structs_import_unchanged(
         ("%v3float", 16, 28, "", "member 0 has ArrayStride 28, not 32"),
     ],
 )
-def test_storage_layouts_other_than_std430_are_refused(
+def test_storage_layouts_without_a_name_are_refused(
     tmp_path, member, member_offset, element_stride, extra, detail
 ):
     with pytest.raises(SpirvBlockLayoutUnsupportedError, match=detail):

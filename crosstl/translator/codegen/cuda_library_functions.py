@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from ..ast import FunctionCallNode
 from ..semantics.function_name_collisions import (
     names_called_with_other_arity,
     rename_functions,
@@ -27,6 +28,7 @@ from .cuda_matrix_helpers import MATRIX_FUNCTION_NAMES
 
 __all__ = [
     "CUDA_LIBRARY_FUNCTIONS",
+    "calls_assert",
     "rename_cuda_library_functions",
     "shadows_cuda_library",
 ]
@@ -195,6 +197,15 @@ def shadows_cuda_library(name) -> bool:
     """Whether a user function called ``name`` would share its name with a CUDA or HIP device library function."""
     return isinstance(name, str) and (
         name in CUDA_LIBRARY_FUNCTIONS or name.startswith(CUDA_LIBRARY_PREFIXES)
+    )
+
+
+def calls_assert(program) -> bool:
+    """Whether ``program`` calls the ``assert`` of ``<cassert>``, which no CUDA header includes."""
+    return any(
+        isinstance(node, FunctionCallNode)
+        and getattr(node.function, "name", node.function) == "assert"
+        for node in program.walk()
     )
 
 

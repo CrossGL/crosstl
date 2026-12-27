@@ -36,8 +36,8 @@ comparisons enters the result.
 
 ``half`` operands compute in binary32 and convert back, which is exact for ``fdim``, ``ilogb`` and ``copysign``
 (binary32 has more than twice the precision of binary16 plus two bits) and rounds ``sinpi`` and ``cospi`` once more.
-``double`` operands have a helper for ``fdim`` only. A call the helpers cannot take (``nextafter`` of ``half``, the
-other functions of ``double``, an operand whose type cannot be inferred or is not floating-point) is refused with
+``double`` operands have helpers for all but ``sinpi`` and ``cospi``, on the two words of the number. A call the helpers
+cannot take (``nextafter`` of ``half``, ``sinpi`` of ``double``, an operand whose type cannot be inferred or is not floating-point) is refused with
 :class:`PortableMathError`, as is a program that defines a function with a helper's reserved name. A call of a
 function the program defines itself under one of these names is left alone.
 """
@@ -118,6 +118,7 @@ _SIGNED_ZERO: dict[str, frozenset] = {"metal": frozenset({"sinpi", "cospi"})}
 # and computes sin(pi * x) and cos(pi * x) everywhere else, which are not exact at integers and half-integers. Its
 # importer reads Slang's sinpi as CrossGL's, so a helper here would give a Slang program's own sinpi other values
 # than slangc computes for it; the call keeps the refusal of lower_metal_math_spellings until the two are told apart.
+# slangc has no 64-bit form of either, so a ``double`` takes the helper.
 _DEFERRED: dict[str, frozenset] = {"slang": frozenset({"sinpi", "cospi"})}
 
 
@@ -169,6 +170,18 @@ _C0B = "0.0026979446411132812"
 _INT_MIN = "(-2147483647 - 1)"
 _NAN = "asfloat(0x7fc00000u)"
 
+# The 64-bit forms reduce exactly too. :mod:`.libm_binary64` then writes the ``sin`` and ``cos`` they call.
+_PI_DOUBLE = """double {{p}}{name}_double(double x) {{
+    double magnitude = abs(x);
+    if (isinf(x) || isnan(x)) {{ return x - x; }}
+    double rest = magnitude - double(2.0) * floor(magnitude * double(0.5));
+    double nearest = floor(rest * double(2.0) + double(0.5));
+    double t = (rest - nearest * double(0.5)) * packDouble2x32(uvec2(0x54442d18u, 0x400921fbu));
+    int quadrant = int(nearest) & 3;
+    double value = (quadrant & 1) == 0 ? {even}(t) : {odd}(t);
+    if (((quadrant{turn}) & 2) != 0) {{ value = -value; }}
+    return {sign};
+}}"""
 # Scalar binary32 definitions, in dependency order. ``{p}`` is the reserved prefix.
 _DEFINITIONS = {
     "sin_kernel": (
@@ -267,12 +280,60 @@ _DEFINITIONS = {
     return x > y ? x - y : double(0.0);
 }"""
     ),
+    "sinpi_double": _PI_DOUBLE.format(
+        name="sinpi",
+        even="sin",
+        odd="cos",
+        turn="",
+        sign="x < double(0.0) ? -value : value",
+    ),
+    "cospi_double": _PI_DOUBLE.format(
+        name="cospi", even="cos", odd="sin", turn=" + 1", sign="value"
+    ),
+    "copysign_double": (
+        """double {p}copysign_double(double x, double y) {
+    uvec2 xbits = unpackDouble2x32(x);
+    uvec2 ybits = unpackDouble2x32(y);
+    return packDouble2x32(uvec2(xbits.x, (xbits.y & 0x7fffffffu) | (ybits.y & 0x80000000u)));
+}"""
+    ),
+    "nextafter_double": (
+        """double {p}nextafter_double(double x, double y) {
+    if (isnan(x) || isnan(y)) { return x + y; }
+    if (x == y) { return y; }
+    if (x == double(0.0)) {
+        return packDouble2x32(uvec2(1u, y < double(0.0) ? 0x80000000u : 0u));
+    }
+    uvec2 xbits = unpackDouble2x32(x);
+    uint low = xbits.x;
+    uint high = xbits.y;
+    if ((x < y) == (x > double(0.0))) {
+        low = low + 1u;
+        if (low == 0u) { high = high + 1u; }
+    } else {
+        if (low == 0u) { high = high - 1u; }
+        low = low - 1u;
+    }
+    return packDouble2x32(uvec2(low, high));
+}"""
+    ),
+    "ilogb_double": (
+        f"""int {{p}}ilogb_double(double x) {{
+    uvec2 xbits = unpackDouble2x32(x);
+    uint low = xbits.x;
+    uint high = xbits.y & 0x7fffffffu;
+    if ((high | low) == 0u || high > 0x7ff00000u) {{ return {_INT_MIN}; }}
+    if (high == 0x7ff00000u) {{ return low == 0u ? 2147483647 : {_INT_MIN}; }}
+    if (high >= 0x00100000u) {{ return int(high >> 20u) - 1023; }}
+    return high != 0u ? int(findMSB(high)) - 1042 : int(findMSB(low)) - 1074;
+}}"""
+    ),
 }
 # Parameters and locals take the reserved prefix too, so that no helper declaration shadows a program global.
 _LOCALS = (
     "t x y a r high low z tail square rest bits magnitude sign twice nearest quadrant value xbits ybits from to next"
 ).split()
-_LOCAL_PATTERN = re.compile(r"\b(" + "|".join(_LOCALS) + r")\b")
+_LOCAL_PATTERN = re.compile(r"(?<!\.)\b(" + "|".join(_LOCALS) + r")\b")
 # Functions whose binary16 operands compute in binary32 (nextafter would need binary16 steps).
 _WIDENED = frozenset({"sinpi", "cospi", "fdim", "ilogb", "copysign"})
 
@@ -454,9 +515,11 @@ class _Calls(ScopedWalker):
         name = call_name(node)
         if name not in FUNCTIONS or name in self.user_names:
             return
-        if name in _DEFERRED.get(self.target, ()):
-            return
         arguments = list(node.arguments or [])
+        if name in _DEFERRED.get(self.target, ()):
+            operand = self.scope.infer(arguments[0]) if arguments else None
+            if operand is None or operand.bits != 64:
+                return
         if len(arguments) != FUNCTIONS[name]:
             raise self.error(
                 f"{name} takes {FUNCTIONS[name]} operand{'s' if FUNCTIONS[name] > 1 else ''}, "

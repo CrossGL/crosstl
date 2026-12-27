@@ -11,6 +11,7 @@ from typing import (
     Tuple,
 )
 
+from ..name_patterns import any_name
 from ..pattern_cache import pattern as _cached_pattern
 from ..qualified_alias_rules import QualifiedAliasRules
 from ..source_analysis_cache import memoized
@@ -431,10 +432,7 @@ class MetalStructScopedAliasMixin:
         for struct in structs:
             if not struct.type_aliases:
                 continue
-            aliases = "|".join(
-                re.escape(name)
-                for name in sorted(struct.type_aliases, key=len, reverse=True)
-            )
+            aliases = any_name(sorted(struct.type_aliases, key=len, reverse=True))
             pattern = re.compile(rf"(?<![A-Za-z0-9_:.])(?P<alias>{aliases})(?=\s*::)")
             members = [*struct.methods, *struct.template_methods, *struct.constructors]
             constants = self._resolved_static_data_member_initializers(struct)
@@ -558,9 +556,7 @@ class MetalStructScopedAliasMixin:
         materialized_owner = self._materialized_struct_specializations.get(struct.name)
         if materialized_owner is not None:
             owner_names.add(materialized_owner[0])
-        owner_pattern = "|".join(
-            re.escape(owner) for owner in sorted(owner_names, key=len, reverse=True)
-        )
+        owner_pattern = any_name(sorted(owner_names, key=len, reverse=True))
         for alias in sorted(all_type_aliases, key=len, reverse=True):
             if alias not in text:
                 continue

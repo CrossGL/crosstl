@@ -1,0 +1,1 @@
+A pointer to arrays (`const float (*rows)[4]`) can be a member of a CUDA or HIP structure. A member that points to a function is refused; the HIP reader left it out before, which moved the members behind it.

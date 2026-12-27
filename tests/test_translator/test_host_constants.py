@@ -107,3 +107,48 @@ kernel void probe(device float* o [[buffer(0)]], uint i [[thread_position_in_gri
     assert "comptime fixed: Int32 = 4" in code
     assert "comptime more: Int32 = (fixed + 1)" in code
     _validates("mojo", code)
+
+
+INITIALIZED = """
+struct Pair { float2 a; int n; };
+constexpr int count = 3;
+constexpr float scale = (float)(count * 2 + 1) * 0.5f;
+__constant__ float2 scaled = {1.0f * scale, 2.0f * scale};
+__constant__ float3 partial = {4.0f};
+__constant__ Pair pair = {{1.0f, 2.0f}, 3};
+__constant__ float4 table[2] = {{1, 2, 3, 4}, {5, 6, 7, 8}};
+extern "C" __global__ void probe(float* o) {
+    float2 v = {3.0f, 4.0f};
+    Pair p = {{8.0f, 9.0f}, 3};
+    v = {5.0f, 6.0f};
+    o[0] = scaled.x + partial.y + pair.a.x + table[1].y + v.x + p.a.y;
+}
+"""
+
+
+def test_opencl_vectors_and_structures_take_brace_lists(tmp_path):
+    code = _translate(tmp_path, INITIALIZED, "opencl", "probe.cu")
+    assert "v = ((float2)(5.0f, 6.0f));" in code
+    assert "Pair p = ((Pair){((float2)(8.0f, 9.0f)), 3});" in code
+    _validates("opencl", code)
+
+
+VECTOR_TABLE = """
+__constant float half_pi = M_PI_F / 2.0f;
+__constant float2 directions[3] = {(float2)(1.0f, 0.5f) * half_pi, (float2)(1, 3) / (float2)(2, 2), -(float2)(4.0f)};
+__constant int2 cells[2] = {(int2)(7, 9) / 2, (int2)(1, 2) + (int2)(3, 4)};
+__kernel void probe(__global float* o) {
+    int i = get_global_id(0);
+    o[i] = directions[i % 3].y + (float)cells[i & 1].x;
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_a_table_of_computed_vectors_has_a_static_initializer(tmp_path, target):
+    code = _translate(tmp_path, VECTOR_TABLE, target, "probe.cl")
+    table = next(line for line in code.splitlines() if "directions[3] =" in line)
+    assert "cgl_" not in table and "M_PI_F" not in code
+    assert "(float(3) / float(2))" in table
+    assert "{(7 / 2), (9 / 2)}" in code
+    _validates(target, code)

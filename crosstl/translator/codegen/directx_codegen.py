@@ -43,6 +43,7 @@ from ..cooperative_matrix import get_cooperative_matrix_fragment_mapping
 from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.constant_buffers import constant_buffer_element
+from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
 from ..semantics.hub_types import iter_functions
 from ..semantics.rewrite import pure_user_function_names
@@ -96,7 +97,7 @@ from .directx_pointer_arguments import DirectXPointerArgumentMixin
 from .directx_pointer_assignments import DirectXPointerAssignmentMixin
 from .directx_pointer_parameters import DirectXPointerParameterMixin
 from .directx_pointer_storage_views import DirectXPointerStorageViewMixin
-from .directx_pointer_variants import DirectXPointerVariantMixin
+from .directx_pointer_variants import TASK_STAGES, DirectXPointerVariantMixin
 from .directx_precise_helpers import DirectXPreciseHelperMixin
 from .directx_private_word_views import DirectXPrivateWordViewMixin
 from .directx_program_options import DirectXProgramOptionMixin
@@ -643,6 +644,7 @@ class HLSLCodeGen(
         self.hlsl_software_subgroup_invocation_variable = None
         self.required_hlsl_physical_subgroup_id_helper = False
         self.hlsl_physical_subgroup_id_helper_names = {}
+        self.hlsl_borrowed_subgroup_tables = {}
         self.hlsl_lowered_struct_resource_members = {}
         self.generic_struct_definitions = {}
         self.generic_struct_specializations = {}
@@ -1816,6 +1818,7 @@ class HLSLCodeGen(
 
         self.hlsl_atomic_resources.prepare(ast)
         self.storage_parameter_texels.prepare(ast)
+        self.keep_program_functions(ast)
         comparison_texture_names, comparison_sampler_names = (
             self.collect_comparison_resources(ast)
         )
@@ -1867,7 +1870,7 @@ class HLSLCodeGen(
             )
         )
         implicit_member_samplers = self.collect_implicit_member_texture_samplers(ast)
-        self.implicit_member_texture_samplers = implicit_member_samplers
+        self.finish_sampler_analysis(implicit_member_samplers)
 
         # Buffers, textures and constant buffers take their implicit registers from one slot sequence.
         texture_registers = uav_registers = cbuffer_registers = SharedResourceSlots()
@@ -2711,6 +2714,7 @@ class HLSLCodeGen(
         code += self.generate_hlsl_defined_relative_wave_shuffle_helpers()
         code += self.generate_hlsl_physical_subgroup_id_helper()
         code += self.generate_hlsl_bfloat16_helpers()
+        code += self.hlsl_half_storage.bfloat_updates()
         code += self.generate_hlsl_union_storage_helpers()
         code += self.generate_hlsl_fixed_array_return_helpers()
         code += self.generate_hlsl_private_pointer_word_view_helpers()
@@ -4748,6 +4752,8 @@ class HLSLCodeGen(
                 if name and param_type:
                     self.current_identifier_aliases[builtin_name] = name
                     self.local_variable_types[name] = param_type
+        elif effective_shader_type in TASK_STAGES:
+            self.name_hlsl_task_workgroup_count()
         elif effective_shader_type == "compute":
             params_str = self.bind_hlsl_compute_builtin_parameters(
                 func, execution_config, param_names, params_str
@@ -4767,7 +4773,7 @@ class HLSLCodeGen(
                 self.local_variable_types[group_index_param] = "uint"
             subgroup_id_local = self.current_hlsl_compute_subgroup_id_local
             if subgroup_id_local is not None:
-                helper_name = self.hlsl_physical_subgroup_id_helper_name()
+                helper_name = self.hlsl_entry_subgroup_id_helper(func)
                 group_index_name = self.current_hlsl_compute_subgroup_id_group_index
                 parameter_prologue_statements.insert(
                     narrowed_parameters,
@@ -5723,6 +5729,9 @@ class HLSLCodeGen(
     def expression_result_type(self, expr):
         if expr is None:
             return None
+        transform_type = hit_object_transform_type(expr)
+        if transform_type is not None:
+            return transform_type
         if is_comma_expression(expr):
             return self.expression_result_type(comma_result_operand(expr))
         if isinstance(expr, PointerReinterpretNode):
@@ -5896,9 +5905,7 @@ class HLSLCodeGen(
                 return false_type
             if true_type == false_type:
                 return true_type
-            if true_type == "float" or false_type == "float":
-                return "float"
-            return true_type or false_type
+            return self.hlsl_scalar_selection_type(expr, true_type, false_type)
         if isinstance(expr, AssignmentNode):
             target = getattr(expr, "target", getattr(expr, "left", None))
             return self.expression_result_type(target)
@@ -6095,6 +6102,8 @@ class HLSLCodeGen(
                 )
                 if element_type is not None:
                     return element_type
+            if func_name in ("buffer_load2", "buffer_load3", "buffer_load4"):
+                return f"uint{func_name[-1]}"
             if func_name in self.HLSL_NONUNIFORM_RESOURCE_INDEX_NAMES:
                 return self.hlsl_nonuniform_resource_index_return_type(args)
             numeric_result_type = numeric_trait_method_result_type(self, expr)
@@ -8525,6 +8534,12 @@ class HLSLCodeGen(
     def generate_texture_call(self, func_name, args, *, call_node=None):
         if not func_name:
             return None
+        if (
+            func_name == "is_null_texture"
+            and len(args) == 1
+            and func_name not in self.function_return_types
+        ):
+            return self.null_texture_expression(args[0])
         texel_buffer_call = self.hlsl_texel_buffers.generate_call(func_name, args)
         if texel_buffer_call is not None:
             return texel_buffer_call

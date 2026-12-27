@@ -1195,7 +1195,7 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
             if (
                 self.is_glsl_stage_io_metadata_attribute(attr)
                 or str(getattr(attr, "name", "")).lower()
-                in {"maybe_unused", "source_resource"}
+                in {"maybe_unused", "packed", "source_resource"}
                 or is_image_format_attribute(attr)
                 or self.is_resource_binding_attribute(attr)
                 or is_resource_access_attribute(attr)

@@ -20,15 +20,17 @@ Every invocation combines the same values in the same order, so all of them rece
 floating-point operands. A ``bool`` is stored as a ``uint``. The helpers of one scope share one array per stored
 type: each helper starts with a barrier, so no invocation stores into the array while another still reads it.
 
+Where the shader does not know the size, because the host chooses it (:mod:`crosstl.translator.host_workgroup_size`), sets
+it as a specialization constant, or entries of different sizes share the function, the array has 64 elements. The
+helper then repeats the steps for one block of invocations after another, up to the size that ``gl_WorkGroupSize`` has.
+
 The workgroup size is the literal or program-constant size of the calling stage (``layout(local_size_x = ...)``,
 ``@numthreads``) or of the ``@compute`` function entry. A helper is added to the scope of the call: the stage of a
 stage function, or, for a shader-scope function, the one workgroup stage whose entry point reaches it, which
 :mod:`.stage_bound_functions` then gives its own copy of the function; a shader-scope function that only shader-scope
 ``@compute`` entries of one size reach, or that no entry reaches, keeps its helpers at shader scope. A call is
 refused with :class:`WorkgroupCollectiveError` when its operand type cannot be inferred or has no helper, when it
-is reached from a stage without workgroups, from entries of different sizes or of a size the host chooses
-(:mod:`crosstl.translator.host_workgroup_size`) or sets as a specialization constant, when it is outside every
-function body, or when the program defines a name with the helpers' reserved prefix. A call of a function the
+is reached from a stage without workgroups, when it is outside every function body, or when the program defines a name with the helpers' reserved prefix. A call of a function the
 program defines itself under a collective's name is left alone.
 """
 
@@ -58,11 +60,16 @@ __all__ = [
 ]
 
 PREFIX = "cgl_rule_wgc_"
+# The size of a workgroup that only the running shader knows, whose values are exchanged this many at a time.
+ANY_SIZE = 0
+_BLOCK = 64
 _MARK = "workgroup_collective"
 # Targets whose output keeps the calls: CrossGL writes them as they stand.
 _NATIVE: dict[str, frozenset[str]] = {
     name: frozenset(WORKGROUP_COLLECTIVES) for name in ("", "cgl", "crossgl")
 }
+# Targets whose shaders cannot read a workgroup size that they do not declare.
+_FIXED_SIZES = frozenset({"rust"})
 _WORKGROUP_STAGES = frozenset({"compute", "mesh", "task"})
 _SIZE_KEYS = ("local_size_x", "local_size_y", "local_size_z")
 _SIZE_LISTS = ("numthreads", "workgroup_size", "local_size")
@@ -139,18 +146,17 @@ class _Collectives(ScopedWalker):
     # Workgroup sizes and helper scopes.
 
     def size(self, config, where):
+        """The number of invocations in a workgroup, or :data:`ANY_SIZE` where the host sets it."""
         config = dict(config or {})
-        record = config.get(HOST_WORKGROUP_SIZE_KEY)
-        if record:
-            reason = record.get("reason", "") if isinstance(record, dict) else ""
-            raise self.error(
-                f"a workgroup collective in {where}, whose workgroup size the host chooses ({reason}), needs a "
-                "workgroup size the shader declares"
-            )
-        if any(str(key).endswith("_id") for key in config):
-            raise self.error(
-                f"a workgroup collective in {where} needs a workgroup size that is not a specialization constant"
-            )
+        if config.get(HOST_WORKGROUP_SIZE_KEY) or any(
+            str(key).endswith("_id") for key in config
+        ):
+            if self.target in _FIXED_SIZES:
+                raise self.error(
+                    f"a workgroup collective in {where}, whose workgroup size the host chooses, needs a workgroup size "
+                    "the shader declares, which its other forms cannot read"
+                )
+            return ANY_SIZE
         for key in _SIZE_LISTS:
             listed = config.get(key)
             if isinstance(listed, (list, tuple)) and not any(
@@ -276,12 +282,7 @@ class _Collectives(ScopedWalker):
             )
             for _, entry in callers
         }
-        if len(sizes) != 1:
-            raise self.error(
-                f"function '{function.name}' calls a workgroup collective and is reached from entry points of "
-                f"different workgroup sizes ({', '.join(map(str, sorted(sizes)))})"
-            )
-        return self.shader_owner(sizes.pop())
+        return self.shader_owner(sizes.pop() if len(sizes) == 1 else ANY_SIZE)
 
     # Calls.
 
@@ -348,7 +349,7 @@ class _Collectives(ScopedWalker):
         if scratch_key not in self.scratch:
             self.scratch[scratch_key] = [f"{PREFIX}{carrier}", owner.variables, 0]
         scratch = self.scratch[scratch_key]
-        scratch[2] = max(scratch[2], owner.size)
+        scratch[2] = max(scratch[2], owner.size or _BLOCK)
         name = f"{PREFIX}{operation}_{spelling}"
         taken = set(self.helpers.values())
         suffix = 1
@@ -416,6 +417,10 @@ def _helper_source(name, operator, scope, value, spelling, index, scratch, size)
             "}\n"
         )
     combine = (_COMBINE_BOOL if value.kind == "b" else _COMBINE)[operator]
+    if size == ANY_SIZE:
+        return _any_size_source(
+            name, scope, value, spelling, scratch, store, combine, operator
+        )
     if scope == "exclusive":
         start, first, bound = _identity(operator, value, spelling), "0u", "lane < index"
     else:
@@ -432,6 +437,39 @@ def _helper_source(name, operator, scope, value, spelling, index, scratch, size)
         f"    for (uint lane = {first}; {bound}; lane++) {{\n"
         f"        {spelling} other = {_load(value, scratch, 'lane')};\n"
         f"        result = {combine};\n"
+        "    }\n"
+        "    return result;\n"
+        "}\n"
+    )
+
+
+def _any_size_source(name, scope, value, spelling, scratch, store, combine, operator):
+    """The helper of a workgroup of any size: its values pass through ``_BLOCK`` elements, one block after another."""
+    bound = {"inclusive": "index + 1u", "exclusive": "index"}.get(scope, "count")
+    if scope == "exclusive":
+        start = _identity(operator, value, spelling)
+        combined = f"result = {combine};"
+    else:
+        start = "value"
+        combined = (
+            "if (first + lane == 0u) {\n                result = other;\n            } else {\n"
+            f"                result = {combine};\n            }}"
+        )
+    return (
+        f"{spelling} {name}({spelling} value) {{\n"
+        "    uint index = gl_LocalInvocationIndex;\n"
+        "    uint count = gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z;\n"
+        f"    {spelling} result = {start};\n"
+        f"    for (uint first = 0u; first < count; first += {_BLOCK}u) {{\n"
+        "        workgroupBarrier();\n"
+        f"        if (index >= first && index - first < {_BLOCK}u) {{\n"
+        f"            {store.format('index - first')}\n"
+        "        }\n"
+        "        workgroupBarrier();\n"
+        f"        for (uint lane = 0u; lane < {_BLOCK}u && first + lane < {bound}; lane++) {{\n"
+        f"            {spelling} other = {_load(value, scratch, 'lane')};\n"
+        f"            {combined}\n"
+        "        }\n"
         "    }\n"
         "    return result;\n"
         "}\n"

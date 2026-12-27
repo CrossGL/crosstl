@@ -1,0 +1,1 @@
+- Metal shaders that use a rasterization rate map only behind a function constant, as Apple's modern rendering sample does, translate to HLSL and GLSL without that path. Compiling the output with the constant on is an error.

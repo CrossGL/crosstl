@@ -712,6 +712,7 @@ class RustTypeDefinitionMixin:
             "gl_position": ("position", "Vec4<f32>", {"fragment"}),
             "gl_fragcoord": ("frag_coord", "Vec4<f32>", {"fragment"}),
             "gl_frontfacing": ("front_facing", "bool", {"fragment"}),
+            "gl_helperinvocation": ("helper_invocation", "bool", {"fragment"}),
             "gl_pointcoord": ("point_coord", "Vec2<f32>", {"fragment"}),
             "gl_primitiveid": ("primitive_id", "u32", {"fragment"} | ray_hit_stages),
             "gl_sampleid": ("sample_index", "u32", {"fragment"}),

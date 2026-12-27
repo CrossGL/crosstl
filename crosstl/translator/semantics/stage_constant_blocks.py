@@ -18,6 +18,7 @@ module-scope declaration, another block's member or another stage's scope alread
 from __future__ import annotations
 
 from .. import ast as A
+from ..codegen.hlsl_entry_arguments import mark_stage_declaration
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 
 __all__ = [
@@ -58,6 +59,7 @@ def hoist_stage_constant_blocks(program, target) -> int:
         for stage_key, stage in stages
     }
     moved = 0
+    declaring = {}
     for stage_key, stage in stages:
         local_blocks = list(getattr(stage, "local_cbuffers", None) or [])
         if not local_blocks:
@@ -65,6 +67,9 @@ def hoist_stage_constant_blocks(program, target) -> int:
         stage_label = _stage_label(stage_key, stage)
         for block in local_blocks:
             existing = blocks.get(block.name)
+            if existing is None or id(existing) in declaring:
+                held = existing or block
+                declaring.setdefault(id(held), (held, []))[1].append(stage)
             if existing is not None:
                 if _shape(existing) != _shape(block):
                     raise StageConstantBlockConflictError(
@@ -92,6 +97,10 @@ def hoist_stage_constant_blocks(program, target) -> int:
             program.cbuffers.append(block)
             moved += 1
         stage.local_cbuffers = []
+    for block, stages_of_block in declaring.values():
+        compute = [s.stage == A.ShaderStage.COMPUTE for s in stages_of_block]
+        if len(compute) == 1 or not any(compute):
+            mark_stage_declaration(block, stages_of_block[0])
     return moved
 
 

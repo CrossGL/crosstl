@@ -140,6 +140,7 @@ class ControlFlowMixin:
         matrix_assignment = self.matrix_assignment_expression(node, is_main)
         if matrix_assignment is not None:
             return matrix_assignment
+        self.refuse_spread_assignment(node.left)
         lhs = self.generate_expression(node.left, is_main)
         rhs = self.scalar_matrix_assignment_value(node, is_main)
         if rhs is None:

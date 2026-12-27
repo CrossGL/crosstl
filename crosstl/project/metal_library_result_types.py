@@ -10,7 +10,10 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Sequence
 
-from crosstl.backend.Metal.library_call_result_types import LIBRARY_SAME_TYPE_FUNCTIONS
+from crosstl.backend.Metal.library_call_result_types import (
+    LIBRARY_SAME_TYPE_FUNCTIONS,
+    PACKING_RESULT_TYPES,
+)
 
 __all__ = ["library_result_type"]
 
@@ -109,6 +112,8 @@ def library_result_type(
     if match is None or not arguments:
         return None
     name = match["name"]
+    if name in PACKING_RESULT_TYPES and len(arguments) == 1:
+        return PACKING_RESULT_TYPES[name]
     if _ATOMIC_VALUE_RE.fullmatch(name) or name.startswith("atomic_compare_exchange"):
         return _atomic_result_type(name, infer(arguments[0]))
     if name in pre._METAL_FIRST_ARG_TYPED_GROUP_BUILTINS:

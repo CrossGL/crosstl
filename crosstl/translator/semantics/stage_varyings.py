@@ -6,10 +6,11 @@ variable per structure member and link stages by location. :mod:`.geometry_strea
 :mod:`.tessellation_patches` both need to
 
 * read the semantic, built-in and explicit location a structure member carries;
-* give a user varying the location the neighbouring stage gives the same member (:func:`neighbour_location`):
-  its explicit ``location``, else the fixed location of its semantic, else for SPIR-V the location the structure
-  allocates it (:func:`allocated_locations`, :mod:`..codegen.stage_io_semantic_locations`);
-* declare that varying (:func:`varying_declaration`) under a name no other declaration uses (:class:`FreshNames`);
+* declare a user varying where the neighbouring stage declares the same member (:func:`neighbour_varying`): at its
+  explicit ``location``, else at the fixed location of its semantic, else under its own name in GLSL output, which
+  OpenGL links by, and at the location the structure allocates it in SPIR-V output (:func:`allocated_locations`,
+  :mod:`..codegen.stage_io_semantic_locations`);
+* name a located varying as no other declaration is (:class:`FreshNames`);
 * rewrite ``v[i].member`` reads of an entry-point array into reads of those variables, or build a local copy of the
   array when it is used otherwise (:func:`rewrite_array_reads`).
 """
@@ -17,7 +18,11 @@ variable per structure member and link stages by location. :mod:`.geometry_strea
 from __future__ import annotations
 
 from .. import ast as A
-from ..codegen.stage_io_semantic_locations import allocate_locations, semantic_location
+from ..codegen.stage_io_semantic_locations import (
+    LINKED_LOCATION,
+    allocate_locations,
+    semantic_location,
+)
 from .rewrite import child_slots, get_child, set_child
 
 __all__ = [
@@ -31,13 +36,14 @@ __all__ = [
     "function_local_names",
     "indexed",
     "int_literal",
+    "is_linked_by_name",
     "is_system_value",
     "is_written",
     "literal_int",
     "allocated_locations",
     "location_span",
     "member_type",
-    "neighbour_location",
+    "neighbour_varying",
     "per_vertex_builtin",
     "replace_statement",
     "rewrite_array_reads",
@@ -45,6 +51,7 @@ __all__ = [
     "slots",
     "stage_name",
     "stages",
+    "taken_locations",
     "type_name",
     "varying_declaration",
 ]
@@ -52,7 +59,7 @@ __all__ = [
 GLSL_TARGETS = frozenset({"opengl", "glsl"})
 SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 INTERPOLATION = frozenset({"flat", "noperspective", "centroid", "sample", "smooth"})
-_LAYOUT_ATTRIBUTES = frozenset({"location", "component", "stream"})
+_LAYOUT_ATTRIBUTES = frozenset({"location", "component", "stream", LINKED_LOCATION})
 
 
 def stages(program):
@@ -155,27 +162,62 @@ def allocated_locations(members):
     return dict(zip(names, allocate_locations(entries)))
 
 
-def neighbour_location(target, struct_name, member, running, refuse):
-    """The location of a user varying the neighbouring stage declares from the same structure member.
+def is_linked_by_name(member):
+    """Whether GLSL output declares the user varying ``member`` without a location, so that it links by its name."""
+    return (
+        builtin(member) is None
+        and not is_system_value(member)
+        and explicit_location(member) is None
+        and semantic_location(semantic(member)) is None
+    )
 
-    ``refuse(detail, reason)`` raises the caller's diagnostic when GLSL would link the member by name.
+
+def taken_locations(members):
+    """The locations that the explicit or semantic locations of ``members`` cover."""
+    taken = set()
+    for member in members:
+        if builtin(member) is not None or is_system_value(member):
+            continue
+        fixed = explicit_location(member)
+        if fixed is None:
+            fixed = semantic_location(semantic(member))
+        if fixed is not None:
+            taken.update(range(fixed, fixed + location_span(member_type(member))))
+    return taken
+
+
+def neighbour_varying(
+    lowering, struct_name, member, allocated, prefix, var_type, qualifiers
+):
+    """The stage variable for a user varying the neighbouring stage declares from the same structure member.
+
+    ``allocated`` is the structure's :func:`allocated_locations`. GLSL output declares a member whose semantic has no
+    fixed location without one, so OpenGL links it by its name (:mod:`..codegen.glsl_spirv_varying_locations`); the
+    variable then has the member's name too, and keeps its location for a SPIR-V compilation of the source. Any
+    other variable is named ``prefix`` and the member's name.
+
+    ``lowering`` is the pass at work: its ``target``, the ``stage`` it lowers, its ``fresh`` names and its
+    ``refuse(detail, reason)``, which raises when that name is not free.
     """
-    explicit = explicit_location(member)
-    if explicit is not None:
-        return explicit
-    found = semantic(member)
-    if target in GLSL_TARGETS:
-        location = semantic_location(found)
-        if location is None:
-            refuse(
-                f"member '{struct_name}.{member.name}' (semantic {found or 'none'}) has no GLSL location, "
-                "so it would link by name, and the lowered stage cannot declare an input and an output of "
-                "the same name",
+    if lowering.target in GLSL_TARGETS and is_linked_by_name(member):
+        if not lowering.fresh.take_linked(lowering.stage, member.name):
+            lowering.refuse(
+                f"member '{struct_name}.{member.name}' (semantic {semantic(member) or 'none'}) has no GLSL location, "
+                "so it links by name, and another declaration of the lowered stage has that name",
                 "unlocated-varying",
             )
-        return location
-    location = semantic_location(found)
-    return running if location is None else location
+        variable = varying_declaration(
+            member.name, member, var_type, allocated[member.name], qualifiers
+        )
+        variable.attributes[0].name = LINKED_LOCATION
+        return variable
+    return varying_declaration(
+        lowering.fresh(f"{prefix}_{member.name}"),
+        member,
+        var_type,
+        allocated[member.name],
+        qualifiers,
+    )
 
 
 def varying_declaration(name, member, var_type, location, qualifiers):
@@ -199,7 +241,9 @@ class FreshNames:
     """Allocates names no declaration of a program uses yet."""
 
     def __init__(self, program):
+        self.program = program
         self.names = _declared_names(program)
+        self.linked = set()
 
     def __call__(self, preferred):
         name, index = preferred, 0
@@ -208,6 +252,15 @@ class FreshNames:
             name = f"{preferred}{index}"
         self.names.add(name)
         return name
+
+    def take_linked(self, stage, name):
+        """Whether ``name`` is free at module scope in ``stage``, which it then no longer is."""
+        if (id(stage), name) in self.linked or name in _module_names(
+            self.program, stage
+        ):
+            return False
+        self.linked.add((id(stage), name))
+        return True
 
 
 def rewrite_array_reads(function, name, element_type, count, sources, refuse):
@@ -341,6 +394,19 @@ def _array_read(node, name, has_members):
     ):
         return array.index_expr, member
     return None
+
+
+def _module_names(program, stage):
+    """The names ``stage`` sees at module scope, among them the members of constant buffers, as GLSL declares them."""
+    fields = ("structs", "global_variables", "constants", "functions", "cbuffers")
+    declared = [
+        node for field in fields for node in getattr(program, field, None) or []
+    ]
+    for buffer in getattr(program, "cbuffers", None) or []:
+        declared += getattr(buffer, "members", None) or []
+    declared += getattr(stage, "local_variables", None) or []
+    declared += getattr(stage, "local_functions", None) or []
+    return {node.name for node in declared if isinstance(node, A.ASTNode)}
 
 
 def _declared_names(program):

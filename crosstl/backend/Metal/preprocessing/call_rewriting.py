@@ -160,11 +160,19 @@ class MetalCallRewriteMixin:
         records = []
         viable = []
         for candidate in candidates:
-            mismatches = (
-                self._receiver_candidate_mismatches(candidate, receiver)
-                if receiver is not None
-                else ("receiver cv/reference/address-space state is unavailable",)
-            )
+            if receiver is not None:
+                mismatches = self._receiver_candidate_mismatches(candidate, receiver)
+            elif (
+                candidate.is_const
+                and not candidate.receiver_address_spaces
+                and not candidate.ref_qualifier
+            ):
+                # `static_cast<int>(buffer[i])`: a plain `const` operator reads a copy of any value.
+                mismatches = ()
+            else:
+                mismatches = (
+                    "receiver cv/reference/address-space state is unavailable",
+                )
             records.append(
                 {
                     "candidate": self._concrete_method_candidate_signature(candidate),

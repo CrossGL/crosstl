@@ -1,0 +1,2 @@
+- Character literals such as `'a'` and `'\n'` are written as their numbers. HLSL, GLSL and Metal output wrote them as strings, and SPIR-V output failed.
+- Metal helpers that take a text (`constant char*`), such as PyTorch's error reports, translate to HLSL, GLSL, SPIR-V, Slang and WGSL.

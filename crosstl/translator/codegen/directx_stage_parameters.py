@@ -1,7 +1,6 @@
 """Stage parameters and attributes in the HLSL generator: implicit samplers and textures, patch and output control counts, comparison arguments, domains, global bases and signatures."""
 
 from ..ast import (
-    FunctionCallNode,
     ReferenceType,
 )
 from ..refusals import DirectXRefusal
@@ -29,9 +28,7 @@ class DirectXStageParameterMixin:
         texture_funcs = TEXTURE_IMPLICIT_SAMPLER_INTRINSIC_NAMES
 
         for func in functions:
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 func_name = self.expression_name(func_expr)
                 if func_name not in texture_funcs:
@@ -79,9 +76,7 @@ class DirectXStageParameterMixin:
                 texture_names.add(texture_name)
 
         for func in functions:
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 callee_name = self.expression_name(func_expr)
                 callee_implicit = implicit_params.get(callee_name, {})
@@ -114,9 +109,7 @@ class DirectXStageParameterMixin:
         )
 
         for func in functions:
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 func_name = self.expression_name(func_expr)
                 if func_name not in texture_funcs:
@@ -152,9 +145,7 @@ class DirectXStageParameterMixin:
                 texture_names.add(texture_name)
 
         for func in functions:
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 callee_name = self.expression_name(func_expr)
                 callee_implicit = implicit_params.get(callee_name, {})
@@ -186,9 +177,7 @@ class DirectXStageParameterMixin:
         functions = self.collect_functions(root)
 
         for func in functions:
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 func_name = self.expression_name(func_expr)
                 if not is_texture_query_lod_operation(func_name):
@@ -208,9 +197,7 @@ class DirectXStageParameterMixin:
                 texture_names.add(texture_name)
 
         for func in functions:
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 callee_name = self.expression_name(func_expr)
                 callee_implicit = implicit_params.get(callee_name, {})
@@ -301,9 +288,7 @@ class DirectXStageParameterMixin:
             if not sampler_params:
                 continue
 
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 if self.expression_name(func_expr) not in {
                     *TEXTURE_COMPARE_INTRINSIC_NAMES,
@@ -355,9 +340,7 @@ class DirectXStageParameterMixin:
                 if not sampler_param_names:
                     continue
 
-                for node in self.walk_ast(getattr(func, "body", [])):
-                    if not isinstance(node, FunctionCallNode):
-                        continue
+                for node in self.hlsl_function_calls(func):
                     func_expr = getattr(node, "function", getattr(node, "name", None))
                     callee_name = self.expression_name(func_expr)
                     required_indices = self.comparison_sampler_parameter_indices(
@@ -394,9 +377,7 @@ class DirectXStageParameterMixin:
                 if not func_name:
                     continue
 
-                for node in self.walk_ast(getattr(func, "body", [])):
-                    if not isinstance(node, FunctionCallNode):
-                        continue
+                for node in self.hlsl_function_calls(func):
                     func_expr = getattr(node, "function", getattr(node, "name", None))
                     callee_name = self.expression_name(func_expr)
                     candidate_params = diagnostic_compare_params.get(callee_name)
@@ -428,9 +409,7 @@ class DirectXStageParameterMixin:
         functions = self.collect_functions(root)
 
         for func in functions:
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 callee_name = self.expression_name(func_expr)
                 required_indices = self.comparison_sampler_parameter_indices(
@@ -496,9 +475,7 @@ class DirectXStageParameterMixin:
             if not texture_param_types:
                 continue
 
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 texture_func = self.expression_name(func_expr)
                 if texture_func not in texture_funcs:
@@ -586,9 +563,7 @@ class DirectXStageParameterMixin:
                 if not texture_param_names:
                     continue
 
-                for node in self.walk_ast(getattr(func, "body", [])):
-                    if not isinstance(node, FunctionCallNode):
-                        continue
+                for node in self.hlsl_function_calls(func):
                     func_expr = getattr(node, "function", getattr(node, "name", None))
                     callee_name = self.expression_name(func_expr)
                     callee_implicit = implicit_params.get(callee_name, {})
@@ -677,9 +652,7 @@ class DirectXStageParameterMixin:
         functions = self.collect_functions(root)
 
         for func in functions:
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 func_expr = getattr(node, "function", getattr(node, "name", None))
                 callee_name = self.expression_name(func_expr)
                 callee_implicit = implicit_params.get(callee_name, {})

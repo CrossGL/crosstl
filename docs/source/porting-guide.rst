@@ -510,6 +510,9 @@ configuration contract is intentionally small:
    cooperative_matrix_fragment_mapping = "tile_4x4_row_pair"
    cooperative_matrix_fragment_mapping_provenance = "project_source_contract"
 
+   [project.source_options.metal.source_patterns."shaders/*.metal"]
+   linked_sources = ["shaders/*.metal"]
+
    [project.source_options.metal.target_options.opengl]
    max_template_materialization_work = 65536
 
@@ -600,9 +603,10 @@ native inclusive range ``0`` through ``65535``; GLSL ``constant_id`` values use
 ``0`` through ``2147483647``. Consequently, ``1``, ``01``, and ``0x1`` all
 select the canonical configuration key ``"1"`` and collide if used by separate
 declarations. A non-canonical source form is retained as ``idSpelling`` beside
-the numeric ``id`` in artifact specialization records. Invalid digits, negative
-values, constant expressions, and values outside the applicable source range
-produce ``project.translate.specialization-constant-id-invalid`` with the source
+the numeric ``id`` in artifact specialization records. An ID may be a constant
+expression of literals and macros, such as ``FC_BASE + 1`` or ``(1 << 4) | 3``.
+Invalid digits, negative values, other expressions, and values outside the
+applicable source range produce ``project.translate.specialization-constant-id-invalid`` with the source
 span, original spelling, and a structured reason.
 
 ``[project.variants.<name>.specialization_constants]`` applies after the
@@ -749,6 +753,19 @@ when it creates the pipeline. By default the arguments of a kernel share 16,384
 bytes, which every Vulkan and WebGPU device has. HLSL output sizes the memory by a
 ``static const int`` of that name, whose value the host replaces when it compiles
 the shader, up to the 32,768 bytes of a Direct3D thread group.
+
+A Metal kernel can ask whether the host bound one buffer to two of its arguments,
+as ``src1 != src0`` does in llama.cpp to tell whether a mask was given. The
+languages without addresses read the answer from a boolean specialization
+constant, ``softmax_src1_is_src0`` for ``src1 != src0`` or ``src1 == src0`` of
+``softmax``, which the host sets to true when it binds the same memory to both.
+It has no default: HLSL output does not compile, and a WebGPU pipeline is not
+created, until the host gives it a value.
+
+CUDA, HIP and Metal kernels can also ask whether a buffer was passed at all, as
+``info == nullptr`` and ``inp ? inp[i] : out[i]`` do in candle. The same languages
+read that from ``fill_info_is_null``. The host binds any buffer there and sets the
+constant to true, or binds the real one and sets it to false.
 
 DirectX can package several materialized compute entries in one HLSL artifact.
 Each exported entry receives its own ``numthreads`` declaration and retains its
@@ -918,16 +935,16 @@ whole-source ``source instantiations x template declarations`` Cartesian
 estimate, and repeated scans of progressively expanded source text are not work
 items merely because the text was scanned again.
 
-Metal cooperative-matrix fragment mappings are opt-in. Configure
+A Metal ``simdgroup_matrix`` whose ``thread_elements()`` a program reads needs a
+mapping from lanes to elements. The default for an 8x8 matrix in subgroups of 32
+lanes is the built-in ``tile_4x4_row_pair`` profile, two adjacent row elements
+per lane, which Apple GPUs use. For a target that expands the matrix through the
+``cooperative_matrix_software_lowering`` policy, configure
 ``cooperative_matrix_fragment_mapping`` together with
-``cooperative_matrix_fragment_mapping_provenance`` only for source files whose
-lane-coordinate contract has been established independently. The built-in
-``tile_4x4_row_pair`` profile is exact for an 8x8 matrix distributed over 32
-lanes with two adjacent row elements per lane. The Metal
-``thread_elements()`` identity and matching cardinality do not select that
-profile automatically. Unknown, incomplete, or shape-incompatible profiles
-fail before target emission, and selected profile metadata is retained in
-project diagnostics.
+``cooperative_matrix_fragment_mapping_provenance`` for source files whose
+lane-coordinate contract has been established independently. Unknown, incomplete,
+or shape-incompatible profiles fail before target emission, and selected profile
+metadata is retained in project diagnostics.
 
 Direct ``translate()`` calls from Metal to template-hostile targets use the
 same reachable-specialization preparation as one-unit project translation.
@@ -1035,6 +1052,18 @@ Native controls check two- and four-lane 32-bit integer and floating-point views
 at nonzero offsets against exact output words and allocation guards. This does
 not extend vector reinterpretation through aggregate-held pointers or the Metal
 round-trip target.
+DirectX and OpenGL also accept the buffer pointers of another element type that
+their direct forms refuse: narrow vectors, structures and matrices, writes to parts
+of a word, and pointers passed to helpers or advanced. Such a program declares the
+buffers these pointers reach as 32-bit words, and helper functions load and store the
+elements at the byte offsets of the source program, as in SPIR-V, WGSL and Slang
+output. Bind such a buffer with the bytes of the source buffer, padded to a multiple
+of four. An 8-bit buffer is then packed, four elements to a word, while the direct
+forms and programs without such pointers keep one 32-bit slot per 8-bit element.
+Reflection reports a 32-bit integer element type for both; the packed form reads the
+buffer through functions named ``cgl_load_...`` and ``cgl_store_...``. Pointers to
+three-lane vectors stay diagnostic, since ``packed_float3`` and ``float3`` elements
+have different strides.
 DirectX also supports immediate storage-to-workgroup copies through aligned
 single-byte-array record views when both backings have matching 32-bit scalar
 layouts. The copy retains the record's byte extent, captures the addresses once,
@@ -1259,6 +1288,16 @@ in the shared representation. DirectX and OpenGL receive value inputs, mutable
 references remain ``inout``, and Metal round-trip generation reconstructs a
 ``const`` address-space reference. Stage-entry buffer references continue
 through the resource binding path instead of being rewritten as helper values.
+
+Metal compiles each file of a library on its own, so a file may call a function
+that it only declares and another file defines. ``linked_sources`` names the other
+files, as paths or patterns relative to the project root. Their definitions, with
+the structures, constants and functions they use, are copied into the output for
+targets that need complete programs. A name that means something else in the other
+file gets that file's name as a suffix. A function that no file defines, a function
+that two files define, and a pattern that matches no file are errors. Without a
+project, pass ``source_options={"linked_sources": [...]}`` to
+``crosstl.translate``.
 
 The default materialization work budget is derived from the active template
 specialization limit, so larger finite source-instantiated kernels can complete

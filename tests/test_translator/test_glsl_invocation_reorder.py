@@ -15,6 +15,7 @@ from crosstl.translator import parse
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.stage_refusals import StageUnsupportedError
+from crosstl.translator.semantics.hit_objects import HitObjectUnsupportedError
 from crosstl.translator.semantics.shader_execution_reordering import (
     ShaderExecutionReorderingUnsupportedError,
 )
@@ -175,23 +176,18 @@ def test_a_reorder_outside_ray_generation_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("extra", ["", ", 3u, 2u"])
-def test_hit_object_overloads_stay_refused(tmp_path, extra):
+@pytest.mark.parametrize("backend", ["opengl", "vulkan"])
+def test_hit_object_overloads_need_a_hit_object(tmp_path, extra, backend):
     source = CROSSGL_HIT_OBJECT_OVERLOAD.replace("{extra}", extra)
-    with pytest.raises(
-        ShaderExecutionReorderingUnsupportedError, match="hit-object overloads"
-    ) as raised:
-        _translate(tmp_path, source, ".cgl")
-
-    assert raised.value.code == (
-        "project.translate.opengl-shader-execution-reordering-unsupported"
-    )
+    with pytest.raises(HitObjectUnsupportedError, match="MaybeReorderThread"):
+        _translate(tmp_path, source, ".cgl", backend=backend)
 
 
 @pytest.mark.parametrize("extra", ["", ", 3u, 2u"])
 def test_generator_refuses_hit_object_overloads_without_the_semantic_pass(extra):
     program = parse(CROSSGL_HIT_OBJECT_OVERLOAD.replace("{extra}", extra))
 
-    with pytest.raises(OpenGLLoweringRefused, match="dx::HitObject"):
+    with pytest.raises(OpenGLLoweringRefused, match="no such overload"):
         GLSLCodeGen().generate(program)
 
 

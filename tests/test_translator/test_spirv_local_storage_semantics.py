@@ -211,7 +211,8 @@ def test_metal_importer_binds_reference_to_the_element(tmp_path):
     validate(spv, tmp_path)
 
     metal = translate(tmp_path, ".metal", METAL_REFERENCE, backend="metal")
-    assert re.search(r"device int &r = a\[id\];\s*r \+= 1;", metal)
+    # clang-format, where it is installed, moves the ampersand to the name.
+    assert re.search(r"device int ?& ?r = a\[id\];\s*r \+= 1;", metal)
 
 
 @pytest.mark.parametrize("backend", ["directx", "opengl"])

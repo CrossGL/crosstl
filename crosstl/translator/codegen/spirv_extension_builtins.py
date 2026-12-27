@@ -16,6 +16,9 @@ tables did not list, such as a fragment input ``@gl_HelperInvocation``, therefor
   ``BaseInstance`` and ``DrawIndex`` with the ``DrawParameters`` capability, ``SPV_KHR_shader_draw_parameters``),
   also under their ``ARB`` and HLSL ``SV_StartVertexLocation``/``SV_StartInstanceLocation`` spellings.
 
+* the corners of the hit triangle, ``gl_HitTriangleVertexPositionsEXT`` (``HitTriangleVertexPositionsKHR``,
+  ``SPV_KHR_ray_tracing_position_fetch``), in an any-hit or closest-hit stage.
+
 ``gl_FragStencilRefARB`` (GL_ARB_shader_stencil_export) is the stage table's ``gl_FragStencilRefEXT``
 (``FragStencilRefEXT``, ``SPV_EXT_shader_stencil_export``), which a fragment body may write without declaring.
 
@@ -37,6 +40,7 @@ __all__ = [
     "BUILTIN_ALIASES",
     "extension_any_stage_builtin_info",
     "extension_builtin_info",
+    "extension_builtin_requirement",
     "require_extension_builtin_capability",
     "unmapped_builtin_reason",
 ]
@@ -57,6 +61,13 @@ _VERTEX = {"Vertex"}
 
 # ``stage_builtin_info`` entries.
 _STAGE_BUILTINS = {
+    # GL_EXT_ray_tracing_position_fetch: ``in vec3 gl_HitTriangleVertexPositionsEXT[]``, the three corners.
+    "gl_HitTriangleVertexPositionsEXT": (
+        "vec3[3]",
+        "HitTriangleVertexPositionsKHR",
+        "Input",
+        {"AnyHitKHR", "ClosestHitKHR"},
+    ),
     "gl_HelperInvocation": ("bool", "HelperInvocation", "Input", _FRAGMENT),
     "gl_FullyCoveredEXT": ("bool", "FullyCoveredEXT", "Input", _FRAGMENT),
     # GL_AMD_shader_explicit_vertex_parameter: ``in vec2`` each, the pull model ``in vec3``.
@@ -109,6 +120,10 @@ BUILTIN_ALIASES = {
 
 # BuiltIn -> (capability or None, extension).
 _REQUIREMENTS = {
+    "HitTriangleVertexPositionsKHR": (
+        "RayTracingPositionFetchKHR",
+        "SPV_KHR_ray_tracing_position_fetch",
+    ),
     "DeviceIndex": ("DeviceGroup", "SPV_KHR_device_group"),
     "FullyCoveredEXT": ("FragmentFullyCoveredEXT", "SPV_EXT_fragment_fully_covered"),
     # SPV_KHR_shader_draw_parameters, core since SPIR-V 1.3; the capability is still required.
@@ -138,6 +153,11 @@ def extension_any_stage_builtin_info(name):
 def extension_builtin_info(name):
     """``stage_builtin_info`` entry for a stage-specific extension built-in, or ``None``."""
     return _STAGE_BUILTINS.get(str(name))
+
+
+def extension_builtin_requirement(builtin_name):
+    """The capability and the extension that an extension's SPIR-V built-in needs, each ``None`` without one."""
+    return _REQUIREMENTS.get(str(builtin_name)) or (None, None)
 
 
 def require_extension_builtin_capability(codegen, builtin_name):

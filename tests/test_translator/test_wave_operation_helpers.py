@@ -11,6 +11,7 @@ import crosstl
 from crosstl.translator.semantics import PartitionedWaveUnsupportedError
 from tests.test_translator.test_memory_views import _results
 from tests.test_translator.test_wgsl_subgroup_operations import _naga
+from tools.coverage import validators
 
 LANES = 32
 SHADER = """
@@ -188,3 +189,88 @@ def test_only_hlsl_keeps_the_calls(tmp_path, target):
     path.write_text(HLSL)
     code = crosstl.translate(str(path), backend=target)
     assert ("GetGroupWaveIndex()" in code) == (target == "directx")
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_shuffles_of_vectors_go_by_component(tmp_path, target):
+    path = tmp_path / "waves.hlsl"
+    path.write_text("""RWStructuredBuffer<float4> a : register(u0);
+RWStructuredBuffer<uint3> b : register(u1);
+float4 next(uint i) { return a[i]; }
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    a[i] = WaveReadLaneAt(next(i), WaveGetLaneIndex() ^ 5) + WaveActiveSum(a[i]) + WavePrefixSum(a[i]);
+    b[i] = WaveActiveBitXor(b[i]) + WaveMultiPrefixSum(b[i], WaveMatch(b[i].x)) + QuadReadAcrossX(b[i]);
+}
+""")
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    entry = code[code.index("__global__") :]
+    for name in (
+        "WaveReadLaneAt_vec4(next(i), ",
+        "WaveActiveSum_vec4(",
+        "WavePrefixSum_vec4(",
+        "WaveActiveBitXor_uvec3(",
+        "WaveMultiPrefixSum_uvec3(",
+        "QuadReadAcrossX_uvec3(",
+    ):
+        assert f"crossgl_{name}" in entry, code
+    if target == "cuda" and validators.available("cuda"):
+        verdict = validators.validate("cuda", code)
+        assert verdict.accepted, verdict.log
+
+
+SUBGROUPS = """#version 460
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_ballot : enable
+#extension GL_KHR_shader_subgroup_vote : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_clustered : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+#extension GL_KHR_shader_subgroup_shuffle_relative : enable
+#extension GL_NV_shader_subgroup_partitioned : enable
+#extension GL_EXT_shader_explicit_arithmetic_types : enable
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer B { uint a[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uvec4 m = subgroupBallot(a[i] > 1u);
+    a[i] = EXPRESSION;
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "subgroupInclusiveAdd(uvec3(a[i])).y",
+        "subgroupExclusiveAnd(a[i])",
+        "uint(subgroupInclusiveMax(double(a[i])))",
+        "uint(subgroupExclusiveMin(ivec2(a[i])).x)",
+        "uint(subgroupMin(float16_t(a[i])))",
+        "uint(subgroupInclusiveAdd(i16vec2(a[i])).y)",
+        "uint(subgroupShuffle(uint8_t(a[i]), 3u))",
+        "uint(subgroupAnd(a[i] > 1u))",
+        "uint(subgroupOr(bvec2(a[i] > 1u)).y)",
+        "subgroupBallotBitCount(m) + subgroupBallotExclusiveBitCount(m)",
+        "subgroupBallotFindLSB(m) + subgroupBallotFindMSB(m)",
+        "uint(subgroupInverseBallot(m)) + uint(subgroupBallotBitExtract(m, 3u))",
+        "gl_SubgroupEqMask.x | gl_SubgroupGtMask.y | gl_SubgroupLeMask.x",
+        "subgroupClusteredAdd(a[i], 4) + subgroupClusteredXor(uvec2(a[i]), 8).x",
+        "subgroupPartitionedInclusiveAddNV(uvec2(a[i]), m).x",
+        "subgroupPartitionNV(uvec2(a[i])).x",
+        "uint(subgroupAllEqual(uvec2(a[i], 1)))",
+        "uint(subgroupAllEqual(f16vec2(a[i]))) + uint(subgroupAllEqual(bvec2(a[i] > 1u)))",
+        "subgroupShuffleXor(a[i], 1u) + subgroupShuffleUp(uvec2(a[i]), 1u).y",
+    ],
+)
+def test_warps_have_the_subgroup_operations(tmp_path, target, expression):
+    """CUDA and HIP output refused all but the operations that Shader Model 6.0 has."""
+    path = tmp_path / "waves.comp"
+    path.write_text(SUBGROUPS.replace("EXPRESSION", expression))
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert "subgroup" not in code
+    if validators.available(target):
+        verdict = validators.validate(target, code)
+        assert verdict.accepted, verdict.log

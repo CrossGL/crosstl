@@ -154,17 +154,11 @@ def test_step_helpers_keep_inout_parameters(tmp_path, backend, parameter):
     assert "a++" not in output
 
 
-@pytest.mark.parametrize("backend", ["mojo"])
-def test_increment_used_as_a_value_is_refused_without_inout_write_back(
-    tmp_path, backend
-):
-    assert backend not in STEP_HELPER_TARGETS
-    with pytest.raises(RuleInexpressibleError) as refusal:
-        glsl(tmp_path, "    int y = x++;\n    o[i] = y;", backend)
-    assert "passes inout parameters by value" in str(refusal.value)
-    assert (
-        refusal.value.project_diagnostic_code == "project.translate.rule-inexpressible"
-    )
+def test_mojo_step_helpers_take_mutable_arguments(tmp_path):
+    assert "mojo" in STEP_HELPER_TARGETS
+    output = glsl(tmp_path, "    int y = x++;\n    o[i] = y;", "mojo")
+    assert "def cgl_rule_wrap_postinc(mut x0: Int32) -> Int32:" in output
+    assert "cgl_rule_wrap_postinc(x)" in output
 
 
 # Steps used as values on a buffer element, a struct member, a vector component, a shared array element and a local

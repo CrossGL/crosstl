@@ -2,8 +2,8 @@
 
 A fragment stage reads it through ``CROSSGL_VIEW_INDEX``: ``gl_ViewIndex`` under GL_EXT_multiview for Vulkan and
 OpenGL SPIR-V, ``int(gl_ViewID_OVR)`` under GL_OVR_multiview2 for OpenGL and WebGL 2 drivers. Geometry and
-tessellation stages keep ``gl_ViewIndex`` under GL_EXT_multiview. A vertex stage is refused: GL_OVR_multiview needs
-its view count there, which the source does not state.
+tessellation stages keep ``gl_ViewIndex`` under GL_EXT_multiview. GL_OVR_multiview needs the view count in the vertex
+stage; one that does not state it takes it from the macro ``CROSSGL_NUM_VIEWS``.
 """
 
 import shutil
@@ -13,10 +13,6 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
-from crosstl.translator.codegen.glsl_refusals import (
-    OpenGLLoweringRefused,
-    WebGLLoweringRefused,
-)
 from crosstl.translator.codegen.glsl_view_index import lower_view_index
 
 FRAGMENT = """
@@ -193,13 +189,43 @@ def test_multi_stage_program_with_a_fragment_reader(tmp_path):
     assert "float(CROSSGL_VIEW_INDEX)" in code
 
 
-@pytest.mark.parametrize(
-    ("backend", "error"),
-    [("opengl", OpenGLLoweringRefused), ("webgl", WebGLLoweringRefused)],
-)
-def test_vertex_reader_is_refused(tmp_path, backend, error):
-    with pytest.raises(error, match="layout\\(num_views\\)"):
-        _translate(tmp_path, VERTEX, backend)
+HOST_VIEW_COUNT = """#ifndef CROSSGL_NUM_VIEWS
+#define CROSSGL_NUM_VIEWS 2
+#endif
+layout(num_views = CROSSGL_NUM_VIEWS) in;
+"""
+
+
+@pytest.mark.parametrize("backend", ["opengl", "gles", "webgl"])
+def test_vertex_reader_takes_the_view_count_from_the_host(tmp_path, backend):
+    code = _translate(tmp_path, VERTEX, backend)
+
+    assert HOST_VIEW_COUNT in code
+    defined = code.replace("\n", "\n#define CROSSGL_NUM_VIEWS 4\n", 1)
+    for source in (code, defined):
+        assert _glslang(tmp_path, source, "vert") == ""
+    if backend == "opengl":
+        # Vulkan and OpenGL SPIR-V take the count from the render pass.
+        for arguments in (("-G",), ("-V",)):
+            assert _glslang(tmp_path, code, "vert", *arguments) == ""
+
+
+@pytest.mark.parametrize("backend", ["opengl", "gles", "webgl"])
+def test_the_view_count_belongs_to_the_vertex_stage_of_a_program(tmp_path, backend):
+    source = VERTEX_AND_FRAGMENT.replace(
+        "vec4(input.position, 0.0, 1.0)",
+        "vec4(input.position, float(gl_ViewIndex), 1.0)",
+    )
+    code = _translate(tmp_path, source, backend)
+
+    before, after = code.split(HOST_VIEW_COUNT)
+    assert "defined(GL_VERTEX_SHADER)" in before.rsplit("#if ", 1)[1]
+    # GLSL takes #extension lines before every other token only.
+    assert "#extension" not in after or backend == "gles"
+    # glslang defines the stage's GL_*_SHADER macro.
+    for stage in ("vert", "frag"):
+        for arguments in ((), ("-G",)) if backend == "opengl" else ((),):
+            assert _glslang(tmp_path, code, stage, *arguments) == ""
 
 
 def test_geometry_reader_keeps_gl_view_index(tmp_path):
@@ -257,13 +283,14 @@ def test_reads_are_attributed_to_their_stage_guard():
 
 
 def test_an_unguarded_read_counts_for_every_stage():
-    codegen = _Codegen({"vertex", "fragment"})
+    codegen = _Codegen({"vertex", "task"})
     code = "#version 460\nint f() { return gl_ViewIndex; }\n"
 
     lower_view_index(codegen, None, None, code)
 
-    assert len(codegen.refusals) == 1
-    assert "vertex shader" in codegen.refusals[0]
+    assert codegen.refusals == [
+        "'gl_ViewIndex': GLSL declares the multiview view index in no task shader"
+    ]
 
 
 def test_hlsl_sv_view_id_reaches_glsl(tmp_path):

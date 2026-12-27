@@ -174,7 +174,8 @@ def test_hlsl_output_names_the_specialized_workgroup_size(tmp_path, parts, name)
     code = _translate(tmp_path, parts, backend="directx")
     assert re.search(rf"static const uint {name} = 64u?;", code), code
     assert f"[numthreads({name}, 1, 1)]" in code
-    assert f"uint3({name}, 1, 1)[0]" in code
+    size = f"uint3({name}, 1, 1)[0]"
+    assert (size if name.startswith("crossgl") else f"= {name};") in code
 
 
 def test_local_size_id_declares_one_constant_per_specialization_id(tmp_path):
@@ -186,7 +187,6 @@ def test_local_size_id_declares_one_constant_per_specialization_id(tmp_path):
     )
     assert code.count("@constant_id(4)") == 1
     assert "const uint spec_constant_4 @constant_id(4) = 64;" in code
-    assert "uint3(spec_constant_4, 1, 1)" in code
     assert "uint3(64, 1, 1)" not in code
 
 

@@ -10,6 +10,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
+from crosstl.integral_literals import (
+    CFamilyIntegralLiteralError,
+    parse_c_family_integral_literal,
+)
 from crosstl.project.buffer_requirements import (
     MAX_BINDING_SIZE,
     source_buffer_minimum_elements,
@@ -20,10 +24,6 @@ from crosstl.project.entry_ownership import (
     with_entry_points,
 )
 from crosstl.project.hlsl_record_layout import hlsl_record_layout
-from crosstl.project.integral_literals import (
-    CFamilyIntegralLiteralError,
-    parse_c_family_integral_literal,
-)
 from crosstl.project.storage_record_layout import (
     MAX_STORAGE_RECORD_ARRAY_LENGTH,
     storage_record_layout,
@@ -38,6 +38,10 @@ from crosstl.project.workgroup_size_reflection import (
     hlsl_host_chosen_execution_config,
     spirv_entry_execution_config,
     spirv_workgroup_size_builtin,
+)
+from crosstl.translator.buffer_sizes import (
+    apply_buffer_sizes,
+    parse_buffer_size_header,
 )
 from crosstl.translator.codegen.glsl_vulkan_descriptor_sets import (
     DESCRIPTOR_BINDING_MACRO,
@@ -373,6 +377,22 @@ def _reflect_resource_identities(artifact_path, record):
             ),
         )
     try:
+        apply_buffer_sizes(record["resources"], parse_buffer_size_header(source))
+    except ValueError as exc:
+        return empty_host_interface_record(
+            "failed",
+            parser=record["parser"],
+            artifact_format=record["artifactFormat"],
+            diagnostics=(
+                ReflectionDiagnostic(
+                    REFLECTION_PARSE_FAILED,
+                    f"Buffer size reflection failed: {exc}",
+                    severity="error",
+                    details={"contract": "buffer-sizes"},
+                ),
+            ),
+        )
+    try:
         region = parse_dispatch_region_header(source)
         if region is not None:
             entries = record["entryPoints"]
@@ -635,8 +655,13 @@ def _parse_register(register_text: str | None) -> tuple[int | None, int | None]:
     return 0 if set_number is None else set_number, _int_value(match.group("binding"))
 
 
+# The stage is a keyword or an attribute, and other attributes may stand around it:
+# ``[[max_total_threads_per_threadgroup(64)]] kernel void f(``, ``[[mesh, max_total_threads_per_threadgroup(64)]] void f(``.
 METAL_ENTRY_HEADER_RE = re.compile(
-    r"^[ \t]*(?P<stage>kernel|vertex|fragment|mesh|object)\s+"
+    r"^[ \t]*(?:\[\[[^\[\]{};]*\]\]\s*)*?"
+    r"(?:(?P<stage>kernel|vertex|fragment|mesh|object)\s+"
+    r"|\[\[\s*(?P<stage_attribute>kernel|vertex|fragment|mesh|object)\b[^\[\]{};]*\]\]\s*)"
+    r"(?:\[\[[^\[\]{};]*\]\]\s*)*"
     r"[^\n{};()]*?\b(?P<name>[A-Za-z_]\w*)\s*\(",
     re.MULTILINE,
 )
@@ -783,7 +808,12 @@ def _reflect_metal_source(
         entry_points.append(
             {
                 "name": entry_name,
-                "stage": forced_stage or stage_names[match.group("stage")],
+                "stage": (
+                    forced_stage
+                    or stage_names[
+                        match.group("stage") or match.group("stage_attribute")
+                    ]
+                ),
                 "executionConfig": {},
             }
         )

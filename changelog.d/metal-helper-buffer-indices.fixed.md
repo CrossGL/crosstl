@@ -1,0 +1,1 @@
+Metal input: `[[buffer(n)]]` on a parameter of an ordinary function, which Metal ignores, no longer turns the parameter into a buffer of its own. MLX's matrix-vector kernels, which pass moved pointers to such functions, now translate to GLSL, and such functions no longer stop WGSL output.

@@ -38,7 +38,8 @@ from .stage_private_variables import (
     _walk,
     _without_aliases,
 )
-from .static_locals import _declared_names, _fresh_name, _Renamer, _zero_value
+from .static_locals import _declared_names, _fresh_name, _Renamer, zero_value
+from .written_globals import written_global_names
 
 __all__ = [
     "TARGETS",
@@ -46,7 +47,9 @@ __all__ = [
     "lower_device_private_globals",
 ]
 
-TARGETS = frozenset({"cuda", "hip"})
+TARGETS = frozenset({"cuda", "hip", "rust"})
+# Rust has module constants, so a variable that nothing writes stays one there.
+_CONSTANT_TARGETS = frozenset({"rust"})
 
 _ENTRY_QUALIFIERS = frozenset({"kernel", "__global__"})
 
@@ -74,6 +77,9 @@ def lower_device_private_globals(program, target) -> int:
         return 0
     globals_ = list(getattr(program, "global_variables", None) or [])
     statics = [variable for variable in globals_ if _is_static_variable(variable)]
+    if target in _CONSTANT_TARGETS:
+        written = written_global_names(program)
+        statics = [variable for variable in statics if variable.name in written]
     if not statics:
         return 0
     structs = {
@@ -291,7 +297,7 @@ def _declare_locals(entry, privates, required, initializer_needs):
             continue
         value = getattr(variable, "initial_value", None)
         if value is None:
-            value = _zero_value(variable.var_type) or A.ArrayLiteralNode([])
+            value = zero_value(variable.var_type) or A.ArrayLiteralNode([])
         else:
             value = deepcopy(value)
         declarations.append(

@@ -79,6 +79,19 @@ class IntegerLiteral(int):
         return prefix + ("64_t" if "l" in self.suffix else "")
 
 
+class FloatLiteral(float):
+    """Floating value retaining its explicit source suffix: ``L`` is ``double``, ``F`` is ``float``."""
+
+    def __new__(cls, value, suffix=""):
+        literal = super().__new__(cls, value)
+        literal.suffix = suffix.lower()
+        return literal
+
+    @property
+    def source_type(self):
+        return "double" if self.suffix == "l" else "float"
+
+
 class CbufferNode(StructNode):
     """HLSL constant-buffer declaration with named member variables."""
 

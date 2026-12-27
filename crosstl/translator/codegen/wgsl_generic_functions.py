@@ -26,6 +26,7 @@ from ..ast import (
 from ..explicit_specializations import explicit_specializations
 from ..refusals import WGSLRefusal
 from ..semantics.builtin_type_names import BUILTIN_TYPE_NAMES
+from ..semantics.scalar_brace_values import zero_empty_scalars_of
 from .enum_utils import (
     generic_type_parts,
     sanitize_type_name,
@@ -450,6 +451,8 @@ class WGSLGenericFunctionSpecializer:
                 attribute,
                 substituter.substitute(getattr(clone, attribute, None)),
             )
+        if getattr(clone, "body", None) is not None:
+            zero_empty_scalars_of(clone.body)
         return clone
 
     def _parameter_list(self, generics):

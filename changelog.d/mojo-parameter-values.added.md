@@ -1,0 +1,1 @@
+Mojo functions with compile-time values (`scale[4](x)`, `softened[eps: Float32 = 0.25]`, `twice[square](x)`) translate, written once for each set of values, and `Scalar[dtype]` reads an alias of a `DType`.

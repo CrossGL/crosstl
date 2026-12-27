@@ -21,6 +21,7 @@ from crosstl.project.native_loader_abi import (
 )
 from crosstl.project.runtime_value_encoding import validate_value_encoding
 from crosstl.project.runtime_values import (
+    NONFINITE_FLOAT_TOKENS,
     copy_values,
     flatten_scalars,
     flatten_values,
@@ -1055,13 +1056,11 @@ def _validate_buffer_values(
         elif dtype in {"float16", "float32"}:
             if isinstance(value, str):
                 # Strict JSON cannot carry NaN or infinities as numeric values.
-                # Runtime inputs may use these exact portable tokens; expected
-                # outputs remain finite so comparison reports stay canonical.
-                valid = role == "input" and value in {
-                    "nan",
-                    "+infinity",
-                    "-infinity",
-                }
+                # Float inputs and float32 expected outputs use these exact
+                # portable tokens so requests and reports stay canonical.
+                valid = (
+                    role == "input" or (role == "output" and dtype == "float32")
+                ) and value in NONFINITE_FLOAT_TOKENS
             else:
                 valid = isinstance(value, (int, float)) and not isinstance(value, bool)
             if valid and not isinstance(value, str):

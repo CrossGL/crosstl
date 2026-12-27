@@ -660,7 +660,9 @@ def test_wide_integer_switch_cases_share_a_lexical_scope():
             return a / v;
         }
     """)
-    assert "return uint64(a) / uint64(v);" in output
+    # The `uint v` of the first case hides the parameter in the second one too.
+    assert output.index("uint v_1;") < output.index("switch")
+    assert "return uint64(a) / uint64(v_1);" in output
     assert "return a / v;" in output
     parse_crossgl(output)
 
@@ -3469,12 +3471,11 @@ def test_codegen_block_scope_typedef_from_dxc_linalg_vectors_reparse():
         }
     """)
 
-    # The 16-lane vector has no CrossGL type; ``vec4`` would drop 12 lanes. DXC's linalg tests compile with
-    # -enable-16bit-types.
-    with pytest.raises(
-        DirectXImportRefused, match=r"vector<half, 16> has 16 components"
-    ):
-        generate_crossgl(hlsl, enable_16bit_types=True)
+    # DXC's linalg tests compile with -enable-16bit-types, so ``half`` has 16 bits.
+    output = generate_crossgl(hlsl, enable_16bit_types=True)
+
+    assert "typedef CoopVec<float16,16> half16;" in output
+    assert "half16 srcF16 = coopVecLoad<16, float16>(BAB, 128);" in output
 
 
 def test_codegen_block_scope_type_aliases_stay_typedefs():
@@ -5585,7 +5586,7 @@ def test_codegen_tiled_resource_status_loads_import_as_residency_queries(tmp_pat
         "crosstl_status_texel_1)), crosstl_status_texel_1);"
     ) in crossgl
     assert (
-        "vec4 ms = (status = uint(textureResidency(texelFetchOffset(msMap, pixel, sampleIndex, offset), "
+        "vec4 ms = (status = uint(textureResidency(texelFetch(msMap, ((pixel) + offset), sampleIndex), "
         "crosstl_status_texel_2)), crosstl_status_texel_2);"
     ) in crossgl
     assert "bool mapped = textureResident(int(status));" in crossgl
@@ -5682,9 +5683,10 @@ def test_codegen_sampled_texture_load_reads_a_uint_operand_as_its_offset():
     assert "texelFetchOffset(colorMap, pixel, lod, ivec2(status))" in crossgl
     assert "texelFetchOffset(layers, pixelLayer, lod, ivec2(status))" in crossgl
     assert "texelFetchOffset(volume, voxel, lod, ivec3(status))" in crossgl
-    assert "texelFetchOffset(msMap, pixel, sampleIndex, ivec2(status))" in crossgl
+    assert "texelFetch(msMap, ((pixel) + ivec2(status)), sampleIndex)" in crossgl
     assert (
-        "texelFetchOffset(msLayers, pixelLayer, sampleIndex, ivec2(status))" in crossgl
+        "texelFetch(msLayers, ((pixelLayer) + ivec3(ivec2(status), 0)), sampleIndex)"
+        in crossgl
     )
     assert "textureResidency" not in crossgl
     assert ".Load(" not in crossgl
@@ -6261,8 +6263,9 @@ def test_codegen_append_consume_multidimensional_buffer_arrays_roundtrip():
 
     hlsl = TranslatorHLSLCodeGen().generate(parse_crossgl(crossgl))
 
+    # DXC refuses the source: the first array takes every register after u0, u8 included. It moves to its own space.
     assert (
-        "AppendStructuredBuffer<uint> appendQueues[][2] : register(u0, space6);" in hlsl
+        "AppendStructuredBuffer<uint> appendQueues[][2] : register(u0, space7);" in hlsl
     )
     assert "ConsumeStructuredBuffer<uint> consumeQueues[] : register(u8, space6);" in (
         hlsl

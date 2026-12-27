@@ -234,8 +234,8 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "T genericCalc<T: IDifferentiable + IFloat>(T val, T x)",
-            "let result = fwd_diff(genericCalc<float>)",
+            "float genericCalc_float(float val, float x)",
+            "DifferentialPair_float result = genericCalc_float_fwd(",
             'printf("%f\\n", result.d);',
         ],
     },
@@ -274,7 +274,7 @@ EXTERNAL_FIXTURES = [
                 "typedef CoopMat<T, MemoryScope.Subgroup, 16, 16, "
                 "CoopMatMatrixUse::MatrixA> CoopMatAType<T>;"
             ),
-            "coopMatMulAdd<uint32_t, false>",
+            "coopMatMulAdd<uint, false>",
             ".Store<CoopMatMatrixLayout::RowMajor>",
         ],
         "not_contains": ["__generic", "__BuiltinArithmeticType"],
@@ -492,8 +492,9 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # CrossGL has no labeled break; the import is refused rather than written as text.
-        "refused": "'break outer' leaves an enclosing labeled statement",
+        # CrossGL has no labeled break; the inner loop sets a flag that the outer one tests.
+        "contains": ["result++;", "break;"],
+        "not_contains": ["outer:", "break outer"],
     },
     {
         # Source: https://github.com/shader-slang/slang
@@ -519,7 +520,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "typedef DifferentialPair<float> dpfloat;",
+            "typedef DifferentialPair_float dpfloat;",
             "typedef float dfloat;",
             "dfloat x = 1.0;",
             "outputBuffer[0] = x;",
@@ -572,7 +573,7 @@ EXTERNAL_FIXTURES = [
         "contains": [
             "float myFunc(NonDiff fIn, float x, float y)",
             "float myFunc2(NonDiff fIn, float x, float y)",
-            "float rs = __fwd_diff(myFunc)(fIn, dpx, 1.0).d;",
+            "float rs = myFunc_fwd(fIn, dpx, 1.0).d;",
             "outputBuffer[1] = rs2;",
         ],
         "not_contains": [
@@ -621,9 +622,9 @@ EXTERNAL_FIXTURES = [
         "crossgl": True,
         "contains": [
             "float cube(float x)",
-            "Tuple<float, CubeContext> __apply_cube_(float x)",
+            "Tuple2_float_CubeContext __apply_cube_(float x)",
             "let sqr = x * x;",
-            "bwd_diff(cube)(dpx, 1.0);",
+            "cube_bwd(dpx, 1.0);",
             "outputBuffer[0] = dpx.d;",
         ],
         "not_contains": ["__func_extension", "__apply(cube)"],
@@ -870,13 +871,13 @@ EXTERNAL_FIXTURES = [
         """
         ),
         "crossgl": True,
-        "enum_underlying_types": {"ColorMap": "uint32_t"},
+        "enum_underlying_types": {"ColorMap": "uint"},
         "contains": [
             "enum ColorMap {",
             "Grey,",
             "Inferno,",
             "struct ColorMapParams {",
-            "float minValue = 0.0;",
+            "float minValue;",
         ],
         "not_contains": ["BEGIN_NAMESPACE_FALCOR", "FALCOR_ENUM_INFO"],
     },
@@ -1288,8 +1289,8 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # The __subscript was dropped, so ``value[i]`` indexed a structure; the import is refused instead.
-        "refused": "the __subscript of Slang structure 'MyVec' has no CrossGL form",
+        "crossgl": True,
+        "contains": ["float get_at(int index)", "v.get_at(0), v.get_at(1)"],
     },
     {
         # Source: https://github.com/shader-slang/slang
@@ -1327,10 +1328,6 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # The __subscript was dropped, so ``value[i]`` indexed a structure; the import is refused instead.
-        "refused": (
-            "the __subscript of Slang structure 'TestStruct' has no CrossGL form"
-        ),
     },
     {
         # Source: https://github.com/shader-slang/slang
@@ -1364,9 +1361,10 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # CrossGL generic parameters each take one type or value, so a type pack is refused rather than
-        # imported as one parameter that the call passes three arguments to.
-        "refused": "variadic generic parameter 'each T' of function 'sumInts'",
+        "contains": [
+            "int sumInts_int_int_int(int terms_0, int terms_1, int terms_2)",
+            "sumHelper(acc, terms_2);",
+        ],
     },
     {
         "id": "slang_generated_interface_constructor_requirement_codegen",
@@ -1433,10 +1431,12 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # The __subscript was dropped, so ``value[i]`` indexed a structure; the import is refused instead.
-        "refused": (
-            "the __subscript of Slang structure 'FixedArray' has no CrossGL form"
-        ),
+        "crossgl": True,
+        "contains": [
+            "int get_at(uint i)",
+            "void set_at(uint i, int newValue)",
+            "data[i] = newValue;",
+        ],
     },
     {
         "id": "slang_2026_dyn_interface_parameter_codegen_reparse",
@@ -1514,9 +1514,9 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "Atomic<int> gsa;",
+            "groupshared int gsa;",
             "RWStructuredBuffer<int> rwbuf;",
-            "int prev = gsa.add(int(gid.x) + 1);",
+            "int prev = atomicAdd(gsa, int(gid.x) + 1);",
             "rwbuf[tid.x] = prev;",
         ],
     },
@@ -1644,7 +1644,7 @@ EXTERNAL_FIXTURES = [
             "texture2D gStatsRayCount[uint(PixelStatsRayType::Count)];",
             "uimage2D gStatsRayCountTotal @format(r32ui);",
             "layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;",
-            "totalRays += gStatsRayCount[i][pixel];",
+            "totalRays += texelFetch(gStatsRayCount[i], pixel, 0).x;",
         ],
     },
     {
@@ -1744,7 +1744,8 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "image2D texFrame @format(unknown);",
+            "image2D texFrame @vk_binding(1, 0) @format(unknown);",
+            "cbuffer GlobalParams @vk_binding(0, 0) {",
             "bool mandelbrot(inout vec2 z, out int i)",
             "layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;",
             "imageStore(texFrame, thread, vec4(color, 1.0));",
@@ -1923,9 +1924,9 @@ EXTERNAL_FIXTURES = [
         "crossgl": True,
         "contains": [
             "struct DefaultStructNoInit {",
-            "int data0 = 2;",
+            "DefaultStructNoInit noInit = DefaultStructNoInit(2, 2);",
             "struct DefaultStructWithInit {",
-            "void __init()",
+            "DefaultStructWithInit withInit = DefaultStructWithInit_init();",
             "outputBuffer[0] = true && noInit.data0 == 2",
         ],
     },
@@ -1967,9 +1968,10 @@ EXTERNAL_FIXTURES = [
         "crossgl": True,
         "contains": [
             "struct rootAttribute {",
-            "ParameterBlock<S0> g;",
+            "StructuredBuffer<uint> g_b0 @vk_binding(0, 1);",
+            "StructuredBuffer<uint> g_s1_c0 @vk_binding(0, 2);",
             "RWStructuredBuffer<uint> buffer_;",
-            "buffer_[0] = g.b0[0] - g.b1[0] + g.s1.c0[0] - g.s1.c1[0] + g.s2.c0[0];",
+            "buffer_[0] = g_b0[0] - g_b1[0] + g_s1_c0[0] - g_s1_c1[0] + g_s2_c0[0];",
         ],
         "not_contains": ["[root]", "__AttributeUsage"],
     },
@@ -2059,8 +2061,8 @@ EXTERNAL_FIXTURES = [
         "crossgl": True,
         "contains": [
             "enum Number {",
-            "static Number foo = First;",
-            "Number bar = Second;",
+            "static Number foo = Number::First;",
+            "Number bar = Number::Second;",
             "outputBuffer[0] = int(foo);",
             "outputBuffer[1] = int(bar);",
         ],
@@ -2089,7 +2091,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "static const uint64_t u64Const = 0xffffffffffffffffu;",
+            "static const uint64_t u64Const = 0xfffffffffffffffful;",
             "outputBuffer[0] = u64Const;",
         ],
         "not_contains": ["ULL", "LL"],
@@ -2177,7 +2179,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "uint asuint(half2 a)",
+            "uint half2_asuint(half2 receiver_, half2 a)",
             "return 1u;",
         ],
         "not_contains": [

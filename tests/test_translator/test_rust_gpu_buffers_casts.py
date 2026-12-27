@@ -77,7 +77,7 @@ def test_sixty_four_bit_integers_are_i64_and_u64(tmp_path):
         )
     )
     assert "let s: i64 = (iin[i as usize] as i64);" in code, code
-    assert "let u: u64 = (iin[i as usize] as u64);" in code, code
+    assert "let u: u64 = ((iin[i as usize] as i64) as u64);" in code, code
     assert_generated_rust_smoke_compiles(code, tmp_path)
 
 

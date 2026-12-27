@@ -11,6 +11,7 @@ from ..ast import (
     SwizzleNode,
     VariableNode,
 )
+from ..semantics.raw_buffer_access import spells_buffer_pointer
 from .directx_values import (
     DirectXBooleanCompoundAssignmentError,
     DirectXContextualConversionError,
@@ -231,6 +232,12 @@ class DirectXIntegerArithmeticMixin:
                 return expression
             if isinstance(expression, SwizzleNode):
                 expression.vector_expr = stabilize(expression.vector_expr)
+                return expression
+            if spells_buffer_pointer(
+                expression
+            ) and not self.hlsl_expression_has_observable_side_effects(
+                expression, allow_buffer_loads=True
+            ):
                 return expression
             if not isinstance(expression, ArrayAccessNode):
                 reject()

@@ -10,6 +10,7 @@ from ..ast import (
     CommaExpressionNode,
     ConstructorNode,
     CooperativeMatrixOpNode,
+    CooperativeMatrixType,
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
@@ -127,6 +128,15 @@ class ParserPostfixExpressionMixin:
                     and self.current_token[0] == "LPAREN"
                 ):
                     left = self.parse_cooperative_matrix_constructor(generic_args)
+                    continue
+                if (
+                    left.name in COOPERATIVE_MATRIX_INTRINSICS
+                    and len(generic_args) == 1
+                    and isinstance(generic_args[0], CooperativeMatrixType)
+                ):
+                    left = self.parse_typed_cooperative_matrix_call(
+                        left.name, generic_args
+                    )
                     continue
                 args = ", ".join(self.format_type_argument(arg) for arg in generic_args)
                 spelled_name = f"{left.name}<{args}>"

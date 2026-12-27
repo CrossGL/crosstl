@@ -1,0 +1,1 @@
+- `inverse` in HLSL and Metal output returned the identity for a matrix with a determinant below 1e-8, as an object scaled to a thousandth has. It inverts every matrix now, with fewer operations for `mat4`, and HLSL output inverts matrices of `double` too.

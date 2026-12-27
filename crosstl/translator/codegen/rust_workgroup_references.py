@@ -1,9 +1,9 @@
-"""Workgroup variables that are not arrays, in Rust output.
+"""Workgroup variables in Rust output.
 
 rust-gpu declares workgroup memory as an entry-point parameter ``#[spirv(workgroup)] name: &mut T``
 (:mod:`.rust_gpu_interface`), and the emitter threads the same reference to every helper that uses the variable
 (:func:`.rust_resource_bindings.resource_parameters`). Indexing a workgroup array dereferences implicitly
-(``name[i]``), but any other use of a workgroup scalar, vector, matrix or structure needs an explicit dereference:
+(``name[i]``), but any other use of a workgroup variable needs an explicit dereference:
 ``s.v + a0`` with ``a0: &mut f32`` has no ``Add<&mut f32>`` implementation, and ``a0 = 1.0`` rebinds the parameter
 instead of writing the shared memory every invocation of the workgroup reads.
 
@@ -25,18 +25,23 @@ _REFERENCE_KINDS = frozenset({WORKGROUP_KIND, STAGE_OUTPUT_KIND})
 
 
 def workgroup_reference_pointee(type_name):
-    """The CrossGL type a non-array workgroup reference type ``&mut T`` holds, else ``None``."""
+    """The CrossGL type a workgroup reference type ``&mut T`` holds, else ``None``."""
     text = str(type_name or "").strip()
     if not text.startswith(_REFERENCE_PREFIX):
         return None
     pointee = text[len(_REFERENCE_PREFIX) :].strip()
-    if not pointee or pointee.endswith("]"):
-        return None
-    return pointee
+    return pointee or None
+
+
+def indexed_workgroup_reference(place):
+    """``name`` for the place ``(*name)``, which Rust dereferences itself where it is indexed."""
+    return (
+        place[2:-1] if place.startswith("(*") and place[2:-1].isidentifier() else place
+    )
 
 
 class RustWorkgroupReferenceMixin:
-    """Dereferences workgroup scalars, vectors, matrices and structures that a function holds by reference."""
+    """Dereferences workgroup variables that a function holds by reference."""
 
     def bind_rust_workgroup_references(self, names):
         """Treat the workgroup references among the parameter ``names`` as places in the function being generated.

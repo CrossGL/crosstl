@@ -6,6 +6,7 @@ from ..ast import (
     FunctionCallNode,
     LiteralNode,
     PointerReinterpretNode,
+    TernaryOpNode,
 )
 from .directx_values import (
     DirectXCooperativeMatrixUnsupportedError,
@@ -34,6 +35,7 @@ from .hlsl_pointer_comparisons import (
 from .hlsl_wave_extended import (
     hlsl_subgroup_lane_mask_expression,
 )
+from .hlsl_word_views import refuse_hlsl_view_write
 from .storage_image_texels import (
     image_load_swizzle_extent,
 )
@@ -165,6 +167,41 @@ class DirectXExpressionFormMixin:
             self, expr.name, self.hlsl_identifier_name(expr.name)
         )
 
+    def hlsl_integer_operands_in_float_context(self, expr):
+        """Whether ``expr`` computes with integers and its result becomes a float: ``float x = (c ? 7 : n) / 2``."""
+        expected = self.current_expression_expected_type
+        if (
+            expected is None
+            or self.hlsl_floating_arithmetic_type_info(expected) is None
+        ):
+            return False
+        computed = self.hlsl_integer_arithmetic_type_info(
+            self.expression_result_type(expr)
+        )
+        return computed is not None and computed["width"] == 1
+
+    def hlsl_scalar_selection_type(self, expr, true_type, false_type):
+        """The type both arms of ``c ? a : b`` convert to, as the operands of ``a + b`` do."""
+        if true_type is None or false_type is None:
+            return (
+                "float"
+                if "float" in (true_type, false_type)
+                else true_type or false_type
+            )
+        mapped = self.map_type(true_type), self.map_type(false_type)
+        if mapped[0] == mapped[1]:
+            # Operands of one type, such as the bits of two half values, are not promoted.
+            return true_type
+        if "float" in mapped:
+            return "float"
+        if None not in map(
+            self.hlsl_integer_arithmetic_type_info, (true_type, false_type)
+        ):
+            return self.expression_result_type(
+                BinaryOpNode(expr.true_expr, "+", expr.false_expr)
+            )
+        return true_type
+
     def generate_hlsl_binary_expression(
         self,
         expr,
@@ -207,7 +244,18 @@ class DirectXExpressionFormMixin:
         pointer_comparison = hlsl_pointer_comparison(self, expr, mapped_op)
         if pointer_comparison is not None:
             return pointer_comparison
-        if mapped_op in {"==", "!=", "<", "<=", ">", ">=", "&&", "||", "<<", ">>"}:
+        if mapped_op in {
+            "==",
+            "!=",
+            "<",
+            "<=",
+            ">",
+            ">=",
+            "&&",
+            "||",
+            "<<",
+            ">>",
+        } or self.hlsl_integer_operands_in_float_context(expr):
             previous_expected_type = self.current_expression_expected_type
             self.current_expression_expected_type = None
             try:
@@ -362,6 +410,7 @@ class DirectXExpressionFormMixin:
             )
             if block_increment is not None:
                 return block_increment
+            refuse_hlsl_view_write(self, getattr(expr, "operand", None))
         if mapped_op == "*" and not getattr(expr, "is_postfix", False):
             postincrement_load = self.hlsl_resource_pointer_postincrement_load(expr)
             if postincrement_load is not None:
@@ -456,7 +505,7 @@ class DirectXExpressionFormMixin:
         pointer_access = None
         if (
             self.hlsl_resource_pointer_alias_expression(array_expr)
-            or isinstance(array_expr, PointerReinterpretNode)
+            or isinstance(array_expr, (PointerReinterpretNode, TernaryOpNode))
             or isinstance(array_expr, BinaryOpNode)
             and array_expr.op in {"+", "-"}
         ):
@@ -513,7 +562,7 @@ class DirectXExpressionFormMixin:
         if getattr(expr, "is_braced_constructor", False):
             vector_initializer = self.hlsl_vector_aggregate_initializer(
                 ArrayLiteralNode(list(expr.arguments)),
-                self.map_type(expr.constructor_type),
+                expr.constructor_type,
             )
             if vector_initializer is not None:
                 return vector_initializer
@@ -568,6 +617,9 @@ class DirectXExpressionFormMixin:
             obj = self.generate_expression_with_expected(obj_expr, None)
         finally:
             self.hlsl_image_load_swizzle_extent = previous_extent
+        if obj.startswith("(") and obj.endswith(")0"):
+            # ``.`` binds closer than the cast of a zero structure.
+            obj = f"({obj})"
         return f"{obj}.{member}"
 
     def generate_hlsl_ternary_expression(
@@ -588,6 +640,7 @@ class DirectXExpressionFormMixin:
                     "statement control flow"
                 ),
             )
+        self.refuse_hlsl_pointer_conditional(expr)
         half_selection = self.generate_hlsl_half_selection(expr)
         if half_selection is not None:
             return half_selection
@@ -600,6 +653,10 @@ class DirectXExpressionFormMixin:
             # Convert arms to the logical common type before selection;
             # the enclosing context converts the selected value once.
             expected_type = source_type
+        elif source_info is not None and expected_type is not None:
+            if self.hlsl_floating_arithmetic_type_info(expected_type) is None:
+                # ``uint16_t z = c ? i : f`` selects a float, which may hold what ``uint16_t(i)`` cannot.
+                expected_type = source_type
         condition = self.hlsl_precise_condition(
             getattr(expr, "condition", None),
             self.generate_expression_with_expected(

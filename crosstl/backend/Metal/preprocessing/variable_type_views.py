@@ -14,6 +14,8 @@ from .support import (
 )
 
 _DECLARATION_BOUNDARY = re.compile(r"[;{}]")
+# The text before the brace of a scope whose names code outside it can see through a directive or a member lookup.
+_OPEN_SCOPE_HEAD = re.compile(r"\b(?:namespace|struct|class|union|enum)\b[^;{}()]*\Z")
 
 
 def _same_declaration(code: str, first: int, second: int) -> bool:
@@ -123,9 +125,32 @@ class MetalVariableTypeViewMixin:
                 ):
                     return None
             resolved = self._flatten_type_at(declarations, name, position)
-            return None if resolved is None else (name, resolved)
+            if resolved is None or self._declared_in_another_body(
+                declarations, name, position, code
+            ):
+                return None
+            return name, resolved
 
         return LazyTypeView(declarations, entry)
+
+    def _declared_in_another_body(
+        self,
+        declarations: Dict[str, List[Tuple[int, _DeclaredTypeT]]],
+        name: str,
+        position: int,
+        code: str,
+    ) -> bool:
+        # Whether the nearest declaration of `name` is in a function body or block that ended before `position`. A
+        # parameter whose own type no scanner could read has no entry, and must not take the type of that one.
+        binding = self._resolve_binding_at(declarations, name, position)
+        if not code or binding is None:
+            return False
+        scopes = self._find_lexical_brace_scopes(code)
+        start, end = self._innermost_lexical_scope(scopes, binding[0], len(code))
+        if start == 0 or start <= position <= end:
+            return False
+        head = _DECLARATION_BOUNDARY.split(code[max(0, start - 400) : start - 1])[-1]
+        return _OPEN_SCOPE_HEAD.search(head) is None
 
     def _lazy_variable_type_views_at(
         self,

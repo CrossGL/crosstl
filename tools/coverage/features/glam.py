@@ -86,6 +86,21 @@ def _matrix(size: int, columns: list[list[str]]) -> str:
     return f"mat{size}({', '.join(parts)})"
 
 
+def _minor(size: int) -> str:
+    """glam's ``from_matN_minor``: the matrix without the column ``{1}`` and the row ``{2}``."""
+
+    def kept(index: int, dropped: str) -> str:
+        return f"uint({index}) + ({dropped} <= uint({index}) ? 1u : 0u)"
+
+    return _matrix(
+        size,
+        [
+            [f"{{0}}[{kept(column, '{1}')}][{kept(row, '{2}')}]" for row in range(size)]
+            for column in range(size)
+        ],
+    )
+
+
 def _each_column(size: int, template: str, joiner: str = " && ") -> str:
     """``template`` for each column index ``#`` of a matrix, joined."""
     return joiner.join(template.replace("#", str(n)) for n in range(size))
@@ -336,6 +351,16 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
         "({1}.# >= 0 ? ({0}.# > 4294967295u - uint({1}.#) ? 4294967295u : {0}.# + uint({1}.#)) "
         ": ({0}.# < uint(-{1}.#) ? 0u : {0}.# - uint(-{1}.#)))",
     ),
+    # i32's saturating addition and subtraction of a u32, which saturate when it is larger than the distance to the
+    # bound, taken in wrapping unsigned arithmetic.
+    "IVec3::saturating_add_unsigned": _per_element(
+        "ivec3",
+        "({1}.# > 2147483647u - uint({0}.#) ? 2147483647 : {0}.# + int({1}.#))",
+    ),
+    "IVec3::saturating_sub_unsigned": _per_element(
+        "ivec3",
+        "({1}.# > uint({0}.#) + 2147483648u ? -2147483647 - 1 : {0}.# - int({1}.#))",
+    ),
     "IVec3::saturating_div": _per_element(
         "ivec3",
         "({0}.# == -2147483647 - 1 && {1}.# == -1 ? 2147483647 : {0}.# / {1}.#)",
@@ -433,6 +458,7 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
         "mat4(vec4({0}[0], 0.0), vec4({0}[1], 0.0), vec4({0}[2], 0.0), vec4({1}, 1.0))"
     ),
     "Mat3::from_mat4": "mat3",
+    "Mat3::from_mat4_minor": _minor(3),
     "Mat3::from_mat2": "mat3",
     "Mat4::col": "{0}[{1}]",
     "Mat4::row": "transpose({0})[{1}]",
@@ -499,6 +525,8 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
             ["-sin({1}) * {0}.y", "cos({1}) * {0}.y"],
         ],
     ),
+    "Mat2::from_mat3_minor": _minor(2),
+    "Mat2::from_mat3a_minor": _minor(2),
     "Mat2::mul_vec2": "({0} * {1})",
     "Mat2::mul_transpose_vec2": "({1} * {0})",
     "Mat2::mul_mat2": "({0} * {1})",

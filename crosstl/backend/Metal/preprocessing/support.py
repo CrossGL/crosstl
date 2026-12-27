@@ -23,6 +23,14 @@ PRESERVED_INCLUDE_SENTINEL = "__CROSSGL_METAL_PRESERVED_INCLUDE__ "
 # Macros the Metal compiler predefines for every source (`metal -dM -E`): the language version as
 # major * 100 + minor * 10, and __METAL__. MSL 3.1 is the importer's default language version.
 METAL_PREDEFINED_MACROS = {"__METAL_VERSION__": "310", "__METAL__": "1"}
+
+
+def language_feature_macros(version):
+    """The feature macros the Metal compiler defines for language ``version``, the text of ``__METAL_VERSION__``."""
+    text = str(version).strip()
+    return {"__HAVE_BFLOAT__": "1"} if text.isdigit() and int(text) >= 310 else {}
+
+
 CLANG_FEATURE_TEST_MACROS = {
     "__has_attribute",
     "__has_builtin",
@@ -50,6 +58,8 @@ METAL_ANGLE_OPERATOR_RE = re.compile(
     r"(?:<<=|>>=|<=>|<<|>>|<=|>=|<|>)"
 )
 METAL_STATEMENT_DELIMITER_RE = re.compile(r"[()\[\]<>{};\"'/]")
+# The `<` of `Box<float>`. A comparison such as `N < 4` or `N <= 4` ends with its statement.
+METAL_TEMPLATE_ID_RE = re.compile(r"(?<=\w)<(?![=<])")
 METAL_TEMPLATE_DELIMITER_RE = re.compile(r"[()\[\]<>{};\"'/]")
 METAL_COMMENT_LITERAL_RE = re.compile(r"[\"'/]")
 METAL_SCOPE_DELIMITER_RE = re.compile(r"[{}\"'/]")
@@ -544,6 +554,8 @@ class _MetalSourceAnalysis:
     comment_and_literal_spans: Optional[List[Tuple[int, int]]] = None
     lexical_brace_scopes: Optional[List[Tuple[int, int]]] = None
     template_declaration_spans: Optional[List[Tuple[int, int]]] = None
+    # Where the text sets the constant of each name, in order (local_template_arguments.py).
+    constant_values: Optional[Dict[str, List[int]]] = None
     namespace_spans: Optional[List[Tuple[int, int, str]]] = None
     anonymous_namespace_spans: List[Tuple[int, int]] = field(default_factory=list)
     receiver_declarations: Optional[Dict[str, List[_MetalReceiverDeclaration]]] = None
@@ -741,6 +753,7 @@ class _MetalStructMethod:
     body: str
     span: Tuple[int, int]
     is_conversion_operator: bool = False
+    is_explicit: bool = False
     is_const: bool = False
     is_volatile: bool = False
     ref_qualifier: str = ""

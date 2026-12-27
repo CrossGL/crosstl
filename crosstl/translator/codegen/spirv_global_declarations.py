@@ -12,9 +12,11 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import VulkanRefusal
+from ..semantics.aliased_buffers import aliased_memory
 from .enum_utils import generic_type_parts
 from .precise_dataflow import declaration_is_precise
 from .spirv_conservative_depth import record_depth_layout
+from .spirv_entry_resources import spirv_entry_scope, spirv_entry_scopes_meet
 from .spirv_hlsl_registers import (
     reserve_exact_binding,
     reserve_hlsl_descriptor_slots,
@@ -312,6 +314,16 @@ class SpirvGlobalDeclarationMixin:
                 # One half of a combined image sampler whose other half holds the same slot.
                 self.used_resource_bindings.add(key)
                 return key
+            scope = spirv_entry_scope(node)
+            claims = self.binding_occupants.get(key)
+            if claims and not any(
+                spirv_entry_scopes_meet(claimed, scope)
+                for _half, _id, claimed in claims
+            ):
+                # Every other declaration at this slot belongs to entries that never see this one.
+                claims.append((None, id(node), scope))
+                self.used_resource_bindings.add(key)
+                return key
             if key in self.used_resource_bindings or (
                 allow_binding_reassignment and key in self.reserved_resource_bindings
             ):
@@ -324,10 +336,20 @@ class SpirvGlobalDeclarationMixin:
                     f"binding {explicit_binding}"
                 )
             self.used_resource_bindings.add(key)
+            if scope is not None and key not in self.binding_occupants:
+                # A declaration of one stage: entries outside its scope may bind something else here.
+                self.binding_occupants[key] = [(None, id(node), scope)]
             return descriptor_set, explicit_binding
 
+        memory = aliased_memory(node)
+        if memory in self.aliased_slots:
+            self.aliased_buffer_names.add(node.name)
+            return self.aliased_slots[memory]
         binding = self.next_available_resource_binding(descriptor_set)
         self.used_resource_bindings.add((descriptor_set, binding))
+        if memory is not None:
+            self.aliased_buffer_names.add(node.name)
+            self.aliased_slots[memory] = (descriptor_set, binding)
         return descriptor_set, binding
 
     def resource_descriptor_set(self, node: VariableNode) -> int:
@@ -338,12 +360,19 @@ class SpirvGlobalDeclarationMixin:
             descriptor_set = self.explicit_interface_integer_attribute(node, "space")
         return 0 if descriptor_set is None else descriptor_set
 
+    # The bindings of entry point buffers while the module's own resources are declared.
+    awaited_entry_bindings = frozenset()
+
     def next_available_resource_binding(self, descriptor_set: int) -> int:
         binding = self.next_resource_bindings.get(descriptor_set, 0)
-        while (descriptor_set, binding) in self.reserved_resource_bindings or (
-            descriptor_set,
-            binding,
-        ) in self.used_resource_bindings:
+        while any(
+            (descriptor_set, binding) in bindings
+            for bindings in (
+                self.reserved_resource_bindings,
+                self.used_resource_bindings,
+                self.awaited_entry_bindings,
+            )
+        ):
             binding += 1
 
         self.next_resource_bindings[descriptor_set] = binding + 1

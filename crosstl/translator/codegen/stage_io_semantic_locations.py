@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Iterable, Sequence
 
 __all__ = [
+    "LINKED_LOCATION",
     "SEMANTIC_LOCATIONS",
     "allocate_locations",
     "semantic_location",
@@ -64,6 +65,10 @@ def semantic_location(semantic) -> int | None:
     if semantic is None:
         return None
     return SEMANTIC_LOCATIONS.get(str(semantic))
+
+
+# The attribute of a lowered GLSL stage variable that OpenGL links by name; its location is for a SPIR-V compilation.
+LINKED_LOCATION = "linked_location"
 
 
 def allocate_locations(

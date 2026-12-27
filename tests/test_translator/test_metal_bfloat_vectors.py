@@ -1,6 +1,7 @@
 """Preserve bfloat vector representation through native Metal round trips."""
 
 import os
+import shutil
 import sys
 
 import pytest
@@ -152,7 +153,7 @@ def test_bfloat_vectors_preserve_native_types(tmp_path, width, form):
     assert f"bfloat{width} copied" in generated
     assert "as_type<ushort>(copied.x)" in generated
     assert "vec<" not in generated
-    if sys.platform == "darwin":
+    if shutil.which("xcrun"):
         assert _validate(request.artifact_path, tmp_path, "metal").is_file()
 
 

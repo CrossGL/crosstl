@@ -17,7 +17,8 @@ Only a program that defines a kernel is pruned; one without a kernel is a librar
 A function with external linkage (a plain ``__device__`` or ``__host__`` function) always stays, because another
 unit can call it, and so does an operator or conversion function, which a use need not name. Uses are counted by
 name, so every overload of a name that something names stays, and a name counts wherever it appears: in a call,
-an address, a template argument or a member of a declaration.
+an address, a template argument or a member of a declaration. A function that launches a kernel runs on the host
+(:mod:`.host_functions`), so of what it names only the launched kernels and their template arguments count.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import re
 from typing import Iterable
 
 from ..common_ast import FunctionNode
+from .host_functions import host_functions, launched_names
 
 __all__ = ["drop_unreferenced_functions"]
 
@@ -120,11 +122,12 @@ def drop_unreferenced_functions(program) -> None:
     if not candidates:
         return
     candidate_ids = {id(candidate) for candidate in candidates}
-    live_names: set[str] = set()
+    host = host_functions(program)
+    live_names: set[str] = launched_names(host.values())
     for attribute, value in vars(program).items():
         if attribute in _PROGRAM_LISTS and isinstance(value, list):
             for item in value:
-                if id(item) not in candidate_ids:
+                if id(item) not in candidate_ids and id(item) not in host:
                     live_names |= _names_in(item)
         else:
             live_names |= _names_in(value)

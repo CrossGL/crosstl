@@ -14,6 +14,7 @@ would silently convert the argument, so each rule names one exact result.
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import Any, Iterator, Mapping, NamedTuple
 
@@ -24,6 +25,7 @@ from crosstl.backend.Metal.operator_argument_types import (
     infer_unary_sign_type,
 )
 from crosstl.backend.Metal.scalar_literal_types import integer_literal_type
+from crosstl.backend.Metal.text_scanners import mask_comments_and_literals
 from crosstl.project.arithmetic_result_types import arithmetic_result_type
 from crosstl.project.metal_library_result_types import library_result_type
 
@@ -95,13 +97,18 @@ class MetalSourceTypes:
         self._constants: dict[str, str] | None = None
         self._defined: dict[str, bool] = {}
 
+    @functools.cached_property
+    def code(self) -> str:
+        """The source without its comments, where ``the naive floor(x / y), ...`` declares nothing."""
+        return mask_comments_and_literals(self.source)
+
     @property
     def constants(self) -> Mapping[str, str]:
         """The type of each constant at program scope that has one type in the whole source."""
         if self._constants is None:
             found: dict[str, str] = {}
             conflicting = set()
-            for match in _GLOBAL_CONSTANT_RE.finditer(self.source):
+            for match in _GLOBAL_CONSTANT_RE.finditer(self.code):
                 words = re.sub(
                     r"\b(?:static|constexpr|inline)\b", " ", match.group("type")
                 )
@@ -125,7 +132,7 @@ class MetalSourceTypes:
             known = bool(
                 re.search(
                     rf"[\w>&*]\s+{re.escape(function)}\s*\([^;{{}}]*\)\s*\{{",
-                    self.source,
+                    self.code,
                 )
             )
             self._defined[function] = known
@@ -133,14 +140,20 @@ class MetalSourceTypes:
 
 
 class MetalTypeEnvironment(dict):
-    """The declared type of each name in scope, and the types that the source declares."""
+    """The declared type of each name in scope, the types that the source declares, and the aliases of the function."""
 
-    def __init__(self, entries: Any = (), source_types: MetalSourceTypes | None = None):
+    def __init__(
+        self,
+        entries: Any = (),
+        source_types: MetalSourceTypes | None = None,
+        aliases: Mapping[str, str] | None = None,
+    ):
         super().__init__(entries)
         self.source_types = source_types or MetalSourceTypes()
+        self.aliases = dict(aliases or {})
 
     def copy(self) -> MetalTypeEnvironment:
-        return MetalTypeEnvironment(self, self.source_types)
+        return MetalTypeEnvironment(self, self.source_types, self.aliases)
 
 
 class _Operator(NamedTuple):
@@ -170,6 +183,7 @@ class _Typer:
         self.source_types = getattr(environment, "source_types", None) or (
             MetalSourceTypes()
         )
+        self.aliases = getattr(environment, "aliases", None) or {}
 
     # Reading an expression ------------------------------------------------------------------------------------------
 
@@ -201,9 +215,16 @@ class _Typer:
             name not in self.source_types.constants and _looks_like_type_name(name)
         )
 
+    def _written_type(self, text: str) -> str:
+        """The type that ``text`` names, with the aliases of the function resolved."""
+        if self.aliases:
+            text = self.pre._replace_identifiers(text, self.aliases)
+        return _normalize_metal_type_text(text)
+
     def _is_type_name(self, name: str) -> bool:
         return (
-            self.pre._scalar_and_width(name) is not None
+            name in self.aliases
+            or self.pre._scalar_and_width(name) is not None
             or name.split("::")[-1] in self.source_types.struct_fields
             or _MATRIX_RE.fullmatch(name.split("::")[-1]) is not None
         )
@@ -411,7 +432,7 @@ class _Typer:
         operand = text[end:].strip()
         if prefix == "cast":
             opening = text.index("(")
-            return _normalize_metal_type_text(text[opening + 1 : end - 1])
+            return self._written_type(text[opening + 1 : end - 1])
         if prefix == "*":
             return self._pointee_type(operand)
         if prefix == "&":
@@ -611,18 +632,18 @@ class _Typer:
             if argument.strip()
         ]
         if group[0] == "{":
-            rendered = _normalize_metal_type_text(callee)
+            rendered = self._written_type(callee)
             known = not arguments or self._is_type_name(rendered)
             return rendered if known else None
         if name in _NAMED_CASTS:
-            return _normalize_metal_type_text(rest.rstrip()[:-1]) if rest else None
+            return self._written_type(rest.rstrip()[:-1]) if rest else None
         if _SIZE_OPERATOR_RE.fullmatch(name):
             return "ulong"
         short = name.split("::")[-1].strip()
         declared = self.return_types.get(short)
         if declared:
             return declared
-        rendered = _normalize_metal_type_text(callee)
+        rendered = self._written_type(callee)
         if self._is_type_name(rendered):
             return rendered
         if not rest and not self.source_types.defines(short):

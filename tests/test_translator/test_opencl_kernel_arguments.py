@@ -171,19 +171,15 @@ def test_mojo_takes_the_address_of_variables(tmp_path):
     assert "def through_parameter(var x: Float32)" in code
 
 
-@pytest.mark.parametrize(
-    ("body", "value"),
-    [("float3 v = 0; set(&v.y);", "v.y"), ("float a[2]; set(&a[1]);", "a[1]")],
-)
-def test_mojo_refuses_the_address_of_a_component(body, value):
-    shader = f"""
-    shader S {{
-        void set(ptr<float> q) {{ q[0] = 1.0; }}
-        compute {{
+def test_mojo_refuses_the_address_of_a_component():
+    shader = """
+    shader S {
+        void set(ptr<float> q) { q[0] = 1.0; }
+        compute {
             layout(local_size_x = 1) in;
-            void main() {{ {body.replace("float3", "vec3").replace("= 0", "= vec3(0.0)")} }}
-        }}
-    }}
+            void main() { vec3 v = vec3(0.0); set(&v.y); }
+        }
+    }
     """
     from crosstl.translator import parse
     from crosstl.translator.codegen.mojo_codegen import MojoCodeGen
@@ -219,3 +215,29 @@ kernel void k(device int* d [[buffer(0)]], uint i [[thread_position_in_threadgro
         "def shift(a: UnsafePointer[Int32, MutUntrackedOrigin, address_space=AddressSpace.SHARED], i: UInt32)"
         in code
     )
+
+
+def test_a_constant_structure_with_padding_between_its_members(tmp_path):
+    path = tmp_path / "kernel.cu"
+    path.write_text(
+        "struct Params { float radius, damping; uint3 grid; uint cells; float3 origin, cell; };\n"
+        "__constant__ Params params;\n"
+        "__global__ void k(float* o) {\n"
+        "  o[0] = params.radius + params.grid.y + params.cells + params.origin.z + params.cell.x;\n"
+        "}\n"
+    )
+    code = crosstl.translate(str(path), backend="opencl", format_output=False)
+    # A uint3 of OpenCL C is aligned to 16 bytes and one of CUDA to 4, so ``grid`` has a type of 12 bytes.
+    offsets = "".join(
+        f'_Static_assert(__builtin_offsetof(Params, {member}) == {offset}, "{member}");\n'
+        for member, offset in (
+            ("damping", 4),
+            ("grid", 8),
+            ("cells", 20),
+            ("origin", 24),
+            ("cell", 36),
+        )
+    )
+    if validators.available("opencl"):
+        verdict = validators.validate("opencl", f"{code}\n{offsets}")
+        assert verdict.accepted, verdict.log

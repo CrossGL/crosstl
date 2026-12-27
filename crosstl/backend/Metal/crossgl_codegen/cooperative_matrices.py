@@ -43,8 +43,8 @@ class MetalCooperativeMatrixMixin:
         element_type, rows, cols = generic_args
         mapped_args = [
             self.map_type(element_type),
-            self.map_generic_type_argument(rows),
-            self.map_generic_type_argument(cols),
+            self.map_cooperative_matrix_dimension(rows),
+            self.map_cooperative_matrix_dimension(cols),
             "subgroup",
             "unspecified",
             "unspecified",
@@ -64,6 +64,13 @@ class MetalCooperativeMatrixMixin:
         while fragment_contract and fragment_contract[-1] == "unspecified":
             fragment_contract.pop()
         return f"CooperativeMatrix<{','.join([*mapped_args, *fragment_contract])}>"
+
+    def map_cooperative_matrix_dimension(self, dimension):
+        """``8`` for ``kDim`` with ``constant constexpr int kDim = 8;``: a CrossGL matrix type holds its extents."""
+        value = self.evaluate_named_integral_constants(str(dimension))
+        return self.map_generic_type_argument(
+            dimension if value is None else str(value)
+        )
 
     def register_cooperative_matrix_fragment_type_contract(
         self, metal_type, complete_type

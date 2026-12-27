@@ -11,8 +11,9 @@ from typing import (
 )
 
 from ..source_analysis_cache import memoized
+from ..template_argument_text import unfolded_template_argument_text
 from ..template_function_parameters import template_function_pointer_parameter
-from ..text_scanners import strip_comments_outside_strings
+from ..text_scanners import next_template_head, strip_comments_outside_strings
 from .support import (
     IDENTIFIER_RE,
     METAL_NAMESPACE_DELIMITER_RE,
@@ -51,10 +52,9 @@ class MetalTemplateParameterMixin:
             return False
         position = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[position:])
-            if match is None:
+            start = next_template_head(code, position)
+            if start is None:
                 break
-            start = position + match.start()
             position = start + len("template")
             if self._containing_span(start, ignored_spans) is not None:
                 continue
@@ -264,6 +264,11 @@ class MetalTemplateParameterMixin:
                     return None
                 i = end + 2
                 continue
+            if ch == "(":
+                # `enable_if_t<(sizeof(T) > 2)>`: in parentheses `>` compares ([temp.names]/3).
+                close = self._find_matching_delimiter(code, i, "(", ")")
+                i = (i if close is None else close) + 1
+                continue
             if ch == "<":
                 if code[i + 1 : i + 2] == "=":
                     # `<=` comparison — never an angle; skip both chars.
@@ -378,6 +383,13 @@ class MetalTemplateParameterMixin:
                     break
                 current += text[i : end + 2]
                 i = end + 2
+                continue
+            close = (
+                self._find_matching_delimiter(text, i, "(", ")") if ch == "(" else None
+            )
+            if close is not None:
+                current += text[i : close + 1]
+                i = close + 1
                 continue
             if ch == "(":
                 paren_depth += 1
@@ -742,7 +754,11 @@ class MetalTemplateParameterMixin:
         """
 
         text = str(value)
-        normalized = self._normalize_template_argument_text(text)
+        normalized = unfolded_template_argument_text(
+            text,
+            self._strip_template_argument_comments,
+            self._find_matching_delimiter,
+        )
         candidate = normalized
         while candidate.startswith("(") and candidate.endswith(")"):
             closing = self._find_matching_delimiter(candidate, 0, "(", ")")
@@ -1269,10 +1285,9 @@ class MetalTemplateParameterMixin:
         traits: Dict[str, Dict[str, object]] = {}
         pos = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[pos:])
-            if match is None:
+            start = next_template_head(code, pos)
+            if start is None:
                 break
-            start = pos + match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:

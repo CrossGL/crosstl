@@ -12,7 +12,8 @@ HLSL's argument list for any other destination (a group-shared variable, a membe
 generator printed those calls as they were, which glslang rejects, the Metal and SPIR-V generators refused them, and
 the CUDA and HIP generators replaced them with a comment and ``0``, so the operation never ran.
 
-:func:`canonicalize_atomic_calls` rewrites, for the OpenGL, SPIR-V, Metal, CUDA, HIP, Mojo and Rust targets:
+:func:`canonicalize_atomic_calls` rewrites, for the OpenGL, SPIR-V, Metal, CUDA, HIP, Mojo, Rust, WGSL and
+Slang targets:
 
 * the statement ``atomicOp(dest, value, original)`` into ``original = atomicOp(dest, value)`` for ``atomicAdd``,
   ``atomicMin``, ``atomicMax``, ``atomicAnd``, ``atomicOr``, ``atomicXor`` and ``atomicExchange``;
@@ -79,7 +80,23 @@ _COMPARE_EXCHANGES = frozenset(
 )
 _COMPARE_STORES = frozenset({_COMPARE_STORE, _FLOAT_BITWISE_COMPARE_STORE})
 TARGETS = frozenset(
-    {"opengl", "glsl", "vulkan", "spirv", "metal", "cuda", "hip", "mojo", "rust"}
+    {
+        "opengl",
+        "glsl",
+        "vulkan",
+        "spirv",
+        "metal",
+        "cuda",
+        "hip",
+        "mojo",
+        "rust",
+        "wgsl",
+        "slang",
+    }
+)
+# Slang declares these itself, for ``float`` memory.
+_SLANG_FUNCTIONS = frozenset(
+    {_FLOAT_BITWISE_COMPARE_EXCHANGE, _FLOAT_BITWISE_COMPARE_STORE}
 )
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 
@@ -116,9 +133,17 @@ class _AtomicWalker(ScopedWalker):
         if arguments and self.is_byte_address_buffer(arguments[0]):
             # ``atomicOp(buffer, address, value)`` is the byte-address form, which returns the previous value.
             return None
-        if name in _RETURNING_OUT_ORIGINAL and len(arguments) == 3:
+        if (
+            name in _RETURNING_OUT_ORIGINAL
+            and len(arguments) == 3
+            and _can_be_assigned(arguments[2])
+        ):
             return A.AssignmentNode(arguments[2], call(name, arguments[:2]))
-        if name in _COMPARE_EXCHANGES and len(arguments) == 4:
+        if (
+            name in _COMPARE_EXCHANGES
+            and len(arguments) == 4
+            and _can_be_assigned(arguments[3])
+        ):
             return A.AssignmentNode(arguments[3], call(_COMPARE_SWAP, arguments[:3]))
         if name in _COMPARE_STORES and len(arguments) == 3:
             return call(_COMPARE_SWAP, arguments)
@@ -131,6 +156,13 @@ class _AtomicWalker(ScopedWalker):
             and not declared.generic_args
             and declared.name in BYTE_ADDRESS_BUFFER_KINDS
         )
+
+
+def _can_be_assigned(expression):
+    return isinstance(
+        expression,
+        (A.IdentifierNode, A.MemberAccessNode, A.ArrayAccessNode, A.SwizzleNode),
+    )
 
 
 def _rename(node, name):
@@ -150,6 +182,8 @@ def canonicalize_atomic_calls(program, target) -> int:
         for function in iter_functions(program)
         if isinstance(getattr(function, "name", None), str)
     }
+    if target == "slang":
+        defined |= _SLANG_FUNCTIONS
     walker = _AtomicWalker(program, defined)
     walker.run_program()
     return walker.rewritten

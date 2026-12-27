@@ -12,7 +12,11 @@ namespace and a function of the file's own (``static``, ``inline``) are therefor
 
 from __future__ import annotations
 
-__all__ = ["MetalExternalFunctionError", "declare_external_functions"]
+__all__ = [
+    "MetalExternalFunctionError",
+    "declare_external_functions",
+    "iterate_nodes",
+]
 
 
 class MetalExternalFunctionError(ValueError):
@@ -33,7 +37,7 @@ def _short(name):
     return str(name).lstrip(":").rsplit("::", 1)[-1].split("<", 1)[0]
 
 
-def _nodes(root):
+def iterate_nodes(root):
     seen = set()
     stack = [root]
     while stack:
@@ -91,7 +95,7 @@ def declare_external_functions(ast):
         if _is_linkable(function):
             declarations.setdefault(function.name, []).append(function)
     called = []
-    for node in _nodes(ast.functions):
+    for node in iterate_nodes(ast.functions):
         if type(node).__name__ != "FunctionCallNode":
             continue
         name = getattr(node, "name", None)

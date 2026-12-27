@@ -1,5 +1,7 @@
 """Type, function, built-in variable, wave, warp, bit-cast, half-vector and constructor tables of the HIP generator."""
 
+from .warp_wave_helpers import WAVE_SCANS
+
 HIP_WAVE_OP_ARITIES = {
     "WaveGetLaneCount": 0,
     "WaveGetLaneIndex": 0,
@@ -21,6 +23,7 @@ HIP_WAVE_OP_ARITIES = {
     "WavePrefixSum": 1,
     "WavePrefixProduct": 1,
     "WavePrefixCountBits": 1,
+    **dict.fromkeys(WAVE_SCANS, 1),
     "QuadReadAcrossX": 1,
     "QuadReadAcrossY": 1,
     "QuadReadAcrossDiagonal": 1,
@@ -286,6 +289,9 @@ HIP_TYPE_MAP = {
     "samplerBuffer": "hipTextureObject_t",
     "isamplerBuffer": "hipTextureObject_t",
     "usamplerBuffer": "hipTextureObject_t",
+    "imageBuffer": "cgl_image_buffer",
+    "iimageBuffer": "cgl_image_buffer",
+    "uimageBuffer": "cgl_image_buffer",
     "image1D": "hipSurfaceObject_t",
     "image1DArray": "hipSurfaceObject_t",
     "image2D": "hipSurfaceObject_t",

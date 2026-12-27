@@ -275,7 +275,10 @@ class SpirvExpressionKindMixin:
             # operation stays signed. Operations without a literal operand keep the enclosing context, which
             # loads and constructors read.
             previous_expected_type = self.current_expression_expected_type
-            if is_literal_operand(expr.left) or is_literal_operand(expr.right):
+            if expr.op in ("<<", ">>") and is_literal_operand(expr.left):
+                # A shift has the type of its left operand: ``-8 >> count`` keeps the sign for an unsigned count.
+                self.current_expression_expected_type = None
+            elif is_literal_operand(expr.left) or is_literal_operand(expr.right):
                 operand_type = self.bitwise_expression_operand_type(
                     self.infer_expression_result_type(expr.left),
                     self.infer_expression_result_type(expr.right),

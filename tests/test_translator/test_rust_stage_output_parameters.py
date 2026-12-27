@@ -113,3 +113,25 @@ pub fn main(#[spirv(instance_index)] id: u32, #[spirv(position)] at: &mut Vec4) 
     assert "uint id @ gl_InstanceIndex" in translate(source, "cgl")
     glsl = translate(source, "opengl")
     assert "gl_BaseInstance" in glsl
+
+
+@pytest.mark.parametrize(
+    "declarations, reason",
+    [
+        (
+            "layout(location = 0, index = 0) out vec4 a;\nlayout(location = 0, index = 1) out vec4 b;\n"
+            "void main() { a = vec4(1.0); b = vec4(0.5); }",
+            "dual-source blending",
+        ),
+        (
+            "layout(location = 0) in vec2 a;\nlayout(location = 0, component = 2) in float b;\n"
+            "layout(location = 0) out vec4 c;\nvoid main() { c = vec4(a, b, 1.0); }",
+            "by component",
+        ),
+    ],
+)
+def test_two_variables_at_one_location_are_refused(tmp_path, declarations, reason):
+    path = tmp_path / "shared.frag"
+    path.write_text(f"#version 450\n{declarations}\n")
+    with pytest.raises(RustLoweringRefused, match=reason):
+        crosstl.translate(str(path), backend="rust", format_output=False)

@@ -1,0 +1,1 @@
+GLSL output takes an array of buffers without a length, such as Metal's `constant Table* tables` with a pointer in each `Table`. An OpenGL host defines the length with the macro `CROSSGL_BUFFERS_<name>`. This was refused.

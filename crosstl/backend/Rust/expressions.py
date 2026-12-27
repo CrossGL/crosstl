@@ -337,7 +337,7 @@ class RustExpressionMixin:
             glam_constant = self.format_glam_library_constant(value)
             if glam_constant is not None:
                 return glam_constant
-            return self.resolve_name_alias(value)
+            return self.resolve_name_alias(self.own_variant_path(value))
         elif isinstance(expr, VariableNode):
             return self.resolve_name_alias(expr.name)
         elif isinstance(expr, BinaryOpNode):
@@ -415,6 +415,11 @@ class RustExpressionMixin:
                 if unresolved_associated_call is not None:
                     return unresolved_associated_call
                 func_name = self.call_function_name(expr)
+                if func_name == "discard" and not self.is_user_defined_function(
+                    expr.name
+                ):
+                    # The statement ``kill()`` is: GLSL and HLSL have no function of the name.
+                    return func_name
                 self.refuse_workgroup_helper_arguments(func_name, expr.args)
                 args = ", ".join(arg_values)
             else:
@@ -434,6 +439,9 @@ class RustExpressionMixin:
             element = self.format_glam_array_element(expr)
             if element is not None:
                 return element
+            place = self.user_indexed(expr)
+            if place is not None:
+                return self.generate_expression(place)
             array = self.generate_expression(expr.array)
             index = self.generate_expression(expr.index)
             spelling = self.entry_element_spellings.get(array)
@@ -496,19 +504,27 @@ class RustExpressionMixin:
                 repeated = self.expand_repeated_array_literal(
                     expr.elements[0], expr.size
                 )
-                if repeated is not None:
-                    return repeated
+                if repeated is None:
+                    return self.refuse_import(
+                        "an array value whose length is not known: "
+                        f"[_; {self.generate_expression(expr.size)}]",
+                        placeholder="0",
+                    )
+                return repeated
 
             elements = ", ".join(
                 self.generate_expression(elem) for elem in expr.elements
             )
             return f"{{{elements}}}"
         elif isinstance(expr, StructInitializationNode):
+            struct_name = self.format_struct_initialization_name(expr.struct_name)
+            union_value = self.format_union_value(struct_name, expr)
+            if union_value is not None:
+                return union_value
             fields = ", ".join(
                 f"{field_name}: {self.generate_expression(field_value)}"
                 for field_name, field_value in expr.fields
             )
-            struct_name = self.format_struct_initialization_name(expr.struct_name)
             return f"{struct_name} {{ {fields} }}"
         elif isinstance(expr, (int, float, bool)):
             return str(expr).lower() if isinstance(expr, bool) else str(expr)
@@ -522,7 +538,9 @@ class RustExpressionMixin:
 
     def format_struct_initialization_name(self, struct_name):
         if struct_name == "Self":
-            return struct_name
+            if not self.current_impl_type:
+                return struct_name
+            struct_name = self.normalize_receiver_type("Self", self.current_impl_type)
         return self.map_type(struct_name)
 
     def generate_global_initializer(self, value):

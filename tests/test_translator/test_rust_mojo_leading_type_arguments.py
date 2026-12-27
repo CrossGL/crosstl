@@ -9,13 +9,11 @@ that names a value in scope stays a value. Each program compiles with the target
 
 from __future__ import annotations
 
+import re
 import subprocess
-
-import pytest
 
 from crosstl.translator import parse
 from crosstl.translator.codegen.mojo_codegen import MojoCodeGen
-from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from tests.test_translator.test_codegen.test_mojo_codegen import find_mojo_compiler
 
 from .test_codegen.test_rust_codegen import (
@@ -113,7 +111,7 @@ def test_rust_struct_type_argument(tmp_path):
     assert_generated_rust_smoke_compiles(code, tmp_path)
 
 
-def test_rust_still_refuses_an_aliased_inout_argument():
-    # Rust cannot borrow ``w`` mutably while the same call reads it; the refusal names the call.
-    with pytest.raises(RustLoweringRefused, match="call to bump passes w"):
-        _rust(_program("bump(vec2, w, w)"))
+def test_rust_reads_an_aliased_value_argument_before_the_call(tmp_path):
+    code = _rust(_program("bump(vec2, w, w)"))
+    assert re.search(r"let (\w+) = w; bump::<Vec2>\(&mut w, \1\)", code), code
+    assert_generated_rust_smoke_compiles(code, tmp_path)

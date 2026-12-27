@@ -1,0 +1,1 @@
+- An address computed from an array of bytes with several summands, as `block->bits + 2 * column + row`, stays an address in Metal output; it was converted to `int` first, so three of llama.cpp's Metal files were refused.

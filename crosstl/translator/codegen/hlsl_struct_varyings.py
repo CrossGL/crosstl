@@ -43,6 +43,30 @@ def located_struct_varying(codegen, member):
     """The structure that a located stage-structure ``member`` has as its type (or element type), else None."""
     if codegen.hlsl_location_attribute_index(member) is None:
         return None
+    return _member_structure(codegen, member)
+
+
+def _has_semantic(codegen, member):
+    return (
+        codegen.hlsl_struct_member_declared_semantic(member) is not None
+        or codegen.hlsl_location_attribute_index(member) is not None
+    )
+
+
+def _unplaced_block(codegen, member):
+    """The interface block without locations that ``member`` is, which GLSL links by its name, else None."""
+    block = _member_structure(codegen, member)
+    if block is None or _has_semantic(codegen, member):
+        return None
+    if not any(
+        str(attribute.name) == "glsl_interface_block"
+        for attribute in getattr(block, "attributes", None) or []
+    ):
+        return None
+    return None if any(_has_semantic(codegen, m) for m in block.members) else block
+
+
+def _member_structure(codegen, member):
     type_node = getattr(member, "member_type", None)
     while isinstance(type_node, ArrayType):
         type_node = type_node.element_type
@@ -52,15 +76,22 @@ def located_struct_varying(codegen, member):
     return codegen.structs_by_name.get(str(name))
 
 
-def assign_struct_varying_semantic(codegen, struct_node, member, used_ranges, defaults):
+def assign_struct_varying_semantic(
+    codegen, struct_node, member, used_ranges, defaults, free=0
+):
     """Give a located varying of structure type ``TEXCOORD<location>``.
+
+    An interface block without locations takes the indices from ``free`` on, as the other members without one do.
 
     Returns the next free TEXCOORD index, or None when ``member`` is not such a varying.
     """
     nested = located_struct_varying(codegen, member)
-    if nested is None:
-        return None
     location = codegen.hlsl_location_attribute_index(member)
+    if nested is None:
+        nested = _unplaced_block(codegen, member)
+        if nested is None:
+            return None
+        location = free
     located_fields = [
         field.name
         for field in getattr(nested, "members", []) or []
@@ -80,12 +111,30 @@ def assign_struct_varying_semantic(codegen, struct_node, member, used_ranges, de
         )
         return location + 1
     count = span * _array_count(getattr(member, "member_type", None))
+    if codegen.hlsl_location_attribute_index(member) is None:
+        location = codegen.hlsl_next_available_semantic_index(
+            used_ranges,
+            "TEXCOORD",
+            max(free, _past_locations(codegen, struct_node)),
+            max(count, 1),
+        )
     semantic = f"TEXCOORD{location}"
     codegen.hlsl_reserve_semantic_range(
         used_ranges, struct_node.name, member.name, semantic, max(count, 1)
     )
     defaults[member.name] = semantic
     return location + max(count, 1)
+
+
+def _past_locations(codegen, struct_node):
+    """The first index after the locations that members of ``struct_node`` have."""
+    past = 0
+    for member in struct_node.members:
+        location = codegen.hlsl_location_attribute_index(member)
+        if location is not None:
+            span = _location_span(member.member_type, codegen.structs_by_name)
+            past = max(past, location + (span or 1))
+    return past
 
 
 def _array_count(type_node):

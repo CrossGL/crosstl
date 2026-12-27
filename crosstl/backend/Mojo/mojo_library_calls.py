@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .math_constants import scalar_limit
 from .mojo_atomics import atomic_statement
 from .mojo_value_types import is_pure_value
 
@@ -180,6 +181,7 @@ class MojoLibraryCalls:
 
     LIBRARY_RULES: dict = {}
     LIBRARY_VALUES: dict = {}
+    math_constants: dict = {}
 
     def reset_library_calls(self, ast):
         self._library_results = {}
@@ -190,6 +192,7 @@ class MojoLibraryCalls:
             if type(node).__name__ == "FunctionNode"
         }
         self.library_imports = {}
+        self.library_functions = {}
         for node in getattr(ast, "includes", None) or []:
             module = getattr(node, "module_name", None) or getattr(node, "module", None)
             if not isinstance(module, str):
@@ -284,6 +287,21 @@ class MojoLibraryCalls:
             return None
         return [text] if text else []
 
+    def library_function(self, stem, write):
+        """The name of a CrossGL function the output declares; ``write(name)`` is its text on the first call."""
+        if stem not in self.library_functions:
+            name = stem
+            while name in self.user_function_names:
+                name += "_"
+            self.library_functions[stem] = (name, write(name))
+        return self.library_functions[stem][0]
+
+    def with_library_functions(self, code):
+        """``code`` with the functions that library calls need before its first declaration."""
+        start = "shader main {\n"
+        texts = "".join(text for _, text in self.library_functions.values())
+        return code.replace(start, start + texts, 1)
+
     def temporary_name(self, stem):
         """A name for a value the importer keeps, which no name of the program has."""
         self.temporary_count += 1
@@ -347,9 +365,14 @@ class MojoLibraryCalls:
 
     def library_value(self, node):
         """The CrossGL ``(text, type)`` of a library value such as ``WARP_SIZE`` or ``warp.WARP_SIZE``, else ``None``."""
+        limit = scalar_limit(self, node)
+        if limit is not None:
+            return limit
         name = _dotted_name(node)
         if name is None or self.is_scoped_value_name(name.split(".")[0]):
             return None
+        if name in self.math_constants:
+            return self.math_constants[name]
         return self.LIBRARY_VALUES.get(name.split(".")[-1])
 
     def refuse_library_call(self, call, reason):

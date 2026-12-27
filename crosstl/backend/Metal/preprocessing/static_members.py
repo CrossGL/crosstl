@@ -74,6 +74,11 @@ class MetalStaticMemberMixin:
 
             states[name] = "visiting"
             initializer = initializers[name]
+            if initializer.startswith("{"):
+                # `{1.0f, 0.5f}` is no expression: a use of the array names the member.
+                resolved[name] = f"{struct.qualified_name or struct.name}::{name}"
+                states[name] = "resolved"
+                return resolved[name]
             dependency_mapping: Dict[str, str] = {}
             for dependency in self._static_initializer_dependencies(
                 initializer, member_names

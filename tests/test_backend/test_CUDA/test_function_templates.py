@@ -87,13 +87,15 @@ def test_function_templates_import_as_generics(tmp_path, language):
     crossgl = _import(tmp_path, language)
 
     assert "generic<T> T twice(T x)" in crossgl
-    assert "generic<K> i32 scaled(i32 x)" in crossgl
+    # A template with a number parameter is written once for each value.
+    assert "i32 scaled_3u(i32 x)" in crossgl
+    assert "i32 offset__2(i32 x)" in crossgl
     assert "generic<T, U = i32> U widen(T x)" in crossgl
     assert "twice(x)" in crossgl
     assert "twice<i32>(7)" in crossgl
     # The value an unsigned parameter takes is unsigned ([temp.arg.nontype]/2).
-    assert "scaled<3u>(x)" in crossgl
-    assert "offset<-2>(x)" in crossgl
+    assert "scaled_3u(x)" in crossgl
+    assert "offset__2(x)" in crossgl
     assert "widen<i32>(x)" in crossgl
     assert "widen<f32, f32>(2.5f)" in crossgl
 

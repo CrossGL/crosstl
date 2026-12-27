@@ -7,6 +7,7 @@ from ..ast import (
     BinaryOpNode,
     FunctionCallNode,
 )
+from ..integer_literals import WIDE_INTEGER_SUFFIXES
 from ..refusals import SlangRefusal
 from .array_utils import split_array_type_suffix
 from .slang_atomic_fences import slang_atomic_fence_call
@@ -204,6 +205,8 @@ class SlangExpressionPartsMixin:
             and not isinstance(value, bool)
         ):
             return f"{value}u"
+        if literal_type in WIDE_INTEGER_SUFFIXES and isinstance(value, int):
+            return f"{value}{WIDE_INTEGER_SUFFIXES[literal_type]}"
         if isinstance(value, str):
             escaped = self.escape_literal(value, quote='"')
             return f'"{escaped}"'

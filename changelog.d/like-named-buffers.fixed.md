@@ -1,0 +1,1 @@
+Kernels of one file that give one name to buffers of different types may pass them to a helper that reads them through a pointer, in HLSL and SPIR-V output, as the CUDA kernels of candle do. SPIR-V output also takes arguments of one name of which one is 8 or 16 bits wide. Both were refused.

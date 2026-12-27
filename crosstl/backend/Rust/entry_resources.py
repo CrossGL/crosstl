@@ -27,6 +27,7 @@ import re
 
 from .import_tables import BARRIER_SEQUENCES
 from .RustAst import AttributeNode, DereferenceNode, ReferenceNode, VariableNode
+from .type_mapping import NUMERIC_TYPE
 
 __all__ = ["RustEntryResourceMixin"]
 
@@ -56,6 +57,9 @@ def _integer_literal(value):
     return number if number <= 0xFFFFFFFF else None
 
 
+_ALIAS_STEPS = 16
+
+
 class RustEntryResourceMixin:
     """Declares the resource parameters of rust-gpu entry points beside their stage."""
 
@@ -68,6 +72,7 @@ class RustEntryResourceMixin:
         self.entry_attributes = ""
         self.entry_program_declarations = []
         self.entry_workgroup_names = set()
+        self.entry_block_names = set()
 
     def refuse_workgroup_helper_arguments(self, function_name, args):
         """Refuse passing an entry's workgroup memory to a function the program declares.
@@ -105,6 +110,17 @@ class RustEntryResourceMixin:
                 args.extend(str(arg) for arg in attr.args)
         return args
 
+    def sized_storage_element(self, param, shader_type):
+        """The structure a ``&T`` storage buffer parameter of an entry point holds one of, else ``None``."""
+        if shader_type is None or "storage_buffer" not in self.spirv_attribute_args(
+            param
+        ):
+            return None
+        rust_type = re.sub(
+            r"^&\s*(?:'\w+\s+)?(?:mut\s+)?", "", str(param.vtype or "").strip()
+        )
+        return rust_type if self.is_sized_storage_value(rust_type) else None
+
     def declare_entry_resource_parameter(self, param, param_type, name, semantic):
         """Declare the resource parameter ``param`` of an entry point beside its stage; ``False`` keeps it a parameter.
 
@@ -121,9 +137,25 @@ class RustEntryResourceMixin:
             return True
         if "spec_constant" in args:
             return self.declare_entry_spec_constant(args, param_type, name)
+        if {"push_constant", "uniform"} & set(args) and self.is_bare_value(param_type):
+            # A pushed vector or a uniform array is the one member of a block.
+            block = self.crossgl_identifier(f"{name}_block", self.entry_block_names)
+            self.entry_block_names.add(block)
+            place = " @push_constant" if "push_constant" in args else semantic
+            self.entry_stage_declarations.append(
+                f"cbuffer {block}{place} {{ {declarator}; }}"
+            )
+            return True
         if "push_constant" in args:
             self.entry_stage_declarations.append(
-                f"uniform {declarator} @ push_constant;"
+                f"uniform {declarator} @ push_constant{self.push_constant_layout(param_type)};"
+            )
+            return True
+        if "uniform" in args and self.placed_uniform(param_type):
+            block = self.crossgl_identifier(f"{name}_block", self.entry_block_names)
+            self.entry_block_names.add(block)
+            self.entry_stage_declarations.append(
+                f"cbuffer {block}{semantic} @buffer_layout(metal) {{ {declarator}; }}"
             )
             return True
         if "uniform" in args:
@@ -140,6 +172,11 @@ class RustEntryResourceMixin:
             f"{declarator}{format_attribute}{semantic};"
         )
         return True
+
+    def is_bare_value(self, param_type):
+        """Whether a block of CrossGL type ``param_type`` is an array, a number, a vector or a matrix, not a structure."""
+        mapped = str(self.map_type(self.entry_alias_target(param_type))).strip()
+        return "[" in mapped or NUMERIC_TYPE.fullmatch(mapped) is not None
 
     def declare_entry_spec_constant(self, args, param_type, name):
         type_name = str(self.map_type(param_type)).strip()
@@ -181,7 +218,12 @@ class RustEntryResourceMixin:
     def entry_alias_target(self, type_name):
         """``type_name`` with its ``type Name = ...;`` aliases resolved (``Image2d`` -> ``Image!(2D, ...)``)."""
         seen = set()
-        while isinstance(type_name, str) and type_name not in seen:
+        # A path may resolve to a longer type of the same last name (``type D<'a> = m::D<L<'a>>;``) without end.
+        while (
+            isinstance(type_name, str)
+            and type_name not in seen
+            and len(seen) < _ALIAS_STEPS
+        ):
             seen.add(type_name)
             target = self.resolve_type_alias_target(type_name.strip())
             if not isinstance(target, str):

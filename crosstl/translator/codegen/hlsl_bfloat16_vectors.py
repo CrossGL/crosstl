@@ -14,6 +14,8 @@ that a vector payload cannot express exactly raises
 
 import re
 
+from .bfloat_constants import bfloat16_constant_bits
+
 _QUALIFIERS = re.compile(
     r"^(?:(?:const|constant|device|thread|threadgroup|volatile)\s+)+"
 )
@@ -63,6 +65,24 @@ HLSL_BFLOAT16_VECTOR_BUILTIN_CONTRACTS = {
     "length": ("length", 1, "scalar"),
     "normalize": ("normalize", 1, "bfloat"),
 }
+
+
+# The product of two bfloat16 numbers is a binary32 number. Its sum with the third, rounded to odd, has the digits that
+# rounding to bfloat16 needs, so the whole operation rounds once.
+HLSL_BFLOAT16_FMA = """
+float __crossgl_bfloat16_fma(float a, float b, float c) {
+    precise float product = a * b;
+    precise float sum = product + c;
+    precise float added = sum - product;
+    precise float kept = sum - added;
+    precise float error = (product - kept) + (c - added);
+    uint bits = asuint(sum);
+    if (abs(error) > 0.0 && (bits & 1u) == 0u) {
+        return asfloat((error > 0.0) == (sum > 0.0) ? bits + 1u : bits - 1u);
+    }
+    return sum;
+}
+"""
 
 
 def hlsl_bfloat16_vector_helper_sources():
@@ -119,6 +139,19 @@ class HLSLBfloat16Vectors:
         if self.is_hlsl_bfloat16_type(vtype):
             return 1
         return self.hlsl_bfloat16_vector_lanes(vtype)
+
+    def hlsl_bfloat16_constant_vector(self, expr, expected_type):
+        """The bits of a bfloat16 vector constant, or ``None`` for another type or a value that is not constant."""
+        lanes = self.hlsl_bfloat16_vector_lanes(expected_type)
+        values = getattr(expr, "arguments", None) or getattr(expr, "elements", None)
+        if lanes is None or not isinstance(values, list):
+            return None
+        numbers = [self.hlsl_bfloat16_constant_numeric_value(value) for value in values]
+        if None in numbers or len(numbers) not in (1, lanes):
+            return None
+        bits = [f"0x{bfloat16_constant_bits(number):04x}u" for number in numbers]
+        bits *= lanes // len(bits)
+        return f"{self.map_type(expected_type)}({', '.join(bits)})"
 
     def hlsl_bfloat16_vector_payload_type(self, vtype):
         lanes = self.hlsl_bfloat16_vector_lanes(vtype)

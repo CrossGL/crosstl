@@ -18,6 +18,7 @@ from ..semantics.structured_layouts import StructuredLayoutUnsupportedError
 from .wgsl_narrow_storage import narrow_storage_word_type
 from .wgsl_numeric_types import refuse_unsupported_wgsl_numeric_type
 from .wgsl_pointer_types import WGSLPointerTypeUnsupportedError
+from .wgsl_ray_queries import ray_query_type_name
 
 
 class WGSLTypeNameMixin:
@@ -70,6 +71,8 @@ class WGSLTypeNameMixin:
             if generic_vector is not None:
                 return generic_vector
             if vtype.generic_args:
+                if ray_query_type_name(vtype.name) is not None:
+                    return self.map_type_name(vtype.name)
                 if vtype.name in self._generic_struct_definitions:
                     return self.generic_struct_specialized_type_name(vtype)
                 if vtype.name == "ptr":
@@ -287,6 +290,10 @@ class WGSLTypeNameMixin:
     def map_type_name(self, type_name):
         normalized = type_name.strip()
         lower = normalized.lower()
+        ray_type = ray_query_type_name(normalized)
+        if ray_type is not None and normalized not in self._type_identifier_names:
+            self._uses_ray_queries = True
+            return ray_type
         if lower in self.PRIMITIVE_TYPE_MAP:
             return self.PRIMITIVE_TYPE_MAP[lower]
         if normalized not in self._type_identifier_names:

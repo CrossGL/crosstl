@@ -19,6 +19,7 @@ from ..ast import (
 )
 from ..refusals import DirectXRefusal
 from ..semantics.hub_types import is_pure_callee
+from ..semantics.raw_buffer_access import spells_buffer_pointer
 from ..validation import expression_debug_name
 from .array_utils import format_c_style_array_declaration
 from .directx_values import (
@@ -780,12 +781,8 @@ class DirectXTypedBufferAtomicMixin:
         float_atomic = (
             self.map_type(target_type) == "float" and func_name in FLOAT_ATOMICS
         )
-        # Shader model 6.6 declares InterlockedMax and InterlockedMin on a
-        # uint64_t UAV element; the other 64-bit atomics stay refused.
-        wide_atomic = target_kind == "uint64_t" and func_name in {
-            "atomicMax",
-            "atomicMin",
-        }
+        # Shader model 6.6 declares the Interlocked functions on 64-bit integers.
+        wide_atomic = target_kind in {"int64_t", "uint64_t"}
         if target_kind not in {"int", "uint"} and not float_atomic and not wide_atomic:
             target_label = self.type_name_string(target_type) or str(resource_type)
             raise DirectXRefusal(
@@ -1164,6 +1161,8 @@ class DirectXTypedBufferAtomicMixin:
                         # The walk still checks receiver and argument effects.
                         continue
                 name = getattr(function, "name", function)
+                if spells_buffer_pointer(node):
+                    continue
                 definition = self.current_hlsl_available_functions.get(name)
                 if getattr(definition, "resource_aggregate_nonmutating", False):
                     # Lowering proves handle reads and private-value helpers.
@@ -1192,11 +1191,19 @@ class DirectXTypedBufferAtomicMixin:
                         )
                         or (
                             allow_numeric_constructors
-                            and self.value_component_count(name) is not None
+                            and (
+                                self.value_component_count(name) is not None
+                                or self.hlsl_matrix_dimensions(name) is not None
+                                or (
+                                    name not in self.function_return_types
+                                    and self.hlsl_struct_constructor_fields(name)
+                                    is not None
+                                )
+                            )
                         )
                         or (
                             allow_bfloat_constructors
-                            and self.is_hlsl_bfloat16_type(name)
+                            and self.hlsl_bfloat16_lanes(name) is not None
                         )
                     )
                 ):

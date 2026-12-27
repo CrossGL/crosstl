@@ -31,6 +31,7 @@ from ..ast import (
     TypeNode,
     UnaryOpNode,
 )
+from ..semantics.hub_types import iter_structs
 from .global_specialization_constants import specialization_constant_declarations
 from .specialization_constants import (
     SpecializationConstantError,
@@ -215,6 +216,18 @@ def plan_slang_specialization_constants(
             constant_name=name,
             specialization_id=ids.get(name),
             kind="array-size",
+        )
+    blocks = [s for s in iter_structs(ast) if getattr(s, "is_cbuffer", False)]
+    for name in {
+        name for block in blocks for _, name in array_sizes_reading(block, dependent)
+    }:
+        raise SpecializationConstantError(
+            f"an array of a constant buffer is sized by '{name}', which follows a specialization constant; slangc "
+            "declares such an array without a size and the buffer without its binding",
+            target=_TARGET,
+            constant_name=name,
+            specialization_id=ids.get(name),
+            kind="block-array-size",
         )
     for _case, name in case_labels_reading(ast, dependent):
         raise SpecializationConstantError(

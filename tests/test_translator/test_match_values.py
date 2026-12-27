@@ -123,7 +123,11 @@ def test_values_on_vulkan(tmp_path, case, backend):
     body, expected = CASES[case]
     code = _translate(tmp_path, _source(body), backend)
     language = LANGUAGES[backend]
-    if not (validators.available(language) and validators.command("spirv-as")):
+    if not (
+        validators.available(language)
+        and validators.command("spirv-as")
+        and validators.command("spirv-dis")
+    ):
         pytest.skip(f"no {language} compiler is installed")
     assembly = execution.as_spirv(language, code)
     assert assembly, code
@@ -198,7 +202,9 @@ def test_enumerators(tmp_path, backend):
         backend,
     )
     if not (
-        validators.available(LANGUAGES[backend]) and validators.command("spirv-as")
+        validators.available(LANGUAGES[backend])
+        and validators.command("spirv-as")
+        and validators.command("spirv-dis")
     ):
         pytest.skip("no compiler is installed")
     text, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"

@@ -1,1 +1,0 @@
-SPIR-V input no longer confuses a local variable or parameter with the uniform block member or module variable of the same name. `float metallic; metallic = material.metallic;` was read as `metallic = metallic` in every target, which used an uninitialized value.

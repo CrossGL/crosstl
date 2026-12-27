@@ -1,0 +1,1 @@
+Structures that carry pointers from the host (`struct View { const float* src; int n; }` as a CUDA or HIP kernel argument, or a `__constant__` one) translate to the graphics targets and OpenCL C: each pointer becomes a buffer bound after the others, and the structure keeps the places of the pointers.

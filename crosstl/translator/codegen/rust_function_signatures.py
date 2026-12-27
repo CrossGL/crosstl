@@ -8,6 +8,7 @@ from ..ast import (
     AssignmentNode,
     BinaryOpNode,
     BlockNode,
+    CommaExpressionNode,
     ConstructorNode,
     DoWhileNode,
     ExpressionStatementNode,
@@ -317,6 +318,10 @@ class RustFunctionSignatureMixin:
                     if root_name:
                         names.add(root_name)
                 collect(current.operand)
+                return
+
+            if isinstance(current, CommaExpressionNode):
+                collect(current.expressions)
                 return
 
             if isinstance(current, BinaryOpNode):

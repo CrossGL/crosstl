@@ -64,7 +64,7 @@ _OPERAND_ATTRIBUTES = {
 
 
 def dependent_access(expression, type_of, unbound_names) -> bool:
-    """Whether ``expression`` reads a member or element of a value whose type depends on ``unbound_names``,
+    """Whether ``expression`` reads a value whose type depends on ``unbound_names``, or a member or element of one,
     directly or through the operands and call arguments it is built from. ``type_of`` gives the inferred type of a
     subexpression, or ``None``. A cast has the type it names, so its operand is not examined.
     """
@@ -86,8 +86,16 @@ def dependent_access(expression, type_of, unbound_names) -> bool:
         elif kind == "CastNode":
             if _depends_on(getattr(node, "target_type", None), unbound_names):
                 return True
+        elif kind not in _OPERAND_ATTRIBUTES:
+            # `sin(M_PI_F * x)` with `T x`: the usual arithmetic conversions happen per instantiation.
+            if (
+                node is not None
+                and node is not expression
+                and _depends_on(type_of(node), unbound_names)
+            ):
+                return True
         else:
-            for attribute in _OPERAND_ATTRIBUTES.get(kind, ()):
+            for attribute in _OPERAND_ATTRIBUTES[kind]:
                 value = getattr(node, attribute, None)
                 pending.extend(value if isinstance(value, list) else [value])
     return False

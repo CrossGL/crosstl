@@ -56,7 +56,7 @@ def test_leading_default_arm_is_written_last(tmp_path):
                 case 5:
                     acc = 4.0;
                     break;""")
-    assert arm_order(rust) == ["(-1)", "2 | 5", "_"]
+    assert arm_order(rust) == ["-1", "2 | 5", "_"]
     assert_generated_rust_smoke_compiles(rust, tmp_path)
 
 

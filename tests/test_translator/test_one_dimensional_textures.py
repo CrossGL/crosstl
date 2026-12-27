@@ -134,3 +134,93 @@ def test_overloads_that_would_become_the_same_are_refused(tmp_path):
     void main() {{ colour = vec4(read(a) + read(b)); }}"""
     with pytest.raises(OpenGLRefusal, match="two overloads of 'read'"):
         translate(tmp_path, text, "gles")
+
+
+WGSL_PROGRAM = """#version 460
+layout(local_size_x = 1) in;
+layout(binding = 0, r32f) uniform image1DArray im;
+layout(binding = 1) uniform sampler1DArray t;
+layout(binding = 2) uniform sampler1DShadow d;
+layout(binding = 3) uniform sampler1D line;
+layout(binding = 4) buffer B { vec4 o[]; };
+void main() {
+    ivec2 z = imageSize(im);
+    o[0] = vec4(z, textureSize(t, 1));
+    imageStore(im, ivec2(1, 2), vec4(2));
+    o[1] = imageLoad(im, ivec2(1, 0)) + textureLod(t, vec2(.2, 1), 1.0) + texelFetchOffset(t, ivec2(1, 1), 0, 1);
+    o[2] = vec4(textureLod(d, vec3(.1, 0, .2), 0.0)) + textureLod(line, .3, 0.0) + textureSize(d, 0);
+}
+"""
+
+
+def test_wgsl_widens_arrays_and_depth_textures_alone(tmp_path):
+    code = translate(tmp_path, WGSL_PROGRAM, "wgsl", "comp", "compute")
+    for declaration in (
+        "im: texture_storage_2d_array<r32float, read_write>",
+        "t: texture_2d_array<f32>",
+        "d: texture_depth_2d",
+        "line: texture_1d<f32>",
+    ):
+        assert declaration in code
+
+
+SHADOWS = """layout(binding = 0) uniform sampler1DShadow s;
+layout(binding = 1) uniform sampler1DArrayShadow a;
+void main() {
+    colour = vec4(texture(s, vec3(v.x, 0, .5)), texture(a, v.xyz), textureLod(s, v.xyz, 0.0), textureSize(a, 0).y);
+    colour.x += textureGrad(s, v.xyz, 0.1, 0.2) + textureOffset(a, v.xyz, 1) + textureProj(s, v);
+}
+"""
+
+
+def test_slang_compares_one_dimensional_depth_textures(tmp_path):
+    code = translate(tmp_path, HEADER + SHADOWS, "slang")
+    assert "Sampler1DShadow s" in code and "Sampler1DArrayShadow a" in code
+    assert "a.SampleCmp(" in code and "s.SampleCmpGrad(" in code
+
+
+HLSL_PROGRAM = """Texture1DArray<float4> t; Texture1D<float> d; RWTexture1DArray<float> im;
+SamplerState s; SamplerComparisonState c; RWStructuredBuffer<float4> o; Texture1DArray<uint> u;
+float4 pick(Texture1DArray<float4> q, float2 x) { return q.SampleLevel(s, x, 1); }
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    o[0] = pick(t, float2(0.5, id.x)) + t.Load(int3(id.x, 1, 0)) + d.SampleCmpLevelZero(c, 0.3, 0.5);
+    uint w, e, l;
+    t.GetDimensions(0, w, e, l);
+    o[1] = float4(w, e, l, im[uint2(1, 2)]) + u.Load(int3(2, 1, 0));
+    im[uint2(id.x, 1)] = 3;
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["wgsl", "slang"])
+def test_hlsl_arrays_of_one_dimensional_textures(tmp_path, target):
+    translate(tmp_path, HLSL_PROGRAM, target, "hlsl", "compute")
+
+
+QUERIES = """#version 460
+layout(local_size_x = 1) in;
+layout(binding = 1) uniform sampler2DArray t;
+layout(binding = 2) uniform isampler2D d;
+layout(binding = 5, r32i) uniform iimage2D im;
+layout(binding = 3) buffer B { vec4 o[]; };
+void main() {
+    vec4 v = vec4(textureSize(d, 0), 1, 2);
+    v += textureSize(d, 0).x;
+    v.xy *= textureSize(d, 0);
+    v.x = v.y / textureQueryLevels(t);
+    v.xyz = 1.0 / textureSize(t, 0);
+    o[1] = v * imageSize(im).y + texelFetch(d, ivec2(1), 0) * 0.5 + texelFetch(d, textureSize(d, 0) - 1, 0).x;
+    o[2] = v + textureSize(d, 0).xyxy + imageLoad(im, ivec2(1)).x;
+    o[3].x = max(v.x, textureSize(d, 0).x);
+    if (v.x < textureQueryLevels(t) - 1) o[3].y = pow(v.x, textureQueryLevels(t));
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["wgsl", "slang"])
+def test_sizes_and_integer_texels_convert_beside_a_float(tmp_path, target):
+    code = translate(tmp_path, QUERIES, target, "comp", "compute")
+    # The coordinates of a fetch stay whole numbers where the result is a float.
+    if target == "wgsl":
+        assert "textureLoad(d, (vec2<i32>(textureDimensions(d, 0)) - 1), 0)" in code

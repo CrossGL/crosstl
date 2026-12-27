@@ -34,8 +34,8 @@ def test_an_unsigned_count_keeps_a_signed_vector(tmp_path):
         "ivec2 v = ivec2(o[0], o[1]); uvec2 c = uvec2(u[0], u[1]); ivec2 a = v >> c; ivec2 b = v >> u[2]; "
         "o[2] = a.x + b.y;",
     )
-    assert "let a: IVec2 = (v >> c);" in result
-    assert "let b: IVec2 = (v >> u[2]);" in result
+    assert "let a: IVec2 = (v >> c.as_ivec2());" in result
+    assert "let b: IVec2 = (v >> (u[2] as i32));" in result
 
 
 def test_a_narrow_value_is_shifted_as_an_int(tmp_path):

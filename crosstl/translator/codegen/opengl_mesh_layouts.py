@@ -9,6 +9,7 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics.declaration_scopes import declared_names
 from ..validation import (
     collect_cbuffer_declaration_name_conflicts,
     collect_cbuffer_member_global_conflicts,
@@ -110,7 +111,27 @@ class OpenGLMeshLayoutMixin:
             return "layout(row_major) "
         return ""
 
-    def generate_cbuffers(self, ast, target_stage=None):
+    def reserve_explicit_cbuffer_bindings(self, ast, target_stage, used_bindings):
+        """Reserve the bindings the constant buffers state, so that no resource without one of its own takes them.
+
+        A binding that another resource states as well is left to the checks of the declarations.
+        """
+        namespace = "uniform buffer binding"
+        for node in self.glsl_cbuffer_nodes(ast, target_stage):
+            binding = self.explicit_resource_binding_index(node)
+            if binding is None or self.is_hlsl_tbuffer_block(node):
+                continue
+            if not self.resource_binding_range_conflicts(
+                used_bindings, namespace, binding, 1
+            ):
+                self.reserve_resource_binding_range(
+                    used_bindings, "OpenGL", namespace, binding, 1, node.name
+                )
+
+    def generate_cbuffers(self, ast, target_stage=None, resource_bindings=None):
+        """The uniform blocks of the constant buffers; ``resource_bindings`` holds the bindings the program's other
+        resources took, ``ConstantBuffer<T>`` variables among them, which a block without one of its own avoids.
+        """
         code = ""
         cbuffers = self.glsl_cbuffer_nodes(ast, target_stage)
         duplicate_names = collect_duplicate_cbuffer_names(cbuffers)
@@ -194,11 +215,15 @@ class OpenGLMeshLayoutMixin:
                 else:
                     resource_binding = explicit_binding
             else:
+                namespace = "uniform buffer binding"
+                taken = {
+                    namespace: [
+                        *(resource_bindings or {}).get(namespace, []),
+                        *used_cbuffer_bindings.get(namespace, []),
+                    ]
+                }
                 resource_binding = self.next_available_resource_binding(
-                    used_cbuffer_bindings,
-                    cbuffer_binding_cursors,
-                    "uniform buffer binding",
-                    1,
+                    taken, cbuffer_binding_cursors, namespace, 1
                 )
             self.reserve_resource_binding_range(
                 used_cbuffer_bindings,
@@ -1261,6 +1286,15 @@ class OpenGLMeshLayoutMixin:
         )
         count_limits = self.glsl_mesh_output_count_limits(func, stage_layout_qualifiers)
         infos = {}
+        # The outputs link by location, so one whose name is taken, or hidden by a local, gets another.
+        used = set(self.glsl_global_identifier_names)
+        used |= set(self.program_type_names) | set(self.function_return_types)
+        used |= declared_names(func.body)
+        used |= {
+            parameter.name
+            for parameter in getattr(func, "parameters", None) or []
+            if not self.is_mesh_output_parameter(parameter)
+        }
         for param in getattr(func, "parameters", getattr(func, "params", [])) or []:
             if not self.is_mesh_output_parameter(param):
                 continue
@@ -1296,12 +1330,26 @@ class OpenGLMeshLayoutMixin:
                     info["members"][member.name] = {
                         "node": member,
                         "type": self.member_type_name(member),
-                        "output_name": member.name,
+                        "output_name": self.mesh_output_name(
+                            member.name, role, mapped_semantic, used
+                        ),
                         "semantic": mapped_semantic,
                     }
 
             infos[param.name] = info
         return infos
+
+    def mesh_output_name(self, name, role, semantic, used):
+        """The name of the output array of a member. A built-in has none, and keeps no name from the others."""
+        if (role == "vertices" and self.is_vertex_builtin_output(semantic)) or (
+            role == "primitives" and self.is_mesh_primitive_builtin(semantic)
+        ):
+            return name
+        candidate, suffix = name, 1
+        while candidate in used:
+            candidate, suffix = f"{name}_{suffix}", suffix + 1
+        used.add(candidate)
+        return candidate
 
     def generate_glsl_mesh_payload_parameter_declaration(self, func):
         """Declare a mesh entry's payload parameter as the ``taskPayloadSharedEXT`` block it reads.

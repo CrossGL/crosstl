@@ -5,6 +5,8 @@ a local of the kernel, so its stores reached no buffer. A std430 block that is o
 elements, and one without a runtime array a buffer of one element.
 """
 
+import re
+
 import pytest
 
 import crosstl
@@ -120,13 +122,26 @@ def test_a_runtime_arrays_length_is_the_buffers(tmp_path, target):
     assert ("i.len()" if target == "rust" else "i_length") in code
 
 
+@pytest.mark.parametrize("target", ["rust", "mojo"])
+def test_a_runtime_array_behind_unused_members_is_the_buffer(tmp_path, target):
+    source = BLOCK % (
+        "layout(std430, binding = 0) buffer In { uint n; float v[]; } i;",
+        "i.v[2]",
+    )
+    code = _translate(tmp_path, source, target)
+    assert re.search(r"= i_v\[.*2 \+ 1", code)
+
+
 @pytest.mark.parametrize(
     "target, error", [("rust", RustLoweringRefused), ("mojo", MojoRefusal)]
 )
 @pytest.mark.parametrize(
     "block, value",
     [
-        ("layout(std430, binding = 0) buffer In { uint n; float v[]; } i;", "i.v[2]"),
+        (
+            "layout(std430, binding = 0) buffer In { uint n; vec4 v[]; } i[2];",
+            "i[1].v[2].x",
+        ),
         ("layout(std140, binding = 0) buffer In { float v[4]; } i;", "i.v[2]"),
         ("layout(std140, binding = 0) buffer In { float v[]; } i;", "i.v[2]"),
         ("layout(std430, binding = 0) buffer In { vec4 v; } i[2];", "i[1].v.x"),

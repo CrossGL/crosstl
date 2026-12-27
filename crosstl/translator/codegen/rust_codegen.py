@@ -19,9 +19,11 @@ from .c_reference_parameters import is_output_parameter
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .hlsl_entry_arguments import separate_entry_argument_names
 from .lowering_refusals import LoweringRefusalMixin
+from .output_assignment import is_assigned_first
 from .precise_evaluation import refuse_precise_evaluation
 from .rust_builtin_result_types import RustBuiltinResultTypeMixin
 from .rust_callables import RustCallableMixin
+from .rust_constant_overflow import rust_constant_overflow_attribute
 from .rust_exact_lookups import (
     rust_generic_template_reason,
     rust_operator,
@@ -97,6 +99,7 @@ from .rust_precise_arithmetic import (
     rust_precise_function,
 )
 from .rust_program_analysis import RustProgramAnalysisMixin
+from .rust_rectangular_matrices import rectangular_matrix_definitions
 from .rust_refusals import RustLoweringRefused
 from .rust_resource_attributes import RustResourceAttributeMixin
 from .rust_resource_bindings import free_identifier_names, referenced_identifier_names
@@ -115,6 +118,7 @@ from .rust_tables import (
 from .rust_type_definitions import RustTypeDefinitionMixin
 from .rust_values import RustValueMixin
 from .rust_vector_elements import RustVectorElementMixin
+from .rust_vector_types import EXTRA_VECTOR_TYPES, vector_definitions
 from .rust_workgroup_references import RustWorkgroupReferenceMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .spirv_union_storage import lower_union_storage
@@ -184,6 +188,8 @@ class RustCodeGen(
             "float": "f32",
             "double": "f64",
             "half": "f16",
+            "float16": "f16",
+            "float16_t": "f16",
             "f16": "f16",
             "bool": "bool",
             **RUST_EXACT_WIDTH_INTEGER_TYPES,
@@ -192,27 +198,13 @@ class RustCodeGen(
             # CrossGL char is a signed 8-bit integer; Rust's char is a Unicode scalar value.
             "char": "i8",
             # Vector Types (using GPU-style vector types)
-            "vec2<f16>": "Vec2<f16>",
-            "vec3<f16>": "Vec3<f16>",
-            "vec4<f16>": "Vec4<f16>",
+            **EXTRA_VECTOR_TYPES,
             "vec2<f32>": "Vec2<f32>",
             "vec3<f32>": "Vec3<f32>",
             "vec4<f32>": "Vec4<f32>",
             "vec2<f64>": "Vec2<f64>",
             "vec3<f64>": "Vec3<f64>",
             "vec4<f64>": "Vec4<f64>",
-            "vec2<i8>": "Vec2<i8>",
-            "vec3<i8>": "Vec3<i8>",
-            "vec4<i8>": "Vec4<i8>",
-            "vec2<u8>": "Vec2<u8>",
-            "vec3<u8>": "Vec3<u8>",
-            "vec4<u8>": "Vec4<u8>",
-            "vec2<i16>": "Vec2<i16>",
-            "vec3<i16>": "Vec3<i16>",
-            "vec4<i16>": "Vec4<i16>",
-            "vec2<u16>": "Vec2<u16>",
-            "vec3<u16>": "Vec3<u16>",
-            "vec4<u16>": "Vec4<u16>",
             "vec2<i32>": "Vec2<i32>",
             "vec3<i32>": "Vec3<i32>",
             "vec4<i32>": "Vec4<i32>",
@@ -380,6 +372,7 @@ class RustCodeGen(
         self.glsl_buffer_block_layouts = {}
         self.rust_resource_binding_cursors = {}
         self.rust_used_resource_bindings = {}
+        self.rust_split_blocks = frozenset()
         self.rust_emitted_binding_cursors = {}
         self.rust_used_emitted_bindings = set()
         self.rust_emitted_binding_by_node = {}
@@ -466,7 +459,8 @@ class RustCodeGen(
         rewrite_rust_gpu_lane_queries(ast)
         self.rust_current_program = ast
         code = self.refusals.run(self.generate_program, ast)
-        return glam_spelling(type_negative_literal_casts(code))
+        code = glam_spelling(type_negative_literal_casts(code))
+        return code + rectangular_matrix_definitions(code) + vector_definitions(code)
 
     def generate_program(self, ast):
         """Render the Rust program; refusals recorded on the way are raised by :meth:`generate`."""
@@ -498,6 +492,7 @@ class RustCodeGen(
         self.glsl_buffer_block_layouts = {}
         self.rust_resource_binding_cursors = {}
         self.rust_used_resource_bindings = {}
+        self.rust_split_blocks = frozenset()
         self.rust_emitted_binding_cursors = {}
         self.rust_used_emitted_bindings = set()
         self.rust_emitted_binding_by_node = {}
@@ -775,6 +770,20 @@ class RustCodeGen(
             )
         ) and str(rust_type).endswith(">")
 
+    def fragment_output_declaration(self, body, output, indent, lifetime):
+        """The variable that holds a fragment function's ``out`` parameter, with a value if a path assigns none."""
+        parameter, output_type, _semantic = output
+        name = getattr(parameter, "name", None)
+        self.register_variable_type(name, output_type, scope="local")
+        mapped = self.map_type_with_lifetime(output_type, lifetime)
+        value = None
+        if not is_assigned_first(getattr(body, "statements", body), name):
+            value = self.local_value_default_initializer(mapped)
+        return (
+            f"{'  ' * (indent + 1)}let mut {self.rust_identifier(name)}: {mapped}"
+            f"{'' if value is None else f' = {value}'};\n"
+        )
+
     def generate_function(
         self,
         func,
@@ -789,7 +798,7 @@ class RustCodeGen(
         if precise or self.is_function_prototype(func):
             return precise or ""
 
-        code = ""
+        code = rust_constant_overflow_attribute(func)
         code += "  " * indent
         saved_variable_types = self.variable_types.copy()
         saved_local_variable_names = self.local_variable_names.copy()
@@ -807,6 +816,7 @@ class RustCodeGen(
         self.current_rust_stage_outputs = []
         self.current_generic_param_names = set(self.generic_param_names(func))
         self.current_shader_type = shader_type
+        self.current_function_name = getattr(func, "name", None)
         param_list = list(getattr(func, "parameters", getattr(func, "params", [])))
         if extra_params:
             param_list.extend(extra_params)
@@ -952,8 +962,7 @@ class RustCodeGen(
                     info["node"].name, func, stage_node, shader_type
                 )
             else:
-                params.append(self.generate_rust_resource_parameter(info))
-                local = self.rust_resource_parameter_local(info)
+                local = self.add_rust_resource_parameter(params, info)
             if local is not None:
                 local_alias_declarations.append(local)
 
@@ -1018,17 +1027,8 @@ class RustCodeGen(
         body = getattr(func, "body", [])
         body_statements = []
         if fragment_output_info is not None:
-            output_param, output_type, _semantic = fragment_output_info
-            output_name = self.rust_identifier(getattr(output_param, "name", None))
-            self.register_variable_type(
-                getattr(output_param, "name", None),
-                output_type,
-                scope="local",
-            )
-            code += (
-                "  " * (indent + 1)
-                + f"let mut {output_name}: "
-                + f"{self.map_type_with_lifetime(output_type, reference_lifetime)};\n"
+            code += self.fragment_output_declaration(
+                body, fragment_output_info, indent, reference_lifetime
             )
         if hasattr(body, "statements"):
             body_statements = body.statements

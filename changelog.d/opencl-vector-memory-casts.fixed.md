@@ -1,0 +1,1 @@
+OpenCL C input reads `vload4(i, (__global uint*)p)` and `vstore4` through a pointer to another type, and knows the type of `as_uint(x) & 0x7fffffff` and of calls such as `fmax(x, 1.0f)` inside `as_float`. SPIR-V output passes `tile + i` of workgroup structures to helpers.

@@ -55,7 +55,8 @@ def test_rust_probe_is_a_rust_gpu_compute_entry_point():
 def test_rust_probe_widens_3_vectors_for_the_output_buffer():
     source = probes.build(SAMPLES[2], "rust").source
     assert "outp: &mut [Vec4]," in source
-    assert "outp[i] = r.extend(0.0);" in source
+    # A translation leaves the padding of a vec3 as it is, and so does the native probe.
+    assert "outp[i] = r.extend(outp[i].w);" in source
 
 
 def test_rust_probe_wraps_unsafe_calls_and_passes_inout_by_reference():
@@ -448,3 +449,11 @@ def test_rust_probes_that_change_a_receiver_or_index_a_vector_compile():
     probe = probes.build(indexed, "rust")
     verdict = validators.validate("rust", probe.source, entry=probe.entry)
     assert verdict.accepted, verdict.log
+
+
+@pytest.mark.parametrize("receiver", [Type("float", (3, 3)), Type.other("Mat3A")])
+def test_an_index_that_a_glam_method_takes_is_inside_the_matrix(receiver):
+    index = Param(Type("usize"))
+    signature = Signature(Type("float", (3,)), (Param(receiver), index))
+    source = probes.build(Feature("rust", "function", "Mat3::col", signature), "rust")
+    assert "let a1: usize = ((uin[i + 0]) as usize) % 3;" in source.source

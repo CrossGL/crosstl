@@ -120,7 +120,7 @@ def test_bfloat16_math_builtins_compute_in_binary32_and_round_back(tmp_path):
     exp = re.search(r"OpExtInst (%\w+) %\w+ Exp\b", spv)
     assert exp is not None
     assert re.search(rf"{exp.group(1)} = OpTypeFloat 32", spv)
-    assert _ext(spv, "FMax")
+    assert _ext(spv, "NMax")
     # Rounding back to bfloat16 storage is a round-to-nearest-even on the binary32 bits.
     assert spv.count("OpShiftRightLogical") >= 2
     _validate(spv, tmp_path)

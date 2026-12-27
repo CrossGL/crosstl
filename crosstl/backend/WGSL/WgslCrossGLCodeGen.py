@@ -661,9 +661,11 @@ class WgslToCrossGLConverter(PointerParameterMixin, ExpressionMixin):
                     f"@{name} on an entry point input or output is not supported", line
                 )
             elif name == "blend_src":
-                raise WgslImportError(
-                    "@blend_src (dual-source blending) is not supported", line
-                )
+                source = self.ctx.eval_const(attribute.args[0])
+                if (
+                    source
+                ):  # the second colour of dual-source blending; the first is the default
+                    parts.append(f"@index({source})")
             else:
                 raise WgslImportError(f"attribute @{name} is not supported here", line)
         return "".join(f" {part}" for part in parts)

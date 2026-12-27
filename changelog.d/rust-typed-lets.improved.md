@@ -1,1 +1,0 @@
-Rust input declares a local with the scalar, vector or matrix type of its value instead of CrossGL's untyped `let`, so targets no longer refuse a value whose type they cannot tell, such as an unpacked vector or a wrapping subtraction.

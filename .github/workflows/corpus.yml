@@ -105,6 +105,11 @@ jobs:
         with:
           pinned: "true"
 
+      # It checks HLSL that needs Shader Model 6.10.
+      - name: Install the DXC Shader Model 6.10 preview
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-dxc-preview
+
       - name: Install pinned glslang and SPIRV-Tools
         uses: ./.github/actions/install-shader-validators
 
@@ -120,6 +125,7 @@ jobs:
 
       - name: Corpus against the scoreboard and latency budgets
         env:
+          CROSSTL_CONFORMANCE_DXC_PREVIEW: ${{ env.CROSSTL_COVERAGE_DXC_PREVIEW }}
           TARGETS: ${{ matrix.targets }}
           # A manual run's slices win; otherwise the plan's (empty: every slice).
           SLICES: ${{ github.event.inputs.slices || matrix.slices }}

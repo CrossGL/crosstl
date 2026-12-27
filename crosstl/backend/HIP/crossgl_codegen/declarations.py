@@ -97,23 +97,21 @@ class HipDeclarationMixin:
             return
 
         if "__constant__" in qualifiers:
-            if (
-                not (hasattr(node, "value") and node.value)
-                and self.function_body_depth > 0
-                and "static" in qualifiers
-            ):
+            if self.function_body_depth > 0 and "static" in qualifiers:
                 # A function-scope static __constant__ local has static
                 # storage, so without an initializer every element is zero,
                 # and device code cannot write constant memory. Emit it as a
-                # function-scope constant of zeros: it must neither take a
-                # resource binding nor be read uninitialized by a later
+                # function-scope constant, of zeros or of its initializer: it
+                # must neither take a resource binding nor be read uninitialized by a later
                 # backend. A block-scope extern declaration names a
                 # namespace-scope variable the host may have written, so it
                 # is not one.
-                self.emit(
-                    f"let {output_name}: {var_type} = "
-                    f"{crossgl_zero_value(var_type)};"
+                value = (
+                    self.format_variable_initializer_value(node.value)
+                    if getattr(node, "value", None)
+                    else crossgl_zero_value(var_type)
                 )
+                self.emit(f"let {output_name}: {var_type} = {value};")
                 return
             binding = self.global_resource_binding_for(node)
             if hasattr(node, "value") and node.value:
@@ -123,6 +121,7 @@ class HipDeclarationMixin:
                     f"{var_type} = {value};"
                 )
             else:
+                self.report_constant_memory(raw_name, var_type)
                 self.emit(
                     f"@group(0) @binding({binding}) var<uniform> {output_name}: {var_type};"
                 )
@@ -262,6 +261,13 @@ class HipDeclarationMixin:
         else:
             self.emit(f"var<workgroup> {output_name}: {var_type};")
 
+    def report_constant_memory(self, name, var_type):
+        """Have ``__constant__`` memory, which the host fills with a C++ object, placed like that object."""
+        layouts = getattr(self, "emitted_buffer_layouts", None)
+        if layouts is not None:
+            context = f"{self.SOURCE_LANGUAGE_NAME} constant memory '{name}'"
+            layouts.kernel_arguments(context, [(var_type, len(self.output))])
+
     def visit_ConstantMemoryNode(self, node):
         var_type = self.convert_hip_variable_type_to_crossgl(node.vtype, node.name)
         output_name = self.register_identifier_name(node.name)
@@ -274,6 +280,7 @@ class HipDeclarationMixin:
                 f"{var_type} = {value};"
             )
         else:
+            self.report_constant_memory(node.name, var_type)
             self.emit(
                 f"@group(0) @binding({binding}) var<uniform> {output_name}: {var_type};"
             )

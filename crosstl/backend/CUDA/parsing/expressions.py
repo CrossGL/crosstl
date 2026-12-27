@@ -14,6 +14,7 @@ from ..CudaAst import (
     TernaryOpNode,
     UnaryOpNode,
 )
+from ..template_instances import explicit_instantiation_name
 
 
 class CudaExpressionMixin:
@@ -177,6 +178,14 @@ class CudaExpressionMixin:
             self.eat(self.current_token[0])
             operand = self.parse_postfix_expression()
             return UnaryOpNode(op, operand)
+        elif (
+            self.current_token == ("IDENTIFIER", "sizeof")
+            and self.current_index + 1 < len(self.tokens)
+            and self.tokens[self.current_index + 1][0] not in {"LPAREN", "DOT"}
+        ):
+            # ``sizeof x``: an expression may stand without parentheses, and a type may not.
+            self.eat("IDENTIFIER")
+            return FunctionCallNode("sizeof", [self.parse_unary_expression()])
         else:
             return self.parse_postfix_expression()
 
@@ -386,6 +395,18 @@ class CudaExpressionMixin:
             )
         return f"{self.expression_to_text(base)}{suffix}"
 
+    def collect_balanced_parentheses(self):
+        """Take the texts of the tokens from the current ``(`` to the ``)`` that closes it."""
+        parts, depth = [], 0
+        while self.current_token[0] != "EOF":
+            token_type, token_value = self.current_token
+            depth += (token_type == "LPAREN") - (token_type == "RPAREN")
+            parts.append(token_value)
+            self.eat(token_type)
+            if depth == 0:
+                break
+        return parts
+
     def parse_template_suffix(self):
         self.eat("LESS_THAN")
         parts = []
@@ -393,6 +414,11 @@ class CudaExpressionMixin:
 
         while depth > 0:
             token_type, token_value = self.current_token
+            if token_type == "LPAREN":
+                # A ``>`` in parentheses compares and closes nothing ([temp.names]p3).
+                for part in self.collect_balanced_parentheses():
+                    parts.append(part)
+                continue
             if token_type == "LESS_THAN":
                 depth += 1
                 parts.append(token_value)
@@ -433,7 +459,12 @@ class CudaExpressionMixin:
             self.pending_template_header = (header, self.current_index)
             return
 
-        self.collect_balanced_tokens_until("SEMICOLON")
+        # An explicit instantiation, ``template __global__ void scale<float>(float*);``.
+        name = explicit_instantiation_name(
+            self.collect_balanced_tokens_until("SEMICOLON")
+        )
+        if name is not None:
+            self.explicit_instantiations.append(name)
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
 
@@ -589,9 +620,8 @@ class CudaExpressionMixin:
             self.eat(self.current_token[0])
             return value
         elif self.current_token[0] in ["NULL", "NULLPTR"]:
-            value = self.current_token[1]
             self.eat(self.current_token[0])
-            return value
+            return "nullptr"
         elif (
             self.current_token[0] in self.TYPE_TOKENS
             and self.current_token[0] != "IDENTIFIER"

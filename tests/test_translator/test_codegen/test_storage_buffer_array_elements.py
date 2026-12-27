@@ -137,29 +137,35 @@ def test_metal_spells_storage_array_elements_as_metal_array(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("filename", "source", "count"),
+    ("filename", "source", "count", "high", "low"),
     [
-        ("opencl-float8-buffer.cl", OPENCL_FLOAT8_BUFFER, 8),
-        ("opencl-float16-buffer.cl", OPENCL_FLOAT16_BUFFER, 16),
+        ("opencl-float8-buffer.cl", OPENCL_FLOAT8_BUFFER, 8, "a[i].hi.w", "a[i].lo.z"),
+        (
+            "opencl-float16-buffer.cl",
+            OPENCL_FLOAT16_BUFFER,
+            16,
+            "a[i].hi.hi.w",
+            "a[i].lo.lo.z",
+        ),
     ],
 )
 def test_opencl_wide_vector_buffers_translate_to_hlsl_slang_metal(
-    tmp_path, filename, source, count
+    tmp_path, filename, source, count, high, low
 ):
+    # A wide vector is a structure of halves, which has its size and alignment.
     for backend in ("directx", "slang"):
         output = _translate_text(tmp_path, filename, source, backend)
-        assert f"struct CrossGLStorageArray_float_{count}" in output
-        assert f"float v[{count}];" in output
-        assert f"StructuredBuffer<CrossGLStorageArray_float_{count}> a" in output
-        assert "a[i].v[2]" in output
-        assert "a[i].v[2].v" not in output
+        assert "struct cgl_float8 { float4 lo; float4 hi; };" in " ".join(
+            output.split()
+        )
+        assert f"StructuredBuffer<cgl_float{count}> a" in output
+        assert high in output and low in output
 
     metal_output = _translate_text(tmp_path, filename, source, "metal")
     assert re.search(
-        rf"const device array<float, {count}>\s*\*\s*a \[\[buffer\(0\)\]\]",
-        metal_output,
+        rf"const device cgl_float{count}\s*\*\s*a \[\[buffer\(0\)\]\]", metal_output
     )
-    assert f"const device float[{count}]*" not in metal_output
+    assert high in metal_output and low in metal_output
 
 
 def test_nested_storage_array_elements_translate_to_hlsl_slang_metal(tmp_path):

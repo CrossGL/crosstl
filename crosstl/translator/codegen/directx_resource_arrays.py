@@ -1,5 +1,7 @@
 """Resource and private pointer arrays in the HLSL generator: sampler dimensions, unsized sizes, texture intervals, fixed bindings, coordinates, loop rebasing and arguments."""
 
+import re
+
 from ..ast import (
     ArrayAccessNode,
     ArrayNode,
@@ -59,6 +61,10 @@ from .index_range_contracts import truncating_division_interval
 from .private_array_rows import (
     array_row_shape,
     array_row_view,
+)
+
+NARROW_INTEGER_TYPE = re.compile(
+    r"(?:min(?:12|16)(?=u?int[234]?$)|(?=u?int16_t))(u?)int(?:16_t)?([234]?)"
 )
 
 
@@ -1205,8 +1211,19 @@ class DirectXResourceArrayMixin:
     def is_integer_coordinate_type(self, vtype):
         type_name = self.type_name_string(vtype)
         base_type = self.resource_base_type(type_name)
-        mapped_type = self.map_type(base_type)
+        mapped_type = self.widened_coordinate_type(base_type)
         return is_integer_coordinate_type_name(base_type, mapped_type)
+
+    def widened_coordinate_type(self, type_name):
+        """The HLSL type a texel coordinate of ``type_name`` converts to.
+
+        HLSL converts a 16-bit integer index such as ``uint16_t2`` or ``min16uint2`` to 32 bits on its own.
+        """
+        mapped_type = str(self.map_type(type_name))
+        narrow = NARROW_INTEGER_TYPE.fullmatch(mapped_type)
+        if narrow is None:
+            return mapped_type
+        return f"{narrow.group(1)}int{narrow.group(2)}"
 
     def texture_dimension_descriptor(self, texture_type):
         texture_type = self.resource_base_type(texture_type)

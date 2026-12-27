@@ -444,6 +444,12 @@ class SlangStorageImageAccessMixin:
 
     def float_bitwise_interlocked_call(self, function_name, args, is_main):
         """``InterlockedCompare*FloatBitwise(...)`` on a ``float`` location, kept as the HLSL importer keeps it."""
+        if (
+            function_name == "InterlockedCompareExchangeFloatBitwise"
+            and len(args) == _FLOAT_BITWISE[function_name] - 1
+        ):
+            # Slang's overload without the previous value.
+            function_name = "InterlockedCompareStoreFloatBitwise"
         if len(args) != _FLOAT_BITWISE[function_name]:
             raise SlangImportRefused(
                 [

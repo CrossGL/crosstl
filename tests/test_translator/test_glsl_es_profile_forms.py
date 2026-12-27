@@ -13,7 +13,6 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.glsl_refusals import (
-    OpenGLLoweringRefused,
     WebGLLoweringRefused,
 )
 from crosstl.translator.codegen.texture_residency import (
@@ -171,13 +170,10 @@ def test_hlsl_printf_is_refused_for_webgl(tmp_path):
         _translate(tmp_path, PRINTF_HLSL, ".hlsl", "webgl")
 
 
-@pytest.mark.parametrize(
-    "backend, error",
-    [("opengl", OpenGLLoweringRefused), ("webgl", WebGLLoweringRefused)],
-)
-def test_view_index_is_refused_without_a_view_count(tmp_path, backend, error):
-    with pytest.raises(error, match="gl_ViewIndex.*num_views"):
-        _translate(tmp_path, VIEW_INDEX_HLSL, ".hlsl", backend)
+@pytest.mark.parametrize("backend", ["opengl", "webgl"])
+def test_view_index_without_a_view_count_takes_it_from_the_host(tmp_path, backend):
+    code = _translate(tmp_path, VIEW_INDEX_HLSL, ".hlsl", backend)
+    assert "layout(num_views = CROSSGL_NUM_VIEWS) in;" in code
 
 
 def test_hlsl_view_id_imports_as_the_crossgl_view_index(tmp_path):

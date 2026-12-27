@@ -1,0 +1,1 @@
+Program constants of structures with array members are written as initializers in HLSL and OpenCL C, also when the source names the members, and tuples in Rust's associated constants take their declared types.

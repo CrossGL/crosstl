@@ -76,7 +76,6 @@ def test_free_function_sets_are_the_inventory_free_functions(language, kind, gro
 @pytest.mark.parametrize(
     ("body", "name"),
     [
-        ("vec4 d = dst(vec4(o[1]), vec4(o[2])); o[0] = d.y;", "dst"),
         (
             "o[0] = float(CheckAccessFullyMapped(uint(o[1])));",
             "CheckAccessFullyMapped",
@@ -96,7 +95,6 @@ def test_metal_refuses_a_foreign_builtin_call(tmp_path, body, name):
     ("body", "name"),
     [
         ("o[0] = absdiff(o[1], o[2]);", "absdiff"),
-        ("o[0] = median3(o[1], o[2], o[3]);", "median3"),
         ("o[0] = simd_sum(o[1]);", "simd_sum"),
         ("o[0] = acosf(o[1]);", "acosf"),
         ("o[0] = float(alignof(o[1]));", "alignof"),

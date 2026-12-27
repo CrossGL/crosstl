@@ -6,7 +6,7 @@ as Metal's ``atomic_load_explicit`` and ``atomic_store_explicit`` with ``memory_
 ``OpAtomicStore`` (SPIR-V 1.6, section 3.52.18) with relaxed (``None``) memory semantics, at ``Device`` scope for
 storage buffers and at ``Workgroup`` scope for workgroup storage, the scopes the other buffer atomics use.
 
-The operand rules follow the other buffer atomics: the target is a scalar ``int`` or ``uint`` in a storage buffer
+The operand rules follow the other buffer atomics: the target is a scalar ``int``, ``uint`` or ``float`` in a storage buffer
 or in workgroup storage. A load needs a readable target and a store a writable one, so a store to a ``readonly``
 buffer and a load from a ``writeonly`` buffer are refused.
 """
@@ -59,10 +59,10 @@ def _operand_error(codegen, function_name: str, target_pointer) -> str | None:
         codegen.vector_type_info_from_type(target_type) is not None
         or codegen.matrix_type_info_from_type(target_type) is not None
     ):
-        return f"{function_name} requires a scalar int or uint target"
+        return f"{function_name} requires a scalar target"
     type_name = codegen.normalize_primitive_name(target_type.type.base_type)
-    if type_name not in {"int", "uint"}:
-        return f"{function_name} currently supports only int or uint targets"
+    if type_name not in {"int", "uint", "float"}:
+        return f"{function_name} currently supports only int, uint or float targets"
     return None
 
 

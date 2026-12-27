@@ -46,6 +46,7 @@ from .declared_types import (
 from .spirv_instructions import is_spirv_operation_name
 
 __all__ = [
+    "AssertionUnsupportedError",
     "UndeclaredFunctionError",
     "declared_function_names",
     "refuse_undeclared_functions",
@@ -70,6 +71,27 @@ class UndeclaredFunctionError(TranslationDiagnostic):
             "structure method, type or callable value of the program",
             target=target,
             code=f"{CODE_PREFIX}undeclared-function",
+        )
+
+
+_ASSERT = "assert"
+# Targets with no assertion: nothing stops an invocation and reports it, and leaving the check out is NDEBUG's choice.
+_NO_ASSERTIONS = frozenset(
+    {"directx", "metal", "opencl", "opengl", "slang", "vulkan", "webgl", "wgsl"}
+)
+
+
+class AssertionUnsupportedError(TranslationDiagnostic):
+    """A call of C's ``assert`` for a target that has none."""
+
+    def __init__(self, target, *, source_location=None):
+        self.source_location = source_location
+        self.missing_capabilities = (f"{target}.assertion",)
+        super().__init__(
+            f"call to 'assert': {target} has no assertion that stops a shader. Translate with NDEBUG defined, or "
+            "without the assertions, to leave the checks out",
+            target=target,
+            code=f"{CODE_PREFIX}{target}-assertion-unsupported",
         )
 
 
@@ -222,6 +244,9 @@ def undeclared_function_calls(program, target=None, entry_point=None):
         name = _callee_name(node)
         if name is None or name in declared or is_spirv_operation_name(name):
             continue
+        if name == _ASSERT and str(target or "").lower() in _NO_ASSERTIONS:
+            calls.append((name, node))
+            continue
         if name in BUILTIN_FUNCTION_NAMES or name in BUILTIN_TYPE_NAMES:
             continue
         if name.startswith(RESERVED_NAME_PREFIX):
@@ -231,8 +256,15 @@ def undeclared_function_calls(program, target=None, entry_point=None):
 
 
 def refuse_undeclared_functions(program, target, entry_point=None):
-    """Raise :class:`UndeclaredFunctionError` for the first call to an undeclared function in ``program``."""
+    """Raise :class:`UndeclaredFunctionError` for the first call to an undeclared function in ``program``.
+
+    C's ``assert`` is refused with :class:`AssertionUnsupportedError` for the targets that have no assertion.
+    """
     for name, node in undeclared_function_calls(program, target, entry_point):
+        if name == _ASSERT and str(target or "").lower() in _NO_ASSERTIONS:
+            raise AssertionUnsupportedError(
+                target, source_location=getattr(node, "source_location", None)
+            )
         raise UndeclaredFunctionError(
             target, name, source_location=getattr(node, "source_location", None)
         )

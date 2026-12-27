@@ -3,7 +3,7 @@
 A Vulkan input attachment is declared in GLSL as ``subpassInput`` (GL_KHR_vulkan_glsl) and in SPIR-V as an
 ``OpTypeImage`` with ``Dim SubpassData``. It is read with ``subpassLoad(x)``, which returns the attachment's value
 at the fragment's own framebuffer coordinates; the multisampled form ``subpassLoad(x, sample)`` reads one sample
-there. OpenGL, GLSL ES, Direct3D and Metal shaders have no input attachments. The attachment written by an earlier
+there. OpenGL, GLSL ES, Direct3D, Metal and WebGPU shaders have no input attachments. The attachment written by an earlier
 pass is bound as a texture there instead, and the value comes from a texel fetch at the fragment's integer pixel
 coordinates. SPIRV-Cross ports subpass inputs to GLSL and HLSL the same way.
 
@@ -27,8 +27,9 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .hub_types import call_name, iter_functions
+from .hub_types import call_name, iter_functions, iter_structs
 from .rewrite import call, child_slots, get_child, set_child
+from .stage_varyings import builtin, type_name
 
 __all__ = ["SubpassInputUnsupportedError", "lower_subpass_inputs"]
 
@@ -38,6 +39,8 @@ TARGETS = frozenset(
         "glsl",
         "webgl",
         "metal",
+        "wgsl",
+        "webgpu",
         "directx",
         "hlsl",
         "dx11",
@@ -105,8 +108,25 @@ def _declarations(program):
         yield from getattr(stage, "local_variables", None) or []
 
 
-def _fragment_coordinate():
-    return call("ivec2", [A.MemberAccessNode(A.IdentifierNode("gl_FragCoord"), "xy")])
+def _position_input(program, function):
+    """``input.position`` where the fragment entry point ``function`` takes the position in a structure already.
+
+    WGSL refuses an entry point that takes a built-in twice.
+    """
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    for parameter in getattr(function, "parameters", None) or []:
+        struct = structs.get(type_name(parameter.param_type))
+        for member in getattr(struct, "members", None) or []:
+            if builtin(member) in ("gl_Position", "gl_FragCoord"):
+                return parameter.name, member.name
+    return None
+
+
+def _fragment_coordinate(place=None):
+    position = A.IdentifierNode("gl_FragCoord")
+    if place is not None:
+        position = A.MemberAccessNode(A.IdentifierNode(place[0]), place[1])
+    return call("ivec2", [A.MemberAccessNode(position, "xy")])
 
 
 def _rewrite(node, replace):
@@ -156,6 +176,7 @@ def lower_subpass_inputs(program, target) -> int:
         )
     defined = {getattr(function, "name", None) for function in functions}
     lowered = 0
+    place = None
 
     def replace(node):
         nonlocal lowered
@@ -172,7 +193,7 @@ def lower_subpass_inputs(program, target) -> int:
             else A.LiteralNode(0, A.PrimitiveType("int"))
         )
         lowered += 1
-        return call("texelFetch", [arguments[0], _fragment_coordinate(), sample])
+        return call("texelFetch", [arguments[0], _fragment_coordinate(place), sample])
 
     entry_points = {
         id(getattr(stage, "entry_point", None))
@@ -181,6 +202,10 @@ def lower_subpass_inputs(program, target) -> int:
     }
     for function in functions:
         before = lowered
+        entry = id(function) in entry_points
+        place = (
+            _position_input(program, function) if entry and target == "wgsl" else None
+        )
         _rewrite(function, replace)
         if target == "metal" and lowered > before and id(function) not in entry_points:
             raise SubpassInputUnsupportedError(

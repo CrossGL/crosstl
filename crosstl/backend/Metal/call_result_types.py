@@ -39,10 +39,14 @@ from .alias_template_types import (
     find_alias_templates,
     fold_expression_decltypes,
 )
-from .deduced_call_results import deduced_call_result, returns_dependent_value
+from .deduced_call_results import (
+    deduced_call_result,
+    known_value_type,
+    returns_dependent_value,
+)
 from .first_argument_results import returns_first_argument_type
 from .library_call_result_types import (
-    LIBRARY_SAME_TYPE_FUNCTIONS,
+    LIBRARY_TYPED_FUNCTIONS,
     library_call_result_type,
 )
 from .struct_member_types import StructMemberTypes
@@ -52,6 +56,7 @@ __all__ = [
     "CallResultTypes",
     "collect_call_result_types",
     "infer_call_result_type",
+    "is_library_name",
     "metal_library_function_names",
 ]
 
@@ -103,7 +108,7 @@ def metal_library_function_names() -> frozenset[str]:
     return frozenset(names)
 
 
-def _is_library_name(name: str) -> bool:
+def is_library_name(name: str) -> bool:
     return name in metal_library_function_names() or name.startswith(_LIBRARY_PREFIXES)
 
 
@@ -113,7 +118,7 @@ class CallResultTypes:
 
     types: Mapping[str, str]
     namespaces: frozenset[str]
-    # Names of LIBRARY_SAME_TYPE_FUNCTIONS that a free function, template or prototype of the source also declares.
+    # Names of LIBRARY_TYPED_FUNCTIONS that a free function, template or prototype of the source also declares.
     declared_library_names: frozenset[str] = frozenset()
     # Position of the template parameter that every declaration of the name returns.
     result_parameters: Mapping[str, int] = field(default_factory=dict)
@@ -260,10 +265,14 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         for name, return_types in declared.items()
         if None not in return_types
         and len(set(return_types)) == 1
-        and not _is_library_name(name)
+        and (
+            not is_library_name(name)
+            # `simd_scan_float` instantiates a template of the source.
+            or name in preprocessor._materialized_function_names
+        )
     )
     # Library names the source may declare too: a source overload competes with the library's.
-    library_names = set(LIBRARY_SAME_TYPE_FUNCTIONS) & set(
+    library_names = set(LIBRARY_TYPED_FUNCTIONS) & set(
         _IDENTIFIER_RE.findall(preprocessor._mask_comments_and_literals(code))
     )
     first_argument_names = {
@@ -272,7 +281,7 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
     sole_templates = {
         name: template
         for name, template in dependent_templates.items()
-        if len(declared[name]) == 1 and not _is_library_name(name)
+        if len(declared[name]) == 1 and not is_library_name(name)
     }
     if not (names or library_names or first_argument_names or sole_templates):
         return CallResultTypes(types={}, namespaces=_namespace_names(namespace_spans))
@@ -425,12 +434,7 @@ def _spelled_result_argument(
     if position >= len(arguments):
         return None
     argument = preprocessor._normalize_inferred_expression_type(arguments[position])
-    if argument and (
-        preprocessor._is_metal_scalar_or_vector_type(argument)
-        or argument in (structs_by_name or {})
-    ):
-        return argument
-    return None
+    return known_value_type(preprocessor, argument, structs_by_name)
 
 
 def _first_argument_type(
@@ -442,18 +446,13 @@ def _first_argument_type(
     if "<" in expr[:open_paren]:
         return None
     arguments = preprocessor._split_top_level_commas(expr[open_paren + 1 : -1])
-    if _is_library_name(name):
+    if is_library_name(name):
         # The library's overloads are candidates too, and they agree where every argument has one type.
         return library_call_result_type((), name, arguments, infer_operand)
     inferred = preprocessor._normalize_inferred_expression_type(
         infer_operand(arguments[0]) or ""
     )
-    if inferred and (
-        preprocessor._is_metal_scalar_or_vector_type(inferred)
-        or inferred in (structs_by_name or {})
-    ):
-        return inferred
-    return None
+    return known_value_type(preprocessor, inferred, structs_by_name)
 
 
 def infer_call_result_type(
@@ -521,7 +520,7 @@ def infer_call_result_type(
         if (
             infer_operand is None
             or scope.source is None
-            or name not in LIBRARY_SAME_TYPE_FUNCTIONS
+            or name not in LIBRARY_TYPED_FUNCTIONS
             or name in call_result_types.declared_library_names
         ):
             return None

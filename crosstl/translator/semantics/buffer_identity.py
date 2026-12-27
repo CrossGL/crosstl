@@ -1,0 +1,221 @@
+"""Comparisons of two buffers, on targets whose shaders cannot see where a buffer is.
+
+A Metal kernel can ask whether the host bound one buffer to two arguments. llama.cpp's softmax reads its mask only
+when it is another buffer than the values::
+
+    device const T * pmask = src1 != src0 ? (device const T *) (src1 + offset) : nullptr;
+
+HLSL, GLSL, SPIR-V, WGSL, Slang and Rust have no address to compare, but the host knows the answer when it makes the
+pipeline. The comparison reads a specialization constant instead, named after the kernel and the two arguments:
+
+.. code-block:: c
+
+    @ constant_id(0) const bool softmax_src1_is_src0;
+
+The host sets it to true when it binds the same memory to both. It has no default, so a pipeline that leaves it out
+is refused where the target can tell. HLSL output reads the value from a macro, ``CROSSGL_SPECIALIZE_`` and the name.
+
+A host of CUDA or Metal may also pass a null pointer for a buffer, and the kernel asks for that, as candle's do::
+
+    if (info == nullptr || is_contiguous(num_dims, dims, strides)) { ... }
+
+These targets always bind a buffer, so the host answers with a constant here too: true where the source's host would
+have passed a null pointer.
+
+.. code-block:: c
+
+    @ constant_id(0) const bool fill_info_is_null;
+"""
+
+from __future__ import annotations
+
+from .. import ast as A
+from ..codegen.stage_utils import function_stage_name
+from .compute_entry_values import _global_names, _unique
+from .host_threadgroup_memory import _free_ids
+from .hub_types import call_name, iter_functions
+from .rewrite import child_slot_list, get_child, set_child
+
+__all__ = ["TARGETS", "ask_host_about_buffers"]
+
+TARGETS = frozenset(
+    {
+        "directx",
+        "hlsl",
+        "opengl",
+        "glsl",
+        "webgl",
+        "vulkan",
+        "spirv",
+        "wgsl",
+        "slang",
+        "rust",
+    }
+)
+_BUFFERS = frozenset({"device", "constant", "storage", "uniform"})
+_BUFFER_TYPES = frozenset({"StructuredBuffer", "RWStructuredBuffer"})
+
+
+# Where a pointer is taken for a truth value: whether it is not null.
+_CONDITIONS = (A.IfNode, A.ForNode, A.WhileNode, A.DoWhileNode, A.TernaryOpNode)
+
+
+def ask_host_about_buffers(program, target) -> int:
+    """Read from constants whether buffer arguments are the same or null; returns how many questions it rewrote."""
+    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+        return 0
+    stages = getattr(program, "stages", None) or {}
+    entries = {id(getattr(stage, "entry_point", None)) for stage in stages.values()}
+    rewrites = 0
+    for function in list(iter_functions(program)):
+        if function.body is None or not (
+            id(function) in entries or function_stage_name(function) == "compute"
+        ):
+            continue
+        buffers = _buffer_arguments(program, function)
+        if buffers:
+            constants = _HostConstants(program, function)
+            constants.bound = _tested_by_helpers(program, function, buffers)
+            rewrites += _rewrite(function.body, buffers, constants)
+    return rewrites
+
+
+def _tested_by_helpers(program, function, buffers):
+    """The names in ``buffers`` that ``function`` passes to a helper which compares its parameter with null.
+
+    A helper takes every buffer for a bound one, so the constant of the kernel would contradict it.
+    """
+    helpers = {item.name: item for item in iter_functions(program) if item.body}
+    found = set()
+    for node in function.body.walk():
+        if not isinstance(node, A.FunctionCallNode) or call_name(node) not in helpers:
+            continue
+        helper = helpers[call_name(node)]
+        for parameter, argument in zip(helper.parameters or [], node.arguments):
+            name = getattr(argument, "name", None)
+            if name in buffers and any(_questions(helper.body, {parameter.name})):
+                found.add(name)
+    return found
+
+
+def _buffer_arguments(program, function):
+    """The names of the buffers ``function`` was given, wherever its body reads them.
+
+    The import of CUDA, HIP and OpenCL declares a kernel's buffers in front of it.
+    """
+    names = {
+        item.name
+        for item in program.global_variables or []
+        if getattr(item.var_type, "name", None) in _BUFFER_TYPES
+    }
+    for parameter in function.parameters or []:
+        declared = parameter.param_type
+        spaces = {str(q).lower() for q in parameter.qualifiers or []}
+        spaces.add(str(getattr(declared, "address_space", None)).lower())
+        pointer = isinstance(declared, A.PointerType) and spaces & _BUFFERS
+        array = isinstance(declared, A.ArrayType) and declared.size is None
+        bound = array and any(a.name == "binding" for a in parameter.attributes or [])
+        if pointer or bound or getattr(declared, "name", None) in _BUFFER_TYPES:
+            names.add(parameter.name)
+        else:
+            names.discard(parameter.name)
+    for node in function.body.walk():
+        # A pointer that moves, or another variable of the name, is not the argument.
+        if isinstance(node, A.VariableNode):
+            names.discard(node.name)
+        elif isinstance(node, A.AssignmentNode):
+            names.discard(getattr(node.target, "name", None))
+        elif isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--", "&"):
+            names.discard(getattr(node.operand, "name", None))
+    return names
+
+
+class _HostConstants:
+    """The constants that tell which arguments of ``function`` are one buffer, and which are null."""
+
+    def __init__(self, program, function):
+        self.program, self.function = program, function
+        self.names = {}
+        self.bound = set()  # The buffers that are never null.
+
+    def read(self, left, right):
+        """Whether the argument ``left`` is ``right``, another argument or "null"."""
+        pair = frozenset((left, right))
+        if pair not in self.names:
+            name = _unique(
+                f"{self.function.name}_{left}_is_{right}", _global_names(self.program)
+            )
+            number = A.LiteralNode(
+                next(_free_ids(self.program)), A.PrimitiveType("int")
+            )
+            constant = A.VariableNode(
+                name,
+                A.PrimitiveType("bool"),
+                qualifiers=["const"],
+                attributes=[A.AttributeNode("constant_id", [number])],
+            )
+            self.program.global_variables = [
+                *(self.program.global_variables or []),
+                constant,
+            ]
+            self.names[pair] = name
+        return A.IdentifierNode(self.names[pair])
+
+
+def _rewrite(node, buffers, constants):
+    rewrites = 0
+    for owner, field, key, names, same in list(_questions(node, buffers)):
+        if names[1] == "null" and names[0] in constants.bound:
+            continue
+        answer = constants.read(*names)
+        set_child(owner, field, key, answer if same else A.UnaryOpNode("!", answer))
+        rewrites += 1
+    return rewrites
+
+
+def _questions(node, buffers):
+    """``(parent, field, key, names, whether they are asked to be equal)`` of the comparisons below ``node``."""
+    for field, key in child_slot_list(node):
+        child = get_child(node, field, key)
+        names, same = _compared(child, buffers), False
+        if names is not None:
+            same = child.operator == "=="
+        elif (
+            isinstance(child, A.IdentifierNode)
+            and child.name in buffers
+            and _is_condition(node, field)
+        ):
+            names = child.name, "null"
+        if names is None:
+            yield from _questions(child, buffers)
+        else:
+            yield node, field, key, names, same
+
+
+def _compared(node, buffers):
+    """The two different buffer arguments that ``node`` compares, or one and "null"; ``None`` for anything else."""
+    if not isinstance(node, A.BinaryOpNode) or node.operator not in ("==", "!="):
+        return None
+    names = [
+        (
+            side.name
+            if isinstance(side, A.IdentifierNode)
+            else "nullptr" if str(getattr(side, "value", None)) == "0" else None
+        )
+        for side in (node.left, node.right)
+    ]
+    found = [name for name in names if name in buffers]
+    if len(found) == 1 and "nullptr" in names:
+        return found[0], "null"
+    return tuple(names) if len(set(found)) == 2 else None
+
+
+def _is_condition(node, field):
+    """Whether the child ``field`` of ``node`` is a truth value."""
+    if isinstance(node, A.UnaryOpNode):
+        return node.operator == "!"
+    if isinstance(node, A.BinaryOpNode):
+        return node.operator in ("&&", "||")
+    if isinstance(node, A.VariableNode):
+        return getattr(node.var_type, "name", None) == "bool"
+    return isinstance(node, _CONDITIONS) and field == "condition"

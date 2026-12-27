@@ -1,5 +1,6 @@
 """Function and operator function names, preprocessor lines and linkage blocks in the CUDA parser."""
 
+from crosstl.translator.loop_controls import directive_pragma_text
 from crosstl.translator.refusals import CudaSyntaxError
 
 from ..CudaAst import PreprocessorNode
@@ -98,6 +99,7 @@ class CudaFunctionNameMixin:
             content = directive_text[7:].strip()
             return PreprocessorNode("define", content)
         else:
+            self.pragma_pack.read(directive_pragma_text(directive_text))
             return PreprocessorNode("other", directive_text)
 
     def is_linkage_block_start(self):

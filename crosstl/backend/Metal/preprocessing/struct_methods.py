@@ -10,6 +10,7 @@ from typing import (
     Tuple,
 )
 
+from ..aggregate_scalar_conversions import DEDUCED_CONVERSION, EXPLICIT_CONVERSION
 from ..static_member_constants import substitute_parameter_extent_static_members
 from .support import (
     IDENTIFIER_RE,
@@ -153,6 +154,8 @@ class MetalStructMethodMixin:
             is_static=is_static,
             is_operator_call=is_operator_call,
             is_conversion_operator=is_conversion_operator,
+            is_explicit=is_conversion_operator
+            and re.search(r"\bexplicit\b", header) is not None,
             return_type=return_type,
             parameters=parameters.strip(),
             parameter_names=parameter_names,
@@ -538,6 +541,10 @@ class MetalStructMethodMixin:
                 self._mask_comments_and_literals(rewritten_body), "self"
             ):
                 self_param += " [[maybe_unused]]"
+            if (struct.name, method.name) in self.deduced_conversions:
+                self_param += f" [[{DEDUCED_CONVERSION}]]"
+            if method.is_explicit:
+                self_param += f" [[{EXPLICIT_CONVERSION}]]"
             if params and params != "void":
                 new_params = f"{self_param}, {params}"
             else:

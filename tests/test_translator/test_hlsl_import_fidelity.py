@@ -4,7 +4,7 @@
   same name.
 * ``ConstantBuffer<T>`` names ``T``'s members directly, so a member's matrix type is known to the importer.
 * ``RaytracingAccelerationStructure`` is the CrossGL ``accelerationStructureEXT``.
-* Stage interface members whose semantics overlap are refused with a typed diagnostic.
+* Stage interface members whose semantics overlap, which only Vulkan accepts, are linked by location.
 * DXIL requires ``SV_TessFactor``/``SV_InsideTessFactor`` to hold exactly the domain's factors, so longer factor
   arrays that are only indexed by constants below that count are narrowed for HLSL.
 * An emitted GLSL identifier never spells a GLSL type keyword (``imageBuffer`` for a buffer named ``image``).
@@ -17,9 +17,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.interface_conflicts import (
-    InterfaceLocationConflictError,
-)
 from crosstl.translator.semantics import TessFactorUnsupportedError
 
 
@@ -126,10 +123,13 @@ VSOutput main(float3 p : POSITION) {
 """
 
 
-@pytest.mark.parametrize("backend", ["opengl", "directx"])
-def test_overlapping_interface_semantics_are_refused(tmp_path, backend):
-    with pytest.raises(InterfaceLocationConflictError, match="overlaps"):
-        _translate(tmp_path, OVERLAPPING_SEMANTICS, "overlap.vert.hlsl", backend)
+def test_overlapping_interface_semantics_become_locations(tmp_path):
+    glsl = _translate(tmp_path, OVERLAPPING_SEMANTICS, "overlap.vert.hlsl", "opengl")
+    assert "layout(location = 0) out vec3 LightColor[2];" in glsl
+    assert "layout(location = 2) out vec3 ViewVec;" in glsl
+    hlsl = _translate(tmp_path, OVERLAPPING_SEMANTICS, "overlap.vert.hlsl", "directx")
+    assert re.search(r"LightColor\[2\] ?: TEXCOORD0;", hlsl)
+    assert re.search(r"ViewVec ?: TEXCOORD2;", hlsl)
 
 
 HULL = """

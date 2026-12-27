@@ -7,25 +7,34 @@ CrossGL spells both as GLSL does, ``modf(x, out whole)`` and ``frexp(x, out expo
 
 The instruction now becomes two locals: the out operand, declared first, and the call's result. Each
 ``OpCompositeExtract`` of the struct reads one of them, so later indices into a vector member still apply. The
-struct value itself stays the one-operand call, which every emitter refuses, so any other use of the struct (a
-store, a function argument, ``OpCopyObject``) fails closed instead of being mistranslated.
+struct value itself is the constructor of the struct from the two locals, which a store, a function argument or
+``OpCopyObject`` uses. A struct without a name stays the one-operand call, which every emitter refuses.
 
 The core instructions ``OpIAddCarry``, ``OpISubBorrow``, ``OpUMulExtended`` and ``OpSMulExtended`` (SPIR-V 1.6
 section 3.52.13) return the same kind of two-member struct and import the same way, as GLSL's ``uaddCarry``,
 ``usubBorrow``, ``umulExtended`` and ``imulExtended`` (GLSL 4.60 section 8.8). The multiplications return nothing
-and write the high word (struct member 1) and then the low word (member 0) to out operands; their struct value is
-the two-operand call, which every emitter refuses.
+and write the high word (struct member 1) and then the low word (member 0) to out operands.
+
+The ``OpImageSparse*`` reads return a residency code and a texel (section 3.52.10), CrossGL's ``textureResidency``.
 """
 
 from __future__ import annotations
 
+from crosstl.translator.codegen.texture_residency import (
+    TEXTURE_RESIDENCY_OPERATION,
+    TEXTURE_RESIDENCY_READS,
+)
+
+from ..common_ast import InitializerListNode
 from .integer_signedness_import import spirv_integer_type_name
+from .ray_tracing_import import SpirvInstructionUnsupportedError
 from .VulkanAst import AssignmentNode, FunctionCallNode, VariableNode
 
 __all__ = [
     "EXTENDED_ARITHMETIC_INSTRUCTIONS",
     "spirv_extended_arithmetic_call",
     "spirv_struct_result_call",
+    "spirv_sparse_read",
     "spirv_struct_result_member",
 ]
 
@@ -65,6 +74,14 @@ def _unique_name(base, names, taken):
     while f"{base}_{suffix}" in used:
         suffix += 1
     return f"{base}_{suffix}"
+
+
+def _struct_of_members(struct_type, call, members):
+    """The struct ``struct_type`` made of ``members``, or ``call`` for a struct without a name."""
+    name = (struct_type or {}).get("name")
+    value = FunctionCallNode(name, list(members)) if name else call
+    value.spirv_struct_members = members
+    return value
 
 
 def spirv_struct_result_call(
@@ -116,12 +133,59 @@ def spirv_struct_result_call(
             FunctionCallNode(function, [argument, VariableNode("", out_name)]),
         )
     )
-    struct_value = FunctionCallNode(function, [argument])
-    struct_value.spirv_struct_members = (
-        VariableNode("", result_name),
-        VariableNode("", out_name),
+    return _struct_of_members(
+        types.get(result_type_id),
+        FunctionCallNode(function, [argument]),
+        (VariableNode("", result_name), VariableNode("", out_name)),
     )
-    return struct_value
+
+
+def spirv_sparse_read(
+    parser,
+    result_id,
+    result_type_id,
+    opcode,
+    read,
+    statements,
+    names,
+    decorations,
+    types,
+    constants,
+):
+    """The struct value of an ``OpImageSparse*`` instruction whose ordinary read is ``read``.
+
+    Its members are a residency code and the texel. CrossGL's ``textureResidency(read, texel)`` returns the code and
+    writes the texel, so the two locals and that call are appended to ``statements``.
+    """
+    member_types = types.get(result_type_id, {}).get("member_types", [])
+    name = getattr(read, "name", None)
+    if len(member_types) != 2 or name not in TEXTURE_RESIDENCY_READS:
+        raise SpirvInstructionUnsupportedError(
+            opcode, f"has no CrossGL form: no residency is reported for '{name}'"
+        )
+    base = parser.spirv_assembly_value_name(
+        result_id, names, decorations, prefix="value"
+    )
+    code = _unique_name(f"{base}_code", names, set())
+    texel = _unique_name(f"{base}_texel", names, {code})
+    code_type, texel_type = (
+        parser.spirv_type_name_and_suffix(type_id, types, constants, names=names)[0]
+        for type_id in member_types
+    )
+    reported = FunctionCallNode(
+        TEXTURE_RESIDENCY_OPERATION, [read, VariableNode("", texel)]
+    )
+    statements.append(VariableNode(texel_type, texel, spirv_type_id=member_types[1]))
+    statements.append(AssignmentNode(VariableNode("int", code), reported))
+    struct_value = FunctionCallNode(TEXTURE_RESIDENCY_OPERATION, [read])
+    return _struct_of_members(
+        types.get(result_type_id),
+        struct_value,
+        (
+            _reinterpreted(VariableNode("", code), "int", code_type),
+            VariableNode("", texel),
+        ),
+    )
 
 
 def spirv_struct_result_member(expression, member_index):
@@ -130,6 +194,30 @@ def spirv_struct_result_member(expression, member_index):
     if members is None or not 0 <= member_index < len(members):
         return None
     return members[member_index]
+
+
+def constructed_element(expression, type_info, index):
+    """Element ``index`` of an array or vector that ``expression`` puts together from its elements, else ``None``."""
+    if index is None:
+        return None
+    if isinstance(expression, InitializerListNode):
+        elements = expression.elements
+    elif (
+        type_info.get("kind") == "struct"
+        and getattr(expression, "spirv_struct_type_id", None) is not None
+        and len(expression.args) == len(type_info["member_types"])
+    ):
+        elements = expression.args
+    elif (
+        isinstance(expression, FunctionCallNode)
+        and type_info.get("kind") == "vector"
+        and expression.name == type_info.get("name")
+        and str(len(expression.args)) == str(type_info.get("component_count"))
+    ):
+        elements = expression.args
+    else:
+        return None
+    return elements[index] if index < len(elements) else None
 
 
 def _reinterpreted(expression, type_name, wanted_name):
@@ -193,8 +281,11 @@ def spirv_extended_arithmetic_call(
                 FunctionCallNode(function, operands + [VariableNode("", second)]),
             )
         )
-    struct_value.spirv_struct_members = tuple(
-        _reinterpreted(VariableNode("", name), local_type, member_name)
-        for name in (first, second)
+    return _struct_of_members(
+        types.get(result_type_id),
+        struct_value,
+        tuple(
+            _reinterpreted(VariableNode("", name), local_type, member_name)
+            for name in (first, second)
+        ),
     )
-    return struct_value

@@ -16,6 +16,7 @@ such as ``VECTOR0``. The direction and placement markers other importers write b
 
 import re
 
+from ..semantics.blend_sources import BLEND_SOURCE
 from ..validation import HLSL_SEMANTIC_METADATA_BASE_NAMES
 
 _UPPER_CASE_USER_SEMANTIC = re.compile(r"[A-Z_][A-Z0-9_]*")
@@ -75,8 +76,15 @@ def hlsl_vk_location_prefix(codegen, node, indent=""):
     """The guarded ``[[vk::location(N)]]`` lines for a member or parameter that keeps its declared semantic.
 
     The lines end with a newline, so the declaration follows on its own line; ``indent`` indents the attribute.
-    Returns ``""`` when ``node`` needs no location.
+    A blend source keeps its Vulkan location and index, which its render target number does not show. Returns ``""``
+    when ``node`` needs no location.
     """
+    blend_source = (
+        node.get_annotation(BLEND_SOURCE) if hasattr(node, "get_annotation") else None
+    )
+    if blend_source is not None:
+        location, source = blend_source
+        return f"#ifdef __spirv__\n{indent}[[vk::location({location}), vk::index({source})]]\n#endif\n"
     index = hlsl_location_with_declared_semantic(codegen, node)
     if index is None:
         return ""

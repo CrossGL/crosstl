@@ -298,9 +298,11 @@ def test_glsl_patch_input_member_reads_keep_their_name(tmp_path):
 
 
 @pytest.mark.parametrize("member", ["gl_ClipDistance", "gl_CullDistance"])
-def test_unlowered_per_vertex_members_are_refused(tmp_path, member):
+def test_per_vertex_distances_are_arrays_of_their_size(tmp_path, member):
     source = CONTROL_GLSL.replace(
-        "barrier();", f"float d = gl_in[0].{member}[0];\n    barrier();"
+        "barrier();", f"float d = gl_in[0].{member}[1];\n    barrier();"
     )
-    with pytest.raises(Exception, match="gl_in"):
-        _translate(tmp_path, source, "a.tesc", "vulkan", "opengl")
+    code = _translate(tmp_path, source, "a.tesc", "vulkan", "opengl")
+
+    assert f"BuiltIn {member[3:]}" in code
+    _spirv_val(tmp_path, code)

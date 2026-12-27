@@ -62,7 +62,6 @@ from .enum_utils import (
 )
 from .glsl_block_layout import (
     BLOCK_LAYOUTS,
-    METAL_LAYOUT,
     crossgl_struct_layout_type,
     declared_buffer_layout,
     hlsl_packoffsets_for_block,
@@ -73,13 +72,13 @@ from .hlsl_buffer_layout import (
     HLSL_CBUFFER_LAYOUT,
     HlslLayoutError,
     cbuffer_placement,
-    with_byte_booleans,
 )
 from .hlsl_glsl_block_registers import (
     HlslRegisterBlockPlan,
+    hlsl_byte_block_plan,
     hlsl_cbuffer_register_plan,
     hlsl_members_hold_struct_placements,
-    with_byte_booleans,
+    with_byte_integers,
 )
 from .hlsl_host_workgroup_size import hlsl_host_numthreads
 from .hlsl_push_constants import (
@@ -520,6 +519,24 @@ class DirectXCompileTimeGlobalMixin:
 
         validate(expression)
 
+    def collect_directx_integer_globals(self, global_vars):
+        """Name the integer constants among ``global_vars`` before anything reads an array size."""
+        for node in global_vars or []:
+            name = getattr(node, "name", None)
+            if name and self.is_directx_compile_time_global_candidate(node):
+                self.record_directx_integer_global(node, name)
+
+    def record_directx_integer_global(self, node, name):
+        vtype = getattr(node, "var_type", getattr(node, "vtype", None))
+        if self.map_type(vtype) not in {"int", "uint", "int64_t", "uint64_t"}:
+            return
+        value = evaluate_literal_int_expression(
+            getattr(node, "initial_value", None),
+            self.literal_int_constants,
+        )
+        if value is not None:
+            self.literal_int_constants[name] = value
+
     def prepare_directx_compile_time_globals(self, ast, global_vars):
         self.directx_compile_time_global_node_ids = set()
         self.directx_omitted_compile_time_global_node_ids = set()
@@ -571,15 +588,7 @@ class DirectXCompileTimeGlobalMixin:
             self.directx_compile_time_global_node_ids.add(id(node))
             if name:
                 known_constant_names.add(name)
-
-            if self.map_type(vtype) not in {"int", "uint", "int64_t", "uint64_t"}:
-                continue
-            value = evaluate_literal_int_expression(
-                getattr(node, "initial_value", None),
-                self.literal_int_constants,
-            )
-            if value is not None and name:
-                self.literal_int_constants[name] = value
+                self.record_directx_integer_global(node, name)
 
     def hlsl_compile_time_default_initializer(self, node, expression, expected_type):
         mapped_type = self.map_type(expected_type)
@@ -632,6 +641,9 @@ class DirectXCompileTimeGlobalMixin:
             numeric_value = self.hlsl_bfloat16_constant_numeric_value(expression)
             if numeric_value is not None:
                 return f"0x{bfloat16_constant_bits(numeric_value):04x}u"
+        constant_vector = self.hlsl_bfloat16_constant_vector(expression, expected_type)
+        if constant_vector is not None:
+            return constant_vector
         mapped_type = self.map_type(expected_type)
         array_type = self.hlsl_outer_array_type(mapped_type)
         if array_type is not None:
@@ -643,7 +655,7 @@ class DirectXCompileTimeGlobalMixin:
                     detail="fixed arrays require a brace initializer",
                 )
             _mapped_type, extent, element_type = (
-                self.hlsl_fixed_array_aggregate_contract(expression, mapped_type)
+                self.hlsl_fixed_array_aggregate_contract(expression, expected_type)
             )
             elements = list(getattr(expression, "elements", []) or [])
             if self.hlsl_is_zero_aggregate_initializer(expression):
@@ -718,7 +730,7 @@ class DirectXCompileTimeGlobalMixin:
                 )
 
         if isinstance(expression, ArrayLiteralNode):
-            return self.hlsl_contextual_aggregate_initializer(expression, mapped_type)
+            return self.hlsl_contextual_aggregate_initializer(expression, expected_type)
         if self.hlsl_matrix_shape(mapped_type) is not None:
             # Matrix constructors take CrossGL's column-major operand order; the
             # expression generator owns that reordering.
@@ -1006,7 +1018,7 @@ class DirectXCompileTimeGlobalMixin:
             if words is not None:
                 return [(*word, False, None, None) for word in words]
             return [
-                self.hlsl_block_member(member)
+                with_byte_integers(self.hlsl_block_member(member))
                 for member in getattr(struct, "members", []) or []
                 if getattr(member, "name", None)
                 and not isinstance(member, FunctionNode)
@@ -1016,7 +1028,11 @@ class DirectXCompileTimeGlobalMixin:
             layout_type = crossgl_struct_layout_type(
                 node.name,
                 [
-                    self.hlsl_block_member(member)
+                    (
+                        self.hlsl_block_member(member)
+                        if is_push_constant(node)
+                        else with_byte_integers(self.hlsl_block_member(member))
+                    )
                     for member in getattr(node, "members", []) or []
                     if getattr(member, "name", None)
                 ],
@@ -1026,10 +1042,9 @@ class DirectXCompileTimeGlobalMixin:
             )
         except HlslLayoutError as exc:
             raise DirectXBufferLayoutError(node.name, layout, exc) from exc
-        if layout == METAL_LAYOUT:
-            with_bytes = with_byte_booleans(layout_type)
-            if with_bytes is not None:
-                return HlslRegisterBlockPlan(layout, with_bytes)
+        plan = hlsl_byte_block_plan(layout, layout_type)
+        if plan is not None:
+            return plan
         try:
             offsets = hlsl_packoffsets_for_block(layout_type, layout)
         except HlslLayoutError:
@@ -1136,6 +1151,16 @@ class DirectXCompileTimeGlobalMixin:
         except HlslLayoutError as exc:
             raise DirectXBufferLayoutError(node.name, "explicit-offset", exc) from exc
 
+    def hlsl_aliased_type(self, vtype):
+        """``vtype``, or the type that it names where it, or the element of an array, is an alias of the program."""
+        if isinstance(vtype, ArrayType):
+            element = self.hlsl_aliased_type(vtype.element_type)
+            same = element is vtype.element_type
+            return vtype if same else ArrayType(element, vtype.size)
+        name = vtype if isinstance(vtype, str) else getattr(vtype, "name", None)
+        aliased = self.hlsl_type_aliases.get(name)
+        return vtype if aliased is None else aliased
+
     def hlsl_block_member(self, member):
         """``(name, type, row_major, offset, alignment, packed)`` of a uniform-block or struct member."""
         if isinstance(member, ArrayNode):
@@ -1149,19 +1174,23 @@ class DirectXCompileTimeGlobalMixin:
             member_type = getattr(member, "vtype", "float")
         return (
             member.name,
-            member_type,
+            self.hlsl_aliased_type(member_type),
             member_is_row_major(member),
             member_explicit_offset(member),
             member_explicit_alignment(member),
             member_is_packed(member),
         )
 
-    def generate_hlsl_cbuffer_member_declaration(self, member, packoffset=None):
+    def generate_hlsl_cbuffer_member_declaration(
+        self, member, packoffset=None, storage_type=None
+    ):
+        """``member``'s declaration; ``storage_type`` maps a type that may hold bfloat16, as a buffer does without it."""
+        storage_type = storage_type or self.hlsl_bfloat16_storage_type
         if isinstance(member, ArrayNode):
             element_type = getattr(
                 member, "element_type", getattr(member, "vtype", "float")
             )
-            member_type = self.hlsl_bfloat16_storage_type(
+            member_type = storage_type(
                 element_type,
                 operation=f"cbuffer member '{member.name}'",
                 source_location=getattr(member, "source_location", None),
@@ -1174,13 +1203,14 @@ class DirectXCompileTimeGlobalMixin:
                 source_member_type = member.member_type
             else:
                 source_member_type = getattr(member, "vtype", "float")
-            member_type = self.hlsl_bfloat16_storage_type(
-                source_member_type,
-                operation=f"cbuffer member '{member.name}'",
-                source_location=getattr(member, "source_location", None),
-            )
             if (getattr(member, "annotations", {}) or {}).get("directx.half_storage"):
                 member_type = self.hlsl_half_storage.physical_type(source_member_type)
+            else:
+                member_type = storage_type(
+                    source_member_type,
+                    operation=f"cbuffer member '{member.name}'",
+                    source_location=getattr(member, "source_location", None),
+                )
             declaration = format_c_style_array_declaration(member_type, member.name)
 
         layout_qualifier = self.hlsl_cbuffer_member_layout_qualifier(member)
@@ -1274,7 +1304,10 @@ class DirectXCompileTimeGlobalMixin:
         if is_host_sized_workgroup(execution_config):
             return hlsl_host_numthreads()
         values = compute_local_size(execution_config)
-        self.validate_hlsl_mesh_thread_group_size(shader_type, values)
+        # A size may name a constant of the program.
+        self.validate_hlsl_mesh_thread_group_size(
+            shader_type, [self.hlsl_constant_int_value(value) for value in values]
+        )
         return f"[numthreads({values[0]}, {values[1]}, {values[2]})]\n"
 
     def hlsl_alias_resolved_type_text(self, raw_type):

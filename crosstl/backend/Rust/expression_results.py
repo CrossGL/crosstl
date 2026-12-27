@@ -259,7 +259,7 @@ class RustExpressionResultMixin:
                 f"{success_indent_str}}}\n"
             )
 
-        code += self.generate_nested_pattern_match(
+        code += self.generate_scoped_pattern_match(
             subject,
             matches_node.pattern,
             indent,
@@ -492,7 +492,9 @@ class RustExpressionResultMixin:
         code += f"{indent_str}switch ({expression}) {{\n"
 
         for arm in match_node.arms:
-            code += self.generate_match_case_label(arm.pattern, indent + 1)
+            # A match is exhaustive: with ``default`` for the last arm, every path has a value.
+            pattern = "_" if arm is match_node.arms[-1] else arm.pattern
+            code += self.generate_match_case_label(pattern, indent + 1)
             code += self.generate_result_branch(
                 arm.body,
                 indent + 2,

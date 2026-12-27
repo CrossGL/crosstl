@@ -1159,7 +1159,8 @@ class MetalPointerPromotionMixin:
         body = re.sub(r"\(\s*\*\s*this\s*\)\s*(?=\.|->)", "self", body)
         body = re.sub(r"\bthis\s*->\s*", "self.", body)
         body = re.sub(r"\bthis\s*\.\s*", "self.", body)
-        body = re.sub(r"\bthis\b", "self", body)
+        # ``self`` is a reference.
+        body = re.sub(r"(?:\*\s*)?\bthis\b", "self", body)
         body = self._substitute_static_data_member_initializers(struct, method, body)
         if method.is_static:
             return body
@@ -1383,7 +1384,8 @@ class MetalPointerPromotionMixin:
         body = re.sub(r"\(\s*\*\s*this\s*\)\s*(?=\.|->)", "self", body)
         body = re.sub(r"\bthis\s*->\s*", "self.", body)
         body = re.sub(r"\bthis\s*\.\s*", "self.", body)
-        body = re.sub(r"\bthis\b", "self", body)
+        # ``self`` is a reference.
+        body = re.sub(r"(?:\*\s*)?\bthis\b", "self", body)
         body = self._substitute_static_data_member_initializers(struct, method, body)
         if method.is_static:
             return body

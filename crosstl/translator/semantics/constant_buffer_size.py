@@ -3,10 +3,11 @@
 Direct3D limits a constant buffer view to 4096 16-byte registers, 64 KiB (D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT,
 D3D12 likewise), and DXC's validator rejects a larger ``cbuffer`` ("CBuffer size is ... exceeding maximum of 65536
 bytes"). Metal's constant address space and GLSL uniform blocks have no such shader-side limit (Vulkan's
-``maxUniformBufferRange`` is a device limit the host checks). Nor can HLSL hold the data in a structured buffer
-element, which is limited to 2048 bytes. So for HLSL targets, :func:`refuse_large_constant_buffers` raises
-:class:`ConstantBufferTooLargeError` for a ``constant T&`` entry argument or a constant block whose contents exceed
-64 KiB, instead of emitting a ``cbuffer`` DXC rejects.
+``maxUniformBufferRange`` is a device limit the host checks). HLSL output reads a larger ``constant T&`` entry
+argument from a structured buffer (:mod:`.constant_reference_buffers`). A constant block is one register of the host's
+layout, so for HLSL targets :func:`refuse_large_constant_buffers` raises :class:`ConstantBufferTooLargeError` for one
+whose contents exceed 64 KiB, and for a reference that no buffer can hold, instead of emitting a ``cbuffer`` DXC
+rejects.
 
 :func:`hlsl_constant_buffer_size` packs a type by the HLSL packing rules for constant variables: a vector does not
 straddle a 16-byte register; arrays, structures and matrix columns start a register; array elements take whole

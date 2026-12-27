@@ -18,9 +18,6 @@ from crosstl.translator.resource_storage import (
     BINARY16_STORAGE,
     parse_resource_storage_header,
 )
-from crosstl.translator.semantics.structured_layouts import (
-    StructuredLayoutUnsupportedError,
-)
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values, _request
 from tests.test_translator.test_codegen.test_directx_codegen import (
     assert_directx_native_16_bit_compute_validates_if_available,
@@ -133,16 +130,15 @@ def test_storage_structures_do_not_change_local_member_types(tmp_path, case):
 
 def test_storage_structure_with_a_one_byte_bool_keeps_the_metal_layout(tmp_path):
     # MSL stores bool in one byte, so Cell is 8 bytes on Metal (half at 0, bool at 2, uint at 4); an HLSL
-    # structured buffer stores bool in four, which would make it 12 bytes and move marker to byte 8.
+    # structured buffer stores bool in four, which would make it 12 bytes and move marker to byte 8. The buffer
+    # holds words instead.
     source = _source("structure").replace(
         "struct Cell { half first; half second; };",
         "struct Cell { half value; bool enabled; uint marker; };",
     )
-    with pytest.raises(
-        StructuredLayoutUnsupportedError,
-        match="laid out differently by MSL and HLSL structured buffers",
-    ):
-        _translate(tmp_path, source)
+    generated = _translate(tmp_path, source)
+    assert "StructuredBuffer<uint> values" in generated
+    assert_directx_native_16_bit_compute_validates_if_available(generated, tmp_path)
 
 
 @pytest.mark.parametrize("scalar", ["float", "ushort", "uint", "int"])

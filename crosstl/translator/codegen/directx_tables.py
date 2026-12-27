@@ -141,6 +141,7 @@ class DirectXTableMixin:
         "exp": ("exp", 1, "bfloat"),
         "fabs": ("abs", 1, "bfloat"),
         "floor": ("floor", 1, "bfloat"),
+        "fma": ("__crossgl_bfloat16_fma", 3, "bfloat"),
         "fmod": ("fmod", 2, "bfloat"),
         "isfinite": ("isfinite", 1, "bool"),
         "isinf": ("isinf", 1, "bool"),

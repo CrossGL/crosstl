@@ -460,6 +460,7 @@ class CudaResourceAccessMixin:
             "imageCubeArray",
             "image2DMS",
             "image2DMSArray",
+            "imageBuffer",
         }
         return base_type in image_shapes or any(
             base_type == f"{prefix}{shape}"

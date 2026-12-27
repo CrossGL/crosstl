@@ -248,6 +248,12 @@ LANE_WRITES = {
     "swizzle": ("b.bytes[1].xy = u8vec2(4, 2);", "", [4 | 2 << 8, 0]),
     "update": ("b.bytes[1].x++;", "", [2, 0]),
     "compound": ("b.bytes[1].x += uint8(255);", "", [0, 0]),
+    "wrapped": (
+        "b.words = uvec2(0u, 0xFFF0FEFFu); b.bytes[1].x++; b.bytes[1].y += uint8(5); "
+        "b.bytes[1][idx + 2u] *= uint8(3); b.bytes[1].x--;",
+        "",
+        [0xFFD003FF, 0],
+    ),
 }
 
 
@@ -274,7 +280,8 @@ REFUSALS = {
     "whole-array-view-unsupported": (
         "u8vec4 copy[2] = b.bytes; outp[idx + 1u] = uint(copy[0].x);"
     ),
-    # The word that holds the byte is written, so the byte is not the value of the expression.
+    # The word that holds the byte is written, so the byte is not the value of the expression. SPIR-V and WGSL output
+    # write an update as an assignment first.
     "interpreted-assignment-value-unsupported": (
         "uint8 r = (b.bytes[1].y = uint8(3)); outp[idx + 1u] = uint(r);"
     ),
@@ -287,6 +294,8 @@ def test_byte_views_without_an_exact_lowering_are_refused(backend, reason, tmp_p
     with pytest.raises(UnionLayoutError) as caught:
         translate(tmp_path, crossgl(REFUSALS[reason]), backend, suffix=".cgl")
     error = caught.value
+    if reason == "interpreted-update-unsupported" and backend != "slang":
+        reason = "interpreted-assignment-value-unsupported"
     assert error.reason == reason
     assert error.union_name == "Bits"
     assert error.project_diagnostic_code == (

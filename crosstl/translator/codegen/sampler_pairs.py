@@ -25,7 +25,8 @@ A texture sampled through an element of a sampler array chosen at run time (``te
 texture with sampler ``k``; the read becomes ``texture(t_s[i], P)``. The index stays dynamically uniform, as HLSL and
 Vulkan require of a sampler index without ``NonUniformResourceIndex``, which OpenGL 4.0 and later accept for sampler
 arrays; the GLSL ES emitter selects the element with constant indices. The copy of a texture
-array has an array per sampler, ``t_s[N][M]``. A helper that selects the sampler of its texture parameter from a module
+array has an array per sampler, ``t_s[N][M]``, or ``t_s[N * M]`` in WebGL, whose GLSL ES 3.00 has
+arrays of one dimension only (section 4.1.9): element ``i * M + k`` is texture ``k`` with sampler ``i``. A helper that selects the sampler of its texture parameter from a module
 array has no such form and is refused.
 A sampler array indexed through ``nonuniformEXT`` keeps its separate Vulkan GLSL form, which the emitter preserves for
 descriptor indexing.
@@ -48,13 +49,16 @@ from ..ast import (
     ArrayType,
     AssignmentNode,
     ASTNode,
+    BinaryOpNode,
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
     NamedType,
     ParameterNode,
+    PrimitiveType,
     UnaryOpNode,
 )
+from ..semantics.rewrite import call
 from .image_access_contracts import (
     TEXTURE_COMPARE_INTRINSIC_NAMES,
     TEXTURE_GATHER_COMPARE_INTRINSIC_NAMES,
@@ -153,6 +157,11 @@ def _type_of(node):
     return getattr(node, "var_type", None) or getattr(
         node, "param_type", getattr(node, "vtype", None)
     )
+
+
+def _literal_size(type_node):
+    size = getattr(type_node.size, "value", type_node.size)
+    return size if isinstance(size, int) and not isinstance(size, bool) else None
 
 
 def _base_type_name(type_node):
@@ -782,7 +791,7 @@ class _Lowering:
         while changed:
             changed = False
             for pair in links:
-                if len(plain.intersection(pair)) == 1:
+                if (pair[0] in plain) != (pair[1] in plain):
                     plain.update(pair)
                     changed = True
         for resource in depth & plain:
@@ -1008,25 +1017,16 @@ class _Lowering:
             if _is_selected(key):
                 # Element i of the copy is the texture combined with element i of the sampler array.
                 sampler_type = _type_of(key[0][0].node)
-                _set_type(
-                    clone, ArrayType(_type_of(clone), deepcopy(sampler_type.size))
-                )
+                _set_type(clone, self.selected_type(_type_of(clone), sampler_type))
             # After every declaration, so that the units the emitter assigns to the source's resources stay put.
             resource.container.append(clone)
         self.retype(resource.node, resource, variants[0][1])
         for key, operands, slot in resource.sites:
             name = names.get(key, names[primary_key])
             if _is_selected(key):
-                element = ArrayAccessNode(
-                    IdentifierNode(name),
-                    deepcopy(resource.selected_indices[id(operands), slot]),
-                )
-                operand = operands[slot]
-                # The copy of a texture array holds one array per sampler.
-                operands[slot] = (
-                    ArrayAccessNode(element, operand.index_expr)
-                    if isinstance(operand, ArrayAccessNode)
-                    else element
+                index = deepcopy(resource.selected_indices[id(operands), slot])
+                operands[slot] = self.selected_element(
+                    resource, name, index, operands[slot]
                 )
             else:
                 self.rename_site(operands, slot, name)
@@ -1039,6 +1039,37 @@ class _Lowering:
             self.pairs.append(record)
             if len(variants) > 1:
                 self.records.append(record)
+
+    def selected_type(self, texture_type, sampler_type):
+        """The type of the pairs of a texture, or of an array of textures, with every element of a sampler array."""
+        inner = self.flat_extent(texture_type)
+        if inner is None:
+            return ArrayType(texture_type, deepcopy(sampler_type.size))
+        return ArrayType(texture_type.element_type, inner * _literal_size(sampler_type))
+
+    def selected_element(self, resource, name, index, operand):
+        """The pair of the texture ``operand`` with element ``index`` of the sampler array."""
+        if not isinstance(operand, ArrayAccessNode):
+            return ArrayAccessNode(IdentifierNode(name), index)
+        inner = self.flat_extent(_type_of(resource.node))
+        if inner is None:
+            # The copy of a texture array holds one array per sampler.
+            return ArrayAccessNode(
+                ArrayAccessNode(IdentifierNode(name), index), operand.index_expr
+            )
+        first = BinaryOpNode(
+            call("int", [index]), "*", LiteralNode(inner, PrimitiveType("int"))
+        )
+        return ArrayAccessNode(
+            IdentifierNode(name),
+            BinaryOpNode(first, "+", call("int", [operand.index_expr])),
+        )
+
+    def flat_extent(self, texture_type):
+        """The size of an array of textures whose pairs share one dimension, as GLSL ES 3.00 needs, or ``None``."""
+        if self.target != "WebGL" or not isinstance(texture_type, ArrayType):
+            return None
+        return _literal_size(texture_type)
 
     def variant_name(self, resource, key):
         source, shadow = key

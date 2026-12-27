@@ -176,7 +176,7 @@ def test_vulkan_carried_calls_keep_source_and_library_semantics(tmp_path):
     disabled = _translate(tmp_path, DISABLED_FOR_FLOAT, "vulkan")
 
     assert not re.search(r"\b[FN]Max\b", carried)
-    assert re.search(r"\bFMax\b", disabled)
+    assert re.search(r"\bNMax\b", disabled)
 
 
 @pytest.mark.parametrize(

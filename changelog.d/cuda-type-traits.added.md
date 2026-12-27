@@ -1,0 +1,1 @@
+CUDA and HIP templates may choose their code with `<type_traits>`: `std::enable_if`, `std::is_same`, `std::is_integral`, `std::conditional` and similar traits are evaluated for each instance, in signatures and in `if constexpr`.

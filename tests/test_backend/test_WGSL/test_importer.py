@@ -451,3 +451,28 @@ def test_ldexp_emits_modf_significand_once(tmp_path):
     crossgl, wgsl = _round_trip(source, tmp_path)
     assert crossgl.count("modf(g(),") == 1
     assert wgsl.split("@compute", 1)[1].count("g()") == 1
+
+
+def test_gathers_and_comparisons_take_an_offset(tmp_path):
+    source = """
+@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var s: sampler;
+@group(0) @binding(2) var d: texture_depth_2d;
+@group(0) @binding(3) var c: sampler_comparison;
+@fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f {
+    let gathered = textureGather(1, t, s, uv, vec2i(1, -1)) + textureGather(d, s, uv, vec2i(1, 2));
+    let compared = textureSampleCompare(d, c, uv, 0.5, vec2i(1, 2))
+        + textureSampleCompareLevel(d, c, uv, 0.5, vec2i(2, 1));
+    return gathered + textureGatherCompare(d, c, uv, 0.5, vec2i(2, 1)) + vec4f(compared);
+}
+"""
+    crossgl = _import(source)
+    for call in (
+        "textureGatherOffset(t, s, uv, ivec2(1, -1), 1)",
+        "textureGatherOffset(d, s, uv, ivec2(1, 2))",
+        "textureCompareOffset(d, c, uv, 0.5, ivec2(1, 2))",
+        "textureCompareLodOffset(d, c, uv, 0.5, 0.0, ivec2(2, 1))",
+        "textureGatherCompareOffset(d, c, uv, 0.5, ivec2(2, 1))",
+    ):
+        assert call in crossgl
+    _round_trip(source, tmp_path)

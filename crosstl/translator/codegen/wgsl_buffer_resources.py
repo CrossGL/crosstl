@@ -258,7 +258,11 @@ class WGSLBufferResourceMixin:
                 if not isinstance(node, FunctionCallNode):
                     continue
                 if self.is_user_function_name(self.expression_name(node.function)):
-                    passed_on.update(self.expression_name(a) for a in node.arguments)
+                    passed_on.update(
+                        argument.name
+                        for argument in node.arguments
+                        if isinstance(argument, IdentifierNode)
+                    )
                 access = self.storage_image_operation_access_requirement(
                     self.expression_name(node.function)
                 )
@@ -355,7 +359,11 @@ class WGSLBufferResourceMixin:
                 str(qualifier).lower()
                 for qualifier in getattr(variable, "qualifiers", []) or []
             }
-            if "uniform" not in qualifier_names:
+            if (
+                "uniform" not in qualifier_names
+                # One with a value of its own is a constant of the module and no buffer.
+                or getattr(variable, "initial_value", None) is not None
+            ):
                 continue
             struct_name = self.struct_type_name(
                 self.array_element_type(getattr(variable, "var_type", None))

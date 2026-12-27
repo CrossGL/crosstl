@@ -11,10 +11,13 @@ these scans treat strings exactly as the scans they replaced did.
 """
 
 import re
+from bisect import bisect_left
+from functools import lru_cache
 from typing import Callable, List, Optional, Tuple
 
 ReadString = Callable[[str, int], Tuple[str, int]]
 
+_TEMPLATE_HEAD = re.compile(r"template\s*<")
 _COMMA_STOPS = re.compile(r"[\"'/<>()\[\]{},]")
 _DEFAULT_VALUE_STOPS = re.compile(r"[\"'/<>()\[\]{}=]")
 _PARAMETER_STOPS = re.compile(r"[\"'/<>()\[\]]")
@@ -431,3 +434,34 @@ def declares_function(code: str, name_end: int) -> bool:
         return True
     parameter = _FIRST_PARAMETER.match(code, opening.end())
     return parameter is not None and "*" not in parameter.group(0).strip()
+
+
+@lru_cache(maxsize=16)
+def _template_heads(code):
+    heads = [match.start() for match in _TEMPLATE_HEAD.finditer(code)]
+    return [
+        start
+        for start in heads
+        if start == 0 or not (code[start - 1].isalnum() or code[start - 1] == "_")
+    ]
+
+
+def next_template_head(code, position):
+    """The first ``template <`` of ``code`` from ``position`` on, or ``None``.
+
+    A dozen passes look for templates in the same unit, so its positions are found once.
+    """
+    heads = _template_heads(code)
+    index = bisect_left(heads, position)
+    return heads[index] if index < len(heads) else None
+
+
+def call_name_start(code: str, name: str, arguments_open: int) -> int:
+    """Where ``name`` stands in the statement that ends in the call with arguments at ``arguments_open``.
+
+    It is ``arguments_open`` when the statement does not spell the name, as with ``f(x)`` for ``operator()``. The rest
+    of the text is not searched, because a file can hold thousands of such calls.
+    """
+    statement = max(code.rfind(stop, 0, arguments_open) for stop in ";{}") + 1
+    start = code.rfind(name, statement, arguments_open)
+    return arguments_open if start < 0 else start

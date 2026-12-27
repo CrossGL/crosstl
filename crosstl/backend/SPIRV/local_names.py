@@ -4,7 +4,7 @@
 glslang names every temporary it creates for an ``in`` argument ``param``. The importer declares each
 ``Function``-storage ``OpVariable`` as a CrossGL local by its name, so two locals called ``param`` became one
 redeclared variable, which every target compiler rejects. :func:`function_local_names` gives the function its own
-name table in which each parameter and local keeps its name the first time it appears and later ones take the first
+name table in which each parameter, local and named value keeps its name the first time it appears and later ones take the first
 ``name_N`` no id in the module is named.
 
 C-family scoping lets a local hide a function of the same name for the rest of its scope, so GLSL, HLSL and MSL
@@ -23,6 +23,7 @@ from __future__ import annotations
 __all__ = ["function_local_names", "module_scope_names"]
 
 _BLOCK_STORAGE = frozenset({"PushConstant", "StorageBuffer", "Uniform"})
+_WITHOUT_LOCAL = frozenset({"OpFunction", "OpLabel"})
 # The operand that names the type a pointer or array type is made of.
 _ELEMENT_OPERAND = {
     "OpTypePointer": 1,
@@ -58,6 +59,11 @@ def _local_ids(raw_instructions):
         elif (
             opcode == "OpVariable" and len(operands) >= 2 and operands[1] == "Function"
         ):
+            yield result_id
+    # Compilers other than glslang also name the values of a function, such as Slang's ``x`` for what a variable ``x``
+    # starts with. A value that is held in a local is declared by that name.
+    for result_id, opcode, _operands, _line in raw_instructions:
+        if result_id and opcode not in _WITHOUT_LOCAL:
             yield result_id
 
 

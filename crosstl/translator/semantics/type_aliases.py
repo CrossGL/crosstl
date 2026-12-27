@@ -9,7 +9,7 @@ arguments, the element type of a vector such as ``vec2<real>``), turns a constru
 alias of an alias resolves to the type at the end of the chain.
 
 The MSL, HLSL and GLSL generators declare a program-scope alias themselves, so for those targets the program's
-aliases are kept and only those of stages and blocks are resolved; every other generator then reads no alias at all.
+aliases are kept, but for those of arrays and those that spell a built-in type, and only those of stages and blocks are resolved; every other generator then reads no alias at all.
 A block alias is visible from its declaration to the end of its block, and a variable, parameter or structure of the
 same name hides it, as in C. Two forms cannot be resolved faithfully and are refused with
 :class:`TypeAliasUnsupportedError`: an alias carrying a qualifier or attribute (``typedef const float cf;``), whose
@@ -26,6 +26,7 @@ from copy import deepcopy
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_type_names import vector_type_name
+from .hub_types import type_from_name, type_from_node
 
 __all__ = [
     "TypeAliasUnsupportedError",
@@ -71,6 +72,9 @@ _TYPE_NAME_FIELDS = frozenset(
 )
 # Calls whose first argument names a type.
 _TYPE_OPERAND_CALLS = frozenset({"sizeof", "alignof", "metal_sizeof"})
+_RESOURCE = re.compile(
+    r"(?:[iu]?(?:sampler|texture|image|texelbuffer)\w*|(?:RW)?Texture\w+|RasterizerOrderedTexture\w+)"
+)
 _VECTOR_PREFIX = {"float": "", "int": "i", "uint": "u", "bool": "b", "double": "d"}
 _MATRIX_PREFIX = {"float": "", "double": "d"}
 # A vector constructor's callee with its element type, ``vec2<real>``.
@@ -126,13 +130,15 @@ def type_constructor_name(type_value):
     """The CrossGL name a constructor call of ``type_value`` takes (``float``, ``vec3``, ``Pair``, ``float[4]``).
 
     Returns ``None`` for a type CrossGL constructs under no plain name: a pointer, a reference, a function type or
-    a type with generic arguments.
+    a type with generic arguments, except a matrix (``matrix<bfloat,4,4>``).
     """
     if isinstance(type_value, str):
         return type_value.strip() or None
     if isinstance(type_value, A.PrimitiveType):
         return type_value.name
     if isinstance(type_value, A.NamedType):
+        if type_value.name == "matrix" and len(type_value.generic_args) == 3:
+            return matrix_type_text(type_value)
         return None if type_value.generic_args else type_value.name
     if isinstance(type_value, A.VectorType):
         element = _scalar_name(type_value.element_type)
@@ -155,6 +161,15 @@ def type_constructor_name(type_value):
             return None
         return f"{element}[{size}]"
     return None
+
+
+def matrix_type_text(type_value):
+    """``matrix<bfloat,4,4>``, a matrix type that CrossGL has no name for."""
+    arguments = (
+        argument.value if isinstance(argument, A.LiteralNode) else argument.name
+        for argument in type_value.generic_args
+    )
+    return f"matrix<{','.join(map(str, arguments))}>"
 
 
 def _scalar_name(type_value):
@@ -515,6 +530,32 @@ def _resolve_alias_chains(resolver, variables):
     resolver.kept_aliases = chain
 
 
+def _is_resource(type_node):
+    return _RESOURCE.fullmatch(str(getattr(type_node, "name", "") or "")) is not None
+
+
+def _take_redundant_aliases(resolver, variables):
+    """Drop the aliases of arrays and resources and those that spell a built-in type; returns what each names.
+
+    These languages write an array's extents behind the declared name, so no generator can put such an alias in the
+    place of a member's type. ``typedef unsigned int uint;`` names the type that ``uint`` is anyway. The generators
+    tell what to do with a texture or sampler from the name of its type.
+    """
+    env = {}
+    for alias in list(variables):
+        if not _is_alias(alias) or alias.qualifiers or alias.attributes:
+            continue
+        named = type_from_name(alias.name)
+        if (
+            isinstance(alias.var_type, A.ArrayType)
+            or _is_resource(alias.var_type)
+            or (named is not None and named == type_from_node(alias.var_type))
+        ):
+            env = resolver.declare(alias, env)
+            variables.remove(alias)
+    return env
+
+
 def resolve_program_alias_types(program) -> dict:
     """The type each remaining program-scope alias names, by the alias's name.
 
@@ -528,10 +569,11 @@ def resolve_program_alias_types(program) -> dict:
     }
 
 
-def resolve_type_aliases(program, target) -> int:
+def resolve_type_aliases(program, target, keep=True) -> int:
     """Write the aliased type for every use of a type alias and drop the aliases; returns how many were dropped.
 
-    For the MSL, HLSL and GLSL targets the program-scope aliases stay for their generators to declare.
+    For the MSL, HLSL and GLSL targets the program-scope aliases stay for their generators to declare, unless ``keep``
+    is false.
     """
     if not isinstance(program, A.ShaderNode):
         return 0
@@ -541,8 +583,9 @@ def resolve_type_aliases(program, target) -> int:
     resolver = _Resolver(target)
     variables = getattr(program, "global_variables", None)
     env = {}
-    if target in NATIVE_PROGRAM_ALIAS_TARGETS:
+    if keep and target in NATIVE_PROGRAM_ALIAS_TARGETS:
         _resolve_alias_chains(resolver, variables or [])
+        env = _take_redundant_aliases(resolver, variables or [])
     elif variables:
         env = resolver.declarations(variables, env)
     resolver.node(program, env)

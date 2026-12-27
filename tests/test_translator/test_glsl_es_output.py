@@ -1,8 +1,8 @@
 """GLSL ES 3.x output (the ``gles`` target) follows the ESSL rules desktop GLSL does not have.
 
 ESSL 3.20 section 4.1.10 has no implicit conversions, and GLSL ES has no ray tracing, mesh or task stages and no
-desktop-only extensions. ``noperspective`` needs GL_NV_shader_noperspective_interpolation, which OpenGL ES has and
-WebGL 2 does not.
+desktop-only extensions. ``noperspective`` needs GL_NV_shader_noperspective_interpolation, which OpenGL ES and
+WebGL 2 have.
 """
 
 from __future__ import annotations
@@ -13,10 +13,7 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.glsl_refusals import (
-    OpenGLLoweringRefused,
-    WebGLLoweringRefused,
-)
+from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.stage_refusals import StageUnsupportedError
 
 GLSLANG = shutil.which("glslangValidator")
@@ -123,8 +120,9 @@ def _glslang(tmp_path, name, text):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_gles_enables_the_noperspective_extension(tmp_path):
-    translated = _translate(tmp_path, "np.frag", NOPERSPECTIVE_FRAG, "gles")
+@pytest.mark.parametrize("backend", ["gles", "webgl"])
+def test_es_output_enables_the_noperspective_extension(tmp_path, backend):
+    translated = _translate(tmp_path, "np.frag", NOPERSPECTIVE_FRAG, backend)
 
     lines = translated.splitlines()
     assert lines[:2] == [
@@ -134,13 +132,6 @@ def test_gles_enables_the_noperspective_extension(tmp_path):
     assert "noperspective in vec2 uv;" in translated
     if GLSLANG:
         _glslang(tmp_path, "np.frag", translated)
-
-
-def test_webgl_refuses_noperspective(tmp_path):
-    with pytest.raises(
-        WebGLLoweringRefused, match="GL_NV_shader_noperspective_interpolation"
-    ):
-        _translate(tmp_path, "np.frag", NOPERSPECTIVE_FRAG, "webgl")
 
 
 def test_gles_refuses_ray_tracing_stages(tmp_path):

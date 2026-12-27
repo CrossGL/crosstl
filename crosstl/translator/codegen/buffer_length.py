@@ -1,9 +1,8 @@
 """Buffer length queries: the hub's ``buffer_dimensions(buffer)`` and GLSL's runtime-array ``length()``.
 
-MSL has no way to ask a buffer for its size: a buffer argument is a pointer (MSL 3.2 section 2.8), so a length
-needs a host-filled sidecar that changes the interface, and the Metal emitter refuses the query with
-:class:`BufferLengthUnsupportedError` until the artifact's reflection metadata can describe that sidecar.
-
+MSL has no way to ask a buffer for its size: a buffer argument is a pointer (MSL 3.2 section 2.8), so the host passes it
+in a buffer of its own (:mod:`.metal_buffer_sizes`). The Metal emitter refuses a query that has no such buffer, such as
+``length()`` of a pointer, with :class:`BufferLengthUnsupportedError`.
 
 HLSL has no expression for a buffer's length. ``GetDimensions`` is a method that writes out parameters
 (``StructuredBuffer::GetDimensions(out uint count, out uint stride)``, ``Buffer::GetDimensions(out uint count)``

@@ -267,15 +267,8 @@ def test_names_in_built_in_families_take_a_prefix(name, renamed):
         (
             "",
             "            outp[0] = 1.0;",
-            "        buffer float* outp;\n        uniform mat2 m;",
-            "matrix",
-        ),
-        ("", "            flags[0].x = true;", "        buffer bvec2* flags;", "bool"),
-        (
-            "    float f(float x) { return x; }\n    float f(int x) { return 1.0; }",
-            "            outp[0] = f(1.0);",
-            "        buffer float* outp;",
-            "overloaded",
+            "        buffer float* outp;\n        uniform textureCube cube;",
+            "textureCube",
         ),
         (
             "    float f(float x) { return f(x); }",
@@ -284,22 +277,10 @@ def test_names_in_built_in_families_take_a_prefix(name, renamed):
             "recursive",
         ),
         (
-            "    struct S { vec3 a; float b; };",
-            "            outp[0].b = 1.0;",
-            "        buffer S* outp;",
-            "3-lane",
-        ),
-        (
             "",
             "            outp[0] = undefinedCall(1.0);",
             "        buffer float* outp;",
             "undefinedCall",
-        ),
-        (
-            "",
-            "            outp[0] = 1.0;",
-            "        buffer float* outp;\n        uniform bool flag;",
-            "kernel argument",
         ),
     ],
 )
@@ -309,6 +290,14 @@ def test_constructs_without_an_opencl_spelling_are_refused(
     with pytest.raises(Exception) as caught:
         _translate(tmp_path, _kernel(body, declarations, program=program))
     assert reason in str(caught.value)
+
+
+def test_boolean_vectors_of_a_buffer_are_words(tmp_path):
+    body = "            if (any(flags[1])) flags[0] = bvec2(flags[1].y, true);"
+    code = _translate(tmp_path, _kernel(body, "        buffer bvec2* flags;"))
+    assert "__global uint2* flags" in code
+    assert "flags[1] != " in code
+    _compiles(tmp_path, code)
 
 
 def test_graphics_stages_are_refused(tmp_path):

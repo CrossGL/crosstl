@@ -108,11 +108,37 @@ kernel void go(device float* o [[buffer(0)]]) {
 
 
 @pytest.mark.parametrize(
+    "use, expected",
+    (
+        ("device Weights* o [[buffer(0)]]) { o[1][0] = 1; }", "o[4] = 1;"),
+        (
+            "device float* o [[buffer(0)]]) { Weights a = {}, *b = &a; o[0] = (*b)[1]; }",
+            "thread float* b = &a[0];",
+        ),
+        (
+            "device float* o [[buffer(0)]]) { o[0] = (*(device Weights*)o)[1]; }",
+            "(reinterpret_cast<device float*>(o))[1]",
+        ),
+    ),
+)
+def test_pointer_to_an_array_name_points_to_its_elements(tmp_path, use, expected):
+    output = _translate(tmp_path, f"typedef float Weights[4];\nkernel void go({use}\n")
+    assert expected in output
+
+
+def test_unused_alias_of_an_array_type_is_dropped(tmp_path):
+    output = _translate(
+        tmp_path,
+        "using Grid = int[2][3];\nkernel void go(device float* o [[buffer(0)]]) { o[0] = 1; }\n",
+    )
+    assert "o[0] = 1" in output
+
+
+@pytest.mark.parametrize(
     "use",
     (
-        "device Weights* o [[buffer(0)]]) { o[1][0] = 1; }",
-        "device float* o [[buffer(0)]]) { Weights a, *b = &a; o[0] = (*b)[1]; }",
-        "device float* o [[buffer(0)]]) { o[0] = (*(device Weights*)o)[1]; }",
+        "device float* o [[buffer(0)]]) { thread Weights** b; o[0] = (**b)[1]; }",
+        "device float* o [[buffer(0)]]) { o[0] = (*reinterpret_cast<device Weights*>(o))[1]; }",
     ),
 )
 def test_array_name_without_a_declarator_for_its_extents_is_refused(tmp_path, use):

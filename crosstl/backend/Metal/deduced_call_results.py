@@ -24,9 +24,10 @@ from .call_template_deduction import (
 )
 from .first_argument_results import declared_return_type
 
-__all__ = ["deduced_call_result", "returns_dependent_value"]
+__all__ = ["deduced_call_result", "known_value_type", "returns_dependent_value"]
 
 _PARAMETER_NAME_RE = re.compile(r"(?<=[\s*&>])[A-Za-z_]\w*\s*$")
+_ARRAY_PARAMETER_RE = re.compile(r"(?<=[\s>])[A-Za-z_]\w*\s*(?:\[[^\[\]]*\]\s*)+$")
 
 
 def returns_dependent_value(preprocessor: Any, template: Any) -> bool:
@@ -73,7 +74,8 @@ def deduced_call_result(
     bindings = {name: value.strip() for name, value in zip(names, spelled)}
     text = preprocessor._template_function_parameter_text(template) or ""
     parameters = [
-        _PARAMETER_NAME_RE.sub("", part)
+        # `threadgroup T rows[N]` declares a pointer.
+        _PARAMETER_NAME_RE.sub("", _ARRAY_PARAMETER_RE.sub("*", part.rstrip()))
         for part in preprocessor._split_top_level_commas(text)
     ]
     arguments = preprocessor._split_top_level_commas(expr[open_paren + 1 : -1])
@@ -105,12 +107,14 @@ def deduced_call_result(
     concrete = preprocessor._normalize_inferred_expression_type(
         expand_aliases(preprocessor._replace_identifiers(result, bindings))
     )
-    if concrete and (
-        preprocessor._is_metal_scalar_or_vector_type(concrete)
-        or concrete in (structs_by_name or {})
-    ):
-        return concrete
-    return None
+    return known_value_type(preprocessor, concrete, structs_by_name)
+
+
+def known_value_type(preprocessor, name: str | None, structs_by_name) -> str | None:
+    """``name`` when it is a scalar or vector type, else the structure that it names, also through an alias."""
+    if not name or preprocessor._is_metal_scalar_or_vector_type(name):
+        return name or None
+    return preprocessor._inferred_aggregate_type(name, structs_by_name)
 
 
 def _without_namespaces(type_text: str | None) -> str | None:

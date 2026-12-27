@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import re
 
+from .glam_affine import AFFINE_TYPES
 from .glam_functions import (
     called_function,
     euler_function,
     glam_functions,
     to_euler_function,
 )
+from .integer_methods import INTEGER_TYPES
 from .RustAst import (
     ArrayAccessNode,
     ArrayNode,
@@ -36,7 +38,7 @@ from .RustAst import (
 _QUATERNIONS = {"Quat": "quat", "DQuat": "dquat"}
 _QUATERNION_VECTORS = {"Quat": "vec4", "DQuat": "dvec4"}
 _RUST_TYPES = {"quat": "Quat", "dquat": "DQuat"}
-_SCALARS = frozenset({"int", "uint", "float", "double"})
+_SCALARS = frozenset({*INTEGER_TYPES, "float", "double"})
 _MATRIX = re.compile(r"^(d?)mat([234])$")
 _VECTOR = re.compile(r"^(d|i|u|b)?vec([234])$")
 _ALIGNED = re.compile(r"(?<=\d)a$")
@@ -57,6 +59,10 @@ _QUATERNION_BUILTINS = {
 # Conversions between glam's 16-byte aligned types and the plain ones, which hold the same values.
 _ALIGNED_CONVERSIONS = frozenset({"to_vec3", "to_vec3a"})
 _MUTATING_METHODS = frozenset({"set", "set_row", "col_mut"})
+# Methods of ``i32`` and ``u32`` that CrossGL has a built-in function or an operator for, or a short expression.
+_WORD_BUILTINS = frozenset(
+    "count_ones reverse_bits wrapping_add wrapping_sub wrapping_mul wrapping_neg signum div_euclid rem_euclid is_multiple_of".split()
+)
 _FUNCTION_PREFIX = "glam_"
 
 
@@ -76,6 +82,12 @@ def _crossgl_type(type_name):
     if type_name in _RUST_TYPES:
         return _QUATERNION_VECTORS[_RUST_TYPES[type_name]]
     return type_name
+
+
+def _referenced(node):
+    while isinstance(node, (ReferenceNode, DereferenceNode)):
+        node = node.expression
+    return node
 
 
 class RustGlamLibraryMixin:
@@ -130,6 +142,8 @@ class RustGlamLibraryMixin:
                 return None
             function = to_euler_function(type_name, order.rsplit("::", 1)[-1])
             return function and (function, args[:1])
+        if type_name in {"int", "uint"} and method_name in _WORD_BUILTINS:
+            return None
         # ``mul_vec3a`` and the like take glam's aligned types, which hold the same values.
         name = f"{type_name}_{_ALIGNED.sub('', method_name.replace('mat3a_', 'mat3_'))}"
         function = glam_functions().get(name)
@@ -274,6 +288,18 @@ class RustGlamLibraryMixin:
         if resolved is None:
             return None
         type_name, name = resolved
+        if name == "from" and len(args) == 1:
+            affine = str(self.infer_value_type(arg_nodes[0])).rsplit("::", 1)[-1]
+            if affine in AFFINE_TYPES:
+                return f"{affine}_to_matrix({args[0]})"
+        if name in ("from_affine3", "from_affine3a") and len(args) == 1:
+            # The rotation of an affine transform is that of its matrix.
+            matrix = "mat3" if type_name == "quat" else "dmat3"
+            call = self._glam_function(type_name, "from_mat3", args, arg_nodes)
+            member = self.generate_expression(
+                MemberAccessNode(_referenced(arg_nodes[0]), "matrix3")
+            )
+            return call and self._glam_call((call[0], [f"{matrix}({member})"]))
         call = self._glam_function(type_name, name, args, arg_nodes)
         if call is not None:
             return self._glam_call(call)
@@ -300,9 +326,23 @@ class RustGlamLibraryMixin:
 
     def _format_glam_conversion(self, type_name, text, arg_nodes):
         """glam's ``Vec3A::from_vec4(v)``, and ``From`` between a type and its aligned form or its elements' vector."""
+        node = _referenced(arg_nodes[0]) if arg_nodes else None
+        if (
+            isinstance(node, ArrayAccessNode)
+            and _VECTOR.match(type_name)
+            and isinstance(node.array, FunctionCallNode)
+            and str(getattr(node.array.name, "member", "")).endswith("_array_2d")
+        ):
+            # ``Vec4::from(m.to_cols_array_2d()[0])`` is a column of the matrix.
+            column = self.format_glam_array_element(node)
+            return column and f"{type_name}({column})"
         source = arg_nodes and self.glam_library_type(
             self.infer_value_type(arg_nodes[0])
         )
+        vector = _VECTOR.match(type_name)
+        if not source and vector and self._is_array_value(node):
+            # ``Vec4::from([x, y, z, w])``
+            return self._format_glam_from_array(type_name, "from_array", node)
         if not source or type_name in _SCALARS:
             return None
         source = _crossgl_type(source)
@@ -524,6 +564,14 @@ class RustGlamLibraryMixin:
         if not texts:
             return elements
         return [self.generate_expression(element) for element in elements]
+
+    def _is_array_value(self, node):
+        if isinstance(node, ArrayNode):
+            return True
+        value_type = self.infer_value_type(node)
+        return isinstance(value_type, str) and (
+            value_type.startswith("[") or value_type.endswith("]")
+        )
 
     def _is_glam_array(self, node):
         """Whether ``node`` names an array or a buffer, or an element of a nested one, and reading it is pure."""

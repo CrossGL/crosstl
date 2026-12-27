@@ -34,6 +34,12 @@ from ..common_ast import (
     VariableNode,
     VectorConstructorNode,
 )
+from .buffer_pointers import (
+    is_buffer_pointer,
+    pointer_cast_type,
+    type_pointer_reads,
+    write_pointers_as_addresses,
+)
 from .DirectxAst import IntegerLiteral
 from .expression_types import ExpressionTypes, numeric_shape, numeric_type
 from .function_templates import (
@@ -155,6 +161,8 @@ def _needs_instances(ast):
     """Whether the program uses templates in a way CrossGL generics have no form for."""
     structs = [node for node in ast.structs or [] if isinstance(node, StructNode)]
     templates = {struct.name for struct in structs if _is_template(struct)}
+    if any("BufferPointer" in text for text in _strings(ast)):
+        return True
     aliases = {
         alias.name
         for alias in getattr(ast, "typedefs", None) or []
@@ -242,9 +250,11 @@ def _spells_value_expression(text, structs, bound):
 
 
 def _spells_dependent_form(node, names):
-    """Whether a template names ``vector<T, N>``, ``matrix<T, R, C>`` or ``T::member`` of its own parameters."""
+    """Whether a template names ``vector<T, N>``, ``matrix<T, R, C>``, ``vk::RawBufferLoad<T>`` or ``T::member``."""
     for text in _strings(node):
         if "::" in text and _depends(text.split("::", 1)[0], names):
+            return True
+        if text.startswith("vk::") and "<" in text and _depends(text, names):
             return True
         for match in re.finditer(r"\b(vector|matrix)\s*<", text):
             end = _matching_bracket(text, match.end() - 1)
@@ -466,6 +476,9 @@ class _Instances(ConstantExpressions):
         )
 
     def function_result(self, name, arguments):
+        pointer = pointer_cast_type(name) or name
+        if is_buffer_pointer(self.canonical(pointer)):
+            return self.canonical(pointer), ()
         if "::" in name:
             owner, method = name.rsplit("::", 1)
             return self.method_result(owner, method, arguments)
@@ -1123,6 +1136,7 @@ class _Instances(ConstantExpressions):
             callee.object = self.rewrite(callee.object, env)
             base, explicit = split_templated_name(callee.member)
             owner = self.types.value(callee.object, env)
+            type_pointer_reads(call, owner)
             if owner in self.structs:
                 method = self._method_instance(
                     owner, base or callee.member, explicit or [], call.args, env
@@ -1177,6 +1191,7 @@ class _Instances(ConstantExpressions):
                 self._schedule(function)
         self.drain()
         ast.structs = self.new_structs
+        write_pointers_as_addresses(ast, self.canonical)
         ast.functions = [
             function
             for declared in ast.functions or []

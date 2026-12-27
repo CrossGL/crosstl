@@ -29,14 +29,37 @@ from ..common_ast import (
     VariableNode,
     VectorConstructorNode,
 )
+from ..import_refusals import SlangImportRefused
 
 __all__ = [
     "SLANG_CORE_FUNCTION_IMPORTS",
     "crossgl_half_unpack_call",
     "crossgl_pi_function_call",
     "crossgl_ray_hit_call",
+    "refuse_unwritable",
     "is_double_operand",
 ]
+
+# Functions and types of the core module that CrossGL has no form of.
+_UNWRITABLE = {
+    "abort": "ending the whole dispatch with a message",
+    "__dispatch_kernel": "starting a CUDA kernel from a shader",
+    "__requireComputeDerivative": "an execution mode chosen by a call",
+    "__requireMaximallyReconverges": "an execution mode chosen by a call",
+    "__requireQuadDerivatives": "an execution mode chosen by a call",
+    "__requirePrelude": "text copied in front of the target's program",
+    "TensorView": "a CUDA tensor",
+}
+
+
+def refuse_unwritable(name) -> None:
+    """Refuse a function or a type of the core module without a form in CrossGL."""
+    meaning = _UNWRITABLE.get(name)
+    if meaning is not None:
+        raise SlangImportRefused(
+            [f"Slang's {name} is {meaning}, which CrossGL cannot express"]
+        )
+
 
 SLANG_CORE_FUNCTION_IMPORTS = {
     "unpackHalf2x16ToFloat": "unpackHalf2x16",
@@ -50,6 +73,8 @@ SLANG_CORE_FUNCTION_IMPORTS = {
     "copysign_double": "copysign",
     "EvaluateAttributeAtCentroid": "interpolateAtCentroid",
     "EvaluateAttributeAtSample": "interpolateAtSample",
+    # Its integer offset counts sixteenths of a pixel; semantics/hlsl_call_forms.py divides it where a target needs that.
+    "EvaluateAttributeSnapped": "interpolateAtOffset",
     # hlsl.meta.slang's "Pack/Unpack Math Intrinsics": HLSL's SM 6.6 pack_* and unpack_* functions call these
     # and return their value, so each one is the CrossGL function of the HLSL name.
     "packInt4x8": "pack_s8",

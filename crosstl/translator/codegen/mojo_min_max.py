@@ -13,6 +13,7 @@ zero. ``clamp(x, lo, hi)`` is ``min(max(x, lo), hi)``, its definition in GLSL 4.
 
 from functools import reduce
 
+from ..ast import BinaryOpNode, IdentifierNode, UnaryOpNode
 from .mojo_arithmetic_conversions import (
     common_scalar_dtype,
     mojo_dtype_type_name,
@@ -28,6 +29,22 @@ _FLOAT_DTYPES = frozenset({"DType.float16", "DType.float32", "DType.float64"})
 
 def _is_literal(generator, expr):
     return generator.is_literal_expression(expr)
+
+
+def _is_of_literals(generator, expr):
+    """Whether ``expr`` computes with literals and untyped ``comptime`` values, as ``64 - 1`` does.
+
+    Mojo makes an ``Int`` of it, not a SIMD value.
+    """
+    if isinstance(expr, BinaryOpNode):
+        return _is_of_literals(generator, expr.left) and _is_of_literals(
+            generator, expr.right
+        )
+    if isinstance(expr, UnaryOpNode):
+        return _is_of_literals(generator, expr.operand)
+    if isinstance(expr, IdentifierNode):
+        return expr.name in generator.mojo_untyped_constants
+    return _is_literal(generator, expr)
 
 
 def mojo_min_max_result_type(generator, args):
@@ -74,7 +91,7 @@ def _vector_operand(generator, arg, info):
 def _scalar_operand(generator, arg, result_type):
     """``arg`` as a value of the scalar ``result_type``."""
     code = generator.generate_expression(arg)
-    if not _is_literal(generator, arg) and MOJO_SCALAR_DTYPES.get(
+    if not _is_of_literals(generator, arg) and MOJO_SCALAR_DTYPES.get(
         generator.type_name(generator.expression_result_type(arg))
     ) == MOJO_SCALAR_DTYPES.get(result_type):
         return code

@@ -1,6 +1,8 @@
 import textwrap
 
-from crosstl.project import host_reflection
+import pytest
+
+from crosstl.project import ProjectConfig, host_reflection, translate_project
 from crosstl.project.host_reflection import reflect_target_host_interface
 
 
@@ -210,6 +212,56 @@ def test_metal_reflection_records_entries_resources_and_function_constants(tmp_p
         }
     ]
     assert reflection["diagnostics"] == []
+
+
+@pytest.mark.parametrize(
+    "header,stage",
+    {
+        "[[max_total_threads_per_threadgroup(64)]] kernel void": "compute",
+        "kernel [[max_total_threads_per_threadgroup(64)]] void": "compute",
+        "[[kernel, max_total_threads_per_threadgroup(64)]]\nvoid": "compute",
+        "[[patch(quad, 4)]] vertex float4": "vertex",
+        "[[early_fragment_tests]]\n[[fragment]] float4": "fragment",
+        "[[mesh, max_total_threads_per_threadgroup(64)]] void": "mesh",
+        "[[object]] void": "task",
+    }.items(),
+)
+def test_metal_reflection_reads_attributes_around_the_stage(tmp_path, header, stage):
+    artifact = tmp_path / "entry.metal"
+    artifact.write_text(
+        "[[visible]] float helper(device float* data [[buffer(3)]]);\n"
+        f"{header} entry(device float* data [[buffer(1)]]) {{}}\n"
+    )
+    reflection = reflect_target_host_interface(artifact, target="metal")
+    assert reflection["entryPoints"] == [
+        {"name": "entry", "stage": stage, "executionConfig": {}}
+    ]
+    assert [resource["binding"] for resource in reflection["resources"]] == [1]
+
+
+def test_a_metal_kernel_with_a_thread_limit_keeps_its_workgroup_size(tmp_path):
+    (tmp_path / "limited.metal").write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "template <int N>\n"
+        "[[kernel, max_total_threads_per_threadgroup(N * 32)]] void limited(\n"
+        "    device uint* data [[buffer(0)]], uint id [[thread_position_in_grid]]) {\n"
+        "  data[id] += 1u;\n}\n"
+        'template [[host_name("limited_2")]] [[kernel]] void limited<2>(\n'
+        "    device uint*, uint);\n"
+    )
+    report = translate_project(
+        ProjectConfig(
+            root=tmp_path,
+            include_patterns=("limited.metal",),
+            targets=("metal",),
+            output_dir="out",
+            entry_points={"limited.metal": ("limited_2",)},
+            workgroup_size_rules={"limited.metal": (32, 2, 1)},
+        ),
+        format_output=False,
+    ).to_json()
+    assert report["diagnostics"] == []
+    assert report["summary"]["translatedCount"] == 1
 
 
 def test_glsl_reflection_canonicalizes_c_family_specialization_ids(tmp_path):

@@ -1,0 +1,1 @@
+Kernels that ask whether a buffer is null, as candle's `info == nullptr` and `inp ? inp[i] : out[i]`, translate to HLSL, GLSL, SPIR-V, WGSL, Slang and Rust. The host answers with a boolean constant named after the kernel and the buffer, `fill_info_is_null`.

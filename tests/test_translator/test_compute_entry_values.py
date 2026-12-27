@@ -228,10 +228,14 @@ def test_rust_reads_the_values_of_a_kernel_from_a_uniform_block(tmp_path):
         "#[spirv(uniform, descriptor_set = 0, binding = 2)] scale_args: &scale_Args"
         in flat
     )
-    assert "pub s: f32, pub start: u32, pub twice: u32," in flat
+    # C puts ``extent`` at byte 12, where a uniform block has no structure, so the block is read from its words.
+    assert "pub scale_Args_words: [UVec4; 2]," in flat
     # The body writes the value, so it works on a copy.
-    assert "let mut s_value: f32 = scale_args.s;" in flat
-    assert "scale_args.extent.scale.y" in flat
+    assert (
+        "let mut s_value: f32 = (f32::from_bits((scale_args.scale_Args_words[0].x)));"
+        in flat
+    )
+    assert "scale_args.scale_Args_words[1].y" in flat
     if validators.available("rust"):
         verdict = validators.validate("rust", code, "compute")
         assert verdict.accepted, verdict.log

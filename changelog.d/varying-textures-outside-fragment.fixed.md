@@ -1,0 +1,1 @@
+GLSL and GLSL ES output now accept an implicit texture sample whose texture array index differs between invocations in vertex, geometry, tessellation, compute and ray tracing shaders. It was refused there because its gradients exist in fragment shaders only.

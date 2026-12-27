@@ -189,6 +189,9 @@ _PACKING = {
     "unpackHalf2x16": ("float", 2),
     "unpackUnorm4x8": ("float", 4),
     "unpackSnorm4x8": ("float", 4),
+    # Metal's own functions (semantics/metal_half_unpacks.py).
+    "unpack_unorm2x16_to_half": ("half", 2),
+    "unpack_snorm2x16_to_half": ("half", 2),
 }
 # Texture residency queries (texture_residency.py): an opaque int code, and whether it reports residency.
 _RESIDENCY = {"textureResidency": ("int", 1), "textureResident": ("bool", 1)}
@@ -224,6 +227,12 @@ def hlsl_typed_result(codegen, name, arguments):
         for argument in arguments
     ]
     return builtin_call_result_type(name, types, C_FAMILY)
+
+
+def packing_result_type(name, family):
+    """The type that the packing function ``name`` returns, or ``None`` when ``name`` is no packing function."""
+    result = _PACKING.get(name)
+    return None if result is None else format_type(*result, family)
 
 
 def builtin_call_result_type(name, argument_types, family):

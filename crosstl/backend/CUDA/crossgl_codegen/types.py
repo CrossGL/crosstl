@@ -2,6 +2,7 @@
 
 import re
 
+from ..array_pointers import pointed_array
 from ..libm_names import LIBM_BINARY32_FUNCTIONS
 
 
@@ -212,7 +213,7 @@ class CudaImportTypeMixin:
         base_name, template_args = self.parse_cpp_template(cuda_type)
         if base_name.startswith("::"):
             base_name = base_name[2:]
-        if base_name != "cuda::std::array" or not template_args:
+        if base_name not in {"cuda::std::array", "std::array"} or not template_args:
             return None
 
         element_type = self.convert_cuda_type_to_crossgl(template_args[0])
@@ -347,6 +348,11 @@ class CudaImportTypeMixin:
         return args
 
     def convert_cuda_pointer_type(self, cuda_type):
+        array = pointed_array(cuda_type)
+        if array is not None:
+            return self.wrap_crossgl_pointer_type(
+                self.convert_cuda_type_to_crossgl(array)
+            )
         pointer_depth = cuda_type.count("*")
         base_type = cuda_type.replace("*", "").strip()
         base_type = self.strip_function_pointer_parameter_list(base_type)
@@ -495,10 +501,14 @@ class CudaImportTypeMixin:
             "__half2": "vec2<f16>",
             "__nv_bfloat16": "bfloat16",
             "__nv_bfloat162": "vec2<bfloat16>",
+            "nv_bfloat16": "bfloat16",
+            "nv_bfloat162": "vec2<bfloat16>",
             "float": "f32",
             "double": "f64",
             "size_t": "u64",
             "ptrdiff_t": "i64",
+            "intptr_t": "i64",
+            "uintptr_t": "u64",
             # clock_t is long on the LP64 hosts CUDA and ROCm compile device code for (C11 7.27.1).
             "clock_t": "i64",
             **self.VECTOR_CONSTRUCTOR_MAPPING,

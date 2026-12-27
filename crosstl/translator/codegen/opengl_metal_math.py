@@ -345,8 +345,25 @@ class OpenGLMetalMathMixin:
             return f"(floatBitsToUint({value}) >> 16u)"
         return f"{target}({value})"
 
+    def glsl_bitcast_operand_type(self, value_expr):
+        """The type of a bit cast's operand, also for a built-in or atomic call that has no expression type.
+
+        ``floatBitsToUint`` of an ``int`` compiles, because GLSL converts the operand to ``float`` first, but gives
+        other bits.
+        """
+        while (
+            isinstance(value_expr, FunctionCallNode)
+            and self.expression_result_type(value_expr) is None
+            and str(self.function_call_name(value_expr)).startswith("atomic")
+            and value_expr.arguments
+        ):
+            value_expr = value_expr.arguments[0]
+        return self.expression_result_type(
+            value_expr
+        ) or self.glsl_source_expression_type(value_expr)
+
     def glsl_bitcast_target(self, func_name, value_expr):
-        source_type = self.expression_result_type(value_expr)
+        source_type = self.glsl_bitcast_operand_type(value_expr)
         source_type_name = self.glsl_normalized_source_type(source_type)
         source_component_type = (
             self.vector_component_type(source_type_name) or source_type_name
@@ -387,7 +404,7 @@ class OpenGLMetalMathMixin:
         return None
 
     def glsl_bitcast_result_type(self, func_name, value_expr):
-        value_type = self.map_type(self.expression_result_type(value_expr))
+        value_type = self.map_type(self.glsl_bitcast_operand_type(value_expr))
         if self.glsl_bitcast_target(func_name, value_expr) is None:
             return None
 

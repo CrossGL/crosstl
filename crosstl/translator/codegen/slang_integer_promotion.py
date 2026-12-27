@@ -36,6 +36,8 @@ PROMOTING_UNARY = frozenset({"-", "~", "+"})
 # Marks an operand type the caller has not computed (``None`` means "unknown type").
 _UNTYPED = object()
 # Compound assignments whose narrow-width result is not the promoted result reduced modulo 2^N.
+# slangc has no operator for these on a ``bool`` variable.
+_BOOL_COMPOUND = frozenset({"+=", "-=", "*=", "/=", "%="})
 _REWRITTEN_COMPOUND = frozenset({"/=", "%=", "<<=", ">>="})
 
 
@@ -133,18 +135,20 @@ class SlangIntegerPromotionMixin:
         return f"{narrow}({value})"
 
     def slang_promoted_compound_assignment(self, node):
-        """``a op= b`` on a narrow scalar as ``a = a op b`` when Slang's narrow-width result would differ."""
-        if (
-            not self.slang_narrow_scalars_promote
-            or not isinstance(node, AssignmentNode)
-            or node.operator not in _REWRITTEN_COMPOUND
-            or self.slang_narrow_scalar_type(self.expression_result_type(node.left))
-            is None
-        ):
+        """``a op= b`` as ``a = a op b`` where Slang computes another value for a narrow scalar, or none for a bool."""
+        if not isinstance(node, AssignmentNode):
             return node
+        stored = self.expression_result_type(node.left)
+        if node.operator not in _BOOL_COMPOUND or stored != "bool":
+            if (
+                not self.slang_narrow_scalars_promote
+                or node.operator not in _REWRITTEN_COMPOUND
+                or self.slang_narrow_scalar_type(stored) is None
+            ):
+                return node
         if not is_pure(node.left):
             self.refuse_lowering(
-                f"Slang compound assignment {node.operator} on an 8- or 16-bit integer: its target must be "
+                f"Slang compound assignment {node.operator} on a bool or an 8- or 16-bit integer: its target must be "
                 "evaluated twice to compute the promoted result, and it has side effects"
             )
             return node

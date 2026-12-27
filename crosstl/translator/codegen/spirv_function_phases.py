@@ -4,9 +4,13 @@ The phases collect and classify the parameters, register the SPIR-V function, de
 bind the entry-point interface and emit the body.
 """
 
-from .precise_dataflow import declaration_is_precise, precise_contributors
+from .precise_dataflow import (
+    declaration_is_precise,
+    precise_contributors,
+    structures_with_precise_members,
+)
 from .spirv_entry_bindings import reserve_entry_buffer_bindings
-from .spirv_fragment_interlock import begin_entry_interlock
+from .spirv_fragment_interlock import begin_entry_interlock, call_entry_in_interlock
 from .spirv_function_parameters import SpirvFunctionParameterContext
 from .spirv_mesh_builtins import glsl_mesh_builtin_output_infos
 from .spirv_written_parameters import store_written_value_parameters
@@ -295,6 +299,7 @@ class SpirvFunctionPhaseMixin:
         }
         self.precise_expression_depth += precise_function
         previous_precise_flow_names = self.precise_flow_names
+        precise_types = structures_with_precise_members(self.spirv_program_ast)
         self.precise_flow_names = precise_contributors(
             function_node.body,
             seeds=sorted(
@@ -303,9 +308,14 @@ class SpirvFunctionPhaseMixin:
                     param.name
                     for param in getattr(function_node, "parameters", None) or ()
                     if isinstance(getattr(param, "name", None), str)
-                    and declaration_is_precise(param)
+                    and (
+                        declaration_is_precise(param)
+                        or getattr(getattr(param, "param_type", None), "name", None)
+                        in precise_types
+                    )
                 }
             ),
+            precise_types=precise_types,
         )
         if entry_point_uses_void_signature:
             begin_entry_interlock(self, function_node)
@@ -326,3 +336,4 @@ class SpirvFunctionPhaseMixin:
                 self.create_unreachable()
 
         self.end_function()
+        call_entry_in_interlock(self, self.current_function_id)

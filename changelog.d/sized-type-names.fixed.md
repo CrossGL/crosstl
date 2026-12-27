@@ -1,0 +1,1 @@
+- The sized names of 32- and 64-bit types, such as `float32_t`, `i32vec2` and `f64vec3`, translate to every target that has the type, and WGSL output reads buffers of `float16_t`. Most targets refused them.

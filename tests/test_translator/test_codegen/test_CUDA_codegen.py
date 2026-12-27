@@ -8334,7 +8334,7 @@ class TestCudaCodeGen:
         )
         assert (
             "uint2 badVector = /* unsupported CUDA atomic call: atomicAdd on "
-            "uint2 requires supported scalar int/uint/u64/float target */ "
+            "uint2 requires supported scalar int/uint/i64/u64/float/double/half target */ "
             "make_uint2(0u, 0u);" in cuda_code
         )
         assert "atomicAdd(sharedCounters[" not in cuda_code
@@ -8452,7 +8452,7 @@ class TestCudaCodeGen:
         )
         assert (
             "uint2 badVector = /* unsupported CUDA atomic call: atomicAdd_system on "
-            "uint2 requires supported scalar int/uint/u64/float target */ "
+            "uint2 requires supported scalar int/uint/i64/u64/float/double/half target */ "
             "make_uint2(0u, 0u);" in cuda_code
         )
         assert "_block(outp[" not in cuda_code
@@ -8611,7 +8611,7 @@ class TestCudaCodeGen:
         )
         assert (
             "uint2 blockedVector = /* unsupported CUDA atomic call: atomicAdd on "
-            "uint2* requires supported scalar int/uint/u64/float target */ "
+            "uint2* requires supported scalar int/uint/i64/u64/float/double/half target */ "
             "make_uint2(0u, 0u);" in cuda_code
         )
         assert (
@@ -8638,7 +8638,7 @@ class TestCudaCodeGen:
         )
         assert (
             "uint2 blockedVectorMember = /* unsupported CUDA atomic call: "
-            "atomicAdd on uint2* requires supported scalar int/uint/u64/float target "
+            "atomicAdd on uint2* requires supported scalar int/uint/i64/u64/float/double/half target "
             "*/ make_uint2(0u, 0u);" in cuda_code
         )
         assert "atomicAdd(readonly" not in cuda_code
@@ -8945,12 +8945,14 @@ class TestCudaCodeGen:
         assert (
             "uint2 vectorOld = /* unsupported CUDA structured buffer atomic: "
             "atomicAdd on RWStructuredBuffer<uint2> requires supported scalar "
-            "int/uint/u64/float target */ make_uint2(0u, 0u);" in cuda_code
+            "int/uint/i64/u64/float/double/half target */ make_uint2(0u, 0u);"
+            in cuda_code
         )
         assert (
             "uint2 vectorAddressOld = /* unsupported CUDA structured buffer atomic: "
             "atomicAdd on RWStructuredBuffer<uint2> requires supported scalar "
-            "int/uint/u64/float target */ make_uint2(0u, 0u);" in cuda_code
+            "int/uint/i64/u64/float/double/half target */ make_uint2(0u, 0u);"
+            in cuda_code
         )
         assert "atomicAdd(&&" not in cuda_code
         assert "atomicCAS(&&" not in cuda_code
@@ -9067,6 +9069,7 @@ class TestCudaCodeGen:
                 float oldAdd = atomicAdd(values[index], value);
                 float oldExchange = atomicExchange(values[index], value);
                 float oldMin = atomicMin(values[index], value);
+                float oldAnd = atomicAnd(values[index], value);
             }
 
             compute {
@@ -9085,8 +9088,8 @@ class TestCudaCodeGen:
         assert "float oldAdd = atomicAdd(&values[index], value);" in cuda_code
         assert "float oldExchange = atomicExch(&values[index], value);" in cuda_code
         assert (
-            "float oldMin = /* unsupported CUDA structured buffer atomic: "
-            "atomicMin on RWStructuredBuffer<float> requires supported scalar "
+            "float oldAnd = /* unsupported CUDA structured buffer atomic: "
+            "atomicAnd on RWStructuredBuffer<float> requires supported scalar "
             "int/uint/i64/u64 target */ 0.0f;" in cuda_code
         )
         assert "float oldAdd = /* unsupported CUDA structured buffer atomic" not in (

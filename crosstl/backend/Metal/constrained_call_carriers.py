@@ -18,12 +18,17 @@ A template whose result type the generic path cannot carry is a carrier as well,
 (dependent_result_templates.py).
 
 Only an unambiguous template can be a carrier: no constrained template and no concrete overload share its name, and
-it is the only free function template of that name, or it is a carrier by itself and no two templates of the name take
-the same number of arguments, so that the argument count of a call selects one of them. Anything else stays with the
-generic path, as before.
+it is the only free function template of that name, or it is a carrier by itself and the templates of the name have no
+constraints, so that the argument count, deduction or partial ordering (overload_partial_order.py) selects one of them.
+A concrete overload is no obstacle to a template that is a carrier by itself and takes ``Pair<T>``: ``shift(Pair<T>)``
+beside ``shift(long)`` binds only an argument that is a ``Pair``, and other calls keep the concrete function.
+Anything else stays with the generic path, as before.
 """
 
+import re
 from typing import AbstractSet, Any, Iterable, List, Sequence, Set
+
+IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 
 __all__ = ["constrained_call_carriers"]
 
@@ -36,6 +41,17 @@ def _told_apart_by_argument_count(preprocessor: Any, templates: Sequence[Any]) -
             return False
         counts.add(len(preprocessor._split_top_level_commas(text)))
     return len(counts) == len(templates)
+
+
+def _takes_a_template_id(preprocessor: Any, template: Any) -> bool:
+    """Whether a parameter of ``template`` is declared with template arguments that name its own parameters."""
+    text = preprocessor._template_function_parameter_text(template) or ""
+    return any(
+        name in set(IDENTIFIER_RE.findall(arguments))
+        for arguments in re.findall(r"<([^;{}()]*)>", text)
+        for name in template.template_parameters
+        if name
+    )
 
 
 def constrained_call_carriers(
@@ -61,7 +77,10 @@ def constrained_call_carriers(
         if len(declared) == 1
         or (
             name in required_names
-            and _told_apart_by_argument_count(preprocessor, declared)
+            and (
+                _told_apart_by_argument_count(preprocessor, declared)
+                or not any(template.template_constraints for template in declared)
+            )
         )
     }
     candidates = [
@@ -70,7 +89,16 @@ def constrained_call_carriers(
         if not template.template_constraints
         and template.name in unambiguous
         and template.name not in constrained_names
-        and template.name not in overloaded_names
+        and (
+            template.name not in overloaded_names
+            or (
+                template.name in required_names
+                and all(
+                    _takes_a_template_id(preprocessor, declared)
+                    for declared in overloads[template.name]
+                )
+            )
+        )
     ]
     positions_by_name: dict = {}
     for reference in references:

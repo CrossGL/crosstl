@@ -9,9 +9,11 @@ from ..ast import (
     AssignmentNode,
     FunctionCallNode,
     IdentifierNode,
+    LiteralNode,
     MemberAccessNode,
     PointerReinterpretNode,
     PointerType,
+    PrimitiveType,
     ReturnNode,
     VariableNode,
 )
@@ -33,6 +35,7 @@ from .metal_array_copies import (
 )
 from .metal_buffer_scalars import is_metal_buffer_scalar_type_name
 from .metal_colour_attachment_inputs import is_metal_colour_attachment_input_parameter
+from .metal_narrow_storage_views import narrow_vector_storage_type
 from .metal_restrict import metal_restrict_suffix
 from .metal_texel_buffers import TEXEL_BUFFER_TYPES
 from .metal_threadgroup_parameters import metal_threadgroup_parameter_attribute
@@ -409,6 +412,9 @@ class MetalCallLoweringMixin:
             buffer = self.generate_expression(args[0])
             index = self.generate_expression(args[1])
             value = self.generate_expression(args[2])
+            stored = narrow_vector_storage_type(self, ArrayAccessNode(args[0], args[1]))
+            if stored is not None:
+                value = f"{stored}({value})"
             return f"{buffer}[{index}] = {value}"
         if func_name == "buffer_append" and len(args) >= 2:
             buffer = self.generate_expression(args[0])
@@ -419,6 +425,11 @@ class MetalCallLoweringMixin:
                     "buffer append: requires append/consume counter buffer", "(void)0"
                 )
             index = f"atomic_fetch_add_explicit({counter}, 1u, memory_order_relaxed)"
+            stored = narrow_vector_storage_type(
+                self, ArrayAccessNode(args[0], LiteralNode(0, PrimitiveType("int")))
+            )
+            if stored is not None:
+                value = f"{stored}({value})"
             return f"{buffer}[{index}] = {value}"
         if func_name == "buffer_consume" and args:
             buffer = self.generate_expression(args[0])

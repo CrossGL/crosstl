@@ -4,23 +4,22 @@ HLSL passes a private pointer view as a copy of its backing array plus a base
 offset. Two views of one array in one call are independent copies: ``inout``
 copies are written back one after another, so one view's writes overwrite the
 other's, and a read-only copy never sees writes made through a writable view.
-Such calls must raise a typed diagnostic instead of emitting HLSL that DXC
-accepts but that computes a different result than Metal. Views that are all
-read-only still share their backing array.
+Such calls pass the array once and an index for each view. Views that are all
+read-only are passed as copies.
 """
+
+import struct
 
 import pytest
 
 from crosstl._crosstl import translate
-from crosstl.translator.codegen.directx_codegen import (
-    DirectXPrivatePointerParameterError,
-)
 from crosstl.translator.codegen.private_pointer_alias_views import (
     hlsl_aliased_writable_view,
 )
 from tests.test_translator.test_codegen.test_directx_codegen import (
     assert_directx_warnings_clean_if_available,
 )
+from tests.test_translator.test_memory_views import _results
 
 PRELUDE = """#include <metal_stdlib>
 using namespace metal;
@@ -70,29 +69,46 @@ def _translate(tmp_path, body, helpers=""):
     )
 
 
+@pytest.mark.parametrize("target", ("directx", "opengl"))
 @pytest.mark.parametrize(
-    ("body", "helpers", "first", "second", "root"),
+    ("body", "helpers", "expected"),
     (
-        ("two(x, x + 1);", "", "a", "b", "x"),
-        ("two(x, x);", "", "a", "b", "x"),
-        ("two(&x[1], x + 2);", "", "a", "b", "x"),
-        ("two(x + 2, &x[0]);", "", "a", "b", "x"),
-        # A read-only view misses the writes made through the writable one.
-        ("accumulate(x + 1, x);", "", "destination", "source", "x"),
+        ("two(x, x + 1);", "", (1.0, 2.0)),
+        ("two(x, x);", "", (2.0, 0.0)),
+        ("two(&x[1], x + 2);", "", (0.0, 1.0)),
+        ("two(x + 2, &x[0]);", "", (2.0, 0.0)),
+        # The read-only view sees the writes made through the writable one.
+        ("accumulate(x, x + 1);", "", (5.0, 5.0)),
         # Both views are rooted at the caller's parameter, not at its local.
-        ("forward(x);", FORWARD, "a", "b", "p"),
+        ("forward(x);", FORWARD, (1.0, 2.0)),
     ),
     ids=("offset", "same", "address-and-offset", "reversed", "read-write", "forwarded"),
 )
-def test_aliased_writable_private_views_fail_closed(
-    tmp_path, body, helpers, first, second, root
+def test_aliased_writable_views_share_one_array(
+    tmp_path, target, body, helpers, expected
 ):
-    with pytest.raises(DirectXPrivatePointerParameterError) as error:
-        _translate(tmp_path, body, helpers)
-    assert error.value.reason == "aliased-view-backing"
-    message = str(error.value)
-    assert f"parameters '{first}' and '{second}'" in message
-    assert f"backing object '{root}'" in message
+    source = _kernel(body, helpers)
+    [out] = _results(tmp_path, target, source, ".metal", [[0, 0]])
+    assert struct.unpack("<2f", struct.pack("<2I", *out)) == expected
+
+
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    (
+        ("pick(x, x + 1, tid == 0);", (1.0, 2.0)),
+        ("pick(x, y, tid == 0);", (3.0, 0.0)),
+        ("pick(x, y, tid > 0);", (2.0, 0.0)),
+    ),
+    ids=("one-array", "first-of-two", "second-of-two"),
+)
+def test_a_view_of_either_argument(tmp_path, target, call, expected):
+    helper = (
+        "void pick(thread float* a, thread float* b, bool c) "
+        "{ thread float* p = c ? a : b; p[0] = 1.0f; b[0] = 2.0f; }\n"
+    )
+    [out] = _results(tmp_path, target, _kernel(call, helper), ".metal", [[0, 0]])
+    assert struct.unpack("<2f", struct.pack("<2I", *out)) == expected
 
 
 @pytest.mark.parametrize(

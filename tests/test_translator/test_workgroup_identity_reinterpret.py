@@ -6,7 +6,7 @@ address space changes no byte, so it must lower to the reinterpreted pointer its
 to the access the cast keeps. Such casts are common when a kernel reuses a tile whose element
 type is a template parameter that happens to equal the view's type. They were refused as a
 pointer-contract mismatch on DirectX and OpenGL. A reinterpretation that changes the element
-type, or adds write access, still fails closed.
+type reads and writes the bits of the same words.
 """
 
 import os
@@ -120,16 +120,20 @@ def test_identity_reinterpret_compiles_on_metal(tmp_path):
 
 @pytest.mark.parametrize("target", ("directx", "opengl"))
 @pytest.mark.parametrize(
-    "view, peer",
-    (
-        # A different element type would need byte-level storage.
-        ("threadgroup uint*", "const threadgroup uint*"),
-        ("threadgroup float*", "const threadgroup float*"),
-    ),
+    "element, reads",
+    (("uint", ("uint(",)), ("float", ("asfloat(", "intBitsToFloat("))),
 )
-def test_reinterpret_to_another_element_fails_closed(tmp_path, target, view, peer):
-    with pytest.raises(AssertionError, match="pointer-contract-mismatch"):
-        _request(tmp_path, target, _source(view, peer))
+def test_reinterpret_to_another_element_reads_the_bits(
+    tmp_path, target, element, reads
+):
+    source = _source(f"threadgroup {element}*", f"const threadgroup {element}*")
+    _, request, _ = _request(tmp_path, target, source)
+    generated = request.artifact_path.read_text()
+    result = next(
+        line for line in generated.splitlines() if line.strip().startswith("results[")
+    )
+    assert any(f"{read}tile[" in result for read in reads)
+    _compile(generated, target, tmp_path)
 
 
 def test_identity_reinterpret_executes(tmp_path):

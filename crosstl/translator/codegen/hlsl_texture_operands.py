@@ -18,10 +18,10 @@ from __future__ import annotations
 
 from ..semantics.texture_operands import (
     COMPARE_BIAS,
-    COMPARE_BIAS_FORMS,
     GATHER_COMPARE_COMPONENT,
     GATHER_COMPARE_FORMS,
     register_texture_operand_target,
+    split_compare_bias,
 )
 from .texture_lod_clamp import join_call_text, split_call_text
 
@@ -45,14 +45,6 @@ HLSL_GATHER_COMPARE_METHODS = {
 
 for _feature in (COMPARE_BIAS, GATHER_COMPARE_COMPONENT):
     register_texture_operand_target(_feature, *HLSL_TEXTURE_OPERAND_TARGETS)
-
-
-def split_compare_bias(operation, extra_args):
-    """``(operands, bias)`` for a compare form's operands after its coordinate; ``bias`` is ``None`` without one."""
-    count = COMPARE_BIAS_FORMS.get(operation)
-    if count is None or len(extra_args) != count + 1:
-        return list(extra_args), None
-    return list(extra_args[:-1]), extra_args[-1]
 
 
 def _component_value(argument):

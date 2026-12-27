@@ -5,9 +5,8 @@ for SPIR-V as the GLSL.std.450 instruction of the same name, which takes 16- and
 (GLSL.std.450 specification, section 2: "Result Type must be a scalar or vector of floating-point type ... 16 or 32
 bits"). spirv-val rejects the module ("GLSL.std.450 Acos: expected Result Type to be a 16 or 32-bit scalar or vector
 float type"), so Slang source that calls one of :data:`SLANG_BINARY32_ONLY_FUNCTIONS` on a ``double`` operand does not
-compile for Slang's SPIR-V target. :mod:`crosstl.translator.semantics.libm_binary64` rewrites most of these calls
-into its binary64 helpers. The calls that it has no helper for, such as ``cbrt``, ``erf`` and ``log10``, reach the
-generator and are refused.
+compile for Slang's SPIR-V target. :mod:`crosstl.translator.semantics.libm_binary64` rewrites these calls into its
+binary64 helpers. A program given to the generator without that pass keeps them and is refused.
 
 The list is what slangc 2026.20 rejects with ``SLANG_RUN_SPIRV_VALIDATION=1`` for a ``double`` operand. ``exp2`` is
 not in it: slangc converts the operand to ``float`` and back, which compiles.

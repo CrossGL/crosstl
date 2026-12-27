@@ -1,0 +1,1 @@
+Rust iterators with closures become loops: `map`, `filter`, `filter_map` and `take_while` before `sum`, `product`, `fold`, `count`, `min`, `max`, `reduce`, `any`, `all`, `find`, `position` and `for_each`, over arrays, slices and ranges. `array.map`, `array::from_fn`, `contains` on ranges and arrays, and slices such as `v[1..3].iter()` work too.

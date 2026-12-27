@@ -6,12 +6,16 @@ component by its own lane (HLSL "Ternary Operator"). HLSL's ``select`` means the
 condition last, as MSL and WGSL do.
 
 - GLSL's ``?:`` takes a scalar ``bool`` only (GLSL 4.60 section 5.9), so the operator becomes ``select``.
+- HLSL 2021, DXC's default, takes a scalar condition only as well, so ``?:`` on a vector becomes ``select`` there.
 - Apple's compiler accepts a vector condition only with values whose components have the size of the condition's:
   ``bool3 ? bool3 : bool3``. With other values the operator becomes ``select``.
 - MSL and WGSL ``select`` and SPIR-V's ``OpSelect`` need two values of one vector type, so
   :func:`lower_vector_selections` writes the repetition and the conversion out: ``select(vec3(0), colour, mask)``.
 
-HLSL and Slang do both themselves. A value whose type cannot be inferred stays as it is.
+A scalar condition with one vector value and one number, ``on ? colour : 0.0``, takes the number in every lane too, which
+GLSL, WGSL and SPIR-V want written out.
+
+Slang does both itself, and so does HLSL's own ``select``. A value whose type cannot be inferred stays as it is.
 """
 
 from __future__ import annotations
@@ -24,9 +28,14 @@ from .scoped_walk import ScopedWalker
 
 __all__ = ["lower_vector_selections"]
 
-_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "directx", "hlsl", "slang"})
+_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "slang"})
+# These convert both values to their common type; the others give a number the type of the vector.
+_PROMOTING_SOURCES = frozenset({"directx", "hlsl", "slang"})
+_HLSL_TARGETS = frozenset({"directx", "hlsl"})
 # Targets without a component-wise ``?:``.
-_SCALAR_CONDITION_TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl"})
+_SCALAR_CONDITION_TARGETS = frozenset(
+    {"opengl", "glsl", "webgl", "gles", "essl", *_HLSL_TARGETS}
+)
 _CONSTRUCTORS = {
     ("b", 1): ("bool", "bvec"),
     ("i", 32): ("int", "ivec"),
@@ -37,16 +46,17 @@ _CONSTRUCTORS = {
 }
 
 
-def lower_vector_selections(program, target) -> None:
+def lower_vector_selections(program, target, source=None) -> None:
     """Write the component-wise selections of ``program`` with operands that ``target`` accepts."""
     target = str(target or "").lower()
     if target not in _KEEPING_TARGETS and isinstance(program, A.ShaderNode):
-        _VectorSelections(program, target).run_program()
+        _VectorSelections(program, target, source).run_program()
 
 
 class _VectorSelections(ScopedWalker):
-    def __init__(self, program, target):
+    def __init__(self, program, target, source=None):
         super().__init__(program)
+        self.promotes = str(source or "").lower() in _PROMOTING_SOURCES
         self.target = target
         self.scalar_condition = target in _SCALAR_CONDITION_TARGETS
         # The Rust generator writes ``?:`` lane by lane and converts each value there.
@@ -73,6 +83,7 @@ class _VectorSelections(ScopedWalker):
         if isinstance(node, A.TernaryOpNode):
             condition = self._mask(node.condition)
             if condition is None:
+                self._repeat_scalar_value(node)
                 return None
             lanes = condition[1]
             values = node.true_expr, node.false_expr
@@ -85,6 +96,7 @@ class _VectorSelections(ScopedWalker):
             node.condition, (node.true_expr, node.false_expr) = condition[0], values
         elif (
             isinstance(node, A.FunctionCallNode)
+            and self.target not in _HLSL_TARGETS
             and call_name(node) == "select"
             and "select" not in self.scope.functions
             and len(node.arguments or []) == 3
@@ -97,6 +109,26 @@ class _VectorSelections(ScopedWalker):
                     condition[0],
                 ]
         return None
+
+    def _repeat_scalar_value(self, node):
+        """Give both values of a selection by one ``bool`` the lanes of the vector among them."""
+        values = node.true_expr, node.false_expr
+        types = [self.scope.infer(value) for value in values]
+        if None in types or 1 not in (types[0].lanes, types[1].lanes):
+            return
+        number, vector = sorted(types, key=lambda value: value.lanes)
+        if vector.lanes == 1:
+            return
+        if not self.promotes and vector.scalar != number.scalar:
+            # Metal and OpenCL C convert the number to the component type of the vector.
+            names = _CONSTRUCTORS.get((vector.kind, vector.bits))
+            if names is not None:
+                node.true_expr, node.false_expr = (
+                    _converted(value, given, vector.scalar, names, vector.lanes)
+                    for value, given in zip(values, types)
+                )
+            return
+        node.true_expr, node.false_expr = self._values(*values, vector.lanes)
 
     def _are_masks(self, values):
         types = [self.scope.infer(value) for value in values]

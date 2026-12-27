@@ -32,7 +32,8 @@ _VECTOR_KINDS = {"vec": "float", "dvec": "float", "ivec": "signed", "uvec": "uns
 _COMPONENTS = "xyzw"
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _GLAM_CONSTRUCTOR = re.compile(
-    r"^(?:(?:spirv_std::)?glam::)?(?:(?:[DIU]|I64|U64)?Vec[234]A?::(?:new|splat)|D?Quat::from_(?:vec4|xyzw))$"
+    r"^(?:(?:spirv_std::)?glam::)?(?:(?:[DIU]|I64|U64)?Vec[234]A?::(?:new|splat)"
+    r"|(?:[diu]|i64|u64)?vec[234]a?|D?Quat::from_(?:vec4|xyzw))$"
 )
 
 

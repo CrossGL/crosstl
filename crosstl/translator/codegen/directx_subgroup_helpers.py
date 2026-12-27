@@ -19,6 +19,10 @@ from .cooperative_matrix_diagonal import (
     generate_hlsl_cooperative_matrix_diagonal_helpers,
 )
 from .directx_values import DirectXContextualConversionError
+from .hlsl_borrowed_subgroup_tables import (
+    borrowing_helper,
+    render_borrowing_helpers,
+)
 from .pointer_reinterpret import scalar_storage_layout
 from .software_quad_reductions import (
     SOFTWARE_QUAD_REDUCTIONS,
@@ -596,6 +600,7 @@ class DirectXSubgroupHelperMixin:
             names[key] = name
             used_names.add(name)
         self.hlsl_physical_subgroup_id_helper_names = names
+        self.hlsl_borrowed_subgroup_tables = {}
 
     def hlsl_physical_subgroup_id_helper_name(self):
         helper_name = self.hlsl_physical_subgroup_id_helper_names.get("helper")
@@ -604,9 +609,18 @@ class DirectXSubgroupHelperMixin:
         self.prepare_hlsl_physical_subgroup_id_helper_names(())
         return self.hlsl_physical_subgroup_id_helper_names["helper"]
 
+    def hlsl_entry_subgroup_id_helper(self, function):
+        """The helper that numbers the waves of the entry point ``function``."""
+        borrowing = borrowing_helper(self, function)
+        if borrowing is not None:
+            return borrowing
+        self.required_hlsl_physical_subgroup_id_helper = True
+        return self.hlsl_physical_subgroup_id_helper_name()
+
     def generate_hlsl_physical_subgroup_id_helper(self):
+        borrowing = render_borrowing_helpers(self)
         if not self.required_hlsl_physical_subgroup_id_helper:
-            return ""
+            return borrowing
         leaders = self.hlsl_physical_subgroup_id_helper_names["leaders"]
         helper_name = self.hlsl_physical_subgroup_id_helper_name()
         # Source languages number subgroups by thread position: subgroup 0
@@ -614,7 +628,7 @@ class DirectXSubgroupHelperMixin:
         # the bit of the smallest SV_GroupIndex it holds, and its ID is the
         # number of waves whose smallest index is smaller. One bit per
         # invocation covers D3D12's 1024-invocation limit in 32 words.
-        return f"""groupshared uint {leaders}[32];
+        return f"""{borrowing}groupshared uint {leaders}[32];
 uint {helper_name}(uint groupIndex) {{
     if (groupIndex < 32u) {{
         {leaders}[groupIndex] = 0u;

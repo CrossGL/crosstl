@@ -36,6 +36,8 @@ from .structured_layouts import (
     MOJO_TARGETS,
     RUST_TARGETS,
     StructuredLayoutUnsupportedError,
+    element_stride,
+    exceeds_direct3d_element,
     holds_boolean,
     layouts_agree,
 )
@@ -47,6 +49,7 @@ _TARGET_RULES = {
     "metal": "metal",
     **{target: "hlsl" for target in sorted(HLSL_TARGETS)},
     **{target: "mojo" for target in sorted(MOJO_TARGETS)},
+    "opencl": "opencl",
     **{target: "rust" for target in sorted(RUST_TARGETS)},
 }
 TARGETS = frozenset(_TARGET_RULES)
@@ -124,10 +127,12 @@ def mark_default_buffer_layouts(program, target) -> int:
             continue
         context = f"buffer {getattr(declaration, 'name', '')}"
         try:
-            if holds_boolean(program, element, context, cache) or layouts_agree(
-                program, element, "std430", rules, context, cache
-            ):
+            if holds_boolean(program, element, context, cache):
                 continue
+            if layouts_agree(program, element, "std430", rules, context, cache):
+                stride = element_stride(program, element, "std430", context, cache)
+                if rules != "hlsl" or not exceeds_direct3d_element(stride):
+                    continue
         except StructuredLayoutUnsupportedError:
             continue
         declaration.attributes = list(

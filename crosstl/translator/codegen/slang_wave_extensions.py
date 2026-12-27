@@ -30,14 +30,20 @@ from __future__ import annotations
 
 import re
 
+from ..ast import BinaryOpNode, UnaryOpNode, WaveOpNode
 from ..wave_operations import cluster_size_value
 from .array_utils import evaluate_literal_int_expression
+from .ast_walk import walk_ast_values
 
 __all__ = [
     "SLANG_EXTENDED_WAVE_OPERATIONS",
+    "WAVE_INTEGER_TYPE",
+    "WAVE_VALUE_TYPE",
     "generate_slang_extended_wave_operation",
+    "mark_whole_value_votes",
 ]
 
+_WHOLE_VALUE = "cgl_slang_whole_value"
 # CrossGL operation -> (Slang function, operand count, result): "bool", "uint" or "value" (the operand's type).
 _DIRECT = {
     "QuadAll": ("QuadAll", 1, "bool"),
@@ -83,11 +89,11 @@ _BITWISE = frozenset(
 )
 _QUAD_VOTES = frozenset({"QuadAll", "QuadAny"})
 _PREDICATES = _QUAD_VOTES | {"WaveActiveCountBits", "WavePrefixCountBits"}
-_NUMERIC = re.compile(
+WAVE_VALUE_TYPE = re.compile(
     r"(?:bool|int|uint|float|double|half|int8_t|uint8_t|int16_t|uint16_t|int64_t|uint64_t)[234]?"
     r"|vector<\s*\w+\s*,\s*[234]\s*>"
 )
-_INTEGER = re.compile(
+WAVE_INTEGER_TYPE = re.compile(
     r"(?:int|uint|int8_t|uint8_t|int16_t|uint16_t|int64_t|uint64_t)[234]?"
     r"|vector<\s*u?int(?:8|16|64)_t\s*,\s*[234]\s*>"
 )
@@ -109,7 +115,7 @@ def _bitwise_operand(codegen, operation, value_type, rendered):
     if boolean:
         width = boolean.group(1)
         return f"uint{width}({rendered})", f"({{call}} != uint{width}(0))", None
-    if not _INTEGER.fullmatch(value_type):
+    if not WAVE_INTEGER_TYPE.fullmatch(value_type):
         return (
             None,
             None,
@@ -204,6 +210,34 @@ def _multi_prefix_count_bits(codegen, arguments):
     return f"{conversion}({call})"
 
 
+def mark_whole_value_votes(program):
+    """Mark each ``WaveActiveAllEqual`` that a condition or a logical operator reads as one ``bool``.
+
+    GLSL and SPIR-V compare the whole vector, as Slang does; HLSL compares each component.
+    """
+    for node in walk_ast_values(program):
+        readers = [getattr(node, "condition", None)]
+        if isinstance(node, BinaryOpNode) and node.operator in ("&&", "||"):
+            readers = [node.left, node.right]
+        elif isinstance(node, UnaryOpNode) and node.operator == "!":
+            readers = [node.operand]
+        for reader in readers:
+            if isinstance(reader, WaveOpNode):
+                reader.annotations[_WHOLE_VALUE] = True
+
+
+def _all_equal_helper(codegen, value_type):
+    name = codegen.helper_function_name(f"cgl_WaveActiveAllEqual_{value_type}")
+    lanes = ", ".join(
+        f"WaveActiveAllEqual(value.{lane})" for lane in "xyzw"[: int(value_type[-1])]
+    )
+    codegen.register_helper_function(
+        name,
+        f"bool{value_type[-1]} {name}({value_type} value) {{\n    return bool{value_type[-1]}({lanes});\n}}\n",
+    )
+    return name
+
+
 def generate_slang_extended_wave_operation(codegen, node):
     """Slang source of a CrossGL wave operation of :data:`SLANG_EXTENDED_WAVE_OPERATIONS`, or ``None``."""
     operation = node.operation
@@ -225,7 +259,7 @@ def generate_slang_extended_wave_operation(codegen, node):
             return _refuse(
                 codegen, operation, f"predicate must be scalar bool, got {value_type}"
             )
-    elif not _NUMERIC.fullmatch(value_type):
+    elif not WAVE_VALUE_TYPE.fullmatch(value_type):
         return _refuse(
             codegen, operation, f"value must be a scalar or vector, got {value_type}"
         )
@@ -266,6 +300,15 @@ def generate_slang_extended_wave_operation(codegen, node):
             operands.append(f"{size}u")
         call = result_form.format(call=f"{function}({', '.join(operands)})")
         result_type = value_type if result == "value" else result
+        if (
+            operation == "WaveActiveAllEqual"
+            and value_type[-1:] in "234"
+            and codegen.slang_wave_expected_target_type() != "bool"
+            and not node.annotations.get(_WHOLE_VALUE)
+        ):
+            # HLSL compares each component. Slang's function compares the whole vector, as GLSL's and SPIR-V's do.
+            result_type = f"bool{value_type[-1]}"
+            call = f"{_all_equal_helper(codegen, value_type)}({rendered})"
     conversion = codegen.slang_wave_result_conversion(result_type)
     if conversion is None:
         reason = codegen.slang_wave_target_type_rejection_reason(result_type)

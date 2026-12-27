@@ -229,8 +229,8 @@ def test_alias_constructor_is_the_aliased_type(tmp_path):
 def test_slice_len_is_the_buffer_length(tmp_path):
     source = kernel("", "    outp[i] = outp.len() as f32;")
     crossgl, rust = round_trip(source, tmp_path)
-    assert "outp[i] = float(outp.length());" in crossgl
-    assert "(outp.len() as i32)" in rust
+    assert "outp[i] = float(int(buffer_dimensions(outp)));" in crossgl
+    assert "outp.len() as " in rust
 
 
 def test_integer_literals_keep_their_unsigned_type(tmp_path):

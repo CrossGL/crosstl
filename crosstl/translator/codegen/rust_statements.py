@@ -288,7 +288,10 @@ class RustStatementMixin:
         scalar_initializer = self.rust_scalar_default_literal(rust_type)
         if scalar_initializer is not None:
             return scalar_initializer
-        if self.is_rust_shader_pod_value_type(rust_type):
+        if (
+            self.is_rust_shader_pod_value_type(rust_type)
+            or rust_type in self.enum_nodes_by_name
+        ):
             return "Default::default()"
         return None
 

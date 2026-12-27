@@ -18,9 +18,6 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
-from crosstl.translator.codegen.resource_array_bounds import (
-    ResourceArrayIndexUnboundedError,
-)
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 
@@ -153,10 +150,11 @@ def test_unbounded_dynamic_indexes_take_every_opengl_texture_unit(tmp_path, body
     )
 
 
-def test_unbounded_dynamic_buffer_indexes_are_refused(tmp_path):
+def test_an_unbounded_dynamic_index_leaves_the_number_of_buffers_to_the_host(tmp_path):
     body = "acc.x = blocks[material][i];"
-    with pytest.raises(ResourceArrayIndexUnboundedError, match="blocks"):
-        translate(tmp_path, compute(body), "opengl")
+    code = translate(tmp_path, compute(body), "opengl")
+    assert "blocks[CROSSGL_BUFFERS_BLOCKS];" in code
+    assert "#error" in code
 
 
 @pytest.mark.parametrize("body", UNBOUNDED)

@@ -1,0 +1,3 @@
+- A Metal buffer argument with `[[function_constant(flag)]]` and no `[[buffer(n)]]` takes the next free index, like an argument without attributes. WGSL and GLSL output named a value that nothing declared.
+- `device const bfloat&` arguments are read from their buffer in WGSL, Slang and SPIR-V. WGSL and SPIR-V output declared them as stage inputs that a compute shader cannot have.
+- A pointer passed to a `void*` parameter converts to it, as in C, where the program also casts that memory to other types. GLSL, HLSL, SPIR-V, WGSL and Slang refused such calls.

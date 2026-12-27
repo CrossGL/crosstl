@@ -145,7 +145,6 @@ def test_record_round_trips_to_hlsl_with_a_local_root_signature(tmp_path):
         ("float a; float3 b; float3 c[2];", "sbt.b + sbt.c[1]", "match neither"),
         ("float4x4 m;", "sbt.m[0].xyz", "float4x4"),
         ("float16_t h;", "float3(sbt.h, 0, 0)", "float16_t"),
-        ("min16float h;", "float3(sbt.h, 0, 0)", "min16float"),
     ],
 )
 def test_record_without_a_crossgl_layout_is_refused(tmp_path, members, use, reason):
@@ -155,6 +154,11 @@ def test_record_without_a_crossgl_layout_is_refused(tmp_path, members, use, reas
         error.value.project_diagnostic_code
         == "project.translate.hlsl-shader-record-unsupported"
     )
+
+
+def test_minimum_precision_members_take_32_bits(tmp_path):
+    source = _miss(tmp_path, "min16float h; float2 b;", "float3(sbt.h, sbt.b)")
+    assert re.search(r"float h;\s+vec2 b;", _translate(source, "cgl"))
 
 
 def test_cbuffer_record_is_refused(tmp_path):

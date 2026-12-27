@@ -194,7 +194,7 @@ def test_projective_coordinates_keep_q_after_the_consumed_components(tmp_path):
 def test_integral_float_constants_import_as_float_literals(tmp_path):
     crossgl = _translate(tmp_path, "cgl")
 
-    assert "float3(uv[0], uv[1], 0.5)[2], 0.0)" in crossgl
+    assert "float3(uv[0], uv[1], 0.5).xy, 0.5, 0.0)" in crossgl
     assert "float4(uv[0], uv[1], 1.0, 0.5)" in crossgl
 
 

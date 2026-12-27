@@ -57,6 +57,10 @@ def text_line_origins(output: List[str]) -> List[Optional[Tuple]]:
     return expanded
 
 
+# An identifier that a parenthesis follows, the only form in which a function-like macro is invoked.
+_CALLED_NAME = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+
 @dataclass
 class Macro:
     """Object-like or function-like HLSL preprocessor macro."""
@@ -430,14 +434,13 @@ class HLSLPreprocessor:
         return line, consumed
 
     def _function_macro_call_balance(self, text: str) -> int:
-        for name, macro in self.macros.items():
-            if not macro.is_function_like():
+        for match in _CALLED_NAME.finditer(text):
+            macro = self.macros.get(match.group(1))
+            if macro is None or not macro.is_function_like():
                 continue
-            pattern = rf"\b{re.escape(name)}\s*\("
-            for match in re.finditer(pattern, text):
-                balance = self._paren_balance(text[match.start() :])
-                if balance > 0:
-                    return balance
+            balance = self._paren_balance(text[match.start() :])
+            if balance > 0:
+                return balance
         return 0
 
     def _parse_directive(self, line: str) -> Tuple[str, str]:

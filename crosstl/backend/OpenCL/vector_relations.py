@@ -93,6 +93,8 @@ class OpenCLVectorRelationMixin:
     def opencl_shape(self, node):
         """``(CrossGL scalar, lanes)`` of a scalar or short vector expression, or ``None`` when it is not known."""
         if isinstance(node, str) and self.expression_declared_type(node) is None:
+            if self.is_enumeration_constant(node):
+                return "i32", 1
             return _literal_shape(node.strip())
         relation = self.opencl_relation_shape(node)
         if relation is not None:
@@ -279,6 +281,12 @@ class OpenCLVectorRelationMixin:
             if shape is not None and name in {"any", "all"} and len(args) == 1:
                 lanes = self.opencl_true_lanes(args[0], "<")
                 return f"{name}({lanes})" if shape[1] > 1 else f"i32{lanes}"
+            if shape is None and name == "select":
+                # ``select`` of single values has a single condition, such as the ``int`` of ``isgreater(a, b)``.
+                shape = next(
+                    (s for s in map(self.opencl_shape, args[:2]) if s and s[1] == 1),
+                    None,
+                )
             if shape is not None and name == "select" and len(args) == 3:
                 if shape[1] > 1:
                     return self.opencl_selection(*args)

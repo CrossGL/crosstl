@@ -36,6 +36,15 @@ from .RustAst import (
 from .value_types import walk_nodes
 
 
+def name_self_constructors(value, type_name) -> None:
+    """Name the tuple structure that ``Self(1.0)`` makes in an ``impl`` of the type ``type_name``."""
+    if not type_name:
+        return
+    for node, _inside_loop in walk_nodes(value):
+        if isinstance(node, FunctionCallNode) and node.name == "Self":
+            node.name = str(type_name).split("<", 1)[0]
+
+
 class RustDeclarationMixin:
     """Item, function-body, binding and assignment members of ``RustToCrossGLConverter``."""
 
@@ -64,6 +73,9 @@ class RustDeclarationMixin:
                     self.associated_consts[f"{type_name}::{const_name}"] = (
                         generated_name
                     )
+                    self.associated_const_types[f"{type_name}::{const_name}"] = (
+                        self.normalize_receiver_type(const.vtype, struct_name)
+                    )
 
     def format_associated_const_identifier(self, type_name, const_name):
         prefix = self.impl_function_prefix(type_name)
@@ -75,10 +87,21 @@ class RustDeclarationMixin:
 
         indent_str = "    " * indent
         declarator = self.format_typed_declarator(
-            const.vtype,
+            self.normalize_receiver_type(const.vtype, type_name),
             self.format_associated_const_identifier(type_name, const.name),
         )
-        value = self.generate_expression(const.value)
+        previous_impl_type = self.current_impl_type
+        self.current_impl_type = type_name
+        name_self_constructors(const.value, type_name)
+        try:
+            self.expect_type(
+                const.value, self.normalize_receiver_type(const.vtype, type_name)
+            )
+            for node, _inside_loop in walk_nodes(const.value):
+                self.expect_node_types(node, None)
+            value = self.generate_expression(const.value)
+        finally:
+            self.current_impl_type = previous_impl_type
         return f"{indent_str}const {declarator} = {value};\n"
 
     def register_use_alias(self, use_stmt):
@@ -88,6 +111,7 @@ class RustDeclarationMixin:
             self.register_grouped_use_aliases(path, items)
             return
 
+        self.register_imported_constants(path)
         alias = getattr(use_stmt, "alias", None)
         if not alias or not path or "*" in path or "{" in path:
             return
@@ -105,6 +129,7 @@ class RustDeclarationMixin:
         for item in items:
             alias = item.get("alias")
             item_path = item.get("path")
+            self.register_imported_constants(f"{base_path}::{item_path}")
             if not alias or not item_path or "*" in item_path or "{" in item_path:
                 continue
 
@@ -161,6 +186,7 @@ class RustDeclarationMixin:
         self.current_closure_helpers = []
         self.current_function_return_type = func.return_type
         self.current_impl_type = struct_name
+        name_self_constructors(func.body, struct_name)
         self.push_value_type_scope(param_types)
         self.push_local_callable_scope()
         self.push_name_alias_scope(name_aliases)
@@ -481,6 +507,8 @@ class RustDeclarationMixin:
                         f"{indent_str}{barrier}();\n"
                         for barrier in self.barrier_sequence(stmt)
                     )
+                elif self.byte_slice(stmt) is not None:
+                    continue  # a byte buffer nothing uses
                 elif isinstance(stmt, FunctionCallNode):
                     code += self.generate_expression_result(
                         stmt,
@@ -581,6 +609,8 @@ class RustDeclarationMixin:
         if macro_pattern is not None:
             return macro_pattern
 
+        if self.bind_byte_slice(stmt):
+            return ""
         if self.is_mutable_reference_let(stmt):
             return self.generate_mutable_reference_let(stmt, indent)
 
@@ -633,6 +663,8 @@ class RustDeclarationMixin:
                 indent,
                 loop_contexts,
             )
+            # ``let l = l / d;`` reads the local that it hides.
+            inferred_type = None if stmt.vtype else self.infer_value_type(stmt.value)
             target_name = self.declare_local_alias(stmt.name)
             let_keyword = "let mut" if stmt.is_mutable else "let"
             if stmt.vtype:
@@ -640,7 +672,6 @@ class RustDeclarationMixin:
                 type_str = self.format_typed_declarator(stmt.vtype, target_name)
                 return prelude + f"{indent_str}{type_str} = {value_str};\n"
 
-            inferred_type = self.infer_value_type(stmt.value)
             if inferred_type:
                 self.add_value_type(target_name, inferred_type)
                 inferred_declarator = self.inferred_array_declarator(
@@ -672,6 +703,7 @@ class RustDeclarationMixin:
 
         if stmt.value:
             value_str = self.generate_reparseable_expression(stmt.value)
+            inferred_type = None if stmt.vtype else self.infer_value_type(stmt.value)
             target_name = self.declare_local_alias(stmt.name)
             let_keyword = "let mut" if stmt.is_mutable else "let"
             if isinstance(stmt.value, ClosureNode):
@@ -680,7 +712,6 @@ class RustDeclarationMixin:
                 self.add_value_type(target_name, stmt.vtype)
                 type_str = self.format_typed_declarator(stmt.vtype, target_name)
                 return f"{indent_str}{type_str} = {value_str};\n"
-            inferred_type = self.infer_value_type(stmt.value)
             if inferred_type:
                 self.add_value_type(target_name, inferred_type)
                 inferred_declarator = self.inferred_array_declarator(
@@ -791,7 +822,15 @@ class RustDeclarationMixin:
                 stmt.else_body, indent + 1, loop_contexts
             )
             code += f"{indent_str}}}\n"
-        return code + self.generate_match_pattern_bindings(subject, stmt.name, indent)
+        return code + self.generate_let_pattern_bindings(subject, stmt.name, indent)
+
+    def generate_let_pattern_bindings(self, subject, pattern, indent):
+        """The bindings of a ``let``, which may hide locals of the same block that have their names."""
+        self.binding_declares_local = True
+        try:
+            return self.generate_match_pattern_bindings(subject, pattern, indent)
+        finally:
+            self.binding_declares_local = False
 
     def binds_alternatives(self, pattern):
         """Whether ``pattern`` has an or-pattern that binds names, which each alternative reads from its own place."""
@@ -930,9 +969,7 @@ class RustDeclarationMixin:
             loop_contexts,
         )
         if not self.binds_alternatives(stmt.name):
-            return code + self.generate_match_pattern_bindings(
-                subject, stmt.name, indent
-            )
+            return code + self.generate_let_pattern_bindings(subject, stmt.name, indent)
         binding_names = self.collect_pattern_binding_names(stmt.name)
         match_code = self.generate_nested_pattern_match(
             subject,
@@ -1105,7 +1142,10 @@ class RustDeclarationMixin:
             )
             + BLOCK_EXPRESSION_NODE_TYPES,
         ) or self.expression_contains_try(value):
-            code = f"{indent_str}auto {name};\n"
+            result_type = self.infer_value_type(value)
+            if result_type is not None:
+                self.add_value_type(name, result_type)
+            code = f"{indent_str}{self.result_declarator(result_type, name)};\n"
             code += self.generate_expression_result(
                 value,
                 indent,

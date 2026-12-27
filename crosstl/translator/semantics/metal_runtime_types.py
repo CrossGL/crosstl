@@ -12,7 +12,8 @@ argument buffers that the host binds, with the commands recorded on the host. Th
 12 and Vulkan expose no coordinate mapping. The type names are CrossGL built-ins so that the Metal generator can emit
 them, but the other generators would copy them verbatim. :func:`refuse_metal_runtime_types` raises
 :class:`MetalRuntimeTypeUnsupportedError` for a use reachable from a stage entry (directly, or through a structure
-that holds one) for every target other than Metal.
+that holds one) for every target other than Metal. A use behind a function constant is left out of HLSL and GLSL output
+instead (:mod:`.switched_off_constants`).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .declared_types import _dead_functions, _nodes, _short
+from .switched_off_constants import switch_off_unsupported_constants
 
 __all__ = [
     "METAL_RUNTIME_ENUMERATORS",
@@ -119,7 +121,22 @@ def refuse_metal_runtime_types(program, target):
     target = str(target or "").lower()
     if target in _METAL_TARGETS:
         return
-    for name, node in metal_runtime_type_uses(program):
+    uses = metal_runtime_type_uses(program)
+    if uses:
+        _structs, runtime_types, holding = _holding_structs(program)
+        what, _why = METAL_RUNTIME_TYPES[uses[0][0]]
+        switch_off_unsupported_constants(
+            program,
+            target,
+            lambda declared: any(
+                _base_name(node) in runtime_types or _base_name(node) in holding
+                for node in _nodes(declared)
+                if isinstance(node, (A.NamedType, A.PrimitiveType))
+            ),
+            f"it switches on {what}, which this target lacks",
+        )
+        uses = metal_runtime_type_uses(program)
+    for name, node in uses:
         raise MetalRuntimeTypeUnsupportedError(
             target, name, source_location=getattr(node, "source_location", None)
         )

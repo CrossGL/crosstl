@@ -1,5 +1,7 @@
 """Wave, warp, bit-cast, constructor and half-vector tables of the CUDA generator."""
 
+from .warp_wave_helpers import WAVE_SCANS
+
 CUDA_WAVE_OP_ARITIES = {
     "WaveGetLaneCount": 0,
     "WaveGetLaneIndex": 0,
@@ -21,6 +23,7 @@ CUDA_WAVE_OP_ARITIES = {
     "WavePrefixSum": 1,
     "WavePrefixProduct": 1,
     "WavePrefixCountBits": 1,
+    **dict.fromkeys(WAVE_SCANS, 1),
     "QuadReadAcrossX": 1,
     "QuadReadAcrossY": 1,
     "QuadReadAcrossDiagonal": 1,

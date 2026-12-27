@@ -46,12 +46,18 @@ def _metal(tmp_path, body):
         "dvec2 h = dvec2(double(fin[i]), 1.0); outp[i] = float(h.x);",
         "outp[i] = float(fma(dvec2(fin[i]), dvec2(2.0), dvec2(1.0)).y);",
         "dmat2 m = dmat2(1.0); outp[i] = float(m[0][0]);",
-        "outp[i] = float(double(fin[i]));",
+        "outp[i] = float(double(fin[i]) * 0.1);",
     ),
 )
 def test_double_values_are_refused(tmp_path, body):
     with pytest.raises(MetalLoweringRefused, match="double-precision value"):
         _metal(tmp_path, body)
+
+
+def test_a_double_equal_to_a_float_is_the_float(tmp_path):
+    code = _metal(tmp_path, "outp[i] = float(double(fin[i]));")
+    assert "double" not in code
+    assert "float(fin[" in code.replace(" ", "")
 
 
 def test_float_programs_are_unaffected(tmp_path):

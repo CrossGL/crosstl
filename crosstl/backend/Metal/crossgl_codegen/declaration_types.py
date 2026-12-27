@@ -8,6 +8,7 @@ from ..dependent_builtins import (
     unbound_template_type_names,
 )
 from ..generic_call_return_types import deduced_call_return_type
+from ..initialized_array_extents import array_type_with_initialized_extent
 from ..MetalAst import (
     ArrayAccessNode,
     FunctionCallNode,
@@ -103,6 +104,20 @@ class MetalDeclarationTypeMixin:
     def metal_auto_pointer_depth(metal_type):
         text = str(metal_type or "").strip()
         return text.count("*") if re.fullmatch(r"auto(?:\s*\*)+", text) else 0
+
+    def deduce_auto_reference(self, declaration, initializer):
+        """Write ``constant auto& sizes = params.sizes;`` with the type of the object it refers to.
+
+        A reference has the type of its initializer ([dcl.type.auto.deduct]). One whose type is not known, or is an
+        array with C declarators, stays as written.
+        """
+        if not re.fullmatch(r"auto\s*&", str(declaration.vtype or "").strip()):
+            return
+        inferred = self.metal_source_overload_value_type(
+            self.expression_metal_type(initializer)
+        )
+        if inferred and not re.search(r"\bauto\b|[*&\[]", str(inferred)):
+            declaration.vtype = f"{inferred}&"
 
     def validate_auto_pointer_initializer(self, declaration, inferred_type):
         depth = self.metal_auto_pointer_depth(declaration.vtype)
@@ -246,7 +261,7 @@ class MetalDeclarationTypeMixin:
         # An expression that names a reference has the type of the object ([expr.type]).
         reference = self.is_metal_auto_reference_type(declared_type)
         if not reference and not self.is_metal_auto_declaration_type(declared_type):
-            return declared_type
+            return array_type_with_initialized_extent(self, declared_type, initializer)
         if initializer is None:
             self.validate_auto_pointer_initializer(declaration, None)
             return declared_type
@@ -409,6 +424,11 @@ class MetalDeclarationTypeMixin:
             return ""
         return _unqualified_value_type(str(metal_type))
 
+    def is_storage_texture_access(self, base_name, access):
+        if access == "access::read" and self.read_textures_are_sampled:
+            return base_name == "texture_buffer"
+        return access in self.storage_texture_accesses
+
     def access_qualified_texture_parts(self, metal_type):
         metal_type = self.resolve_type_alias(metal_type)
         array_type = self.metal_array_type_parts(metal_type)
@@ -417,7 +437,7 @@ class MetalDeclarationTypeMixin:
         if len(generic_args) < 2:
             return None, generic_args
         access = self.normalized_access_qualifier(generic_args[1])
-        if access not in self.storage_texture_accesses:
+        if not self.is_storage_texture_access(base_name, access):
             return None, generic_args
         generic_args = [*generic_args]
         generic_args[1] = access
@@ -513,7 +533,7 @@ class MetalDeclarationTypeMixin:
             return None
 
         access = self.normalized_access_qualifier(generic_args[1])
-        if access not in self.storage_texture_accesses:
+        if not self.is_storage_texture_access(base_name, access):
             return None
 
         image_type = {

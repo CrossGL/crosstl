@@ -1,5 +1,6 @@
 """Buffer attributes, stage entry buffer bindings and structured buffer access."""
 
+from ..aggregate_scalar_conversions import render_aggregate_scalar_conversion
 from ..atomic_result_conversions import (
     convert_atomic_result,
     is_atomic_result_call,
@@ -114,7 +115,8 @@ class MetalStructuredBufferMixin:
             if self.buffer_attribute_binding(param) is not None:
                 continue
             previous_attributes = list(getattr(param, "attributes", []) or [])
-            if previous_attributes:
+            # An argument with only ``[[function_constant(flag)]]`` takes the next index too.
+            if any(item.name != "function_constant" for item in previous_attributes):
                 continue
             while next_binding in used_bindings:
                 next_binding += 1
@@ -126,6 +128,30 @@ class MetalStructuredBufferMixin:
             next_binding += 1
         return snapshots
 
+    def standard_array_of_pointers(self, var):
+        """Whether ``var`` is an ``array<device T*, N>`` or a reference to one, of any number of dimensions."""
+        declared = self.resolve_type_alias(getattr(var, "vtype", None))
+        element = self.reference_element_type(declared) or declared
+        parts = self.metal_array_type_parts(element)
+        while parts is not None:
+            element = self.resolve_type_alias(parts[0])
+            parts = self.metal_array_type_parts(element)
+            if parts is None:
+                return element.rstrip().endswith("*")
+        return False
+
+    def refuse_buffer_pointer_array(self, var):
+        """Raise for ``array<device T*, N> p [[buffer(0)]]``, which Metal has in argument buffers only."""
+        dimensions = list(getattr(var, "array_sizes", None) or [])
+        pointers = str(getattr(var, "vtype", "") or "").rstrip().endswith("*")
+        if self.standard_array_of_pointers(var) or (dimensions and pointers):
+            raise MetalStageEntryArrayResourceError(
+                getattr(var, "name", None),
+                dimensions,
+                "a buffer argument holds one pointer, and only an argument buffer holds an array of them",
+                getattr(var, "source_location", None),
+            )
+
     def structured_buffer_element_source_type(self, var):
         """The Metal element type of a buffer resource declaration that becomes a structured buffer."""
         if not (
@@ -133,6 +159,7 @@ class MetalStructuredBufferMixin:
             or id(var) in self.current_stage_entry_resource_parameter_ids
         ):
             return None
+        self.refuse_buffer_pointer_array(var)
 
         qualifiers = set(self.effective_declaration_qualifiers(var))
         if not qualifiers.intersection({"device", "constant"}):
@@ -222,21 +249,21 @@ class MetalStructuredBufferMixin:
         buffer = self.generate_without_structured_buffer_index_lowering(
             access.array, is_main
         )
-        index = self.generate_expression(access.index, is_main)
+        index = self.generate_index(access.index, is_main)
         return f"{buffer}[{index}]"
 
     def generate_structured_buffer_load(self, access, is_main=False):
         buffer = self.generate_without_structured_buffer_index_lowering(
             access.array, is_main
         )
-        index = self.generate_expression(access.index, is_main)
+        index = self.generate_index(access.index, is_main)
         return f"buffer_load({buffer}, {index})"
 
     def generate_structured_buffer_store(self, access, value, operator, is_main=False):
         buffer = self.generate_without_structured_buffer_index_lowering(
             access.array, is_main
         )
-        index = self.generate_expression(access.index, is_main)
+        index = self.generate_index(access.index, is_main)
         converted = (
             converting_constructor_value(
                 self,
@@ -250,7 +277,9 @@ class MetalStructuredBufferMixin:
         )
         if converted is not None:
             return f"buffer_store({buffer}, {index}, {converted})"
-        rendered_value = self.generate_expression(value, is_main)
+        rendered_value = render_aggregate_scalar_conversion(
+            self, self.expression_metal_type(access), value, operator, is_main
+        ) or self.generate_expression(value, is_main)
         if operator == "=" and is_atomic_result_call(self, value):
             rendered_value = convert_atomic_result(
                 self, value, rendered_value, self.expression_metal_type(access)

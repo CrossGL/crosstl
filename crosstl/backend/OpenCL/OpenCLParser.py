@@ -171,6 +171,10 @@ class OpenCLParser(HipParser):
         "image2d_array_t",
         "image2d_depth_t",
         "image2d_array_depth_t",
+        "image2d_msaa_t",
+        "image2d_array_msaa_t",
+        "image2d_msaa_depth_t",
+        "image2d_array_msaa_depth_t",
         "image3d_t",
     }
     OPENCL_VECTOR_CONSTRUCTOR_QUALIFIERS = {

@@ -3,14 +3,13 @@
 from dataclasses import dataclass
 from typing import Tuple
 
+from crosstl.translator.argument_block_layouts import take_argument_marks
 from crosstl.translator.ast import (
     ArrayAccessNode,
     ArrayType,
-    AssignmentNode,
     AttributeNode,
     BinaryOpNode,
     BlockNode,
-    ExpressionStatementNode,
     ForNode,
     FunctionCallNode,
     FunctionNode,
@@ -32,6 +31,9 @@ from crosstl.translator.ast import (
 )
 from crosstl.translator.host_workgroup_size import function_entry_execution_config
 from crosstl.translator.renames import renamed
+from crosstl.translator.semantics.written_stage_inputs import (
+    copy_written_kernel_arguments,
+)
 from crosstl.translator.validation import IMAGE_FORMAT_METADATA_NAMES
 
 OPENCL_TARGET_UNSUPPORTED_CODE = "opencl.target.unsupported"
@@ -244,7 +246,14 @@ def _opencl_target_contracts(cgl_ast):
             )
         )
 
-    for builtin_name in sorted(called_names.intersection(_EVENT_LOCAL_MEMORY_BUILTINS)):
+    # Before OpenCL C 2.0 these names are not reserved, so a call to a helper the
+    # program defines under one of them is an ordinary call.
+    defined_names = {
+        function.name for function in functions if _function_statements(function)
+    }
+    for builtin_name in sorted(
+        called_names.intersection(_EVENT_LOCAL_MEMORY_BUILTINS) - defined_names
+    ):
         contracts.append(
             OpenCLTargetUnsupportedContract(
                 code=OPENCL_TARGET_BUILTIN_CODE,
@@ -263,11 +272,6 @@ def _opencl_target_contracts(cgl_ast):
             )
         )
 
-    # Before OpenCL C 2.0 these names are not reserved, so a call to a helper the
-    # program defines under one of them is an ordinary call.
-    defined_names = {
-        function.name for function in functions if _function_statements(function)
-    }
     for builtin_name in sorted(
         called_names.intersection(_DEVICE_ENQUEUE_EVENT_BUILTINS) - defined_names
     ):
@@ -523,6 +527,25 @@ def _placed_as_in_std140(value_type):
     return str(getattr(value_type, "name", "")) in _SCALAR_TYPE_NAMES
 
 
+def _module_bindings(program, target_backend):
+    """The numbers that the resources declared outside the kernels have.
+
+    DirectX moves the clashing ones by itself, and WGSL output writes a table with a value as a ``const``.
+    """
+    if target_backend == "directx":
+        return set()
+    return {
+        _parameter_binding(declaration)
+        for declarations in (program.global_variables, program.cbuffers)
+        for declaration in declarations or []
+        if declaration.get_annotation(ENTRY_ARGUMENT_ANNOTATION) is None
+        and not (
+            target_backend in ("wgsl", "webgpu")
+            and getattr(declaration, "initial_value", None) is not None
+        )
+    }
+
+
 def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
     members = [
         StructMemberNode(
@@ -531,8 +554,11 @@ def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
         )
         for parameter in scalar_parameters
     ]
-    attributes = [_binding_attribute(binding)]
-    if not all(_placed_as_in_std140(member.member_type) for member in members):
+    marked = take_argument_marks(scalar_parameters, members)
+    attributes = [_binding_attribute(binding), *marked]
+    if not marked and not all(
+        _placed_as_in_std140(member.member_type) for member in members
+    ):
         # Metal's rules place the members of a structure as OpenCL C does.
         attributes.append(AttributeNode("buffer_layout", [IdentifierNode("metal")]))
     cbuffer = StructNode(f"{function_name}_Args", members, attributes=attributes)
@@ -550,6 +576,8 @@ _OPAQUE_RESOURCE_TYPE_PREFIXES = (
     "uimage",
     "sampler",
     "isampler",
+    "itexture",
+    "utexture",
     "usampler",
 )
 
@@ -738,133 +766,6 @@ def _prune_unused_empty_helpers(functions):
     ]
 
 
-def _is_call_statement(statement, builtin_name):
-    if not isinstance(statement, ExpressionStatementNode):
-        return False
-    expression = getattr(statement, "expression", None)
-    return (
-        isinstance(expression, FunctionCallNode)
-        and _function_call_name(expression) == builtin_name
-    )
-
-
-def _identifier(name):
-    return IdentifierNode(str(name))
-
-
-def _local_invocation_index():
-    return _identifier("lid")
-
-
-def _array_access_with_offset(array_expr, index_expr):
-    if (
-        isinstance(array_expr, BinaryOpNode)
-        and array_expr.operator == "+"
-        and isinstance(array_expr.left, IdentifierNode)
-    ):
-        return ArrayAccessNode(
-            array_expr.left,
-            BinaryOpNode(array_expr.right, "+", index_expr),
-        )
-    return ArrayAccessNode(array_expr, index_expr)
-
-
-def _lower_async_work_group_copy(statement):
-    expression = getattr(statement, "expression", None)
-    arguments = getattr(expression, "arguments", getattr(expression, "args", [])) or []
-    if len(arguments) < 3:
-        return statement
-
-    local_index = _local_invocation_index()
-    destination = arguments[0]
-    source = arguments[1]
-    count = arguments[2]
-    assignment = AssignmentNode(
-        ArrayAccessNode(destination, local_index),
-        _array_access_with_offset(source, local_index),
-    )
-    return IfNode(
-        BinaryOpNode(local_index, "<", count),
-        BlockNode([assignment]),
-    )
-
-
-def _event_token_name(argument):
-    name = getattr(argument, "name", None)
-    if name:
-        return name
-    operand = getattr(argument, "operand", None)
-    return getattr(operand, "name", None)
-
-
-def _collect_event_local_memory_tokens(statements):
-    names = set()
-    for statement in statements:
-        for child in statement.walk():
-            if not isinstance(child, FunctionCallNode):
-                continue
-            call_name = _function_call_name(child)
-            arguments = getattr(child, "arguments", getattr(child, "args", [])) or []
-            if call_name == "async_work_group_copy" and len(arguments) >= 4:
-                token_name = _event_token_name(arguments[3])
-                if token_name:
-                    names.add(token_name)
-            elif call_name == "wait_group_events":
-                for argument in arguments[1:]:
-                    token_name = _event_token_name(argument)
-                    if token_name:
-                        names.add(token_name)
-    return names
-
-
-def _normalize_opencl_event_local_memory_statement(statement, event_tokens):
-    if isinstance(statement, VariableNode) and statement.name in event_tokens:
-        return []
-    if _is_call_statement(statement, "wait_group_events"):
-        return []
-    if _is_call_statement(statement, "async_work_group_copy"):
-        return [_lower_async_work_group_copy(statement)]
-
-    if isinstance(statement, BlockNode):
-        _normalize_opencl_event_local_memory_statements(
-            statement.statements,
-            event_tokens,
-        )
-    elif isinstance(statement, IfNode):
-        _normalize_opencl_event_local_memory_branch(statement.then_branch, event_tokens)
-        if statement.else_branch is not None:
-            _normalize_opencl_event_local_memory_branch(
-                statement.else_branch,
-                event_tokens,
-            )
-    elif isinstance(statement, ForNode):
-        _normalize_opencl_event_local_memory_branch(statement.body, event_tokens)
-    return [statement]
-
-
-def _normalize_opencl_event_local_memory_branch(branch, event_tokens):
-    statements = getattr(branch, "statements", None)
-    if isinstance(statements, list):
-        _normalize_opencl_event_local_memory_statements(statements, event_tokens)
-
-
-def _normalize_opencl_event_local_memory_statements(statements, event_tokens):
-    normalized = []
-    for statement in list(statements):
-        normalized.extend(
-            _normalize_opencl_event_local_memory_statement(statement, event_tokens)
-        )
-    statements[:] = normalized
-
-
-def _normalize_opencl_event_local_memory(functions):
-    for function in functions:
-        statements = _function_statements(function)
-        if isinstance(statements, list):
-            event_tokens = _collect_event_local_memory_tokens(statements)
-            _normalize_opencl_event_local_memory_statements(statements, event_tokens)
-
-
 def _is_signed_int_type(type_node):
     return isinstance(type_node, PrimitiveType) and type_node.name in {"i32", "int"}
 
@@ -1029,9 +930,9 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
     if target_backend in TARGETS_WITH_KERNEL_ARGUMENTS:
         _mark_workgroup_pointer_parameters(functions, target_backend)
     else:
+        copy_written_kernel_arguments(cgl_ast)
         _specialize_workgroup_pointer_helpers(functions)
     _normalize_opencl_for_loop_counter_types(functions)
-    _normalize_opencl_event_local_memory(functions)
     functions = _prune_unused_empty_helpers(functions)
     target_functions = []
     remaining_functions = []
@@ -1062,11 +963,20 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
             )
         return cgl_ast
 
+    module_bindings = _module_bindings(cgl_ast, target_backend)
     for function in target_functions:
         global_variables = []
         local_variables = []
         scalar_parameters = []
         next_binding = 0
+        # The numbers that the kernel's buffers already have. An image written before a buffer must not take one.
+        taken = {
+            binding
+            for binding in map(
+                _parameter_binding, getattr(function, "parameters", []) or []
+            )
+            if binding is not None
+        }
 
         for parameter in getattr(function, "parameters", []) or []:
             qualifiers = _resource_qualifiers(parameter)
@@ -1077,6 +987,8 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
                 binding = _parameter_binding(parameter)
                 if binding is None:
                     binding = next_binding
+                    while binding in module_bindings:
+                        binding += 1
                 next_binding = max(next_binding, binding + 1)
                 global_variables.append(
                     _mark_directx_relocatable_binding(
@@ -1102,6 +1014,8 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
                 binding = _parameter_binding(parameter)
                 if binding is None:
                     binding = next_binding
+                    while binding in taken or binding in module_bindings:
+                        binding += 1
                 next_binding = max(next_binding, binding + 1)
                 global_variables.append(
                     _mark_directx_relocatable_binding(
@@ -1123,6 +1037,8 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
             scalar_parameters.append(parameter)
 
         if scalar_parameters:
+            while next_binding in module_bindings:
+                next_binding += 1
             cgl_ast.cbuffers.append(
                 _target_kernel_cbuffer(
                     function.name,

@@ -25,6 +25,11 @@ class RustControlFlowMixin:
     def generate_assignment(self, node):
         left = self.generate_expression(node.left)
         right = self.generate_reparseable_expression(node.right)
+        call = self.format_operator_impl(
+            node.operator, node.left, node.right, left, right
+        )
+        if call is not None:
+            return call
         if node.operator == "*=":
             product = self.format_quaternion_binary(
                 "*", node.left, node.right, left, right
@@ -210,7 +215,7 @@ class RustControlFlowMixin:
         )
 
         if failure is None:
-            code += self.generate_nested_pattern_match(
+            code += self.generate_scoped_pattern_match(
                 subject,
                 condition.pattern,
                 indent,
@@ -228,7 +233,7 @@ class RustControlFlowMixin:
             )
 
         code += f"{indent_str}if (!{matched_flag}) {{\n"
-        code += self.generate_nested_pattern_match(
+        code += self.generate_scoped_pattern_match(
             subject,
             condition.pattern,
             indent + 1,
@@ -323,7 +328,7 @@ class RustControlFlowMixin:
                 indent,
                 loop_contexts,
             )
-            code += self.generate_nested_pattern_match(
+            code += self.generate_scoped_pattern_match(
                 subject,
                 operand.pattern,
                 indent,

@@ -8,7 +8,8 @@ gives a parameter by its place in the module. A missing set is 0, as in DXC.
 HLSL and Metal output number resources by kind and leave ``vk_binding`` alone. The SPIR-V generator reads it
 (:mod:`..codegen.spirv_hlsl_registers`), and so does the Slang generator, which writes both numbers. Rust and WGSL
 output have one number too, the Vulkan one: :func:`bind_vulkan_slots` makes it the resource's ``@ binding`` and
-``@ set`` there, in place of the register.
+``@ set`` there, in place of the register. GLSL output does the same when the program holds a buffer reference, which
+only GLSL for Vulkan has.
 
 DXC lets a texture and a sampler share one slot as a combined image sampler, which these three languages cannot
 declare. :func:`vulkan_slots` then names no slots, and the generators number the resources.
@@ -27,7 +28,9 @@ _REPLACED = frozenset({"vk_binding", "register"})
 
 def bind_vulkan_slots(program, target) -> int:
     """Bind the resources of ``program`` to their ``vk_binding`` slots in place; returns how many it bound."""
-    if target not in _TARGETS or not isinstance(program, A.ShaderNode):
+    if not isinstance(program, A.ShaderNode):
+        return 0
+    if target not in _TARGETS and not (target == "opengl" and _for_vulkan(program)):
         return 0
     nodes = [node for node in _walk(program) if _attribute(node, "vk_binding")]
     slots = vulkan_slots(nodes)
@@ -45,6 +48,11 @@ def bind_vulkan_slots(program, target) -> int:
             _index_attribute("binding", binding),
         ]
     return len(slots)
+
+
+def _for_vulkan(program):
+    """Whether GLSL output of ``program`` is for Vulkan alone: OpenGL has no buffer references."""
+    return any(_attribute(struct, "buffer_reference") for struct in program.structs)
 
 
 def vulkan_slots(nodes) -> dict:

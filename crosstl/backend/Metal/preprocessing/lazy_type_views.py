@@ -39,7 +39,14 @@ class LazyTypeView(dict):
     have ``key``. ``names`` supports ``in`` and keeps its order and contents while the view is in use.
     """
 
-    __slots__ = ("_names", "_entry", "_name_of", "_absent", "_resolved")
+    __slots__ = (
+        "_names",
+        "_entry",
+        "_name_of",
+        "_absent",
+        "_resolved",
+        "_any_entry",
+    )
 
     def __init__(
         self,
@@ -53,6 +60,7 @@ class LazyTypeView(dict):
         self._name_of = name_of
         self._absent = set()
         self._resolved = False
+        self._any_entry: bool | None = None
 
     def _resolve(self, key) -> None:
         if self._resolved or dict.__contains__(self, key) or key in self._absent:
@@ -92,7 +100,9 @@ class LazyTypeView(dict):
     def __bool__(self) -> bool:
         if self._resolved or dict.__len__(self):
             return dict.__len__(self) > 0
-        return any(self._entry(name) is not None for name in self._names)
+        if self._any_entry is None:
+            self._any_entry = any(self._entry(name) is not None for name in self._names)
+        return self._any_entry
 
     def copy(self) -> dict:
         self._complete()

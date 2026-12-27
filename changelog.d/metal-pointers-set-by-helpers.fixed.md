@@ -1,0 +1,3 @@
+- A Metal helper can set the pointers of its caller, or of its caller's structure, through a reference also in programs with several kernels and outside HLSL's own form for structures of pointers. PyTorch's `GroupedMM.metal` translates to HLSL.
+- `device const float* thread& p`, the spelling Metal requires for a reference to a pointer, is read. It was refused as a parameter with two address spaces.
+- `{}` for a pointer or a pointer member of a structure is a null pointer.

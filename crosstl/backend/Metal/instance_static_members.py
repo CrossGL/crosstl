@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from ..common_ast import ArrayAccessNode, MemberAccessNode, VariableNode
+from .static_array_members import static_array_constant
 
 _QUALIFIER_RE = re.compile(
     r"\b(?:const|volatile|thread|device|constant|threadgroup|threadgroup_imageblock"
@@ -72,7 +73,10 @@ def render_instance_static_struct_member(codegen: Any, expr: Any) -> str | None:
     if resolved is None or resolved[0] not in codegen.struct_name_map:
         return None
     key = (codegen.map_struct_name(resolved[0]), member)
-    if key not in codegen.struct_static_constant_members:
+    if (
+        key not in codegen.struct_static_constant_members
+        and static_array_constant(codegen, f"{owner}::{member}") is None
+    ):
         return None
     if not _is_plain_object(obj):
         # The object is evaluated for its side effects; the project pipeline lowers that form itself.

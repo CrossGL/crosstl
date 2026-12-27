@@ -5,6 +5,7 @@ from ..ast import (
 )
 from .c_reference_parameters import (
     is_output_parameter,
+    is_pointer_parameter,
     reference_declarator,
 )
 from .stage_utils import (
@@ -102,13 +103,14 @@ class HipFunctionPartsMixin:
                 incoming = value_array_copies[param_name]
                 declaration_type = self.resource_type_with_access(param_type, param)
                 self.register_variable_type(param_name, declaration_type, param)
-                param_declarations.append(
-                    self.apply_resource_memory_qualifiers_to_declaration(
-                        self.format_typed_declarator(declaration_type, incoming),
-                        incoming,
-                        param,
-                    )
+                declaration = self.apply_resource_memory_qualifiers_to_declaration(
+                    self.format_typed_declarator(declaration_type, incoming),
+                    incoming,
+                    param,
                 )
+                if (node.name, param_name) in self.constant_array_parameters:
+                    declaration = f"const {declaration.removeprefix('const ')}"
+                param_declarations.append(declaration)
                 value_array_copy_statements.extend(
                     value_array_copy_lines(
                         self.apply_resource_memory_qualifiers_to_declaration(
@@ -125,7 +127,11 @@ class HipFunctionPartsMixin:
                 declaration = self.visit_parameter(param)
                 if stage_name is None and is_output_parameter(param):
                     # out and inout copy back to the caller; a C++ reference binds it.
-                    declaration = reference_declarator(declaration, param_name)
+                    declaration = reference_declarator(
+                        declaration, param_name, is_pointer_parameter(param)
+                    )
+                elif (node.name, param_name) in self.constant_array_parameters:
+                    declaration = f"const {declaration.removeprefix('const ')}"
                 param_declarations.append(declaration)
             metadata_param = self.query_metadata_parameter(param_name, param_type)
             if metadata_param:

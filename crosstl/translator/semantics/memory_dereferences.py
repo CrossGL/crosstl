@@ -24,8 +24,9 @@ from .hub_types import element_type_node
 from .memory_places import literal_int, storage_buffer
 from .rewrite import child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker
+from .structured_layouts import declared_layout
 
-__all__ = ["TARGETS", "index_memory_dereferences"]
+__all__ = ["TARGETS", "index_buffer_dereferences", "index_memory_dereferences"]
 
 TARGETS = frozenset(
     {"directx", "hlsl", "opengl", "glsl", "rust", "slang", "spirv", "vulkan", "wgsl"}
@@ -67,6 +68,9 @@ def _sum(left, operator, right):
 
 class _Dereferences(ScopedWalker):
     count = 0
+    # HLSL output reads a pointer to structures of another language's layout as a buffer of words, by element
+    # (:mod:`.structured_layouts`).
+    indexes_laid_out_pointers = False
     _entry_parameters: tuple = ()
 
     def run(self, function, stage):
@@ -85,6 +89,8 @@ class _Dereferences(ScopedWalker):
             buffer = storage_buffer(declaration, type_field, entry_parameter=is_entry)
             if buffer is not None:
                 return A.NamedType(buffer.spelling, [buffer.element])
+            if self.indexes_laid_out_pointers and declared_layout(declaration):
+                return A.NamedType("StructuredBuffer", [declared.pointee_type])
         return declared
 
     def _walk(self, node):
@@ -166,10 +172,32 @@ class _Dereferences(ScopedWalker):
         return None
 
 
+class _BufferDereferences(_Dereferences):
+    """The dereferences of the buffers in ``names`` alone."""
+
+    def __init__(self, program, names):
+        super().__init__(program)
+        self.names = names
+
+    def _place(self, pointer):
+        place = super()._place(pointer)
+        if place is None or getattr(place[0], "name", None) not in self.names:
+            return None
+        return place
+
+
+def index_buffer_dereferences(program, names) -> int:
+    """Write the dereferences of the buffers in ``names`` as indexing, on any target; returns how many there were."""
+    walker = _BufferDereferences(program, names)
+    walker.run_program()
+    return walker.count
+
+
 def index_memory_dereferences(program, target) -> int:
     """Write the dereferences of buffers and arrays in ``program`` as indexing; returns how many there were."""
     if str(target or "").lower() not in TARGETS:
         return 0
     walker = _Dereferences(program)
+    walker.indexes_laid_out_pointers = str(target).lower() in ("directx", "hlsl")
     walker.run_program()
     return walker.count

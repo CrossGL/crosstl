@@ -2,9 +2,9 @@
 
 A call with a ``float`` or ``double`` result imports as a call of a CrossGL function that computes the directed result
 exactly (crosstl/backend/CUDA/directed_rounding_helpers.py); test_directed_rounding_exact.py checks those functions
-against exact rational arithmetic. The conversions to ``half`` and ``bfloat16`` have no such function yet and are
-refused with a typed diagnostic, as every directed intrinsic was before: writing them as the plain operation rounds
-to nearest, one ULP away from the source's result with no diagnostic.
+against exact rational arithmetic, and test_half_functions.py the conversions to ``half`` and ``bfloat16``. Those of a
+64-bit integer to ``bfloat16`` have no such function yet and are refused with a typed diagnostic: writing them as the
+plain operation rounds to nearest, one ULP away from the source's result with no diagnostic.
 """
 
 from __future__ import annotations
@@ -87,10 +87,9 @@ INTEGRAL_CALLS = [
 ]
 
 REFUSED_CALLS = [
-    "__half2float(__float2half_rz(a[i]))",
-    "__half2float(__float2half_rd(a[i]))",
-    "__half2float(__int2half_ru(n[i]))",
-    "__half2float(__ushort2half_rd((unsigned short)n[i]))",
+    "__bfloat162float(__ll2bfloat16_rz(n[i]))",
+    "__bfloat162float(__ull2bfloat16_rd((unsigned long long)n[i]))",
+    "__bfloat162float(__ll2bfloat16_ru(n[i]))",
 ]
 
 
@@ -168,9 +167,11 @@ def test_round_to_nearest_and_integral_conversions_still_translate(
 
 @LANGUAGES
 @pytest.mark.parametrize("call", REFUSED_CALLS)
-def test_a_directed_conversion_to_half_is_refused(tmp_path, suffix, prelude, call):
+def test_a_directed_conversion_of_64_bits_to_bfloat16_is_refused(
+    tmp_path, suffix, prelude, call
+):
     include = (
-        "#include <cuda_fp16.h>\n" if suffix == ".cu" else "#include <hip/hip_fp16.h>\n"
+        "#include <cuda_bf16.h>\n" if suffix == ".cu" else "#include <hip/hip_bf16.h>\n"
     )
     source = KERNEL.format(prelude=prelude + include, call=call)
     with pytest.raises(DirectedRoundingUnsupportedError) as raised:

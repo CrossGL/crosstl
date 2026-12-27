@@ -27,7 +27,9 @@ from ..MetalAst import (
 )
 from ..MetalLexer import MetalLexer
 from ..MetalParser import MetalParser
+from ..node_table import NodeTable
 from ..preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+from ..scoped_enumerators import scoped_enumerator_values
 from ..scoped_member_types import refuse_undeclared_scoped_member_type
 from .support import (
     MetalScalarAliasResolutionError,
@@ -93,6 +95,9 @@ class MetalDeclarationMixin:
         self.global_sampler_names = set()
         self.user_function_names = set()
         self.user_function_overloads_by_name = {}
+        self.runtime_names_by_function = {}
+        self.converts_classes = False
+        self.deduced_conversion_text = {}
         self.out_of_line_call_operator_replacements = {}
         self.suppressed_out_of_line_call_operator_ids = set()
         self.identifier_maps = [{}]
@@ -103,8 +108,8 @@ class MetalDeclarationMixin:
         )
         self.comparison_sampler_ids = collect_comparison_sampler_ids(ast)
         self.struct_member_types = {}
-        self.resolved_struct_member_types = {}
-        self.resolved_struct_member_qualifiers = {}
+        self.resolved_struct_member_types = NodeTable()
+        self.resolved_struct_member_qualifiers = NodeTable()
         self.struct_declarations = {}
         self.struct_name_map = {}
         self.ambiguous_struct_names = set()
@@ -122,8 +127,10 @@ class MetalDeclarationMixin:
         self.local_struct_type_aliases = {}
         self.local_integral_constant_bindings = {}
         self.global_integral_constant_bindings = {}
+        self.scoped_enumerator_constants = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
+        self.local_aggregate_layouts = {}
         self.local_aggregate_reserved_names = set()
         self.integral_constant_bindings = []
         self.template_value_bindings = []
@@ -157,14 +164,15 @@ class MetalDeclarationMixin:
         self.current_constructor_scope_index = None
 
     def prepare_global_integral_constants(self, ast):
-        """Collect uniquely visible program-scope integral constexpr values.
+        """Collect uniquely visible program-scope integral constants with a constant initializer.
 
         Constructor-bearing local arrays must be expanded into explicit element
         assignments, which requires a finite loop bound.  Metal accepts a proven
         program-scope ``constexpr`` identifier as that bound (MLX reduction uses
         ``static constant constexpr const uint8_t simd_size = 32``), so retain
-        those exact values without treating mutable or merely constant-address-
-        space data as compile-time expressions.
+        those exact values.  A program-scope ``constant uint n = 4;`` cannot
+        change either, and an integral constant initialized with a constant
+        expression is one itself (C++14 [expr.const]/2.7.1).
         """
         self.global_integral_constant_bindings = {}
         candidates = []
@@ -185,7 +193,7 @@ class MetalDeclarationMixin:
             }
             if (
                 not name
-                or "constexpr" not in qualifiers
+                or not qualifiers & {"constexpr", "constant"}
                 or not self.is_integral_constexpr_type(
                     getattr(declaration, "vtype", None)
                 )
@@ -219,6 +227,9 @@ class MetalDeclarationMixin:
             for identity in dict.fromkeys(identities):
                 values[identity] = value
         self.global_integral_constant_bindings = values
+        self.scoped_enumerator_constants = scoped_enumerator_values(
+            getattr(ast, "enums", None), values
+        )
 
     def visible_global_integral_constant_bindings(self):
         """Return global constexpr values not hidden by a lexical declaration."""
@@ -251,7 +262,7 @@ class MetalDeclarationMixin:
 
     def effective_metal_variable_type(self, var):
         metal_type = self.resolved_struct_member_types.get(
-            id(var), getattr(var, "vtype", None)
+            var, getattr(var, "vtype", None)
         )
         if not self.is_metal_auto_declaration_type(metal_type):
             return metal_type
@@ -295,7 +306,11 @@ class MetalDeclarationMixin:
         extent = self.substitute_template_value_text(size).strip()
         if self.is_scoped_identifier(extent.lstrip(":")):
             extent = extent.lstrip(":")
-            return self.sanitize_identifier(extent)
+            # CrossGL has no namespaces, so the value of a constant stands for its qualified name.
+            value = (
+                self.evaluate_concrete_array_extent(extent) if "::" in extent else None
+            )
+            return self.sanitize_identifier(extent) if value is None else str(value)
         return extent
 
     def use_name_array_suffix(self, mapped_type, var):
@@ -395,6 +410,9 @@ class MetalDeclarationMixin:
         if self.structured_buffer_pointer_type(var):
             return ""
 
+        if self.standard_array_of_pointers(var):
+            # The pointers' own type names the memory they point into, not where the array itself is.
+            return ""
         qualifiers = self.effective_declaration_qualifiers(var)
         address_spaces = []
         for qualifier in (
@@ -413,7 +431,7 @@ class MetalDeclarationMixin:
         qualifiers = [
             str(qualifier).lower() for qualifier in getattr(var, "qualifiers", []) or []
         ]
-        qualifiers.extend(self.resolved_struct_member_qualifiers.get(id(var), ()))
+        qualifiers.extend(self.resolved_struct_member_qualifiers.get(var, ()))
         metal_type = str(getattr(var, "vtype", "") or "").strip()
         while metal_type.endswith(("*", "&")):
             metal_type = metal_type[:-1].strip()
@@ -627,6 +645,10 @@ class MetalDeclarationMixin:
                 else (mapped_type, "")
             )
             type_str = f"{element_base}{type_array_suffix}{element_suffix}"
+            pointers, dimensions = split_array_type_suffix(type_str)
+            if dimensions and pointers.rstrip().endswith("*"):
+                # ``array<device T*, N> p`` declares what ``device T* p[N]`` does.
+                type_str, name_array_suffix = pointers, dimensions
         address_space = self.address_space_qualifier_prefix(var)
         qualifiers = set(self.effective_declaration_qualifiers(var))
         alias_name = str(getattr(var, "vtype", ""))
@@ -661,7 +683,7 @@ class MetalDeclarationMixin:
             )
         }
         pointee_qualifier_names.update(
-            self.resolved_struct_member_qualifiers.get(id(var), ())
+            self.resolved_struct_member_qualifiers.get(var, ())
         )
         pointee_qualifier_names.update(self.alias_pointer_pointee_qualifiers(var))
         if self.is_metal_auto_declaration_type(getattr(var, "vtype", None)):
@@ -717,6 +739,7 @@ class MetalDeclarationMixin:
             )
             and lowered_buffer_type is None
             and address_space.strip() != "constant"
+            and not self.standard_array_of_pointers(var)
             else ""
         )
         semantic = (
@@ -957,6 +980,8 @@ class MetalDeclarationMixin:
             return f"inout {declaration}"
         if is_reference and is_readonly_reference:
             declaration = re.sub(r"(?<=\S)&(?=\s)", "", declaration, count=1)
+            if self.standard_array_of_pointers(var):
+                return declaration  # ``const`` elements would point to other types than the argument's.
             return f"in {declaration}"
         if self.writable_c_array_parameter(var, semantic_context):
             return f"inout {declaration}"
@@ -1008,7 +1033,8 @@ class MetalDeclarationMixin:
 
         raw_type = str(getattr(var, "vtype", "")).strip()
         if raw_type.endswith("*"):
-            return False
+            # ``device T* p[2]`` is a pointer to the caller's pointers; ``const`` ones cannot be replaced.
+            return "const" not in (getattr(var, "indirection_qualifiers", None) or ())
 
         qualifiers = {
             str(qualifier).lower() for qualifier in getattr(var, "qualifiers", []) or []

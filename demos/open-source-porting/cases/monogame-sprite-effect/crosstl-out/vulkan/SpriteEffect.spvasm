@@ -1,46 +1,54 @@
 ; SPIR-V
 ; Version: 1.0
 ; Generator: CrossGL Vulkan SPIR-V Generator
-; Bound: 73
+; Bound: 76
 OpCapability Shader
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
-OpEntryPoint Vertex %18 "SpriteVertexShader" %21 %22 %24 %26 %30 %34
-OpEntryPoint Fragment %55 "SpritePixelShader" %57 %58 %60 %62
-OpExecutionMode %55 OriginUpperLeft
+OpEntryPoint Vertex %19 "SpriteVertexShader" %22 %23 %25 %27 %31 %35
+OpEntryPoint Fragment %58 "SpritePixelShader" %60 %61 %63 %65
+OpExecutionMode %58 OriginUpperLeft
 OpName %9 "VSOutput"
 OpMemberName %9 0 "position"
 OpMemberName %9 1 "color"
 OpMemberName %9 2 "texCoord"
-OpName %13 "Texture"
-OpName %16 "MatrixTransform"
-OpName %21 "gl_Position"
-OpName %22 "CrossGL_vertex_output_SpriteVertexShader_color"
-OpName %24 "CrossGL_vertex_output_SpriteVertexShader_texCoord"
-OpName %26 "CrossGL_vertex_input_position"
-OpName %29 "position"
-OpName %30 "CrossGL_vertex_input_color"
-OpName %32 "color"
-OpName %34 "CrossGL_vertex_input_texCoord"
-OpName %37 "texCoord"
-OpName %39 "output"
-OpName %57 "SpritePixelShader_return_gl_FragData"
-OpName %58 "gl_FragCoord"
-OpName %60 "CrossGL_fragment_input_input_color"
-OpName %62 "CrossGL_fragment_input_input_texCoord"
-OpName %65 "input"
+OpName %11 "Globals"
+OpMemberName %11 0 "MatrixTransform"
+OpName %13 "Globals"
+OpName %17 "Texture"
+OpName %22 "gl_Position"
+OpName %23 "CrossGL_vertex_output_SpriteVertexShader_color"
+OpName %25 "CrossGL_vertex_output_SpriteVertexShader_texCoord"
+OpName %27 "CrossGL_vertex_input_position"
+OpName %30 "position"
+OpName %31 "CrossGL_vertex_input_color"
+OpName %33 "color"
+OpName %35 "CrossGL_vertex_input_texCoord"
+OpName %38 "texCoord"
+OpName %40 "output"
+OpName %60 "SpritePixelShader_return_gl_FragData"
+OpName %61 "gl_FragCoord"
+OpName %63 "CrossGL_fragment_input_input_color"
+OpName %65 "CrossGL_fragment_input_input_texCoord"
+OpName %68 "input"
+OpDecorate %11 Block
+OpMemberDecorate %11 0 Offset 0
+OpMemberDecorate %11 0 ColMajor
+OpMemberDecorate %11 0 MatrixStride 16
 OpDecorate %13 DescriptorSet 0
-OpDecorate %13 Binding 0
-OpDecorate %21 BuiltIn Position
-OpDecorate %22 Location 13
-OpDecorate %24 Location 5
-OpDecorate %26 Location 0
-OpDecorate %30 Location 13
-OpDecorate %34 Location 5
-OpDecorate %57 Location 0
-OpDecorate %58 BuiltIn FragCoord
-OpDecorate %60 Location 13
-OpDecorate %62 Location 5
+OpDecorate %13 Binding 1
+OpDecorate %17 DescriptorSet 0
+OpDecorate %17 Binding 0
+OpDecorate %22 BuiltIn Position
+OpDecorate %23 Location 13
+OpDecorate %25 Location 5
+OpDecorate %27 Location 0
+OpDecorate %31 Location 13
+OpDecorate %35 Location 5
+OpDecorate %60 Location 0
+OpDecorate %61 BuiltIn FragCoord
+OpDecorate %63 Location 13
+OpDecorate %65 Location 5
 %2 = OpTypeVoid
 %3 = OpTypeBool
 %4 = OpTypeInt 32 1
@@ -49,81 +57,84 @@ OpDecorate %62 Location 5
 %7 = OpTypeVector %5 3
 %8 = OpTypeVector %5 4
 %9 = OpTypeStruct %8 %8 %6
-%10 = OpTypeImage %5 2D 0 0 0 1 Unknown
-%11 = OpTypeSampledImage %10
-%12 = OpTypePointer UniformConstant %11
-%14 = OpTypeMatrix %8 4
-%15 = OpTypePointer Private %14
-%17 = OpTypeFunction %2
-%20 = OpTypePointer Output %8
-%23 = OpTypePointer Output %6
-%25 = OpTypePointer Input %8
-%28 = OpTypePointer Function %8
-%33 = OpTypePointer Input %6
-%36 = OpTypePointer Function %6
-%38 = OpTypePointer Function %9
-%43 = OpConstant %4 0
-%46 = OpConstant %4 1
-%49 = OpConstant %4 2
-%13 = OpVariable %12 UniformConstant
-%16 = OpVariable %15 Private
-%21 = OpVariable %20 Output
-%22 = OpVariable %20 Output
-%24 = OpVariable %23 Output
-%26 = OpVariable %25 Input
-%30 = OpVariable %25 Input
-%34 = OpVariable %33 Input
-%57 = OpVariable %20 Output
-%58 = OpVariable %25 Input
-%60 = OpVariable %25 Input
-%62 = OpVariable %33 Input
-%18 = OpFunction %2 None %17
-%19 = OpLabel
-%29 = OpVariable %28 Function
-%32 = OpVariable %28 Function
-%37 = OpVariable %36 Function
-%39 = OpVariable %38 Function
-%27 = OpLoad %8 %26
-OpStore %29 %27
-%31 = OpLoad %8 %30
-OpStore %32 %31
-%35 = OpLoad %6 %34
-OpStore %37 %35
-%40 = OpLoad %8 %29
-%41 = OpLoad %14 %16
-%42 = OpVectorTimesMatrix %8 %40 %41
-%44 = OpAccessChain %28 %39 %43
-OpStore %44 %42
-%45 = OpLoad %8 %32
-%47 = OpAccessChain %28 %39 %46
-OpStore %47 %45
-%48 = OpLoad %6 %37
-%50 = OpAccessChain %36 %39 %49
+%10 = OpTypeMatrix %8 4
+%11 = OpTypeStruct %10
+%12 = OpTypePointer Uniform %11
+%14 = OpTypeImage %5 2D 0 0 0 1 Unknown
+%15 = OpTypeSampledImage %14
+%16 = OpTypePointer UniformConstant %15
+%18 = OpTypeFunction %2
+%21 = OpTypePointer Output %8
+%24 = OpTypePointer Output %6
+%26 = OpTypePointer Input %8
+%29 = OpTypePointer Function %8
+%34 = OpTypePointer Input %6
+%37 = OpTypePointer Function %6
+%39 = OpTypePointer Function %9
+%42 = OpConstant %4 0
+%43 = OpTypePointer Uniform %10
+%49 = OpConstant %4 1
+%52 = OpConstant %4 2
+%13 = OpVariable %12 Uniform
+%17 = OpVariable %16 UniformConstant
+%22 = OpVariable %21 Output
+%23 = OpVariable %21 Output
+%25 = OpVariable %24 Output
+%27 = OpVariable %26 Input
+%31 = OpVariable %26 Input
+%35 = OpVariable %34 Input
+%60 = OpVariable %21 Output
+%61 = OpVariable %26 Input
+%63 = OpVariable %26 Input
+%65 = OpVariable %34 Input
+%19 = OpFunction %2 None %18
+%20 = OpLabel
+%30 = OpVariable %29 Function
+%33 = OpVariable %29 Function
+%38 = OpVariable %37 Function
+%40 = OpVariable %39 Function
+%28 = OpLoad %8 %27
+OpStore %30 %28
+%32 = OpLoad %8 %31
+OpStore %33 %32
+%36 = OpLoad %6 %35
+OpStore %38 %36
+%41 = OpLoad %8 %30
+%44 = OpAccessChain %43 %13 %42
+%45 = OpLoad %10 %44
+%46 = OpVectorTimesMatrix %8 %41 %45
+%47 = OpAccessChain %29 %40 %42
+OpStore %47 %46
+%48 = OpLoad %8 %33
+%50 = OpAccessChain %29 %40 %49
 OpStore %50 %48
-%51 = OpLoad %9 %39
-%52 = OpCompositeExtract %8 %51 0
-OpStore %21 %52
-%53 = OpCompositeExtract %8 %51 1
-OpStore %22 %53
-%54 = OpCompositeExtract %6 %51 2
-OpStore %24 %54
+%51 = OpLoad %6 %38
+%53 = OpAccessChain %37 %40 %52
+OpStore %53 %51
+%54 = OpLoad %9 %40
+%55 = OpCompositeExtract %8 %54 0
+OpStore %22 %55
+%56 = OpCompositeExtract %8 %54 1
+OpStore %23 %56
+%57 = OpCompositeExtract %6 %54 2
+OpStore %25 %57
 OpReturn
 OpFunctionEnd
-%55 = OpFunction %2 None %17
-%56 = OpLabel
-%65 = OpVariable %38 Function
-%59 = OpLoad %8 %58
-%61 = OpLoad %8 %60
-%63 = OpLoad %6 %62
-%64 = OpCompositeConstruct %9 %59 %61 %63
-OpStore %65 %64
-%66 = OpLoad %11 %13
-%67 = OpAccessChain %36 %65 %49
-%68 = OpLoad %6 %67
-%69 = OpImageSampleImplicitLod %8 %66 %68
-%70 = OpAccessChain %28 %65 %46
-%71 = OpLoad %8 %70
-%72 = OpFMul %8 %69 %71
-OpStore %57 %72
+%58 = OpFunction %2 None %18
+%59 = OpLabel
+%68 = OpVariable %39 Function
+%62 = OpLoad %8 %61
+%64 = OpLoad %8 %63
+%66 = OpLoad %6 %65
+%67 = OpCompositeConstruct %9 %62 %64 %66
+OpStore %68 %67
+%69 = OpLoad %15 %17
+%70 = OpAccessChain %37 %68 %52
+%71 = OpLoad %6 %70
+%72 = OpImageSampleImplicitLod %8 %69 %71
+%73 = OpAccessChain %29 %68 %49
+%74 = OpLoad %8 %73
+%75 = OpFMul %8 %72 %74
+OpStore %60 %75
 OpReturn
 OpFunctionEnd

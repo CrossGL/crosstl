@@ -17,6 +17,10 @@ import re
 _MEMBER_RE = re.compile(
     r"(?P<obj>[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(?P<member>[A-Za-z_][A-Za-z0-9_]*)"
 )
+_MEMBER_ACCESS_RE = re.compile(
+    r"(?P<obj>[A-Za-z_]\w*)\s*(?P<access>\.|->)\s*(?P<member>[A-Za-z_]\w*)"
+)
+_ARRAY_FIELD_RE = re.compile(r"(?P<element>[^\[\]*&]+?)\s*\[[^\[\]]*\]")
 _ADDRESS_SPACES = ("thread", "threadgroup")
 _WHITESPACE = re.compile(r"\s*")
 
@@ -50,6 +54,45 @@ def addressed_member_pointer_type(
     qualifier = "const " if "const" in root_tokens else ""
     return preprocessor._normalize_known_address_space_pointer_type(
         f"{spaces[0]} {qualifier}{field_type}*"
+    )
+
+
+def decayed_member_array_type(
+    preprocessor,
+    expression,
+    buffer_element_types,
+    local_variable_types,
+    struct_field_types,
+):
+    """The pointer an array member of a structure decays to, ``device char*`` for ``message->text``, or None.
+
+    The elements are where the structure is, so its address space must be known ([conv.array]).
+    """
+    match = _MEMBER_ACCESS_RE.fullmatch(expression)
+    if match is None:
+        return None
+    field_type = preprocessor._struct_member_field_type(expression, struct_field_types)
+    array = _ARRAY_FIELD_RE.fullmatch((field_type or "").strip())
+    if array is None:
+        return None
+    root = match.group("obj")
+    if match.group("access") == ".":
+        pointer = getattr(local_variable_types.get(root), "pointer_type", None)
+    elif root in buffer_element_types:
+        pointer = preprocessor._buffer_pointer_type(buffer_element_types, root)
+    else:
+        pointer = preprocessor._normalize_known_address_space_pointer_type(
+            local_variable_types.get(root) or ""
+        )
+    tokens = re.findall(r"[A-Za-z_]\w*", pointer or "")
+    spaces = [
+        space for space in ("device", "constant", *_ADDRESS_SPACES) if space in tokens
+    ]
+    if len(spaces) != 1:
+        return None
+    qualifier = "const " if "const" in tokens else ""
+    return preprocessor._normalize_known_address_space_pointer_type(
+        f"{spaces[0]} {qualifier}{array.group('element')}*"
     )
 
 

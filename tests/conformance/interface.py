@@ -11,6 +11,9 @@ artifact declares it as a ``constant``-address-space reference argument in Metal
 ``Uniform`` ``Block`` variable or a ``PushConstant`` variable in SPIR-V. Discovery reports where the artifact
 expects the block; whether the translation kept the source's offsets is decided by execution, not here.
 
+A Metal artifact whose program reads the size of a buffer takes it from another buffer, which its leading
+``crosstl-buffer-sizes`` record names; the result's ``sizes`` say what the host stores there.
+
 A translation that renumbers, adds or removes a resource changes the interface a host binds, so discovery raises
 :class:`InterfaceChanged` instead of guessing from names.
 """
@@ -133,11 +136,37 @@ def _constants(found, expected, what):
     return found[0]
 
 
-def _metal(text, group, constants, slots):
+_METAL_ELEMENT = re.compile(
+    r"\b(char|uchar|short|ushort|half|int|uint|float|long|ulong)([24]?)\s*\*"
+)
+_METAL_SIZES = {"char": 1, "uchar": 1, "short": 2, "ushort": 2, "half": 2}
+_METAL_SIZES.update({"int": 4, "uint": 4, "float": 4, "long": 8, "ulong": 8})
+
+
+def _metal_sizes(records, buffers):
+    """The buffers of ``records`` that hold another buffer's size: each ``slot``, the ``of`` slot, and the bytes that
+    one ``unit`` of the size stands for."""
+    sizes = []
+    for name, record in records.items():
+        if name not in buffers or record["buffer"] not in buffers:
+            raise InterfaceChanged(f"The size buffer {name} or its buffer is missing")
+        slot, _ = buffers.pop(name)
+        measured, parameter = buffers[record["buffer"]]
+        unit = 1
+        if record["unit"] == "elements":
+            element = _METAL_ELEMENT.search(parameter)
+            if element is None:
+                raise InterfaceChanged(f"Unknown element size of {parameter}")
+            unit = _METAL_SIZES[element.group(1)] * int(element.group(2) or 1)
+        sizes.append({"slot": slot, "of": measured, "unit": unit})
+    return {"sizes": sizes} if sizes else {}
+
+
+def _metal(text, group, constants, slots, size_records=None):
     entry = _single(ENTRY_PATTERNS["metal"], text)
     from . import metal_textures
 
-    storage, blocks, textures = [], [], []
+    storage, blocks, textures = {}, [], []
     for parameter in _split_parameters(_parameter_list(text, entry.end())):
         resource = re.search(
             r"\[\[\s*(buffer|texture|sampler)\s*\(\s*(\d+)\s*\)\s*\]\]", parameter
@@ -156,7 +185,9 @@ def _metal(text, group, constants, slots):
             # An argument buffer of textures and samplers, which the host fills with their resource IDs.
             textures.append(encoded)
         else:
-            storage.append(slot)
+            name = re.search(r"(\w+)\s*\[\[", parameter).group(1)
+            storage[name] = (slot, parameter)
+    sizes = _metal_sizes(size_records or {}, storage)
     block = _constants(blocks, constants, "Metal constant buffers")
     if block is not None and block["slot"] in slots:
         raise InterfaceChanged(
@@ -165,8 +196,11 @@ def _metal(text, group, constants, slots):
     return {
         "entry": entry.group(1),
         "group": group,
-        "bindings": _slots(storage, "Metal buffer", slots),
+        "bindings": _slots(
+            [slot for slot, _ in storage.values()], "Metal buffer", slots
+        ),
         "constants": block,
+        **sizes,
         **metal_textures.resources(textures),
     }
 
@@ -453,8 +487,16 @@ def interface(
     block's ``slot`` (``None`` for push constants) and ``kind`` (``uniform`` or ``push``), and ``None`` otherwise.
     """
     slots = _ordered_slots(input_count, slots)
-    text = _strip_comments(Path(path).read_text())
-    found = DISCOVER[target](text, (source_group, 1, 1), constants, slots)
+    source = Path(path).read_text()
+    text = _strip_comments(source)
+    options = {}
+    if target == "metal":
+        # Imported here, because a worker process imports this module for every job it runs and never reads Metal text.
+        from crosstl.translator.buffer_sizes import parse_buffer_size_header
+
+        # The host fills the buffers this record names with the sizes of the buffers it binds.
+        options["size_records"] = parse_buffer_size_header(source)
+    found = DISCOVER[target](text, (source_group, 1, 1), constants, slots, **options)
     block = found["constants"]
     if (
         target == "spirv"

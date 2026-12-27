@@ -6,7 +6,7 @@ the node count times the nesting depth, and a deep expression could exceed the
 recursion limit. This walk keeps an explicit stack of iterators instead and
 yields exactly the same objects in exactly the same order:
 
-- ``None``, ``str``, ``int``, ``float`` and ``bool`` values are skipped;
+- ``None``, ``str``, ``int``, ``float``, ``bool`` and ``NodeFacts`` values are skipped;
 - ``dict`` values, and the items of a ``list``, ``tuple`` or ``set``, are
   visited in iteration order, and the containers themselves are not yielded;
 - any other object is yielded once (by identity), then its ``vars()`` values are
@@ -19,6 +19,8 @@ just received.
 
 from typing import Any, Iterator
 
+from ..ast import NodeFacts
+
 _SCALARS = (str, int, float, bool)
 _SEQUENCES = (list, tuple, set)
 
@@ -30,7 +32,7 @@ _MAPPING = 1
 _SEQUENCE = 2
 _OBJECT = 3
 _OPAQUE = 4
-_KINDS = {type(None): _SKIP}
+_KINDS = {type(None): _SKIP, NodeFacts: _SKIP}
 
 
 def _value_kind(value: Any) -> int:
@@ -84,3 +86,21 @@ def walk_ast_values(root: Any) -> Iterator[Any]:
                 break
         else:
             stack.pop()
+
+
+class WalkedProgram:
+    """A program that no longer changes, walked once for all of its readers.
+
+    A generator asks some forty questions of a whole program before it writes the first line (which extensions,
+    which resources, which called functions), and each of them walks every node.
+    """
+
+    def __init__(self, root: Any):
+        self.root = root
+        self._nodes = None
+
+    def nodes(self) -> Iterator[Any]:
+        """What :func:`walk_ast_values` yields for the program, in the same order."""
+        if self._nodes is None:
+            self._nodes = list(walk_ast_values(self.root))
+        return iter(self._nodes)

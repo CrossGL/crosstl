@@ -18,6 +18,7 @@ from .mojo_tables import (
     MOJO_RAY_STAGE_TYPES,
     MOJO_SUPPORTED_STAGE_TYPES,
 )
+from .output_assignment import is_assigned_first
 from .specialization_constants import walk_nodes
 from .stage_utils import is_fragment_output_parameter
 
@@ -35,6 +36,16 @@ _WRITTEN_BUILTIN_ARGUMENTS = {
 
 class MojoFunctionMixin:
     """Function members of ``MojoCodeGen``."""
+
+    def fragment_output_declaration(self, function, output, indent):
+        """The variable that holds a fragment function's ``out`` parameter, with a value if a path assigns none."""
+        parameter, output_type, _semantic = output
+        self.register_variable_type(parameter.name, output_type)
+        code = f"{'    ' * indent}var {self.mojo_identifier(parameter.name)}: {self.map_type(output_type)}"
+        statements = getattr(function.body, "statements", function.body)
+        if not is_assigned_first(statements, parameter.name):
+            code += f" = {self.zero_value_for_type(output_type)}"
+        return f"{code}\n"
 
     def generate_function(self, func, indent=0, shader_type=None, stage_node=None):
         """Render one CrossGL function or shader entry point as Mojo code."""
@@ -77,8 +88,8 @@ class MojoFunctionMixin:
                 getattr(func, "name", None), []
             )
             if name not in {getattr(param, "name", None) for param, _ in param_infos}
-            # An entry point declares the private variables as its own locals.
-            and not (shader_type is not None and self.is_mojo_private_global_name(name))
+            # An entry point declares the private variables and the workgroup memory as its own locals.
+            and not (shader_type is not None and self.is_mojo_kernel_local(name))
         ]
         for name, type_name in extra_param_infos:
             self.register_variable_type(name, type_name)
@@ -132,6 +143,9 @@ class MojoFunctionMixin:
         mutated_params = self.collect_mutated_parameters(
             getattr(func, "body", []), param_names
         )
+        if shader_type is not None:
+            images = self.mojo_formatted_images(param_infos, extra_param_infos)
+            mutated_params = mutated_params | {name for name, _ in images}
         params = []
         local_alias_declarations = []
         emitted_param_names = set()
@@ -266,19 +280,14 @@ class MojoFunctionMixin:
             f"def {self.mojo_identifier(function_name)}({params_str}) -> "
             f"{self.map_type(return_type)}:\n"
         )
-        if stage_node is not None:
-            code += self.generate_function_local_shared_declarations(
-                stage_node, indent + 1
-            )
         if shader_type is not None:
+            code += self.mojo_kernel_shared_declarations(func, stage_node, indent + 1)
+        if shader_type is not None:
+            code += self.mojo_image_format_statements(images, indent + 1)
             code += self.mojo_private_global_declarations(indent + 1)
         if fragment_output_info is not None:
-            output_param, output_type, _semantic = fragment_output_info
-            output_name = getattr(output_param, "name", None)
-            self.register_variable_type(output_name, output_type)
-            code += (
-                f"{'    ' * (indent + 1)}var {self.mojo_identifier(output_name)}: "
-                f"{self.map_type(output_type)}\n"
+            code += self.fragment_output_declaration(
+                func, fragment_output_info, indent + 1
             )
         for declaration in local_alias_declarations:
             code += "    " * (indent + 1) + declaration + "\n"

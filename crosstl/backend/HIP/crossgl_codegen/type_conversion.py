@@ -3,6 +3,7 @@
 import re
 
 from ...CUDA.array_extents import declare_enumerators
+from ...CUDA.array_pointers import pointed_array
 from ...CUDA.libm_names import LIBM_BINARY32_FUNCTIONS
 
 
@@ -282,6 +283,9 @@ class HipTypeConversionMixin:
         return args
 
     def convert_hip_pointer_type(self, hip_type):
+        array = pointed_array(hip_type)
+        if array is not None:
+            return f"ptr<{self.convert_hip_type_to_crossgl(array)}>"
         base_type, pointer_depth = self.split_pointer_declarators(hip_type)
         base_type = self.strip_function_pointer_parameter_list(base_type)
         mapped_type = self.convert_hip_type_to_crossgl(base_type)
@@ -292,6 +296,9 @@ class HipTypeConversionMixin:
         return mapped_type
 
     def convert_hip_pointer_element_type(self, hip_type):
+        array = pointed_array(hip_type)
+        if array is not None:
+            return self.convert_hip_type_to_crossgl(array)
         base_type, pointer_depth = self.split_pointer_declarators(hip_type)
         base_type = self.strip_function_pointer_parameter_list(base_type)
         mapped_type = self.convert_hip_type_to_crossgl(base_type)
@@ -425,10 +432,16 @@ class HipTypeConversionMixin:
             "half": "f16",
             "__half": "f16",
             "__half2": "vec2<f16>",
+            "__hip_bfloat16": "bfloat16",
+            "hip_bfloat16": "bfloat16",
+            "__hip_bfloat162": "vec2<bfloat16>",
+            "hip_bfloat162": "vec2<bfloat16>",
             "float": "f32",
             "double": "f64",
             "size_t": "u64",
             "ptrdiff_t": "i64",
+            "intptr_t": "i64",
+            "uintptr_t": "u64",
             # clock_t is long on the LP64 hosts CUDA and ROCm compile device code for (C11 7.27.1).
             "clock_t": "i64",
             # Vector functions
@@ -504,6 +517,9 @@ class HipTypeConversionMixin:
         suffix = (
             f" : {self.convert_hip_type_to_crossgl(underlying)}" if underlying else ""
         )
+        layouts = getattr(self, "emitted_buffer_layouts", None)
+        if layouts is not None:
+            layouts.alias(name, suffix.removeprefix(" : ") or "i32")
         self.emit(f"enum {name}{suffix} {{")
         self.indent_level += 1
 

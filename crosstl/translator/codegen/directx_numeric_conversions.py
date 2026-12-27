@@ -34,6 +34,7 @@ from .directx_values import (
     DirectXContextualConversionError,
     DirectXRecursiveFunctionError,
 )
+from .hlsl_byte_elements import hlsl_byte_element_update
 from .hlsl_pointer_comparisons import refuse_hlsl_pointer_truth_value
 
 
@@ -904,6 +905,15 @@ class DirectXNumericConversionMixin:
         if bfloat_conversion is not None:
             return bfloat_conversion
 
+        byte = self.hlsl_byte_integer_shape(expected_name)
+        floating = self.hlsl_floating_arithmetic_type_info(source_name)
+        if (
+            byte is not None
+            and floating is not None
+            and (byte[0] is ArithmeticScalarKind.SIGNED_INTEGER)
+        ):
+            # ``uint(-2.5)`` has no defined value in HLSL.
+            rendered = f"int{byte[2] if byte[2] > 1 else ''}({rendered})"
         byte_conversion = self.hlsl_byte_conversion_expression(rendered, expected_name)
         if byte_conversion is not None:
             return byte_conversion
@@ -1020,6 +1030,9 @@ class DirectXNumericConversionMixin:
         while isinstance(owner, MemberAccessNode):
             owner = owner.object_expr
         if not isinstance(owner, (IdentifierNode, VariableNode)):
+            stored = hlsl_byte_element_update(self, node, target, operator, value)
+            if stored is not None:
+                return stored
             raise DirectXContextualConversionError(
                 "DirectX byte updates require a stable variable or field",
                 source_type=value_type,

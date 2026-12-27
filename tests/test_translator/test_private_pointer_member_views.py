@@ -20,10 +20,6 @@ import pytest
 
 from crosstl._crosstl import translate
 from crosstl.project import ProjectConfig, translate_project
-from crosstl.translator.codegen.directx_codegen import (
-    DirectXPrivatePointerParameterError,
-)
-from crosstl.translator.codegen.GLSL_codegen import OpenGLPrivatePointerParameterError
 from crosstl.translator.codegen.glsl_union_storage import OpenGLUnionLayoutError
 from tests.test_translator.test_metal_builtin_ownership import _compile
 
@@ -99,26 +95,31 @@ def test_member_address_views_keep_metal_round_trip(tmp_path):
     _compile(generated, "metal", tmp_path)
 
 
+@pytest.mark.parametrize("target", ("directx", "opengl"))
 @pytest.mark.parametrize(
-    ("target", "error_type"),
+    ("body", "writes"),
     (
-        ("directx", DirectXPrivatePointerParameterError),
-        ("opengl", OpenGLPrivatePointerParameterError),
+        (
+            "uint x = 3u; pair(&x, &x); results[0] = x;",
+            ("first += 1u;", "first += first;"),
+        ),
+        (
+            "word_box b; b.bits = 3u; b.other = 1u; pair(&b.bits, &b.other); results[0] = b.bits;",
+            ("first.bits += 1u;", "first.other += first.bits;"),
+        ),
+        (
+            "word_box b; b.bits = 3u; pair(&b.bits, &b.bits); results[0] = b.bits;",
+            ("first.bits += 1u;", "first.bits += first.bits;"),
+        ),
     ),
 )
-@pytest.mark.parametrize(
-    "body",
-    (
-        "uint x = 3u; pair(&x, &x); results[0] = x;",
-        "word_box b; b.bits = 3u; b.other = 1u; pair(&b.bits, &b.other); results[0] = b.bits;",
-        "word_box b; b.bits = 3u; pair(&b.bits, &b.bits); results[0] = b.bits;",
-    ),
-)
-def test_aliased_scalar_views_fail_closed(tmp_path, target, error_type, body):
+def test_aliased_scalar_views_share_one_parameter(tmp_path, target, body, writes):
     kernel = f"kernel void run(device uint* results [[buffer(0)]]) {{ {body} }}\n"
-    with pytest.raises(error_type) as error:
-        _translate(tmp_path, kernel, target)
-    assert error.value.reason == "aliased-view-backing"
+    generated = _translate(tmp_path, kernel, target)
+    # Two inout parameters for one variable would copy it back twice.
+    assert re.search(r"void pair\(inout \w+ first\) \{", generated)
+    assert re.search(r"\s+".join(map(re.escape, writes)), generated), generated
+    _compile(generated, target, tmp_path)
 
 
 @pytest.mark.parametrize("target", ("directx", "opengl"))

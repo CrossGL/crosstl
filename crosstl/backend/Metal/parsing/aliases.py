@@ -2,6 +2,7 @@
 
 from crosstl.translator.refusals import MetalSyntaxError
 
+from ..alignment_specifiers import take_gnu_alignments
 from ..MetalAst import (
     CallableTypeAliasNode,
     EnumNode,
@@ -462,6 +463,8 @@ class MetalAliasParsingMixin:
             alias_name, array_sizes, type_suffix, grouped_suffix = (
                 self.parse_declarator()
             )
+            struct_attributes.extend(self.parse_attributes())
+            alignas_specs.extend(take_gnu_alignments(struct_attributes))
             self.eat("SEMICOLON")
             struct_name = alias_name or tag_name
             if not struct_name:

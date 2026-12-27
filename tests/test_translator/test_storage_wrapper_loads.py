@@ -2,15 +2,16 @@
 
 import os
 import shutil
+import struct
 import sys
 from pathlib import Path
 
 import pytest
 
 from crosstl import translate
-from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values, _request
 from tests.test_translator.test_loop_updates import _execute
+from tests.test_translator.test_memory_views import _results
 from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_software_subgroup_product import _package
 
@@ -175,16 +176,34 @@ kernel void load_values(const device uchar* values [[buffer(0)]],
 
 
 @pytest.mark.parametrize("target", ("opengl", "directx"))
-@pytest.mark.parametrize("members", _RECORD_LOAD_MEMBERS)
-def test_unproven_wrapper_layouts_remain_diagnostics(tmp_path, target, members):
-    path = _record_load_source(tmp_path, members)
-    if target == "opengl" and "[" not in members:
-        # The bytes of the record are read from the words of the buffer.
-        glsl = translate(path, backend=target, format_output=False)
-        assert "uint values[];" in glsl and "cgl_load_Wrapper_values(" in glsl
-        return
-    with pytest.raises(PointerReinterpretationError):
-        translate(path, backend=target, format_output=False)
+@pytest.mark.parametrize(
+    "members,total",
+    (
+        ("uchar a; uchar b;", "loaded.a + 1000u * loaded.b"),
+        ("ushort a;", "loaded.a"),
+        ("uchar a[2];", "loaded.a[0] + 1000u * loaded.a[1]"),
+    ),
+)
+def test_wrappers_of_narrow_members_load_from_bytes(tmp_path, target, members, total):
+    source = f"""#include <metal_stdlib>
+using namespace metal;
+struct Wrapper {{ {members} }};
+kernel void load_values(const device uchar* values [[buffer(0)]],
+                        device uint* results [[buffer(1)]]) {{
+    for (uint i = 0; i < 4; ++i) {{
+        auto loaded = ((const device Wrapper*)values)[i];
+        results[i] = {total};
+    }}
+}}
+"""
+    data = bytes([1, 2, 3, 200, 255, 0, 128, 129])
+    if members == "ushort a;":
+        expected = list(struct.unpack("<4H", data))
+    else:
+        expected = [low + 1000 * high for low, high in zip(data[::2], data[1::2])]
+    buffers = [list(struct.unpack("<2I", data)), [0] * 4]
+    _values, results = _results(tmp_path, target, source, ".metal", buffers)
+    assert results == expected
 
 
 @pytest.mark.parametrize("members", _RECORD_LOAD_MEMBERS)
@@ -269,18 +288,20 @@ def test_widened_byte_word_views_execute(tmp_path, scalar):
     _execute(request, _bound_values(descriptor, outputs), tmp_path)
 
 
-def test_widened_byte_assembly_rejects_repeated_side_effects(tmp_path):
-    path = tmp_path / "words.metal"
-    path.write_text("""#include <metal_stdlib>
+@pytest.mark.parametrize("target", ("opengl", "directx"))
+def test_a_word_of_bytes_is_indexed_once(tmp_path, target):
+    source = """#include <metal_stdlib>
 using namespace metal;
 kernel void load(const device uchar* values [[buffer(0)]], device uint* results [[buffer(1)]]) {
     uint i = 0;
     results[0] = ((const device uint*)values)[i++];
+    results[1] = i;
+    results[2] = ((const device uint*)values)[i++];
 }
-""")
-    with pytest.raises(PointerReinterpretationError) as error:
-        translate(str(path), backend="directx", format_output=False)
-    assert error.value.reason == "side-effecting-byte-assembly-offset"
+"""
+    words = [0x04030201, 0xF4F3F2F1]
+    _values, results = _results(tmp_path, target, source, ".metal", [words, [0] * 3])
+    assert results == [words[0], 1, words[1]]
 
 
 def test_wrapper_execution_reuses_required_alias_gate():

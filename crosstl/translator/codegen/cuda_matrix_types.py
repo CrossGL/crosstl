@@ -9,6 +9,7 @@ from __future__ import annotations
 from ..ast import BinaryOpNode, FunctionCallNode
 from .cuda_matrix_helpers import MATRIX_FUNCTION_NAMES
 from .cuda_subscripts import matrix_shape
+from .pointer_device_memory import pointer_device_memory_type
 
 __all__ = ["matrix_expression_type"]
 
@@ -16,7 +17,10 @@ _ARITHMETIC = frozenset({"+", "-", "*", "/"})
 
 
 def matrix_expression_type(generator, node):
-    """The CrossGL type of ``node`` when an operand is a matrix or it calls a matrix function, else ``None``."""
+    """The CrossGL type of ``node`` when an operand is a matrix or it calls a matrix function, else ``None``.
+
+    A read of device memory at an address has the type its function names.
+    """
     if isinstance(node, BinaryOpNode):
         if node.operator not in _ARITHMETIC:
             return None
@@ -30,6 +34,9 @@ def matrix_expression_type(generator, node):
         return None
     if matrix_shape(name) is not None:
         return name
+    device_type = pointer_device_memory_type(name)
+    if device_type is not None:
+        return device_type
     if name not in MATRIX_FUNCTION_NAMES or generator.is_user_defined_function(name):
         return None
     if name == "outerProduct":

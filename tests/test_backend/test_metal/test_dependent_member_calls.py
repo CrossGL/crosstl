@@ -15,7 +15,6 @@ import crosstl
 from crosstl.backend.Metal.MetalAst import FunctionCallNode
 from crosstl.backend.Metal.MetalLexer import MetalLexer
 from crosstl.backend.Metal.MetalParser import MetalParser
-from crosstl.backend.Metal.static_member_calls import MetalDependentMemberCallRefusal
 
 PRELUDE = "#include <metal_stdlib>\nusing namespace metal;\n"
 
@@ -93,25 +92,21 @@ def _statements(function):
 
 
 def test_qualified_template_id_call_statement_is_an_expression():
-    (statement,) = _statements(_function(NESTED_ALIAS, "tile_add"))
+    uncalled = NESTED_ALIAS.replace("  tile_add(P, Q);\n", "")
+    (statement,) = _statements(_function(uncalled, "tile_add"))
     assert isinstance(statement, FunctionCallNode)
     assert statement.name == "Tile<T>::Frag_type::add"
 
 
-@pytest.mark.parametrize(
-    "source, call", [(DEDUCED, "F::add"), (NESTED_ALIAS, "Tile<T>::Frag_type::add")]
-)
-@pytest.mark.parametrize("backend", ["metal", "cgl"])
-def test_dependent_member_call_in_generic_function_is_refused(
-    tmp_path, source, call, backend
-):
-    with pytest.raises(MetalDependentMemberCallRefusal, match=re.escape(f"'{call}'")):
-        _translate(tmp_path, source, backend)
+@pytest.mark.parametrize("backend", ["metal", "cgl", "opengl", "directx"])
+def test_a_member_called_through_an_alias_of_a_template_structure(tmp_path, backend):
+    code = _translate(tmp_path, NESTED_ALIAS, backend)
+    assert re.search(r"Frag_float_+add\(D\.v\[0\], A\.v\[0\]\)", code), code
 
 
-@pytest.mark.parametrize("backend", ["opengl", "directx"])
+@pytest.mark.parametrize("backend", ["metal", "cgl", "opengl", "directx"])
 def test_instantiated_targets_call_the_member(tmp_path, backend):
-    # Template-hostile targets instantiate `apply` first, so `F::add` names `Plus::add`.
+    # The importer instantiates `apply` first, so `F::add` names `Plus::add`.
     code = _translate(tmp_path, DEDUCED, backend)
     assert "Plus_add(d, a);" in code.replace("Plus__add", "Plus_add"), code
     assert "{ add(d, a); }" not in code
@@ -148,8 +143,7 @@ def test_an_uninstantiated_template_with_a_dependent_call_is_left_out(
     assert re.search(r"Plus_+add\(", code), code
 
 
-def test_a_named_template_with_a_dependent_call_is_still_refused(tmp_path):
-    # A mention keeps the template: here a call that Metal output keeps generic.
+def test_a_named_template_with_a_dependent_call_is_instantiated(tmp_path):
     source = UNCALLED.replace("Plus::add(a, b);", "Plus p;\n  apply(p, a, b);")
-    with pytest.raises(MetalDependentMemberCallRefusal):
-        _translate(tmp_path, source, "cgl")
+    code = _translate(tmp_path, source, "cgl")
+    assert "Plus__add(d, a);" in code and "F::add" not in code

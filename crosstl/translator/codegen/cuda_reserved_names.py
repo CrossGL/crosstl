@@ -17,6 +17,9 @@ each run of underscores shortened to one, is unreserved and collides with no nam
 keeps its name, and so does a struct method's reference to a member: neither is in the global namespace. Functions
 keep theirs: :mod:`.cuda_library_functions` renames the ones that start with ``__``, and NVCC mangles the C++ name of
 any other device function into its PTX symbol.
+
+A variable or parameter anywhere in the program that is named like ``blockIdx`` or another of CUDA's thread variables
+is renamed the same way (``blockIdx_``).
 """
 
 from __future__ import annotations
@@ -26,6 +29,12 @@ from copy import deepcopy
 
 from .. import ast as A
 from ..semantics.rewrite import child_slots, get_child
+
+# CUDA and HIP read the position of a thread from these variables, so a program's own ones may not hide them: the
+# generated ``blockIdx.x * blockDim.x + threadIdx.x`` would then read the program's.
+_THREAD_BUILTINS = frozenset(
+    {"threadIdx", "blockIdx", "blockDim", "gridDim", "warpSize"}
+)
 
 __all__ = ["is_reserved_global_name", "rename_reserved_program_names"]
 
@@ -182,14 +191,27 @@ def rename_reserved_program_names(ast):
         {
             value.name
             for value in _program_values(ast)
-            if is_reserved_global_name(value.name)
+            if is_reserved_global_name(value.name) or value.name in _THREAD_BUILTINS
         }
     )
-    if not names:
+    hiding = sorted(
+        {
+            node.name
+            for node in _walk(ast, set())
+            if isinstance(node, (A.VariableNode, A.ParameterNode))
+            and node.name in _THREAD_BUILTINS
+        }.difference(names)
+    )
+    if not names and not hiding:
         return ast
     ast = deepcopy(ast)
     taken = _program_names(ast)
     renames = {name: _fresh(name, taken) for name in names}
+    for name in hiding:
+        renames[name] = f"{name}_"
+        while renames[name] in taken:
+            renames[name] += "_"
+        taken.add(renames[name])
     # Constants and constant-buffer members are not variable nodes, so the walk below would not rename them.
     for value in _program_values(ast):
         if value.name in renames:

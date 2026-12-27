@@ -23,6 +23,7 @@ IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 __all__ = [
     "canonicalize_materialized_template_id_owners",
+    "canonicalize_materialized_template_ids",
     "discarded_instantiated_branch_spans",
     "fold_argument_static_members",
     "materialized_struct_for_template_id",
@@ -171,8 +172,12 @@ def materialized_struct_for_template_id(
     if template_id is None:
         return None
     name, arguments = template_id
-    key = _specialization_key(preprocessor, name, arguments)
-    matches = _specialization_index(preprocessor).get(key, ())
+    index = _specialization_index(preprocessor)
+    matches = index.get(_specialization_key(preprocessor, name, arguments), ())
+    aliases = preprocessor._instantiated_aliases
+    if not matches and aliases is not None:
+        arguments = [aliases.expand(argument) for argument in arguments]
+        matches = index.get(_specialization_key(preprocessor, name, arguments), ())
     return matches[0] if len(matches) == 1 else None
 
 
@@ -209,9 +214,33 @@ def _specialization_index(preprocessor: Any) -> Dict[tuple, Tuple[str, ...]]:
         index.setdefault(
             _specialization_key(preprocessor, template_name, template_arguments), []
         ).append(concrete)
+    for concrete, (template_name, template_arguments) in items:
+        completed = _completed_arguments(preprocessor, concrete, template_arguments)
+        if completed is not None:
+            names = index.setdefault(
+                _specialization_key(preprocessor, template_name, completed), []
+            )
+            if concrete not in names:
+                names.append(concrete)
     frozen = {key: tuple(names) for key, names in index.items()}
     _SPECIALIZATION_INDEXES[preprocessor] = (items, frozen)
     return frozen
+
+
+def _completed_arguments(
+    preprocessor: Any, concrete: str, template_arguments: Any
+) -> Optional[List[str]]:
+    """The argument list with the primary template's defaults spelled out ([temp.arg.general]/9), if any was left out."""
+    primary = preprocessor._materialized_struct_primary_templates.get(concrete)
+    if primary is None or len(primary.template_parameters) <= len(template_arguments):
+        return None
+    completed = preprocessor._template_arguments_with_resolved_defaults(
+        primary, list(template_arguments)
+    )
+    aliases = preprocessor._instantiated_aliases
+    if completed is None or aliases is None:
+        return completed
+    return [aliases.expand(argument) for argument in completed]
 
 
 def static_member_constant_value(
@@ -342,26 +371,51 @@ def canonicalize_materialized_template_id_owners(
     structs_by_name: Dict[str, Any],
 ) -> str:
     """Spell a qualifying template-id such as ``Frag<float,1>::`` as its materialized struct."""
-    if "::" not in code or "<" not in code:
+    if "::" not in code:
+        return code
+    return _spell_materialized_template_ids(preprocessor, code, structs_by_name, True)
+
+
+def canonicalize_materialized_template_ids(
+    preprocessor: Any,
+    code: str,
+    structs_by_name: Dict[str, Any],
+) -> str:
+    """Spell every template-id that names a materialized struct, as in ``Pair<float>{a, b}``, as that struct.
+
+    A member template keeps the spelling of its struct template, while the parameters of the struct's other members
+    already have the materialized names, so the two would read as different types in overload resolution.
+    """
+    return _spell_materialized_template_ids(preprocessor, code, structs_by_name, False)
+
+
+def _spell_materialized_template_ids(
+    preprocessor: Any,
+    code: str,
+    structs_by_name: Dict[str, Any],
+    owners_only: bool,
+) -> str:
+    if "<" not in code:
         return code
     ignored = preprocessor._find_comment_and_literal_spans(code)
     replacements: List[Tuple[int, int, str]] = []
+    replaced_to = 0
     for match in re.finditer(r"(?<![A-Za-z0-9_:.])[A-Za-z_]\w*\s*<", code):
+        if match.start() < replaced_to:
+            continue
         if preprocessor._containing_span(match.start(), ignored) is not None:
             continue
         angle_close = preprocessor._find_matching_angle(code, match.end() - 1)
         if angle_close is None:
             continue
-        after = angle_close + 1
-        while after < len(code) and code[after].isspace():
-            after += 1
-        if code[after : after + 2] != "::":
+        if owners_only and not code[angle_close + 1 :].lstrip().startswith("::"):
             continue
         concrete = materialized_struct_for_template_id(
             preprocessor, code[match.start() : angle_close + 1]
         )
         if concrete in structs_by_name:
             replacements.append((match.start(), angle_close + 1, concrete))
+            replaced_to = angle_close + 1
     if not replacements:
         return code
     return preprocessor._apply_text_replacements(code, replacements)

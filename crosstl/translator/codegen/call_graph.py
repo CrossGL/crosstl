@@ -15,8 +15,9 @@ matrices, arrays, structures) keep the overloads whose parameters declare the ar
 do. Overloads that cannot be told apart all receive an edge.
 Calls through member access, function values and built-ins have no user-declared callee and no edge.
 
-Before refusing, a function whose self calls are all tail calls is rewritten as a loop (:mod:`.tail_calls`); only the
-cycles that remain afterwards are refused.
+Before refusing, a function whose self calls are all tail calls is rewritten as a loop (:mod:`.tail_calls`), and a call
+whose guard rules out the branch that calls back gets a copy of its callee without that branch
+(:mod:`.guarded_recursion`); only the cycles that remain afterwards are refused.
 """
 
 from __future__ import annotations
@@ -25,12 +26,14 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
 from ..semantics.hub_types import TypeScope, call_name, type_from_node
 from ..semantics.rewrite import child_slots, get_child
+from .guarded_recursion import unroll_guarded_calls
 from .tail_calls import lower_self_tail_calls
 
 __all__ = [
     "RECURSION_FREE_TARGETS",
     "CallGraph",
     "RecursionUnsupportedError",
+    "end_guarded_recursion",
     "validate_recursion_free",
 ]
 
@@ -52,6 +55,9 @@ RECURSION_FREE_TARGETS = {
         "(error E55201, 'recursion not allowed')"
     ),
 }
+
+# Each round removes at least one branch from a copy of a function on a cycle.
+_MAX_GUARDED_ROUNDS = 16
 
 
 class RecursionUnsupportedError(TranslationDiagnostic):
@@ -130,6 +136,12 @@ def _declared_key(node):
             return None
         return ("named", node.name, generic)
     return None
+
+
+def _generic_arguments(node):
+    if isinstance(node, A.ReferenceType):
+        node = node.referenced_type
+    return list(getattr(node, "generic_args", None) or [])
 
 
 def _arity(function):
@@ -220,7 +232,11 @@ class CallGraph:
         if isinstance(node, A.VariableNode):
             self.scope.declare(node.name, node.var_type)
         elif isinstance(node, A.FunctionCallNode):
-            callees = self._callees(node)
+            callees = [
+                callee
+                for callee in self._callees(node)
+                if not self._unwraps(self.functions[caller], callee, node)
+            ]
             self.resolutions[id(node)] = tuple(callees)
             for callee in callees:
                 self.edges[caller].setdefault(callee, node)
@@ -245,7 +261,7 @@ class CallGraph:
         if len(candidates) < 2:
             return candidates
         argument_types = [self.scope.infer(argument) for argument in arguments]
-        argument_nodes = [self.scope.node_type(argument) for argument in arguments]
+        argument_nodes = [self._argument_node(argument) for argument in arguments]
         for exact in (True, False):
             matching = [
                 index
@@ -262,6 +278,57 @@ class CallGraph:
                 ]
                 return declared or matching
         return candidates
+
+    def _unwraps(self, caller, callee, call):
+        """Whether ``call`` passes a ``T`` out of the caller's ``Pair<T>`` for a parameter that is a ``Pair<T>`` too.
+
+        ``shuffle(Pair<T> p)`` that calls ``shuffle(p.value)`` reaches another instantiation, or overload, with every
+        call: the type gets smaller each time, so this is no recursion.
+        """
+        names = {
+            str(getattr(parameter, "name", parameter))
+            for parameter in getattr(caller, "generic_params", None) or []
+        }
+        if not names:
+            return False
+        wrapped = set()
+        for parameter in caller.parameters or []:
+            for argument in _generic_arguments(_parameter_type(parameter)):
+                if getattr(argument, "name", None) in names:
+                    wrapped.add(argument.name)
+        if not wrapped:
+            return False
+        for parameter, argument in zip(
+            self.functions[callee].parameters or [], call.arguments or []
+        ):
+            if not _generic_arguments(_parameter_type(parameter)):
+                continue
+            passed = self._argument_node(argument) or self._generic_member(argument)
+            if type_from_node(passed) is not None or (
+                getattr(passed, "name", None) in wrapped
+                and not _generic_arguments(passed)
+            ):
+                return True
+        return False
+
+    def _generic_member(self, expression):
+        """The type that a structure template declares for the member ``expression`` reads, or ``None``."""
+        if not isinstance(expression, A.MemberAccessNode):
+            return None
+        owner = self.scope.node_type(expression.object_expr)
+        if not _generic_arguments(owner):
+            return None
+        members = self.scope.structs.get(getattr(owner, "name", None)) or {}
+        return members.get(expression.member)
+
+    def _argument_node(self, argument):
+        """The declared type of an argument; ``Pair(x, y)`` constructs a ``Pair``."""
+        declared = self.scope.node_type(argument)
+        if declared is None and isinstance(argument, A.FunctionCallNode):
+            name = call_name(argument)
+            if name in self.scope.structs and name not in self.by_name:
+                return A.NamedType(name)
+        return declared
 
     @staticmethod
     def _declared_accepts(function, argument_types, argument_nodes):
@@ -288,7 +355,13 @@ class CallGraph:
     def _accepts(function, argument_types, exact):
         """Whether no inferred argument type contradicts a parameter: same type if ``exact``, else same lanes."""
         for parameter, argument_type in zip(function.parameters or [], argument_types):
-            parameter_type = type_from_node(_parameter_type(parameter))
+            declared = _parameter_type(parameter)
+            parameter_type = type_from_node(declared)
+            if parameter_type is None and isinstance(declared, A.MatrixType):
+                if argument_type is not None:
+                    # No scalar or vector converts to a matrix.
+                    return False
+                continue
             if parameter_type is None or argument_type is None:
                 continue
             if exact and parameter_type != argument_type:
@@ -360,6 +433,23 @@ class CallGraph:
         return None
 
 
+def _end_guarded_cycles(program, graph, found):
+    for _ in range(_MAX_GUARDED_ROUNDS):
+        if found is None or not unroll_guarded_calls(graph, found[0]):
+            break
+        graph = CallGraph(program)
+        found = graph.find_cycle()
+    return graph, found
+
+
+def end_guarded_recursion(program):
+    """Unroll the call cycles of ``program`` that the guards of their calls end (:mod:`.guarded_recursion`), for a
+    target that refuses the others itself."""
+    if isinstance(program, A.ShaderNode):
+        graph = CallGraph(program)
+        _end_guarded_cycles(program, graph, graph.find_cycle())
+
+
 def validate_recursion_free(program, target):
     """Make ``program`` recursion-free for ``target``, or raise :class:`RecursionUnsupportedError`.
 
@@ -372,6 +462,7 @@ def validate_recursion_free(program, target):
     if found is not None and lower_self_tail_calls(graph):
         graph = CallGraph(program)
         found = graph.find_cycle()
+    graph, found = _end_guarded_cycles(program, graph, found)
     if found is None:
         return
     indices, call = found

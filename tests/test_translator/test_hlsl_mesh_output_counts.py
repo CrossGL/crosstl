@@ -32,14 +32,14 @@ void main() {
     "call, words",
     [
         (
-            "if (gl_LocalInvocationIndex == 0u) {\n        SetMeshOutputsEXT(4, 2);\n    }",
+            "if (gl_LocalInvocationIndex < 2u) {\n        SetMeshOutputsEXT(4, 2);\n    }",
             "thread-varying",
         ),
         (
             "for (uint k = 0u; k < 1u; ++k) {\n        SetMeshOutputsEXT(4, 2);\n    }",
             "loop",
         ),
-        ("SetMeshOutputsEXT(4, 2);\n    SetMeshOutputsEXT(4, 2);", "exactly once"),
+        ("SetMeshOutputsEXT(4, 2);\n    SetMeshOutputsEXT(3, 1);", "exactly once"),
     ],
 )
 def test_refused_output_counts_are_a_typed_refusal(tmp_path, call, words):

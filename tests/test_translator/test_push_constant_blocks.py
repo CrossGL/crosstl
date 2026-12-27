@@ -402,8 +402,9 @@ void main(uint3 id : SV_DispatchThreadID) { outp[id.x] = outp[id.x] * scale + bi
 
 @pytest.mark.parametrize("layout", ["std140", "scalar"])
 def test_slang_refuses_a_push_constant_block_with_another_layout(tmp_path, layout):
+    source = LAYOUT_CBUFFER.replace("float scale;", "float list[2]; float scale;")
     with pytest.raises(PushConstantBlockError) as raised:
-        _translate(tmp_path, LAYOUT_CBUFFER % layout, "slang")
+        _translate(tmp_path, source % layout, "slang")
     assert (
         raised.value.code == "project.translate.slang-push-constant-block-unsupported"
     )
@@ -525,3 +526,32 @@ def test_directx_refuses_overlapping_push_constant_struct_member_offsets(tmp_pat
     with pytest.raises(HlslLayoutError) as raised:
         _translate(tmp_path, OVERLAPPING_STRUCT_OFFSET, "directx")
     assert "lies within or before the previous member" in str(raised.value)
+
+
+RELAXED_VECTORS = """
+shader Probe {
+    cbuffer C @push_constant {
+        float s; vec3 v @offset(4); vec2 w @offset(20); vec4 q @offset(32);
+    };
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* outp;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            outp[i] = s + v.y + w.x + q.w + v[i];
+        }
+    }
+}
+"""
+
+
+def test_metal_packs_vectors_at_relaxed_offsets(tmp_path):
+    # Vulkan 1.3 section 15.6.4 lets a push constant hold a vector at a multiple of its scalar size.
+    source = tmp_path / "probe.cgl"
+    source.write_text(RELAXED_VECTORS, encoding="utf-8")
+    code = " ".join(crosstl.translate(str(source), "metal").split())
+    assert (
+        "struct C { float s; packed_float3 v; char _pad2[4]; packed_float2 w;"
+        " char _pad3[4]; float4 q; };" in code
+    ), code
+    assert "c.s + float3(c.v).y + float2(c.w).x + c.q.w + float3(c.v)[i]" in code

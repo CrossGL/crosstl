@@ -43,6 +43,29 @@ The backend is the primary path for DirectX shader integration:
 * HLSL-specific resource validation for duplicate constant-buffer names and
   resource/member shadowing
 
+Reading Colour Attachments
+--------------------------
+
+A Metal fragment function may read the pixel it draws over: an input
+``[[color(n)]]`` holds what the attachment has there (programmable blending).
+Direct3D cannot bind one resource as a render target and a shader resource, so
+HLSL output declares a resource for each attachment that is read:
+
+* ``Texture2D cgl_color_input_<n>`` for an attachment that the shader only
+  reads. Bind it as a shader resource, not as a render target.
+* ``RasterizerOrderedTexture2D<float4> cgl_color_attachment_<n>`` (``int4`` or
+  ``uint4`` for integers) for one that the shader also writes. Bind it as an
+  unordered access view, not as a render target. The shader stores the colour
+  there instead of returning it, without the blend state, and overlapping
+  triangles do so in primitive order. This needs rasterizer-ordered views, typed
+  loads of the format, and one sample per pixel.
+
+Direct3D keeps such a store even where a later test drops the fragment.
+Therefore ``[earlydepthstencil]`` runs the depth and stencil tests before the
+shader, and a shader that discards fragments, or writes the depth, the coverage
+or a second colour for blending, is refused when it also reads and writes one
+attachment.
+
 Vertex IDs and the Base Vertex
 ------------------------------
 
@@ -58,12 +81,14 @@ their vertex index, as DXC's ``-fvk-support-nonzero-base-vertex`` does. Vulkan
 and Metal report the first vertex of a non-indexed draw as its base vertex, so
 their output matches Direct3D for every draw. OpenGL's ``gl_BaseVertex`` is zero
 for ``glDrawArrays``, so OpenGL output matches it for indexed draws and for
-non-indexed draws that start at vertex 0. WebGL and WGSL output, which cannot
-read the base vertex, refuse it.
+non-indexed draws that start at vertex 0. The same holds for WebGL output, which
+reads ``gl_VertexID`` alone because WebGL 2 draws take no base vertex. OpenGL ES
+and WGSL draws can have one that their shaders cannot read, so output for them
+refuses it.
 
 A shader whose draws all have a zero base vertex can declare so with
 ``source_options={"zero_base_vertex": True}``. ``SV_VertexID`` then imports as
-``gl_VertexID``, which every target, WebGL and WGSL included, can express.
+``gl_VertexID``, which every target, OpenGL ES and WGSL included, can express.
 
 In the other direction, ``gl_VertexID``, ``gl_VertexIndex``,
 ``gl_InstanceIndex`` and Metal's ``[[vertex_id]]`` and ``[[instance_id]]``
@@ -74,6 +99,29 @@ shader model already, so its output adds the base to ``SV_VertexID`` and
 ``SV_InstanceID`` and matches the source for every draw. The output of any
 other shader keeps the lower shader model and matches the source for draws with
 a zero base vertex and a zero base instance.
+
+Domain Shaders without Their Hull Shader
+----------------------------------------
+
+HLSL states the spacing and winding of a tessellated patch on the hull shader
+(``[partitioning]``, ``[outputtopology]``), GLSL on the evaluation shader.
+OpenGL output takes them from the hull shader in the same file. A domain shader
+in a file of its own is refused until it states them, either with the same two
+attributes on the domain entry point or with source options that name the hull's
+values:
+
+.. code-block:: python
+
+   crosstl.translate(
+       "terrain.tese.hlsl",
+       backend="opengl",
+       source_options={
+           "domain_partitioning": "fractional_odd",
+           "domain_output_topology": "triangle_cw",
+       },
+   )
+
+Files that hold a hull shader ignore the options.
 
 Unsigned Binary32 Conversions
 -----------------------------
@@ -143,7 +191,8 @@ the source's byte offsets:
 A write to part of a word uses ``InterlockedAnd`` and ``InterlockedOr``, so invocations
 can write neighbouring bytes. A buffer whose narrow values all have 16 bits keeps its
 ``float16_t``, ``int16_t`` and ``uint16_t`` members. The command line and project
-options are those of :doc:`glsl`.
+options are those of :doc:`glsl`, which also names the buffers that keep the source's
+bytes without the option.
 
 Writable Byte Arguments
 -----------------------

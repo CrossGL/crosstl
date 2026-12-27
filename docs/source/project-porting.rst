@@ -1406,6 +1406,23 @@ metadata, or establish that a resource remains immutable during execution.
 Those checks require separate runtime contracts. Existing layout and native
 runtime limitations still apply.
 
+**Buffer sizes for Metal.**
+
+A Metal buffer argument has no size a shader can read. When a program reads one,
+through ``length()`` of a storage block's runtime array or ``GetDimensions`` of a
+structured buffer, the Metal output takes it from one more buffer:
+
+.. code-block:: cpp
+
+   // crosstl-buffer-sizes: {"resources":{"lightsSize":{"buffer":"lights","unit":"bytes"}},"schemaVersion":1}
+   kernel void kernel_main(const device uchar* lights [[buffer(0)]],
+                           constant uint* lightsSize [[buffer(1)]])
+
+The host stores one ``uint`` there for the named buffer: the number of bytes it
+binds from the bound offset on, or the number of whole elements when ``unit`` is
+``elements``. For an array of buffers it stores one value per buffer. Reflected
+resources expose the record at ``metadata.bufferSize``.
+
 **Checked integer metadata.**
 
 Project translation can attach integer bounds to an original constant-reference
@@ -2160,8 +2177,7 @@ factors, can select the portable implementation for those calls too:
 The profile covers binary32 scalars and vectors in every namespace. ``half`` and
 ``bfloat`` calls, and functions the source defines, are unchanged. A global
 initializer that needs the helper produces
-``project.translate.metal-precise-math-unsupported``, and WGSL output refuses the
-profile as it refuses the precise functions. Reports, runtime manifests and
+``project.translate.metal-precise-math-unsupported``. Reports, runtime manifests and
 packages retain ``binary32TrigonometricAccuracyProfile`` and validate it against
 the resolved target and path options. The default remains target-native.
 
@@ -2751,9 +2767,15 @@ loads, stores, products and elementwise operations become loops over them. The
 lanes share the work: of a matrix that is only stored, a lane computes one
 element of every ``lanes``. Sums of products are computed in ``float`` and
 rounded once to the element type of the result. A transposed load or store at a
-matrix origin other than zero is refused. ``thread_elements()`` reads the
-elements that one lane holds, so it depends on the lane mapping, and those
-programs use the policies below.
+matrix origin other than zero is refused.
+
+``thread_elements()`` reads the two elements that one lane holds. Metal does not
+document which elements these are; the ``tile_4x4_row_pair`` mapping, which Apple
+GPUs use, is the default for matrices of 8 by 8 elements in subgroups of 32
+lanes. Such a matrix becomes the vector of the lane's two elements, and a product
+reads the elements of the other lanes. The kernel requires subgroups of exactly
+32 lanes: the host has to ask for that width where the target can state it, and
+the shader does nothing on a device that runs it with another one.
 
 Two optional target policies are available through project source options:
 

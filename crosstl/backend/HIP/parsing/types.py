@@ -24,6 +24,9 @@ class HipTypeMixin:
                 saw_integral_sign = True
             type_parts.append(self.current_token.value)
             self.advance()
+        while type_parts and self.match(*self.TYPE_PREFIX_TOKENS):
+            # ``const typename Tree<T>::Node &``
+            self.advance()
 
         self.skip_newlines()
         self.skip_cpp_attributes()
@@ -83,6 +86,9 @@ class HipTypeMixin:
             if self.current_token.type in {"SIGNED", "UNSIGNED"}:
                 saw_integral_sign = True
             type_parts.append(self.current_token.value)
+            self.advance()
+        while type_parts and self.match(*self.TYPE_PREFIX_TOKENS):
+            # ``const typename Tree<T>::Node &``
             self.advance()
 
         self.skip_newlines()

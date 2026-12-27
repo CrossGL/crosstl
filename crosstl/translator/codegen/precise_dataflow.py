@@ -31,7 +31,11 @@ from ..ast import (
     VariableNode,
 )
 
-__all__ = ["declaration_is_precise", "precise_contributors"]
+__all__ = [
+    "declaration_is_precise",
+    "precise_contributors",
+    "structures_with_precise_members",
+]
 
 _ASSIGNMENT_OPERATORS = frozenset(
     {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="}
@@ -49,15 +53,50 @@ def declaration_is_precise(node: Any) -> bool:
     )
 
 
+def structures_with_precise_members(program: Any) -> frozenset:
+    """The names of the structures of ``program`` with a ``precise`` member, or a member of such a structure.
+
+    A variable of such a type counts as precise as a whole, which the analysis below may do.
+    """
+    structs = list(getattr(program, "structs", None) or [])
+    for stage in (getattr(program, "stages", None) or {}).values():
+        structs.extend(getattr(stage, "local_structs", None) or [])
+    found: set = set()
+    size = -1
+    while size != len(found):
+        size = len(found)
+        for struct in structs:
+            if any(
+                declaration_is_precise(member)
+                or _type_names(getattr(member, "member_type", None)) & found
+                for member in getattr(struct, "members", None) or ()
+            ):
+                found.add(struct.name)
+    return frozenset(found)
+
+
+def _type_names(declared: Any) -> set:
+    """The name of the type ``declared``, or of what an array or a reference of it holds."""
+    while True:
+        inner = getattr(declared, "element_type", None) or getattr(
+            declared, "referenced_type", None
+        )
+        if inner is None:
+            return {getattr(declared, "name", None)} - {None}
+        declared = inner
+
+
 def precise_contributors(
     body: Any,
     seeds: Iterable[str] = (),
     *,
     is_precise: Callable[[Any], bool] = declaration_is_precise,
+    precise_types: frozenset = frozenset(),
 ) -> frozenset:
     """Return the precise variables of ``body`` and every variable whose value flows into one.
 
-    ``seeds`` names variables declared outside ``body`` that are precise, such as precise globals and parameters.
+    ``seeds`` names variables declared outside ``body`` that are precise, such as precise globals and parameters,
+    and ``precise_types`` the structures whose variables are.
     """
     definitions: list[tuple[str, list]] = []
     precise = set(seeds)
@@ -66,7 +105,9 @@ def precise_contributors(
             name = getattr(node, "name", None)
             if not isinstance(name, str):
                 continue
-            if is_precise(node):
+            if is_precise(node) or (
+                precise_types and _type_names(node.var_type) & precise_types
+            ):
                 precise.add(name)
             if getattr(node, "initial_value", None) is not None:
                 definitions.append((name, [node.initial_value]))

@@ -1,0 +1,1 @@
+- HLSL output computes `floor`, `sqrt`, `length`, `isinf` and about 20 more functions of `double` operands in `double`. DXC converted the operands to `float` with a warning at most, or refused `dot`. SPIR-V output accepts eight of these functions that it refused.

@@ -1,0 +1,5 @@
+- Metal names for SIMD-group matrix types that a trait structure picks, and extents that are named constants, are read. With the fixes below PyTorch's `GroupedMM.metal`, `ScaledMM.metal` and `Quantized.metal` and llama.cpp's `mul_mv_mma.metal` translate to Metal.
+- Local names for Metal's `bfloat` and 64-bit integer vectors, as `using V = bfloat4;`, are read.
+- A sum of an integer and a pointer to a Metal structure with a conversion operator is an address; the operator was applied to the pointer.
+- A Metal pointer cast keeps the address space of a pointer that a function returns.
+- A static assertion can call a `constexpr` function with named constants of the calling function.

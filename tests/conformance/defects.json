@@ -114,19 +114,19 @@
       "class": "silent",
       "component": "WGSL emitter",
       "summary": "precise dropped without a diagnostic, although WGSL cannot forbid contraction",
-      "status": "refused",
+      "status": "fixed",
       "probes": [
         {
           "source": "S5.hlsl",
           "target": "wgsl",
-          "expect": "refused"
+          "expect": "translated"
         }
       ],
       "tests": [
-        "tests/test_translator/test_precise_evaluation.py::test_precise_local_is_refused_on_wgsl",
-        "tests/test_translator/test_precise_evaluation.py::test_targets_without_precise_evaluation_refuse_it"
+        "tests/test_translator/test_precise_evaluation.py::test_a_precise_local_guards_its_function_in_wgsl",
+        "tests/test_translator/test_precise_evaluation.py::test_wgsl_guards_every_precise_operation"
       ],
-      "note": "WGSL has no way to forbid contraction (WGSL section 15.7.5), so precise is refused with PreciseEvaluationUnsupportedError."
+      "note": "WGSL has no way to forbid contraction (WGSL section 15.7.5), so an integer operation on the result's bits keeps each precise operation apart from the next."
     },
     {
       "id": "S6",

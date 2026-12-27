@@ -19,7 +19,7 @@ from .declaration_scopes import ScopedRenamer, declared_names, read_names
 from .hub_types import element_type_node, iter_functions
 from .scoped_walk import program_stages
 
-__all__ = ["rename_resource_shadows"]
+__all__ = ["rename_resource_shadows", "rename_workgroup_shadows"]
 
 _RESOURCE = re.compile(
     r"[iu]?(image|sampler|texture|subpassInput)\w*|comparison_sampler"
@@ -28,6 +28,10 @@ _RESOURCE = re.compile(
 )
 
 _KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "wgsl"})
+_MODULE_WORKGROUP_TARGETS = frozenset(
+    {"directx", "hlsl", "opengl", "glsl", "vulkan", "spirv", "slang", "rust"}
+)
+_WORKGROUP = frozenset({"threadgroup", "groupshared", "workgroup", "shared"})
 _BUFFER = re.compile(
     r"(RW|RasterizerOrdered|Append|Consume)?(Structured|ByteAddress)?Buffer\w*"
 )
@@ -52,13 +56,17 @@ def _is_pointer(type_node):
     )
 
 
-def _resource_names(program, buffers):
+def _module_variables(program):
     variables = list(getattr(program, "global_variables", None) or [])
     for stage in program_stages(program):
         variables += getattr(stage, "local_variables", None) or []
+    return variables
+
+
+def _resource_names(program, buffers):
     return {
         variable.name
-        for variable in variables
+        for variable in _module_variables(program)
         if isinstance(getattr(variable, "name", None), str)
         and _is_resource(getattr(variable, "var_type", None), buffers)
     }
@@ -72,12 +80,40 @@ def rename_resource_shadows(program, target) -> None:
     names = _resource_names(program, buffers=target != "metal")
     if not names:
         return
+    _rename(program, names, lambda node: _is_resource(node.var_type))
+
+
+def rename_workgroup_shadows(program, target) -> None:
+    """Rename the locals of ``program`` that share a name with a workgroup variable, also with another kernel's.
+
+    HLSL, GLSL, SPIR-V and Slang have no workgroup variables in a function, so their generators declare the ones of
+    every kernel at module scope, where a ``float4 acc`` of one kernel was taken for the shared ``acc`` of the next.
+    """
+    if str(target or "").lower() not in _MODULE_WORKGROUP_TARGETS:
+        return
+    variables = _module_variables(program)
+    for function in iter_functions(program):
+        body = getattr(function, "body", None)
+        if isinstance(body, A.BlockNode):
+            variables += [n for n in body.walk() if isinstance(n, A.VariableNode)]
+    names = {variable.name for variable in variables if _is_shared(variable)}
+    if names:
+        _rename(program, names, _is_shared)
+
+
+def _is_shared(variable):
+    return any(str(word).lower() in _WORKGROUP for word in variable.qualifiers or [])
+
+
+def _rename(program, names, keeps):
+    """Give each local and parameter called one of ``names`` another name, except the locals that ``keeps`` accepts."""
+
+    def hides(node):
+        return node.name in names and not keeps(node)
+
     entries = {
         id(getattr(stage, "entry_point", None)) for stage in program_stages(program)
     }
-
-    def hides(node):
-        return node.name in names and not _is_resource(node.var_type)
 
     renamer = None
     for function in iter_functions(program):

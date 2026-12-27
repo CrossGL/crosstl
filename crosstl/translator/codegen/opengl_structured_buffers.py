@@ -8,6 +8,7 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics.aliased_buffers import aliased_memory, is_aliased_buffer
 from ..semantics.member_placements import block_array_member_offsets
 from ..semantics.shader_records import (
     is_shader_record_buffer,
@@ -102,6 +103,9 @@ class OpenGLStructuredBufferMixin:
         return names
 
     def walk_ast(self, root):
+        lowered = getattr(self, "glsl_lowered_program", None)
+        if lowered is not None and lowered.root is root:
+            return lowered.nodes()
         return walk_ast_values(root)
 
     def is_sampler_type(self, vtype):
@@ -279,6 +283,8 @@ class OpenGLStructuredBufferMixin:
         array = zero_array_value(self, None, mapped_type)
         if array is not None:
             return array
+        if self.is_glsl_reference_type(mapped_type):
+            return f"{mapped_type}(uint64_t(0))"
         struct = self.glsl_struct_node(mapped_type)
         if struct is not None:
             member_values = []
@@ -568,6 +574,10 @@ class OpenGLStructuredBufferMixin:
             if getattr(struct, "name", None) in candidates:
                 continue
             for member in getattr(struct, "members", []) or []:
+                record_type(getattr(member, "member_type", None))
+
+        for cbuffer in getattr(ast, "cbuffers", None) or []:
+            for member in getattr(cbuffer, "members", None) or []:
                 record_type(getattr(member, "member_type", None))
 
         for node in global_vars or []:
@@ -1039,6 +1049,13 @@ class OpenGLStructuredBufferMixin:
         self.glsl_hlsl_register_by_id = {}
         used_source_bindings = {}
         deferred_registers = []
+        self.aliased_bindings = {}
+        # Buffers that share one memory (semantics/aliased_buffers.py) take the same binding.
+        self.aliased_buffer_names = {
+            self.resource_node_name(node)
+            for node in global_vars
+            if is_aliased_buffer(node)
+        }
         for order, node in enumerate(global_vars):
             metadata = self.global_resource_binding_metadata(node)
             if metadata is None:
@@ -1187,10 +1204,26 @@ class OpenGLStructuredBufferMixin:
         self, node, used_bindings, binding_cursors, namespace, count
     ):
         explicit_binding = self.explicit_resource_binding_index(node)
+        placed = self.placed_buffer_arrays.get(self.resource_node_name(node))
+        if placed is not None and (
+            explicit_binding is None
+            # A register's number is no OpenGL binding point.
+            or any(
+                str(attribute.name).lower() == "register"
+                for attribute in node.attributes
+            )
+        ):
+            return placed
         if explicit_binding is None:
-            return self.next_available_resource_binding(
+            memory = aliased_memory(node)
+            if memory in self.aliased_bindings:
+                return self.aliased_bindings[memory]
+            binding = self.next_available_resource_binding(
                 used_bindings, binding_cursors, namespace, count
             )
+            if memory is not None:
+                self.aliased_bindings[memory] = binding
+            return binding
         node_name = self.resource_node_name(node)
         should_remap_overlap = self.should_remap_stage_entry_resource_binding_conflict(
             used_bindings,
@@ -1219,11 +1252,13 @@ class OpenGLStructuredBufferMixin:
     ):
         count = max(count or 1, 1)
         end = start + count - 1
+        shared = getattr(self, "aliased_buffer_names", frozenset())
         ranges = used_bindings.setdefault(namespace, [])
         for used_start, used_end, used_name in ranges:
             if start <= used_end and used_start <= end:
-                if used_start == start and used_end == end and used_name == name:
-                    return
+                if used_start == start and used_end == end:
+                    if used_name == name or {used_name, name} <= shared:
+                        return
                 raise OpenGLRefusal(
                     f"Conflicting {target} resource binding for '{name}': "
                     f"{self.resource_binding_range_label(namespace, start, end)} "

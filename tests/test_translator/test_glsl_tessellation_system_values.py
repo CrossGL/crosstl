@@ -79,17 +79,14 @@ def _translate(tmp_path, source, backend, name="probe.cgl"):
     return crosstl.translate(str(path), backend=backend, format_output=False)
 
 
-_MACROS = {"tesc": "GL_TESS_CONTROL_SHADER", "tese": "GL_TESS_EVALUATION_SHADER"}
-
-
 def _glslang(tmp_path, code, stage):
-    """Compile the ``stage`` part of a two-stage GLSL output, which guards each stage by its stage macro."""
+    """Compile the ``stage`` part of a two-stage GLSL output, which the macro that glslang defines selects."""
     if shutil.which("glslangValidator") is None:
         return
     path = tmp_path / f"out.{stage}"
     path.write_text(code)
     result = subprocess.run(
-        ["glslangValidator", "-l", f"-D{_MACROS[stage]}=1", "-S", stage, str(path)],
+        ["glslangValidator", "-l", "-S", stage, str(path)],
         capture_output=True,
         text=True,
     )

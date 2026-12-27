@@ -1,5 +1,7 @@
 """Rust method, associated-function, constructor, resource and builtin calls as CrossGL calls."""
 
+import re
+
 from .exact_methods import EXACT_METHODS
 from .glam_api import is_glam_method_name
 from .ray_queries import is_ray_query_method
@@ -10,6 +12,10 @@ from .RustAst import (
     MemberAccessNode,
     TupleNode,
 )
+
+# ``<Type as Trait>::item``, where the type is a plain name.
+_NUMBERS = frozenset("u8 u16 u32 u64 i8 i16 i32 i64 f16 f32 f64 usize isize".split())
+_QUALIFIED_PATH = re.compile(r"<\s*(\w+) as .+>::(\w+)$")
 
 
 class RustCallMixin:
@@ -24,6 +30,8 @@ class RustCallMixin:
         receiver_type=None,
         receiver_node=None,
     ):
+        if receiver_type is not None and self.lookup_value_type(obj) is None:
+            self.add_value_type(obj, receiver_type)
         impl_call = self.format_user_impl_method_call(method_name, obj, args)
         if impl_call is not None:
             return impl_call
@@ -64,7 +72,10 @@ class RustCallMixin:
             return ray_query_call
 
         if method_name == "len" and not args:
-            return f"{obj}.length()"
+            size = self._static_length(receiver_type)
+            if size is not None and re.fullmatch(r"[\w.]+", str(obj)):
+                return size
+            return self.length_text(obj, receiver_type)
 
         library_call = self.format_glam_library_method(
             method_name, obj, args, arg_nodes, receiver_type, receiver_node
@@ -158,7 +169,7 @@ class RustCallMixin:
             method_name == "normalize_or_zero"
             and not args
             and mapped_receiver_type in self.VECTOR_COMPONENT_COUNTS
-            and mapped_receiver_type.startswith("vec")
+            and mapped_receiver_type.startswith(("vec", "dvec"))
         ):
             zero, _ = self.vector_zero_one_literals(mapped_receiver_type)
             return (
@@ -173,7 +184,7 @@ class RustCallMixin:
             method_name == "dot_into_vec"
             and len(args) == 1
             and mapped_receiver_type in self.VECTOR_COMPONENT_COUNTS
-            and mapped_receiver_type.startswith("vec")
+            and mapped_receiver_type.startswith(("vec", "dvec"))
         ):
             return f"{mapped_receiver_type}(dot({obj}, {args[0]}))"
 
@@ -364,6 +375,9 @@ class RustCallMixin:
             return base_intrinsic
 
         mapped_type = self.map_type(type_args[0])
+        if mapped_type.startswith("dvec"):
+            # buffer_load2 and the like read 32-bit elements.
+            return base_intrinsic
         component_count = self.VECTOR_COMPONENT_COUNTS.get(mapped_type)
         if component_count in {2, 3, 4}:
             return f"{base_intrinsic}{component_count}"
@@ -416,6 +430,8 @@ class RustCallMixin:
             return "uint"
         if mapped_type.startswith("vec"):
             return "float"
+        if mapped_type.startswith("dvec"):
+            return "double"
         return None
 
     def format_resource_method_call(self, method_name, obj, args, receiver_type=None):
@@ -469,6 +485,18 @@ class RustCallMixin:
         )
         if fetch_with_call is not None:
             return fetch_with_call
+
+        if method_name == "read_subpass" and len(args) == 1:
+            # The coordinate is an offset from the fragment, which GLSL's subpassLoad does not take.
+            if re.sub(r"\s|\(\)", "", args[0]) not in (
+                "ivec2(0)",
+                "ivec2(0,0)",
+            ):
+                self.refuse_import(
+                    "'read_subpass' at another coordinate than IVec2::ZERO: CrossGL reads the fragment's own texel",
+                    placeholder="0",
+                )
+            return f"subpassLoad({obj})"
 
         mapped = self.function_map.get(method_name)
         if mapped is None:
@@ -537,12 +565,20 @@ class RustCallMixin:
         args,
         mapped_resource_type,
     ):
-        if method_name != "fetch_with" or len(args) != 2:
-            return None
         if not mapped_resource_type.startswith("sampler"):
             return None
+        if method_name == "fetch" and len(args) == 1:
+            # OpImageFetch without an operand reads level 0, which a multisampled image and a texel buffer lack.
+            levels = "MS" not in mapped_resource_type and not (
+                mapped_resource_type.startswith("samplerBuffer")
+            )
+            return (
+                f"texelFetch({', '.join([obj, args[0], *(['0'] if levels else [])])})"
+            )
+        if method_name != "fetch_with" or len(args) != 2:
+            return None
 
-        parsed_operand = self.parse_rust_gpu_sample_index_operand(args[-1])
+        parsed_operand = self.parse_rust_gpu_fetch_operand(args[-1])
         if parsed_operand is None:
             return None
 
@@ -566,7 +602,7 @@ class RustCallMixin:
 
         return operand_name, args
 
-    def parse_rust_gpu_sample_index_operand(self, operand):
+    def parse_rust_gpu_fetch_operand(self, operand):
         parsed = self.parse_generated_call_expression(operand.strip())
         if parsed is None:
             return None
@@ -574,7 +610,7 @@ class RustCallMixin:
         function_name, args = parsed
         function_name, _ = self.split_function_type_arguments(function_name)
         operand_name = function_name.rsplit("::", 1)[-1]
-        if operand_name != "sample_index" or len(args) != 1:
+        if operand_name not in {"sample_index", "lod"} or len(args) != 1:
             return None
 
         return args[0]
@@ -708,7 +744,10 @@ class RustCallMixin:
         )
         if bitcast_info is None:
             return None
-        return f"{bitcast_info['from_bits']}({args[0]})"
+        bits = args[0]
+        if bitcast_info["bits_type"] == "uint64_t":
+            bits = f"int64_t({bits})"
+        return f"{bitcast_info['from_bits']}({bits})"
 
     def format_unresolved_associated_call(self, function_name, args):
         parsed = self.parse_top_level_associated_function_path(function_name)
@@ -825,30 +864,43 @@ class RustCallMixin:
         if receiver_type is None:
             return None
 
-        for signature in self.impl_method_signatures.values():
-            method = signature["methods"].get(method_name)
-            if method is None:
-                continue
-            if not self.method_has_self_parameter(method):
-                continue
-
+        implementations = [
+            (signature, method)
+            for signature in self.impl_method_signatures.values()
+            if (method := signature["methods"].get(method_name)) is not None
+            and self.method_has_self_parameter(method)
+        ]
+        for signature, method in implementations:
             substitutions = self.match_impl_receiver_type(
                 signature["struct_name"],
                 receiver_type,
                 signature["generic_names"],
             )
-            if substitutions is None:
-                continue
+            if substitutions is not None:
+                break
+        else:
+            # The type of a number or a vector is known by its CrossGL name, which ``u32`` shares with ``usize``.
+            named = [
+                (signature, method)
+                for signature, method in implementations
+                if self.names_number_type(signature["struct_name"], receiver_type)
+            ]
+            if len(named) != 1:
+                return None
+            ((signature, method),), substitutions = named, {}
 
-            return {
-                "receiver_type": receiver_type,
-                "call_prefix": signature["call_prefix"],
-                "generic_names": signature["generic_names"],
-                "method": method,
-                "substitutions": substitutions,
-            }
+        return {
+            "receiver_type": receiver_type,
+            "call_prefix": signature["call_prefix"],
+            "generic_names": signature["generic_names"],
+            "method": method,
+            "substitutions": substitutions,
+        }
 
-        return None
+    def names_number_type(self, rust_type, crossgl_type):
+        """Whether ``rust_type`` is a number, vector or matrix type that CrossGL calls ``crossgl_type``."""
+        mapped = self.map_type(rust_type)
+        return mapped != rust_type and mapped == self.map_type(crossgl_type)
 
     def lookup_impl_associated_function_match(self, function_name):
         parsed = self.parse_associated_function_path(function_name)
@@ -891,6 +943,8 @@ class RustCallMixin:
             return None
 
         function_name = self.normalize_associated_type_path(function_name)
+        if function_name.startswith("Self::") and self.current_impl_type:
+            function_name = self.current_impl_type + function_name[4:]
         type_name, method_name = function_name.rsplit("::", 1)
         method_name, method_type_args = self.split_function_type_arguments(method_name)
         if not type_name or not method_name:
@@ -900,6 +954,9 @@ class RustCallMixin:
     def normalize_associated_type_path(self, type_name):
         if not isinstance(type_name, str):
             return type_name
+        qualified = _QUALIFIED_PATH.match(type_name)
+        if qualified is not None:
+            type_name = f"{qualified[1]}::{qualified[2]}"
         return type_name.replace("::<", "<")
 
     def match_associated_impl_type(self, pattern_type, call_type, generic_names):
@@ -1030,6 +1087,9 @@ class RustCallMixin:
             )
 
         if constructor_name == "from":
+            if len(args) == 1 and type_name in _NUMBERS:
+                # ``From`` converts a number or a ``bool`` exactly, as the cast does.
+                return f"{mapped_type}({args[0]})"
             return self.format_vector_from_constructor_call(
                 mapped_type,
                 args,
@@ -1149,6 +1209,10 @@ class RustCallMixin:
                 return None
             return [negative_one] * count
 
+        extreme = self.vector_extreme(mapped_type, constant_name)
+        if extreme is not None:
+            return [extreme] * count
+
         axis_constant_name = constant_name
         axis_value = one
         if constant_name.startswith("NEG_"):
@@ -1176,7 +1240,8 @@ class RustCallMixin:
         intersection_kind = self.intersection_kind_constant(type_path, name)
         if intersection_kind is not None:
             return intersection_kind
-        return self.SCALAR_ASSOCIATED_CONSTANTS.get(value)
+        constant = self.core_constant(value)
+        return None if constant is None else constant[1]
 
     def format_impl_associated_const(self, value):
         if not isinstance(value, str) or "::" not in value:
@@ -1185,6 +1250,8 @@ class RustCallMixin:
         value = self.normalize_associated_type_path(value)
         if "::" not in value:
             return None
+        if value.startswith("Self::") and self.current_impl_type:
+            value = self.current_impl_type + value[4:]
 
         direct = self.associated_consts.get(value)
         if direct is not None:
@@ -1200,12 +1267,12 @@ class RustCallMixin:
     def vector_zero_one_literals(self, mapped_type):
         if mapped_type.startswith("bvec"):
             return "false", "true"
-        if mapped_type.startswith("vec"):
+        if mapped_type.startswith(("vec", "dvec")):
             return "0.0", "1.0"
         return "0", "1"
 
     def vector_negative_one_literal(self, mapped_type):
-        if mapped_type.startswith("vec"):
+        if mapped_type.startswith(("vec", "dvec")):
             return "-1.0"
         if mapped_type.startswith("ivec"):
             return "-1"
@@ -1215,7 +1282,16 @@ class RustCallMixin:
         if not isinstance(expr.name, MemberAccessNode):
             return None
 
+        words = self.format_byte_slice_access(expr)
+        if words is not None:
+            return words
         method_name = expr.name.member
+        element = self.indexed_element(expr)
+        if element is not None:
+            return self.generate_expression(element)
+        mapped = self.format_vector_map(expr)
+        if mapped is not None:
+            return mapped
         if (
             self._variant_receiver(expr) is None
             and not self.method_call_may_need_special_format(method_name, expr.args)

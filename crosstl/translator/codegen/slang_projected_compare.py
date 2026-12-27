@@ -20,6 +20,7 @@ SLANG_PROJECTED_COMPARE_FORMS = {
     ),
 }
 
+_VEC2 = {"vec2", "float2"}
 _VEC3 = {"vec3", "float3"}
 _VEC4 = {"vec4", "float4"}
 
@@ -41,6 +42,9 @@ def slang_projected_compare_coordinate(texture_type, coord_type, coord):
     if texture_type == "sampler2DShadow" and coord_type in _VEC3 | _VEC4:
         divisor = vector_component(coord, "z" if coord_type in _VEC3 else "w")
         return f"{vector_component(coord, 'xy')} / {divisor}", divisor
+    if texture_type == "sampler1DShadow" and coord_type in _VEC2:
+        divisor = vector_component(coord, "y")
+        return f"{vector_component(coord, 'x')} / {divisor}", divisor
     if coord_type not in _VEC4:
         return None
     divisor = vector_component(coord, "w")
@@ -66,6 +70,19 @@ def _operand_reason(codegen, role, texture_node, operand):
     )
 
 
+def slang_biased_compare(codegen, extra_args, count):
+    """The compare method, its operands and a refusal reason for an implicit-level compare of ``count`` operands.
+
+    A CrossGL compare may end with a level-of-detail bias. Slang's ``SampleCmpBias`` takes it before the offset.
+    """
+    if len(extra_args) != count + 1:
+        return "SampleCmp", list(extra_args), None
+    reason = codegen.scalar_numeric_texture_argument_unsupported_reason(
+        extra_args[-1], "bias argument"
+    )
+    return "SampleCmpBias", [extra_args[-1], *extra_args[:-1]], reason
+
+
 def generate_slang_projected_compare(codegen, func_name, args):
     """Emit a Slang projected compare, or a typed refusal marker."""
     refuse = codegen.unsupported_texture_compare_call
@@ -85,7 +102,7 @@ def generate_slang_projected_compare(codegen, func_name, args):
     if projected is None:
         return refuse(
             func_name,
-            "requires sampler2DShadow vec3/vec4, samplerCubeShadow vec4 or "
+            "requires sampler2DShadow vec3/vec4, sampler1DShadow vec2, samplerCubeShadow vec4 or "
             "sampler2DArrayShadow vec4 projection coordinates",
         )
     compare_reason = codegen.compare_reference_unsupported_reason(args[coord_index + 1])
@@ -102,6 +119,14 @@ def generate_slang_projected_compare(codegen, func_name, args):
         )
 
     method, roles = SLANG_PROJECTED_COMPARE_FORMS[func_name]
+    if method == "SampleCmp":
+        method, extra_args, reason = slang_biased_compare(
+            codegen, extra_args, len(roles)
+        )
+        if reason:
+            return refuse(func_name, reason)
+        if method == "SampleCmpBias":
+            roles = ("bias", *roles)
     if len(extra_args) != len(roles):
         return refuse(
             func_name, f"requires {len(roles)} argument(s) after the reference"

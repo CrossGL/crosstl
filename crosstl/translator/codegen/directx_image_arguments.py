@@ -237,6 +237,7 @@ class DirectXImageArgumentMixin:
                     rendered_args.append("")
                     continue
                 refuse_hlsl_buffer_block_reference_argument(self, arg)
+                self.refuse_hlsl_union_reference(arg)
                 byte = self.hlsl_byte_integer_shape(expected_type) is not None
                 assignments, arg = self.hlsl_stabilize_inout_lvalue(
                     call_node or arg,
@@ -842,7 +843,7 @@ class DirectXImageArgumentMixin:
             return
         coord_type = self.expression_result_type(args[1])
         coord_dimension = integer_coordinate_dimension_from_type_name(
-            self.type_name_string(coord_type), self.map_type
+            self.type_name_string(coord_type), self.widened_coordinate_type
         )
         if coord_dimension is None or coord_dimension == expected_dimension:
             return
@@ -889,7 +890,7 @@ class DirectXImageArgumentMixin:
                     )
                 )
             offset_dimension = integer_coordinate_dimension_from_type_name(
-                self.type_name_string(offset_type), self.map_type
+                self.type_name_string(offset_type), self.widened_coordinate_type
             )
             if offset_dimension is None or offset_dimension == expected_dimension:
                 continue
@@ -1409,7 +1410,8 @@ class DirectXImageArgumentMixin:
             func_name = getattr(func_expr, "name", func_expr)
             args = getattr(expr, "arguments", getattr(expr, "args", []))
             return (
-                self.is_scalar_value_type(func_name)
+                func_name == "buffer_load"  # A read, which writes nothing.
+                or self.is_scalar_value_type(func_name)
                 or self.hlsl_type_constructor_name(func_name) is not None
                 or self.hlsl_crossgl_vector_constructor(func_name) is not None
             ) and all(self.hlsl_expression_is_repeatable(arg) for arg in args)

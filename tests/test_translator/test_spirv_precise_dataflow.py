@@ -14,6 +14,7 @@ from crosstl import translate
 from crosstl.translator.codegen.precise_dataflow import (
     declaration_is_precise,
     precise_contributors,
+    structures_with_precise_members,
 )
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
@@ -179,3 +180,28 @@ def test_both_spellings_declare_a_precise_variable(declaration, expected):
     )
     statements = getattr(body, "statements", body)
     assert declaration_is_precise(statements[0]) is expected
+
+
+def test_precise_members_and_outputs_keep_their_operations(tmp_path):
+    source = """#version 450
+layout(location = 0) in vec3 p;
+layout(binding = 0) uniform U { mat4 m; };
+layout(location = 0) out precise vec3 n;
+precise gl_Position;
+void main() { gl_Position = m * vec4(p, 1.0); n = p * 2.0 + 1.0; }
+"""
+    code = spirv(tmp_path, "position.vert", source)
+    decorated = set(re.findall(r"OpDecorate %(\w+) NoContraction", code))
+    operations = r"%(\w+) = Op(?:MatrixTimesVector|FMul|FAdd|VectorTimesScalar) "
+    results = re.findall(operations, code)
+    assert len(results) == 3 and set(results) <= decorated
+
+
+def test_structures_with_precise_members_include_their_holders():
+    program = Parser(
+        Lexer(
+            "shader main {\n    struct A { precise float x; float y; }\n    struct B { A held[2]; }\n"
+            "    struct C { float z; }\n}\n"
+        ).tokens
+    ).parse()
+    assert structures_with_precise_members(program) == frozenset({"A", "B"})

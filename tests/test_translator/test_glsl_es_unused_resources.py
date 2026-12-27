@@ -15,7 +15,9 @@ SOURCE = """
 TextureCubeArray<float4> probes : register(t0); Texture2D<float4> colour : register(t1);
 SamplerState state : register(s0); StructuredBuffer<float4> lights : register(t2);
 RWTexture2D<float4> history : register(u1);
+RWStructuredBuffer<float4> marks : register(u2);
 float4 light(uint i) {{ return lights[i]; }}
+float4 mark(uint i) {{ marks[i] = 1.0; return marks[i]; }}
 float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {{
     return {value};
 }}
@@ -40,7 +42,7 @@ def translate(tmp_path, value, source=SOURCE, backend="webgl"):
 def test_unused_resources_are_left_out(tmp_path):
     code = translate(tmp_path, "colour.Sample(state, uv)")
     assert "uniform sampler2D colour;" in code
-    for name in ("probes", "lights", "history", "light("):
+    for name in ("probes", "lights", "history", "light(", "marks", "crossgl_"):
         assert name not in code
 
 
@@ -48,7 +50,7 @@ def test_unused_resources_are_left_out(tmp_path):
     "value, message",
     [
         ("probes.Sample(state, float4(uv, 1, 0))", r"'probes' \(samplerCubeArray\)"),
-        ("light(1)", "'lights'"),
+        ("mark(1)", "'marks'"),
         ("history[uint2(p.xy)]", "imageLoad"),
     ],
 )

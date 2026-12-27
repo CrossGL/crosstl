@@ -6,6 +6,9 @@ import struct
 
 import pytest
 
+from crosstl.translator.codegen.directx_values import (
+    DirectXSpecializationConstantError,
+)
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from tests.test_translator.test_memory_views import TARGETS, _results, _translate
@@ -48,5 +51,11 @@ kernel void run(device uint* out [[buffer(0)]], uint i [[thread_position_in_grid
     out[i] = ((constant uchar*)grid)[i];
 }
 """
-    with pytest.raises((PointerReinterpretationError, SpirvLoweringRefused)):
+    # HLSL output has no 64-bit specialization constants.
+    refusals = (
+        PointerReinterpretationError,
+        SpirvLoweringRefused,
+        DirectXSpecializationConstantError,
+    )
+    with pytest.raises(refusals):
         _translate(tmp_path, source, target)

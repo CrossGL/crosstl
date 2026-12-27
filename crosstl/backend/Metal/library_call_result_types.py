@@ -12,6 +12,7 @@ scalar and vector type ``T`` that takes only ``T`` arguments and returns ``T`` (
 Mixed argument types stay untyped: they select a scalar-broadcast overload, an implicit conversion or nothing.
 The call stays untyped as well when the source declares a function of that name anywhere: such a declaration may
 be a better candidate than the library's, and :func:`infer_library_call_result_type` cannot rank it.
+The packing functions of section 6.16 have one overload each, so the name alone gives their type.
 ``absdiff`` is not listed because it returns the unsigned type. Every name, arity and type listed here was
 checked with ``static_assert(is_same_v<decltype(f(T(1), ...)), T>)`` in the Metal compiler.
 """
@@ -23,7 +24,12 @@ from typing import Callable, Sequence
 
 from .scalar_type_identity import canonical_scalar_type_spelling
 
-__all__ = ["LIBRARY_SAME_TYPE_FUNCTIONS", "library_call_result_type"]
+__all__ = [
+    "LIBRARY_SAME_TYPE_FUNCTIONS",
+    "LIBRARY_TYPED_FUNCTIONS",
+    "PACKING_RESULT_TYPES",
+    "library_call_result_type",
+]
 
 _INTEGER_SCALARS = ("char", "uchar", "short", "ushort", "int", "uint", "long", "ulong")
 _FLOATING_SCALARS = ("half", "float")
@@ -64,6 +70,28 @@ LIBRARY_SAME_TYPE_FUNCTIONS: dict[str, tuple[int, frozenset[str]]] = {
     "min3": (3, _NUMERIC_TYPES),
 }
 
+# The packing functions of 8-, 10- and 16-bit components, each with one overload (MSL 4.1 section 6.16).
+PACKING_RESULT_TYPES: dict[str, str] = {
+    **{
+        f"unpack_{form}_to_{scalar}": f"{scalar}{2 if form.endswith('2x16') else 4}"
+        for form in (
+            "unorm4x8 snorm4x8 unorm4x8_srgb unorm2x16 snorm2x16 unorm10a2 snorm10a2"
+        ).split()
+        for scalar in ("float", "half")
+    },
+    **{
+        f"pack_{scalar}_to_{form}": "uint"
+        for form in (
+            "unorm4x8 snorm4x8 srgb_unorm4x8 unorm2x16 snorm2x16 unorm10a2 snorm10a2"
+        ).split()
+        for scalar in ("float", "half")
+    },
+}
+# Every library function whose result this module types.
+LIBRARY_TYPED_FUNCTIONS = frozenset(LIBRARY_SAME_TYPE_FUNCTIONS) | frozenset(
+    PACKING_RESULT_TYPES
+)
+
 _QUALIFIER_RE = re.compile(r"\s+")
 
 
@@ -81,6 +109,8 @@ def library_call_result_type(
 
     if [_QUALIFIER_RE.sub("", part) for part in qualifiers] not in ([], ["metal"]):
         return None
+    if name in PACKING_RESULT_TYPES and len(arguments) == 1:
+        return PACKING_RESULT_TYPES[name]
     signature = LIBRARY_SAME_TYPE_FUNCTIONS.get(name)
     if signature is None or len(arguments) != signature[0]:
         return None

@@ -136,6 +136,8 @@ class MetalFunctionDefinitionMixin:
         )
         code += body
         code += "    }\n\n"
+        if getattr(func, "is_deduced_conversion", False):
+            self.deduced_conversion_text[function_name] = code
         return code
 
     def render_function_parameters(self, func, stage_entry, output_name):
@@ -178,6 +180,10 @@ class MetalFunctionDefinitionMixin:
             if layout is not None:
                 parameter_declarations[index] = (
                     f"@buffer_layout({layout}) " + parameter_declarations[index]
+                )
+            elif stage_entry and self.metal_reference_moves_in_cuda(parameter):
+                parameter_declarations[index] = (
+                    "@host_layout(metal) " + parameter_declarations[index]
                 )
         if stage_entry and self.preserve_resource_origins:
             for index, parameter in enumerate(func.params):

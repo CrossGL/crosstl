@@ -19,7 +19,7 @@ from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from ..codegen.wgsl_parameter_lowering import disjoint_lvalues
 from .hub_types import call_name
-from .memory_places import _root_name
+from .memory_places import root_name
 from .structured_layouts import _substitute
 
 __all__ = ["point_aliased_references"]
@@ -62,7 +62,7 @@ def point_aliased_references(program, target) -> bool:
             for caller, node in calls
             if caller == name
             and sum(
-                _root_name(node.arguments[index]) in own
+                root_name(node.arguments[index]) in own
                 for index in references[call_name(node)]
             )
             > 1
@@ -91,8 +91,8 @@ def _overlaps(node, references):
     """Whether the call ``node`` gives two references parts of one variable that may be the same."""
     given = [node.arguments[index] for index in references[call_name(node)]]
     return any(
-        _root_name(first) is not None
-        and _root_name(first) == _root_name(second)
+        root_name(first) is not None
+        and root_name(first) == root_name(second)
         and not disjoint_lvalues(first, second)
         for position, first in enumerate(given)
         for second in given[position + 1 :]

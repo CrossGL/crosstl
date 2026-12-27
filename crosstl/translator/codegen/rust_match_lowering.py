@@ -7,6 +7,7 @@ from ..ast import (
     BinaryOpNode,
     BlockNode,
     BreakNode,
+    CommaExpressionNode,
     ConstructorNode,
     ConstructorPatternNode,
     ContinueNode,
@@ -652,6 +653,10 @@ class RustMatchMixin:
 
             if isinstance(current, UnaryOpNode):
                 collect(current.operand)
+                return
+
+            if isinstance(current, CommaExpressionNode):
+                collect(current.expressions)
                 return
 
             if isinstance(current, BinaryOpNode):

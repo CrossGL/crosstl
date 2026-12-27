@@ -23,6 +23,7 @@ from .memory_places import (
 )
 from .memory_pointer_views import ViewWriter, _PointerFormError, slots_in
 from .memory_views import spelling
+from .pointer_addresses import AddressWriter
 from .rewrite import SKIPPED_FIELDS, is_pure
 
 __all__ = ["InstanceWriter", "_PointerFormError"]
@@ -50,13 +51,13 @@ def _reads_value(node, field):
     )
 
 
-class InstanceWriter(ViewWriter):
+class InstanceWriter(AddressWriter, ViewWriter):
     """Writes one function instance; ``names`` are the names the program uses."""
 
     def __init__(self, lowering, instance, names):
         self.lowering, self.instance, self.info = lowering, instance, instance.info
         self.names = names
-        self.slot_names, self.renames = {}, {}
+        self.slot_names, self.renames, self.pinned = {}, {}, {}
         used = {*names, *self.info.declared}
         used.update(
             node.name for node in self.info.nodes if isinstance(node, A.IdentifierNode)
@@ -83,14 +84,19 @@ class InstanceWriter(ViewWriter):
             binding.kind in ("array", "buffer") or binding.root == name
         )
         for slot in slots:
-            if self.lowering.is_zero(slot):
+            if self.lowering.is_zero(slot) or slot in self.slot_names:
                 continue
             if slot is not slots[-1]:
                 part = "byte" if place.viewed else f"index{slot.position}"
                 if place.members and slot is slots[0]:
                     part = "memory"
                 self.slot_names[slot] = self._unique(f"{name}_{part}", used)
-            elif keeps_name or name in roots or name not in self.info.pointers:
+            elif (
+                keeps_name
+                or name in roots
+                or name in self.lowering.globals
+                or name not in self.info.pointers
+            ):
                 self.slot_names[slot] = self._unique(f"{name}_offset", used)
             else:
                 self.slot_names[slot] = name
@@ -106,6 +112,7 @@ class InstanceWriter(ViewWriter):
             for node in info.nodes
         )
         changes = changes or self.lowering.viewed or info.reinterprets
+        changes = changes or self.lowering.float_words
         if not changes and instance.name == info.function.name:
             return info.function
         written = copy.copy(info.function)
@@ -124,10 +131,12 @@ class InstanceWriter(ViewWriter):
         name = parameter.name
         binding = self.instance.bindings.get(name)
         if binding is None:
+            # Every instance has parameters of its own: a later pass renames them one function at a time.
+            own = copy.copy(parameter)
             if name in self.renames:
-                parameter = copy.copy(parameter)
-                parameter.name = self.renames[name]
-            return [parameter]
+                own.name = self.renames[name]
+            own.annotations = dict(parameter.annotations or {})
+            return [own]
         declared = []
         value_type = self.instance.types[name]
         if binding.kind in ("buffer", "view"):
@@ -135,11 +144,16 @@ class InstanceWriter(ViewWriter):
             layout = list(value_type.layout)
             declared.append(A.ParameterNode(name, buffer, attributes=layout))
         elif binding.kind not in ("global", NULL) and binding.root in ("", name):
-            declared.append(A.ParameterNode(name, value_type, qualifiers=["inout"]))
-        for terms in self.instance.places[name].indices:
+            qualifiers = [] if binding.constant else ["inout"]
+            declared.append(A.ParameterNode(name, value_type, qualifiers=qualifiers))
+        qualifiers = ["inout"] if binding.moved else []
+        for terms in [] if binding.indices else self.instance.places[name].indices:
             slot = terms[0][1]
             if slot in self.slot_names:
-                declared.append(A.ParameterNode(self.slot_names[slot], _int_type()))
+                index = self.slot_names[slot]
+                declared.append(
+                    A.ParameterNode(index, _int_type(), qualifiers=qualifiers)
+                )
         return declared
 
     # Indices ------------------------------------------------------------------------------------------------------
@@ -285,6 +299,10 @@ class InstanceWriter(ViewWriter):
         """The statements that define a pointer's indices in place of ``node``, or ``None`` for another node."""
         if isinstance(node, A.VariableNode) and node.name in self.info.pointers:
             return self._declarations(node)
+        if isinstance(node, A.VariableNode):
+            words = self.declared_words(node)
+            if words is not None:
+                return words
         stored = self.stored(node)
         if stored is not None:
             return stored
@@ -426,9 +444,11 @@ class InstanceWriter(ViewWriter):
         return None
 
     def _is_condition(self, node):
-        """Whether ``node`` is an expression whose truth is tested: ``if (p)``, ``p ? a : b``, ``!p``, ``p && q``."""
+        """Whether the truth of ``node`` is tested: ``if (p)``, ``while (p)``, ``p ? a : b``, ``!p``, ``p && q``."""
         parent = self.info.parents.get(id(node))
-        if isinstance(parent, (A.IfNode, A.TernaryOpNode)):
+        if isinstance(
+            parent, (A.IfNode, A.TernaryOpNode, A.WhileNode, A.DoWhileNode, A.ForNode)
+        ):
             tested = getattr(parent, "condition", None)
             if tested is None:
                 tested = getattr(parent, "if_condition", None)
@@ -439,6 +459,9 @@ class InstanceWriter(ViewWriter):
         return isinstance(parent, A.BinaryOpNode) and operator in ("&&", "||")
 
     def _write_VariableNode(self, node):
+        address = self.address_variable(node)
+        if address is not None:
+            return address
         if node.name not in self.renames:
             return None
         written = self._copied(node)
@@ -460,25 +483,36 @@ class InstanceWriter(ViewWriter):
                 return None  # The generator writes these as elements itself.
         accessed = self.lowering.place(self.instance, node)
         if accessed is None:
+            # ``p[1]`` next to a component or member that ``p`` points at is found by its bytes.
+            self.lowering.movable(self.instance, place)
             raise _PointerFormError("an index into a pointer to one value")
         if accessed.space == NULL:
             return self._null_value(node, accessed)
+        # The WGSL generator refuses a write to a read-only buffer itself, and names the buffer.
+        if self.lowering.target != "wgsl" and self._changes(node):
+            self.refuse_read_only(accessed)
         return self.memory(accessed)
 
-    def _null_value(self, node, place):
-        """What reading ``node`` through a null pointer gives: C defines no value, so zero does as well as any."""
+    def _changes(self, node):
+        """Whether the expression ``node``, or a part of it, is assigned to, incremented or decremented."""
         part, parent = node, self.info.parents.get(id(node))
         while isinstance(
             parent, (A.MemberAccessNode, A.SwizzleNode, A.ArrayAccessNode)
-        ):
+        ) and not (isinstance(parent, A.ArrayAccessNode) and parent.index_expr is part):
             part, parent = parent, self.info.parents.get(id(parent))
-        written = isinstance(parent, A.AssignmentNode) and parent.target is part
-        if (
-            written
-            or isinstance(parent, A.UnaryOpNode)
-            and parent.operator in ("&", "++", "--")
-            or type_from_node(place.type) is None
+        if isinstance(parent, A.AssignmentNode):
+            return parent.target is part
+        return isinstance(parent, A.UnaryOpNode) and parent.operator in ("++", "--")
+
+    def _null_value(self, node, place):
+        """What reading ``node`` through a null pointer gives: C defines no value, so zero does as well as any."""
+        parent = self.info.parents.get(id(node))
+        while isinstance(
+            parent, (A.MemberAccessNode, A.SwizzleNode, A.ArrayAccessNode)
         ):
+            parent = self.info.parents.get(id(parent))
+        addressed = isinstance(parent, A.UnaryOpNode) and parent.operator == "&"
+        if addressed or self._changes(node) or type_from_node(place.type) is None:
             raise _PointerFormError("a null pointer that is used for more than reading")
         shape = self.lowering.views.shape(place.type)
         return _call(spelling(shape), A.LiteralNode(0, _int_type()))
@@ -518,6 +552,8 @@ class InstanceWriter(ViewWriter):
         return None
 
     def _write_BinaryOpNode(self, node):
+        if node.operator in ("&", "%"):
+            return self.low_bits(node)
         if node.operator not in _COMPARISONS and node.operator != "-":
             return None
         if is_null_pointer(node.left) or is_null_pointer(node.right):
@@ -533,6 +569,8 @@ class InstanceWriter(ViewWriter):
         ]
         if None in sides:
             return None
+        if self.lowering.null_choice and node.operator != "-":
+            raise _PointerFormError("a comparison of pointers that may be null")
         self._refuse_buffer_comparison(node, *sides)
         if not any(side.derived for side in sides):
             return None
@@ -590,9 +628,28 @@ class InstanceWriter(ViewWriter):
                 passed.append(self.integer(terms))
         return passed
 
+    def _buffer_length(self, node):
+        """``buffer_dimensions(b)`` of a whole buffer, whose name stays the buffer and not its first element."""
+        buffer = node.arguments[0]
+        if (
+            not isinstance(buffer, A.IdentifierNode)
+            or buffer.name in self.info.pointers
+        ):
+            return None
+        kept = A.IdentifierNode(buffer.name)
+        if buffer.name in self.renames:
+            kept.name = self.renames[buffer.name]
+        binding = self.instance.bindings.get(buffer.name)
+        if binding is not None and binding.root not in ("", buffer.name):
+            # A parameter that stands for the buffer each call passes.
+            kept.name = binding.root
+        return A.FunctionCallNode(A.IdentifierNode("buffer_dimensions"), [kept])
+
     def _builtin_call(self, node):
         """A call of a built-in that writes through the pointers it is given: it takes the variables they point at."""
         name = str(call_name(node) or "")
+        if name == "buffer_dimensions" and len(node.arguments) == 1:
+            return self._buffer_length(node)
         if not (name.lower().startswith("atomic") or name in _WRITING_BUILTINS):
             return None
         places = [self.lowering.pointer(self.instance, a) for a in node.arguments]

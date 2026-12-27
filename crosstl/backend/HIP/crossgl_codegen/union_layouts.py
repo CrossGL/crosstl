@@ -19,11 +19,12 @@ tracking which member is active for it. A union is refused instead when the impo
 * any member :class:`~crosstl.backend.CUDA.union_layout_import.UnionLayoutContracts` cannot lay out.
 
 An anonymous union has no CrossGL struct of its own: its members are written into the enclosing record one after
-another, so the importer keeps tracking its active member and refuses a read of any other member.
+another, so the importer keeps tracking its active member and refuses a read of any other member. So it does for an
+OpenCL C union with a pointer member: a pointer has no bytes in CrossGL that another member could share.
 
-The OpenCL C importer is built on the HIP converter but lays out vectors by other rules (a three-component OpenCL C
-vector is as wide as a four-component one, OpenCL C 3.0 section 6.3.5), so it writes no contract and keeps tracking
-the active member of every union until it describes its own layout.
+The OpenCL C importer is built on the HIP converter and marks its unions the same way, with ``opencl`` as the ABI. It
+lays out vectors by other rules: each is aligned to its size, and one of three components is as wide as one of four
+(OpenCL C 3.0 section 6.3.5).
 """
 
 from __future__ import annotations
@@ -38,8 +39,8 @@ __all__ = ["HIP_UNION_ABI", "HipUnionLayoutMixin"]
 # The ABI name the HIP importer records in ``@union_layout``.
 HIP_UNION_ABI = "hip"
 
-# The importers built on the HIP converter that write the contract, by ``SOURCE_LANGUAGE_NAME``, and their ABI name.
-UNION_LAYOUT_ABIS = {"HIP": HIP_UNION_ABI}
+# ``SOURCE_LANGUAGE_NAME`` of the importers built on the HIP converter -> (ABI name, layout rules).
+UNION_LAYOUT_ABIS = {"HIP": (HIP_UNION_ABI, "cuda"), "OpenCL": ("opencl", "opencl")}
 
 _LAYOUT_ATTRIBUTE = re.compile(r"align|packed", re.IGNORECASE)
 
@@ -51,7 +52,7 @@ class HipUnionLayoutMixin:
         language = self.SOURCE_LANGUAGE_NAME
         abi = UNION_LAYOUT_ABIS.get(language)
         self.union_layout_contracts = (
-            UnionLayoutContracts(language, abi) if abi else None
+            UnionLayoutContracts(language, *abi) if abi else None
         )
 
     def apply_union_layout_contracts(self):
@@ -61,6 +62,14 @@ class HipUnionLayoutMixin:
         layouts = self.emitted_buffer_layouts
         self.union_layout_contracts.apply(
             self.output, layouts.structs, layouts.aliases, self.refuse_import
+        )
+
+    def union_holds_pointer(self, node):
+        """Whether OpenCL C union ``node`` has a pointer member, whose bytes CrossGL cannot share with another."""
+        return self.SOURCE_LANGUAGE_NAME == "OpenCL" and any(
+            isinstance(member, VariableNode)
+            and "*" in str(getattr(member, "vtype", ""))
+            for member in getattr(node, "members", None) or ()
         )
 
     def union_tracks_active_member(self, node):
@@ -73,12 +82,18 @@ class HipUnionLayoutMixin:
             return False
         if getattr(self, "union_layout_contracts", None) is None:
             return True
+        if self.union_holds_pointer(node):
+            return True
         return not (getattr(node, "name", None) and getattr(node, "has_body", True))
 
     def hip_union_layout_record(self, node, output_name):
         """The record that marks union ``node``, written as struct ``output_name``, with its layout contract."""
         contracts = getattr(self, "union_layout_contracts", None)
-        if contracts is None or not getattr(node, "is_union", False):
+        if (
+            contracts is None
+            or not getattr(node, "is_union", False)
+            or self.union_holds_pointer(node)
+        ):
             return None
         record = contracts.union(
             output_name, getattr(node, "attributes", None), len(self.output)

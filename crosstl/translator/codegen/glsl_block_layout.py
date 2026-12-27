@@ -54,6 +54,7 @@ from .hlsl_buffer_layout import (
     HLSL_BUFFER_LAYOUTS,
     HLSL_CBUFFER_LAYOUT,
     HlslLayoutError,
+    HlslLayoutType,
     HlslMemberPlacement,
     align_to,
     array_type,
@@ -93,12 +94,19 @@ CROSSGL_SCALARS = {
     "f64": "double",
     "int64": "long",
     "uint64": "ulong",
+    "int64_t": "long",
+    "uint64_t": "ulong",
     "i64": "long",
     "u64": "ulong",
+    # The bits of a brain floating-point number, which no GLSL, HLSL or SPIR-V block has a type for.
+    "bfloat16": "uint16",
     "half": "float16",
     "float16": "float16",
     "float16_t": "float16",
     "f16": "float16",
+    "bfloat": "bfloat16",
+    "bfloat16": "bfloat16",
+    "bfloat16_t": "bfloat16",
     "short": "int16",
     "int16": "int16",
     "int16_t": "int16",
@@ -117,6 +125,7 @@ CROSSGL_VECTOR_PREFIXES = {
     "i64vec": "long",
     "u64vec": "ulong",
     "f16vec": "float16",
+    "bfloat16vec": "bfloat16",
     "i16vec": "int16",
     "u16vec": "uint16",
 }
@@ -409,6 +418,8 @@ def crossgl_layout_type(
     ``constant_value(expression)`` evaluates an array size that is not a
     literal, returning ``None`` when it is not a constant.
     """
+    if isinstance(type_name, HlslLayoutType):
+        return type_name
     if not isinstance(type_name, str):
         return crossgl_type_node_layout_type(
             type_name, struct_members, row_major, stack, constant_value
@@ -472,6 +483,8 @@ def crossgl_layout_type(
 def crossgl_type_node_layout_type(
     type_node, struct_members, row_major=False, stack=(), constant_value=None
 ):
+    if isinstance(type_node, HlslLayoutType):
+        return type_node
     if isinstance(type_node, PrimitiveType):
         name = str(type_node.name)
         if name not in CROSSGL_SCALARS:

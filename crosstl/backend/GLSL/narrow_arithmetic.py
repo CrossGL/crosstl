@@ -15,13 +15,16 @@ the forms ``crosstl/translator/semantics/narrow_arithmetic.py`` writes for promo
 An operation stored straight into a register of its own type (initializer, ``=`` assignment, return value,
 conversion ``T(e)``) keeps its form too, because the store reduces it already. GLSL converts a narrow operand to the
 type of a 32-bit operand or literal (``v * 2`` is an ``int``), and CrossGL does not promote vectors, so neither
-needs a conversion. An operation that mixes two different narrow types, or a narrow scalar with an operand whose
-type the importer cannot determine, is refused with :class:`GlslNarrowArithmeticError` rather than guessed.
+needs a conversion. Two different narrow types meet at the wider one, and at the unsigned one of two equally wide
+ones, as glslang converts them: an operand of another type is converted first, ``uint16_t(a) / b``. An operation of a
+narrow scalar with an operand whose type the importer cannot determine is refused with
+:class:`GlslNarrowArithmeticError` rather than guessed.
 """
 
 from __future__ import annotations
 
 import re
+from functools import reduce
 
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
@@ -44,6 +47,7 @@ from .OpenglAst import (
 __all__ = [
     "NARROW_INTEGER_SCALARS",
     "GlslNarrowArithmeticError",
+    "converted_narrow_operands",
     "import_narrow_binary",
     "import_narrow_unary",
     "narrow_store_targets",
@@ -57,8 +61,11 @@ _RANGE_CHANGING_BINARY = _UNSIGNED_INTERMEDIATE | {"/"}
 _RANGE_CHANGING_UNARY = frozenset({"-", "~"})
 # Operators whose result has the type of the (converted) operands.
 _TYPED_BINARY = frozenset({"+", "-", "*", "/", "%", "&", "|", "^"})
+_COMPARISONS = frozenset({"==", "!=", "<", "<=", ">", ">="})
 _SHIFTS = frozenset({"<<", ">>"})
 _TYPED_UNARY = frozenset({"-", "~", "+"})
+# Built-in functions of the explicit types whose result has the type of their first argument.
+_SAME_TYPE_FUNCTIONS = frozenset({"abs", "sign", "min", "max", "clamp", "mix"})
 # GL_EXT_shader_explicit_arithmetic_types 16-bit literal suffixes.
 _SHORT_LITERAL = re.compile(r"^(?:0[xX][0-9a-fA-F]+|\d+)(?P<unsigned>[uU])?[sS]$")
 _NOT_NARROW = ""
@@ -84,6 +91,15 @@ def _normalized(type_name):
 def _call_name(expr):
     name = getattr(expr, "name", None)
     return name.name if isinstance(name, VariableNode) else name
+
+
+def _common_type(left, right):
+    """The narrow type that operands of the narrow types ``left`` and ``right`` are converted to."""
+
+    def rank(name):
+        return name.endswith("16_t"), name.startswith("u")
+
+    return max(left, right, key=rank)
 
 
 def _leaves_range(operator, narrow, unary):
@@ -158,10 +174,7 @@ class _NarrowTypes:
         if isinstance(expr, AssignmentNode):
             return self.of(getattr(expr, "left", None))
         if isinstance(expr, TernaryOpNode):
-            arms = {self.of(expr.true_expr), self.of(expr.false_expr)}
-            if None in arms:
-                return None
-            return arms.pop() if len(arms) == 1 else _NOT_NARROW
+            return self.common((self.of(expr.true_expr), self.of(expr.false_expr)))
         if isinstance(expr, NumberNode):
             short = _SHORT_LITERAL.match(str(expr.value))
             if short:
@@ -171,7 +184,23 @@ class _NarrowTypes:
             and _call_name(expr) in NARROW_INTEGER_SCALARS
         ):
             return _call_name(expr)
-        return self.declared(self.typer.type_of(expr))
+        declared = self.typer.type_of(expr)
+        if (
+            declared is None
+            and isinstance(expr, FunctionCallNode)
+            and _call_name(expr) in _SAME_TYPE_FUNCTIONS
+            and expr.args
+        ):
+            selected = expr.args[:1] if _call_name(expr) == "mix" else expr.args
+            return self.common(self.of(argument) for argument in selected)
+        return self.declared(declared)
+
+    @staticmethod
+    def common(types):
+        types = set(types)
+        if None in types:
+            return None
+        return _NOT_NARROW if _NOT_NARROW in types else reduce(_common_type, types)
 
     @staticmethod
     def declared(type_name):
@@ -190,13 +219,7 @@ class _NarrowTypes:
             return left
         right = self.of(expr.right)
         if left and right:
-            if left != right:
-                raise GlslNarrowArithmeticError(
-                    f"GLSL '{op}' mixes {left} and {right}; the importer does not model the explicit arithmetic "
-                    "types' implicit conversions between narrow integer types",
-                    target="crossgl",
-                )
-            return left
+            return _common_type(left, right)
         if (left and right is None) or (right and left is None):
             raise GlslNarrowArithmeticError(
                 f"cannot determine an operand type of a GLSL {left or right} '{op}'; GLSL computes narrow integer "
@@ -223,6 +246,21 @@ def _converted_type(importer, node, operator, unary):
         if _normalized(store_type) == narrow:
             return None
     return narrow
+
+
+def converted_narrow_operands(importer, node, left, right):
+    """The rendered operands, each converted where GLSL first converts it to the other's narrow type."""
+    if _operator(node.op) not in _TYPED_BINARY | _COMPARISONS:
+        return left, right
+    types = _NarrowTypes(importer)
+    left_type, right_type = types.of(node.left), types.of(node.right)
+    if not left_type or not right_type or left_type == right_type:
+        return left, right
+    common = _common_type(left_type, right_type)
+    return (
+        left if left_type == common else f"{common}({left})",
+        right if right_type == common else f"{common}({right})",
+    )
 
 
 def import_narrow_binary(importer, node, left, operator, right):

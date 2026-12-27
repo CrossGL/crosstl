@@ -41,7 +41,13 @@ __all__ = [
 # GL_ARB_shader_viewport_layer_array for the vertex stage) ``out int gl_Layer`` and ``out int gl_ViewportIndex``, and
 # GL_ARB_shader_stencil_export ``out int gl_FragStencilRefARB``, which HLSL's ``SV_StencilRef`` declares ``uint``.
 _SIGNED_BUILTIN_OUTPUTS = frozenset(
-    {"gl_SampleMask[0]", "gl_Layer", "gl_ViewportIndex", "gl_FragStencilRefARB"}
+    {
+        "gl_SampleMask[0]",
+        "gl_Layer",
+        "gl_ViewportIndex",
+        "gl_FragStencilRefARB",
+        "gl_PrimitiveShadingRateEXT",
+    }
 )
 
 
@@ -54,7 +60,9 @@ def builtin_output_value(codegen, output_name, rendered, value_type):
     note_builtin_store(codegen, output_name)
     if output_name not in _SIGNED_BUILTIN_OUTPUTS:
         return rendered
-    if value_type and codegen.map_type(value_type) == "int":
+    unsigned = str(rendered).lstrip().startswith("uint(")
+    if value_type and codegen.map_type(value_type) == "int" and not unsigned:
+        # An int value written for a ``uint`` member is rendered as its ``uint`` conversion.
         return rendered
     if _is_int_conversion(rendered):
         return rendered

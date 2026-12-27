@@ -312,7 +312,8 @@ class Rust(Dialect):
 
     def stored(self, kind: Type, value: str) -> str:
         if kind.shape == (3,):
-            return f"{value}.extend({self.literal(Type(kind.scalar))})"
+            # The fourth element is padding of CrossGL's vec3, which a translation leaves as it is.
+            return f"{value}.extend(outp[i].w)"
         return value
 
     def active(self, body: list[str], skipped: int) -> list[str]:

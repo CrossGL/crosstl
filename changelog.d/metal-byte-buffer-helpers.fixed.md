@@ -1,0 +1,2 @@
+- Metal helpers that take a buffer as `void*` and read or write another type at a byte offset (`*(device T*)((device char*)p + offset)`), as PyTorch's strided kernels do, translate to every target, also for `bfloat` values.
+- A `bfloat` vector behind a cast pointer, read one lane at a time, translates to HLSL.

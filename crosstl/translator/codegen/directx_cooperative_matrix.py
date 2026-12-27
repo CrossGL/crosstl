@@ -1304,6 +1304,8 @@ class DirectXCooperativeMatrixMixin:
             if self.is_hlsl_bfloat16_type(argument_type):
                 rendered = self.hlsl_bfloat16_to_float_expression(rendered)
             rendered_args.append(rendered)
+        if func_name == "fma":
+            self.require_hlsl_bfloat16_helper("fma")
         call = f"{contract[0]}({', '.join(rendered_args)})"
         if self.is_hlsl_bfloat16_type(result_type):
             return self.hlsl_float_to_bfloat16_expression(call)

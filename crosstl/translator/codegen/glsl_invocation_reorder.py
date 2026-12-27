@@ -10,14 +10,15 @@ reorderThreadEXT(uint hint, uint bits)``, with the same meaning of both operands
 ``OpReorderThreadWithHintEXT``. The GLSL generator therefore writes ``reorderThreadEXT(hint, bits)`` and requests the
 extension. The call only reorders invocations, so it changes no value the shader computes.
 
-The overloads that take a ``dx::HitObject`` share the name and stay refused: GLSL's ``hitObjectEXT`` overloads need
-the hit object itself, which the GLSL generator does not lower. Both the HLSL operation and the GLSL function exist in
-ray generation shaders only, so a call reachable from any other stage is refused as well.
+:mod:`..semantics.glsl_hit_objects` has written the overloads that take a ``dx::HitObject``, and the hit objects
+themselves, as GLSL's functions; they need the same extension. Both the HLSL operation and the GLSL function exist in ray
+generation shaders only, so a call reachable from any other stage is refused.
 """
 
 from __future__ import annotations
 
 from ..ast import FunctionCallNode
+from ..semantics.glsl_hit_objects import names_glsl_hit_object
 from ..unhandled import UNHANDLED
 from .stage_utils import collect_stage_entry_records, normalize_stage_name
 
@@ -82,6 +83,10 @@ def _reordering_stages(codegen, ast, target_stage):
 def invocation_reorder_extension_lines(codegen, ast, target_stage=None):
     """The ``#extension`` line a reordering ray generation stage needs; refuse a reorder in any other stage."""
     stages = _reordering_stages(codegen, ast, target_stage)
+    if not stages and any(
+        names_glsl_hit_object(node) for node in codegen.walk_ast(ast)
+    ):
+        stages = ["raygeneration"]
     if not stages:
         return []
     others = [stage for stage in stages if stage not in _RAY_GENERATION_STAGES]
@@ -97,7 +102,7 @@ def invocation_reorder_extension_lines(codegen, ast, target_stage=None):
 
 
 def generate_invocation_reorder_call(codegen, expr, func_name):
-    """``reorderThreadEXT(hint, bits)`` for the hint overload; refuse a hit-object overload; else ``UNHANDLED``."""
+    """``reorderThreadEXT(hint, bits)`` for the hint overload; refuse another number of arguments; else ``UNHANDLED``."""
     if (
         func_name != REORDER_THREAD_CALL
         or REORDER_THREAD_CALL in codegen.function_return_types
@@ -106,9 +111,8 @@ def generate_invocation_reorder_call(codegen, expr, func_name):
     args = list(getattr(expr, "args", None) or [])
     if len(args) != _HINT_ARGUMENT_COUNT:
         return codegen.refuse_lowering(
-            f"OpenGL cannot translate the {len(args)}-argument {REORDER_THREAD_CALL} overload: it takes a "
-            "dx::HitObject, which the GLSL generator does not lower to GL_EXT_shader_invocation_reorder's "
-            "hitObjectEXT; only the (hint, bits) overload becomes reorderThreadEXT"
+            f"OpenGL cannot translate the {len(args)}-argument {REORDER_THREAD_CALL} overload: "
+            "GL_EXT_shader_invocation_reorder has no such overload"
         )
     hint, bits = (codegen.generate_expression(arg) for arg in args)
     return f"reorderThreadEXT({hint}, {bits})"

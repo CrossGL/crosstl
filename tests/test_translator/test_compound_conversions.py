@@ -68,9 +68,50 @@ BYTE_CASES = [
     ("char a[2] = {100, 100}; a[u - 1] += 100; a[0]++; r = a[0] + a[1];", 45),
     ("char a[2] = {127, 1}; int j = 0; a[j++]++; --a[j++]; r = a[0] + a[1] + j;", -126),
     ("b[0] = 127; int j = 0; b[j++]++; r = b[0] + j;", -127),
+    (
+        "half h[2] = {2, 3}; int j = 0; h[j++]++; h[j++] *= 1.5f; r = int(h[0] * h[1] * 2);",
+        27,
+    ),
     ("char x = 127; int y = x++; r = x * 2 + y;", -129),
     ("b[0] = 127; int y = ++b[0]; r = y;", -128),
     ("b[0] = 127; int y = b[0]++; r = b[0] * 2 + y;", -129),
+]
+
+
+# Values of assignments and increments whose place has an effect, or whose type the target does not have.
+SEQUENCES = [
+    (
+        "int x[2] = {7, 8}; int j = 0; int y = u > 5 ? (x[j++] *= 1.5f) : 5; r = y * 100 + x[0] * 10 + j;",
+        570,
+    ),
+    (
+        "int x[2] = {7, 8}; int j = 0; bool c = u > 5 && (x[j++] *= 1.5f) > 2; r = (c ? 100 : 0) + x[0] * 10 + j;",
+        70,
+    ),
+    (
+        "int x[4] = {7, 8, 9, 10}; for (int j = 0; j < 3; x[j++] *= 1.5f) {} r = x[0] + x[2] * 100 + x[3] * 10000;",
+        101310,
+    ),
+    (
+        "int x[2] = {7, 8}; int j = 0; int y = u > 1 ? (x[j++] /= u) : 5; r = y * 100 + x[0] * 10 + j;",
+        331,
+    ),
+    (
+        "uint x[2] = {7, 8}; int j = 0; long w = 3; uint y = (x[j++] += w) * 2; r = y + j;",
+        21,
+    ),
+    ("b[0] = 127; int j = 0; int y = b[j++]++; r = b[0] * 2 + y + j;", -128),
+    ("b[0] = 127; int j = 0; int y = ++b[j++]; r = y + j;", -127),
+    ("b[1] = 5; int j = 1; while (b[j]-- > 3) {} r = b[1];", 2),
+    ("half q = 2; float y = q++ * 2; r = int(y + q);", 7),
+    (
+        "half h[2] = {2, 3}; int j = 0; float y = h[j++]--; r = int(y * 100 + h[0] * 10) + j;",
+        211,
+    ),
+    (
+        "half h[2] = {2, 3}; int j = 0; float y = (h[j++] *= 2.5f); r = int(y * 10) + j;",
+        51,
+    ),
 ]
 
 
@@ -113,11 +154,16 @@ def test_compound_assignments_compute_in_the_common_type(tmp_path, target):
 
 @pytest.mark.parametrize("target", TARGETS)
 def test_bytes_in_memory_wrap(tmp_path, target):
-    # GLSL output refuses the value of an 8-bit postfix increment of a buffer element.
-    cases = BYTE_CASES[: -1 if target == "opengl" else None]
-    code = _translate(tmp_path, [code for code, _ in cases], target)
-    values = _values(tmp_path, code, target, len(cases), bytes(16), bytes(64))
-    assert dict(zip((c for c, _ in cases), values)) == dict(cases)
+    code = _translate(tmp_path, [code for code, _ in BYTE_CASES], target)
+    values = _values(tmp_path, code, target, len(BYTE_CASES), bytes(16), bytes(64))
+    assert dict(zip((c for c, _ in BYTE_CASES), values)) == dict(BYTE_CASES)
+
+
+@pytest.mark.parametrize("target", ("directx", "opengl", "vulkan", "slang"))
+def test_operands_with_an_effect_are_computed_once_in_an_expression(tmp_path, target):
+    code = _translate(tmp_path, [code for code, _ in SEQUENCES], target)
+    values = _values(tmp_path, code, target, len(SEQUENCES), bytes(16), bytes(64))
+    assert dict(zip((c for c, _ in SEQUENCES), values)) == dict(SEQUENCES)
 
 
 SLANG = """RWStructuredBuffer<int> p;
@@ -149,7 +195,7 @@ def test_a_slang_program_keeps_slang_conversions(tmp_path, target):
     assert _values(tmp_path, code, target, 4)[:3] == (-7, -3, -2)
 
 
-@pytest.mark.parametrize("target", ("vulkan", "wgsl", "slang"))
+@pytest.mark.parametrize("target", ("wgsl", "rust", "mojo"))
 def test_an_effect_that_cannot_be_moved_is_refused(tmp_path, target):
     case = (
         "int x[4] = {7, 8, 9, 10}; for (int j = 0; j < 3; x[j++] *= 1.5f) {} r = x[0];"
@@ -195,3 +241,16 @@ def test_vectors_of_short_integers_keep_their_width(tmp_path, target):
     assert assembly, code
     output = _run(tmp_path, env, assembly, [shorts, bytes(16)])[1]
     assert struct.unpack("<4i", output) == (-32768, 206, 22, 300 * 300 % 65536 + 1)
+
+
+@pytest.mark.parametrize("target", ("opengl", "vulkan"))
+def test_a_place_behind_an_address_is_converted(tmp_path, target):
+    """Reading an address as a reference has no effect, so the place may be written twice."""
+    path = tmp_path / "address.hlsl"
+    path.write_text(
+        "[[vk::binding(0)]] StructuredBuffer<uint64_t> at;\ntypedef vk::BufferPointer<float> F;\n"
+        "[numthreads(1, 1, 1)] void main() { F f = F(at[1] + 4); f.Get() += 2; }\n"
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    if lowering.can_lower(TARGETS[target]):
+        assert execution.as_spirv(TARGETS[target], code), code

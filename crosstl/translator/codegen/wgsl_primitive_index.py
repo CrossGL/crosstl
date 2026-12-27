@@ -47,7 +47,7 @@ def refuse_misplaced_primitive_index(codegen, entry_point, stage_name):
         if not binds_primitive_index(codegen.wgsl_attributes(parameter.attributes)):
             continue
         context = f"{stage_name} entry-point parameter '{parameter.name}'"
-        if stage_name != "fragment":
+        if stage_name not in ("fragment", "ray_closest_hit", "ray_any_hit"):
             raise _stage_error(context)
         type_name = codegen.type_name_string(param_type)
         if type_name != "u32":

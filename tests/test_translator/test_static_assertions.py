@@ -9,6 +9,7 @@ import textwrap
 import pytest
 
 import crosstl
+from crosstl.backend.Metal.preprocessor import MetalStaticAssertionError
 from crosstl.translator import ast as A
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
@@ -162,6 +163,37 @@ def test_block_assertion_naming_a_local_is_refused(tmp_path):
         _translate(tmp_path, source, "opengl")
 
 
+LOCALS = """
+            const uint tile = LANES * 2u;
+            const uint half_tile = tile / 2u;
+            static_assert(half_tile == %su, "half");
+            { static_assert(tile == 8u, "tile"); }"""
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+def test_block_assertions_may_name_earlier_constant_locals(tmp_path, backend):
+    output = _translate(tmp_path, _shader(body=LOCALS % 4), backend)
+    assert "static_assert" not in output
+
+
+def test_a_false_assertion_on_a_constant_local_is_refused(tmp_path):
+    with pytest.raises(StaticAssertionFailedError, match="half"):
+        _translate(tmp_path, _shader(body=LOCALS % 5), "opengl")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "            static_assert(tile == 8); const int tile = 8;",
+        "            { const int tile = 8; } static_assert(tile == 8);",
+        "            const int tile = int(gid.x); static_assert(tile == 8);",
+    ],
+)
+def test_assertions_on_locals_without_a_known_value_are_refused(tmp_path, body):
+    with pytest.raises(StaticAssertionUnresolvedError, match="tile|gid|int"):
+        _translate(tmp_path, _shader(body=body), "opengl")
+
+
 def test_crossgl_output_keeps_the_source_text(tmp_path):
     assert "static_assert(WIDTH * 2 == 16" in _translate(tmp_path, HOLDING, "cgl")
 
@@ -193,3 +225,30 @@ def test_metal_assertions_survive_crossgl_and_are_checked(tmp_path, backend):
     holding.write_text(cgl, encoding="utf-8")
     code = crosstl.translate(str(holding), backend=backend, format_output=False)
     assert "static_assert" not in code
+
+
+CALLS = """
+#include <metal_stdlib>
+using namespace metal;
+inline constexpr uint groups(uint rows, uint columns) { return columns >= 256 ? 8 : rows >= 64 ? 4 : 2; }
+constant constexpr int kColumns = 64;
+kernel void k(device int* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    constexpr int columns = kColumns;
+    constexpr int half_of = groups(16, columns) / 2;
+    static_assert(16 % (8 * half_of) == 0, "whole tiles");
+    out[i] = half_of;
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["cgl", "metal", "directx", "opengl", "vulkan"])
+def test_a_condition_calls_a_function_with_named_constants(tmp_path, backend):
+    path = tmp_path / "calls.metal"
+    path.write_text(CALLS, encoding="utf-8")
+    assert crosstl.translate(str(path), backend=backend, format_output=False)
+    if backend != "cgl":
+        path.write_text(CALLS.replace("16 % (8", "20 % (8"), encoding="utf-8")
+        # The targets without templates check it when they materialize the kernel.
+        refusals = (StaticAssertionFailedError, MetalStaticAssertionError)
+        with pytest.raises(refusals, match="whole tiles"):
+            crosstl.translate(str(path), backend=backend, format_output=False)

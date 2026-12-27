@@ -34,8 +34,10 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_type_names import BUILTIN_TYPE_NAMES, SCALAR_TYPE_NAMES
 from .feedback_textures import FEEDBACK_TEXTURE_TYPES, is_sampler_feedback_kind
+from .scoped_walk import program_stages
 
 __all__ = [
+    "SingleLineMatrixError",
     "UndeclaredTypeError",
     "VectorElementTypeError",
     "dead_function_ids",
@@ -103,6 +105,24 @@ class VectorElementTypeError(TranslationDiagnostic):
         )
 
 
+class SingleLineMatrixError(TranslationDiagnostic):
+    """A matrix of one row or one column for a target whose matrices have at least two of both."""
+
+    def __init__(self, target, name, *, source_location=None):
+        self.source_location = source_location
+        self.type_name = name
+        super().__init__(
+            f"'{name}' has a single row or column, and {target} has matrices of two to four rows and columns only: "
+            "declare a vector",
+            target=target,
+            code=f"{CODE_PREFIX}single-line-matrix",
+        )
+
+
+# HLSL and Slang have ``matrix<float, 1, 3>``, and CrossGL output keeps the program as written.
+_SINGLE_LINE_MATRIX_TARGETS = frozenset(
+    {"", "cgl", "crossgl", "directx", "hlsl", "slang"}
+)
 _CHILD_FIELD_EXCLUSIONS = frozenset({"parent", "annotations", "source_location"})
 
 
@@ -112,8 +132,9 @@ def _child_list(node):
     append = children.append
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
-    for field, value in vars(node).items():
-        if field in _CHILD_FIELD_EXCLUSIONS:
+    for field, value in node.__dict__.items():
+        # Most attributes are unset, or are empty lists, and a node is always true.
+        if not value or field in _CHILD_FIELD_EXCLUSIONS:
             continue
         kind = kinds.get(type(value))
         if kind is None:
@@ -139,11 +160,29 @@ def _children(node):
     return iter(_child_list(node))
 
 
-def _nodes(program, skip=frozenset()):
+# The child lists of the program's nodes by id, while :func:`shared_child_lists` keeps them.
+_CHILD_LISTS = ContextVar("crosstl_shared_child_lists", default=None)
+
+
+@contextmanager
+def shared_child_lists():
+    """Collect the children of each node once for all the checks in this context, which must not change the program."""
+    token = _CHILD_LISTS.set({})
+    try:
+        yield
+    finally:
+        _CHILD_LISTS.reset(token)
+
+
+def _nodes(program, skip=frozenset(), children_of=None):
     """Every node reachable from ``program``, type nodes included, each once, in a stable order.
 
-    The nodes whose ids are in ``skip`` are left out with everything below them.
+    The nodes whose ids are in ``skip`` are left out with everything below them. ``children_of`` keeps the children of
+    each visited node by its id, so that a second walk of the unchanged program does not collect them again.
     """
+    if children_of is None:
+        shared = _CHILD_LISTS.get()
+        children_of = {} if shared is None else shared
     seen = set(skip)
     stack = [program]
     pop = stack.pop
@@ -154,8 +193,11 @@ def _nodes(program, skip=frozenset()):
             continue
         seen.add(node_id)
         yield node
-        children = _child_list(node)
-        children.reverse()
+        children = children_of.get(node_id)
+        if children is None:
+            children = _child_list(node)
+            children.reverse()
+            children_of[node_id] = children
         stack.extend(children)
 
 
@@ -455,7 +497,7 @@ def _declared_value_names(program):
     return frozenset(node.name for node in _nodes(program) if _is_declared_value(node))
 
 
-def _type_use_context(program):
+def _type_use_context(program, children_of=None):
     """What :func:`undeclared_type_uses` reads from the whole program, gathered in one walk.
 
     It is the declared type names (:func:`declared_type_names`); the ids of trait bounds (``generic<T: Numeric +
@@ -464,7 +506,7 @@ def _type_use_context(program):
     and a feedback texture's sampler feedback kind; and the declared value names (:func:`_declared_value_names`).
     """
     names, bounds, values, value_names = set(), set(), set(), set()
-    for node in _nodes(program):
+    for node in _nodes(program, children_of=children_of):
         _add_declared_type_name(node, names)
         if isinstance(node, A.GenericParameterNode):
             bounds.update(id(bound) for bound in node.constraints)
@@ -563,15 +605,18 @@ def _refused_type_uses(program, target, entry_point):
     because those generators never emit them. A translation that selects ``entry_point`` skips the functions no
     stage entry reaches (:func:`entry_dropped_function_ids`).
     """
-    declared, bounds, values, declared_values = _type_use_context(program)
+    children_of = _CHILD_LISTS.get()
+    children_of = {} if children_of is None else children_of
+    declared, bounds, values, declared_values = _type_use_context(program, children_of)
     uses = []
     elements = []
+    lined = str(target or "").lower() not in _SINGLE_LINE_MATRIX_TARGETS
     skip = bounds | values | entry_dropped_function_ids(program, entry_point)
     if str(target or "").lower() in INSTANTIATING_TARGETS:
         skip |= _uninstantiated_templates(program, skip)
     generic_functions = _generic_function_names(program)
     value_names = declared_values if generic_functions else frozenset()
-    for node in _nodes(program, skip):
+    for node in _nodes(program, skip, children_of):
         element = _vector_element_name(node)
         if element is not None:
             if element not in declared and element not in BUILTIN_TYPE_NAMES:
@@ -588,6 +633,16 @@ def _refused_type_uses(program, target, entry_point):
                 and name not in value_names
             )
             continue
+        if lined and _is_single_line_matrix(node) and "matrix" not in declared:
+            arguments = (
+                str(getattr(item, "name", None) or getattr(item, "value", item))
+                for item in node.generic_args
+            )
+            raise SingleLineMatrixError(
+                target,
+                f"matrix<{', '.join(arguments)}>",
+                source_location=getattr(node, "source_location", None),
+            )
         if not isinstance(node, A.NamedType) or node.generic_args:
             continue
         name = node.name
@@ -602,9 +657,46 @@ def _refused_type_uses(program, target, entry_point):
     return uses, elements
 
 
+def _is_single_line_matrix(node):
+    return (
+        isinstance(node, A.NamedType)
+        and node.name == "matrix"
+        and any(getattr(item, "value", None) == 1 for item in node.generic_args or [])
+    )
+
+
+def _drop_open_templates(program, undeclared):
+    """Remove the generic structures that nothing names and whose text names an undeclared type.
+
+    ``using C = vec<typename Traits<A>::S, 2>`` in a Metal structure template depends on its parameters, so only its
+    instances have the type. Returns whether any structure was removed.
+    """
+    unused = _uninstantiated_templates(program, set())
+    names = {id(node) for _, node in undeclared}
+    dropped = False
+    for owner in (program, *program_stages(program)) if unused else ():
+        for field in ("structs", "local_structs"):
+            structs = getattr(owner, field, None)
+            if not structs:
+                continue
+            kept = [
+                struct
+                for struct in structs
+                if id(struct) not in unused
+                or not any(id(node) in names for node in _nodes(struct, set()))
+            ]
+            if len(kept) < len(structs):
+                dropped = True
+                structs[:] = kept
+                (_CHILD_LISTS.get() or {}).pop(id(owner), None)
+    return dropped
+
+
 def refuse_undeclared_types(program, target, entry_point=None):
     """Raise for the first type name in ``program`` that is not declared, or that a vector holds and is no scalar."""
     undeclared, elements = _refused_type_uses(program, target, entry_point)
+    if undeclared and _drop_open_templates(program, undeclared):
+        undeclared, elements = _refused_type_uses(program, target, entry_point)
     for error, uses in (
         (UndeclaredTypeError, undeclared),
         (VectorElementTypeError, elements),

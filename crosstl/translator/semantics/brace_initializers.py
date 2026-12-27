@@ -11,7 +11,7 @@ constructor. :func:`type_brace_initializers` gives a brace list the shape of the
 
 - a vector's components become a constructor call, ``vec2(2.0, 3.0)``;
 - the values of an inner structure or array become a list of their own;
-- in Rust and Mojo output a structure's list becomes a constructor call, ``P(1.0, vec2(2.0, 3.0))``;
+- in Rust, Mojo and OpenCL C output a structure's list becomes a constructor call, ``P(1.0, vec2(2.0, 3.0))``;
 - a list that is an argument of one of the program's functions becomes a constructor call;
 - members the list does not reach are zero, except in an array, whose tail the generators fill.
 
@@ -20,7 +20,7 @@ scalar per component, the scalars are distributed in order (``{{1.0, 2.0}, 3.0}`
 
 A list is left as it is when a value's type is unknown where it matters, when it initializes a matrix from scalars,
 whose order depends on the source language, or when it has too many values: the generators report those. Metal, CUDA,
-HIP, OpenCL C and Slang output keep a list whose braces already match, since those languages have the rule.
+HIP and Slang output keep a list whose braces already match, since those languages have the rule.
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ def _plain_structs(program):
     return structs
 
 
-def _parameter_types(program):
+def parameter_types_by_call(program):
     """``(name, count)`` of each function without an overload of as many parameters, and the parameters' types."""
     found = {}
     for function in iter_functions(program):
@@ -136,9 +136,11 @@ class _BraceWalker(ScopedWalker):
         super().__init__(program)
         self.braced_calls = source in _BRACED_CALL_SOURCES
         self.structs = _plain_structs(program)
-        self.parameters = _parameter_types(program)
+        self.parameters = parameter_types_by_call(program)
         self.constructs = target in _CONSTRUCTOR_TARGETS
         self.elides = target in _ELIDING_TARGETS
+        # The OpenCL C generator writes a list with values as a compound literal, ``(P){x, y}``, from a constructor.
+        self.constructs_lists = target == "opencl"
         # Slang repeats the one value of ``float2 v = {1.0}``, and so do some generators for CrossGL's own lists.
         self.fills_vectors = target == "slang" or self.braced_calls
         self.changed = 0
@@ -288,22 +290,30 @@ class _BraceWalker(ScopedWalker):
         self.elided = False
         try:
             if not value.elements:
-                # Rust and Mojo have no ``{}`` for a structure or vector. The generators write an array's zeros.
+                # These have no ``{}`` for a structure or vector. The generators write an array's zeros.
                 if not self.constructs or isinstance(declared, A.ArrayType):
                     return value
                 return self._zero(declared)
-            shaped = self._from_list(declared, value)
-            if self.elides:
+            shaped = self._constructed_list(declared, value)
+            if self.elides and not self.constructs_lists:
                 return value
         except _Unfit:
             try:
                 shaped = self._distributed(declared, value)
             except _Unfit:
                 return value
-        if not self.constructs and not self.elided:
+        if not (self.constructs or self.constructs_lists or self.elided):
             return value
         self.changed += 1
         return shaped
+
+    def _constructed_list(self, declared, value):
+        constructs = self.constructs
+        self.constructs = constructs or self.constructs_lists
+        try:
+            return self._from_list(declared, value)
+        finally:
+            self.constructs = constructs
 
     # Types ----------------------------------------------------------------------------------------------------
     def _members(self, declared):
@@ -354,6 +364,8 @@ class _BraceWalker(ScopedWalker):
                 if value.elements
                 else self._zero(declared)
             )
+        if _is_pointer(declared):
+            return values.take()
         given = self.scope.infer(value)
         vector = type_from_node(declared)
         if vector is not None:
@@ -459,20 +471,22 @@ class _BraceWalker(ScopedWalker):
     # Scalar by scalar -----------------------------------------------------------------------------------------
     def _distributed(self, declared, value):
         """HLSL's reading: the list's scalars, whatever its braces, one for each component of ``declared``."""
-        scalars = _Values(self._scalars(value))
+        scalars = _Values(self._scalars(value, _holds_pointers(declared)))
         shaped = self._fill(declared, scalars)
         if scalars:
             raise _Unfit
         self.elided = True
         return shaped
 
-    def _scalars(self, value):
+    def _scalars(self, value, pointers=False):
         if isinstance(value, A.ArrayLiteralNode):
             return [
                 scalar
                 for element in value.elements
-                for scalar in self._scalars(element)
+                for scalar in self._scalars(element, pointers)
             ]
+        if pointers:
+            return [value]
         given = self.scope.infer(value)
         if given is None:
             raise _Unfit
@@ -490,6 +504,8 @@ class _BraceWalker(ScopedWalker):
         return [A.MemberAccessNode(value, lane) for lane in _COMPONENTS[: given.lanes]]
 
     def _fill(self, declared, scalars):
+        if _is_pointer(declared) and scalars:
+            return scalars.take()
         vector = type_from_node(declared)
         if vector is None and isinstance(declared, A.ArrayType):
             size = _extent(declared)
@@ -508,6 +524,21 @@ class _BraceWalker(ScopedWalker):
         if vector.lanes == 1:
             return scalars.take()
         return self._vector(declared, vector, scalars)
+
+
+def _is_pointer(declared):
+    """Whether ``declared`` is a pointer, ``device float*`` or ``ptr<f32>``, which one value initializes."""
+    if isinstance(declared, A.PointerType):
+        return True
+    return isinstance(declared, A.NamedType) and declared.name == "ptr"
+
+
+def _holds_pointers(declared):
+    """Whether ``declared`` is an array of pointers, of any number of dimensions."""
+    is_array = isinstance(declared, A.ArrayType)
+    while isinstance(declared, A.ArrayType):
+        declared = declared.element_type
+    return is_array and _is_pointer(declared)
 
 
 def _extent(declared):

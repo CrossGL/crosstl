@@ -46,6 +46,7 @@ from __future__ import annotations
 from ..ast import (
     ArrayAccessNode,
     ArrayType,
+    AssignmentNode,
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
@@ -54,8 +55,13 @@ from ..ast import (
     PrimitiveType,
     VariableNode,
 )
-from ..semantics.rewrite import child_slots, get_child, set_child
-from ..semantics.stage_varyings import explicit_location, location_span
+from ..semantics.rewrite import child_slots, clone, get_child, is_pure, set_child
+from ..semantics.stage_varyings import (
+    explicit_location,
+    location_span,
+    replace_statement,
+    slots,
+)
 from .rust_gpu_geometry import STAGE_INPUT_KIND, STAGE_OUTPUT_KIND
 from .rust_gpu_interface import COMPUTE_SEMANTIC_BUILTINS, workgroup_type_name
 from .rust_gpu_subset import generator_stage_name, program_stage_names
@@ -379,6 +385,57 @@ def _rewrite_members(plan):
     return rewrite
 
 
+def _write_whole_vertices(generator, func, plan, used):
+    """Write ``verts[i] = value`` as one assignment for each member of the output structure."""
+    outputs = {}
+    for parameter in getattr(func, "parameters", None) or []:
+        names = [member for name, member in plan.members if name == parameter.name]
+        if names:
+            outputs[parameter.name] = (_array_size(parameter)[0], names)
+    for _p, _f, _k, statement in list(slots(func.body)):
+        assignment = getattr(statement, "expression", statement)
+        target = getattr(assignment, "target", None)
+        if (
+            not isinstance(assignment, AssignmentNode)
+            or not isinstance(target, ArrayAccessNode)
+            or getattr(target.array, "name", None) not in outputs
+            or (assignment is statement and _f == "expression")
+        ):
+            continue
+        element, names = outputs[target.array.name]
+        value, statements = assignment.value, []
+        arguments = list(getattr(value, "arguments", None) or [])
+        element_name = generator.convert_type_node_to_string(element)
+        if _call_name(value) == element_name and len(arguments) == len(names):
+            values = arguments
+        else:
+            if not isinstance(value, IdentifierNode):
+                whole = _unique(f"{target.array.name}_value", used)
+                statements.append(VariableNode(whole, element, value))
+                value = IdentifierNode(whole)
+            values = [MemberAccessNode(clone(value), name) for name in names]
+        index = target.index
+        if not is_pure(index):
+            position = _unique(f"{target.array.name}_index", used)
+            statements.append(VariableNode(position, PrimitiveType("uint"), index))
+            index = IdentifierNode(position)
+        for name, member_value in zip(names, values):
+            written = MemberAccessNode(
+                ArrayAccessNode(clone(target.array), clone(index)), name
+            )
+            statements.append(AssignmentNode(written, member_value))
+        replace_statement(func.body, statement, statements)
+
+
+def _refuse_whole_outputs(generator, func, plan):
+    """Refuse the uses of an output structure array that are neither a member nor an assignment of one element."""
+    arrays = {name for name, _member in plan.members}
+    for name in sorted(arrays & referenced_identifier_names(func)):
+        generator.refuse_lowering(
+            f"stage: mesh output '{name}' is used as a whole; rust-gpu has one array for each of its members"
+        )
+
+
 def _rewrite_tree(node, rewrite):
     """Replace, bottom-up, every descendant of ``node`` that ``rewrite`` returns a replacement for."""
     for field, key in list(child_slots(node)):
@@ -435,9 +492,7 @@ def lower_rust_mesh_stages(generator, ast) -> None:
             continue
         threads = generator.rust_entry_workgroup_size(func, stage, name)
         if threads is None:
-            generator.refuse_lowering(
-                f"stage: {name} entry point '{func.name}' names no thread-group size"
-            )
+            # A stage that does not depend on its size, which Metal's host chooses, has one invocation as in GLSL output.
             threads = ("1", "1", "1")
         generator.current_mesh_stage = name
         outside = _names_outside(ast, stage)
@@ -450,10 +505,12 @@ def lower_rust_mesh_stages(generator, ast) -> None:
         else:
             plan = _plan_mesh_entry(generator, func, used, outside)
             attribute = "mesh_ext"
+            _write_whole_vertices(generator, func, plan, used)
         func.parameters = []
         if hasattr(func, "params"):
             func.params = []
         _rewrite_tree(func, _rewrite_members(plan))
+        _refuse_whole_outputs(generator, func, plan)
         generator.rust_stage_values.update(plan.records)
         modes = [f"threads({', '.join(threads)})", *plan.modes]
         generator.rust_mesh_modes[id(func)] = f"{attribute}({', '.join(modes)})"

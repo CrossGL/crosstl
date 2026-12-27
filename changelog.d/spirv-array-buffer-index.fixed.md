@@ -1,0 +1,1 @@
+- SPIR-V: a Metal buffer whose contents are an array, such as `constant array<float4, 3>&`, takes one buffer index. Two in neighbouring buffers were refused.

@@ -17,8 +17,9 @@ shift, comparison and logical operators, ``!`` and ``?:``, and conversions to in
 it computes, constants included, must lie in ``[0, 2**31 - 1]``: there a value means the same in every signed and
 unsigned integer type of 32 bits or more, so the result does not depend on the usual arithmetic conversions
 (C++17 [expr]/11), on wrap-around or on the sign of a quotient. Anything else, a negative or larger value included,
-is unresolved. A block-scope condition that names a parameter or local of some function is unresolved too, since that
-name may shadow the program's constant.
+is unresolved. A block-scope condition may name the integer ``const`` locals declared before it in its block or an
+enclosing one. One that names another parameter or local of some function is unresolved, since that name may shadow
+the program's constant.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .binding_constants import _AMBIGUOUS, INTEGER_TYPES, _ConstantTable, _type_name
+from .constant_calls import program_evaluators
 from .integral_types import convert_to_integer_type
 from .storage_blocks import _declared_names, _walk
 
@@ -99,10 +101,31 @@ class _Evaluator:
 
     def __init__(self, program):
         self.table = _ConstantTable(program)
+        # The first evaluator is the one of the functions that every stage may call.
+        self.calls = next(iter(program_evaluators(program)))[1]
         self.values = {}
         self.pending = set()
+        # The locals a block-scope condition may name: ``{name: (declaration, the locals its initializer may name)}``.
+        self.scope = {}
+
+    def _local(self, name):
+        declaration, scope = self.scope[name]
+        qualifiers = {str(q) for q in getattr(declaration, "qualifiers", None) or []}
+        type_name = self.table.aliases.resolve(
+            _type_name(getattr(declaration, "var_type", None))
+        )
+        value = getattr(declaration, "initial_value", None)
+        if "const" not in qualifiers or type_name not in INTEGER_TYPES or value is None:
+            raise _Unresolved(f"{name} is not an integer constant")
+        enclosing, self.scope = self.scope, scope
+        try:
+            return _checked(convert_to_integer_type(self.evaluate(value), type_name))
+        finally:
+            self.scope = enclosing
 
     def lookup(self, name):
+        if name in self.scope:
+            return self._local(name)
         if name in self.values:
             return self.values[name]
         entry = self.table.entries.get(name)
@@ -163,6 +186,8 @@ class _Evaluator:
             callee = _type_name(getattr(node, "function", None)) or _type_name(
                 getattr(node, "name", None)
             )
+            if self.calls.is_user_call(node):
+                return self._user_call(node)
             return self._conversion(
                 callee, list(getattr(node, "arguments", None) or [])
             )
@@ -175,6 +200,20 @@ class _Evaluator:
         if isinstance(value, int):
             return _checked(value)
         raise _Unresolved(f"the literal {value!r} is not an integer or boolean")
+
+    def _user_call(self, node):
+        """The result of a ``constexpr`` function of the program for the values of its arguments ([expr.const]/2)."""
+        name = node.function.name
+        if len(self.calls.overloads(name)) > 1:
+            raise _Unresolved(f"{name} is overloaded")
+        values = [
+            A.LiteralNode(self.evaluate(argument), A.PrimitiveType("int"))
+            for argument in node.arguments or []
+        ]
+        value = self.calls.value(A.FunctionCallNode(node.function, values))
+        if not isinstance(value, int):
+            raise _Unresolved(f"a call of {name} is not a constant")
+        return _checked(int(value))
 
     def _conversion(self, type_name, arguments):
         type_name = self.table.aliases.resolve(type_name)
@@ -247,19 +286,44 @@ def _condition_text(node):
 
 
 def _block_assertions(program):
-    """Remove every block-scope assertion from its statement list; return them in source order."""
-    found = []
-    for node in list(_walk(program)):
-        for field, value in list(vars(node).items()):
+    """Every block-scope assertion in source order, and the statement lists that hold them."""
+    found, blocks = [], []
+    for node in _walk(program):
+        for field, value in vars(node).items():
             if field == "parent" or not isinstance(value, list):
                 continue
-            if not any(isinstance(item, A.StaticAssertNode) for item in value):
-                continue
-            found.extend(item for item in value if isinstance(item, A.StaticAssertNode))
-            value[:] = [
-                item for item in value if not isinstance(item, A.StaticAssertNode)
+            assertions = [
+                item for item in value if isinstance(item, A.StaticAssertNode)
             ]
-    return found
+            if assertions:
+                found.extend(assertions)
+                blocks.append(value)
+    return found, blocks
+
+
+def _visible_locals(program):
+    """The locals each block-scope assertion may name, by the assertion's ``id`` ([basic.scope.block])."""
+    visible = {}
+
+    def visit(node, scope):
+        """Visit ``node``, adding what it declares to ``scope``; blocks and other nodes get a scope of their own."""
+        if isinstance(node, A.StaticAssertNode):
+            visible[id(node)] = dict(scope)
+            return
+        inner = dict(scope)
+        for field, value in vars(node).items():
+            if field in {"parent", "annotations"}:
+                continue
+            for item in value if isinstance(value, (list, tuple)) else [value]:
+                if isinstance(item, A.ASTNode):
+                    visit(item, inner)
+        if isinstance(node, (A.VariableNode, A.ParameterNode)) and node.name:
+            scope[node.name] = (node, dict(scope))
+
+    for function in _walk(program):
+        if isinstance(function, A.FunctionNode):
+            visit(function, {})
+    return visible
 
 
 def resolve_static_assertions(program, target) -> int:
@@ -272,9 +336,14 @@ def resolve_static_assertions(program, target) -> int:
         return 0
     declared = list(getattr(program, "static_assertions", None) or [])
     program.static_assertions = []
-    in_blocks = _block_assertions(program)
+    in_blocks, blocks = _block_assertions(program)
     if not declared and not in_blocks:
         return 0
+    visible = _visible_locals(program) if in_blocks else {}
+    for statements in blocks:
+        statements[:] = [
+            item for item in statements if not isinstance(item, A.StaticAssertNode)
+        ]
     evaluator = _Evaluator(program)
     shadowed = _declared_names(program) if in_blocks else set()
     target = str(target or "")
@@ -282,13 +351,14 @@ def resolve_static_assertions(program, target) -> int:
     for assertion in [*declared, *in_blocks]:
         condition = assertion.condition
         text = _condition_text(condition)
+        evaluator.scope = visible.get(id(assertion), {})
         try:
             if id(assertion) in block_ids:
                 names = {
                     node.name
                     for node in _walk(condition)
                     if isinstance(node, A.IdentifierNode)
-                }
+                } - set(evaluator.scope)
                 if names & shadowed:
                     raise _Unresolved(
                         f"{', '.join(sorted(names & shadowed))} may name a parameter or local"

@@ -1,7 +1,8 @@
 """Texture residency queries, checked and refused for targets whose emitters do not lower them.
 
 CrossGL's ``textureResidency(read, texel)`` and ``textureResident(code)``
-(:mod:`crosstl.translator.codegen.texture_residency`) are lowered by the MSL, desktop GLSL, HLSL and SPIR-V emitters. Every other
+(:mod:`crosstl.translator.codegen.texture_residency`) are lowered by the MSL, desktop GLSL, HLSL, SPIR-V
+and Slang emitters. Every other
 target used to print the CrossGL call verbatim, which no target compiler accepts. :func:`refuse_texture_residency`
 checks the shape of every query and refuses the others before generation with
 :class:`~crosstl.translator.codegen.texture_residency.TextureResidencyUnsupportedError`:
@@ -9,16 +10,19 @@ checks the shape of every query and refuses the others before generation with
 * GLSL ES 3.00 (WebGL 2) has no sparse textures; GL_ARB_sparse_texture2 is a desktop OpenGL extension.
 * WGSL has no sparse textures or residency feedback (WGSL section 17.7).
 * CUDA and HIP texture fetches report no residency.
-* The Slang, Rust and Mojo emitters have no lowering for it yet.
+* The Rust and Mojo emitters have no lowering for it yet.
 
-For HLSL targets, :func:`declare_hlsl_residency_status` declares one ``uint`` local per query at the top of its
+For HLSL and Slang, :func:`declare_hlsl_residency_status` declares one ``uint`` local per query at the top of its
 function, to receive the read's ``out uint Status`` operand, and names it on the call
-(:mod:`crosstl.translator.codegen.hlsl_texture_residency`).
+(:mod:`crosstl.translator.codegen.hlsl_texture_residency` and
+:mod:`~crosstl.translator.codegen.slang_texture_residency`). Slang writes one too for a clamped sample with a bias or a
+comparison, whose only overload has it.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from ..codegen.texture_lod_clamp import TEXTURE_LOD_CLAMP_FORMS
 from ..codegen.texture_residency import (
     HLSL_RESIDENCY_STATUS_ATTRIBUTE,
     TEXTURE_RESIDENCY_OPERATION,
@@ -40,7 +44,7 @@ __all__ = [
 # requirements).
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 RESIDENCY_TARGETS = (
-    frozenset({"metal", "opengl", "glsl", "vulkan", "spirv", "cgl", "crossgl"})
+    frozenset({"metal", "opengl", "glsl", "vulkan", "spirv", "slang", "cgl", "crossgl"})
     | HLSL_TARGETS
 )
 _STATUS_PREFIX = "crosstl_residency_status_"
@@ -105,16 +109,28 @@ def _identifiers(program):
     return names
 
 
+def _clamps_with_status(body, queries):
+    """The clamped samples of ``body`` with a bias or a comparison that no residency query reads."""
+    read = {id(node.arguments[0]) for node in queries}
+    clamps = []
+    for node in _calls(body):
+        form = TEXTURE_LOD_CLAMP_FORMS.get(call_name(node))
+        if form is None or id(node) in read:
+            continue
+        # The texture, the coordinate, the clamp and the form's operands; one more is a sampler or a bias.
+        if form.compare or len(node.arguments) > 3 + form.operands:
+            clamps.append(node)
+    return clamps
+
+
 def declare_hlsl_residency_status(program, target) -> int:
-    """Declare a ``uint`` Status local per residency query at the top of its function, for HLSL targets.
+    """Declare a ``uint`` Status local per residency query at the top of its function, for HLSL and Slang.
 
     A declaration without an initializer evaluates nothing, so the top of the function is in scope of every query
     in it, a loop condition included. Returns the number of locals declared.
     """
-    if (
-        not isinstance(program, A.ShaderNode)
-        or str(target or "").lower() not in HLSL_TARGETS
-    ):
+    target = str(target or "").lower()
+    if not isinstance(program, A.ShaderNode) or target not in HLSL_TARGETS | {"slang"}:
         return 0
     taken = None
     declared = 0
@@ -129,6 +145,8 @@ def declare_hlsl_residency_status(program, target) -> int:
             if call_name(node) == TEXTURE_RESIDENCY_OPERATION
             and not getattr(node, HLSL_RESIDENCY_STATUS_ATTRIBUTE, None)
         ]
+        if target == "slang":
+            queries += _clamps_with_status(body, queries)
         if not queries:
             continue
         if taken is None:

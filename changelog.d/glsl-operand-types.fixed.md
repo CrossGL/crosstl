@@ -1,0 +1,1 @@
+GLSL output knows the types of barycentric coordinates and of other extension variables, so `vec4(2 * gl_BaryCoordEXT.xy, 0, 1)` keeps both components. Enumerators and the elements of array constructors are converted to the type they are used as, which GLSL ES requires.

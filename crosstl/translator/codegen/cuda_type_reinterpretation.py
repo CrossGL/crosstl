@@ -29,7 +29,16 @@ _SCALARS = {
     "half": (16, "float"),
     "__half": (16, "float"),
     "short": (16, "int"),
+    "int16_t": (16, "int"),
     "unsigned short": (16, "uint"),
+    "ushort": (16, "uint"),
+    "uint16_t": (16, "uint"),
+    "char": (8, "int"),
+    "signed char": (8, "int"),
+    "int8_t": (8, "int"),
+    "unsigned char": (8, "uint"),
+    "uchar": (8, "uint"),
+    "uint8_t": (8, "uint"),
 }
 
 _INTRINSICS = {
@@ -56,6 +65,10 @@ _INTRINSICS = {
         ("uint", "float"): "__ushort_as_half({})",
         ("int", "uint"): "static_cast<unsigned short>({})",
         ("uint", "int"): "static_cast<short>({})",
+    },
+    8: {
+        ("int", "uint"): "static_cast<unsigned char>({})",
+        ("uint", "int"): "static_cast<signed char>({})",
     },
 }
 

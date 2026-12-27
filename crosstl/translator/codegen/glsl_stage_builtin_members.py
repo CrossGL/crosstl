@@ -11,10 +11,10 @@ varying no stage writes, although the same built-in taken as an entry parameter 
   tessellation evaluation stages have under ``GL_ARB_shader_viewport_layer_array`` (GLSL 4.60 core declares them
   for geometry shaders only). The program requires that extension, also when a vertex or tessellation
   evaluation function stores into them directly, and a value stored into them is converted to
-  the ``int`` GLSL declares them with (:mod:`.glsl_stage_output_values`).
-* Every other CrossGL ``gl_`` vertex output reaching the user-varying fallback is refused. The remaining ones,
-  ``gl_PrimitiveShadingRateEXT`` and the NVIDIA multi-view, stereo and viewport-mask outputs, are either Vulkan GLSL
-  only (``GL_EXT_fragment_shading_rate``) or per-view arrays a scalar member cannot carry.
+  the ``int`` GLSL declares them with (:mod:`.glsl_stage_output_values`). ``gl_PrimitiveShadingRateEXT`` of
+  ``GL_EXT_fragment_shading_rate``, which only Vulkan GLSL has, is written the same way.
+* Every other CrossGL ``gl_`` vertex output reaching the user-varying fallback is refused. The remaining ones, the
+  NVIDIA multi-view, stereo and viewport-mask outputs, are per-view arrays a scalar member cannot carry.
 * A fragment entry parameter reading the distances takes their first elements, and one reading ``gl_PointSize``,
   which no GLSL fragment shader has, is refused.
 * A fragment input member names the built-in an entry parameter with the same attribute reads
@@ -45,7 +45,12 @@ __all__ = [
 VIEWPORT_LAYER_EXTENSION = "GL_ARB_shader_viewport_layer_array"
 
 # GL_ARB_shader_viewport_layer_array, "Additions to Chapter 7 of the OpenGL Shading Language Specification".
-_VERTEX_LAYER_OUTPUTS = frozenset({"gl_Layer", "gl_ViewportIndex"})
+# GL_EXT_fragment_shading_rate gives the vertex stage ``out int gl_PrimitiveShadingRateEXT``.
+_VERTEX_OUTPUT_EXTENSIONS = {
+    "gl_Layer": VIEWPORT_LAYER_EXTENSION,
+    "gl_ViewportIndex": VIEWPORT_LAYER_EXTENSION,
+    "gl_PrimitiveShadingRateEXT": "GL_EXT_fragment_shading_rate",
+}
 
 # Fragment inputs whose CrossGL conventions other modules lower (see the module docstring).
 _FRAGMENT_CONVENTION_INPUTS = frozenset(
@@ -62,15 +67,15 @@ _VECTOR_WIDTH = re.compile(r"vec([234])")
 
 
 def is_vertex_layer_output(name) -> bool:
-    """Whether ``name`` is a layer or viewport built-in the vertex stage writes under the extension."""
-    return str(name or "") in _VERTEX_LAYER_OUTPUTS
+    """Whether ``name`` is a layer, viewport or shading rate built-in the vertex stage writes under an extension."""
+    return str(name or "") in _VERTEX_OUTPUT_EXTENSIONS
 
 
 def note_vertex_builtin_output(codegen, name):
     """Record the extension a vertex output built-in ``name`` needs, once per program."""
     if not is_vertex_layer_output(name):
         return
-    _require(codegen)
+    _require(codegen, name)
 
 
 def note_builtin_store(codegen, name):
@@ -79,15 +84,16 @@ def note_builtin_store(codegen, name):
         return
     stage = normalize_stage_name(getattr(codegen, "current_stage_entry_type", None))
     if stage in ("vertex", "tessellation_evaluation"):
-        _require(codegen)
+        _require(codegen, name)
 
 
-def _require(codegen):
+def _require(codegen, name):
     required = getattr(codegen, "glsl_stage_builtin_extensions", None)
     if required is None:
         required = codegen.glsl_stage_builtin_extensions = []
-    if VIEWPORT_LAYER_EXTENSION not in required:
-        required.append(VIEWPORT_LAYER_EXTENSION)
+    extension = _VERTEX_OUTPUT_EXTENSIONS[str(name)]
+    if extension not in required:
+        required.append(extension)
 
 
 def refuse_unmapped_vertex_output(codegen, semantic, mapped):

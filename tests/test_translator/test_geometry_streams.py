@@ -357,14 +357,6 @@ void main(point V input[1], inout PointStream<V> s) { s.Append(input[0]); }
         ),
         (
             """
-struct V { float4 Pos : SV_POSITION; float c : SV_ClipDistance0; };
-[maxvertexcount(1)]
-void main(point V input[1], inout PointStream<V> s) { s.Append(input[0]); }
-""",
-            "input-system-value",
-        ),
-        (
-            """
 struct V { float4 Pos : SV_POSITION; };
 [maxvertexcount(1)]
 void main(point V input[1], inout PointStream<V> a, inout PointStream<V> b) { a.Append(input[0]); b.Append(input[0]); }

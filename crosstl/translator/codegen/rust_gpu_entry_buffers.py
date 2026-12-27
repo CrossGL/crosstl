@@ -118,7 +118,12 @@ def _resource_qualifiers(parameter) -> list[str]:
 def _hoisted_declaration(parameter):
     """The module or stage declaration of a bound compute-entry ``parameter``, or ``None`` to keep it."""
     parameter_type = getattr(parameter, "param_type", None)
-    attributes = list(getattr(parameter, "attributes", None) or [])
+    # Metal's ``[[function_constant(flag)]]`` on an argument says when it is bound. On a variable it is an id.
+    attributes = [
+        attribute
+        for attribute in getattr(parameter, "attributes", None) or []
+        if attribute.name != "function_constant"
+    ]
     parts = structured_buffer_parts(parameter_type)
     if parts is not None:
         element, writable = parts
@@ -265,6 +270,14 @@ def normalize_rust_gpu_buffers(generator, ast) -> None:
                 declared[declaration.name] = declaration
             resources.add(function, pipeline, declaration)
         function.parameters = kept
+    for stage in (getattr(ast, "stages", None) or {}).values():
+        pipeline = resources.pipeline_of(getattr(stage, "entry_point", None))
+        for node in (
+            *(getattr(stage, "local_variables", None) or []),
+            *(getattr(stage, "local_cbuffers", None) or []),
+        ):
+            if pipeline is not None:
+                resources.bind(pipeline, node)
     resources.place()
     rewrite_rust_gpu_element_calls(ast)
 

@@ -73,7 +73,6 @@ def test_generic_pattern_matching_cli_reports_documented_generic_gaps():
         # CUDA and HIP declare only kernels and refuse the example's vertex and fragment entries.
         "cuda": "CUDA target does not support shader stage(s): fragment, vertex",
         "hip": "HIP target does not support shader stage(s): fragment, vertex",
-        "mojo": "generic payload enum specializations must be concrete",
     }
 
     for backend, diagnostic in expected_diagnostics.items():
