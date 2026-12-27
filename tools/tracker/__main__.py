@@ -7,6 +7,8 @@ import json
 import os
 import sys
 from collections import Counter
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from tools.coverage.github import GitHubError
@@ -17,22 +19,75 @@ from .model import Scan
 from .sources import conformance, corpus, coverage, fuzz, runs
 
 
+@contextmanager
+def _read(name: str, allow_partial: bool):
+    """A malformed artifact must not decide about its issues, or block unrelated sources in CI."""
+    try:
+        yield
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        if not allow_partial:
+            raise
+        reason = " ".join(str(error).splitlines())[:240]
+        print(
+            f"::warning::Skipped {name} measurements ({type(error).__name__}): {reason}"
+        )
+
+
+def _conformance(args: argparse.Namespace) -> list[Scan]:
+    boards, records, commit = {}, {}, ""
+    for board in sorted(conformance.SCOREBOARDS.glob("ci-*.json")):
+        with _read(board.name, args.allow_partial):
+            boards.update(conformance.read([board]))
+    if args.conformance is True:
+        return conformance.scan(boards, args.repository)
+    if isinstance(args.conformance, Path):
+        folder = args.conformance
+        with _read("conformance artifacts", args.allow_partial):
+            if not folder.is_dir():
+                raise ValueError(f"Expected a conformance artifact folder: {folder}")
+            if (folder / "commit.txt").is_file():
+                commit = (folder / "commit.txt").read_text(encoding="utf-8").strip()
+            for path in sorted(folder.rglob("results.jsonl")):
+                if path.parent.name not in ("translated", "reference"):
+                    continue
+                with _read(str(path.relative_to(folder)), args.allow_partial):
+                    batch = conformance.results(path)
+                    if records.keys() & batch.keys():
+                        raise ValueError("Results from different runs overlap")
+                    records.update(batch)
+    return conformance.scan(boards, args.repository, records=records, commit=commit)
+
+
 def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
     found: list[Scan] = []
     if args.coverage:
         from tools.coverage import report
 
-        found += coverage.scan(report.load(args.coverage), args.repository)
+        with _read("coverage", args.allow_partial):
+            found += coverage.scan(report.load(args.coverage), args.repository)
     if args.corpus:
-        manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
-        found += corpus.scan(
-            corpus.read(args.corpus), manifest, args.repository, args.corpus_commit
-        )
+        with _read("corpus", args.allow_partial):
+            manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
+            found += corpus.scan(
+                corpus.read(args.corpus), manifest, args.repository, args.corpus_commit
+            )
     if args.conformance:
-        boards = conformance.read(sorted(conformance.SCOREBOARDS.glob("ci-*.json")))
-        found += conformance.scan(boards, args.repository)
+        with _read("conformance", args.allow_partial):
+            found += _conformance(args)
     if args.fuzz:
-        found += fuzz.scan(*fuzz.read(args.fuzz), args.repository)
+        with _read("fuzz", args.allow_partial):
+            # The collector writes commit.txt beside the download. The campaign itself can be one level deeper.
+            reports = list(args.fuzz.rglob("summary.json"))
+            if len(reports) != 1:
+                raise ValueError("Expected one fuzz campaign summary")
+            revision = args.fuzz / "commit.txt"
+            commit = (
+                revision.read_text(encoding="utf-8").strip()
+                if revision.is_file()
+                else ""
+            )
+            scans = fuzz.scan(*fuzz.read(reports[0].parent), args.repository)
+            found.extend(replace(scan, commit=commit) for scan in scans)
     if args.runs:
         for workflow in runs.scheduled(Path(".github/workflows")):
             try:
@@ -107,10 +162,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     file.add_argument("--corpus-commit", default="", help="the commit they measured")
     file.add_argument(
-        "--conformance", action="store_true", help="read the committed scoreboards"
+        "--conformance",
+        nargs="?",
+        const=True,
+        type=Path,
+        metavar="DIR",
+        help="read the committed scoreboards and optionally a directory of conformance artifacts",
     )
     file.add_argument("--fuzz", type=Path, help="the output folder of a fuzz campaign")
     file.add_argument("--runs", action="store_true", help="check the scheduled runs")
+    file.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="warn and skip unreadable sources in a combined CI run",
+    )
     file.add_argument("--new", type=int, default=engine.NEW_ISSUES, metavar="N")
     file.add_argument("--show", metavar="KEY", help="print findings instead")
     file.set_defaults(run=_file)
