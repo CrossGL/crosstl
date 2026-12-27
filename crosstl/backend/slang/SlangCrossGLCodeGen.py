@@ -785,6 +785,7 @@ class SlangToCrossGLConverter(
             "SV_Position7": "Out_Position7",
             # Fragment inputs
             "SV_IsFrontFace": "gl_FrontFacing",
+            "SV_PointCoord": "gl_PointCoord",
             "SV_SampleIndex": "gl_SampleID",
             "SV_Barycentrics": "gl_BaryCoordEXT",
             # Fragment outputs take the CrossGL spellings the HLSL import gives them: SV_Target is gl_FragColor,
