@@ -126,6 +126,17 @@ Adding `--apply` makes the changes, so leave it out. If an automated issue
 describes something a target can never do, a maintainer adds `limitation` and
 closes it, and it is not filed again.
 
+For corpus issues, the checker, translation and timing are separate
+measurements. A missing validator or failed harness leaves shader issues
+open until the affected checks run again. The latency report lists every
+slow target for each program, including time spent diagnosing unsupported
+inputs. To inspect one downloaded `results.jsonl` file locally, run
+
+```bash
+python -m tools.tracker file --corpus results.jsonl --show corpus-check/
+python -m tools.tracker file --corpus results.jsonl --show latency/
+```
+
 ## Pull requests
 
 Open the pull request against `main`. Required checks run on every push:
