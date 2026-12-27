@@ -10735,6 +10735,43 @@ def test_legacy_generic_wrappers_emit_rust_generic_params():
     assert "pub fn identity<T: Copy>(value: T) -> T" in generated_code
 
 
+def test_slang_arithmetic_bound_uses_rust_operator_traits(tmp_path):
+    source = tmp_path / "twice.slang"
+    source.write_text(
+        """
+        T twice<T : IArithmetic>(T x) { return x + x; }
+        float scalar(float f) { return twice(f); }
+        int integer(int i) { return twice(i); }
+        float2 vector(float2 v) { return twice(v); }
+        """,
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(source), backend="rust", format_output=False)
+
+    assert "IArithmetic" not in code
+    assert "pub fn twice<T: Copy + core::ops::Add<Output = T>>" in code
+    assert "twice(v)" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+def test_explicit_arithmetic_trait_takes_precedence_over_slang_builtin(tmp_path):
+    source = """
+    shader CustomArithmetic {
+        trait IArithmetic {
+            fn value(self) -> int;
+        }
+        generic<T: IArithmetic> fn read(x: T) -> int {
+            return x.value();
+        }
+    }
+    """
+    code = generate_code(parse_code(tokenize_code(source)))
+
+    assert "pub trait IArithmetic" in code
+    assert "pub fn read<T: IArithmetic" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
 def test_traits_and_generic_constraints_emit_rust_and_smoke_compile(tmp_path):
     code = """
     shader GenericBounds {
