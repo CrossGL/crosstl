@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import datetime
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 
@@ -340,6 +341,28 @@ def _scored(features: list[dict]) -> dict:
     }
 
 
+def _recount(cell: dict, features: list[dict]) -> dict:
+    """Keep only executions for probes that survived reconciliation.
+
+    Older matrices counted executions without recording which probes ran. Their totals are still useful until
+    the cell changes. Once a probe leaves the cell we can no longer tell how many of the others actually ran.
+    """
+    if not cell.get("executed") or features == cell["features"]:
+        return cell
+    kept = {
+        k: v for k, v in cell.items() if k not in ("runtime", "executions", "executed")
+    }
+    if sum(bool(f.get("runtime")) for f in cell["features"]) != cell["executed"]:
+        return kept
+    # A pair has at most one runtime. Both sides run on the same device.
+    runs = Counter(f["runtime"] for f in features if f.get("runtime"))
+    if runs:
+        kept.update(
+            runtime=", ".join(sorted(runs)), executions=dict(sorted(runs.items()))
+        )
+    return {**kept, "executed": sum(runs.values())}
+
+
 def reconcile(report: dict, previous: dict | None = None) -> dict:
     """``report`` with a translation matrix that agrees with its rows, stamped with where the matrix was measured.
 
@@ -382,12 +405,18 @@ def reconcile(report: dict, previous: dict | None = None) -> dict:
             reason = untested.get((source, *entry))
             if reason is not None and feature["outcome"] != "untested":
                 feature = {
-                    **feature,
+                    **{
+                        k: v
+                        for k, v in feature.items()
+                        if k not in ("runtime", "unrun")
+                    },
                     "outcome": "untested",
                     "detail": _untested_in_row(source, reason),
                 }
             features.append(feature)
-        kept.append({**cell, **_scored(features), "features": features})
+        kept.append(
+            {**_recount(cell, features), **_scored(features), "features": features}
+        )
     return {**report, "pairs": kept, "matrix": stamp}
 
 

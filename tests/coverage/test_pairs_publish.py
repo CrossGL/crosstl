@@ -491,3 +491,55 @@ def test_the_published_wording_names_the_matrix_age_limit(text):
     source = (REPO / f"tools/coverage/{text}.py").read_text(encoding="utf-8")
     assert "whenever a push to main finds it more than" in source
     assert "{MATRIX_AGE_HOURS} hours old" in source
+
+
+def test_reconcile_recounts_only_the_probes_that_still_have_verdicts():
+    data = _measured(sqrt_input="untested")
+    cell = data["pairs"][0]
+    device = "vulkan-lavapipe"
+    cell.update(executed=3, executions={device: 3}, runtime=device)
+    for feature in cell["features"]:
+        feature.update(outcome="supported", runtime=device)
+    (kept,) = pairs.reconcile(data)["pairs"]
+    assert kept["executed"] == 1
+    assert kept["executions"] == {device: 1}
+    assert kept["features"][0]["runtime"] == device
+    assert "runtime" not in kept["features"][1]
+    assert "1 on vulkan-lavapipe" in publish.cell_markdown(kept, data)
+    assert cell["executed"] == 3
+
+
+def test_reconcile_drops_stale_reasons_and_runtimes_and_shows_skips():
+    data = _measured(sqrt_input="untested")
+    cell = data["pairs"][0]
+    device = "vulkan-lavapipe"
+    cell.update(executed=1, executions={device: 1}, runtime=device)
+    mad, sqrt, gone = cell["features"]
+    mad["unrun"] = [
+        f"on {device}, its native probe did not run (invalid)\ncompiler details"
+    ]
+    sqrt.update(outcome="supported", unrun=["stale reason"])
+    gone["runtime"] = device
+    (kept,) = pairs.reconcile(data)["pairs"]
+    assert kept["executed"] == 0
+    assert "executions" not in kept and "runtime" not in kept
+    assert "unrun" not in kept["features"][1]
+    page = publish.cell_markdown(kept, data)
+    assert "No compute probe returned a runtime verdict" in page
+    assert "did not run (invalid)" in page and "`mad`" in page
+    assert "stale reason" not in page and "compiler details" not in page
+
+
+def test_old_cell_execution_totals_remain_valid_only_for_unchanged_members():
+    data = _measured()
+    cell = data["pairs"][0]
+    gone = cell["features"].pop()
+    cell.update(
+        executed=1, runtime="vulkan-lavapipe", executions={"vulkan-lavapipe": 1}
+    )
+    (kept,) = pairs.reconcile(data)["pairs"]
+    assert kept["executed"] == 1
+    cell["features"].append(gone)
+    (kept,) = pairs.reconcile(data)["pairs"]
+    assert not {"executed", "runtime", "executions"}.intersection(kept)
+    assert "no execution count" in publish.cell_markdown(kept, data)

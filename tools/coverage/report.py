@@ -8,7 +8,7 @@ The coverage branch splits the report further, so that no published file reaches
 :func:`site` leaves each backend's score and counts in ``coverage.json`` and moves its rows to the file named by its
 ``file`` field, ``features/<language>-<direction>.json``. :func:`load` reads either layout.
 
-A feature that ran on a runtime names it in its ``runtime`` field, and a row counts its probes per runtime in
+A feature that ran on a runtime names it in its ``runtime`` field. Rows and matrix cells count probes per runtime in
 ``executions``. A supported compute probe that a runtime did not run, or ran without a verdict, lists the reasons in
 ``unrun``, each starting with ``on <runtime>``. A report written with ``--execution-only`` (``"execution_only": true``) measures rows that another
 report measures in full, only to run their probes on another runtime, as the Windows job runs the HLSL probes on
@@ -113,6 +113,18 @@ def _score(group: list[Result]) -> dict:
     }
 
 
+def _verdict(result: Result) -> dict:
+    """Evidence for this feature, kept separately from the row or cell totals."""
+    return {
+        "name": result.feature.name,
+        "category": result.feature.category,
+        "outcome": result.outcome,
+        **({"detail": result.detail} if result.detail else {}),
+        **({"runtime": result.runtime} if result.runtime else {}),
+        **({"unrun": [result.unrun]} if result.unrun else {}),
+    }
+
+
 def _pairs(
     results: list[Result], cells: list[tuple[str, str]], execute: bool
 ) -> list[dict]:
@@ -139,15 +151,7 @@ def _pairs(
                     execute,
                 ),
                 **_score(group),
-                "features": [
-                    {
-                        "name": r.feature.name,
-                        "category": r.feature.category,
-                        "outcome": r.outcome,
-                        **({"detail": r.detail} if r.detail else {}),
-                    }
-                    for r in group
-                ],
+                "features": [_verdict(r) for r in group],
             }
         )
     return measured
@@ -206,14 +210,9 @@ def build(
                     **_score(group),
                     "features": [
                         {
-                            "name": r.feature.name,
-                            "category": r.feature.category,
+                            **_verdict(r),
                             "group": r.feature.group,
-                            "outcome": r.outcome,
-                            **({"detail": r.detail} if r.detail else {}),
-                            **({"runtime": r.runtime} if r.runtime else {}),
                             **({"linked": r.linked} if r.linked else {}),
-                            **({"unrun": [r.unrun]} if r.unrun else {}),
                             **({"semantic": r.semantic} if r.semantic else {}),
                             **({"expressed": r.expressed} if r.expressed else {}),
                             **(
