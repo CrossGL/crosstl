@@ -113,6 +113,7 @@ class CudaSemanticMixin:
             "gl_LocalInvocationID": "local_invocation_id",
             "gl_GlobalInvocationID": "global_invocation_id",
             "gl_LocalInvocationIndex": "local_invocation_index",
+            "gl_SMIDNV": "streaming_multiprocessor_id",
             "payload": "ray_payload",
             "rayPayloadEXT": "ray_payload",
             "rayPayloadInEXT": "ray_payload",
@@ -307,6 +308,7 @@ class CudaSemanticMixin:
             "gl_numworkgroups": ("num_workgroups", "uint3", {"compute"}),
             "gl_globalinvocationid": ("global_invocation_id", "uint3", {"compute"}),
             "gl_localinvocationindex": ("local_invocation_index", "uint", {"compute"}),
+            "gl_smidnv": ("streaming_multiprocessor_id", "uint", {"compute"}),
             "SV_GROUPID": ("workgroup_id", "uint3", {"compute"}),
             "SV_GROUPTHREADID": ("local_invocation_id", "uint3", {"compute"}),
             "SV_DISPATCHTHREADID": ("global_invocation_id", "uint3", {"compute"}),
@@ -341,6 +343,7 @@ class CudaSemanticMixin:
             "global_invocation_id",
             "local_invocation_id",
             "local_invocation_index",
+            "streaming_multiprocessor_id",
             "num_workgroups",
             "workgroup_id",
             "workgroup_size",
@@ -377,6 +380,8 @@ class CudaSemanticMixin:
 
     def cuda_compute_builtin_expression(self, role, component=None):
         """Return the CUDA expression for a CrossGL compute built-in role."""
+        if role == "streaming_multiprocessor_id":
+            return self.cuda_sm_id_expression() if component is None else None
         local_index = self.cuda_thread_block_linear_index_expression()
         component_expressions = {
             "global_invocation_id": {
@@ -430,6 +435,26 @@ class CudaSemanticMixin:
             return None
         return "make_uint3({x}, {y}, {z})".format(**role_components)
 
+    def cuda_sm_id_expression(self):
+        """Read the physical SM identifier at the point of use. A preempted thread can resume on another SM."""
+        if self.assignment_lhs_depth and not self.subscript_index_depth:
+            raise CudaRefusal("cannot assign to the read-only CUDA built-in gl_SMIDNV")
+        name = "cgl_cuda_smid"
+        suffix = 1
+        while name in self.function_parameters_by_name or name in self.variable_types:
+            name = f"cgl_cuda_smid_{suffix}"
+            suffix += 1
+        if name not in self.helper_functions:
+            self.helper_functions[name] = (
+                f"__device__ __forceinline__ unsigned int {name}()\n"
+                "{\n"
+                "    unsigned int id;\n"
+                '    asm volatile("mov.u32 %0, %%smid;" : "=r"(id));\n'
+                "    return id;\n"
+                "}"
+            )
+        return f"{name}()"
+
     def cuda_thread_block_linear_index_expression(self):
         """Return CUDA's row-major linear thread ID within the current block."""
         return (
@@ -445,6 +470,8 @@ class CudaSemanticMixin:
 
     def cuda_compute_builtin_role_for_name(self, name):
         """Return the compute built-in role represented by a source identifier."""
+        if name in self.stage_sm_id_inputs:
+            return "streaming_multiprocessor_id"
         return {
             "gl_GlobalInvocationID": "global_invocation_id",
             "SV_DispatchThreadID": "global_invocation_id",
@@ -458,6 +485,7 @@ class CudaSemanticMixin:
             "gl_WorkGroupSize": "workgroup_size",
             "gl_NumWorkGroups": "num_workgroups",
             "gl_LocalInvocationIndex": "local_invocation_index",
+            "gl_SMIDNV": "streaming_multiprocessor_id",
             "SV_GroupIndex": "local_invocation_index",
             "SV_GROUPINDEX": "local_invocation_index",
         }.get(name)
@@ -478,7 +506,7 @@ class CudaSemanticMixin:
         role = self.cuda_compute_builtin_role_for_name(name)
         if role is None:
             return None
-        if role == "local_invocation_index":
+        if role in {"local_invocation_index", "streaming_multiprocessor_id"}:
             return "uint"
         return "uint3"
 
