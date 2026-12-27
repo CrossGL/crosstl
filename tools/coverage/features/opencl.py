@@ -604,6 +604,9 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
     """The CrossGL operation in an output probe, leaving its native OpenCL signature intact."""
     name = feature.name
     spelling = spellings.spelling("opencl", name, glsl_names)
+    if feature.spelling and _VECTOR_MEMORY.fullmatch(feature.spelling):
+        # Widths share one catalog row. Use the concrete overload in both programs.
+        spelling = feature.spelling
     signature = None
     if name in {"barrier", "work_group_barrier"}:
         spelling, signature = "barrier", Signature(VOID, ())
