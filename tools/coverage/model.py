@@ -353,6 +353,8 @@ class Result:
     unrun: str = ""
     # The OpenGL or OpenGL ES context :mod:`.linking` linked the native probe and the translation in, when it did.
     linked: str = ""
+    # Runtime and status when the native probe ran but executing the translation failed.
+    runtime_failures: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.outcome not in OUTCOMES:

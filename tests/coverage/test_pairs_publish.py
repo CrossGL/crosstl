@@ -520,12 +520,17 @@ def test_reconcile_drops_stale_reasons_and_runtimes_and_shows_skips():
     mad["unrun"] = [
         f"on {device}, its native probe did not run (invalid)\ncompiler details"
     ]
-    sqrt.update(outcome="supported", unrun=["stale reason"])
+    sqrt.update(
+        outcome="supported",
+        unrun=["stale reason"],
+        runtime_failures={device: "timeout"},
+    )
     gone["runtime"] = device
     (kept,) = pairs.reconcile(data)["pairs"]
     assert kept["executed"] == 0
     assert "executions" not in kept and "runtime" not in kept
     assert "unrun" not in kept["features"][1]
+    assert "runtime_failures" not in kept["features"][1]
     page = publish.cell_markdown(kept, data)
     assert "No compute probe returned a runtime verdict" in page
     assert "did not run (invalid)" in page and "`mad`" in page
