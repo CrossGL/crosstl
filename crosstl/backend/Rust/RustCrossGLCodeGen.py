@@ -240,8 +240,16 @@ class RustToCrossGLConverter(
         "read",
         "write",
     }
-    RESOURCE_TYPE_PREFIXES = (
+    SAMPLED_TYPE_PREFIXES = (
         "sampler",
+        "isampler",
+        "usampler",
+        "texture",
+        "itexture",
+        "utexture",
+    )
+    RESOURCE_TYPE_PREFIXES = (
+        *SAMPLED_TYPE_PREFIXES,
         "subpassInput",
         "isubpassInput",
         "usubpassInput",
