@@ -168,6 +168,16 @@ LOWERINGS = [
         id="fetch-and-size-without-sampler",
     ),
     pytest.param(
+        "layout(rgba32f) uniform image2DMS img;",
+        "outp[i] = float(imageSamples(img));",
+        "",
+        [
+            "img: &Image!(2D, format=rgba32f, sampled=false, multisampled)",
+            "img.query_samples()",
+        ],
+        id="multisampled-storage-image-samples",
+    ),
+    pytest.param(
         "layout(rgba32f) uniform image2D img;",
         "imageStore(img, ivec2(0, 0), vec4(1.0, 2.0, 3.0, 4.0)); ivec2 s = imageSize(img); outp[i] = float(s.y);",
         "",
