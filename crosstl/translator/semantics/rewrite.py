@@ -134,6 +134,10 @@ def child_slots(node):
         plan = _field_plan(attributes)
     if not plan:
         return
+    # Most identifiers and literals have a single scalar field. There is nothing to snapshot
+    # for a leaf, but a field of the same name on another node can hold a child.
+    if len(plan) == 1 and A.FIELD_KINDS.get(type(attributes[plan[0]])) == A.FIELD_LEAF:
+        return
     # The values are read first, as the attributes were: a replacement during the walk does not change them.
     values = [attributes[field] for field in plan]
     kinds = A.FIELD_KINDS
