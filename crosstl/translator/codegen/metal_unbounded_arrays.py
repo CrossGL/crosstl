@@ -1,4 +1,4 @@
-"""Argument buffers for the sampler and buffer arrays of unknown length that a Metal program indexes without a bound.
+"""Argument buffers for unbounded sampler and buffer arrays and samplers that exceed the Metal argument table.
 
 A Metal entry point binds a fixed number of samplers and buffers. The generator therefore gives an unsized
 ``SamplerState s[]`` or ``StructuredBuffer<T> b[]`` the length that its indices need, and
@@ -98,15 +98,17 @@ def _attributes(variable):
 
 
 def _array(variable, structs):
-    """The :class:`_Array` of an unsized array declaration, or ``None`` for one that stays refused."""
+    """The :class:`_Array` of an array declaration, or ``None`` for one that stays refused."""
     var_type = getattr(variable, "var_type", None)
-    if not isinstance(var_type, ArrayType) or var_type.size is not None:
+    if not isinstance(var_type, ArrayType):
         return None
     element = var_type.element_type
     if isinstance(element, ArrayType):
         return None
     if is_sampler_type(element):
         return _Array("sampler")
+    if var_type.size is not None:
+        return None
     qualifiers = {
         str(value).lower() for value in getattr(variable, "qualifiers", None) or []
     }
@@ -249,10 +251,14 @@ def lower_unbounded_resource_arrays(ast, names):
     """``ast``, or a copy in which each sampler and buffer array in ``names`` is an argument buffer."""
     if not names or not hasattr(ast, "global_variables"):
         return ast
+    # The texture pass may already have handled every name.
+    arrays = _declared(ast, names)
+    if not arrays:
+        return ast
     ast = deepcopy(ast)
     functions = program_functions(ast)
     shadowed = function_declared_names(functions)
-    arrays = {**_declared(ast, set(names) - shadowed)}
+    arrays = {name: array for name, array in arrays.items() if name not in shadowed}
     _, rejected = _uses(functions, arrays)
     arrays = {name: arrays[name] for name in sorted(arrays) if name not in rejected}
     if not arrays:
