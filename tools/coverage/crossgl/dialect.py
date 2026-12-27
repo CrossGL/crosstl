@@ -6,6 +6,7 @@ from ..dialect import (
     UNIFORM_ARRAY_LENGTH,
     Buffer,
     Dialect,
+    Handle,
     NoSpelling,
     ProbeError,
     uniform_read,
@@ -83,6 +84,13 @@ class CrossGL(Dialect):
             return f"buffer {spelling}* {name};"
         layout = f"layout({qualifier}) " if qualifier else ""
         return f"{layout}uniform {spelling} {name};"
+
+    def handle(self, kind: Type, name: str) -> Handle | None:
+        if kind.opaque == "sampler_t":
+            # The same unnormalized pixel sampler as the native OpenCL C probe.
+            state = "sampler(coord::pixel, address::clamp_to_edge, filter::nearest)"
+            return Handle(name, (f"const sampler {name} = {state};",))
+        return None
 
     @staticmethod
     def _buffers(buffers: list[Buffer], parts: dict) -> list[str]:

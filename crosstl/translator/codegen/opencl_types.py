@@ -146,7 +146,7 @@ UINT = value("u", 32)
 SAMPLER = CLType("sampler")
 # CrossGL's texture and image types: the kind of the lanes a read gives, the declaration and the dimensions.
 _IMAGE_NAME = re.compile(
-    r"([iu]?)(texture|sampler|image)(1D|2D|3D|1DArray|2DArray|Buffer)"
+    r"([iu]?)(texture|sampler|image)(1D|2D|3D|1DArray|2DArray|Buffer|2DMS|2DMSArray)"
 )
 _IMAGE_DIMENSIONS = {
     "1D": "1d",
@@ -155,6 +155,8 @@ _IMAGE_DIMENSIONS = {
     "1DArray": "1d_array",
     "2DArray": "2d_array",
     "Buffer": "1d_buffer",
+    "2DMS": "2d_msaa",
+    "2DMSArray": "2d_array_msaa",
 }
 
 
@@ -169,12 +171,16 @@ def image_type(name: str):
     if match is None:
         return None
     kind, form, dimensions = match.groups()
+    multisampled = dimensions in ("2DMS", "2DMSArray")
+    if multisampled and form == "image":
+        # OpenCL C's shared multisample images are read-only.
+        return None
     return CLType(
         "image",
         value=HubType(kind or "f", 32, 4),
         name=_IMAGE_DIMENSIONS[dimensions],
         space=None if form == "image" else "__read_only",
-        combined=form == "sampler" and dimensions != "Buffer",
+        combined=form == "sampler" and dimensions != "Buffer" and not multisampled,
     )
 
 

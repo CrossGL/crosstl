@@ -22,7 +22,7 @@ KERNEL = """__kernel void k(__global float4* o, __global int* n, read_only image
     n[1] = read_imagei(u, (int2)(i, 1), 0).x; }"""
 
 
-@pytest.mark.parametrize("target", ["directx", "vulkan", "slang", "rust"])
+@pytest.mark.parametrize("target", ["directx", "vulkan", "slang", "rust", "opencl"])
 def test_multisample_images_reach_every_target_with_them(tmp_path, target):
     assert _translate(tmp_path, KERNEL, target)
 
