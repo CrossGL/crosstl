@@ -16,7 +16,15 @@ from tools.coverage.github import GitHubError
 from . import engine, organise, roadmap, triage
 from .client import GitHub
 from .model import Scan
-from .sources import conformance, corpus, coverage, determinism, fuzz, runs
+from .sources import (
+    conformance,
+    corpus,
+    coverage,
+    determinism,
+    fixture_latency,
+    fuzz,
+    runs,
+)
 
 
 @contextmanager
@@ -48,12 +56,16 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                 raise ValueError(f"Expected a conformance artifact folder: {folder}")
             if (folder / "commit.txt").is_file():
                 commit = (folder / "commit.txt").read_text(encoding="utf-8").strip()
-            with _read("determinism", args.allow_partial):
-                reports = list(folder.rglob("determinism.json"))
-                if len(reports) > 1:
-                    raise ValueError("Expected one determinism report per run")
-                if reports:
-                    checks = determinism.scan(reports[0], args.repository, commit)
+            for name, filename, source in (
+                ("determinism", "determinism.json", determinism),
+                ("fixture timings", "translation-times.json", fixture_latency),
+            ):
+                with _read(name, args.allow_partial):
+                    reports = list(folder.rglob(filename))
+                    if len(reports) > 1:
+                        raise ValueError(f"Expected one {filename} report per run")
+                    if reports:
+                        checks += source.scan(reports[0], args.repository, commit)
             for path in sorted(folder.rglob("results.jsonl")):
                 if path.parent.name not in ("translated", "reference"):
                     continue

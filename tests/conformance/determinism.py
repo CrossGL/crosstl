@@ -19,6 +19,7 @@ and manual runs translate to every backend under three::
 
 The command prints each difference and exits with status 1 when any result differs between seeds. With
 ``--report determinism.json`` it also records the results for the issue tracker, including repeatable crashes.
+``--timings translation-times.json`` records translator CPU time per input, target and seed in the same run.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -112,13 +114,52 @@ def translate_result(path: str, backend: str) -> str:
     return "ok " + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
-def run_worker(inputs: Sequence[str], backends: Sequence[str]) -> dict[str, str]:
-    """Translate in this interpreter; keys are ``path<TAB>backend``."""
-    return {
-        f"{path}\t{backend}": translate_result(path, backend)
-        for path in inputs
-        for backend in backends
-    }
+def run_worker(
+    inputs: Sequence[str], backends: Sequence[str]
+) -> dict[str, tuple[str, int]]:
+    """Result and CPU milliseconds for each translation. Queuing and time spent descheduled do not count."""
+    results = {}
+    for path in inputs:
+        for backend in backends:
+            start = time.process_time_ns()
+            result = translate_result(path, backend)
+            elapsed = (time.process_time_ns() - start) // 1_000_000
+            results[f"{path}\t{backend}"] = result, elapsed
+    return results
+
+
+def _timings(
+    path: Path,
+    repository: Path,
+    seeds: Sequence[str],
+    elapsed: dict[str, dict[str, int]],
+    results: dict[str, dict[str, str]],
+) -> None:
+    """Keep the original input sizes with the complete timings. Never fill missing worker times with zero."""
+    programs = {}
+    for cell, times in sorted(elapsed.items()):
+        if len(times) != len(seeds):
+            continue
+        # A quick crash or a changing outcome is not evidence of improved translation time.
+        if (
+            " crash " in results[seeds[0]][cell]
+            or len({results[seed][cell] for seed in seeds}) != 1
+        ):
+            continue
+        name, backend = cell.split("\t")
+        if name not in programs:
+            source = repository / name
+            if not source.is_file():
+                continue
+            content = source.read_bytes()
+            programs[name] = {
+                "bytes": len(content),
+                "sourceSHA256": hashlib.sha256(content).hexdigest(),
+                "targets": {},
+            }
+        programs[name]["targets"][backend] = [times[seed] for seed in seeds]
+    data = {"seeds": list(seeds), "programs": programs}
+    path.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def _worker_environment(seed: str) -> dict[str, str]:
@@ -143,7 +184,7 @@ def default_jobs(seed_count: int) -> int:
 
 def _run_shard(
     seed: str, inputs: Sequence[str], backends: Sequence[str], repository: Path
-) -> dict[str, str]:
+) -> dict[str, tuple[str, int]]:
     # Each worker reads its whole request before starting. Sending the requests in a serial communicate() loop
     # would leave every worker but the first idle until the preceding shard finished.
     result = subprocess.run(
@@ -163,10 +204,17 @@ def _run_shard(
     if (
         not isinstance(cells, dict)
         or cells.keys() != expected
-        or not all(isinstance(v, str) for v in cells.values())
+        or not all(
+            isinstance(pair, list)
+            and len(pair) == 2
+            and isinstance(pair[0], str)
+            and type(pair[1]) is int
+            and pair[1] >= 0
+            for pair in cells.values()
+        )
     ):
         raise ValueError("invalid or incomplete worker results")
-    return cells
+    return {cell: (value, ms) for cell, (value, ms) in cells.items()}
 
 
 def results_by_seed(
@@ -176,10 +224,12 @@ def results_by_seed(
     jobs: int | None = None,
     repository: Path = REPOSITORY,
     report: Path | None = None,
+    timings: Path | None = None,
 ) -> dict[str, dict[str, str]]:
     """Run ``jobs`` workers per seed, each over every ``jobs``-th input, and merge their results per seed."""
     jobs = min(jobs or default_jobs(len(seeds)), len(inputs))
     merged: dict[str, dict[str, str]] = {seed: {} for seed in seeds}
+    elapsed: dict[str, dict[str, int]] = {}
     failures = []
     with ThreadPoolExecutor() as pool:
         workers = {
@@ -191,7 +241,10 @@ def results_by_seed(
         }
         for (seed, shard), worker in workers.items():
             try:
-                merged[seed].update(worker.result())
+                for cell, (value, ms) in worker.result().items():
+                    merged[seed][cell] = value
+                    if timings is not None:
+                        elapsed.setdefault(cell, {})[seed] = ms
             except subprocess.TimeoutExpired:
                 failures.append(f"seed {seed} shard {shard}: timed out")
             except (OSError, ValueError) as error:
@@ -199,6 +252,8 @@ def results_by_seed(
     if report is not None:
         # Even a failed job can have usable observations. Do not invent results for missing shards.
         report.write_text(json.dumps(merged, sort_keys=True) + "\n", encoding="utf-8")
+    if timings is not None:
+        _timings(timings, repository, seeds, elapsed, merged)
     if failures:
         raise RuntimeError("determinism workers failed:\n" + "\n".join(failures))
     return merged
@@ -248,6 +303,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--report", type=Path, help="write each seed's results to this JSON file"
     )
     parser.add_argument(
+        "--timings",
+        type=Path,
+        help="write CPU milliseconds per translation and input sizes to this JSON file",
+    )
+    parser.add_argument(
         "inputs",
         nargs="*",
         help="repository-relative sources (default: every source under ROOTS)",
@@ -275,7 +335,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     inputs = args.inputs or discover_inputs()
     if not inputs:
         parser.error("no shader inputs found")
-    by_seed = results_by_seed(inputs, backends, seeds, args.jobs, report=args.report)
+    if args.timings and args.timings == args.report:
+        parser.error("use separate paths for timings and translation results")
+    by_seed = results_by_seed(
+        inputs, backends, seeds, args.jobs, report=args.report, timings=args.timings
+    )
     found = differences(by_seed)
     for line in found:
         print(line)

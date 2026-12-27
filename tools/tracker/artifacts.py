@@ -28,7 +28,7 @@ SOURCES = (
     Source(
         "conformance",
         "conformance-ci-*",
-        ("translated/results.jsonl", "determinism.json"),
+        ("translated/results.jsonl", "determinism.json", "translation-times.json"),
         ("push", "schedule", "workflow_dispatch"),
     ),
 )

@@ -21,6 +21,31 @@ _RESULT = re.compile(
 )
 
 
+def valid_seeds(seeds: list[str]) -> bool:
+    return (
+        len(seeds) >= 2
+        and len(seeds) == len(set(seeds))
+        and all(
+            isinstance(seed, str)
+            and re.fullmatch(r"0|[1-9][0-9]{0,9}", seed)
+            and int(seed) < 2**32
+            for seed in seeds
+        )
+    )
+
+
+def valid_path(path: str) -> bool:
+    return bool(
+        re.fullmatch(r"[\w./ +-]{1,512}", path)
+        and not path.startswith(("/", "-"))
+        and ".." not in PurePosixPath(path).parts
+    )
+
+
+def language(route: str) -> str:
+    return _LANGUAGES.get(route, route)
+
+
 @dataclass(frozen=True)
 class Case:
     path: str
@@ -49,7 +74,7 @@ def _finding(
 ) -> Finding:
     first = cases[0]
     kind = problem[0]
-    targets = sorted({_LANGUAGES.get(c.backend, c.backend) for c in cases})
+    targets = sorted({language(c.backend) for c in cases})
     frontend = first.backend == "cgl" or (
         kind == "crash" and problem[2].startswith("crosstl/backend/")
     )
@@ -61,7 +86,7 @@ def _finding(
             for c in cases
             if (spec := SOURCE_REGISTRY.get_by_extension(c.path))
         }
-        targets = sorted({_LANGUAGES.get(name, name) for name in sources} | {"crossgl"})
+        targets = sorted({language(name) for name in sources} | {"crossgl"})
     if kind == "crash":
         _, exception, site = problem
         key = make_key("determinism", "crash", text.digest(exception, site))
@@ -146,13 +171,8 @@ def scan(report: Path, repository: str, commit: str = "") -> list[Scan]:
     data = json.loads(report.read_text(encoding="utf-8"))
     if (
         not isinstance(data, dict)
-        or len(data) < 2
-        or not all(
-            re.fullmatch(r"0|[1-9][0-9]{0,9}", seed)
-            and int(seed) < 2**32
-            and isinstance(batch, dict)
-            for seed, batch in data.items()
-        )
+        or not valid_seeds(list(data))
+        or not all(isinstance(batch, dict) for batch in data.values())
     ):
         raise ValueError(
             "Expected results for at least two distinct numeric hash seeds"
@@ -167,9 +187,7 @@ def scan(report: Path, repository: str, commit: str = "") -> list[Scan]:
         results = {seed: data[seed][cell] for seed in seeds if cell in data[seed]}
         if (
             backend not in targets
-            or not re.fullmatch(r"[\w./ +-]{1,512}", path)
-            or path.startswith(("/", "-"))
-            or ".." in PurePosixPath(path).parts
+            or not valid_path(path)
             or not all(
                 isinstance(value, str) and _RESULT.fullmatch(value)
                 for value in results.values()

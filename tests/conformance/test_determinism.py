@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -73,11 +74,21 @@ def test_differences_name_each_disagreement():
     ]
 
 
-def test_workers_return_one_result_per_input_and_backend():
+def test_workers_return_one_result_per_input_and_backend(tmp_path):
     # The full check runs in the conformance workflow's determinism job; this runs its worker protocol end to end.
     inputs = [path for path in discover_inputs() if path.endswith(".cgl")][:2]
     backends = ("metal", "opengl")
-    by_seed = results_by_seed(inputs, backends, DEFAULT_SEEDS, jobs=2)
+    timings = tmp_path / "translation-times.json"
+    by_seed = results_by_seed(inputs, backends, DEFAULT_SEEDS, jobs=2, timings=timings)
+    recorded = json.loads(timings.read_text())
+    assert recorded["seeds"] == list(DEFAULT_SEEDS)
+    for path in inputs:
+        entry = recorded["programs"][path]
+        assert entry["bytes"] == (determinism.REPOSITORY / path).stat().st_size
+        assert set(entry["targets"]) == set(backends)
+        assert all(
+            len(times) == len(DEFAULT_SEEDS) for times in entry["targets"].values()
+        )
     for results in by_seed.values():
         assert sorted(results) == sorted(
             f"{path}\t{backend}" for path in inputs for backend in backends
@@ -100,7 +111,7 @@ def test_workers_receive_requests_concurrently_and_report_in_seed_order(
         ready.wait()
         cell = request["inputs"][0] + "\t" + request["backends"][0]
         return subprocess.CompletedProcess(
-            command, 0, json.dumps({cell: kwargs["env"]["PYTHONHASHSEED"]})
+            command, 0, json.dumps({cell: [kwargs["env"]["PYTHONHASHSEED"], 10]})
         )
 
     monkeypatch.setattr(subprocess, "run", translate)
@@ -131,7 +142,7 @@ def test_failed_worker_still_fails_the_job_and_preserves_other_cells(
                 return subprocess.CompletedProcess(command, 2, "", "the error")
             return subprocess.CompletedProcess(command, 0, "{}")
         return subprocess.CompletedProcess(
-            command, 0, json.dumps({"a.cgl\tcgl": "ok abc"})
+            command, 0, json.dumps({"a.cgl\tcgl": ["ok abc", 11]})
         )
 
     monkeypatch.setattr(subprocess, "run", translate)
@@ -167,7 +178,7 @@ def test_cli_reports_a_difference_even_when_the_report_is_written(
     tmp_path, monkeypatch
 ):
     def shard(seed, inputs, backends, repository):
-        return {"a.cgl\tcgl": "ok " + seed * 64}
+        return {"a.cgl\tcgl": ("ok " + seed * 64, 45)}
 
     monkeypatch.setattr(determinism, "_run_shard", shard)
     path = tmp_path / "determinism.json"
@@ -175,3 +186,48 @@ def test_cli_reports_a_difference_even_when_the_report_is_written(
     assert len(differences(json.loads(path.read_text()))) == 1
     with pytest.raises(SystemExit):
         determinism.main(["--seeds", "1,1"])
+
+
+def test_cpu_time_cannot_change_a_translation_result(monkeypatch):
+    clock = iter((0, 99_000_000_000, 100_000_000_000, 100_001_000_000))
+    monkeypatch.setattr(determinism.time, "process_time_ns", lambda: next(clock))
+    monkeypatch.setattr(determinism, "translate_result", lambda path, target: "ok same")
+    results = determinism.run_worker(["test.cgl"], ["cgl", "metal"])
+    assert results == {
+        "test.cgl\tcgl": ("ok same", 99_000),
+        "test.cgl\tmetal": ("ok same", 1),
+    }
+
+
+def test_a_missing_worker_time_never_becomes_a_zero(tmp_path):
+    path = tmp_path / "translation-times.json"
+    (tmp_path / "demo.cgl").write_bytes(b"abc")
+    determinism._timings(
+        path,
+        tmp_path,
+        ("1", "0"),
+        {
+            "demo.cgl\tcgl": {"0": 2},
+            "demo.cgl\tdirectx": {"0": 3, "1": 17},
+            "demo.cgl\topengl": {"0": 1, "1": 2},
+            "demo.cgl\tmetal": {"0": 2, "1": 2},
+        },
+        {
+            seed: {
+                "demo.cgl\tdirectx": "ok abc",
+                "demo.cgl\topengl": "error IndexError abc crash <external>",
+                "demo.cgl\tmetal": "ok " + seed,
+            }
+            for seed in ("1", "0")
+        },
+    )
+    assert json.loads(path.read_text()) == {
+        "seeds": ["1", "0"],
+        "programs": {
+            "demo.cgl": {
+                "bytes": 3,
+                "sourceSHA256": hashlib.sha256(b"abc").hexdigest(),
+                "targets": {"directx": [17, 3]},
+            }
+        },
+    }

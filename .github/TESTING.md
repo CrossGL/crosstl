@@ -156,6 +156,17 @@ them again. The remaining sources can still report new problems. The
 `--allow-partial` to process the independent sources together. Pull requests
 run a read-only preview.
 
+The same workers record the input size, SHA-256 digest and CPU milliseconds
+for each stable translation in `translation-times.json`. A crash or unstable
+result cannot clear a timing report. Timing excludes time descheduled on a shared runner
+or spent waiting for external formatters. A fixture needs at least ten CPU
+seconds under every seed to be reported. Resolving it requires every seed
+to be below that limit. A missing measurement or a single slow seed cannot
+resolve it. The tracker groups findings by input language under
+`fixture-latency/`, preserving the original path, byte count and slow targets.
+Add `--timings measured/conformance/translation-times.json` to the command
+above and use `--show fixture-latency/` to preview these issues.
+
 ## Platforms
 
 | Workload | Ubuntu | Windows | macOS |
