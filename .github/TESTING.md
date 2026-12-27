@@ -46,6 +46,10 @@ touches Metal or Direct3D.
   run also measures the translation matrix; because GitHub starts it hours
   late, a push to `main` that finds the published matrix more than six hours
   old starts a manual coverage run, which measures it as well.
+  A late matrix can update the published cells while keeping newer rows.
+  If a branch read or revision comparison fails, the existing publication
+  stays in place. Each issue job checks that its report is still published
+  before reconciling any issues.
 
 A maintainer can request the merge-queue tier on a pull request before
 queueing it. The `ci:full` label applies from the next push, and
