@@ -101,7 +101,11 @@ def _opencl(offline: bool) -> list[Feature]:
         fetch("opencl-builtins", offline=offline),
         fetch("opencl-keywords", offline=offline),
     )
-    return sorted(declared + compiler, key=lambda f: (f.group, f.name))
+    names = _glsl_names(offline)
+    return [
+        opencl.counterpart(feature, names)
+        for feature in sorted(declared + compiler, key=lambda f: (f.group, f.name))
+    ]
 
 
 # The modules of spirv_std::arch, each a source of :data:`..upstream.SOURCES` named ``rust-<module>``.

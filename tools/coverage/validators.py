@@ -227,8 +227,6 @@ def toolchain(language: str, target: str = "") -> tuple[str, ...]:
     return {
         "spirv": ("spirv-as", "spirv-val"),
         "wgsl": ("naga", "tint"),
-        # An imported OpenCL C probe is checked as the HLSL it is emitted to (runner.ROUND_TRIPS).
-        "opencl": ("clang", "dxc"),
     }.get(language, (TOOLS[language],))
 
 

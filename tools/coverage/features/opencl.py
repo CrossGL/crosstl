@@ -34,6 +34,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
+from .. import spellings
 from ..model import OPENCL_ATOMICS as ATOMIC_TYPES
 from ..model import OPENCL_ENUMERATIONS as ENUMERATIONS
 from ..model import STRING, VOID, Feature, Param, Signature, Type
@@ -597,3 +598,13 @@ def compiler(base: str, builtins: str, keywords: str) -> list[Feature]:
         if not feature.group:
             raise ValueError(f"{feature.name} has no section heading above it")
     return sorted(features, key=lambda f: (f.group, f.name))
+
+
+def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
+    """The CrossGL operation in an output probe, leaving its native OpenCL signature intact."""
+    name = feature.name
+    spelling = spellings.spelling("opencl", name, glsl_names)
+    signature = None
+    if name in {"barrier", "work_group_barrier"}:
+        spelling, signature = "barrier", Signature(VOID, ())
+    return replace(feature, crossgl=spelling, counterpart=signature)

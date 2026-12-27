@@ -189,6 +189,7 @@ def _published():
         {**row, "score": 75.0, "counts": {**row["counts"], "supported": 3, "wrong": 1}}
         for row in _rows()
     ]
+    rows.append(_row("opencl", "output", ("fma", "supported", FMA)))
     rows.append(
         {
             **_row("opencl", "input", ("fma", "supported", {})),
@@ -206,11 +207,11 @@ def test_coverage_md_has_the_translation_matrix():
     section = text.split("## Translation matrix", 1)[1].split("## Trend", 1)[0]
     assert "measured on commit [`ccccccc`]" in section
     table = [line for line in section.splitlines() if line.startswith("|")]
-    assert table[0] == "| Source \\ Target | GLSL | HLSL |"
+    assert table[0] == "| Source \\ Target | GLSL | HLSL | OpenCL C |"
     # The HLSL row: a measured cell links to its page, and HLSL to HLSL is the input row, in italics.
-    assert table[2] == "| HLSL | [50.0 %](pairs/hlsl-to-glsl.md) | *75.0 %* |"
-    # OpenCL C shares no feature with GLSL here, and its input row is its translation into HLSL.
-    assert table[3] == "| OpenCL C | none | *50.0 %* |"
+    assert table[2] == "| HLSL | [50.0 %](pairs/hlsl-to-glsl.md) | *75.0 %* |  |"
+    # A missing OpenCL C to HLSL measurement stays blank. The input score belongs on the diagonal.
+    assert table[3] == "| OpenCL C | none |  | *50.0 %* |"
 
 
 def test_each_cell_has_a_page_with_its_gaps_and_no_bug_link():
@@ -341,6 +342,10 @@ def test_every_leg_measures_the_matrix_only_in_the_nightly_and_manual_runs(leg):
     assert f"coverage-pairs-{name}.json" in upload["with"]["path"].splitlines()
     rows = next(s for s in steps if s.get("name") == "Measure coverage")
     assert 0 < rows["timeout-minutes"] < _workflow()["jobs"][leg]["timeout-minutes"]
+    if leg == "linux":
+        for step in (rows, measure):
+            assert "--backend opencl" in step["run"]
+            assert step["env"]["CROSSTL_COVERAGE_CLANG"] == "clang-18"
 
 
 @pytest.mark.parametrize("leg", ["linux", "compute"])

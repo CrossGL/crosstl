@@ -275,6 +275,15 @@ def compare(
         return f"{head}: the published report uses another schema, so there is nothing to compare.\n"
     current = _rows(report)
     rows = _comparable(published, current)
+    # The old input row measured OpenCL C to HLSL. Its verdicts cannot be compared to native round trips.
+    legacy_opencl = ("opencl", "input") in current and any(
+        row.get("language") == "opencl"
+        and row.get("direction") == "output"
+        and row.get("offered") is False
+        for row in published["backends"]
+    )
+    if legacy_opencl:
+        rows.pop(("opencl", "input"), None)
     lines = []
     changed = [
         (key, row)
@@ -297,6 +306,16 @@ def compare(
         lines.append(f"{head}, coverage is unchanged.")
     elif not changed:
         lines.append(f"{head}, every score is unchanged.")
+    if legacy_opencl:
+        lines += [
+            "",
+            "OpenCL C input now measures a native round trip with Clang. The published row measured translation "
+            "to HLSL with DXC.",
+        ]
+        if ("opencl", "output") in current and (ir.LANGUAGE, ir.DIRECTION) in current:
+            lines.append(
+                "CrossGL IR expressiveness now includes the newly measured OpenCL C output features."
+            )
     lag = _lag(baseline) if baseline else ""
     if lag:
         lines += ["", lag]

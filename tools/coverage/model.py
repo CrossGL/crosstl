@@ -55,9 +55,6 @@ PAIR = "pair"
 # How many hours old the published translation matrix may get before a push to main starts a run that measures it
 # again: GitHub starts the nightly run hours late (:func:`.pairs.due`).
 MATRIX_AGE_HOURS = 6
-# The language an imported probe is emitted to and validated in when CrossTL has no generator for its own: HLSL, the
-# target whose output row covers the most of what OpenCL C kernels call.
-ROUND_TRIPS = {"opencl": "hlsl"}
 # The ray-tracing stages a probe can run in, each with the name HLSL's ``[shader(...)]`` attribute and slangc's
 # ``-stage`` give it. A ray-tracing intrinsic is probed in a closest-hit shader, which allows most of them, unless only
 # one other stage has it (DirectX Raytracing functional specification, "Intrinsics", and HLSL shader execution

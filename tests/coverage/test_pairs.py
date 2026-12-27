@@ -81,6 +81,7 @@ def test_cells_hold_the_shared_features_of_every_pair_but_the_input_rows():
         ("glsl", "hlsl"),
         ("hlsl", "glsl"),
         ("opencl", "glsl"),
+        ("opencl", "hlsl"),
     ]
     assert matrix["glsl", "hlsl"] == [
         pairs.Member(
@@ -99,9 +100,21 @@ def test_cells_hold_the_shared_features_of_every_pair_but_the_input_rows():
     ]
 
 
+def test_opencl_output_adds_cells_in_both_directions():
+    rows = [
+        *both("hlsl", ("mad", "function", {**FMA, "crossgl": "fma"})),
+        *both("opencl", ("fma", "function", {})),
+    ]
+    cells = pairs.cells(rows)
+    assert set(cells) == {("hlsl", "opencl"), ("opencl", "hlsl")}
+    assert cells["hlsl", "opencl"][0].partners == (("function", "fma"),)
+    assert cells["opencl", "hlsl"][0].partners == (("function", "mad"),)
+
+
 def test_input_rows_are_not_cells():
     assert pairs.is_row("glsl", "glsl")
-    assert pairs.is_row("opencl", "hlsl")
+    assert pairs.is_row("opencl", "opencl")
+    assert not pairs.is_row("opencl", "hlsl")
     assert not pairs.is_row("opencl", "glsl")
     assert not pairs.is_row("hlsl", "glsl")
 
