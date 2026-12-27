@@ -133,7 +133,7 @@ _COMPARE_METHODS = {
     ),
 }
 # The calls that read an image's description and none of its texels.
-_QUERY_PREFIXES = ("textureSize", "textureQuery", "textureSamples")
+_QUERY_PREFIXES = ("textureSize", "textureQuery", "textureSamples", "imageSize")
 _IMAGE_ONLY_CALLS = frozenset(
     {
         "texelFetch",
@@ -241,7 +241,9 @@ def formatless_image_type(type_name):
     """The CrossGL image type of a storage image type with its format (``image2D`` for ``image2D<rgba32f>``)."""
     name = str(type_name or "")
     shape = image_shape(name) if "<" in name else None
-    return name.split("<", 1)[0] if shape is not None and shape.format else None
+    # Typed UAV imports use <unknown> for formatless storage. image_shape validates the
+    # type and normalizes this marker to None, but it still needs the base image name.
+    return name.split("<", 1)[0] if shape is not None and not shape.sampled else None
 
 
 # The format the HLSL and Slang importers spell for a typed UAV, whose declaration has none.
