@@ -42,6 +42,29 @@ def _read(name: str, allow_partial: bool):
         )
 
 
+def _corpus_records(paths: list[Path], allow_partial: bool) -> list[dict]:
+    """Read complete profiles independently. The scheduled run has one writer for each target."""
+    if not allow_partial:
+        return corpus.read(paths)
+    cells = {}
+    conflicts = set()
+    for path in paths:
+        profile = path.parent.parent if path.parent.name == "corpus" else path.parent
+        with _read(f"corpus profile {profile.name}", allow_partial):
+            records = corpus.read([path])
+            if not records:
+                raise ValueError("No corpus results")
+            for record in records:
+                cell = record["cell"]
+                if cells.setdefault(cell, record) != record:
+                    conflicts.add(cell)
+    if conflicts:
+        print(f"::warning::Ignoring {len(conflicts)} conflicting corpus measurements.")
+        for cell in conflicts:
+            del cells[cell]
+    return list(cells.values())
+
+
 def _conformance(args: argparse.Namespace) -> list[Scan]:
     boards, records, commit = {}, {}, ""
     checks = []
@@ -104,7 +127,10 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
         with _read("corpus", args.allow_partial):
             manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
             found += corpus.scan(
-                corpus.read(args.corpus), manifest, args.repository, args.corpus_commit
+                _corpus_records(args.corpus, args.allow_partial),
+                manifest,
+                args.repository,
+                args.corpus_commit,
             )
     if args.conformance:
         with _read("conformance", args.allow_partial):
