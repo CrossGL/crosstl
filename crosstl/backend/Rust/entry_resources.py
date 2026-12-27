@@ -8,7 +8,7 @@ these parameters beside the stage and leaves the built-in inputs and storage buf
 - ``#[spirv(workgroup)] tile: &mut [f32; 64]`` is workgroup memory, ``shared float tile[64];`` in the stage;
 - a ``descriptor_set``/``binding`` image, sampler, acceleration structure or subpass input
   (``&Image!(2D, type=f32, sampled)``, ``&Sampler``) is the resource of the same type and bindings
-  (``sampler2D tex @ set(0) @ binding(3);``); a storage image keeps its ``format =`` as CrossGL's format attribute
+  (``texture2D tex @ set(0) @ binding(3);``); a storage image keeps its ``format =`` as CrossGL's format attribute
   (``image2D img @ rgba32f @ ...``);
 - ``#[spirv(uniform, ...)] params: &Params`` is the uniform value ``uniform Params params @ set(0) @ binding(3);``;
 - ``#[spirv(push_constant)] pc: &Constants`` is ``uniform Constants pc @ push_constant;``;

@@ -336,6 +336,38 @@ def test_entry_parameter_textures_stay_separate_for_vulkan(tmp_path):
     assert bindings == [0, 1, 2, 3, 4]
 
 
+def test_rust_images_share_one_sampler_for_vulkan(tmp_path):
+    source = """#![no_std]
+use spirv_std::glam::*;
+use spirv_std::{spirv, Image, Sampler};
+type Color = Image!(2D, type=f32, sampled);
+
+#[spirv(compute(threads(1)))]
+pub fn probe(
+    #[spirv(global_invocation_id)] id: UVec3,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] outp: &mut [f32],
+    #[spirv(descriptor_set = 0, binding = 3)] texa: &Color,
+    #[spirv(descriptor_set = 0, binding = 4)] texb: &Image!(2D, type=f32, sampled),
+    #[spirv(descriptor_set = 0, binding = 5)] smp: &Sampler,
+) {
+    let a: Vec4 = texa.sample_by_lod(*smp, Vec2::new(0.5, 0.5), 0.0);
+    let b: Vec4 = texb.sample_by_lod(*smp, Vec2::new(0.5, 0.5), 0.0);
+    outp[id.x as usize] = a.x + b.y;
+}
+"""
+    glsl = translate(tmp_path, source, "shared.rs")
+    assert "#ifdef VULKAN\nlayout(binding = 5) uniform sampler smp;\n#endif\n" in glsl
+    for binding, name in [(3, "texa"), (4, "texb")]:
+        assert f"layout(binding = {binding}) uniform texture2D {name};" in glsl
+        assert f"layout(binding = {binding}) uniform sampler2D {name};" in opengl_text(
+            glsl
+        )
+        assert f"CROSSGL_SAMPLED(sampler2D({name}, smp), {name})" in glsl
+    assembly = compile_both(tmp_path, glsl)
+    assert assembly.count("OpTypeSampler") == 1
+    assert assembly.count("OpSampledImage") == 2
+
+
 def test_webgl_and_versions_without_bindings_keep_one_form(tmp_path):
     assert "VULKAN" not in translate(tmp_path, FRAGMENT, "web.cgl", backend="webgl")
     # GLSL before 4.20 has no layout(binding), so a Vulkan compilation could not place the descriptors.
