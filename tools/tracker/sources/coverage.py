@@ -4,9 +4,8 @@ The coverage workflow files one issue for each cause of wrong results in a row a
 issues only (:mod:`tools.coverage.issues`). Here every refusal of a row belongs to one issue as well, keyed by the
 feature family and the diagnostic's code: the functions of one library type that one check refuses are one task.
 
-A gap of the matrix is taken only when neither the source's input row nor the target's output row has it, since a fix
-there closes it too. The rest are grouped by target and cause. A cause with one gap has no issue of its own unless
-its output is wrong; the tracking issue of the target lists it.
+Each distinct matrix failure is grouped by target and cause. A row refusal accounts for a refusal in the matrix,
+but never for wrong output. The same wrong result is tracked once when both a row and a cell show it.
 
 A language construct whose translation runs beside the target's own probe (:func:`tools.coverage.execution.stands_in`)
 and computes something else says nothing about the cause, and an importer that misreads it is wrong into every target.
@@ -104,6 +103,7 @@ def _refusal(
     features: list[dict],
     alone: bool,
     repository: str,
+    missing_ir: set[str],
 ) -> Finding:
     language, direction = row["language"], row["direction"]
     first = features[0]
@@ -138,6 +138,18 @@ def _refusal(
         if direction == "input"
         else text.paths(generators=[language])
     )
+    # The IR row is derived from the output probes. One issue should cover both views of the same refusal.
+    ir_members = [
+        text.code(feature["name"])
+        for feature in features
+        if direction == "output" and f"{language}/{feature['name']}" in missing_ir
+    ]
+    if ir_members:
+        affected += (
+            " The CrossGL IR row has no verified way to express the operations behind "
+            + text.names(ir_members[: text.LISTED])
+            + ". Check the CrossGL spelling and type rules as well as the target generator."
+        )
     done = "every feature listed here is supported"
     key = make_key("refusal", language, direction, group, kind)
     return Finding(
@@ -182,6 +194,7 @@ def _refusal(
             LABEL,
             "enhancement",
             text.backend_label(language),
+            *((text.backend_label(ir.LANGUAGE),) if ir_members else ()),
             f"direction:{direction}",
             issues.AREA[direction],
             f"priority:{_refusal_priority(features, row)}",
@@ -198,6 +211,14 @@ def rows(report: dict, repository: str) -> Scan:
     """One finding for each family and diagnostic code of each row's refusals."""
     findings = []
     measured = _rows(report)
+    missing_ir = {
+        member
+        for row in report["backends"]
+        if row["language"] == ir.LANGUAGE
+        for feature in row.get("features", ())
+        if feature["outcome"] in _GAPS
+        for member in feature.get("members", ())
+    }
     unmeasured = set()
     for row in measured:
         groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
@@ -219,6 +240,7 @@ def rows(report: dict, repository: str) -> Scan:
                     features,
                     families.count(group) == 1,
                     repository,
+                    missing_ir,
                 )
             )
     return Scan(
@@ -237,28 +259,43 @@ def rows(report: dict, repository: str) -> Scan:
 def own_gaps(report: dict) -> list[tuple[dict, dict]]:
     """The ``(cell, feature)`` gaps of the matrix that no row has and the target's stages allow."""
     keyed = pairs.keys(report["backends"])
-    sources: dict[str, set] = defaultdict(set)
-    targets: dict[str, set] = defaultdict(set)
+    sources: dict[str, dict] = defaultdict(dict)
+    targets: dict[str, dict] = defaultdict(dict)
     for row in report["backends"]:
         for feature in row.get("features") or []:
             if feature["outcome"] not in _GAPS:
                 continue
             name = (feature["category"], feature["name"])
+            language = row["language"]
             if row["direction"] == "input":
-                sources[row["language"]].add(name)
+                sources[language][name] = feature
             elif row["direction"] == "output":
-                targets[row["language"]].add(keyed.get((row["language"], *name)))
+                semantic = keyed.get((language, *name))
+                if semantic is not None:
+                    targets[language].setdefault(semantic, []).append(feature)
     found = []
     for cell in report.get("pairs", []):
         for feature in cell.get("features") or []:
             if feature["outcome"] not in _GAPS:
                 continue
             name = (feature["category"], feature["name"])
-            if name in sources[cell["source"]]:
-                continue
-            if keyed.get((cell["source"], *name)) in targets[cell["target"]]:
-                continue
-            if _NO_STAGE.search(text.refusal_code(feature.get("detail", ""))):
+            source, target = cell["source"], cell["target"]
+            semantic = keyed.get((source, *name))
+            rows = (
+                (source, sources[source].get(name)),
+                *((target, gap) for gap in targets[target].get(semantic, ())),
+            )
+            if feature["outcome"] == "refused":
+                if any(gap for _, gap in rows) or _NO_STAGE.search(
+                    text.refusal_code(feature.get("detail", ""))
+                ):
+                    continue
+            elif any(
+                gap
+                and gap["outcome"] == "wrong"
+                and causes.cause(gap, language) == causes.cause(feature, source)
+                for language, gap in rows
+            ):
                 continue
             found.append((cell, feature))
     return found
@@ -422,9 +459,8 @@ def _matrix_cause(
             [
                 [
                     f"{text.count(len(gaps), 'feature')} of the translation matrix"
-                    f" {'fails' if len(gaps) == 1 else 'fail'} for one reason. Each language works on its own:"
-                    f" the source's input and the {text.name(target)} output pass their probes. Translated from one to"
-                    f" the other, {verdict}:",
+                    f" {'fails' if len(gaps) == 1 else 'fail'} for one reason. When translating directly"
+                    f" from {origin} to {text.name(target)}, {verdict}.",
                 ],
                 [text.fence(first.get("detail") or said)],
                 ["### Affected features", "", *text.bullets(listed)],
@@ -471,7 +507,6 @@ def _matrix_cause(
         parent=matrix_key(target),
         milestone=MATRIX,
         weight=len(gaps),
-        file=wrong or len(gaps) > 1,
     )
 
 
@@ -503,9 +538,8 @@ def _matrix_tracking(
     sections = [
         [
             f"How completely CrossTL translates each source language straight to {text.name(target)}. The coverage"
-            " workflow measures the matrix nightly. A gap that the source's input row or the"
-            f" {text.name(target)} output row also has is tracked there. Every other cause that several features"
-            " share, or that gives wrong output, is a sub-issue of this one.",
+            " workflow measures the matrix nightly. Failures already covered by the input or output row are"
+            " tracked there. The issue tracker files each remaining cause in priority order.",
         ],
         table,
     ]
@@ -514,8 +548,7 @@ def _matrix_tracking(
             [
                 "### Single gaps",
                 "",
-                "Each of these is one feature with a cause of its own, so it has no issue. They make good small pull"
-                " requests: say in a comment here which one you are working on.",
+                "These refusals each affect one feature. Check for an existing issue or a claim before starting.",
                 "",
                 *text.bullets(listed, 150),
             ]
@@ -563,7 +596,7 @@ def matrix(report: dict, repository: str) -> Scan:
     for (target, outcome, cause), gaps in sorted(groups.items()):
         finding = _matrix_cause(target, outcome, cause, gaps, repository)
         findings.append(finding)
-        if not finding.file:
+        if outcome == "refused" and len(gaps) == 1:
             small[target] += gaps
     by_target: dict[str, list[dict]] = defaultdict(list)
     for cell in cells:
