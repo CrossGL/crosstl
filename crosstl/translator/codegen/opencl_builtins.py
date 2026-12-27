@@ -20,12 +20,14 @@ import re
 from .. import ast as A
 from ..semantics.hub_types import HubType, type_from_name
 from ..semantics.opencl_intrinsics import (
+    DATA_FUNCTIONS,
     OPENCL_COMPARISONS,
     OPENCL_FUNCTIONS,
     OPENCL_MATH,
     VECTOR_MEMORY,
     WORK_ITEM_QUERIES,
 )
+from .opencl_data_functions import lower_data_call
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_math import lower_math
 from .opencl_refusals import refuse
@@ -338,6 +340,8 @@ def lower_builtin_call(gen, name, arguments):
     cast = _BIT_CAST.fullmatch(name)
     if cast is not None:
         return _bit_cast(gen, cast[1], arguments)
+    if name in DATA_FUNCTIONS:
+        return lower_data_call(gen, name, arguments)
     if name in VECTOR_MEMORY:
         return lower_vector_memory(gen, name, arguments)
     if name in OPENCL_MATH and not (name == "fract" and len(arguments) == 1):

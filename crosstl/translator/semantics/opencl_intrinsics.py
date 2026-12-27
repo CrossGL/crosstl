@@ -62,10 +62,12 @@ WORK_ITEM_QUERIES = {
     "get_group_id": 1,
     "get_global_offset": 1,
 }
+DATA_FUNCTIONS = {"upsample": 2, "shuffle": 2, "shuffle2": 3, "vec_step": 1}
 OPENCL_FUNCTIONS = (
     frozenset(WORK_ITEM_QUERIES)
     | frozenset(OPENCL_MATH)
     | frozenset(VECTOR_MEMORY)
+    | frozenset(DATA_FUNCTIONS)
     | OPENCL_COMPARISONS
     | {"bitselect", "select"}
 )
