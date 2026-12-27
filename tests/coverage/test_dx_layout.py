@@ -75,7 +75,4 @@ def test_a_sampler_and_a_buffer_at_register_0_get_bindings_of_their_own(tmp_path
     path.write_text(execution.as_spirv("hlsl", SAMPLED))
     found = interface.interface(path, "spirv", 1)
     assert found["bindings"] == (0, 1)
-    assert [record["binding"] for record in found["resources"]] == [
-        1000,
-        3 + lowering.IMAGE_SHIFT,
-    ]
+    assert [record["binding"] for record in found["resources"]] == [3, 1000]
