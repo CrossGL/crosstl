@@ -208,6 +208,16 @@ def _refusal(
     )
 
 
+def _observed(entries: list[dict], left: str, right: str) -> frozenset[str]:
+    """A shorter feature inventory cannot establish that a missing operation now works."""
+    return frozenset(
+        f"{row[left]}/{row[right]}/{feature['name']}"
+        for row in entries
+        for feature in row["features"]
+        if feature["outcome"] in ("supported", "refused", "wrong")
+    )
+
+
 def rows(report: dict, repository: str) -> Scan:
     """One finding for each family and diagnostic code of each row's refusals."""
     findings = []
@@ -254,6 +264,7 @@ def rows(report: dict, repository: str) -> Scan:
         FIXED,
         frozenset(unmeasured),
         report.get("commit") or "",
+        observed=_observed(measured, "language", "direction"),
     )
 
 
@@ -431,6 +442,7 @@ def _matrix_cause(
     cause: str,
     gaps: list[tuple[dict, dict]],
     repository: str,
+    observed: frozenset[str],
 ) -> Finding:
     by_source: dict[str, list[dict]] = defaultdict(list)
     for cell, feature in gaps:
@@ -456,6 +468,10 @@ def _matrix_cause(
         if wrong
         else f"CrossTL refuses to write {text.name(target)}, with this diagnostic"
     )
+    items = {f"{c['source']}/{target}/{f['name']}" for c, f in gaps}
+    marker, batched = probes.inventory_marker(items, observed)
+    if batched:
+        verdict += ". Recovery requires a full rerun of the affected routes with the same probe inventory"
     key = make_key("matrix", target, text.digest(outcome, cause))
     many = len(sources) > 3
     origin = (
@@ -474,10 +490,7 @@ def _matrix_cause(
         key,
         text.short(f"{origin} to {text.name(target)}: {said}"),
         text.body(
-            [
-                MARKER.format(key),
-                items_marker(f"{c['source']}/{target}/{f['name']}" for c, f in gaps),
-            ],
+            [MARKER.format(key), marker],
             [
                 [
                     f"{text.count(len(gaps), 'feature')} of the translation matrix"
@@ -542,6 +555,7 @@ def _matrix_tracking(
     cells: list[dict],
     small: list[tuple[dict, dict]],
     repository: str,
+    observed: frozenset[str],
 ) -> Finding:
     key = matrix_key(target)
     table = ["| From | Score | Gaps |", "| --- | --- | --- |"]
@@ -576,11 +590,24 @@ def _matrix_tracking(
                 *text.bullets(listed, 150),
             ]
         )
+    items = {
+        f"{cell['source']}/{target}/{feature['name']}"
+        for cell in cells
+        for feature in cell["features"]
+        if feature["outcome"] in _GAPS
+    }
+    marker, batched = probes.inventory_marker(items, observed)
+    if batched:
+        sections.append(
+            [
+                "Recovery requires a full rerun of the affected routes with the same probe inventory."
+            ]
+        )
     return Finding(
         key,
         f"Every language to {text.name(target)}: {text.count(gaps, 'gap')}",
         text.body(
-            [MARKER.format(key)],
+            [MARKER.format(key), marker],
             sections,
             repository,
             f"every measured feature reaches {text.name(target)}",
@@ -615,9 +642,10 @@ def matrix(report: dict, repository: str) -> Scan:
         _construct(source, name, gaps, repository)
         for (source, name), gaps in sorted(constructs.items())
     ]
+    observed = _observed(cells, "source", "target")
     small: dict[str, list] = defaultdict(list)
     for (target, outcome, cause), gaps in sorted(groups.items()):
-        finding = _matrix_cause(target, outcome, cause, gaps, repository)
+        finding = _matrix_cause(target, outcome, cause, gaps, repository, observed)
         findings.append(finding)
         if outcome == "refused" and len(gaps) == 1:
             small[target] += gaps
@@ -626,7 +654,9 @@ def matrix(report: dict, repository: str) -> Scan:
         by_target[cell["target"]].append(cell)
     for target, found in sorted(by_target.items()):
         if any(c["counts"]["refused"] + c["counts"]["wrong"] for c in found):
-            findings.append(_matrix_tracking(target, found, small[target], repository))
+            findings.append(
+                _matrix_tracking(target, found, small[target], repository, observed)
+            )
     unmeasured = frozenset(
         f"{cell['source']}/{cell['target']}/{feature['name']}"
         for cell in cells
@@ -640,21 +670,23 @@ def matrix(report: dict, repository: str) -> Scan:
         for cell in cells
         if cell.get("executed") and execution.stands_in(cell["source"], cell["target"])
     }
-    stamp = report.get("matrix") or {}
+    stamp = report.get("matrix")
     return Scan(
         "translation matrix",
         findings,
         tuple(f"{key}/" for key in measured) + measured + tuple(sorted(ran)),
         "No cell of the translation matrix fails this way any more, so the issue is closed.",
         unmeasured,
-        stamp.get("commit") or report.get("commit") or "",
+        stamp.get("commit", "") if isinstance(stamp, dict) else "",
+        observed=probes.observations(observed),
     )
 
 
-def scan(report: dict, repository: str) -> list[Scan]:
+def scan(report: dict, repository: str, *, published: bool = False) -> list[Scan]:
+    """The daily tracker verifies all published sections together after extracting their findings."""
     return [
         rows(report, repository),
         matrix(report, repository),
-        *probes.scan(report, repository),
-        *runtime.scan(report, repository),
+        *probes.scan(report, repository, published=published),
+        *runtime.scan(report, repository, published=published),
     ]

@@ -7,7 +7,6 @@ use a probe. Resolve each item only when a later report actually measures that d
 
 from __future__ import annotations
 
-import os
 import re
 import shlex
 from collections import defaultdict
@@ -15,7 +14,7 @@ from dataclasses import dataclass, replace
 
 from tools.coverage import ir, linking
 
-from .. import text
+from .. import coverage_revisions, text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 _RUNTIME = re.compile(r"on ([a-z][a-z0-9-]*), (.+)")
@@ -81,7 +80,7 @@ class _Probe:
         return f"{route} {text.code(text.short(self.name))}"
 
 
-def _batches(items: set[str]) -> dict[str, str]:
+def _batches(items: set[str] | frozenset[str]) -> dict[str, str]:
     """An exceptional checker outage can affect thousands of probes. Keep the exact inventory per route."""
     routes = defaultdict(list)
     for item in items:
@@ -93,6 +92,20 @@ def _batches(items: set[str]) -> dict[str, str]:
     }
 
 
+def inventory_marker(
+    items: set[str], observed: set[str] | frozenset[str]
+) -> tuple[str, bool]:
+    """Record individual gaps when possible, otherwise require complete evidence for each affected route."""
+    marker = items_marker(items)
+    if len(marker) > 24_000:
+        marker = items_marker(text.digest(item) for item in items)
+    batched = len(marker) > 45_000
+    if batched:
+        expected = _batches(observed | items)
+        marker = items_marker(expected[route] for route in _batches(items))
+    return marker, batched
+
+
 def _finding(
     key: str,
     probes: list[_Probe],
@@ -102,13 +115,7 @@ def _finding(
 ) -> Finding:
     probes.sort(key=lambda p: p.item)
     items = {p.item for p in probes}
-    marker = items_marker(items)
-    if len(marker) > 24_000:
-        marker = items_marker(text.digest(item) for item in items)
-    batched = len(marker) > 45_000
-    if batched:
-        expected = _batches(observed | items)
-        marker = items_marker(expected[route] for route in _batches(items))
+    marker, batched = inventory_marker(items, observed)
     first = probes[0]
     matrix = bool(first.source)
     if matrix:
@@ -289,7 +296,7 @@ def _checks(
         groups[key].append(replace(probe, reason=reason, runtime=device, check=field))
 
 
-def _observations(items: set[str]) -> frozenset[str]:
+def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
     """Match the earlier issue's marker even after a large outage shrinks to just one failing probe."""
     return frozenset(
         items | {text.digest(item) for item in items} | set(_batches(items).values())
@@ -336,7 +343,7 @@ def rows(report: dict, repository: str) -> Scan:
         ("probe/",),
         "Every affected native probe now has a verdict from its checker.",
         commit=report.get("commit") or "",
-        observed=_observations(observed),
+        observed=observations(observed),
     )
 
 
@@ -370,18 +377,14 @@ def matrix(report: dict, repository: str) -> Scan:
         ("pair-check/",),
         "Every affected language pair now has a verdict for these probes.",
         commit=(report.get("matrix", report) or {}).get("commit") or "",
-        observed=_observations(observed),
+        observed=observations(observed),
     )
 
 
-def scan(report: dict, repository: str) -> list[Scan]:
-    """The published matrix can be older than its rows. CI only acts on checks of this revision."""
-    revision = os.environ.get("GITHUB_SHA")
-    scans = []
-    for source, stamp in ((rows, report), (matrix, report.get("matrix", report))):
-        commit = (stamp or {}).get("commit") or ""
-        if re.fullmatch("[0-9a-f]{40}", commit) and (
-            not revision or commit == revision
-        ):
-            scans.append(source(report, repository))
-    return scans
+def scan(report: dict, repository: str, *, published: bool = False) -> list[Scan]:
+    """Published reports have independent revisions verified together by the daily tracker."""
+    sources = {"backends": rows, "pairs": matrix}
+    return [
+        sources[name](report, repository)
+        for name, _ in coverage_revisions.sections(report, published=published)
+    ]

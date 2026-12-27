@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import re
 import shlex
 from collections import defaultdict
 
 from tools.coverage import execution
 
-from .. import text
+from .. import coverage_revisions, text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 
@@ -136,17 +135,10 @@ def _scans(row: dict, repository: str, commit: str):
         )
 
 
-def scan(report: dict, repository: str) -> list[Scan]:
-    """The published matrix can be older than the rows, even within one coverage report."""
-    revision = os.environ.get("GITHUB_SHA")
+def scan(report: dict, repository: str, *, published: bool = False) -> list[Scan]:
+    """Published reports have independent revisions verified together by the daily tracker."""
     scans = []
-    for section in ("backends", "pairs"):
-        stamp = report.get("matrix", report) if section == "pairs" else report
-        commit = (stamp or {}).get("commit") or ""
-        if not re.fullmatch("[0-9a-f]{40}", commit):
-            continue
-        if revision and revision != commit:
-            continue
+    for section, commit in coverage_revisions.sections(report, published=published):
         for row in report.get(section, []):
             scans.extend(_scans(row, repository, commit))
     return scans

@@ -201,6 +201,11 @@ def plan(
     wanted: dict[str, Finding] = {}
     for scan in scans:
         for finding in scan.findings:
+            if scan.create_only and (
+                finding.key in managed
+                or any(old.key in managed for old in finding.previous)
+            ):
+                continue
             if finding.key in wanted:
                 raise ValueError(f"two findings share the key {finding.key}")
             wanted[finding.key] = finding
@@ -398,7 +403,13 @@ def reconcile(
         if apply:
             done.append((action, *github.apply(action)))
     state = applied(known, done)
-    parents = {f.key: (f.parent,) for scan in scans for f in scan.findings if f.parent}
+    created = {action.key for action, _, _ in done if action.kind == "create"}
+    parents = {
+        f.key: (f.parent,)
+        for scan in scans
+        for f in scan.findings
+        if f.parent and (not scan.create_only or f.key in created)
+    }
     actions += link(
         {issue.number: parents[issue.key] for issue in state if issue.key in parents},
         state,
