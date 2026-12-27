@@ -3119,6 +3119,8 @@ class GLSLCodeGen(
         self.glsl_shared_dimension_constants = {}
         self.current_target_stage = target_stage
         self.glsl_tessellation_input_extents = {}
+        self.glsl_tessellation_control_outputs = {"gl_out"}
+        self.glsl_invocation_output_accesses = set()
         self.current_glsl_extensions = self.glsl_preprocessor_extensions(ast)
         self.glsl_fragment_interlock_plan = plan_fragment_interlock(
             self, ast, target_stage
@@ -8778,7 +8780,7 @@ class GLSLCodeGen(
         if shader_type is not None:
             self.validate_function_return_semantic(func, shader_type)
             if shader_type == "tessellation_control":
-                self.validate_glsl_tessellation_control_entry_barriers(func)
+                self.prepare_glsl_tessellation_control_entry(func)
         elif stage_context == "tessellation_control":
             barrier_name = self.glsl_tessellation_control_first_native_barrier(
                 getattr(func, "body", [])

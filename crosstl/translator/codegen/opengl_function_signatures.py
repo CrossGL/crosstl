@@ -664,6 +664,8 @@ class OpenGLFunctionSignatureMixin:
         return f"{target_type}({rendered})"
 
     def glsl_resource_array_index_expression(self, expr):
+        if id(expr) in getattr(self, "glsl_invocation_output_accesses", ()):
+            return "gl_InvocationID"
         index_expr = getattr(expr, "index", getattr(expr, "index_expr", None))
         array_expr = getattr(expr, "array", getattr(expr, "array_expr", None))
         literal_index = self.literal_int_value(index_expr, self.literal_int_constants)
