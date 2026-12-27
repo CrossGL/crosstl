@@ -1,5 +1,6 @@
 """Retain the direct OpenCL C to HLSL check for the full input catalog, outside both scores and the matrix."""
 
+import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
 
@@ -47,7 +48,10 @@ def test_dxc_checks_every_translated_opencl_input():
     assert validators.available("opencl") and validators.available("hlsl")
     catalog = features.load("opencl", offline=True)
     assert catalog
-    with ProcessPoolExecutor(max_workers=4) as pool:
+    # A device test may already have started PoCL worker threads. Start fresh interpreters for translation.
+    with ProcessPoolExecutor(
+        max_workers=4, mp_context=multiprocessing.get_context("spawn")
+    ) as pool:
         results = list(pool.map(_check, catalog, chunksize=4))
     counts = dict.fromkeys(("supported", "refused", "untested", "wrong"), 0)
     failures = []
