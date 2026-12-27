@@ -3342,19 +3342,19 @@ class _Lowering:
 
 
 def _resolve_narrow_float_aliases(ast):
-    """Spell aliases of 16-bit floating scalars by their CrossGL type.
+    """Spell 16-bit floating scalars and their aliases by their CrossGL type.
 
     Resource identity compares pointee names, so ``bfloat16_t*`` members must
     match ``bfloat16`` entry buffers, and ``float16_t*`` members, whose alias
-    may name binary16 as ``half`` or ``f16``, ``float16`` ones. Other aliases
-    keep their spelling.
+    may name binary16 as ``half`` or ``f16``, ``float16`` ones. An alias may
+    also be resolved to either name already. Other aliases keep their spelling.
     """
     declared = {
         variable.name: variable.var_type
         for variable in getattr(ast, "global_variables", ())
         if isinstance(variable, VariableNode) and variable.is_type_alias
     }
-    aliases = {}
+    aliases = {name: "float16" for name in _BINARY16_SPELLINGS - set(declared)}
     for name in sorted(declared):
         target, seen = declared[name], {name}
         while (
@@ -3374,8 +3374,6 @@ def _resolve_narrow_float_aliases(ast):
                 aliases[name] = target.name
             elif target.name in _BINARY16_SPELLINGS:
                 aliases[name] = "float16"
-    if not aliases:
-        return
     declarations = {
         id(variable.var_type)
         for variable in ast.global_variables
@@ -3386,6 +3384,7 @@ def _resolve_narrow_float_aliases(ast):
             isinstance(node, (PrimitiveType, NamedType))
             and id(node) not in declarations
             and not getattr(node, "generic_args", None)
+            and getattr(node, "size_bits", None) is None
             and node.name in aliases
         ):
             node.name = aliases[node.name]

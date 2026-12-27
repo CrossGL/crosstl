@@ -24,9 +24,13 @@ touches Metal or Direct3D.
   supported Python version (3.11 through 3.15) once: the Complete Test Suite
   runs every test on Python 3.11, and the translator and backend workflows run
   their whole suites on the other versions. It also runs the MLX smoke job.
-  The full MLX native, parity, corpus and host tier runs in the queue only
-  when the group changes `demos/integrations/mlx/**` or the MLX workflow, as
-  for pushes to `main`. A pull request merges only when this run passes.
+  A group that changes the translator, its HLSL, GLSL or Metal support or the
+  tests also runs the translator's native checks on Direct3D, Metal and Mesa:
+  the tests that skip unless a `CROSTL_REQUIRE_*` or `CROSTL_RUN_*` variable is
+  set (`demos/integrations/mlx/ci_native.py`). The full MLX native, parity,
+  corpus and host tier runs in the queue only when the group changes
+  `demos/integrations/mlx/**` or the MLX workflow, as for pushes to `main`. A
+  pull request merges only when this run passes.
 - **Scoped tests.** A test marked `mlx_model` reads only the files under
   `demos/integrations/mlx/`. On pull requests and in the merge queue the
   Complete Test Suite deselects it when the change touches no file there and
@@ -92,7 +96,7 @@ Push a commit without the marker instead. When the branch is behind `main`,
 | `examples-test.yml` | Every example translated to each backend its category supports (`examples/test.py`); a backend may refuse only the pairs listed in its `EXPECTED_REJECTIONS` |
 | `coverage.yml` | Backend coverage, published to the [`coverage` branch](https://github.com/CrossGL/crosstl/blob/coverage/COVERAGE.md); `coverage-comment.yml` then comments a pull request's change against `main`. Its Windows job runs the HLSL compute probes on Direct3D 12 WARP, on pushes to `main`, nightly, and on pull requests that change the coverage engine, HLSL's front end or generator modules, or the files the D3D12 runtime executes with, but never in the merge queue (`tools/coverage/legs.py`) |
 | `lint.yml` | The pinned hooks in `.pre-commit-config.yaml`, except the local test hooks, on the files a change touches, and on every file when it changes the hooks |
-| `demo-project-testing.yml` | The MLX port: smoke tier on pull requests, full native, parity, corpus and host tier on `main` and nightly |
+| `demo-project-testing.yml` | The MLX port: smoke tier on pull requests, native checks of the translator in the merge queue, full native, parity, corpus and host tier on `main` and nightly |
 | `computesharp.yml` | The ComputeSharp port: the upstream tests on Direct3D WARP on Windows as the baseline, and the translated tests on Metal on macOS and on Mesa OpenGL on Linux; its plan job skips the port's jobs when a change cannot affect it, and it ends in one `ComputeSharp validation result` check |
 | `conformance.yml` | Differential execution of `tests/conformance`; Linux on pull requests, all three platforms on `main` and nightly |
 | `corpus.yml` | The pinned third-party corpus in `tests/conformance/corpus` |
