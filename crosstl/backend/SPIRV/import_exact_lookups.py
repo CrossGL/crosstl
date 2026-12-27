@@ -18,11 +18,24 @@ from __future__ import annotations
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
 __all__ = [
+    "STORAGE_BUILTINS",
     "SpirvBuiltinUnsupportedError",
     "builtin_variable_name",
     "constant_or_literal",
     "keyword_safe_identifier",
 ]
+
+
+# The parser names references, the converter names interface attributes. Both must use the same
+# storage-specific mapping. SPV_NV_shader_sm_builtins defines inputs of type uint.
+STORAGE_BUILTINS = {
+    ("SampleMask", "Input"): "gl_SampleMaskIn",
+    ("SampleMask", "Output"): "gl_SampleMask",
+    ("SMCountNV", "Input"): "gl_SMCountNV",
+    ("SMIDNV", "Input"): "gl_SMIDNV",
+    ("WarpIDNV", "Input"): "gl_WarpIDNV",
+    ("WarpsPerSMNV", "Input"): "gl_WarpsPerSMNV",
+}
 
 
 class SpirvBuiltinUnsupportedError(TranslationDiagnostic):
