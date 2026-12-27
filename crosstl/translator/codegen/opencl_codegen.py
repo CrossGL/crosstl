@@ -953,13 +953,13 @@ class OpenCLCodeGen(
     def _compute_captures(self):
         direct, calls = {}, {}
         for name in self.function_order:
-            # A parameter hides a resource in the whole function, and a helper a semantic pass added reads
-            # only the workgroup memory a pass added for it.
+            # A parameter hides a resource in the whole function. A generated helper can also have locals
+            # named after resources, so only capture the workgroup memory its pass identifies.
             names = identifier_names(self.functions[name].body) - {
                 parameter[0] for parameter in self.signatures[name][1]
             }
             if is_helper(self.functions[name]):
-                names = helper_resource_names(names)
+                names = helper_resource_names(self.functions[name], names)
             own = declared_names(self.functions[name].body)
             used = [r for r in self.resource_order if self.resources[r].names & names]
             shadowed = (
