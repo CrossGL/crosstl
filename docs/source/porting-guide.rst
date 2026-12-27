@@ -129,6 +129,21 @@ Use these report fields to decide the next action:
      - Track manual runtime, binding, build-system, and backend integration
        follow-up work separately from translated shader/kernel artifacts.
 
+Binding arrays of uniform blocks on Metal
+-----------------------------------------
+
+A GLSL array of uniform blocks or HLSL ``ConstantBuffer<T> blocks[N]``
+binds a separate buffer for each descriptor. On Metal, bind a Tier 2
+argument buffer at the emitted ``[[buffer(n)]]`` index. Encode one
+``blocks_slot`` structure per descriptor in array order. Each ``elements``
+field points to the start of its read-only block, including any offset
+into a shared allocation. Keep the source block layout and declare the
+pointed-to buffers for read access on the command encoder.
+
+Provide ``N`` slots for a fixed array. For a runtime array, provide enough
+slots for every index the shader can reach. An ordinary array member
+inside a block remains part of that block's storage.
+
 Commands
 --------
 
