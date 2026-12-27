@@ -442,11 +442,14 @@ class CudaCodeGen(
         # Workgroup variables declared at file scope because a stage function uses them (cuda_shared_memory).
         self.file_scope_shared_variable_ids = set()
         self.query_metadata_aliases = {}
-        self.query_return_sources = self.collect_simple_query_return_sources(ast_node)
+        queries = self.query_index(ast_node)
+        self.query_return_sources = self.collect_simple_query_return_sources(
+            ast_node, queries.functions
+        )
         self.query_local_resource_names_by_function = {}
         self.query_metadata_snapshot_locals_by_function = {}
-        self.struct_query_metadata_members = self.collect_struct_query_metadata_members(
-            ast_node
+        self.struct_query_metadata_members = (
+            self.collect_struct_query_metadata_members() if queries.has_queries else {}
         )
         self.resource_query_info_required = False
         self.assignment_lhs_depth = 0
@@ -457,28 +460,8 @@ class CudaCodeGen(
         self.current_function_is_kernel_entry = False
         self.current_stage_name = None
         self.cuda_function_capture_params = {}
-        (
-            self.query_resource_names,
-            self.query_metadata_function_params,
-        ) = self.collect_resource_query_requirements(ast_node)
-        (
-            self.structured_buffer_length_names,
-            self.structured_buffer_length_function_params,
-        ) = self.collect_structured_buffer_length_requirements(ast_node)
-        self.query_functions_by_name = {
-            getattr(func, "name", None): func
-            for func in self.query_collect_functions(ast_node)
-        }
-        self.query_functions_by_name = {
-            name: func for name, func in self.query_functions_by_name.items() if name
-        }
-        function_names = [
-            getattr(func, "name", None)
-            for func in self.query_collect_functions(ast_node)
-        ]
-        self.overloaded_function_names = {
-            name for name in function_names if name and function_names.count(name) > 1
-        }
+        self.prepare_resource_query_metadata(ast_node, index=queries)
+        del queries
         self.reserve_explicit_cuda_resource_bindings(ast_node)
         self.visit(ast_node)
         self.insert_helper_functions()
