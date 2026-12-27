@@ -51,9 +51,11 @@ _DEPTH_REFERENCE_METHODS = frozenset(
         "sample_depth_reference",
         "sample_depth_reference_by_lod",
         "sample_depth_reference_by_gradient",
+        "sample_depth_reference_with",
         "sample_depth_reference_with_project_coordinate",
         "sample_depth_reference_with_project_coordinate_by_lod",
         "sample_depth_reference_with_project_coordinate_by_gradient",
+        "sample_depth_reference_with_project_coordinate_with",
     }
 )
 _VECTORS = {"f32": "Vec", "u32": "UVec", "i32": "IVec"}
