@@ -851,7 +851,7 @@ class RustToCrossGLConverter(
             else:
                 param_types.append((name, param_type))
             if shader_type is not None and self.declare_entry_resource_parameter(
-                param, param_type, name, semantic
+                param, param_type, name, semantic, shader_type
             ):
                 continue
             declaration = self.format_typed_declarator(param_type, name)
