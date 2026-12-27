@@ -174,11 +174,68 @@ HIDDEN = {
         "let r = PI;\nstatic PI: f32 = 3.0;",
         3.0,
     ),
+    "in the value of a block above it": (
+        "use core::f32::consts::PI;",
+        "let r = { PI };\nconst PI: f32 = 3.0;",
+        3.0,
+    ),
+    "one for each block": (
+        "use core::f32::consts::PI;",
+        "let r = { const PI: f32 = 3.0; PI } + { const PI: f32 = 4.0; PI } + PI;",
+        7.0 + PI,
+    ),
+    "of another type": (
+        "use core::f32::consts::PI;",
+        "let q = { const PI: i32 = 7; PI };\nlet r = (q / 2) as f32;",
+        3.0,
+    ),
 }
 
 
 @pytest.mark.parametrize("items, body, value", HIDDEN.values(), ids=HIDDEN)
 def test_a_constant_of_the_program_hides_an_imported_one(tmp_path, items, body, value):
+    assert run(tmp_path, items, body) == pytest.approx(value, rel=1e-7)
+
+
+# (the items of the program, the statements that set r, the value of r)
+OF_A_BLOCK = {
+    "global behind it": (
+        "const K: f32 = 5.0;",
+        "let r = { const K: f32 = 3.0; K } + K;",
+        8.0,
+    ),
+    "around it": (
+        "",
+        "const K: f32 = 1.0;\nlet r = { const K: f32 = 3.0; K } + K;",
+        4.0,
+    ),
+    "arguments": (
+        "fn less(a: f32, b: f32) -> f32 { a - b }",
+        "let r = less({ const K: f32 = 3.0; K }, { const K: f32 = 4.0; K });",
+        -1.0,
+    ),
+    "array": (
+        "",
+        "let r = { const A: [f32; 2] = [1.0, 2.0]; A[1] } + { const A: [f32; 2] = [3.0, 4.0]; A[1] };",
+        6.0,
+    ),
+    "array length": (
+        "",
+        "let r = { const N: usize = 2; let a: [f32; N] = [x; N]; a[N - 1] }"
+        " + { const N: usize = 4; let a: [f32; N * 2] = [2.0; N * 2]; a[N + 3] };",
+        5.0,
+    ),
+    "pattern": (
+        "",
+        "let q = { const K: i32 = 4; K };\n"
+        "let r = { const K: i32 = 3; match x as i32 { K => 1.0, _ => q as f32 } };",
+        1.0,
+    ),
+}
+
+
+@pytest.mark.parametrize("items, body, value", OF_A_BLOCK.values(), ids=OF_A_BLOCK)
+def test_each_block_has_its_own_constant(tmp_path, items, body, value):
     assert run(tmp_path, items, body) == pytest.approx(value, rel=1e-7)
 
 

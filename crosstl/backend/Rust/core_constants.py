@@ -167,7 +167,18 @@ class RustCoreConstantMixin:
             return None
         return _constant(path)
 
-    def hide_imported_constant(self, name):
-        """Read ``name`` as the constant of the program that the current block declares."""
+    def declare_local_constant(self, node):
+        """The CrossGL name of the constant ``node`` of a block, which its name means to the end of the block.
+
+        It is never the name of an imported constant or of an item of the program: the statements of the block can
+        be written beside those behind it, where that name has its other meaning again.
+        """
+        name = node.name
         if self.local_aliasing_enabled():
-            self.current_name_alias_scope()[name] = name
+            name = self.local_alias(
+                name, [*self.imported_constants, *self.value_type_scopes[0]]
+            )
+            self._hide_local(node.name)
+            self.current_name_alias_scope()[node.name] = name
+            self.add_value_type(name, node.vtype)
+        return name

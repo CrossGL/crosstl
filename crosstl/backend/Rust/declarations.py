@@ -577,19 +577,19 @@ class RustDeclarationMixin:
 
     def generate_const_statement(self, node, indent):
         indent_str = "    " * indent
-        declarator = self.format_typed_declarator(node.vtype, node.name)
         self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
-        self.hide_imported_constant(node.name)
+        name = self.declare_local_constant(node)
+        declarator = self.format_typed_declarator(node.vtype, name)
         return f"{indent_str}const {declarator} = {value};\n"
 
     def generate_static_statement(self, node, indent):
         indent_str = "    " * indent
         mutability = "mut " if node.is_mutable else ""
-        declarator = self.format_typed_declarator(node.vtype, node.name)
         self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
-        self.hide_imported_constant(node.name)
+        name = self.declare_local_constant(node)
+        declarator = self.format_typed_declarator(node.vtype, name)
         return f"{indent_str}static {mutability}{declarator} = {value};\n"
 
     def generate_let_statement(self, stmt, indent, loop_contexts=None):
