@@ -505,6 +505,15 @@ def build(
     absent = dialect.absent(feature.stage)
     if absent:
         raise NoSpelling(absent)
+    # A probe variant can override the native spelling after feature discovery.
+    # The execution-only counterpart is valid only for MAX's default call.
+    if (
+        crossgl
+        and feature.language == "mojo"
+        and feature.name == "s_waitcnt_barrier"
+        and (feature.spelling or feature.signature != Signature(VOID, ()))
+    ):
+        raise NoSpelling("CrossGL cannot express explicit AMD wait counts")
     name = feature.crossgl if crossgl else feature.spelling or feature.name
     if not name:
         raise NoSpelling(
