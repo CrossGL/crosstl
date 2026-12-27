@@ -8,7 +8,7 @@ from ``std.utils.numerics``) or by name (``std.bit``):
 - ``isnan(x)``, ``isinf(x)`` and ``isfinite(x)`` keep their names, for a floating-point or integer operand, scalar
   or SIMD; each returns a ``Bool`` for each lane. Mojo classifies an integer as a finite number, as converting it to
   a float first would;
-- ``nextafter(x, y)`` keeps its name, for two floating-point operands of one type;
+- ``nextafter(x, y)`` and ``scalb(x, y)`` keep their names, for two floating-point operands of one type;
 - ``rcp(x)`` is ``recip(x)`` (``1 / x``) and ``tgamma(x)`` is ``gamma(x)``, for a floating-point operand;
 - ``nan()`` is ``nan[dtype]()`` of the floating-point type the context expects, ``Float32`` by default; OpenCL C's
   ``nan(nancode)``, whose payload Mojo cannot set, is left to the foreign-call refusal;
@@ -53,17 +53,20 @@ _NAN_DTYPES = {
     "double": "DType.float64",
 }
 
+_BINARY_FLOAT = frozenset({"nextafter", "scalb"})
 _SAME_NAME = frozenset({"isnan", "isinf", "isfinite"})
 _FLOAT_RENAMES = {"rcp": "recip", "tgamma": "gamma"}
 _BIT_COUNTS = {"clz": "count_leading_zeros", "ctz": "count_trailing_zeros"}
 
 MOJO_NUMERIC_FUNCTIONS = frozenset(
-    _SAME_NAME | set(_FLOAT_RENAMES) | set(_BIT_COUNTS) | {"nextafter", "nan", "mulhi"}
+    _SAME_NAME
+    | set(_FLOAT_RENAMES)
+    | set(_BIT_COUNTS)
+    | _BINARY_FLOAT
+    | {"nan", "mulhi"}
 )
 # The functions the lowerings write that the Mojo callable-name list does not already have.
-MOJO_NUMERIC_CALLABLE_NAMES = frozenset(
-    {"isnan", "isinf", "isfinite", "nextafter", "mulhi"}
-)
+MOJO_NUMERIC_CALLABLE_NAMES = frozenset(_SAME_NAME | _BINARY_FLOAT | {"mulhi"})
 
 
 def generate_mojo_numeric_function_call(generator, func_name, args, target_type=None):
@@ -78,8 +81,8 @@ def generate_mojo_numeric_function_call(generator, func_name, args, target_type=
         dtype = _NAN_DTYPES.get(generator.type_name(target_type), "DType.float32")
         return f"nan[{dtype}]()"
     dtypes = [generator.expression_mojo_dtype(arg) for arg in args]
-    if func_name == "nextafter":
-        return _next_after(generator, args, dtypes)
+    if func_name in _BINARY_FLOAT:
+        return _binary_float(generator, func_name, args, dtypes)
     if func_name == "mulhi":
         return _multiply_high(generator, args, dtypes)
     if len(args) != 1:
@@ -120,24 +123,24 @@ def _refuse(func_name, dtypes):
     )
 
 
-def _next_after(generator, args, dtypes):
-    """``nextafter(x, y)`` for floats; a scalar ``y`` of another float width is converted to ``x``'s type first."""
+def _binary_float(generator, func_name, args, dtypes):
+    """Convert a scalar ``y`` of another float width to ``x``'s type before calling ``func_name(x, y)``."""
     if (
         len(args) != 2
         or dtypes[0] not in _FLOAT_DTYPES
         or dtypes[1] not in _FLOAT_DTYPES
     ):
-        return _refuse("nextafter", dtypes)
+        return _refuse(func_name, dtypes)
     x_type = generator.expression_result_type(args[0])
     y_type = generator.expression_result_type(args[1])
     x, y = (generator.generate_expression(arg) for arg in args)
     if dtypes[0] != dtypes[1]:
         if generator.vector_type_info(x_type) or generator.vector_type_info(y_type):
-            return _refuse("nextafter", dtypes)
+            return _refuse(func_name, dtypes)
         y = f"{generator.map_type(x_type)}({y})"
     elif generator.vector_type_info(x_type) != generator.vector_type_info(y_type):
-        return _refuse("nextafter", dtypes)
-    return f"nextafter({x}, {y})"
+        return _refuse(func_name, dtypes)
+    return f"{func_name}({x}, {y})"
 
 
 def _operands(generator, args):
