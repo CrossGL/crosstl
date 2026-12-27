@@ -98,7 +98,7 @@ def test_a_failed_scheduled_check_still_uploads_partial_results(workflow):
     config = yaml.safe_load((WORKFLOWS / f"{workflow}.yml").read_text())
     steps = config["jobs"][job]["steps"]
     command = f"python -m tools.tracker.check_reports {workflow} "
-    (index,) = [i for i, step in enumerate(steps) if command in step.get("run", "")]
+    (index,) = (i for i, step in enumerate(steps) if command in step.get("run", ""))
     check, upload = steps[index : index + 2]
     assert check["if"] == "${{ success() && github.event_name == 'schedule' }}"
     if workflow != "fuzz":
