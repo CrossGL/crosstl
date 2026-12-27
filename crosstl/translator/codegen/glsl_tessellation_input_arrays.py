@@ -40,9 +40,18 @@ def implicit_tessellation_input_type(
     """
     if str(stage_name or "").lower() not in _TESSELLATION_STAGES:
         return mapped_type
-    if codegen.global_stage_io_layout_direction(qualifier) != "input":
-        return mapped_type
     if "patch" in str(qualifier).split():
+        return mapped_type
+    direction = codegen.global_stage_io_layout_direction(qualifier)
+    if direction != "input":
+        if (
+            direction == "output"
+            and stage_name == "tessellation_control"
+            and "[" in mapped_type
+        ):
+            codegen.glsl_tessellation_control_outputs.add(
+                codegen.resource_node_name(node, "")
+            )
         return mapped_type
     text = str(mapped_type)
     open_bracket = text.find("[")

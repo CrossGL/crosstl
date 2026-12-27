@@ -4,12 +4,15 @@ import re
 from copy import deepcopy
 
 from ..ast import (
+    ArrayAccessNode,
+    AssignmentNode,
     BlockNode,
     DoWhileNode,
     ExpressionStatementNode,
     ForInNode,
     ForNode,
     FunctionCallNode,
+    IdentifierNode,
     IfNode,
     LoopNode,
     MatchNode,
@@ -28,6 +31,7 @@ from .array_utils import format_c_style_array_declaration
 from .glsl_exact_lookups import glsl_ray_tracing_intrinsic_call
 from .glsl_mesh_locations import mesh_output_layouts
 from .glsl_ray_queries import glsl_ray_query_initialize_flags
+from .hlsl_glsl_invocation_ids import invocation_id_copies, is_invocation_id
 from .resource_arrays import is_private_pointer_parameter
 from .stage_utils import (
     collect_stage_entry_records,
@@ -465,6 +469,36 @@ class OpenGLStageFunctionMixin:
                 add_helper(func)
 
         return helpers
+
+    def prepare_glsl_tessellation_control_entry(self, func):
+        """Mark writes that require the literal gl_InvocationID index (GLSL 4.60 section 4.3.6).
+
+        Rust's unsigned invocation_id becomes a local copy. Reads can keep their casts, but glslang
+        requires the built-in itself for writes. Record only the outer per-vertex subscript so the
+        shared AST, patch arrays and any inner array dimensions stay intact.
+        """
+        self.validate_glsl_tessellation_control_entry_barriers(func)
+        body = (
+            func.body
+            if isinstance(func.body, BlockNode)
+            else BlockNode(self.glsl_statement_sequence(func.body))
+        )
+        copies = invocation_id_copies(body, self.function_definitions)
+        for statement in body.walk():
+            if not isinstance(statement, AssignmentNode):
+                continue
+            target = statement.target
+            while isinstance(target, (MemberAccessNode, ArrayAccessNode)):
+                if isinstance(target, MemberAccessNode):
+                    target = target.object
+                    continue
+                if (
+                    isinstance(target.array, IdentifierNode)
+                    and target.array.name in self.glsl_tessellation_control_outputs
+                    and is_invocation_id(target.index, copies)
+                ):
+                    self.glsl_invocation_output_accesses.add(id(target))
+                target = target.array
 
     def validate_glsl_tessellation_control_entry_barriers(self, func):
         self.validate_glsl_tessellation_control_barrier_statement_sequence(
