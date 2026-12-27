@@ -187,6 +187,15 @@ UNIFORMS: dict[str, dict[str, Uniform]] = {
     "crossgl": {
         **_GLSL_UNIFORMS,
         **_same("sampler2DArray"),
+        # OpenCL C images have separate samplers. Queries do not bind one.
+        **_same(
+            "texture1DArray",
+            "texture2D",
+            "texture2DMS",
+            "texture3D",
+            "itexture2D",
+            "utexture2D",
+        ),
         **_acceleration_structure("accelerationStructureEXT"),
         **_same("ByteAddressBuffer", "RWByteAddressBuffer", DESCRIPTOR_HANDLE),
         # rust-gpu's runtime arrays of words, which CrossGL declares as unsized buffers.

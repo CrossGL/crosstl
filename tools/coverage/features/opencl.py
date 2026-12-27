@@ -194,6 +194,56 @@ def _elements(param: Param) -> Param:
     return Param(replace(param.type, count=_ELEMENTS), "elements")
 
 
+# Each query takes an image of the dimensions the native overload uses, without a sampler.
+_IMAGE_QUERIES = {
+    "get_image_width": ("image2d_t", "texture2D", "textureSize({0}, 0).x"),
+    "get_image_height": ("image2d_t", "texture2D", "textureSize({0}, 0).y"),
+    "get_image_depth": ("image3d_t", "texture3D", "textureSize({0}, 0).z"),
+    "get_image_dim": ("image2d_t", "texture2D", "textureSize({0}, 0)"),
+    "get_image_array_size": (
+        "image1d_array_t",
+        "texture1DArray",
+        "uint64(textureSize({0}, 0).y)",
+    ),
+    "get_image_num_mip_levels": ("image2d_t", "texture2D", "textureQueryLevels"),
+    "get_image_num_samples": ("image2d_msaa_t", "texture2DMS", "textureSamples"),
+}
+_IMAGE_SUFFIX = {"f": "", "h": "", "i": "i", "ui": "u"}
+
+
+def _image_counterpart(feature: Feature) -> Feature | None:
+    native = feature.signature
+    if not native or not native.params:
+        return None
+    first, *rest = native.params
+    if feature.name in _IMAGE_QUERIES:
+        image, texture, spelling = _IMAGE_QUERIES[feature.name]
+        if rest or first.type.opaque != f"read_only {image}":
+            return None
+    elif (
+        len(rest) == 2
+        and first.type.opaque == "read_only image2d_t"
+        and rest[0].type.opaque == "sampler_t"
+    ):
+        suffix = feature.name.removeprefix("read_image")
+        if suffix not in _IMAGE_SUFFIX:
+            return None
+        texture = _IMAGE_SUFFIX[suffix] + "texture2D"
+        spelling = "textureLod({0}, {1}, {2}, 0.0)"
+        if suffix == "h":
+            spelling = f"f16vec4({spelling})"
+    elif len(rest) == 2 and first.type.opaque == "write_only image2d_t":
+        suffix = feature.name.removeprefix("write_image")
+        if suffix not in _IMAGE_SUFFIX:
+            return None
+        texture = _IMAGE_SUFFIX[suffix] + "image2D"
+        spelling = "imageStore({0}, {1}, vec4({2}))" if suffix == "h" else "imageStore"
+    else:
+        return None
+    signature = Signature(native.result, (Param(Type.other(texture)), *rest))
+    return replace(feature, crossgl=spelling, counterpart=signature)
+
+
 def _pointee(kind: Type) -> Type:
     """The type an opaque pointer ``kind`` points at, or ``VOID`` when ``kind`` is no such pointer."""
     text = kind.opaque
@@ -602,6 +652,10 @@ def compiler(base: str, builtins: str, keywords: str) -> list[Feature]:
 
 def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
     """The CrossGL operation in an output probe, leaving its native OpenCL signature intact."""
+    if feature.name.startswith(("read_image", "write_image", "get_image_")):
+        image = _image_counterpart(feature)
+        if image:
+            return image
     name = feature.name
     spelling = spellings.spelling("opencl", name, glsl_names)
     signature = None

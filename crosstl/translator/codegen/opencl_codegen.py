@@ -140,6 +140,7 @@ class _Unit:
     kernels: list
     half: bool
     mipmaps: bool
+    multisampling: bool
     double: bool
 
 
@@ -214,6 +215,7 @@ class OpenCLCodeGen(
             kernels=kernels,
             half=self.uses_half,
             mipmaps=self.uses_mipmaps,
+            multisampling=self.uses_multisampling,
             double=self.uses_double,
         )
 
@@ -245,6 +247,7 @@ class OpenCLCodeGen(
             refuse(f"stage: the kernel name '{clashes[0]}' is also a function's")
         self.uses_half = any(unit.half for unit in units)
         self.uses_mipmaps = any(unit.mipmaps for unit in units)
+        self.uses_multisampling = any(unit.multisampling for unit in units)
         self.uses_double = any(unit.double for unit in units)
         body = "\n".join(
             [*structs.values(), *constants.values(), *helpers.values()]
@@ -290,6 +293,7 @@ class OpenCLCodeGen(
         self.reference_spaces = {}
         self.temporaries = {}
         self.uses_mipmaps = False
+        self.uses_multisampling = False
         self.image_access = None
         self.functions = {}
         self.function_order = []
@@ -1330,6 +1334,8 @@ class OpenCLCodeGen(
             lines.append("#pragma OPENCL EXTENSION cl_khr_fp16 : enable")
         if self.uses_mipmaps:
             lines.append("#pragma OPENCL EXTENSION cl_khr_mipmap_image : enable")
+        if self.uses_multisampling:
+            lines.append("#pragma OPENCL EXTENSION cl_khr_gl_msaa_sharing : enable")
         if self.uses_double:
             lines.append("#pragma OPENCL EXTENSION cl_khr_fp64 : enable")
         lines += [

@@ -54,6 +54,7 @@ float4 __ovld __purefn read_imagef(read_only image2d_t, sampler_t, int2);
 float4 __ovld __purefn read_imagef(read_only image2d_t, sampler_t, float2);
 void __ovld write_imagef(write_only image2d_t, int2, float4);
 int __ovld __cnfn get_image_depth(read_only image3d_t);
+int __ovld __cnfn get_image_channel_order(read_only image2d_t);
 
 // OpenCL v1.1 s6.11.10, v1.2 s6.12.10, v2.0 s6.13.10 - Async Copies from Global to Local Memory, Local to Global Memory, and Prefetch
 event_t __ovld async_work_group_copy(__local char *, const __global char *, size_t, event_t);
@@ -439,7 +440,8 @@ def test_opencl_output_distinguishes_refusal_missing_probe_and_invalid_code(
     refused = output("clz")
     assert refused.outcome == "refused"
     assert "project.translate.opencl-lowering-unsupported" in refused.detail
-    missing = output("read_imagef")
+    # The image channel order depends on host metadata that CrossGL cannot query.
+    missing = output("get_image_channel_order")
     assert missing.outcome == "untested"
     assert "no probe" in missing.detail
     monkeypatch.setattr(runner, "translate", lambda *args: "__kernel void bad(")
