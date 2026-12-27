@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools.coverage import constructs, crossgl, probes, templates
+from tools.coverage import constructs, crossgl, execution, probes, templates
 from tools.coverage.templates.base import ABSENT, Template
 from tools.coverage.templates.builtin_helpers import BUILTINS, NAMES, builtin_probes
 
@@ -15,6 +15,23 @@ def test_every_compute_built_in_has_a_helper_probe_with_its_anchor():
         helper = universe[f"{builtin}-in-helper"]
         assert helper.category == "compute"
         assert helper.anchors == ("OpFunctionCall", *universe[builtin].anchors)
+
+
+@pytest.mark.parametrize(
+    ("language", "name"),
+    [
+        (language, name)
+        for language, table in templates.TEMPLATES.items()
+        for name in (*BUILTINS, *NAMES)
+        if name in table and table[name] is not ABSENT
+    ],
+)
+def test_direct_and_helper_probes_read_the_same_input_as_crossgl(language, name):
+    feature = construct_feature(language, name)
+    for dialect in (language, "crossgl"):
+        source = probes.build(feature, dialect).source
+        assert execution.input_buffers(source) == ("fin",), dialect
+        assert "outp[i] = fin[i] + " in source, dialect
 
 
 def test_the_crossgl_probe_reads_the_built_in_in_the_helper():
