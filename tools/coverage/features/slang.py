@@ -263,6 +263,10 @@ def signature(declaration: Declaration) -> Signature | None:
         and "".join(declaration.generics.split()) == f"{result}:__BuiltinArithmeticType"
     ):
         generics[result] = "uint"
+    # ReportHit accepts an unconstrained attribute type in Slang. Use the same
+    # two-component barycentric record as the DirectX intersection probe.
+    if declaration.name == "ReportHit" and declaration.generics.isidentifier():
+        generics[declaration.generics] = "udt"
     params = [p for p in split(match.group("params")) if p.strip()]
     if any("..." in p for p in params):
         return None

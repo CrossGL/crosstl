@@ -250,6 +250,13 @@ def test_slang_stages_targets_and_explicit_generic_arguments():
     assert features["clip"].stage == "fragment"
     assert features["WorldRayOrigin"].stage == "closest-hit"
     assert features["ReportHit"].stage == "intersection"
+    hit = features["ReportHit"]
+    assert hit.signature.params[-1] == Param(Type.other("udt"))
+    for language in ("slang", "crossgl"):
+        source = probes.build(hit, language).source
+        assert "BuiltInTriangleIntersectionAttributes a2;" in source
+        assert "a2.barycentrics =" in source
+        assert "ReportHit(a0, a1, a2)" in source
     # An alias without a require attribute takes the stage of the Direct3D intrinsic it is named after.
     assert features["ObjectToWorld"].stage == "closest-hit"
     # One require alternative works in compute, so no other stage is needed.
