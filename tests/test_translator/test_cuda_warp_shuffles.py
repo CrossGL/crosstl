@@ -211,6 +211,61 @@ def test_wgsl_emulates_in_uniform_control_flow(tmp_path):
         assert checked.returncode == 0, checked.stderr
 
 
+def test_warp_fixed_point_scans_the_write_paths_once():
+    # Each round can propagate the last assignment back by just one declaration.
+    names = [f"p{index}" for index in range(16)]
+    declarations = " ".join(f"int {name} = 0;" for name in names)
+    copies = " ".join(f"{a} = {b};" for a, b in zip(names, names[1:]))
+    shader = parse(program(f"{declarations} {copies} {names[-1]} = v;"))
+    entry = warp._entries(shader)[0]
+    keys = {
+        id(node)
+        for node in entry.walk()
+        if isinstance(node, A.VariableNode) and node.name in names
+    }
+    legalizer = WarpLegalizer(shader, "metal")
+    with patch.object(warp, "child_slot_list", wraps=warp.child_slot_list) as slots:
+        nonuniform = legalizer.nonuniform_locals(entry.body)
+    assert len(keys) == len(names)
+    assert keys <= nonuniform
+    visits = [id(call.args[0]) for call in slots.call_args_list]
+    assert all(visits.count(key) == 1 for key in keys)
+
+
+def _loop_with_late_divergence(jump):
+    return f"for (int k = 0; k < 3; k++) {{ if (a > 0) {jump}; b = 1; }} a = v;"
+
+
+@pytest.mark.parametrize(
+    "backend, body, expected",
+    [
+        ("metal", "if (v != 0) { b = ++a; }", ["a", "b"]),
+        ("metal", "if (a++ != 0) { b = 1; }", ["b"]),
+        ("metal", "if (v != 0) { int a = v; } b = a;", ["a"]),
+        ("metal", "ivec2 pair; pair.x = v; b = pair.y;", ["b"]),
+        ("metal", "switch (v) { case 1: a = 1; break; default: b = 2; }", ["a", "b"]),
+        ("metal", _loop_with_late_divergence("break"), ["a", "b"]),
+        ("metal", _loop_with_late_divergence("continue"), ["a", "b"]),
+        ("metal", _loop_with_late_divergence("return"), ["a"]),
+        ("directx", _loop_with_late_divergence("return"), ["a", "b"]),
+    ],
+)
+def test_warp_fixed_point_keeps_control_and_scope_rules(backend, body, expected):
+    shader = parse(program(f"int a = 0; int b = 0; {body}"))
+    entry = warp._entries(shader)[0]
+    legalizer = WarpLegalizer(shader, backend)
+    legalizer.strict = True
+    legalizer._prepare_entry(entry)
+    nonuniform = legalizer.nonuniform_locals(entry.body)
+    variables = {
+        id(node): node.name
+        for node in entry.walk()
+        if isinstance(node, A.VariableNode) and node.name in {"a", "b"}
+    }
+    varying = [name for key, name in variables.items() if key in nonuniform]
+    assert sorted(varying) == expected
+
+
 def test_only_the_entry_with_a_reduction_tracks_lanes_that_return():
     shader = parse("""
 shader MixedWarps {
