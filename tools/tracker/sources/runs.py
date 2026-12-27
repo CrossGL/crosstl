@@ -11,8 +11,6 @@ from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 
-import yaml
-
 from .. import text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
@@ -62,6 +60,9 @@ def _shards(path: Path) -> dict[str, tuple[str, str]]:
     source = path.read_text(encoding="utf-8")
     if suffix not in source:
         return {}
+    # Only the planning action installs PyYAML. Triage and claim commands use the standard library.
+    import yaml
+
     shards = {}
     for identifier, spec in yaml.safe_load(source)["jobs"].items():
         name = spec.get("name", "")

@@ -1,6 +1,8 @@
 """What each measurement becomes: the findings of :mod:`tools.tracker.sources`."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -406,6 +408,15 @@ def scan_runs(path, history, jobs):
         [path], lambda name, count: history, lambda number: jobs[number], "o/r"
     )
     return scan
+
+
+def test_triage_loads_without_the_planning_dependencies():
+    subprocess.run(
+        [sys.executable, "-S", "-m", "tools.tracker", "triage", "--help"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    )
 
 
 def test_a_job_that_failed_twice_in_a_row_is_an_issue(workflow):
