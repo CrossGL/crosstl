@@ -24,6 +24,7 @@ from crosstl.project.pipeline import (
     _file_span,
     _line_preserving_source_map_mappings,
     _source_remap_payload,
+    _toolchain_smoke_commands,
     _write_source_remap_sidecar,
 )
 
@@ -312,7 +313,31 @@ def _translate_case(
     return report_path
 
 
-def _artifact_checks(payload: dict, selected_targets: list[str]) -> list[dict]:
+def _missing_stages(project: Path, artifact: dict, compiled: list[dict]) -> list[str]:
+    """Match a guarded GLSL stage or an HLSL entry and profile, ignoring temporary compiler paths."""
+    target = artifact["target"]
+    file = (project / artifact["path"]).resolve()
+    if not file.is_relative_to(project.resolve()) or not file.is_file():
+        return ["the generated shader"]
+    commands = _toolchain_smoke_commands(
+        target, TOOLCHAIN_BY_BACKEND[target], file, artifact=artifact
+    )
+
+    def stage(command):
+        return " ".join(
+            f"{flag} {value}"
+            for flag, value in zip(command, command[1:])
+            if flag in {"-S", "-T", "-E"}
+        )
+
+    required = {stage(command) for command, kind in commands if kind == "artifact"}
+    measured = {stage(run["command"]) for run in compiled if run.get("command")}
+    return sorted(required - measured)
+
+
+def _artifact_checks(
+    payload: dict, selected_targets: list[str], *, project: Path | None = None
+) -> list[dict]:
     """Compare the translated artifact inventory with the checks that actually ran."""
     validation = payload.get("validation")
     if not isinstance(validation, dict):
@@ -320,6 +345,7 @@ def _artifact_checks(payload: dict, selected_targets: list[str]) -> list[dict]:
     selected = set(selected_targets)
     by_artifact = {}
     inventory = validation.get("artifacts")
+    artifacts = {}
     for artifact in inventory or ():
         target, path = artifact.get("target"), artifact.get("path")
         if (
@@ -329,6 +355,7 @@ def _artifact_checks(payload: dict, selected_targets: list[str]) -> list[dict]:
             and artifact.get("exists", True) is True
         ):
             by_artifact[target, path] = []
+            artifacts[target, path] = artifact
     for run in validation.get("toolchainRuns", ()):
         if not isinstance(run, dict):
             continue
@@ -370,6 +397,15 @@ def _artifact_checks(payload: dict, selected_targets: list[str]) -> list[dict]:
                 detail = "No successful result from " + ", ".join(missing)
         elif compiled:
             outcome = "checked"
+            if (
+                project is not None
+                and target in {"opengl", "directx", "webgl"}
+                and (target, path) in artifacts
+            ):
+                missing = _missing_stages(project, artifacts[target, path], compiled)
+                if missing:
+                    outcome = "missing"
+                    detail = "No successful result for " + ", ".join(missing)
         elif passed and target not in {"opengl", "directx", "webgl", "wgsl"}:
             # Metal's actual reference compilation has a separate CI step.
             outcome = "available"
@@ -429,7 +465,9 @@ def _validate_report(
         payload = {}
     checks = []
     if run_toolchains and require_toolchain_runs and isinstance(payload, dict):
-        checks = _artifact_checks(payload, selected_targets)
+        checks = _artifact_checks(
+            payload, selected_targets, project=report_path.parent.parent
+        )
         if (
             reports_dir is not None
             and checks

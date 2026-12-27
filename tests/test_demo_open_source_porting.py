@@ -904,19 +904,29 @@ def test_native_demo_requires_evidence_for_artifacts_missing_from_the_runs(
 ):
     runner = _load_demo_runner()
     paths = [f"crosstl-out/opengl/{name}.glsl" for name in ("first", "second")]
+    (tmp_path / paths[0]).parent.mkdir(parents=True)
+    (tmp_path / paths[0]).write_text("#version 460\nvoid main() {}\n")
     payload = {
         "success": True,
         "toolchainRunStatusCounts": {"ok": 1},
         "toolchainRunStatusByTarget": {"opengl": {"okCount": 1}},
         "validation": {
             "artifacts": [
-                {"status": "ok", "target": "opengl", "path": name} for name in paths
+                {
+                    "status": "ok",
+                    "target": "opengl",
+                    "path": name,
+                    "source": "first.vert",
+                    "sourceBackend": "opengl",
+                }
+                for name in paths
             ],
             "toolchainRuns": [
                 {
                     "target": "opengl",
                     "path": paths[0],
                     "status": "ok",
+                    "command": ["glslangValidator", "--stdin", "-S", "vert"],
                     "checkKind": "artifact",
                     "returncode": 0,
                 }
@@ -930,7 +940,7 @@ def test_native_demo_requires_evidence_for_artifacts_missing_from_the_runs(
     monkeypatch.setattr(runner.subprocess, "run", run)
     with pytest.raises(SystemExit) as error:
         runner._validate_report(
-            tmp_path / "report.json",
+            tmp_path / "crosstl-out/report.json",
             run_toolchains=True,
             require_toolchain_runs=True,
             selected_targets=["opengl"],
@@ -940,6 +950,33 @@ def test_native_demo_requires_evidence_for_artifacts_missing_from_the_runs(
     assert paths[1] in str(error.value) and paths[0] not in str(error.value)
     checks = json.loads((tmp_path / "sample-native.json").read_text())
     assert [c["outcome"] for c in checks] == ["checked", "missing"]
+
+
+@pytest.mark.parametrize(
+    "target,filename,missing",
+    [("opengl", "shaders.glsl", "-S frag"), ("directx", "shaders.hlsl", "-E PSMain")],
+)
+def test_missing_stage_cannot_hide_behind_another_entry(target, filename, missing):
+    runner = _load_demo_runner()
+    project = CASE_ROOT / "directx-graphics-samples-hello-triangle"
+    path = f"crosstl-out/{target}/{filename}"
+    artifact = {"target": target, "path": path, "status": "ok"}
+    commands = runner._toolchain_smoke_commands(
+        target, runner.TOOLCHAIN_BY_BACKEND[target], project / path, artifact=artifact
+    )
+    runs = [
+        {**artifact, "command": command, "checkKind": kind, "returncode": 0}
+        for command, kind in commands
+    ]
+    assert len(runs) == 2
+    validation = {"artifacts": [artifact], "toolchainRuns": runs}
+    payload = {"validation": validation}
+    (complete,) = runner._artifact_checks(payload, [target], project=project)
+    assert complete["outcome"] == "checked"
+    surviving = next(r for r in runs if missing not in " ".join(r["command"]))
+    validation["toolchainRuns"] = [surviving, surviving]
+    (partial,) = runner._artifact_checks(payload, [target], project=project)
+    assert partial["outcome"] == "missing" and missing in partial["detail"]
 
 
 def test_spirv_assembly_is_not_a_validation_and_a_rejection_survives_the_failed_gate(

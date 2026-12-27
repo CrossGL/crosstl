@@ -480,6 +480,8 @@ the full source, artifact, diagnostic, and validation detail.
 With `--run-toolchains --require-toolchain-runs --reports-dir DIR`, each
 case also writes `<case>-native.json` before returning a failed smoke check.
 This lists the output path and native result for each translated artifact.
+OpenGL and DirectX checks must cover every stage and entry point. Repeating
+a successful vertex check cannot satisfy a missing fragment check.
 The Vulkan check requires both `spirv-as` and `spirv-val`. On macOS the
 smoke check records Metal tool availability. The separate reference compile
 step writes each shader's actual compiler result to `metal-references.tsv`.
