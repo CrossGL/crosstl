@@ -321,11 +321,19 @@ def test_slang_counter_methods_use_a_counter_buffer(tmp_path):
         )
 
 
-def test_mojo_refuses_counter_calls(tmp_path):
-    with pytest.raises(
-        ValueError, match="structured-buffer counters are not available"
-    ):
-        translate(tmp_path, HLSL_COUNTERS, "hlsl", "mojo")
+def test_mojo_uses_explicit_counter_arguments(tmp_path):
+    code = translate(tmp_path, HLSL_COUNTERS, "hlsl", "mojo")
+    assert "itemsCounter: UnsafePointer[UInt32, MutAnyOrigin]" in code
+    assert (
+        "appended_length: UInt32, appendedCounter: UnsafePointer[UInt32, MutAnyOrigin]"
+        in code
+    )
+    assert "Atomic[UInt32].fetch_add(itemsCounter, UInt32(1))" in code
+    assert (
+        "Atomic[UInt32].fetch_add(itemsCounter, UInt32(4294967295)) - UInt32(1)"
+        in code
+    )
+    assert "appended, appended_length, appendedCounter, back)" in code
 
 
 def test_counter_through_ambiguous_overloads_is_refused(tmp_path):
