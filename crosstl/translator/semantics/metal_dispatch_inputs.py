@@ -171,5 +171,5 @@ def lower_metal_dispatch_inputs(program, source, target) -> None:
                     _refuse(
                         target,
                         f"fragment function '{entry.name}' takes '{parameter.name}' in the threadgroup memory of "
-                        "its tile",
+                        "its tile; move the tile data into a buffer written by an earlier pass, or keep this stage on Metal",
                     )
