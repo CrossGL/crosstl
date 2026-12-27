@@ -132,10 +132,25 @@ class _Context:
     def io_attributes(self, attributes):
         """The attributes that bind a stage input or output slot."""
         bound = []
+        invariant = None
         for attribute in attributes or []:
             probe = StructMemberNode("_probe", None, attributes=[attribute])
             if self.codegen.member_stage_binding(probe)[0] is not None:
                 bound.append(attribute)
+            elif (
+                self.codegen.semantic_key(str(getattr(attribute, "name", attribute)))
+                == "invariant"
+            ):
+                invariant = attribute
+        # @invariant qualifies the position even when written before its
+        # semantic. It cannot bind an otherwise unbound output parameter.
+        if invariant is not None and bound:
+            if (
+                self.stage_name != "vertex"
+                or self.codegen.wgsl_attributes(bound) != "@builtin(position)"
+            ):
+                self.fail("@invariant applies only to the vertex position output")
+            bound.append(invariant)
         return bound
 
     def struct_of(self, type_node):
