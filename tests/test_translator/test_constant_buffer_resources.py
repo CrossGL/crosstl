@@ -4,10 +4,8 @@ import re
 import shutil
 import subprocess
 
-import pytest
-
 import crosstl
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
+from crosstl._crosstl import _translate_with_codegen
 
 CONSTANT_BUFFERS_HLSL = """
 struct Camera { float4x4 projection; float4 eye; };
@@ -85,6 +83,10 @@ def test_metal_binds_each_constant_buffer_as_a_constant_reference(tmp_path):
     assert "HlslProgramConstants" not in metal
     assert "material.roughness" in metal
 
+    _compile_metal(tmp_path, metal)
+
+
+def _compile_metal(tmp_path, metal):
     if shutil.which("xcrun") is None:
         return
     found = subprocess.run(
@@ -95,7 +97,7 @@ def test_metal_binds_each_constant_buffer_as_a_constant_reference(tmp_path):
     source = tmp_path / "out.metal"
     source.write_text(metal)
     _run(
-        ["xcrun", "-sdk", "macosx", "metal", "-c", str(source)]
+        ["xcrun", "-sdk", "macosx", "metal", "-std=metal3.0", "-c", str(source)]
         + ["-o", str(tmp_path / "out.air")]
     )
 
@@ -119,7 +121,39 @@ def test_spirv_declares_an_array_of_constant_buffers_as_a_descriptor_array(tmp_p
     assert "Unknown type" not in spirv
 
 
-def test_metal_refuses_arrays_of_constant_buffers(tmp_path):
-    reason = "array of constant buffers 'lights': Metal binds an array of buffers only through an argument buffer"
-    with pytest.raises(MetalLoweringRefused, match=re.escape(reason)):
-        _translate(tmp_path, CONSTANT_BUFFER_ARRAY_HLSL, "metal", "shader.frag.hlsl")
+def test_metal_binds_an_array_of_constant_buffers_at_its_register(tmp_path):
+    path = tmp_path / "shader.frag.hlsl"
+    path.write_text(CONSTANT_BUFFER_ARRAY_HLSL.replace("b0", "b4"))
+    metal, codegen = _translate_with_codegen(
+        str(path), backend="metal", format_output=False
+    )
+    assert "struct lights_slot { const device Light* elements; };" in " ".join(
+        metal.split()
+    )
+    assert "const device lights_slot* lights [[buffer(4)]]" in metal
+    assert "lights[1].elements[0].color" in metal
+    (record,) = codegen.resource_binding_records()
+    assert record["name"] == "lights" and record["register"] == "b4"
+    assert (
+        record["namespace"] == "buffer"
+        and record["binding"] == 4
+        and record["count"] == 1
+    )
+    _compile_metal(tmp_path, metal)
+
+
+def test_metal_uses_hlsl_block_packing_without_an_explicit_register(tmp_path):
+    source = """
+        struct Control { float weight; float3 tint; float samples[3]; };
+        ConstantBuffer<Control> controls[3];
+        float4 main() : SV_Target {
+            return float4(controls[0].weight * controls[0].tint, controls[1].samples[2]);
+        }
+    """
+    metal = _translate(tmp_path, source, "metal", "shader.frag.hlsl")
+    # The float3 shares the first 16-byte register with weight. The samples have a 16-byte stride.
+    assert "float weight; packed_float3 tint; float4 samples[3];" in " ".join(
+        metal.split()
+    )
+    assert "controls[1].elements[0].samples[2].x" in metal
+    _compile_metal(tmp_path, metal)

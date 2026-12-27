@@ -631,9 +631,15 @@ class RustTypeMappingMixin:
             return None
 
         if image_config["sampled"] is True:
-            prefix = self.image_macro_sampler_prefix(image_config)
+            # Image! and its Sampler are separate descriptors. SampledImage<Image!(...)>
+            # combines them. A texel buffer or multisampled image takes no sampler, and
+            # CrossGL has no separate rectangle texture type.
             if image_config["depth"] is True:
-                return f"{prefix}{suffix}Shadow"
+                return f"sampler{suffix}Shadow"
+            separate = not image_config["multisampled"] and image_config[
+                "dimension"
+            ].lower() not in {"buffer", "rect"}
+            prefix = self.image_macro_sampler_prefix(image_config, separate=separate)
             return f"{prefix}{suffix}"
 
         prefix = self.image_macro_storage_prefix(image_config)
@@ -738,16 +744,12 @@ class RustTypeMappingMixin:
             subpass_type += "Array"
         return subpass_type
 
-    def image_macro_sampler_prefix(self, config):
+    def image_macro_sampler_prefix(self, config, *, separate=False):
         if config["depth"] is True:
             return "sampler"
-
         family = self.image_macro_numeric_family(config)
-        if family == "u":
-            return "usampler"
-        if family == "i":
-            return "isampler"
-        return "sampler"
+        prefix = family if family in ("u", "i") else ""
+        return prefix + ("texture" if separate else "sampler")
 
     def image_macro_storage_prefix(self, config):
         family = self.image_macro_numeric_family(config)

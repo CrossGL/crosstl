@@ -132,7 +132,9 @@ def stage_of(name: str) -> str:
 # Parameters that must be immediate values although the table declares them ``in``: GetAttributeAtVertex
 # reads one of the primitive's three vertices, so its index is a literal 0, 1 or 2 (HLSL SM 6.1 barycentrics),
 # and Barrier's memory-type and semantic flags must be constants (HLSL SM 6.8 barriers).
-_IMMEDIATE = {"GetAttributeAtVertex": (1,), "Barrier": (0, 1)}
+# Both DXC and slangc emit OpGroupNonUniformQuadBroadcast for QuadReadLaneAt. Its index must be below four
+# and constant (dynamically uniform from SPIR-V 1.5), so the probe passes 1u to every invocation.
+_IMMEDIATE = {"GetAttributeAtVertex": (1,), "Barrier": (0, 1), "QuadReadLaneAt": (1,)}
 
 
 # Intrinsics whose table declaration admits more types than the operation has. DXC declares
@@ -150,7 +152,7 @@ def _documented(name: str, declared: list) -> list:
     return [(attributes, result, params) for attributes, _, _ in declared]
 
 
-def _immediate(name: str, signature: Signature | None) -> Signature | None:
+def immediate_arguments(name: str, signature: Signature | None) -> Signature | None:
     """``signature`` with the parameters ``_IMMEDIATE`` names for ``name`` marked ``const``."""
     positions = _IMMEDIATE.get(name, ())
     if signature is None or not positions:
@@ -478,7 +480,9 @@ def parse(
                 (
                     None
                     if note
-                    else _immediate(name, pick(sorted(signatures, key=_preference)))
+                    else immediate_arguments(
+                        name, pick(sorted(signatures, key=_preference))
+                    )
                 ),
                 group="intrinsics",
                 crossgl=spellings.spelling("hlsl", name, glsl_names),

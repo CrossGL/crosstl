@@ -31,6 +31,7 @@ from ..semantics.constant_buffers import constant_buffer_element
 from .buffer_member_layout import member_explicit_offset, member_is_row_major
 from .glsl_block_layout import (
     GLSL_BLOCK_LAYOUTS,
+    METAL_LAYOUT,
     STD140_LAYOUT,
     STD430_LAYOUT,
     declared_buffer_layout,
@@ -265,6 +266,19 @@ class MetalHlslResourceMixin:
         for node in self.metal_hlsl_structured_declarations(ast):
             self.plan_metal_push_constant_struct(planner, node)
             layout = declared_buffer_layout(getattr(node, "attributes", None))
+            element = (
+                node.get_annotation("metal.constant_buffer_element")
+                if isinstance(node, VariableNode)
+                else None
+            )
+            if element is not None:
+                # One pointer per descriptor. Only the pointed-to block uses the source packing rules.
+                layout = layout or STD140_LAYOUT
+                if layout != METAL_LAYOUT:
+                    self.plan_metal_constant_struct(
+                        planner, node, element, layout, "constant buffer array"
+                    )
+                continue
             if layout not in ELEMENT_LAYOUTS:
                 continue
             vtype = getattr(
@@ -349,15 +363,20 @@ class MetalHlslResourceMixin:
         element = constant_buffer_element(vtype)
         if element is None:
             element = vtype
+        layout = self.metal_constant_block_layout(node, node.name)
+        self.plan_metal_constant_struct(
+            planner, node, element, layout, "push-constant buffer"
+        )
+
+    def plan_metal_constant_struct(self, planner, node, element, layout, kind):
         type_name = str(self.resource_base_type(element))
         if type_name not in self.structs_by_name:
             return
-        layout = self.metal_constant_block_layout(node, node.name)
         try:
             planner.require_struct(planner.layout_type(type_name), layout)
         except HlslLayoutError as exc:
             raise metal_layout_refusal(
-                f"Cannot reproduce the {LAYOUT_LABELS[layout]} layout of push-constant buffer "
+                f"Cannot reproduce the {LAYOUT_LABELS[layout]} layout of {kind} "
                 f"'{node.name}' in Metal: {exc}",
                 layout,
             ) from exc

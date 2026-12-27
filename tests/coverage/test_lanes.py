@@ -4,6 +4,7 @@ import pytest
 
 from tests.conformance import runner as harness
 from tools.coverage import execution, lanes, probes
+from tools.coverage.features import hlsl, slang
 from tools.coverage.model import VOID, Feature, Param, Result, Signature, Type
 
 from .execution_cases import metal_runs
@@ -182,3 +183,28 @@ def test_a_single_lane_stand_in_for_a_reduction_is_wrong():
     assert same.outcome == "supported" and same.runtime == "metal-apple"
     assert single.outcome == "wrong" and execution.DIVERGED in single.detail
     assert every.outcome == "wrong" and execution.DIVERGED in every.detail
+
+
+@pytest.mark.parametrize("language", ["slang", "hlsl"])
+def test_only_quad_reads_need_a_constant_lane(language):
+    names = ("QuadReadLaneAt", "WaveReadLaneAt")
+    if language == "slang":
+        text = "//@public:\n" + "\n".join(
+            f"float2 {name}(float2 value, uint lane);" for name in names
+        )
+        functions = slang.parse("", text)
+    else:
+        declarations = "\n".join(
+            f"$type1 [[rn]] {name}(in float_like<> value, in uint lane);"
+            for name in names
+        )
+        functions = hlsl.parse(
+            "namespace Intrinsics {\n" + declarations + "\n} namespace"
+        )
+    by_name = {f.name: f for f in functions}
+    for dialect in (language, "crossgl"):
+        quad = probes.build(by_name["QuadReadLaneAt"], dialect).source
+        assert "QuadReadLaneAt(a0, 1u)" in quad
+        assert "fin[" in quad and "uin[" not in quad
+        wave = probes.build(by_name["WaveReadLaneAt"], dialect).source
+        assert "WaveReadLaneAt(a0, a1)" in wave and "uin[" in wave

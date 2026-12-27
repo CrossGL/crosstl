@@ -251,6 +251,49 @@ def test_glsl_declares_hlsl_constant_buffer_arrays_as_uniform_block_arrays(tmp_p
     _validate_glsl(glsl)
 
 
-def test_metal_refuses_arrays_of_uniform_blocks(tmp_path):
-    with pytest.raises(MetalLoweringRefused, match="through an argument buffer"):
-        _translate(tmp_path, GLSL_SIZED, "metal", "shader.frag")
+def test_metal_uses_one_pointer_per_uniform_block(tmp_path):
+    metal = _translate(tmp_path, GLSL_SIZED, "metal", "shader.frag")
+    assert "struct weights_arr_slot { const device Weights* elements; };" in " ".join(
+        metal.split()
+    )
+    assert "const device weights_arr_slot* weights_arr [[buffer(4)]]" in metal
+    assert "weights_arr[input.idx].elements[0].data[1]" in metal
+    assert "weights_arr[2].elements[0].data[0]" in metal
+
+
+def test_metal_reads_uniform_block_arrays_from_spirv(tmp_path):
+    if not (shutil.which("glslangValidator") and shutil.which("spirv-dis")):
+        pytest.skip("glslangValidator and spirv-dis are required")
+    source = tmp_path / "blocks.frag"
+    source.write_text(GLSL_SIZED)
+    binary = tmp_path / "blocks.spv"
+    assembly = tmp_path / "blocks.frag.spvasm"
+    _run(["glslangValidator", "-V", str(source), "-o", str(binary)])
+    _run(["spirv-dis", str(binary), "-o", str(assembly)])
+    metal = crosstl.translate(str(assembly), backend="metal", format_output=False)
+    assert "const device weights_arr_slot* weights_arr [[buffer(4)]]" in metal
+    assert "weights_arr[input.idx].elements[0].data[1]" in metal
+
+
+def test_metal_keeps_std140_member_offsets_and_strides_in_a_helper(tmp_path):
+    source = """#version 460
+#extension GL_EXT_nonuniform_qualifier : enable
+layout(location=0) flat in int idx;
+layout(location=0) out vec4 color;
+layout(std140,binding=4) uniform Coeff { float scale; vec3 tint; float vals[3]; } blocks[];
+float readValue(int i) { return blocks[nonuniformEXT(i)].vals[1]; }
+void main() { color = vec4(blocks[idx].tint * blocks[idx].scale, readValue(idx)); }
+"""
+    metal = _translate(tmp_path, source, "metal", "shader.frag")
+    assert (
+        "float scale; char _pad1[12]; packed_float3 tint; char _pad2[4]; float4 vals[3];"
+        in " ".join(metal.split())
+    )
+    assert "float readValue(int i, const device blocks_slot* blocks)" in metal
+    assert "blocks[i].elements[0].vals[1].x" in metal
+    assert "readValue(input.idx, blocks)" in metal
+
+
+def test_metal_refuses_multidimensional_constant_buffer_arrays(tmp_path):
+    with pytest.raises(MetalLoweringRefused, match="one-dimensional descriptor array"):
+        _translate(tmp_path, HLSL_GRID, "metal", "shader.frag.hlsl")

@@ -1356,11 +1356,11 @@ def test_rust_gpu_image_macro_types_drive_resource_parameters():
     """
     result = parse_and_generate(code)
 
-    assert "typedef sampler2D Image2d;" in result
+    assert "typedef texture2D Image2d;" in result
     assert "fragment main_fs {" in result
-    assert "sampler2D sampled_tex @ set(2) @ binding(5);" in result
+    assert "texture2D sampled_tex @ set(2) @ binding(5);" in result
     assert "image2D storage_tex @ rgba16f @ set(3) @ binding(1);" in result
-    assert "sampler2D direct_tex @ set(4) @ binding(2);" in result
+    assert "texture2D direct_tex @ set(4) @ binding(2);" in result
 
 
 def test_rust_gpu_typed_buffer_resource_parameters_codegen_from_upstream():
@@ -1470,7 +1470,7 @@ def test_rust_gpu_image_query_and_fetch_methods_codegen_from_upstream_compiletes
 
     result = parse_and_generate(code)
 
-    assert "sampler2D sampled_image @ set(0) @ binding(0)" in result
+    assert "texture2D sampled_image @ set(0) @ binding(0)" in result
     assert "image2D storage_image @ set(0) @ binding(1)" in result
     assert "sampler2DMS ms_image @ set(0) @ binding(2)" in result
     assert "vec4 texel = texelFetch(sampled_image, ivec2(0, 1), 0);" in result
@@ -1511,7 +1511,7 @@ def test_rust_gpu_image_query_lod_method_codegen_from_upstream_compiletest():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D image @ set(0) @ binding(0)" in result
+    assert "texture2D image @ set(0) @ binding(0)" in result
     assert "sampler sampler_ @ set(0) @ binding(1)" in result
     assert "output = textureQueryLod(image, sampler_, vec2(0.0, 1.0));" in result
     assert ".query_lod(" not in result
@@ -1538,7 +1538,7 @@ def test_rust_gpu_fetch_with_lod_method_codegen_from_upstream_compiletest():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D image @ set(0) @ binding(0)" in result
+    assert "texture2D image @ set(0) @ binding(0)" in result
     assert "vec4 texel = texelFetch(image, ivec2(0, 1), 0);" in result
     assert "output = texel;" in result
     assert ".fetch_with_lod(" not in result
@@ -1566,7 +1566,7 @@ def test_rust_gpu_image_gather_method_codegen_from_spirv_std_api():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D tex @ set(0) @ binding(0)" in result
+    assert "texture2D tex @ set(0) @ binding(0)" in result
     assert "sampler sampler_ @ set(0) @ binding(1)" in result
     assert "gathered = textureGather(tex, sampler_, uv, 2);" in result
     assert ".gather(" not in result
@@ -1601,7 +1601,7 @@ def test_rust_gpu_gather_with_offset_codegen_from_spirv_std_api():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D tex @ set(0) @ binding(0)" in result
+    assert "texture2D tex @ set(0) @ binding(0)" in result
     assert "sampler sampler_ @ set(0) @ binding(1)" in result
     assert "gathered = textureGatherOffset(tex, sampler_, uv, offset, 2);" in result
     assert ".gather_with(" not in result
@@ -1631,7 +1631,7 @@ def test_rust_gpu_vector_splat_codegen_from_image_components_compiletest():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D image1 @ set(0) @ binding(0)" in result
+    assert "texture2D image1 @ set(0) @ binding(0)" in result
     # components=1: rust-gpu's fetch returns the f32 texel, CrossGL's texelFetch the vec4 one.
     assert "float t1 = texelFetch(image1, coords, 0).x;" in result
     assert "output = vec4(t1);" in result
@@ -1769,9 +1769,9 @@ def test_rust_gpu_sample_with_and_depth_project_methods_codegen_from_upstream():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D color_image @ set(0) @ binding(0)" in result
-    assert "sampler2D projected_image @ set(0) @ binding(1)" in result
-    assert "sampler2D depth_image @ set(0) @ binding(2)" in result
+    assert "texture2D color_image @ set(0) @ binding(0)" in result
+    assert "texture2D projected_image @ set(0) @ binding(1)" in result
+    assert "texture2D depth_image @ set(0) @ binding(2)" in result
     assert "lod_color = textureLod(color_image, sampler_, uv, 0.0);" in result
     assert "grad_color = textureGrad(color_image, sampler_, uv, uv, uv);" in result
     assert "biased_color = texture(color_image, sampler_, uv, 0.25);" in result
@@ -1872,7 +1872,7 @@ def test_rust_gpu_glam_vec3a_constructor_codegen_from_depth_sample_compiletest()
 
     result = parse_and_generate(code)
 
-    assert "sampler2DArray image_array @ set(0) @ binding(0)" in result
+    assert "texture2DArray image_array @ set(0) @ binding(0)" in result
     assert "vec3 v3 = vec3(0.0, 0.0, 1.0);" in result
     assert "output = textureCompare(image_array, sampler_, v3, 1.0);" in result
     assert "glam_Vec3A" not in result
@@ -1947,7 +1947,7 @@ def test_rust_gpu_runtime_descriptor_array_image_type_codegen_from_upstream():
     result = parse_and_generate(code)
 
     assert "sampler sampler_ @ set(0) @ binding(0)" in result
-    assert "sampler2D slice[] @ set(0) @ binding(1)" in result
+    assert "texture2D slice[] @ set(0) @ binding(1)" in result
     assert "vec4 output" in result
     assert "RuntimeArray<Image!(" not in result
     crosstl.translator.parse(result)

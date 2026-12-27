@@ -196,3 +196,22 @@ void main(uint3 id : SV_DispatchThreadID) {
     outp, _ = views._results(tmp_path, target, source, ".hlsl", [[0] * 4, words])
 
     assert outp == [words[4 * i + 1] + words[i] for i in range(4)]
+
+
+@pytest.mark.parametrize(
+    "other, possible",
+    [(("third",), False), (("third", "second"), True), ((), True)],
+)
+def test_only_check_uses_when_two_buffers_can_belong_to_one_entry(other, possible):
+    from crosstl.translator import ast as A
+    from crosstl.translator.semantics.aliased_buffers import _may_share_entry
+
+    a = A.VariableNode("a", A.PrimitiveType("float"))
+    b = A.VariableNode("b", A.PrimitiveType("float"))
+    a.add_annotation("shared_entry_argument", ("first", "second"))
+    if len(other) == 1:
+        b.add_annotation("entry_argument", other[0])
+    elif other:
+        b.add_annotation("shared_entry_argument", other)
+    assert _may_share_entry([a, b]) is possible
+    assert _may_share_entry([b, a]) is possible
