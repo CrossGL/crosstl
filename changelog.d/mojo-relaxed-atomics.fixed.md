@@ -1,0 +1,1 @@
+Mojo imports now preserve the element type of relaxed atomic loads and fetches assigned to unannotated locals, allowing their results to reach GLSL, GLSL ES, HLSL and Metal (#5406, #5407, #5408, #5409).
