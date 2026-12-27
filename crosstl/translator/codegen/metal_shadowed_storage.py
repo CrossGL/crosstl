@@ -9,8 +9,8 @@ HIP kernels are often written this way: ``__device__ int twice(int o)`` next to 
 :func:`rename_metal_shadowing_declarations` gives every such declaration a fresh name and renames the references
 in its scope, following the C and GLSL scope rules: a parameter is visible in the whole body, and a local from just
 after its declarator (its own initializer still reads the outer name) to the end of its block. A declaration of a
-resource type keeps its name; it hides the outer variable in its scope as before. The program is copied before
-anything is renamed.
+resource type keeps its name unless the same global must also be passed to the helper or one of its overloads.
+The program is copied before anything is renamed.
 """
 
 from __future__ import annotations
@@ -108,6 +108,7 @@ class _ScopedWalk:
         self.outer_reads = set()
         self.callees = set()
         self.declared = set()
+        self.resources = set()
 
     def fresh(self, name):
         # Every renamed declaration of one name takes the same new name: they keep the nesting the original
@@ -132,17 +133,20 @@ class _ScopedWalk:
         if name not in self.names:
             return
         renamed = name
-        if not self.is_resource_type(declared_type):
+        if self.is_resource_type(declared_type):
+            self.resources.add(name)
+        else:
             self.declared.add(name)
-            if name in self.targets:
-                renamed = self.fresh(name)
-                node.name = renamed
+        if name in self.targets:
+            renamed = self.fresh(name)
+            node.name = renamed
         # A declaration that keeps its name hides the program-scope variable.
         self.scopes[-1][name] = renamed
 
     def run(self, function, targets=frozenset()):
         self.targets = targets
         self.outer_reads, self.callees, self.declared = set(), set(), set()
+        self.resources = set()
         self.scopes = [{}]
         for parameter in function.parameters or []:
             self.declare(parameter, parameter_type(parameter))
@@ -222,12 +226,14 @@ def _rename_targets(ast, functions, names, is_resource_type, always_renamed):
     function renames the names of program-scope resources, which Metal refused to generate before.
     """
     walk = _ScopedWalk(names, is_resource_type)
-    reads, calls, declared = {}, {}, {}
+    reads, calls, declared, resources = {}, {}, {}, {}
     for function in functions:
         walk.run(function)
         reads[id(function)] = set(walk.outer_reads)
         calls[id(function)] = set(walk.callees)
         declared[id(function)] = set(walk.declared)
+        if walk.resources:
+            resources[id(function)] = walk.resources
     by_name = {}
     for function in functions:
         by_name.setdefault(function.name, []).append(function)
@@ -249,6 +255,11 @@ def _rename_targets(ast, functions, names, is_resource_type, always_renamed):
         if id(function) in entries:
             wanted = entry_names | always_renamed
         found = declared[id(function)] & wanted
+        if id(function) in resources and id(function) not in entries:
+            # Metal passes the same globals to every overload. Keep explicit resource arguments
+            # distinct from those implicit arguments, even when only a sibling uses the global.
+            for overload in by_name[function.name]:
+                found.update(resources[id(function)] & reached[id(overload)])
         if found:
             targets[id(function)] = frozenset(found)
     return targets

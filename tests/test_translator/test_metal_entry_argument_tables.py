@@ -312,6 +312,69 @@ def test_a_shared_helper_reads_the_buffer_of_the_entry_that_calls_it(tmp_path):
     assert second[0] == [9.0, 9.0]
 
 
+@pytest.mark.parametrize("size", ["2", ""], ids=["direct", "argument-buffer"])
+def test_overloads_forward_resources_for_each_entry(tmp_path, size):
+    source = """
+shader S {
+    cbuffer Config @binding(4) { float gain; };
+    uniform sampler2D tex[SIZE];
+    void store(float v) { out[0] = gain + textureLod(tex[int(v)], vec2(0.5), 0.0).x; }
+    void store(int v) { out[1] = float(v); }
+    void relay(float v) { store(v); }
+    void relay(int v) { out[2] = float(v); }
+    compute {
+        layout(binding = 1) buffer float* out;
+        void main() { float v = 0.0; relay(v); relay(1); store(2); }
+    }
+    compute {
+        layout(binding = 2) buffer float* out;
+        void main() { float v = 1.0; relay(v); relay(2); store(3); }
+    }
+}
+"""
+    path = tmp_path / "overloads.cgl"
+    path.write_text(source.replace("SIZE", size))
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    for index, suffix in enumerate(("", "_1")):
+        output = f"out{suffix}"
+        resources = f"tex, {output}, texSampler" if size else f"{output}, tex"
+        for name in ("store", "relay"):
+            definitions = re.findall(rf"void {name}{suffix}\(([^)]*)\)", metal)
+            assert len(definitions) == 2
+            for params in definitions:
+                assert "constant Config& config" in params
+                assert f"device float* {output}" in params
+                assert (
+                    "array<sampler, 2> texSampler" if size else "tex_slot* tex"
+                ) in params
+        assert f"store{suffix}(v, config, {resources});" in metal
+        assert f"relay{suffix}(v, config, {resources});" in metal
+        assert f"store{suffix}({index + 2}, config, {resources});" in metal
+    _compile(tmp_path, metal)
+
+
+def test_explicit_texture_argument_keeps_its_own_value_in_an_overload(tmp_path):
+    path = tmp_path / "overloads.cgl"
+    path.write_text("""
+shader S {
+    texture2D tex;
+    texture2D other;
+    sampler smp;
+    float lookup(float v) { return textureLod(tex, smp, vec2(v), 0.0).x; }
+    float lookup(texture2D tex) { return textureLod(tex, smp, vec2(0.0), 0.0).x; }
+    compute {
+        buffer float* out;
+        void main() { out[0] = lookup(1.0) + lookup(other); }
+    }
+}
+""")
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert "lookup(texture2d<float> tex_, texture2d<float> tex, sampler smp)" in metal
+    assert "return tex_.sample(smp," in metal
+    assert "lookup(other, tex, smp)" in metal
+    _compile(tmp_path, metal)
+
+
 def test_stage_functions_of_one_name_in_two_stages_stay_two_functions(tmp_path):
     metal = _translate(tmp_path, "s.cgl", CROSSGL_STAGE_HELPERS)
     _compile(tmp_path, metal)
