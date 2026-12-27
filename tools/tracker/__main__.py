@@ -8,6 +8,7 @@ import os
 import sys
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from tools.coverage.github import GitHubError
@@ -73,7 +74,18 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
             found += _conformance(args)
     if args.fuzz:
         with _read("fuzz", args.allow_partial):
-            found += fuzz.scan(*fuzz.read(args.fuzz), args.repository)
+            # The collector writes commit.txt beside the download. The campaign itself can be one level deeper.
+            reports = list(args.fuzz.rglob("summary.json"))
+            if len(reports) != 1:
+                raise ValueError("Expected one fuzz campaign summary")
+            revision = args.fuzz / "commit.txt"
+            commit = (
+                revision.read_text(encoding="utf-8").strip()
+                if revision.is_file()
+                else ""
+            )
+            scans = fuzz.scan(*fuzz.read(reports[0].parent), args.repository)
+            found.extend(replace(scan, commit=commit) for scan in scans)
     if args.runs:
         for workflow in runs.scheduled(Path(".github/workflows")):
             try:

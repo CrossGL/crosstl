@@ -139,7 +139,8 @@ def test_a_bad_coverage_report_cannot_hide_a_fuzz_crash(tmp_path, capsys, data):
 @pytest.mark.skipif(
     sys.platform == "win32" or not shutil.which("bash"), reason="Bash required"
 )
-def test_missing_coverage_branch_and_fuzz_artifact_do_not_abort_the_plan(tmp_path):
+@pytest.mark.parametrize("campaign", [True, False])
+def test_a_missing_coverage_branch_does_not_block_the_plan(tmp_path, campaign):
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/issue-tracker.yml").read_text()
     )
@@ -152,7 +153,12 @@ def test_missing_coverage_branch_and_fuzz_artifact_do_not_abort_the_plan(tmp_pat
         if "run" in step
     )
     plan = action["runs"]["steps"][-1]["run"]
-    # Run both shell steps without GitHub, using an empty measured directory.
+    # Run both shell steps without GitHub, with and without an artifact directory.
+    if campaign:
+        folder = tmp_path / "measured/fuzz/fuzz-findings"
+        folder.mkdir(parents=True)
+        (folder / "summary.json").write_text("{}")
+        (folder.parent / "commit.txt").write_text("measured")
     stub = """
 git() { return 1; }
 python3() { echo 'no artifacts'; }
@@ -176,8 +182,12 @@ python() { echo "$*"; }
     assert "::warning::Published coverage was unavailable" in run.stdout
     assert (tmp_path / "measured/sources.txt").is_file()
     changes = (tmp_path / "changes.txt").read_text()
-    assert "--runs --conformance --new" in changes
-    for option in ("--coverage", "--fuzz", "--corpus", "--apply"):
+    if campaign:
+        assert f"--fuzz {tmp_path / 'measured/fuzz'} --new" in changes
+    else:
+        assert "--runs --conformance --new" in changes
+        assert "--fuzz" not in changes
+    for option in ("--coverage", "--corpus", "--apply"):
         assert option not in changes
     assert workflow["jobs"]["plan"]["permissions"]["issues"] == "read"
     assert "apply" not in workflow["jobs"]["plan"]["steps"][-1]["with"]

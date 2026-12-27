@@ -70,6 +70,19 @@ jobs:
           fi
           python3 -m tools.tracker.artifacts "$out" | tee -a "$out/sources.txt" "$GITHUB_STEP_SUMMARY"
 
+      - name: Replay older fuzz crashes in an isolated worker
+        run: |
+          set -euo pipefail
+          folder="$RUNNER_TEMP/measured/fuzz"
+          packages="$RUNNER_TEMP/fuzz-packages"
+          if [ -d "$folder" ]; then
+            if ! python3 -m pip install --disable-pip-version-check --only-binary=:all: --target "$packages" gast ||
+               ! python3 -m tools.tracker.replay_fuzz "$folder" "$GITHUB_SHA" "$packages"; then
+              mv "$folder" "$RUNNER_TEMP/unverified-fuzz"
+              echo "::warning::Could not verify the fuzz campaign. Its issues are unchanged."
+            fi
+          fi
+
       - uses: actions/upload-artifact@v7
         with:
           name: measured
