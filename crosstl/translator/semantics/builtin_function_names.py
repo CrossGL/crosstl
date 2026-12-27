@@ -166,10 +166,10 @@ texCUBElod texCUBEproj transpose trunc unpack_s8s16 unpack_s8s32 unpack_u8u16 un
 """) | HLSL_PREVIEW_FUNCTION_NAMES
 
 # Free functions only Slang's core module declares (hlsl.meta.slang, Slang v2026.20): motion blur, NVIDIA's spheres and
-# linear swept spheres, OptiX's hit report, the conversion to half and the debugger's break point.
+# linear swept spheres, OptiX's hit report, the conversion to half, derivative widths and the debugger's break point.
 SLANG_FUNCTION_NAMES = _names("""
 GetClusterID GetLssPositionsAndRadii GetSpherePositionAndRadius HitTriangleVertexPosition IsLssHit IsSphereHit
-RayCurrentTime ReportHitOptix TraceMotionRay debugBreak f32tof16_
+RayCurrentTime ReportHitOptix TraceMotionRay debugBreak f32tof16_ fwidth_coarse fwidth_fine
 """)
 
 # Metal Shading Language 4.1 chapter 6 standard library functions, unqualified
