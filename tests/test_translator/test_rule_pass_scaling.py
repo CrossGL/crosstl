@@ -13,7 +13,13 @@ import pytest
 import crosstl
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
-from crosstl.translator.semantics import builtin_input_reads, glsl_mesh_stages
+from crosstl.translator.semantics import (
+    RuleReport,
+    builtin_input_reads,
+    glsl_mesh_stages,
+)
+from crosstl.translator.semantics.passes import stages
+from crosstl.translator.semantics.program_words import program_words
 
 HELPERS = """
     float scale(float x) { float twice = x * 2.0; return twice; }
@@ -70,12 +76,15 @@ SHARED_HELPER = """shader S {
 """
 
 
-def test_builtin_input_pass_threads_a_shared_helper_once_for_every_stage():
+@pytest.mark.parametrize("may_use_warps", [True, False])
+def test_builtin_input_pass_threads_a_shared_helper_once_for_every_stage(may_use_warps):
     # Both fragment stages call the module-scope helper. The first stage gives it a parameter; the second must pass
     # its own built-in to that parameter rather than call the helper without an argument.
     program = Parser(Lexer(SHARED_HELPER).tokens).parse()
 
-    changed = builtin_input_reads.pass_builtin_inputs(program, "metal")
+    changed = builtin_input_reads.pass_builtin_inputs(
+        program, "metal", may_use_warps=may_use_warps
+    )
 
     shade = next(f for f in program.functions if f.name == "shade")
     assert changed == 2
@@ -111,3 +120,39 @@ def test_mesh_pass_skips_identifier_scans_without_task_payloads(monkeypatch):
 
     assert glsl_mesh_stages._payload_users(program) == {}
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "expression,known,scan",
+    [
+        ("int(gl_GlobalInvocationID.x)", True, False),
+        ("int(gl_GlobalInvocationID.x)", False, True),
+        ("__shfl_up_sync(0xffffffffu, 1, 1)", True, True),
+        ("__shfl_up_sync(0xffffffffu, 1, 1)", False, True),
+    ],
+)
+def test_stage_pass_only_skips_warp_walks_when_absence_is_known(
+    monkeypatch, expression, known, scan
+):
+    program = _program([f"compute {{ void main() {{ int v = {expression}; }} }}"])
+    report = RuleReport("cuda", "opengl")
+    if known:
+        report.words = program_words(program)
+    inline = builtin_input_reads.inline_cuda_warp_helpers
+    walk = type(program).walk
+    walks = []
+
+    def counting(node):
+        if node is program:
+            walks.append(node)
+        return walk(node)
+
+    def observe(root, target, entry_point):
+        # Count only full-program traversals inside warp inlining, independent of other stage passes.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(type(root), "walk", counting)
+            inline(root, target, entry_point)
+
+    monkeypatch.setattr(builtin_input_reads, "inline_cuda_warp_helpers", observe)
+    stages.run(program, report)
+    assert bool(walks) is scan

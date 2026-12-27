@@ -93,6 +93,7 @@ from ..union_word_views import split_unions_after_pointers
 from ..unread_control_points import declare_unread_control_points
 from ..untyped_buffers import declare_untyped_buffers
 from ..vertex_input_positions import attribute_vertex_input_positions
+from ..warp import WARP_INTRINSICS
 from ..wave_operation_helpers import lower_missing_wave_operations
 from ..webgl_interface_blocks import split_webgl_interface_blocks
 from ..wgsl_mesh_stages import lower_wgsl_mesh_stages
@@ -129,7 +130,12 @@ def run(program, report, entry_point=None) -> None:
             # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
             lower_partitioned_wave_operations(program, report.target)
             lower_wave_rotations(program, report.target)
-    pass_builtin_inputs(program, report.target, entry_point)
+    pass_builtin_inputs(
+        program,
+        report.target,
+        entry_point,
+        may_use_warps=report.may_use(WARP_INTRINSICS),
+    )
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
