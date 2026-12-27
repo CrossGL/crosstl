@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -807,6 +808,61 @@ def test_runtime_registry_covers_two_vulkan_implementations_and_each_target():
         by_target.setdefault(runtime.target, []).append(runtime.id)
     assert set(by_target) == set(validators.TARGETS)
     assert len(by_target["spirv"]) >= 2
+
+
+def test_linux_lavapipe_follows_vulkan_manifest_precedence(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtimes.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(runtimes.glob, "glob", lambda _: [])
+    custom = tmp_path / "drivers"
+    custom.mkdir()
+    (custom / "bad.json").write_text("{")
+    (custom / "empty.json").write_text('{"ICD": null}')
+    (custom / "lvp_icd.json").write_text(
+        '{"ICD": {"library_path": "libvulkan_intel.so"}}'
+    )
+    manifest = custom / "mesa.json"
+    manifest.write_text('{"ICD": {"library_path": "/opt/mesa/libvulkan_lvp.so.1"}}')
+    legacy = tmp_path / "old.json"
+    legacy.write_text('{"ICD": {"library_path": "libvulkan_lvp.so"}}')
+    monkeypatch.setenv("VK_ICD_FILENAMES", str(legacy))
+    monkeypatch.setenv(
+        "VK_DRIVER_FILES", os.pathsep.join([str(tmp_path / "absent"), str(custom)])
+    )
+    assert runtimes._host_lavapipe_icd() == manifest
+    monkeypatch.setenv("VK_DRIVER_FILES", str(custom / "lvp_icd.json"))
+    assert runtimes._host_lavapipe_icd() is None
+    monkeypatch.delenv("VK_DRIVER_FILES")
+    assert runtimes._host_lavapipe_icd() == legacy
+    monkeypatch.setattr(runtimes.platform, "system", lambda: "Darwin")
+    assert runtimes._host_lavapipe_icd() is None
+
+
+def test_lavapipe_keeps_host_discovery_and_checks_driver_identity(
+    tmp_path, monkeypatch
+):
+    manifest = tmp_path / "lvp_icd.x86_64.json"
+    monkeypatch.setattr(runtimes.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(runtimes.glob, "glob", lambda _: [str(manifest)])
+    monkeypatch.setenv("VK_DRIVER_FILES", str(tmp_path / "missing.json"))
+    assert runtimes._host_lavapipe_icd() == manifest
+    manifest.write_text('{"ICD": {"library_path": "libvulkan_lvp.so"}}')
+    monkeypatch.setenv("VK_DRIVER_FILES", str(manifest))
+    monkeypatch.setenv("CROSSTL_CONFORMANCE_MESA", "host")
+    monkeypatch.setattr(
+        runtimes, "vkrun", lambda: toolchains.Tool("vkrun", ("vkrun",), "1")
+    )
+
+    def probe(env):
+        assert (
+            dict(env)["VK_DRIVER_FILES"]
+            == dict(env)["VK_ICD_FILENAMES"]
+            == str(manifest)
+        )
+        return "unexpected driver", ""
+
+    monkeypatch.setattr(runtimes, "_probe_vulkan", probe)
+    found = runtimes._vulkan(runtimes.RUNTIMES["vulkan-lavapipe"])
+    assert not found.available and "unexpected driver" in found.reason
 
 
 def test_unavailable_runtime_reports_every_job(tmp_path):
