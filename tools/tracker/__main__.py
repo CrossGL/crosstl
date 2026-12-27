@@ -32,6 +32,29 @@ def _read(name: str, allow_partial: bool):
         )
 
 
+def _conformance(args: argparse.Namespace) -> list[Scan]:
+    boards, records, commit = {}, {}, ""
+    for board in sorted(conformance.SCOREBOARDS.glob("ci-*.json")):
+        with _read(board.name, args.allow_partial):
+            boards.update(conformance.read([board]))
+    if isinstance(args.conformance, Path):
+        folder = args.conformance
+        with _read("conformance artifacts", args.allow_partial):
+            if not folder.is_dir():
+                raise ValueError(f"Expected a conformance artifact folder: {folder}")
+            if (folder / "commit.txt").is_file():
+                commit = (folder / "commit.txt").read_text(encoding="utf-8").strip()
+            for path in sorted(folder.rglob("results.jsonl")):
+                if path.parent.name not in ("translated", "reference"):
+                    continue
+                with _read(str(path.relative_to(folder)), args.allow_partial):
+                    batch = conformance.results(path)
+                    if records.keys() & batch.keys():
+                        raise ValueError("Results from different runs overlap")
+                    records.update(batch)
+    return conformance.scan(boards, args.repository, records=records, commit=commit)
+
+
 def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
     found: list[Scan] = []
     if args.coverage:
@@ -47,8 +70,7 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
             )
     if args.conformance:
         with _read("conformance", args.allow_partial):
-            boards = conformance.read(sorted(conformance.SCOREBOARDS.glob("ci-*.json")))
-            found += conformance.scan(boards, args.repository)
+            found += _conformance(args)
     if args.fuzz:
         with _read("fuzz", args.allow_partial):
             found += fuzz.scan(*fuzz.read(args.fuzz), args.repository)
@@ -126,7 +148,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     file.add_argument("--corpus-commit", default="", help="the commit they measured")
     file.add_argument(
-        "--conformance", action="store_true", help="read the committed scoreboards"
+        "--conformance",
+        nargs="?",
+        const=True,
+        type=Path,
+        metavar="DIR",
+        help="read the committed scoreboards and optionally a directory of conformance artifacts",
     )
     file.add_argument("--fuzz", type=Path, help="the output folder of a fuzz campaign")
     file.add_argument("--runs", action="store_true", help="check the scheduled runs")

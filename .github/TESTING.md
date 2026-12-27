@@ -118,6 +118,19 @@ of Corpus and Fuzz. A run that failed its checks can still supply results.
 `tools.tracker.artifacts` downloads each candidate separately so a partial
 download cannot mix revisions. The job summary records the runs and commits.
 
+Conformance also runs on pushes to `main`. The tracker reads the latest
+run's `translated/results.jsonl` files across all platforms. A new case can
+fail before it enters a committed scoreboard, even if the run passed its
+regression checks. Each case has one issue across targets and compiler
+settings. A failure of the untranslated source gives context when the inputs
+match. It cannot open an issue by itself. A typed refusal is a regression
+if the same cell previously translated successfully.
+
+To preview a downloaded run, put its `conformance-ci-*` artifacts in
+`measured/conformance` and run
+`python -m tools.tracker file --conformance measured/conformance --show conformance/`.
+Omit the directory to inspect the committed scores alone.
+
 If a source is missing or unreadable, CI warns and skips that source.
 An issue covering several inputs keeps earlier failures until a run measures
 them again. The remaining sources can still report new problems. The

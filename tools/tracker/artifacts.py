@@ -24,6 +24,13 @@ class Source:
 SOURCES = (
     Source("corpus", "corpus-*", "results.jsonl"),
     Source("fuzz", "fuzz-findings", "summary.json"),
+    # Conformance runs all three platforms on pushes to main as well as overnight.
+    Source(
+        "conformance",
+        "conformance-ci-*",
+        "translated/results.jsonl",
+        ("push", "schedule", "workflow_dispatch"),
+    ),
 )
 
 

@@ -77,6 +77,30 @@ def test_no_artifact_leaves_no_source_and_warns(tmp_path, capsys):
     assert "::warning::No usable summary.json" in lines
 
 
+def test_conformance_needs_translated_results_even_if_a_reference_artifact_exists(
+    tmp_path,
+):
+    events = []
+
+    class Runs(client.GitHub):
+        def completed_runs(self, workflow, event, count):
+            events.append(event)
+            return [{"id": len(events), "head_sha": event, "conclusion": "success"}]
+
+        def download(self, run, pattern, folder):
+            assert pattern == "conformance-ci-*"
+            route = "translated" if run == 1 else "reference"
+            profile = folder / "conformance-ci-linux-x86_64" / route
+            profile.mkdir(parents=True)
+            (profile / "results.jsonl").write_text("{}\n")
+            return True
+
+    source = next(s for s in artifacts.SOURCES if s.name == "conformance")
+    artifacts.newest(source, Runs("o/r"), tmp_path)
+    assert events == ["push", "schedule", "workflow_dispatch"]
+    assert (tmp_path / "conformance/commit.txt").read_text().strip() == "push"
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -149,7 +173,7 @@ python() { echo "$*"; }
     assert "::warning::Published coverage was unavailable" in run.stdout
     assert (tmp_path / "measured/sources.txt").is_file()
     changes = (tmp_path / "changes.txt").read_text()
-    assert "--conformance --runs" in changes
+    assert "--runs --conformance --new" in changes
     for option in ("--coverage", "--fuzz", "--corpus", "--apply"):
         assert option not in changes
     assert workflow["jobs"]["plan"]["permissions"]["issues"] == "read"
