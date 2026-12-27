@@ -347,6 +347,13 @@ jobs:
           echo "CROSSTL_COVERAGE_MOJO=$RUNNER_TEMP/mojo/bin/mojo" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/mojo/bin/mojo" --version
 
+      - name: Compile and run native Mojo tests
+        if: matrix.backend == 'mojo'
+        timeout-minutes: 10
+        run: |
+          python -m pip install pytest==9.2.0
+          python -m tools.coverage.mojo_native
+
       - name: Restore upstream feature sources
         uses: ./.github/actions/coverage-sources
 
