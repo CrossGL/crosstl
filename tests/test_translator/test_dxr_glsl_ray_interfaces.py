@@ -316,3 +316,87 @@ def test_report_hit_result_reaches_the_output(tmp_path, language, body):
     assert code.index(f"OpStore {attribute} ") < code.index("OpReportIntersectionKHR")
     assert code.index("OpReportIntersectionKHR") < code.index("OpSelect ")
     _spirv_val(tmp_path, code)
+
+
+def _intersection_reports(tmp_path, language, body):
+    path = tmp_path / f"reports.{language}"
+    path.write_text(f"""
+        struct Attr {{ float2 uv; }};
+        RWStructuredBuffer<int> outp;
+        float RayTMin(inout Attr attr) {{
+            attr.uv.y += 1.0;
+            return attr.uv.y;
+        }}
+        float touch(inout Attr attr) {{
+            attr.uv.x += 1.0;
+            return attr.uv.x;
+        }}
+        [shader("intersection")]
+        void main() {{
+            Attr a;
+            a.uv = float2(0.25, 0.5);
+            Attr b;
+            b.uv = float2(0.125, 0.75);
+            bool flag = outp[0] > 0;
+            {body}
+        }}
+    """)
+    return str(path)
+
+
+@pytest.mark.parametrize("language", ["hlsl", "slang"])
+@pytest.mark.parametrize("backend", ["opengl", "vulkan"])
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "ReportHit(1.0, 0u, a) == ReportHit(2.0, 0u, b)",
+        "flag && ReportHit(1.0, 0u, a)",
+        "flag || !ReportHit(1.0, 0u, a)",
+        "flag ? ReportHit(1.0, 0u, a) : false",
+        "flag ? true : ReportHit(1.0, 0u, a)",
+        "ReportHit(touch(a), 0u, a)",
+        "ReportHit(RayTMin(a), 0u, a)",
+        "(touch(a) > 0.0) == ReportHit(1.0, 0u, a)",
+    ],
+)
+def test_report_hit_cannot_hoist_a_conditional_or_reordered_attribute_copy(
+    tmp_path, language, backend, expression
+):
+    path = _intersection_reports(
+        tmp_path, language, f"bool accepted = {expression}; outp[0] = accepted ? 1 : 0;"
+    )
+    with pytest.raises(
+        DxrRayInterfaceUnsupportedError, match="separate statement"
+    ) as error:
+        crosstl.translate(path, backend=backend, format_output=False)
+    assert error.value.missing_capabilities == (f"{backend}.ray-call-position",)
+
+
+@pytest.mark.parametrize("language", ["hlsl", "slang"])
+def test_consecutive_reports_store_their_own_attributes(tmp_path, language):
+    path = _intersection_reports(
+        tmp_path,
+        language,
+        """
+        bool first = ReportHit(1.0, 0u, a);
+        bool second = ReportHit(2.0, 0u, b);
+        outp[0] = first == second ? 1 : 0;
+    """,
+    )
+    glsl = crosstl.translate(path, backend="opengl", format_output=False)
+    assert re.findall(r"crossgl_hit_attributes = [ab]|reportIntersectionEXT", glsl) == [
+        "crossgl_hit_attributes = a",
+        "reportIntersectionEXT",
+        "crossgl_hit_attributes = b",
+        "reportIntersectionEXT",
+    ]
+    _glslang(tmp_path, glsl, "rint")
+    code = crosstl.translate(path, backend="vulkan", format_output=False)
+    attribute = re.search(r"(%\w+) = OpVariable %\w+ HitAttributeKHR", code).group(1)
+    assert re.findall(rf"OpStore {attribute} |OpReportIntersectionKHR", code) == [
+        f"OpStore {attribute} ",
+        "OpReportIntersectionKHR",
+        f"OpStore {attribute} ",
+        "OpReportIntersectionKHR",
+    ]
+    _spirv_val(tmp_path, code)

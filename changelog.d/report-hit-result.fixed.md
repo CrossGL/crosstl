@@ -1,1 +1,1 @@
-- GLSL and SPIR-V output now keep the result of HLSL and Slang `ReportHit` calls in scope for later uses and allow the call in assignments.
+- GLSL and SPIR-V output now keep the result of HLSL and Slang `ReportHit` calls in scope for later uses and allow the call in assignments. Conditional and compound expressions that could copy the wrong attributes now produce a diagnostic.
