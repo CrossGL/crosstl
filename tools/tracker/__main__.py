@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 from tools.coverage.github import GitHubError
@@ -17,22 +18,40 @@ from .model import Scan
 from .sources import conformance, corpus, coverage, fuzz, runs
 
 
+@contextmanager
+def _read(name: str, allow_partial: bool):
+    """A malformed artifact must not decide about its issues, or block unrelated sources in CI."""
+    try:
+        yield
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        if not allow_partial:
+            raise
+        reason = " ".join(str(error).splitlines())[:240]
+        print(
+            f"::warning::Skipped {name} measurements ({type(error).__name__}): {reason}"
+        )
+
+
 def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
     found: list[Scan] = []
     if args.coverage:
         from tools.coverage import report
 
-        found += coverage.scan(report.load(args.coverage), args.repository)
+        with _read("coverage", args.allow_partial):
+            found += coverage.scan(report.load(args.coverage), args.repository)
     if args.corpus:
-        manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
-        found += corpus.scan(
-            corpus.read(args.corpus), manifest, args.repository, args.corpus_commit
-        )
+        with _read("corpus", args.allow_partial):
+            manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
+            found += corpus.scan(
+                corpus.read(args.corpus), manifest, args.repository, args.corpus_commit
+            )
     if args.conformance:
-        boards = conformance.read(sorted(conformance.SCOREBOARDS.glob("ci-*.json")))
-        found += conformance.scan(boards, args.repository)
+        with _read("conformance", args.allow_partial):
+            boards = conformance.read(sorted(conformance.SCOREBOARDS.glob("ci-*.json")))
+            found += conformance.scan(boards, args.repository)
     if args.fuzz:
-        found += fuzz.scan(*fuzz.read(args.fuzz), args.repository)
+        with _read("fuzz", args.allow_partial):
+            found += fuzz.scan(*fuzz.read(args.fuzz), args.repository)
     if args.runs:
         for workflow in runs.scheduled(Path(".github/workflows")):
             try:
@@ -111,6 +130,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     file.add_argument("--fuzz", type=Path, help="the output folder of a fuzz campaign")
     file.add_argument("--runs", action="store_true", help="check the scheduled runs")
+    file.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="warn and skip unreadable sources in a combined CI run",
+    )
     file.add_argument("--new", type=int, default=engine.NEW_ISSUES, metavar="N")
     file.add_argument("--show", metavar="KEY", help="print findings instead")
     file.set_defaults(run=_file)

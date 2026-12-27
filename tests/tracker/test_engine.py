@@ -223,6 +223,8 @@ def test_copies_of_an_issue_are_closed_in_favour_of_the_oldest_open_one():
     found = finding("a/1")
     closed = issue_for(found, 1, state="closed", reason="duplicate")
     keep, copy = issue_for(found, 2), issue_for(found, 3)
+    # Missing measurements leave the whole source alone, including any duplicate reports.
+    assert engine.plan([scan(owned=("b/",))], [copy, keep]) == ([], 0)
     (action,) = engine.plan([scan(found)], [copy, closed, keep])[0]
     assert (action.kind, action.number, action.reason, action.comment) == (
         "close",

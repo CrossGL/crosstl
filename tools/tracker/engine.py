@@ -146,6 +146,12 @@ def plan(
     """The actions that bring ``issues`` in line with ``scans``, and how many new issues wait for a later run."""
     scans = list(scans)
     managed, copies = by_key(issues)
+    wanted: dict[str, Finding] = {}
+    for scan in scans:
+        for finding in scan.findings:
+            if finding.key in wanted:
+                raise ValueError(f"two findings share the key {finding.key}")
+            wanted[finding.key] = finding
     actions = [
         Action(
             "close",
@@ -156,13 +162,8 @@ def plan(
             reason="duplicate",
         )
         for issue in copies
+        if issue.key in wanted or any(scan.owns(issue.key) for scan in scans)
     ]
-    wanted: dict[str, Finding] = {}
-    for scan in scans:
-        for finding in scan.findings:
-            if finding.key in wanted:
-                raise ValueError(f"two findings share the key {finding.key}")
-            wanted[finding.key] = finding
     created = waiting = 0
     for finding in sorted(wanted.values(), key=_rank):
         issue = managed.get(finding.key)

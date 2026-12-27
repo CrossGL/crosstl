@@ -26,6 +26,8 @@ on:
   pull_request:
     paths:
       - .github/roadmap.yml
+      - .github/actions/track-issues/action.yml
+      - tests/tracker/**
       - .github/workflows/issue-tracker.yml
       - tools/coverage/causes.py
       - tools/coverage/issues.py
@@ -57,28 +59,16 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/measured"
-          mkdir -p "$out/coverage"
-          git fetch --quiet --depth=1 origin coverage
-          git archive FETCH_HEAD | tar -x -C "$out/coverage"
-
-          # The artifacts of the newest completed run of a workflow on main that still has them. A source without any
-          # is left out, and the tracker then leaves its issues alone.
-          newest() {
-            local workflow="$1" pattern="$2" folder="$3" run sha
-            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=main&status=completed&per_page=20" \
-              --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | "\(.id) \(.head_sha)"' \
-              > runs.txt
-            while read -r run sha; do
-              if gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern "$pattern" --dir "$folder" 2> /dev/null; then
-                echo "$sha" > "$folder/commit.txt"
-                echo "$workflow: run $run at $sha" | tee -a "$GITHUB_STEP_SUMMARY"
-                return
-              fi
-            done < runs.txt
-            echo "::warning::No artifacts of $workflow were found, so its issues are left as they are."
-          }
-          newest corpus.yml "corpus-*" "$out/corpus"
-          newest fuzz.yml "fuzz-findings" "$out/fuzz"
+          published="$RUNNER_TEMP/published"
+          mkdir -p "$out" "$published"
+          if git fetch --quiet --depth=1 origin coverage &&
+              git archive FETCH_HEAD | tar -x -C "$published" &&
+              test -s "$published/coverage.json"; then
+            mv "$published" "$out/coverage"
+          else
+            echo "::warning::Published coverage was unavailable. Its issues are unchanged."
+          fi
+          python3 -m tools.tracker.artifacts "$out" | tee -a "$out/sources.txt" "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         with:

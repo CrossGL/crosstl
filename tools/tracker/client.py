@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 from tools.coverage.github import GitHub as CoverageGitHub
@@ -180,11 +182,35 @@ class GitHub(CoverageGitHub):
 
     def scheduled_runs(self, workflow: str, count: int) -> list[dict]:
         """The newest completed scheduled runs of ``workflow`` on main."""
+        return self.completed_runs(workflow, "schedule", count)
+
+    def completed_runs(self, workflow: str, event: str, count: int) -> list[dict]:
+        """Filter by event on the server so frequent pushes cannot hide a scheduled run."""
         found = self._api(
             "GET",
-            f"actions/workflows/{workflow}/runs?event=schedule&branch=main&status=completed&per_page={count}",
+            f"actions/workflows/{workflow}/runs?event={event}&branch=main&status=completed&per_page={count}",
         )
         return found["workflow_runs"]
+
+    def download(self, run: int, pattern: str, folder: Path) -> bool:
+        """Download all matching artifacts. The error output can contain signed URLs."""
+        result = subprocess.run(
+            [
+                "gh",
+                "run",
+                "download",
+                str(run),
+                "--repo",
+                self.repository,
+                "--pattern",
+                pattern,
+                "--dir",
+                str(folder),
+            ],
+            capture_output=True,
+            check=False,
+        )
+        return result.returncode == 0
 
     def jobs(self, run: int) -> list[dict]:
         """The jobs of a run. A hundred jobs with their steps are over a megabyte, so the pages are smaller."""

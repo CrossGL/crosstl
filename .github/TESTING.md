@@ -110,6 +110,21 @@ Push a commit without the marker instead. When the branch is behind `main`,
 The workflow files and their header comments describe each job's steps,
 toolchain pins and timeouts.
 
+### Issue tracker measurements
+
+The daily tracker reads the published coverage branch and the newest
+completed scheduled or manual run on `main` with usable artifacts for each
+of Corpus and Fuzz. A run that failed its checks can still supply results.
+`tools.tracker.artifacts` downloads each candidate separately so a partial
+download cannot mix revisions. The job summary records the runs and commits.
+
+If a source is missing or unreadable, CI warns and skips that source.
+An issue covering several inputs keeps earlier failures until a run measures
+them again. The remaining sources can still report new problems. The
+`tools.tracker file` command fails on malformed inputs by default. CI passes
+`--allow-partial` to process the independent sources together. Pull requests
+run a read-only preview.
+
 ## Platforms
 
 | Workload | Ubuntu | Windows | macOS |
