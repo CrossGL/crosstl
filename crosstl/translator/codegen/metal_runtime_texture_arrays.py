@@ -1,4 +1,4 @@
-"""Argument buffers for the CrossGL texture arrays of unknown length that a Metal program indexes at run time.
+"""Argument buffers for runtime texture arrays and arrays that exceed the Metal argument table.
 
 CrossGL declares a texture array without a length (``uniform sampler2D tex[];``, ``texture2D tex[];``) as GLSL with
 GL_EXT_nonuniform_qualifier and HLSL do: a runtime descriptor array (SPIR-V ``RuntimeDescriptorArray``, an
@@ -22,11 +22,13 @@ one (``tex[int(x) & 1]`` became ``array<texture2d<float>, 2>``), and refused an 
 * each element ``tex[i]`` becomes ``tex[i].texture``, and a sampling call on a combined sampler's element takes
   ``tex[i].sampler_state`` after it, unless the call already names a sampler there (``texture(tex[i], s, P)``).
 
-An array that only constant indices reach keeps its sized form, as GLSL sizes such an array implicitly (GLSL 4.60
-section 4.1.9). So does an array whose shape this pass does not rewrite: one passed whole to a function, one whose
-name a function also declares, a combined sampler element used other than as a texture call's first argument or
-sampled through an index with side effects, and a shadow sampler. HLSL sources reach this pass through the HLSL
-importer, which writes ``Texture2D tex[]`` as the separate ``texture2D tex[]``.
+An array reached only by constant indices normally keeps its sized form (GLSL 4.60 section 4.1.9). If the
+allocated range of textures or samplers runs past the end of the argument table, the generator retries with an
+argument buffer even for a fixed-size array. Checking after allocation accounts for descriptor set remapping and
+for texture reads that need no sampler. The retry still refuses shapes this pass cannot safely rewrite, such as
+an array passed whole to a function, one whose name a function also declares, a combined sampler element used
+other than as a texture call's first argument or sampled through an index with side effects, and a shadow sampler.
+The HLSL importer writes ``Texture2D tex[]`` as the separate ``texture2D tex[]``.
 """
 
 from __future__ import annotations
@@ -48,12 +50,15 @@ from ..ast import (
     StructNode,
     VariableNode,
 )
+from ..refusals import MetalRefusal
 from ..semantics.rewrite import child_slots, get_child, is_pure, set_child
 from .image_access_contracts import TEXTURE_IMPLICIT_SAMPLER_INTRINSIC_NAMES
 
 __all__ = [
+    "MetalResourceArrayOverflow",
     "SAMPLER_MEMBER",
     "called_name",
+    "check_direct_resource_array",
     "function_declared_names",
     "program_functions",
     "is_sampler_type",
@@ -97,6 +102,33 @@ _TEXEL_CALLS = frozenset(
 )
 
 
+# Metal Feature Set Tables, "Argument table limits". A direct binding occupies one slot per element.
+_DIRECT_SLOTS = {"texture": 128, "sampler": 16}
+
+
+class MetalResourceArrayOverflow(MetalRefusal):
+    """An array that needs an argument buffer even though its length is known."""
+
+    array = None
+
+
+def check_direct_resource_array(node, namespace, binding, count):
+    """Check the final binding, including the separate sampler synthesized for a combined texture."""
+    limit = _DIRECT_SLOTS[namespace]
+    if binding + count <= limit or not isinstance(
+        getattr(node, "var_type", None), ArrayType
+    ):
+        return
+    array = node.get_annotation("metal.combined_texture", node.name)
+    error = MetalResourceArrayOverflow(
+        f"Metal array '{array}' needs {namespace} slots {binding} through {binding + count - 1}, "
+        f"exceeding the {limit} direct slots. Reduce the binding range or "
+        "index the array directly with a side-effect-free expression to use an argument buffer."
+    )
+    error.array = array
+    raise error
+
+
 def program_stages(program):
     stages = getattr(program, "stages", None) or {}
     return list(stages.values() if isinstance(stages, dict) else stages)
@@ -131,10 +163,12 @@ def _type_name(type_node):
     return str(getattr(type_node, "name", "") or "")
 
 
-def _element(variable):
-    """``(texture type name, combined)`` for a texture array of unknown length, else None."""
+def _element(variable, overflow):
+    """``(texture type name, combined)`` for a texture array that may need an argument buffer."""
     var_type = getattr(variable, "var_type", None)
-    if not isinstance(var_type, ArrayType) or var_type.size is not None:
+    if not isinstance(var_type, ArrayType) or (
+        var_type.size is not None and variable.name not in overflow
+    ):
         return None
     element = var_type.element_type
     if isinstance(element, ArrayType):
@@ -147,8 +181,8 @@ def _element(variable):
     return None
 
 
-def _candidates(program):
-    """The program-scope and stage-local texture arrays of unknown length, by name."""
+def _candidates(program, overflow):
+    """The program-scope and stage-local candidate texture arrays, by name."""
     declared = {}
     counts = {}
     holders = [program, *program_stages(program)]
@@ -157,7 +191,11 @@ def _candidates(program):
         for variable in getattr(holder, field, None) or []:
             name = getattr(variable, "name", None)
             counts[name] = counts.get(name, 0) + 1
-            element = _element(variable) if isinstance(variable, VariableNode) else None
+            element = (
+                _element(variable, overflow)
+                if isinstance(variable, VariableNode)
+                else None
+            )
             if element is not None:
                 declared[name] = element
     return {name: v for name, v in declared.items() if counts[name] == 1}
@@ -266,9 +304,9 @@ def _combined_use_supported(access, call, uses):
     )
 
 
-def _lowered(program):
+def _lowered(program, overflow):
     """``{name: (texture type, combined)}`` for the arrays this pass rewrites."""
-    candidates = _candidates(program)
+    candidates = _candidates(program, overflow)
     if not candidates:
         return {}
     functions = program_functions(program)
@@ -281,10 +319,12 @@ def _lowered(program):
     lowered = {}
     for name, (texture, combined) in sorted(candidates.items()):
         accesses = uses.accesses[name]
-        # Every reference indexes the array, and a run-time index reaches it.
+        # Every reference must index the array. Even a constant index can exceed the table.
         if not accesses or len(accesses) != uses.references[name]:
             continue
-        if all(_is_constant_index(a.index_expr, constants) for a in accesses):
+        if name not in overflow and all(
+            _is_constant_index(a.index_expr, constants) for a in accesses
+        ):
             continue
         if combined and not all(
             _combined_use_supported(a, uses.calls.get(id(a)), uses) for a in accesses
@@ -399,11 +439,11 @@ def replace_nodes(node, replacements, seen):
         replace_nodes(child, replacements, seen)
 
 
-def lower_runtime_texture_arrays(ast):
-    """``ast``, or a copy in which each run-time indexed texture array of unknown length is an argument buffer."""
+def lower_runtime_texture_arrays(ast, overflow=frozenset()):
+    """``ast``, or a copy in which each runtime or oversized texture array is an argument buffer."""
     if not hasattr(ast, "global_variables"):
         return ast
-    lowered = _lowered(ast)
+    lowered = _lowered(ast, overflow)
     if not lowered:
         return ast
     ast = deepcopy(ast)
