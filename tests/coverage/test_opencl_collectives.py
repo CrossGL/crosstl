@@ -61,9 +61,11 @@ def test_opencl_collective_probe_shapes(name, native, spelled):
 def test_subgroup_barrier_has_no_fence_argument_in_crossgl():
     feature = CATALOG["sub_group_barrier"]
     assert "subgroupBarrier();" in probes.build(feature, "crossgl").source
-    assert "sub_group_barrier(CLK_LOCAL_MEM_FENCE);" in probes.build(
-        feature, "opencl"
-    ).source
+    assert (
+        "sub_group_barrier(CLK_LOCAL_MEM_FENCE);" in probes.build(
+            feature, "opencl"
+        ).source
+    )
 
 
 @pytest.mark.skipif(
