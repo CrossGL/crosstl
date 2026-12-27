@@ -26,6 +26,7 @@ from .opencl_builtins import (
     mask,
     work_item_read,
 )
+from .opencl_conversions import CONVERSION_PREFIXES, explicit_conversion
 from .opencl_device_memory import opencl_device_memory_call
 from .opencl_layouts import flat_element, pack, slot_element, unpack
 from .opencl_matrices import matrix_from_name
@@ -634,6 +635,8 @@ class OpenCLExpressionMixin:
             return self.user_call(name, arguments, node)
         if name in self.structs:
             return self._struct_constructor(name, arguments)
+        if name.startswith(CONVERSION_PREFIXES):
+            return explicit_conversion(self, name, arguments)
         matrix = matrix_from_name(name)
         if matrix is not None:
             return self.matrix_constructor(matrix, arguments)
