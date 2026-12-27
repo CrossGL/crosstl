@@ -21,6 +21,7 @@ from crosstl.backend.HIP.HipAst import (
 )
 from crosstl.backend.HIP.HipCrossGLCodeGen import HipToCrossGLConverter
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from crosstl.translator.semantics.opencl_intrinsics import WORK_ITEM_QUERIES
 
 from ..assignment_operands import grouped_operand
 from ..import_refusals import OpenCLImportRefused
@@ -62,7 +63,7 @@ from .vector_components import (  # noqa: F401 - re-exported diagnostic
 from .vector_memory import OpenCLVectorMemoryMixin
 from .vector_relations import OpenCLVectorRelationMixin
 from .wide_vectors import expand_wide_vectors
-from .work_items import format_work_item_query
+from .work_items import format_work_item_query, uses_native_grid
 
 _DYNAMIC_LOCAL_MEMORY_FALLBACK_SIZE = 1024
 _OPENCL_ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/"})
@@ -104,21 +105,6 @@ _OPENCL_ARGUMENT_TYPE_BUILTINS = frozenset(
         "step",
         "tan",
         "trunc",
-    }
-)
-_OPENCL_WORK_ITEM_QUERIES = frozenset(
-    {
-        "get_enqueued_local_size",
-        "get_global_id",
-        "get_global_linear_id",
-        "get_global_offset",
-        "get_global_size",
-        "get_group_id",
-        "get_local_id",
-        "get_local_linear_id",
-        "get_local_size",
-        "get_num_groups",
-        "get_work_dim",
     }
 )
 
@@ -477,6 +463,7 @@ class OpenCLToCrossGLConverter(
     def __init__(self, normalize_target_safe_cgl=False, threadgroup_size=None):
         super().__init__(threadgroup_size=threadgroup_size)
         self.normalize_target_safe_cgl = normalize_target_safe_cgl
+        self.native_grid = False
         self.opencl_image_access = {}
         self.opencl_sampler_states = {}
         self.opencl_printf_statements = set()
@@ -548,6 +535,7 @@ class OpenCLToCrossGLConverter(
 
     def visit_OpenCLProgramNode(self, node):
         """Render an OpenCL program AST as a CrossGL shader block."""
+        self.native_grid = uses_native_grid(self, node)
         resolve_address_space_functions(node)
         expand_event_copies(node)
         self.opencl_sdk_reduce_materialize_op = self.is_opencl_sdk_reduce_shape(node)
@@ -1437,7 +1425,7 @@ class OpenCLToCrossGLConverter(
         if isinstance(expression, FunctionCallNode):
             if expression.name == "sizeof":
                 return []  # sizeof does not evaluate its operand
-            if expression.name in _OPENCL_WORK_ITEM_QUERIES:
+            if expression.name in WORK_ITEM_QUERIES:
                 return list(getattr(expression, "args", []) or [])
             return None
         if isinstance(expression, UnaryOpNode):
@@ -1823,6 +1811,13 @@ class OpenCLToCrossGLConverter(
         return args[:arity]
 
     def format_opencl_builtin_call(self, func_name, args):
+        if func_name in WORK_ITEM_QUERIES:
+            if self.is_user_defined_function(func_name):
+                return None
+            if self.native_grid:
+                # Only the native enqueue knows the dimension, offsets and size
+                # of a partial group. Evaluate a dimension expression once.
+                return f"{func_name}({', '.join(self.visit(arg) for arg in args)})"
         if func_name == "get_global_size" and len(args) == 1:
             component = self.opencl_dimension_component(args[0])
             if component is not None:
@@ -1949,6 +1944,8 @@ class OpenCLToCrossGLConverter(
             return pipe_type
         if normalized in self.OPENCL_VECTOR_TYPE_MAPPING:
             return self.OPENCL_VECTOR_TYPE_MAPPING[normalized]
+        if normalized == "size_t" and self.native_grid:
+            return "size_t"
         if normalized in self.OPENCL_SCALAR_TYPE_MAPPING:
             return self.OPENCL_SCALAR_TYPE_MAPPING[normalized]
         return super().convert_hip_type_to_crossgl(normalized)

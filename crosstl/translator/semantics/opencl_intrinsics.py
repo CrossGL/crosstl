@@ -47,8 +47,24 @@ for _op in ("vload", "vstore"):
 OPENCL_COMPARISONS = frozenset(
     "isequal isnotequal isgreater isgreaterequal isless islessequal islessgreater".split()
 )
+# OpenCL C 6.15.1. The three dimensionless queries take no argument. Every
+# result except get_work_dim is the device's size_t, including the linear IDs.
+WORK_ITEM_QUERIES = {
+    "get_work_dim": 0,
+    "get_global_linear_id": 0,
+    "get_local_linear_id": 0,
+    "get_global_size": 1,
+    "get_global_id": 1,
+    "get_local_size": 1,
+    "get_enqueued_local_size": 1,
+    "get_local_id": 1,
+    "get_num_groups": 1,
+    "get_group_id": 1,
+    "get_global_offset": 1,
+}
 OPENCL_FUNCTIONS = (
-    frozenset(OPENCL_MATH)
+    frozenset(WORK_ITEM_QUERIES)
+    | frozenset(OPENCL_MATH)
     | frozenset(VECTOR_MEMORY)
     | OPENCL_COMPARISONS
     | {"bitselect", "select"}

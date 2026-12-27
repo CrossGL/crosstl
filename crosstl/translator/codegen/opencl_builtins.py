@@ -24,11 +24,12 @@ from ..semantics.opencl_intrinsics import (
     OPENCL_FUNCTIONS,
     OPENCL_MATH,
     VECTOR_MEMORY,
+    WORK_ITEM_QUERIES,
 )
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_math import lower_math
 from .opencl_refusals import refuse
-from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
+from .opencl_types import BOOL, INT, SIZE_T, UINT, CLType, scalar_name, spell, value
 from .opencl_vector_memory import lower_vector_memory
 
 __all__ = [
@@ -249,6 +250,13 @@ def common_type(types, floating=False) -> CLType:
         widest = max(t.value.bits for t in values if t.value.kind in "iu")
         if widest > bits:
             kind, bits = "i", widest
+        elif (
+            bits == 64
+            and lanes == 1
+            and all(t.value.bits <= 32 or t == SIZE_T for t in values)
+        ):
+            # Arithmetic on size_t and narrower integers keeps the device width.
+            return SIZE_T
     return CLType("value", HubType(kind, bits, lanes))
 
 
@@ -357,6 +365,12 @@ def lower_builtin_call(gen, name, arguments):
         if count != expected:
             refuse(f"function: {name} takes {expected} arguments, not {count}")
 
+    if name in WORK_ITEM_QUERIES:
+        arity(WORK_ITEM_QUERIES[name])
+        if types and not (types[0].is_scalar and types[0].is_integer):
+            refuse(f"function: {name} takes a scalar integer dimension")
+        result = UINT if name == "get_work_dim" else SIZE_T
+        return f"{name}({', '.join(texts)})", result
     if name == "atan":
         if count == 2:
             return _nary(gen, "atan2", texts, types, floating=True)
