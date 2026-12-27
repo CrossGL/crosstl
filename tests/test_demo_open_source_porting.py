@@ -897,3 +897,140 @@ def test_open_source_demo_runner_requires_toolchain_runs_per_artifact(tmp_path):
             )
     finally:
         runner.subprocess.run = original_run
+
+
+def test_native_demo_requires_evidence_for_artifacts_missing_from_the_runs(
+    tmp_path, monkeypatch
+):
+    runner = _load_demo_runner()
+    paths = [f"crosstl-out/opengl/{name}.glsl" for name in ("first", "second")]
+    payload = {
+        "success": True,
+        "toolchainRunStatusCounts": {"ok": 1},
+        "toolchainRunStatusByTarget": {"opengl": {"okCount": 1}},
+        "validation": {
+            "artifacts": [
+                {"status": "ok", "target": "opengl", "path": name} for name in paths
+            ],
+            "toolchainRuns": [
+                {
+                    "target": "opengl",
+                    "path": paths[0],
+                    "status": "ok",
+                    "checkKind": "artifact",
+                    "returncode": 0,
+                }
+            ],
+        },
+    }
+
+    def run(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    with pytest.raises(SystemExit) as error:
+        runner._validate_report(
+            tmp_path / "report.json",
+            run_toolchains=True,
+            require_toolchain_runs=True,
+            selected_targets=["opengl"],
+            reports_dir=tmp_path,
+            case_name="sample",
+        )
+    assert paths[1] in str(error.value) and paths[0] not in str(error.value)
+    checks = json.loads((tmp_path / "sample-native.json").read_text())
+    assert [c["outcome"] for c in checks] == ["checked", "missing"]
+
+
+def test_spirv_assembly_is_not_a_validation_and_a_rejection_survives_the_failed_gate(
+    tmp_path, monkeypatch
+):
+    runner = _load_demo_runner()
+    path = "crosstl-out/vulkan/shader.spvasm"
+    artifact = {"status": "ok", "target": "vulkan", "path": path}
+    assembly = {
+        **artifact,
+        "checkKind": "artifact",
+        "command": ["spirv-as"],
+        "returncode": 0,
+    }
+    payload = {
+        "success": False,
+        "validation": {"artifacts": [artifact], "toolchainRuns": [assembly]},
+    }
+    (missing,) = runner._artifact_checks(payload, ["vulkan"])
+    assert missing["outcome"] == "missing" and "spirv-val" in missing["detail"]
+    rejected = {
+        **assembly,
+        "command": ["spirv-val"],
+        "status": "failed",
+        "returncode": 1,
+        "stderr": "storage type rejected",
+    }
+    payload["validation"]["toolchainRuns"].append(rejected)
+
+    def run(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, json.dumps(payload), "")
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    with pytest.raises(SystemExit) as error:
+        runner._validate_report(
+            tmp_path / "report.json",
+            run_toolchains=True,
+            require_toolchain_runs=True,
+            selected_targets=["vulkan"],
+            reports_dir=tmp_path,
+            case_name="sample",
+        )
+    assert error.value.code == 1
+    (result,) = json.loads((tmp_path / "sample-native.json").read_text())
+    assert (
+        result["outcome"] == "rejected" and result["detail"] == "storage type rejected"
+    )
+
+
+def test_demo_metal_availability_requires_separate_reference_compilation():
+    runner = _load_demo_runner()
+    record = {
+        "status": "ok",
+        "target": "metal",
+        "path": "crosstl-out/metal/a.metal",
+        "checkKind": "tool-availability",
+        "returncode": 0,
+    }
+    (check,) = runner._artifact_checks(
+        {"validation": {"toolchainRuns": [record]}}, ["metal"]
+    )
+    assert check["outcome"] == "available"
+    workflow = DEMO_WORKFLOW_PATH.read_text()
+    metal = _workflow_step_block(workflow, "macOS Metal compile references")
+    assert (
+        "metal-references.tsv" in metal
+        and "rejected\\t%s" in metal
+        and "checked\\t%s" in metal
+    )
+    assert (
+        "HEAD:crosstl HEAD:demos/open-source-porting HEAD:.github/workflows/demo.yml HEAD:pyproject.toml"
+        in workflow
+    )
+
+
+def test_native_demo_stale_or_invalid_outputs_cannot_confirm_a_compilation():
+    runner = _load_demo_runner()
+    source = {"target": "directx", "path": "crosstl-out/directx/app.hlsl"}
+    run = {**source, "checkKind": "artifact", "status": "ok", "returncode": 0}
+    for artifact in (
+        {**source, "status": "failed"},
+        {**source, "status": "ok", "exists": False},
+    ):
+        results = {"validation": {"artifacts": [artifact], "toolchainRuns": [run]}}
+        assert runner._artifact_checks(results, ["directx"]) == []
+    for code in (None, False, 1):
+        results = {
+            "validation": {
+                "artifacts": [{**source, "status": "ok"}],
+                "toolchainRuns": [{**run, "returncode": code}],
+            }
+        }
+        (check,) = runner._artifact_checks(results, ["directx"])
+        assert check["outcome"] == "missing"

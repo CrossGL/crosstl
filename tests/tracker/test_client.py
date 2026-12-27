@@ -194,6 +194,7 @@ def test_a_workflow_that_cannot_be_read_does_not_stop_the_others(
         coverage="",
         corpus="",
         conformance=False,
+        demo=None,
         fuzz="",
         runs=True,
         repository="o/r",

@@ -42,6 +42,9 @@ runs:
         if [ -d "$measured/conformance" ]; then
           sources+=(--conformance "$measured/conformance")
         fi
+        if [ -d "$measured/demo" ]; then
+          sources+=(--demo "$measured/demo")
+        fi
         if [ -f "$measured/coverage/coverage.json" ]; then
           sources+=(--coverage "$measured/coverage/coverage.json")
         fi

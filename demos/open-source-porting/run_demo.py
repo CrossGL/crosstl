@@ -19,6 +19,8 @@ from crosstl.project.directx_toolchain import (
     dxc_profile_for_source,
 )
 from crosstl.project.pipeline import (
+    TOOLCHAIN_AVAILABILITY_COMMANDS,
+    TOOLCHAIN_BY_BACKEND,
     _file_span,
     _line_preserving_source_map_mappings,
     _source_remap_payload,
@@ -310,38 +312,85 @@ def _translate_case(
     return report_path
 
 
-def _artifact_toolchain_failures(
-    payload: dict, selected_targets: list[str]
-) -> list[str]:
-    """Return "target: artifact" records lacking a successful toolchain run.
-
-    Per-artifact granularity: an available target with several translated
-    artifacts must have a successful toolchain run for every artifact, not
-    merely one. Artifacts that only have failed/skipped runs are reported.
-    """
+def _artifact_checks(payload: dict, selected_targets: list[str]) -> list[dict]:
+    """Compare the translated artifact inventory with the checks that actually ran."""
     validation = payload.get("validation")
-    runs = validation.get("toolchainRuns") if isinstance(validation, dict) else None
-    if not isinstance(runs, list):
+    if not isinstance(validation, dict):
         return []
     selected = set(selected_targets)
-    ok_by_artifact: dict[tuple[str, str], bool] = {}
-    for run in runs:
-        if not isinstance(run, dict) or run.get("checkKind") != "artifact":
+    by_artifact = {}
+    inventory = validation.get("artifacts")
+    for artifact in inventory or ():
+        target, path = artifact.get("target"), artifact.get("path")
+        if (
+            target in selected
+            and path
+            and artifact.get("status") == "ok"
+            and artifact.get("exists", True) is True
+        ):
+            by_artifact[target, path] = []
+    for run in validation.get("toolchainRuns", ()):
+        if not isinstance(run, dict):
             continue
-        target = run.get("target")
-        path = run.get("path")
-        if not isinstance(target, str) or target not in selected:
+        target, path = run.get("target"), run.get("path")
+        if target not in selected or not isinstance(path, str) or not path:
             continue
-        if not isinstance(path, str) or not path:
+        # A successful check of a stale, invalid or unlisted file cannot establish recovery.
+        if inventory is not None and (target, path) not in by_artifact:
             continue
-        key = (target, path)
-        ok_by_artifact.setdefault(key, False)
-        if run.get("status") == "ok":
-            ok_by_artifact[key] = True
-    return sorted(
-        f"{target}: {path}"
-        for (target, path), is_ok in ok_by_artifact.items()
-        if not is_ok
+        if run.get("checkKind") == "artifact" or (
+            run.get("checkKind") == "tool-availability"
+            and target in TOOLCHAIN_AVAILABILITY_COMMANDS
+        ):
+            by_artifact.setdefault((target, path), []).append(run)
+
+    checks = []
+    for (target, path), runs in sorted(by_artifact.items()):
+        failed = next((r for r in runs if r.get("status") == "failed"), None)
+        passed = [
+            r
+            for r in runs
+            if r.get("status") == "ok"
+            and (inventory is None or type(r.get("returncode")) is int)
+            and r.get("returncode", 0) == 0
+        ]
+        compiled = [r for r in passed if r.get("checkKind") == "artifact"]
+        detail = ""
+        if failed:
+            outcome = "rejected" if failed["checkKind"] == "artifact" else "missing"
+            detail = failed.get("stderr") or failed.get("stdout") or ""
+        elif len(passed) != len(runs):
+            outcome = "missing"
+        elif target == "vulkan" and path.endswith(".spvasm"):
+            # A successful assembly alone says nothing about whether spirv-val accepted the output.
+            tools = {r["command"][0] for r in compiled if r.get("command")}
+            missing = sorted(set(TOOLCHAIN_BY_BACKEND[target]) - tools)
+            outcome = "missing" if missing else "checked"
+            if missing:
+                detail = "No successful result from " + ", ".join(missing)
+        elif compiled:
+            outcome = "checked"
+        elif passed and target not in {"opengl", "directx", "webgl", "wgsl"}:
+            # Metal's actual reference compilation has a separate CI step.
+            outcome = "available"
+        else:
+            outcome = "missing"
+        checks.append(
+            {
+                "target": target,
+                "path": path,
+                "outcome": outcome,
+                "detail": detail[:1000],
+            }
+        )
+    return checks
+
+
+def _write_checks(reports_dir: Path, case_name: str, checks: list[dict]) -> None:
+    """A failed smoke gate still has useful per-file evidence for the issue tracker."""
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    (reports_dir / f"{case_name}-native.json").write_text(
+        json.dumps(checks, sort_keys=True) + "\n", encoding="utf-8"
     )
 
 
@@ -372,13 +421,27 @@ def _validate_report(
         capture_output=True,
         check=False,
     )
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        if not completed.returncode:
+            raise
+        payload = {}
+    checks = []
+    if run_toolchains and require_toolchain_runs and isinstance(payload, dict):
+        checks = _artifact_checks(payload, selected_targets)
+        if (
+            reports_dir is not None
+            and checks
+            and payload["validation"].get("artifacts")
+        ):
+            _write_checks(reports_dir, case_name, checks)
     if completed.returncode != 0:
         if completed.stdout:
             print(completed.stdout, end="")
         if completed.stderr:
             print(completed.stderr, end="", file=sys.stderr)
         raise SystemExit(completed.returncode)
-    payload = json.loads(completed.stdout)
     if not payload.get("success", False):
         raise SystemExit(f"{case_name}: project report validation failed")
     if run_toolchains and require_toolchain_runs:
@@ -407,8 +470,18 @@ def _validate_report(
                 target_failures.append(
                     f"{target}: ok={target_ok_count}, failed={target_failed_count}"
                 )
-        artifact_failures = _artifact_toolchain_failures(payload, selected_targets)
-        if ok_count <= 0 or failed_count or target_failures or artifact_failures:
+        artifact_failures = [
+            f"{check['target']}: {check['path']}"
+            for check in checks
+            if check["outcome"] in ("missing", "rejected")
+        ]
+        if (
+            not checks
+            or ok_count <= 0
+            or failed_count
+            or target_failures
+            or artifact_failures
+        ):
             raise SystemExit(
                 f"{case_name}: expected every selected translated artifact to "
                 f"have a successful toolchain run and no failed runs, "

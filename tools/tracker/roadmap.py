@@ -135,6 +135,8 @@ def _by_key(key: str, roadmap: Roadmap) -> tuple[tuple[str, ...], str] | None:
         )
     if kind == "construct":
         return (epic,), coverage.RESULTS
+    if kind == "demo":
+        return ("epic/projects",), runs.MILESTONE
     if kind == "corpus" and epic != ROOT:
         return (epic,), corpus.MILESTONE
     if key == "conformance":

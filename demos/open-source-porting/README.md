@@ -477,6 +477,13 @@ repeats the quick triage rollups under fields such as `success`,
 for automation or a fast status check; use `<case>-portability-report.json` for
 the full source, artifact, diagnostic, and validation detail.
 
+With `--run-toolchains --require-toolchain-runs --reports-dir DIR`, each
+case also writes `<case>-native.json` before returning a failed smoke check.
+This lists the output path and native result for each translated artifact.
+The Vulkan check requires both `spirv-as` and `spirv-val`. On macOS the
+smoke check records Metal tool availability. The separate reference compile
+step writes each shader's actual compiler result to `metal-references.tsv`.
+
 CI keeps the same report files under `build/reports/demo-reports` and
 uploads them from the `Open-Source Porting Demo` workflow as the artifact named
 `open-source-porting-demo-reports-${{ matrix.os }}`. The reproducibility check

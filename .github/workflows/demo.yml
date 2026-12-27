@@ -116,6 +116,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$DEMO_FAILURE_SUMMARY_DIR"
+          # Keep valid results across unrelated pushes while rejecting stale translator or demo revisions.
+          git rev-parse HEAD:crosstl HEAD:demos/open-source-porting HEAD:.github/workflows/demo.yml HEAD:pyproject.toml \
+            > "$DEMO_FAILURE_SUMMARY_DIR/native-inputs.txt"
           cat > build/reports/demo-failure-summary.sh <<'BASH'
           command_text() {
             local text
@@ -330,12 +333,15 @@ jobs:
           source build/reports/demo-failure-summary.sh
           out_dir="${RUNNER_TEMP}/demo-metal-air"
           mkdir -p "$out_dir"
+          checks="$DEMO_FAILURE_SUMMARY_DIR/metal-references.tsv"
+          : > "$checks"
           while IFS= read -r shader; do
             shader="${shader%$'\r'}"
             output="$(printf '%s' "$shader" | tr '/.' '__').air"
             command=(xcrun -sdk macosx metal -c "$shader" -o "$out_dir/$output")
             failed_command="$(command_text "${command[@]}")"
             if ! "${command[@]}"; then
+              printf 'rejected\t%s\n' "$shader" >> "$checks"
               write_demo_failure_summary \
                 open-source-porting-demo-macos-metal-compile \
                 "macOS Metal compile references" \
@@ -347,6 +353,7 @@ jobs:
                 "$shader"
               exit 1
             fi
+            printf 'checked\t%s\n' "$shader" >> "$checks"
           done < <(
             python demos/open-source-porting/run_demo.py \
               --emit-artifact-paths metal \

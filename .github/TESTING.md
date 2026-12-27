@@ -175,6 +175,14 @@ python -m tests.conformance.determinism --seeds 0,1,4242 --backends all --report
 python -m tools.tracker file --conformance measured/conformance --show determinism/
 ```
 
+The daily tracker also reads the latest open-source porting demo reports
+from a push to `main` or a manual run. To inspect the native checks, run
+`python -m tools.tracker file --demo measured/demo --show demo/` against the
+collected artifacts. Missing or rejected outputs share one report per
+backend. Each file needs a successful native check before its report can
+close. A different revision can supply evidence only if the translator,
+demo files, workflow and project configuration have matching Git objects.
+
 If a source is missing or unreadable, CI warns and skips that source.
 An issue covering several inputs keeps earlier failures until a run measures
 them again. The remaining sources can still report new problems. The
