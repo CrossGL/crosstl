@@ -312,6 +312,36 @@ def declarations(text: str) -> list[dict]:
     return records
 
 
+def bind_texture_rows(records: list[dict], source: str) -> None:
+    """Give widened 1D array and depth textures the width and texels of the source image.
+
+    WGSL uses a 2D image of height one for these shapes. Match by the same ordinal that determines the texels,
+    since a translation can change descriptor bindings. Keep the translated image and view types.
+    """
+
+    def key(record):
+        return (
+            _FAMILY[record["type"]],
+            record["ordinal"],
+            record["format"],
+            record["count"],
+        )
+
+    rows = {
+        key(record): record["dimension"]
+        for record in declarations(source)
+        if record.get("dimension") == "1DArray"
+        or (
+            record.get("dimension") == "1D" and record["format"] == glsl_resources.DEPTH
+        )
+    }
+    for record in records:
+        if record.get("dimension") in ("2D", "2DArray"):
+            original = rows.get(key(record))
+            if original and record["dimension"] == original.replace("1D", "2D"):
+                record["texel_dimension"] = original
+
+
 def ordered(text: str) -> bool:
     """Whether the SPIR-V assembly ``text`` takes a texel pointer, which only an image atomic uses."""
     return re.search(r"\bOpImageTexelPointer\b", text) is not None
@@ -362,6 +392,9 @@ def manifest(records: list[dict], directory: Path) -> Path:
             )
             continue
         image_type, view_type, extent, layers = _SHAPES[record["dimension"]]
+        if "texel_dimension" in record:
+            record = dict(record, dimension=record["texel_dimension"])
+            extent = _SHAPES[record["dimension"]][2]
         multisampled = "MS" in record["dimension"]
         path = directory / f"resource{index}.bin"
         if not multisampled:
