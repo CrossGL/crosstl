@@ -1,0 +1,1 @@
+Preserve the element count and byte stride of structured buffers in Rust output. HLSL float3 elements keep their packed 12-byte stride, while default Slang float3 buffers keep the 16-byte std430 stride.
